@@ -6,9 +6,17 @@ crds:
 # NOTE — driver selection does NOT live here: the rook-ceph chart's 1.20 `csi`
 # block only carries sidecar image pins + installCsiOperator (the pre-1.20
 # enable*Driver / provisionerReplicas keys are GONE — grep-verified against the
-# v1.20.1 AND v1.20.6 chart values; helm silently ignored them). Which drivers
-# exist (rbd on, cephfs/nfs/nvmeof off) and the plugin topology are set in
-# csi-drivers.yaml (`drivers.*`), rendered by the ceph-csi-operator.
+# v1.20.1, v1.20.6 AND v1.21.3 chart values; helm silently ignored them). Which
+# drivers exist (rbd on, cephfs/nfs/nvmeof off) and the plugin topology are set
+# in csi-drivers.yaml (`drivers.*`), rendered by the ceph-csi-operator.
+csi:
+  # The v1.21.3 chart renders this value into ROOK_CREATE_CSI_OPERATOR_RESOURCES
+  # in its operator ConfigMap, but its values.yaml does not define it, so the
+  # key renders with an empty value (the operator then uses its default,
+  # true). Set it, so that the ConfigMap states it: Rook creates the
+  # CephConnection and ClientProfile CRs that the ceph-csi-operator needs. With
+  # false, Rook creates neither, and a new cluster provisions no ceph volume.
+  createCsiOperatorResources: true
 
 # We pin devices via per-node deviceFilter in cluster.yaml — no discovery daemon.
 enableDiscoveryDaemon: false

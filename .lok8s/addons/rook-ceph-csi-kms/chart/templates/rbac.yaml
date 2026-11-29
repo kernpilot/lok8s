@@ -2,9 +2,9 @@
 The API grants of the Ceph CSI RBD plugins, one `kms:` value per ceph-csi
 feature that reads objects through the Kubernetes API. Each value renders
 only the rules that the feature calls, and binds them only to the plugin
-that calls them. The call sites are in ceph-csi v3.17.0 (the plugin image
-of ceph-csi-operator v1.0.4, internal/controller/defaults.go:37) and Rook
-v1.20.6; internal/addons/rookceph_kms_test.go holds the inventory with
+that calls them. The call sites are in ceph-csi v3.18.1 (the plugin image
+of ceph-csi-operator v1.1.0, internal/controller/defaults.go:37) and Rook
+v1.21.3; internal/addons/rookceph_kms_test.go holds the inventory with
 file:line and checks every render against it.
 
 Two scopes:
@@ -20,8 +20,8 @@ Two scopes:
     RoleBinding in each listed namespace applies it there only.
 
 A KMS runs on both sides: the controller plugin sets up the key at
-CreateVolume (internal/rbd/controllerserver.go:205), the node plugin opens
-it at NodeStageVolume (internal/rbd/nodeserver.go:228). The KMS rules bind
+CreateVolume (internal/rbd/controllerserver.go:276), the node plugin opens
+it at NodeStageVolume (internal/rbd/nodeserver.go:244). The KMS rules bind
 to both plugins. rbd-nbd, block-volume-stats and vault-tokenreview bind to
 the node plugin only: the controller plugin makes no such call, and it
 keeps `tokenreviews create` in its own chart role (the rook-ceph addon does
@@ -325,7 +325,7 @@ rules:
 # vault-tokenreview: not a ceph-csi call. Vault's Kubernetes auth method
 # sends a TokenReview for the token of the node plugin; when the Vault role
 # has no token_reviewer_jwt, it sends it with that same token (ceph-csi
-# docs/rbd/deploy.md:376-381). The controller plugin keeps this rule in its
+# docs/rbd/deploy.md:384-388). The controller plugin keeps this rule in its
 # own chart role.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -343,9 +343,13 @@ rules:
 ---
 # rbd-nbd: after a node plugin restart, the volume healer reads the
 # node-stage Secret of each attached `mounter: rbd-nbd` volume
-# (internal/rbd/rbd_healer.go:91-93,172). Rook names it rook-csi-rbd-node
+# (internal/rbd/rbd_healer.go:99-101,180). Rook names it rook-csi-rbd-node
 # in the CephCluster namespace (pkg/operator/ceph/csi/secrets.go:44). A
-# StorageClass with another node-stage Secret needs its own Role.
+# StorageClass with another node-stage Secret needs its own Role. The same
+# rule also lets the cgroup QoS of NodePublishVolume read the node-publish
+# Secret that Rook writes into the ClientProfile
+# (internal/rbd/nodeserver.go:995,1076; Rook config.go:186,223-226);
+# without it ceph-csi skips the QoS.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -364,9 +368,11 @@ rules:
 ---
 # block-volume-stats: NodeGetVolumeStats on a `volumeMode: Block` volume
 # reads the controller-publish Secret of the ClientProfile to count the used
-# bytes (internal/rbd/nodeserver.go:1574,1587). Rook sets it to
-# rook-csi-rbd-provisioner in the CephCluster namespace
-# (pkg/operator/ceph/csi/config.go:66-72, secrets.go:45).
+# bytes (internal/rbd/nodeserver.go:1844,1868). Rook sets it to
+# rook-csi-rbd-provisioner in the CephCluster namespace, unless a Secret
+# there carries the annotation csi.rook.io/RBDProvisionerSecret: "true"
+# (pkg/operator/ceph/csi/config.go:155-167,181,217-222, secrets.go:45). An
+# annotated Secret has another name and needs its own Role.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

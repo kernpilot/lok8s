@@ -129,7 +129,7 @@ var plugins = []plugin{
 		name: "nodeplugin", suffix: "-nodeplugin-cr", fixture: "testdata/rook-ceph/nodeplugin-clusterroles.yaml",
 		forbidden: nodeForbidden,
 		removed:   map[string][]map[string]any{"rbd": kmsFive, "nvmeof": kmsFive, "cephfs": kmsFive, "nfs": nil},
-		kept:      map[string]int{"rbd": 5, "nvmeof": 5, "cephfs": 3, "nfs": 1},
+		kept:      map[string]int{"rbd": 5, "nvmeof": 5, "cephfs": 4, "nfs": 1},
 	},
 	{
 		name: "ctrlplugin", suffix: "-ctrlplugin-cr", fixture: "testdata/rook-ceph/ctrlplugin-clusterroles.yaml",
@@ -138,7 +138,7 @@ var plugins = []plugin{
 			"rbd": kmsFour, "nvmeof": kmsFour, "cephfs": kmsFour,
 			"nfs": {rule([]string{""}, []string{"secrets"}, []string{"get"})},
 		},
-		kept: map[string]int{"rbd": 25, "nvmeof": 25, "cephfs": 23, "nfs": 15},
+		kept: map[string]int{"rbd": 25, "nvmeof": 25, "cephfs": 23, "nfs": 18},
 	},
 }
 

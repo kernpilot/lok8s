@@ -404,7 +404,7 @@ gives the pinned chart versions.
 | `cert-manager-webhook-hetzner` | Hetzner DNS-01 ACME solver webhook. **Opt-in**: bootstrap *after* `cert-manager`. Only clusters that issue via Hetzner DNS-01 (e.g. Let's Encrypt on a public plane) need it; kind/dev clusters serving their Gateway from a `cert:` Secret skip it. | `cert-manager-webhook-hetzner` 0.9.1 |
 | `envoy-gateway` | Envoy Gateway controller **+ the upstream Gateway API CRD bundle**. See [upgrading in place](#envoy-gateway-upgrading-in-place) before you bump the pin | `envoyproxy/gateway-helm` v1.10.0 |
 | `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.24.0 |
-| `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.20.6, `ceph-csi-drivers` 1.0.4 |
+| `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.21.3, `ceph-csi-drivers` 1.1.0 |
 | `rook-ceph-csi-kms` | **Opt-in**, after `rook-ceph`: gives the CSI plugins back the API grants of the ceph-csi features that a cluster uses (a KMS type, `mounter: rbd-nbd`, block-volume metrics), one `values.kms` option per feature. No option stops the render; `all` renders the rules of earlier releases. See [rook-ceph](#rook-ceph) | local chart |
 | `redis-operator` | The OT-CONTAINER-KIT Redis operator + CRDs (`Redis`, `RedisReplication`, `RedisSentinel`, `RedisCluster`). It runs with [narrowed RBAC](#redis-operator), and nothing aggregates into the built-in `admin` role. The CRs go in a target | `ot-container-kit/redis-operator` 0.27.0 |
 | `redis-operator-chart-rbac` | **Opt-in, not recommended**, after `redis-operator`: binds the chart's broad ClusterRole rules to the operator again (without the aggregation). See [redis-operator](#redis-operator) | raw manifests |
@@ -989,7 +989,7 @@ runs on every node, control planes included. Its ClusterRole is therefore
 what an attacker holds after a takeover of any one node.
 
 The upstream `ceph-csi-drivers` chart grants that role ten rules (RBD and
-NVMe-oF) or eight (CephFS). Five of them serve volume encryption with an
+NVMe-oF) or nine (CephFS). Five of them serve volume encryption with an
 external KMS, and the addon removes them:
 
 | Rule | What ceph-csi uses it for |
@@ -1003,10 +1003,12 @@ external KMS, and the addon removes them:
 A plain, unencrypted RBD or CephFS mount uses none of them: kubelet passes
 the Ceph user credentials to the plugin inside the CSI request. The
 remaining rules (`nodes` get, `persistentvolumes` and `volumeattachments`
-get/list, `persistentvolumeclaims` get, `events`) stay. The plugin reads
-them on every start, and none of them returns a credential.
+get/list, `persistentvolumeclaims` get, `events`) stay. RBD and CephFS also
+keep `persistentvolumeclaims` patch: the csi-addons sidecar writes a health
+annotation on the PVC. The plugin and its sidecars use these rules, and
+none of them returns a credential.
 
-One exception is not about encryption. `NodeGetVolumeStats` on a
+Two exceptions are not about encryption. `NodeGetVolumeStats` on a
 `volumeMode: Block` RBD volume reads the controller-publish Secret to
 report the used bytes (ceph-csi `internal/rbd/nodeserver.go`,
 `blockNodeGetVolumeStats`).
@@ -1015,6 +1017,17 @@ With the narrowed role that read fails on the volume **stats** of block
 volumes, not on their mount. Kubelet logs the error and the volume keeps
 working. A cluster that needs usage metrics for block volumes bootstraps
 `rook-ceph-csi-kms` with `kms: [block-volume-stats]` (below).
+
+The second exception is the cgroup v2 QoS of `NodePublishVolume` on an RBD
+volume (`getNodePublishCredentials` in the same file). When the request
+carries no secret, ceph-csi reads the node-publish Secret of the
+`ClientProfile` to open the image. The ceph-csi-operator sets
+`podInfoOnMount` on the `CSIDriver`, and Rook writes `rook-csi-rbd-node` as
+that Secret. So every publish of an RBD volume makes this read. With the
+narrowed role it fails: the node plugin logs `failed to get NodePublish
+credentials for cgroup QoS, skipping`, no QoS limit applies, and the mount
+goes on. No `rook-ceph-csi-kms` option is for this call. Its `rbd-nbd`
+option grants the same rule (`secrets` get on `rook-csi-rbd-node`).
 
 The removal is a guarded JSON patch in the addon's `kustomization.yaml`.
 A `test` on the complete rule precedes each `remove`. A chart bump that
@@ -1063,12 +1076,27 @@ does not prune. After the migration delete that `Driver` and its RBAC, or
 narrow the old role by hand with the same patch.
 :::
 
+::: warning Upgrade note: from Rook v1.20 to v1.21
+- The ClusterRole `rook-ceph-global` of the Rook operator gains `patch` on
+  pods, nodes, Secrets and ConfigMaps in every namespace, and on the Rook
+  CRs (Rook now patches its finalizers). The addon does not narrow the Rook
+  operator.
+- The ceph-csi-operator now sets `podInfoOnMount: true` on the
+  `CSIDriver`. From then on every RBD publish makes the Secret read of the
+  cgroup QoS (above), and the node plugin logs one warning for each publish.
+- The Rook chart renders `ROOK_CREATE_CSI_OPERATOR_RESOURCES` into its
+  operator ConfigMap from a value that its own `values.yaml` does not
+  define. The addon sets `csi.createCsiOperatorResources: true`. A copy of
+  the addon that sets `false` gets no `CephConnection` and no
+  `ClientProfile` from Rook, and a new cluster provisions no ceph volume.
+:::
+
 #### The controller plugin
 
 The CSI **controller plugin** (ceph-csi plus the external-provisioner,
 -attacher, -resizer and -snapshotter sidecars) gets the chart's full
 upstream ClusterRole as well: 29 rules for RBD and NVMe-oF, 27 for CephFS,
-16 for NFS. The addon removes four of them:
+19 for NFS. The addon removes four of them:
 
 | Rule | What uses it |
 |---|---|
@@ -1092,6 +1120,13 @@ ServiceAccount of every driver under both names it can have. The node
 secrets (`rook-csi-<type>-node`) stay out: kubelet reads them, not this
 plugin. A `VolumeGroupSnapshotClass` or `VolumeReplicationClass` that
 names another secret needs its own grant the same way.
+
+Rook writes a provisioner secret into the `ClientProfile` too, and from
+v1.21 it takes the Secret in the CephCluster namespace that carries the
+annotation `csi.rook.io/RBDProvisionerSecret` (or
+`csi.rook.io/CephFSProvisionerSecret`) set to `"true"`, if one exists. The
+import script for an external cluster with restricted auth sets these
+annotations. Such a Secret has another name: give it a grant as below.
 
 ::: warning StorageClasses with their own secret
 A StorageClass whose controller-side secret has another name, or lives
@@ -1198,7 +1233,7 @@ spec:
 ```
 
 Each option renders only the rules that its feature calls in ceph-csi
-v3.17.0 (the plugin image of ceph-csi-operator v1.0.4), and binds them only
+v3.18.1 (the plugin image of ceph-csi-operator v1.1.0), and binds them only
 to the plugin that makes the call. The addon is a local chart:
 `chart/templates/rbac.yaml` names the upstream call site of each rule. Two
 options render the union of their objects.
@@ -1241,8 +1276,9 @@ Why two kinds of role:
   the ceph-csi default fixes its name, so the rule names it too
   (`resourceNames`). A KMS configuration that sets another Secret name
   (`KMS_SECRET_NAME`, `AZURE_CERT_SECRET_NAME`, `KMIP_SECRET_NAME`,
-  `IBM_KP_SECRET_NAME`), or a StorageClass with another node-stage Secret,
-  needs a Role of its own in a target.
+  `IBM_KP_SECRET_NAME`), a StorageClass with another node-stage Secret, or
+  a provisioner Secret that Rook takes by its annotation (above), needs a
+  Role of its own in a target.
 - **A ClusterRole** when the object is in the namespace of the PVC (the
   tenant). The plugin gets that namespace from each volume request, so a
   Role in one namespace cannot cover it. The ClusterRole has no `list` and

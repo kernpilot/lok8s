@@ -6,9 +6,9 @@ package addons
 // rules of its feature, bound only to the plugin that calls them.
 //
 // kmsCalls is an inventory of those calls. It is written by hand from the
-// source of ceph-csi v3.17.0 (the plugin image of ceph-csi-operator
-// v1.0.4, internal/controller/defaults.go:37: the operator the rook-ceph
-// addon installs) and of Rook v1.20.6, each entry with its file:line. It
+// source of ceph-csi v3.18.1 (the plugin image of ceph-csi-operator
+// v1.1.0, internal/controller/defaults.go:37: the operator the rook-ceph
+// addon installs) and of Rook v1.21.3, each entry with its file:line. It
 // is not a runtime proof: a call that the inventory misses is missed here
 // too. A bump of the plugin image starts with a new read of the source.
 //
@@ -203,8 +203,8 @@ type kmsCall struct {
 
 // kmsBoth is a call that both plugins make: a KMS runs on both sides, the
 // controller plugin sets up the key at CreateVolume (ceph-csi
-// internal/rbd/controllerserver.go:205), the node plugin opens it at
-// NodeStageVolume (internal/rbd/nodeserver.go:228).
+// internal/rbd/controllerserver.go:276), the node plugin opens it at
+// NodeStageVolume (internal/rbd/nodeserver.go:244).
 func kmsBoth(feature, group, resource, verb, ns, name, source string) []kmsCall {
 	return []kmsCall{
 		{feature, rbacCall{kmsNode, group, resource, verb, ns, name, source}},
@@ -217,12 +217,18 @@ func kmsNodeOnly(feature, group, resource, verb, ns, name, source string) []kmsC
 	return []kmsCall{{feature, rbacCall{kmsNode, group, resource, verb, ns, name, source}}}
 }
 
-// kmsCalls: ceph-csi v3.17.0 unless the source names Rook (v1.20.6). A
+// kmsCalls: ceph-csi v3.18.1 unless the source names Rook (v1.21.3). A
 // name that the KMS configuration can change is rbacAnyName; a call in the
 // namespace of the PVC is rbacAtAnyNS. The `vault` type makes no call of
 // its own: it authenticates with the plugin's token file
 // (internal/kms/vault.go:414) and takes the CA from the StorageClass secret
 // (vault.go:309).
+//
+// Not in the inventory, because no option is for it: the cgroup QoS of
+// NodePublishVolume reads the node-publish Secret of the ClientProfile
+// (internal/rbd/nodeserver.go:995,1076; Rook writes rook-csi-rbd-node,
+// pkg/operator/ceph/csi/config.go:186,223-226). On a failed read ceph-csi
+// skips the QoS (nodeserver.go:996-999). The rbd-nbd rule allows the read.
 var kmsCalls = slices.Concat(
 	// The KMS configuration, in the plugin's namespace (POD_NAMESPACE,
 	// rook-ceph), when the Driver does not mount it as a file.
@@ -256,11 +262,11 @@ var kmsCalls = slices.Concat(
 	// token when the Vault role has no token_reviewer_jwt. The controller
 	// plugin keeps the rule in its chart role.
 	kmsNodeOnly("vault-tokenreview", "authentication.k8s.io", "tokenreviews", "create", rbacAtCluster, rbacAnyName,
-		"Vault Kubernetes auth (ceph-csi docs/rbd/deploy.md:376-381)"),
+		"Vault Kubernetes auth (ceph-csi docs/rbd/deploy.md:384-388)"),
 	kmsNodeOnly("rbd-nbd", "", "secrets", "get", rookCephNS, "rook-csi-rbd-node",
-		"internal/rbd/rbd_healer.go:91-93,172; Rook pkg/operator/ceph/csi/secrets.go:44"),
+		"internal/rbd/rbd_healer.go:99-101,180; Rook pkg/operator/ceph/csi/secrets.go:44"),
 	kmsNodeOnly("block-volume-stats", "", "secrets", "get", rookCephNS, "rook-csi-rbd-provisioner",
-		"internal/rbd/nodeserver.go:1574,1587; Rook pkg/operator/ceph/csi/config.go:66-72, secrets.go:45"),
+		"internal/rbd/nodeserver.go:1844,1868; Rook pkg/operator/ceph/csi/config.go:155-167,181,217-222, secrets.go:45"),
 )
 
 // kmsFeatures are the features a set of options turns on.
