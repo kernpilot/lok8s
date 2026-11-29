@@ -58,7 +58,7 @@ var externalDNSSources = []string{
 
 // externalDNSServiceReads are the resources that the `service` source adds
 // to the ClusterRole (clusterrole.yaml:12-31 at the chart tag
-// external-dns-helm-chart-1.21.1).
+// external-dns-helm-chart-1.24.0).
 var externalDNSServiceReads = []string{"endpointslices", "nodes", "pods", "services"}
 
 // externalDNSValues is the part of the addon's values.yaml the gate reads.

@@ -3,11 +3,11 @@
 # of the addon with `service` added (the whole list, as a consumer sets it).
 # The metadata is reduced to the name. The rules and their order are those of
 # charts/external-dns/templates/clusterrole.yaml at the tag
-# external-dns-helm-chart-1.21.1: lines 12-31 give the nodes, the pods, the
+# external-dns-helm-chart-1.24.0: lines 12-31 give the nodes, the pods, the
 # services and the discovery.k8s.io EndpointSlices for the service source,
-# and lines 66-107 give the rules of the gateway sources.
+# and lines 74-115 give the rules of the gateway sources.
 #
-# chart: external-dns 1.21.1
+# chart: external-dns 1.24.0
 #
 # TestExternalDNSFixtureMatchesChart renders the chart (on CI, or
 # LOK8S_ONLINE_TESTS=1) and fails on any drift from this file. Refresh it as

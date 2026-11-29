@@ -403,7 +403,7 @@ gives the pinned chart versions.
 | `cert-manager` | cert-manager controller + CRDs (Issuers, Certificates) | `jetstack/cert-manager` v1.21.3 |
 | `cert-manager-webhook-hetzner` | Hetzner DNS-01 ACME solver webhook. **Opt-in**: bootstrap *after* `cert-manager`. Only clusters that issue via Hetzner DNS-01 (e.g. Let's Encrypt on a public plane) need it; kind/dev clusters serving their Gateway from a `cert:` Secret skip it. | `cert-manager-webhook-hetzner` 0.9.1 |
 | `envoy-gateway` | Envoy Gateway controller **+ the upstream Gateway API CRD bundle**. See [upgrading in place](#envoy-gateway-upgrading-in-place) before you bump the pin | `envoyproxy/gateway-helm` v1.10.0 |
-| `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.21.1 |
+| `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.24.0 |
 | `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.20.6, `ceph-csi-drivers` 1.0.4 |
 | `rook-ceph-csi-kms` | **Opt-in**, after `rook-ceph`: gives the CSI plugins back the API grants of the ceph-csi features that a cluster uses (a KMS type, `mounter: rbd-nbd`, block-volume metrics), one `values.kms` option per feature. No option stops the render; `all` renders the rules of earlier releases. See [rook-ceph](#rook-ceph) | local chart |
 | `redis-operator` | The OT-CONTAINER-KIT Redis operator + CRDs (`Redis`, `RedisReplication`, `RedisSentinel`, `RedisCluster`). It runs with [narrowed RBAC](#redis-operator), and nothing aggregates into the built-in `admin` role. The CRs go in a target | `ot-container-kit/redis-operator` 0.27.0 |
@@ -2103,7 +2103,7 @@ that. Give them a ClusterRole in a target with only the
 
 ### external-dns: the RBAC follows `sources` {#external-dns}
 
-The `external-dns` addon installs ExternalDNS (chart 1.21.1) with the
+The `external-dns` addon installs ExternalDNS (chart 1.24.0) with the
 Hetzner DNS webhook as a sidecar. It enables five sources:
 `gateway-httproute`, `gateway-grpcroute`, `gateway-tlsroute`,
 `gateway-tcproute` and `gateway-udproute`.
@@ -2146,6 +2146,43 @@ pinned chart for the addon as shipped and for the list above. It fails when
 `extraArgs` enables a source, and when the `service` source does not give
 the EndpointSlice rule. On CI it renders the chart and fails when the chart
 renders other rules than the fixtures.
+
+#### Upgrading from chart 1.21.1 {#external-dns-upgrading}
+
+Chart 1.24.0 runs ExternalDNS v0.24.0, and the webhook moves from v0.3.3 to
+v0.5.1. The addon runs with `policy: sync`, so a record that ExternalDNS no
+longer finds gets deleted. Read these changes before you bump:
+
+- From ExternalDNS v0.22.0, annotations use the prefix
+  `external-dns.kubernetes.io/` only. An annotation with the old prefix
+  `external-dns.alpha.kubernetes.io/` (for example `.../hostname` or
+  `.../target`) has no effect, and with `policy: sync` its records get
+  deleted. Rename such annotations before the bump. If you cannot, add
+  `--annotation-prefix=external-dns.alpha.kubernetes.io/` to `extraArgs`.
+  Inline `extraArgs` replace the list of the addon, so copy its two
+  arguments too. The release notes recommend a first run with
+  `--dry-run=true`.
+- From chart 1.22.0, `policy` has no default. The addon sets it.
+- `gateway-tlsroute` reads TLSRoute `v1` (from ExternalDNS v0.22.0), and
+  `gateway-tcproute` reads TCPRoute `v1` (from v0.24.0, which needs the
+  Gateway API CRDs v1.6.0 or later). The `envoy-gateway` addon installs
+  Gateway API v1.6.1 from its v1.9.0 on, which serves both. Bump
+  `envoy-gateway` first if a cluster still runs an older bundle.
+- For `gateway-httproute`, a hostname from an annotation or from an FQDN
+  template no longer adds the hostname of the listener (v0.24.0). With
+  `policy: sync`, the records of the listener hostname that earlier
+  versions made get deleted.
+- From webhook v0.3.4, the webhook adds the trailing dot to every CNAME
+  target. A relative target (`nginx` for `nginx.example.com`) is now read
+  as a fully qualified name. Write the full name with a trailing dot, or
+  set `ALLOW_RELATIVE_CNAME_TARGETS=t` on the webhook.
+- From ExternalDNS v0.23.0 and webhook v0.5.0, a webhook request body has a
+  limit of 32 MiB. To manage more records in one request, raise
+  `--webhook-provider-max-body-size` on ExternalDNS and
+  `WEBHOOK_MAX_BODY_SIZE` on the webhook together.
+- Chart 1.24.0 gives the webhook container a restricted security context by
+  default: no privilege escalation, no capabilities and a read-only root
+  filesystem.
 
 ## Writing a custom addon
 

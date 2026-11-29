@@ -8,6 +8,6 @@ metadata:
 kubeVersion: "1.31.12"
 repository: https://kubernetes-sigs.github.io/external-dns/
 chart: external-dns
-version: 1.21.1
+version: 1.24.0
 valueFiles:
   - values.yaml

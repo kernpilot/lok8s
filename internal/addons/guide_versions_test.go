@@ -134,6 +134,7 @@ type notPin struct {
 var docsNotPins = []notPin{
 	{guideAddons, "| v1.10.0 | v1.6.1 |", "a row of the release history of envoy-gateway", false},
 	{guideAddons, "Chart 0.27.0 drops that label.", "the redis-operator chart release that changed its aggregation", false},
+	{guideAddons, "#### Upgrading from chart 1.21.1 {#external-dns-upgrading}", "the upgrade notes of the external-dns chart and its webhook", true},
 	// The kustomize API has the version of the system-upgrade-controller
 	// image pin.
 	{"guide/toolchain.md", "the kustomize API the `lo-full` build links (`v0.21.1`)", "the kustomize API version, not the controller image", false},
