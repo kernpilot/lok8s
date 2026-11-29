@@ -89,3 +89,27 @@ grafana:
 # per-component `endpoints` / `service.port` (and for etcd, client-cert auth)
 # inline on the consumer — do NOT disable them outright, as that loses real CP
 # visibility. Validate the Prometheus targets page after the first rollout.
+
+# The bearer token. Since chart 90.x each control-plane ServiceMonitor sends
+# the token of the Secret <release>-prometheus-token, which the chart makes
+# (prometheus.serviceAccount.createTokenSecret). That token does not expire.
+# etcd (scheme http, the chart default), CoreDNS (always http) and
+# kube-proxy (https false, the chart default) serve their metrics without
+# authentication, so their ServiceMonitors send no token: a null removes the
+# chart default. Without it, Prometheus sends the token as clear text to each
+# of these endpoints.
+# The scrape stays configurable. An etcd with TLS (scheme https, tlsConfig)
+# checks a client certificate, not a token. If a proxy in front of a
+# component checks the token (for example kube-proxy with https true), set
+# <component>.serviceMonitor.authorization inline to a SafeAuthorization
+# map, for example the chart default. A map in the consumer values replaces
+# the null.
+kubeEtcd:
+  serviceMonitor:
+    authorization: null
+coreDns:
+  serviceMonitor:
+    authorization: null
+kubeProxy:
+  serviceMonitor:
+    authorization: null
