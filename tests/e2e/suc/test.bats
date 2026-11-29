@@ -34,7 +34,7 @@
 # The go leg only: the subject is the addon, not the implementation.
 #
 # The node runs 1.35, the addon's target, not the framework default: the
-# drain's kubectl image serves 1.33 to 1.37 within the kubectl version
+# drain's kubectl image serves 1.34 to 1.38 within the kubectl version
 # skew policy (cluster.lok8s.yaml).
 #
 # The budget, at most: provision 300 s, two waits for the controller and

@@ -1,1 +1,1 @@
-  ! system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.33 to 1.37, not 1.38, so a Plan with cordon or drain runs the newest kubectl of the image, outside the kubectl version skew policy: set spec.kubernetes.version to a version from 1.33 to 1.37, or use a Plan without cordon or drain
+  ✓ system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.38 (it serves 1.34 to 1.38)

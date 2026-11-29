@@ -516,14 +516,14 @@ spec::_is_image_tag() {
 # cordon or drain, the controller adds a cordon and a drain init container to
 # the Plan's Job. Both run the kubectl image that the addon pins (kubectl.image
 # in addons/system-upgrade-controller/values.yaml). rancher/kuberlr-kubectl
-# v8.2.3 bundles kubectl 1.34, 1.35 and 1.36, and its binary downloads are off.
+# v9.0.6 bundles kubectl 1.35, 1.36 and 1.37, and its binary downloads are off.
 # kuberlr picks a kubectl within one minor of the API server, so the image
-# serves Kubernetes 1.33 to 1.37. On another minor, kuberlr runs the newest
+# serves Kubernetes 1.34 to 1.38. On another minor, kuberlr runs the newest
 # kubectl of the image, outside the kubectl version skew policy. `lo doctor`
 # and `lo lint` compare spec.kubernetes.version with the range. A Go test ties the range to the tag of the pin, and the
 # shared doctor cases (tests/fixtures/doctor-suc-kubectl) tie this twin to Go.
-_SPEC_SUC_KUBECTL_MIN=33
-_SPEC_SUC_KUBECTL_MAX=37
+_SPEC_SUC_KUBECTL_MIN=34
+_SPEC_SUC_KUBECTL_MAX=38
 # The default node image of the pinned kind release (Go: KindDefaultNodeVersion
 # and KindVersion in internal/toolchain/pins.go). A Lo cluster without
 # spec.kubernetes.version runs it when kind is the pinned release.
@@ -627,7 +627,7 @@ spec::entry_base() {
   fi
 }
 
-# spec::suc_kubectl_range — the range as the lines name it: "1.33 to 1.37".
+# spec::suc_kubectl_range prints the range as the lines name it: "1.34 to 1.38".
 spec::suc_kubectl_range() {
   echo "1.${_SPEC_SUC_KUBECTL_MIN} to 1.${_SPEC_SUC_KUBECTL_MAX}"
 }
