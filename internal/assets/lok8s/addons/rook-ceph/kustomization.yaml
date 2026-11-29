@@ -1,7 +1,7 @@
 # rook-ceph — the Rook-Ceph OPERATOR (controller + CRDs) + the ceph-csi-operator
 # "work orders" (the Driver + OperatorConfig + plugin SAs + RBAC — see
 # csi-drivers.yaml for the why). A generic, reusable atom: bootstrap `rook-ceph` by
-# name to get the operator + CRDs (chart rook-ceph @v1.20.6) AND a live rbd
+# name to get the operator + CRDs (chart rook-ceph @v1.21.3) AND a live rbd
 # CSIDriver. The operator + its work-order CRs/SAs/RBAC live in the privileged
 # rook-ceph namespace; the CSIDriver it yields is cluster-scoped.
 #
@@ -52,7 +52,7 @@ resources:
 # (templates/*-nodeplugin-cr-rbac.yaml). Five of those rules exist for
 # volume encryption with an external KMS. A plain (unencrypted) RBD or CephFS
 # mount does not use them: kubelet hands the Ceph credentials to the plugin
-# inside the CSI request. ceph-csi v3.17.0 (the plugin image this operator
+# inside the CSI request. ceph-csi v3.18.1 (the plugin image this operator
 # release pins) reaches them from these call sites:
 #
 #   secrets get/list/watch     internal/kms/secretskms.go (metadata KMS
@@ -61,7 +61,8 @@ resources:
 #                              internal/rbd/rbd_healer.go (the volume healer,
 #                              for volumes with the `mounter: rbd-nbd`
 #                              parameter), and internal/rbd/nodeserver.go
-#                              blockNodeGetVolumeStats (see the exception
+#                              blockNodeGetVolumeStats and
+#                              getNodePublishCredentials (see the exceptions
 #                              below). list/watch have no live caller.
 #   configmaps get             internal/kms/kms.go (the KMS config ConfigMap),
 #                              internal/kms/vault_tokens.go (tenant config).
@@ -83,9 +84,20 @@ resources:
 # cluster that needs block-volume usage metrics bootstraps rook-ceph-csi-kms
 # with `kms: [block-volume-stats]`.
 #
+# A second non-KMS exception: the cgroup v2 QoS of NodePublishVolume on an
+# RBD volume (nodeserver.go, getNodePublishCredentials) reads the
+# node-publish Secret of the ClientProfile when the request carries no
+# secret. The ceph-csi-operator sets podInfoOnMount on the CSIDriver and Rook
+# writes rook-csi-rbd-node as that Secret, so every RBD publish makes the
+# read. With the narrowed role it fails: ceph-csi logs a warning, skips the
+# QoS and the mount goes on. No rook-ceph-csi-kms option is for this call;
+# its `rbd-nbd` option grants the same rule.
+#
 # Kept: nodes get (topology labels at start-up), persistentvolumes +
 # volumeattachments get/list (the rbd-nbd healer scans them on every start),
-# persistentvolumeclaims get, events (sidecars). None of them reads a credential.
+# persistentvolumeclaims get (and patch for rbd and cephfs: the csi-addons
+# sidecar writes a health annotation), events (sidecars). None of them reads
+# a credential.
 #
 # Which roles: rbd, cephfs and nvmeof carry the five rules (rbd and nvmeof in
 # the same order, cephfs in another); nfs carries `nodes get` only and needs
@@ -121,8 +133,8 @@ resources:
 # The controller plugin Deployment (ceph-csi + the external-provisioner,
 # -attacher, -resizer and -snapshotter sidecars) gets the chart's full
 # upstream ClusterRole too (templates/*-ctrlplugin-cr-rbac.yaml: 29 rules for
-# rbd and nvmeof, 27 for cephfs, 16 for nfs). Four of them are wider than any
-# caller, ceph-csi v3.17.0 and the pinned sidecars:
+# rbd and nvmeof, 27 for cephfs, 19 for nfs). Four of them are wider than any
+# caller, ceph-csi v3.18.1 and the pinned sidecars:
 #
 #   secrets get/list/watch     the four sidecars do a plain Get on the
 #                              StorageClass-referenced secret (provisioner
@@ -130,7 +142,9 @@ resources:
 #                              csi_resizer.go, snapshotter utils/util.go);
 #                              ceph-csi itself Gets the controller publish/
 #                              unpublish credentials from the CSI config
-#                              (rbd/controllerserver.go) and the KMS Secrets.
+#                              (rbd/controllerserver.go through
+#                              util/util.go GetControllerPublishSecrets) and
+#                              the KMS Secrets.
 #                              No list/watch caller exists: the Secret
 #                              informer in internal/util/k8s/secrets.go is
 #                              dead code.
@@ -193,16 +207,16 @@ patches:
         value: { apiGroups: [""], resources: [secrets], verbs: [get, list, watch] }
       - op: remove
         path: /rules/0
-  # cephfs: eight rules, its own order.
+  # cephfs: nine rules, its own order.
   - target:
       kind: ClusterRole
       name: ^(rook-ceph-cephfs|cephfs)-csi-ceph-com-nodeplugin-cr$
     patch: |-
       - op: test
-        path: /rules/7
+        path: /rules/8
         value: { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create] }
       - op: remove
-        path: /rules/7
+        path: /rules/8
       - op: test
         path: /rules/4
         value: { apiGroups: [""], resources: [serviceaccounts/token], verbs: [create] }
@@ -274,7 +288,7 @@ patches:
         value: { apiGroups: [""], resources: [secrets], verbs: [get, list, watch] }
       - op: remove
         path: /rules/0
-  # nfs: 16 rules; only its cluster-wide secrets get goes.
+  # nfs: 19 rules; only its cluster-wide secrets get goes.
   - target:
       kind: ClusterRole
       name: ^(rook-ceph-nfs|nfs)-csi-ceph-com-ctrlplugin-cr$

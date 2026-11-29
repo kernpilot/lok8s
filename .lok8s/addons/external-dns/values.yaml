@@ -24,7 +24,7 @@ provider:
   webhook:
     image:
       repository: docker.io/hetzner/external-dns-hetzner-webhook
-      tag: v0.3.3
+      tag: v0.5.1
     env:
       - name: HETZNER_TOKEN
         valueFrom:

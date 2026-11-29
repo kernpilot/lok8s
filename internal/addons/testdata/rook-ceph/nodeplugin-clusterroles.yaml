@@ -8,7 +8,7 @@
 # roles as whole objects; TestRookCephNodePluginFixtureMatchesChart re-renders
 # the chart (on CI, or LOK8S_ONLINE_TESTS=1) and fails on any drift from it.
 #
-# chart: ceph-csi-drivers 1.0.4
+# chart: ceph-csi-drivers 1.1.0
 #
 # Produced from two copies of internal/assets/lok8s/addons/rook-ceph, each
 # with the `patches:` block removed and drivers.{rbd,cephfs,nfs,nvmeof}.enabled
@@ -71,9 +71,15 @@ rules:
       - ''
     resources:
       - persistentvolumes
+    verbs:
+      - get
+  - apiGroups:
+      - ''
+    resources:
       - persistentvolumeclaims
     verbs:
       - get
+      - patch
   - apiGroups:
       - authentication.k8s.io
     resources:
@@ -240,6 +246,7 @@ rules:
       - persistentvolumeclaims
     verbs:
       - get
+      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -292,9 +299,15 @@ rules:
       - ''
     resources:
       - persistentvolumes
+    verbs:
+      - get
+  - apiGroups:
+      - ''
+    resources:
       - persistentvolumeclaims
     verbs:
       - get
+      - patch
   - apiGroups:
       - authentication.k8s.io
     resources:
@@ -449,3 +462,4 @@ rules:
       - persistentvolumeclaims
     verbs:
       - get
+      - patch

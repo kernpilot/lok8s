@@ -11,6 +11,8 @@
 #   - every version of the Rancher chart system-upgrade-controller in the
 #     charts.rancher.io index (103.0.0+up0.6.0 .. 110.0.0, 14 versions,
 #     each tarball checked against the index digest).
+# Extended on 2026-11-29 with manifests/*.yaml at the release tags v0.21.0
+# and v0.21.1: the same six names and roleRefs, no new one.
 #
 # TestSystemUpgradeControllerFixtureMatchesChart (on CI, or
 # LOK8S_ONLINE_TESTS=1) fetches the manifests of the controller version the
@@ -19,22 +21,22 @@
 names:
   - kind: ClusterRoleBinding
     name: system-upgrade
-    source: manifests v0.1.0 .. v0.13.2 (roleRef cluster-admin), v0.13.3 .. v0.20.2 (roleRef system-upgrade-controller)
+    source: manifests v0.1.0 .. v0.13.2 (roleRef cluster-admin), v0.13.3 .. v0.21.1 (roleRef system-upgrade-controller)
   - kind: RoleBinding
     name: system-upgrade
-    source: manifests v0.13.3 .. v0.20.2
+    source: manifests v0.13.3 .. v0.21.1
   - kind: ClusterRoleBinding
     name: system-upgrade-drainer
-    source: manifests v0.13.3 .. v0.20.2
+    source: manifests v0.13.3 .. v0.21.1
   - kind: ClusterRole
     name: system-upgrade-controller
-    source: manifests v0.13.3 .. v0.20.2
+    source: manifests v0.13.3 .. v0.21.1
   - kind: Role
     name: system-upgrade-controller
-    source: manifests v0.13.3 .. v0.20.2
+    source: manifests v0.13.3 .. v0.21.1
   - kind: ClusterRole
     name: system-upgrade-controller-drainer
-    source: manifests v0.13.3 .. v0.20.2
+    source: manifests v0.13.3 .. v0.21.1
   - kind: ClusterRoleBinding
     name: system-upgrade-controller
     source: chart 103.0.0+up0.6.0 .. 110.0.0 (roleRef cluster-admin)

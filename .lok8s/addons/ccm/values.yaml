@@ -16,6 +16,16 @@
 # UNREACHABLE from the pod netns → CrashLoopBackOff. So hostNetwork is forced on
 # via a kustomization patch (see kustomization.yaml) and dnsPolicy is set to
 # ClusterFirstWithHostNet so cluster DNS still resolves in the host netns.
+#
+# UPGRADE NOTE (CCM v1.39.1 and later; the image tag of the chart is v plus
+# the chart version, so the pin in chart.yaml is the CCM release): if a
+# Service sets load-balancer.hetzner.cloud/use-private-ip, the Load Balancer
+# targets the InternalIP of a Robot server. From v1.31.0 the CCM also kept the
+# ExternalIP target of that server. v1.39.1 removes these ExternalIP targets
+# at the first reconcile after the upgrade. Before the bump, make sure that
+# the InternalIP targets of the Robot servers are healthy, or these nodes get
+# no more traffic (upstream guide: docs/guides/robot/leftover-external-ip-
+# targets.md). A cluster without Robot credentials is not affected.
 networking:
   enabled: false
 # host netns → the link-local metadata service (169.254.169.254) is reachable.

@@ -9,12 +9,22 @@
 # CSIDriver exists, and every ceph PVC stays Pending. (Root-caused on the kubehz
 # pilot 2026-07-02; verified against ceph-csi-operator v1.0.1.)
 #
-# Version tracks the ceph-csi-operator subchart that rook-ceph @v1.20.6 installs
-# (1.0.4, per its Chart.lock) — keep drivers and operator in lockstep.
-# Default changes 1.0.1 → 1.0.4 that touch our render: only log-rotation
-# maxLogSize "10Gi" → "10G" (unit fix; logrotate sizes are SI). The cephfs/nfs
-# fsGroupPolicy default flip (None → File) does not reach us — both drivers are
-# disabled below, and rbd was "File" in both versions (render-diff verified).
+# Version tracks the ceph-csi-operator subchart that rook-ceph @v1.21.3 installs
+# (1.1.0, per the dependencies of its Chart.yaml). Keep drivers and operator in
+# lockstep. Changes 1.0.4 → 1.1.0 that touch our render are all in the plugin
+# ClusterRoles (fixtures in internal/addons/testdata/rook-ceph/):
+#   - node plugin: `persistentvolumeclaims` gains `patch` for rbd and cephfs (the
+#     csi-addons sidecar writes a health annotation on the PVC), and the cephfs
+#     role splits its PV + PVC rule in two, so it has nine rules;
+#   - controller plugin: `volumesnapshots` gains `update` (and `watch` for
+#     cephfs and nfs), and nfs gains three groupsnapshot rules (19 rules).
+# The namespaced plugin Roles and RoleBindings now carry the release
+# namespace, which kustomization.yaml sets anyway. The new value lists
+# (storageClasses, secrets, extraDeploy, ...) default to empty, and the one
+# default clientProfileReplications entry has no name, so its template renders
+# nothing. The operator release also sets podInfoOnMount on the CSIDriver,
+# which starts a Secret read on every RBD publish (kustomization.yaml, node
+# plugin section).
 apiVersion: khelm.mgoltzsche.github.com/v2
 kind: ChartRenderer
 metadata:
@@ -25,7 +35,7 @@ metadata:
 kubeVersion: "1.35.5"
 repository: https://ceph.github.io/ceph-csi-operator
 chart: ceph-csi-drivers
-version: 1.0.4
+version: 1.1.0
 values:
   drivers:
     # rbd only. The CSIDriver is named metadata.name VERBATIM (the operator's

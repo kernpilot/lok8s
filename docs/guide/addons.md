@@ -399,14 +399,14 @@ gives the pinned chart versions.
 | Addon | What it installs | Chart |
 |-------|-----------------|-------|
 | `cilium` | Cilium CNI | `cilium/cilium` v1.20.4 |
-| `metallb` | MetalLB L2 load balancer | `metallb/metallb` v0.16.1 |
+| `metallb` | MetalLB L2 load balancer | `metallb/metallb` v0.16.2 |
 | `cert-manager` | cert-manager controller + CRDs (Issuers, Certificates) | `jetstack/cert-manager` v1.21.3 |
-| `cert-manager-webhook-hetzner` | Hetzner DNS-01 ACME solver webhook. **Opt-in**: bootstrap *after* `cert-manager`. Only clusters that issue via Hetzner DNS-01 (e.g. Let's Encrypt on a public plane) need it; kind/dev clusters serving their Gateway from a `cert:` Secret skip it. | `cert-manager-webhook-hetzner` 0.7.0 |
-| `envoy-gateway` | Envoy Gateway controller **+ the upstream Gateway API CRD bundle**. See [upgrading in place](#envoy-gateway-upgrading-in-place) before you bump the pin | `envoyproxy/gateway-helm` v1.9.3 |
-| `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.21.1 |
-| `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.20.6, `ceph-csi-drivers` 1.0.4 |
+| `cert-manager-webhook-hetzner` | Hetzner DNS-01 ACME solver webhook. **Opt-in**: bootstrap *after* `cert-manager`. Only clusters that issue via Hetzner DNS-01 (e.g. Let's Encrypt on a public plane) need it; kind/dev clusters serving their Gateway from a `cert:` Secret skip it. | `cert-manager-webhook-hetzner` 0.9.1 |
+| `envoy-gateway` | Envoy Gateway controller **+ the upstream Gateway API CRD bundle**. See [upgrading in place](#envoy-gateway-upgrading-in-place) before you bump the pin | `envoyproxy/gateway-helm` v1.10.0 |
+| `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.24.0 |
+| `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.21.3, `ceph-csi-drivers` 1.1.0 |
 | `rook-ceph-csi-kms` | **Opt-in**, after `rook-ceph`: gives the CSI plugins back the API grants of the ceph-csi features that a cluster uses (a KMS type, `mounter: rbd-nbd`, block-volume metrics), one `values.kms` option per feature. No option stops the render; `all` renders the rules of earlier releases. See [rook-ceph](#rook-ceph) | local chart |
-| `redis-operator` | The OT-CONTAINER-KIT Redis operator + CRDs (`Redis`, `RedisReplication`, `RedisSentinel`, `RedisCluster`). It runs with [narrowed RBAC](#redis-operator), and nothing aggregates into the built-in `admin` role. The CRs go in a target | `ot-container-kit/redis-operator` 0.26.1 |
+| `redis-operator` | The OT-CONTAINER-KIT Redis operator + CRDs (`Redis`, `RedisReplication`, `RedisSentinel`, `RedisCluster`). It runs with [narrowed RBAC](#redis-operator), and nothing aggregates into the built-in `admin` role. The CRs go in a target | `ot-container-kit/redis-operator` 0.27.0 |
 | `redis-operator-chart-rbac` | **Opt-in, not recommended**, after `redis-operator`: binds the chart's broad ClusterRole rules to the operator again (without the aggregation). See [redis-operator](#redis-operator) | raw manifests |
 | `system-upgrade-controller` | Rancher's system-upgrade-controller. It runs [without cluster-admin](#system-upgrade-controller), with both images pinned by digest. The `Plan`s go in a target | `rancher/system-upgrade-controller` 110.0.0 |
 | `system-upgrade-controller-cluster-admin` | **Opt-in, not recommended**, after `system-upgrade-controller`: binds the controller to cluster-admin again. See [system-upgrade-controller](#system-upgrade-controller) | raw manifests |
@@ -445,6 +445,7 @@ cluster-wide change, not an image bump. The versions move together:
 | v1.8.3 | v1.5.1 | `mergeType` added; standard `ListenerSet`, experimental `XListenerSet` dropped |
 | v1.9.0 | v1.6.1 | `TCPRoute`/`UDPRoute`/`TLSRoute` gain `v1` **and move their storage version to it** |
 | v1.9.3 | v1.6.1 | the same bundle; read [upgrading to v1.9.3](#envoy-gateway-v1-9-3-hazards) first |
+| v1.10.0 | v1.6.1 | the same bundle; read [upgrading to v1.10.0](#envoy-gateway-v1-10-0-hazards) first |
 
 Before any jump that crosses a Gateway API minor, check that no CRD's
 `status.storedVersions` names a version the incoming bundle stops
@@ -658,6 +659,59 @@ details.
   next apply. The v1.9.3 controller also rejects such an issuer when it
   translates the policy, so the protected routes stop working as soon as
   the new controller runs.
+
+#### Upgrading to v1.10.0 {#envoy-gateway-v1-10-0-hazards}
+
+v1.10.0 ships the same Gateway API bundle as v1.9.x (v1.6.1), and each
+Envoy Gateway CRD serves and stores `v1alpha1` only, as in v1.9.3. Thus
+neither rollback block above applies between v1.10.0 and v1.9.x. A rollback
+removes the v1.10 fields from the CRDs, so an object that uses one loses
+it. The chart adds two optional values, `deployment.pod.initContainers` and
+`deployment.pod.extraContainers`, and moves the default proxy image. The
+other changes are in behaviour. The [Envoy Gateway v1.10.0 release
+notes](https://gateway.envoyproxy.io/news/releases/notes/v1.10.0/) have the
+details.
+
+- **The proxy image pairs with the Envoy Gateway minor.** The
+  [compatibility matrix](https://gateway.envoyproxy.io/news/releases/matrix/)
+  pairs v1.10 with Envoy `distroless-v1.40.x` and Kubernetes v1.34 to v1.37
+  (v1.9: `distroless-v1.39.x` and Kubernetes v1.33 to v1.36). The default
+  proxy image of v1.10.0, `distroless-v1.40.2`, has the patched CA bundle
+  ([envoy v1.40.2 release
+  notes](https://github.com/envoyproxy/envoy/releases/tag/v1.40.2)). If your
+  `EnvoyProxy` pins `distroless-v1.39.6` (the v1.9.3 item above), move the
+  pin to a `distroless-v1.40.x` tag in the same change, or remove it.
+- **Rate-limited responses carry `Retry-After`.** To keep the old
+  behaviour, set `spec.headers.disableRetryAfterHeader: true` in the
+  `ClientTrafficPolicy`.
+- **Admission refuses `0s` health check durations**: an active `interval`
+  or `timeout`, and a passive `interval` or `baseEjectionTime`. Fix such
+  values before the bump, or the next apply of the policy fails.
+- **Active HTTP health checks use the protocol of the backend**: HTTP/2 for
+  gRPC and `kubernetes.io/h2c` backends. If a health check endpoint serves
+  HTTP/1.1 only, set `healthCheck.active.http.protocol: HTTP1` in the
+  `BackendTrafficPolicy`.
+- **Cookie session persistence always sets `Path=/`**, and a generated
+  session name gets a hash suffix. A route with a generated session name
+  loses its affinity once. Rules on the same host need distinct
+  `sessionName` values.
+- **A JWT provider that a `SecurityPolicy` names must exist.** If its
+  `authorization` rules name a provider that `jwt.providers` does not
+  define, the policy is refused (`Accepted: False`) and its routes answer
+  500. For a policy with `mergeType`, such as [`sso-gate`](#sso-gate), the
+  provider can come from the parent policy that it merges into.
+- **Deprecated fields go in v1.11**: `targetRef` on the policies,
+  `backendRef` on backend clusters, and the other fields that the release
+  notes list. An object that uses one gets a `DeprecatedField` warning in
+  its status. `sso-gate` uses `targetSelectors`.
+- **An invalid telemetry field no longer rejects the whole `EnvoyProxy`.**
+  Envoy Gateway ignores the field and sets a `Warning` condition, and the
+  Gateway stays accepted. Read the `EnvoyProxy` status after a change.
+- **`EnvoyProxy` patches are gated by a runtime flag.** The new flag
+  `EnvoyProxyPatch` is on by default. Envoy Gateway applies the `patch`
+  fields of an `EnvoyProxy` with the rights of its own ServiceAccount. On a
+  cluster where tenants write their own `EnvoyProxy`, turn the flag off
+  (`runtimeFlags.disabled` in the `EnvoyGateway` configuration).
 
 ### sso-gate — OIDC login in front of any service {#sso-gate}
 
@@ -935,7 +989,7 @@ runs on every node, control planes included. Its ClusterRole is therefore
 what an attacker holds after a takeover of any one node.
 
 The upstream `ceph-csi-drivers` chart grants that role ten rules (RBD and
-NVMe-oF) or eight (CephFS). Five of them serve volume encryption with an
+NVMe-oF) or nine (CephFS). Five of them serve volume encryption with an
 external KMS, and the addon removes them:
 
 | Rule | What ceph-csi uses it for |
@@ -949,10 +1003,12 @@ external KMS, and the addon removes them:
 A plain, unencrypted RBD or CephFS mount uses none of them: kubelet passes
 the Ceph user credentials to the plugin inside the CSI request. The
 remaining rules (`nodes` get, `persistentvolumes` and `volumeattachments`
-get/list, `persistentvolumeclaims` get, `events`) stay. The plugin reads
-them on every start, and none of them returns a credential.
+get/list, `persistentvolumeclaims` get, `events`) stay. RBD and CephFS also
+keep `persistentvolumeclaims` patch: the csi-addons sidecar writes a health
+annotation on the PVC. The plugin and its sidecars use these rules, and
+none of them returns a credential.
 
-One exception is not about encryption. `NodeGetVolumeStats` on a
+Two exceptions are not about encryption. `NodeGetVolumeStats` on a
 `volumeMode: Block` RBD volume reads the controller-publish Secret to
 report the used bytes (ceph-csi `internal/rbd/nodeserver.go`,
 `blockNodeGetVolumeStats`).
@@ -961,6 +1017,17 @@ With the narrowed role that read fails on the volume **stats** of block
 volumes, not on their mount. Kubelet logs the error and the volume keeps
 working. A cluster that needs usage metrics for block volumes bootstraps
 `rook-ceph-csi-kms` with `kms: [block-volume-stats]` (below).
+
+The second exception is the cgroup v2 QoS of `NodePublishVolume` on an RBD
+volume (`getNodePublishCredentials` in the same file). When the request
+carries no secret, ceph-csi reads the node-publish Secret of the
+`ClientProfile` to open the image. The ceph-csi-operator sets
+`podInfoOnMount` on the `CSIDriver`, and Rook writes `rook-csi-rbd-node` as
+that Secret. So every publish of an RBD volume makes this read. With the
+narrowed role it fails: the node plugin logs `failed to get NodePublish
+credentials for cgroup QoS, skipping`, no QoS limit applies, and the mount
+goes on. No `rook-ceph-csi-kms` option is for this call. Its `rbd-nbd`
+option grants the same rule (`secrets` get on `rook-csi-rbd-node`).
 
 The removal is a guarded JSON patch in the addon's `kustomization.yaml`.
 A `test` on the complete rule precedes each `remove`. A chart bump that
@@ -1009,12 +1076,36 @@ does not prune. After the migration delete that `Driver` and its RBAC, or
 narrow the old role by hand with the same patch.
 :::
 
+::: warning Upgrade note: from Rook v1.20 to v1.21
+- The ClusterRole `rook-ceph-global` of the Rook operator gains `patch` on
+  pods, nodes, Secrets and ConfigMaps in every namespace, and on the Rook
+  CRs (Rook now patches its finalizers). The addon does not narrow the Rook
+  operator.
+- The ceph-csi-operator now sets `podInfoOnMount: true` on the
+  `CSIDriver`. From then on every RBD publish makes the Secret read of the
+  cgroup QoS (above), and the node plugin logs one warning for each publish.
+- The Rook chart renders `ROOK_CREATE_CSI_OPERATOR_RESOURCES` into its
+  operator ConfigMap from a value that its own `values.yaml` does not
+  define. The addon sets `csi.createCsiOperatorResources: true`. A copy of
+  the addon that sets `false` gets no `CephConnection` and no
+  `ClientProfile` from Rook, and a new cluster provisions no ceph volume.
+- Rook v1.21 supports Kubernetes v1.32 through v1.37.
+- Rook now requires Ceph msgr2 by default, and msgr2 needs Linux kernel
+  5.11 or later. For an older kernel, set
+  `network.connections.requireMsgr2: false` in the `CephCluster` before
+  the bump (the cluster supplies it, not the addon). The bump itself does
+  not break such a node: existing mounts keep msgr1 until a remount, and
+  the mons require msgr2 only after a mon failover.
+- Rook no longer creates the `.nfs` pool. A new NFS install must define a
+  `CephBlockPool` for it. A cluster that already has the pool keeps it.
+:::
+
 #### The controller plugin
 
 The CSI **controller plugin** (ceph-csi plus the external-provisioner,
 -attacher, -resizer and -snapshotter sidecars) gets the chart's full
 upstream ClusterRole as well: 29 rules for RBD and NVMe-oF, 27 for CephFS,
-16 for NFS. The addon removes four of them:
+19 for NFS. The addon removes four of them:
 
 | Rule | What uses it |
 |---|---|
@@ -1038,6 +1129,13 @@ ServiceAccount of every driver under both names it can have. The node
 secrets (`rook-csi-<type>-node`) stay out: kubelet reads them, not this
 plugin. A `VolumeGroupSnapshotClass` or `VolumeReplicationClass` that
 names another secret needs its own grant the same way.
+
+Rook writes a provisioner secret into the `ClientProfile` too, and from
+v1.21 it takes the Secret in the CephCluster namespace that carries the
+annotation `csi.rook.io/RBDProvisionerSecret` (or
+`csi.rook.io/CephFSProvisionerSecret`) set to `"true"`, if one exists. The
+import script for an external cluster with restricted auth sets these
+annotations. Such a Secret has another name: give it a grant as below.
 
 ::: warning StorageClasses with their own secret
 A StorageClass whose controller-side secret has another name, or lives
@@ -1144,7 +1242,7 @@ spec:
 ```
 
 Each option renders only the rules that its feature calls in ceph-csi
-v3.17.0 (the plugin image of ceph-csi-operator v1.0.4), and binds them only
+v3.18.1 (the plugin image of ceph-csi-operator v1.1.0), and binds them only
 to the plugin that makes the call. The addon is a local chart:
 `chart/templates/rbac.yaml` names the upstream call site of each rule. Two
 options render the union of their objects.
@@ -1187,8 +1285,9 @@ Why two kinds of role:
   the ceph-csi default fixes its name, so the rule names it too
   (`resourceNames`). A KMS configuration that sets another Secret name
   (`KMS_SECRET_NAME`, `AZURE_CERT_SECRET_NAME`, `KMIP_SECRET_NAME`,
-  `IBM_KP_SECRET_NAME`), or a StorageClass with another node-stage Secret,
-  needs a Role of its own in a target.
+  `IBM_KP_SECRET_NAME`), a StorageClass with another node-stage Secret, or
+  a provisioner Secret that Rook takes by its annotation (above), needs a
+  Role of its own in a target.
 - **A ClusterRole** when the object is in the namespace of the PVC (the
   tenant). The plugin gets that namespace from each volume request, so a
   Role in one namespace cannot cover it. The ClusterRole has no `list` and
@@ -1655,9 +1754,9 @@ After the opt-out, `lo doctor` reports the binding as
 #### Images
 
 `values.yaml` pins both images by digest: the controller
-(`rancher/system-upgrade-controller:v0.20.1@sha256:…`) and the kubectl
+(`rancher/system-upgrade-controller:v0.21.1@sha256:…`) and the kubectl
 image of the cordon and drain containers
-(`rancher/kuberlr-kubectl:v8.1.1@sha256:…`). The container runtime pulls by
+(`rancher/kuberlr-kubectl:v8.2.3@sha256:…`). The container runtime pulls by
 the digest, so a re-pushed tag changes nothing. A mirror that you set
 through `global.cattle.systemDefaultRegistry` must keep the digests. On a
 bump, change the tag and the digest together, then refresh the render
@@ -1669,17 +1768,22 @@ here.
 
 #### Kubernetes versions
 
-The pinned kubectl image serves Kubernetes 1.33 to 1.37 only. It bundles
-kubectl v1.34.8, v1.35.5 and v1.36.1, its binary downloads are off, and
-kuberlr accepts one minor of skew. On another minor, a Plan with cordon or
-drain fails at once in its drain container, with `kuberlr: ensure compatible
-kubectl available: the right kubectl is missing`. The Job retries and the
-Plan never completes. A Plan without cordon and drain is not affected.
+The pinned kubectl image serves Kubernetes 1.33 to 1.37. It bundles
+kubectl 1.34, 1.35 and 1.36, its binary downloads are off, and kuberlr
+picks a kubectl within one minor of the API server. On another minor,
+kuberlr runs the newest kubectl of the image (kubectl 1.36), because the
+image sets `UseLatestIfNoCompatible = true` in its `kuberlr.conf`. That
+kubectl is outside the [kubectl version skew
+policy](https://kubernetes.io/releases/version-skew-policy/#kubectl), so
+the cordon and the drain run untested against your API server. (Up to
+kuberlr-kubectl v8.1.1, the drain container failed instead, with `kuberlr:
+ensure compatible kubectl available: the right kubectl is missing`.) A Plan
+without cordon and drain is not affected.
 
 When `spec.bootstrap` has `system-upgrade-controller` as an entry name, `lo
 doctor` and `lo lint` compare `spec.kubernetes.version` with the range:
 
-- A minor outside the range gets a warning in both commands: `system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.33 to 1.37, not 1.31, so a Plan with cordon or drain fails: set spec.kubernetes.version to a version from 1.33 to 1.37, or use a Plan without cordon or drain`.
+- A minor outside the range gets a warning in both commands: `system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.33 to 1.37, not 1.31, so a Plan with cordon or drain runs the newest kubectl of the image, outside the kubectl version skew policy: set spec.kubernetes.version to a version from 1.33 to 1.37, or use a Plan without cordon or drain`.
 - In the range, `lo doctor` prints a check mark line.
 - A Lo cluster without a version runs the default node image of the
   installed kind (`v1.36.1` with the pinned kind `v0.32.0`), which is in
@@ -1697,19 +1801,22 @@ the range does not.
 ### redis-operator: narrowed RBAC, no aggregation into admin {#redis-operator}
 
 The `redis-operator` addon installs the OT-CONTAINER-KIT Redis operator
-(chart 0.26.1, operator v0.26.0). The chart binds the operator's
+(chart 0.27.0, operator v0.27.0). The chart binds the operator's
 ServiceAccount (`redis-operator/redis-operator`) to its ClusterRole
-`redis-operator`. That ClusterRole has two problems:
+`redis-operator`. That ClusterRole grants create, delete, get, list, patch,
+update and watch on namespaces, Secrets, ConfigMaps, pods, `pods/exec`,
+Services, PVCs and events in every namespace, and get on every non-resource
+URL. The operator calls much less (see below).
 
-- It grants create, delete, get, list, patch, update and watch on
-  namespaces, Secrets, ConfigMaps, pods, `pods/exec`, Services, PVCs and
-  events in every namespace, and get on every non-resource URL. The
-  operator calls much less (see below).
-- It carries the label `rbac.authorization.k8s.io/aggregate-to-admin`.
-  Kubernetes then copies all of its rules into the built-in ClusterRole
-  `admin`. Every subject with a RoleBinding to `admin` in a namespace can
-  then delete that namespace and read and write the Secrets there through
-  the copied rules.
+Up to chart 0.26.1, the ClusterRole also carried the label
+`rbac.authorization.k8s.io/aggregate-to-admin`. Kubernetes then copied all
+of its rules into the built-in ClusterRole `admin`, and every subject with a
+RoleBinding to `admin` in a namespace could delete that namespace and read
+and write the Secrets there. Chart 0.27.0 drops that label. Instead, its
+value `rbac.aggregate` (on by default) renders the ClusterRoles
+`redis-operator-view` and `redis-operator-edit`, which copy the rights on
+the Redis CRs into `view`, `edit` and `admin`. The addon's `values.yaml`
+sets `rbac.aggregate: false`, so the render has neither role.
 
 The addon deletes the chart's ClusterRole and ClusterRoleBinding from its
 render and binds three roles instead (`rbac.yaml`). No object of the addon
@@ -1875,7 +1982,8 @@ A modified copy takes `rbac.yaml` and the `patches:` block by hand.
 
 The bootstrap applies without prune. A cluster that ran an earlier version
 of the addon keeps `ClusterRole/redis-operator` (with the label
-`aggregate-to-admin`) and `ClusterRoleBinding/redis-operator`. The operator
+`aggregate-to-admin` of chart 0.26.1 and earlier) and
+`ClusterRoleBinding/redis-operator`. The operator
 keeps its broad rules through them, and `admin` keeps the copied rules.
 Apply the bootstrap first (`lo up`, `lo provision` or `lo bootstrap`): it
 adds the three new bindings. Then delete the old objects and check the far
@@ -2005,7 +2113,7 @@ operator then loses its access and handles no CR until they arrive.
 The opt-in addon `redis-operator-chart-rbac` binds the rules of the
 chart's ClusterRole to the operator again, under the name
 `lok8s-redis-operator-chart-rbac`. It does not restore the label
-`aggregate-to-admin`:
+`aggregate-to-admin` or the aggregated roles of the chart:
 
 ```yaml
 spec:
@@ -2040,7 +2148,7 @@ that. Give them a ClusterRole in a target with only the
 
 ### external-dns: the RBAC follows `sources` {#external-dns}
 
-The `external-dns` addon installs ExternalDNS (chart 1.21.1) with the
+The `external-dns` addon installs ExternalDNS (chart 1.24.0) with the
 Hetzner DNS webhook as a sidecar. It enables five sources:
 `gateway-httproute`, `gateway-grpcroute`, `gateway-tlsroute`,
 `gateway-tcproute` and `gateway-udproute`.
@@ -2083,6 +2191,48 @@ pinned chart for the addon as shipped and for the list above. It fails when
 `extraArgs` enables a source, and when the `service` source does not give
 the EndpointSlice rule. On CI it renders the chart and fails when the chart
 renders other rules than the fixtures.
+
+#### Upgrading from chart 1.21.1 {#external-dns-upgrading}
+
+Chart 1.24.0 runs ExternalDNS v0.24.0, and the webhook moves from v0.3.3 to
+v0.5.1. The addon runs with `policy: sync`, so a record that ExternalDNS no
+longer finds gets deleted. Read these changes before you bump:
+
+- From ExternalDNS v0.22.0, annotations use the prefix
+  `external-dns.kubernetes.io/` only. An annotation with the old prefix
+  `external-dns.alpha.kubernetes.io/` (for example `.../hostname` or
+  `.../target`) has no effect, and with `policy: sync` its records get
+  deleted. Rename such annotations before the bump. If you cannot, add
+  `--annotation-prefix=external-dns.alpha.kubernetes.io/` to `extraArgs`.
+  To move the annotations one at a time, add
+  `--enable-legacy-annotation-prefix` (from ExternalDNS v0.23.0) instead:
+  ExternalDNS then reads both prefixes, and on a conflict the new prefix
+  wins. It is a migration aid that a later release removes, so remove it
+  when no resource has the old prefix.
+  Inline `extraArgs` replace the list of the addon, so copy its two
+  arguments too. The release notes recommend a first run with
+  `--dry-run=true`.
+- From chart 1.22.0, `policy` has no default. The addon sets it.
+- `gateway-tlsroute` reads TLSRoute `v1` (from ExternalDNS v0.22.0), and
+  `gateway-tcproute` reads TCPRoute `v1` (from v0.24.0, which needs the
+  Gateway API CRDs v1.6.0 or later). The `envoy-gateway` addon installs
+  Gateway API v1.6.1 from its v1.9.0 on, which serves both. Bump
+  `envoy-gateway` first if a cluster still runs an older bundle.
+- For `gateway-httproute`, a hostname from an annotation or from an FQDN
+  template no longer adds the hostname of the listener (v0.24.0). With
+  `policy: sync`, the records of the listener hostname that earlier
+  versions made get deleted.
+- From webhook v0.3.4, the webhook adds the trailing dot to every CNAME
+  target. A relative target (`nginx` for `nginx.example.com`) is now read
+  as a fully qualified name. Write the full name with a trailing dot, or
+  set `ALLOW_RELATIVE_CNAME_TARGETS=t` on the webhook.
+- From ExternalDNS v0.23.0 and webhook v0.5.0, a webhook request body has a
+  limit of 32 MiB. To manage more records in one request, raise
+  `--webhook-provider-max-body-size` on ExternalDNS and
+  `WEBHOOK_MAX_BODY_SIZE` on the webhook together.
+- Chart 1.24.0 gives the webhook container a restricted security context by
+  default: no privilege escalation, no capabilities and a read-only root
+  filesystem.
 
 ## Writing a custom addon
 

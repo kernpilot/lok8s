@@ -13,7 +13,7 @@
 # LOK8S_ONLINE_TESTS=1) and fails on any drift from this file, roleRef and
 # labels included.
 #
-# chart: rook-ceph v1.20.6
+# chart: rook-ceph v1.21.3
 #
 # Produced from the same renders as nodeplugin-clusterroles.yaml (see its
 # header), taking every ClusterRoleBinding whose subjects name the

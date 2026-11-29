@@ -44,8 +44,8 @@ data:
   SYSTEM_UPGRADE_JOB_ACTIVE_DEADLINE_SECONDS: "900"
   SYSTEM_UPGRADE_JOB_BACKOFF_LIMIT: "99"
   SYSTEM_UPGRADE_JOB_IMAGE_PULL_POLICY: IfNotPresent
-  SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE: rancher/kuberlr-kubectl:v8.1.1@sha256:74ab36f893ba6c698c709cf53c37bc86e4b4857a96d0d22a1eb28e9be329f8df
-  SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE_WINDOWS: rancher/kuberlr-kubectl:v8.1.1@sha256:74ab36f893ba6c698c709cf53c37bc86e4b4857a96d0d22a1eb28e9be329f8df
+  SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE: rancher/kuberlr-kubectl:v8.2.3@sha256:58536e8b7e2e8d46beb9469cd414fd6c0c01c460353b2c2d18461821c7e55d78
+  SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE_WINDOWS: rancher/kuberlr-kubectl:v8.2.3@sha256:58536e8b7e2e8d46beb9469cd414fd6c0c01c460353b2c2d18461821c7e55d78
   SYSTEM_UPGRADE_JOB_PRIVILEGED: "true"
   SYSTEM_UPGRADE_JOB_TTL_SECONDS_AFTER_FINISH: "900"
   SYSTEM_UPGRADE_PLAN_POLLING_INTERVAL: 15m
@@ -122,7 +122,7 @@ spec:
           envFrom:
             - configMapRef:
                 name: system-upgrade-controller-config
-          image: rancher/system-upgrade-controller:v0.20.1@sha256:aaf4dbf640579a6abfa6390aab927ee664f06814e33c371e69df9dd451ca153a
+          image: rancher/system-upgrade-controller:v0.21.1@sha256:14636476f2801b9b6556dd4942f3e2371e8ac9e2b33986d5a59b742bc35f5152
           imagePullPolicy: IfNotPresent
           name: system-upgrade-controller
           securityContext:

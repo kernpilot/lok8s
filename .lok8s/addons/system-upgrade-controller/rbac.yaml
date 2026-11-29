@@ -2,15 +2,15 @@
 # cluster-admin (the kustomization deletes that binding from the render).
 #
 # Every rule names the call that needs it. The sources are
-# rancher/system-upgrade-controller v0.20.1 (commit f1362a3) and the
+# rancher/system-upgrade-controller v0.21.1 (commit c7c1846) and the
 # libraries it calls at the versions in its go.mod: rancher/wrangler
-# v3.7.0-rc.1, rancher/lasso v0.2.9 and k8s.io/client-go v0.36.0. The cordon
+# v3.8.0-rc.3, rancher/lasso v0.2.10 and k8s.io/client-go v0.37.2. The cordon
 # and drain rules come from k8s.io/kubectl (pkg/drain, v0.36.2).
 # internal/addons/suc_rbac_test.go holds the same list of calls, written by
 # hand from that source, and fails when a rule grants more or less than
 # they need.
 #
-# The controller also reads API discovery (wrangler apply.go:166,
+# The controller also reads API discovery (wrangler apply.go:174,
 # ServerResourcesForGroupVersion). No rule here grants it: the default
 # ClusterRoleBinding system:discovery gives it to every authenticated user.
 #
@@ -65,14 +65,14 @@ rules:
     resourceNames: [kube-system]
     verbs: [get]
   # The node cache selects the nodes of a Plan (handle_core.go:16;
-  # upgrade/plan/plan.go:174,190). When a Job completes, the controller
+  # upgrade/plan/plan.go:177,193). When a Job completes, the controller
   # writes the Plan label on the node and clears spec.unschedulable
-  # (handle_batch.go:139). RBAC cannot limit the update to those fields.
+  # (handle_batch.go:143). RBAC cannot limit the update to those fields.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [list, watch, update]
   # The Plan handler applies its Jobs with an owner and without a lister
-  # namespace (handle_upgrade.go:114; the generated
+  # namespace (handle_upgrade.go:118; the generated
   # controllers/upgrade.cattle.io/v1/plan.go:156,176). wrangler then lists
   # the Jobs with the set's label selector in ALL namespaces
   # (desiredset_process.go:360-369,461). The grant has no selector: a
@@ -103,7 +103,7 @@ metadata:
   namespace: cattle-system
 rules:
   # The Plan cache (controller.go:110), the Plan read when a Job changes
-  # (handle_batch.go:54), and the Plan status (handle_batch.go:98; the
+  # (handle_batch.go:58), and the Plan status (handle_batch.go:102; the
   # generated controllers/upgrade.cattle.io/v1/plan.go:121). The controller
   # never writes a Plan's spec.
   - apiGroups: [upgrade.cattle.io]
@@ -112,20 +112,20 @@ rules:
   - apiGroups: [upgrade.cattle.io]
     resources: [plans/status]
     verbs: [update]
-  # The Job cache (controller.go:103, handle_batch.go:30; its list comes
+  # The Job cache (controller.go:103, handle_batch.go:34; its list comes
   # from the ClusterRole). wrangler apply creates, reads back and patches
   # the Jobs (desiredset_crud.go:43,50; desiredset_process.go:189) and
   # deletes one to replace it (desiredset_crud.go:68). The Job handler
-  # deletes finished and stale Jobs (handle_batch.go:180). A Job can carry
+  # deletes finished and stale Jobs (handle_batch.go:183). A Job can carry
   # any pod template and any ServiceAccount of this namespace.
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [get, watch, create, patch, delete]
   # The Secret cache in cattle-system. It is needed for every Plan, not only
   # for a Plan with spec.secrets: the controller registers the cache always
-  # (handle_core.go:42, handle_upgrade.go:25) and handles no Plan until every
+  # (handle_core.go:42, handle_upgrade.go:32) and handles no Plan until every
   # cache has synced (wrangler generic/factory.go:110-114). The controller
-  # reads a Plan's Secrets from this cache only (upgrade/plan/plan.go:62,256),
+  # reads a Plan's Secrets from this cache only (upgrade/plan/plan.go:65,259),
   # never with a get. The Job pods mount them through kubelet. list and
   # watch return the content of every Secret in this namespace.
   - apiGroups: [""]
@@ -143,7 +143,7 @@ rules:
     resourceNames: [system-upgrade-controller]
     verbs: [get, update]
   # Events on Plans. The recorder creates or patches them
-  # (controller.go:124; client-go record/event.go:334,340).
+  # (controller.go:124; client-go record/event.go:340,346).
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
@@ -163,7 +163,7 @@ subjects:
     namespace: cattle-system
 ---
 # Events on the node (controller.go:168-175). A Node has no namespace, so
-# the recorder writes them to `default` (client-go record/event.go:491).
+# the recorder writes them to `default` (client-go record/event.go:497).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

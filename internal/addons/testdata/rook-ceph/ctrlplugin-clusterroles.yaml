@@ -8,7 +8,7 @@
 # roles as whole objects; TestRookCephFixturesMatchChart re-renders the chart
 # (on CI, or LOK8S_ONLINE_TESTS=1) and fails on any drift from it.
 #
-# chart: ceph-csi-drivers 1.0.4
+# chart: ceph-csi-drivers 1.1.0
 #
 # Produced exactly like nodeplugin-clusterroles.yaml (see its header), taking
 # every *-ctrlplugin-cr ClusterRole instead. Refresh both files together on
@@ -117,6 +117,8 @@ rules:
     verbs:
       - get
       - list
+      - watch
+      - update
   - apiGroups:
       - snapshot.storage.k8s.io
     resources:
@@ -344,6 +346,8 @@ rules:
     verbs:
       - get
       - list
+      - watch
+      - update
   - apiGroups:
       - ''
     resources:
@@ -373,6 +377,31 @@ rules:
       - get
       - list
       - watch
+  - apiGroups:
+      - groupsnapshot.storage.k8s.io
+    resources:
+      - volumegroupsnapshotclasses
+    verbs:
+      - get
+      - list
+      - watch
+  - apiGroups:
+      - groupsnapshot.storage.k8s.io
+    resources:
+      - volumegroupsnapshotcontents
+    verbs:
+      - get
+      - list
+      - watch
+      - update
+      - patch
+  - apiGroups:
+      - groupsnapshot.storage.k8s.io
+    resources:
+      - volumegroupsnapshotcontents/status
+    verbs:
+      - update
+      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -471,6 +500,7 @@ rules:
       - get
       - list
       - watch
+      - update
   - apiGroups:
       - snapshot.storage.k8s.io
     resources:
@@ -705,6 +735,7 @@ rules:
       - get
       - list
       - watch
+      - update
   - apiGroups:
       - snapshot.storage.k8s.io
     resources:
@@ -945,6 +976,8 @@ rules:
     verbs:
       - get
       - list
+      - watch
+      - update
   - apiGroups:
       - snapshot.storage.k8s.io
     resources:
@@ -1158,6 +1191,7 @@ rules:
       - get
       - list
       - watch
+      - update
   - apiGroups:
       - snapshot.storage.k8s.io
     resources:
@@ -1392,6 +1426,7 @@ rules:
       - get
       - list
       - watch
+      - update
   - apiGroups:
       - snapshot.storage.k8s.io
     resources:

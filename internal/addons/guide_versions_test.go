@@ -132,8 +132,15 @@ type notPin struct {
 // docsNotPins are the mentions in docs/ that do not restate the pin. Each
 // entry must still cover a mention, so a stale entry fails.
 var docsNotPins = []notPin{
-	{guideAddons, "| v1.9.3 | v1.6.1 |", "a row of the release history of envoy-gateway", false},
-	{guideAddons, "#### Upgrading to v1.9.3 {#envoy-gateway-v1-9-3-hazards}", "the upgrade notes of the envoy-gateway v1.9.3 release", true},
+	{guideAddons, "| v1.10.0 | v1.6.1 |", "a row of the release history of envoy-gateway", false},
+	{guideAddons, "Chart 0.27.0 drops that label.", "the redis-operator chart release that changed its aggregation", false},
+	{guideAddons, "#### Upgrading from chart 1.21.1 {#external-dns-upgrading}", "the upgrade notes of the external-dns chart and its webhook", true},
+	// The kustomize API has the version of the system-upgrade-controller
+	// image pin.
+	{"guide/toolchain.md", "the kustomize API the `lo-full` build links (`v0.21.1`)", "the kustomize API version, not the controller image", false},
+	{"reference/go-migration.md", "(`v0.21.1`, what lo-full links)", "the kustomize API version, not the controller image", false},
+	{"reference/go-migration.md", "`api v0.21.1` + `kyaml v0.21.1`", "the kustomize module versions, not the controller image", false},
+	{guideAddons, "#### Upgrading to v1.10.0 {#envoy-gateway-v1-10-0-hazards}", "the upgrade notes of the envoy-gateway v1.10.0 release", true},
 }
 
 // chartPin is one ChartRenderer document of an addon: the chart (a name, or

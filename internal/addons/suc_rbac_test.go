@@ -5,14 +5,14 @@ package addons
 // the digest pins of the two images.
 //
 // The RBAC check is static. sucCalls is an inventory of the Kubernetes API
-// requests of the controller (system-upgrade-controller v0.20.1 and the
+// requests of the controller (system-upgrade-controller v0.21.1 and the
 // libraries it calls) and of the cordon and drain containers of a Plan's
 // Job (kubectl pkg/drain). It is written by hand from that source, each
 // entry with its file:line. It is not a runtime proof: a request that the
 // inventory misses is missed here too. A bump of the controller starts
 // with a new read of the source.
 //
-// The inventory leaves out API discovery (wrangler apply.go:166,
+// The inventory leaves out API discovery (wrangler apply.go:174,
 // ServerResourcesForGroupVersion). The addon grants no rule for it: the
 // default ClusterRoleBinding system:discovery gives it to every
 // authenticated user. A cluster that removes that binding breaks the
@@ -93,10 +93,12 @@ const (
 	sucByDrainNoEvict = "spec.drain.disableEviction"
 )
 
-// sucCalls: SUC = rancher/system-upgrade-controller v0.20.1 (f1362a3),
-// wrangler = rancher/wrangler v3.7.0-rc.1, client-go = k8s.io/client-go
-// v0.36.0, kubectl = k8s.io/kubectl v0.36.2. A cache (informer) makes a
-// list and a watch request. Against an apiserver that serves watch-list
+// sucCalls: SUC = rancher/system-upgrade-controller v0.21.1 (c7c1846),
+// wrangler = rancher/wrangler v3.8.0-rc.3, client-go = k8s.io/client-go
+// v0.37.2, kubectl = k8s.io/kubectl v0.36.2 (the newest kubectl minor of
+// the kubectl image). SUC v0.21.1 makes the same API requests as v0.20.1:
+// each entry below was checked against the new tags. A cache (informer)
+// makes a list and a watch request. Against an apiserver that serves watch-list
 // (1.35 does) it makes one watch with sendInitialEvents and falls back to
 // list and watch when that fails, so the rules keep both verbs. A read from
 // the cache makes no request.
@@ -111,29 +113,29 @@ var sucCalls = []rbacCall{
 	// The node cache, and the Plan label written after a completed Job.
 	{sucByController, "", "nodes", "list", rbacAtCluster, rbacAnyName, "SUC pkg/upgrade/handle_core.go:16"},
 	{sucByController, "", "nodes", "watch", rbacAtCluster, rbacAnyName, "SUC pkg/upgrade/handle_core.go:16"},
-	{sucByController, "", "nodes", "update", rbacAtCluster, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:139"},
+	{sucByController, "", "nodes", "update", rbacAtCluster, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:143"},
 	// The Plan's Jobs. wrangler apply lists them in all namespaces: an
-	// owner and no lister namespace (SUC handle_upgrade.go:114).
+	// owner and no lister namespace (SUC handle_upgrade.go:118).
 	{sucByController, "batch", "jobs", "list", rbacAtCluster, rbacAnyName, "wrangler pkg/apply/desiredset_process.go:362,461"},
-	{sucByController, "batch", "jobs", "list", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:30 (cache, controller.go:103)"},
-	{sucByController, "batch", "jobs", "watch", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:30 (cache, controller.go:103)"},
+	{sucByController, "batch", "jobs", "list", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:34 (cache, controller.go:103)"},
+	{sucByController, "batch", "jobs", "watch", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:34 (cache, controller.go:103)"},
 	{sucByController, "batch", "jobs", "create", rbacAtCtrlNS, rbacAnyName, "wrangler pkg/apply/desiredset_crud.go:43"},
 	{sucByController, "batch", "jobs", "get", rbacAtCtrlNS, rbacAnyName, "wrangler pkg/apply/desiredset_crud.go:50"},
 	{sucByController, "batch", "jobs", "patch", rbacAtCtrlNS, rbacAnyName, "wrangler pkg/apply/desiredset_process.go:189"},
-	{sucByController, "batch", "jobs", "delete", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:180; wrangler pkg/apply/desiredset_crud.go:68"},
+	{sucByController, "batch", "jobs", "delete", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:183; wrangler pkg/apply/desiredset_crud.go:68"},
 	// The Plans and their status.
 	{sucByController, "upgrade.cattle.io", "plans", "list", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/controller.go:110 (cache)"},
 	{sucByController, "upgrade.cattle.io", "plans", "watch", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/controller.go:110 (cache)"},
-	{sucByController, "upgrade.cattle.io", "plans", "get", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:54"},
-	{sucByController, "upgrade.cattle.io", "plans/status", "update", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:98; generated controllers/upgrade.cattle.io/v1/plan.go:121"},
-	// The Secret cache. Reads go to the cache only (SUC pkg/upgrade/plan/plan.go:62,256).
-	{sucByController, "", "secrets", "list", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_core.go:42, handle_upgrade.go:25"},
-	{sucByController, "", "secrets", "watch", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_core.go:42, handle_upgrade.go:25"},
+	{sucByController, "upgrade.cattle.io", "plans", "get", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:58"},
+	{sucByController, "upgrade.cattle.io", "plans/status", "update", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_batch.go:102; generated controllers/upgrade.cattle.io/v1/plan.go:121"},
+	// The Secret cache. Reads go to the cache only (SUC pkg/upgrade/plan/plan.go:65,259).
+	{sucByController, "", "secrets", "list", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_core.go:42, handle_upgrade.go:32"},
+	{sucByController, "", "secrets", "watch", rbacAtCtrlNS, rbacAnyName, "SUC pkg/upgrade/handle_core.go:42, handle_upgrade.go:32"},
 	// Events: on Plans in the controller's namespace, on the node in default.
-	{sucByController, "", "events", "create", rbacAtCtrlNS, rbacAnyName, "SUC controller.go:124; client-go tools/record/event.go:340"},
-	{sucByController, "", "events", "patch", rbacAtCtrlNS, rbacAnyName, "SUC controller.go:124; client-go tools/record/event.go:334"},
-	{sucByController, "", "events", "create", sucEventsNS, rbacAnyName, "SUC controller.go:171; client-go tools/record/event.go:340,491"},
-	{sucByController, "", "events", "patch", sucEventsNS, rbacAnyName, "SUC controller.go:171; client-go tools/record/event.go:334,491"},
+	{sucByController, "", "events", "create", rbacAtCtrlNS, rbacAnyName, "SUC controller.go:124; client-go tools/record/event.go:346"},
+	{sucByController, "", "events", "patch", rbacAtCtrlNS, rbacAnyName, "SUC controller.go:124; client-go tools/record/event.go:340"},
+	{sucByController, "", "events", "create", sucEventsNS, rbacAnyName, "SUC controller.go:171; client-go tools/record/event.go:346,497"},
+	{sucByController, "", "events", "patch", sucEventsNS, rbacAnyName, "SUC controller.go:171; client-go tools/record/event.go:340,497"},
 	// Leader election (SUC controller.go:176; wrangler pkg/leader/leader.go:47).
 	{sucByController, "coordination.k8s.io", "leases", "create", rbacAtCtrlNS, rbacAnyName, "client-go tools/leaderelection/resourcelock/leaselock.go:68"},
 	{sucByController, "coordination.k8s.io", "leases", "get", rbacAtCtrlNS, rbacLease, "client-go tools/leaderelection/resourcelock/leaselock.go:43"},

@@ -10,8 +10,9 @@
 #
 # With it, the operator's token can create and delete namespaces, read and
 # write every Secret and ConfigMap, and exec into every pod in the cluster
-# again. The label aggregate-to-admin of the chart is NOT restored: these
-# rules do not go into the built-in ClusterRole `admin`.
+# again. No aggregate-to-* label comes with them (the label aggregate-to-admin
+# of chart 0.26.1 and earlier, or the aggregated roles of chart 0.27.0):
+# these rules do not go into the built-in ClusterRole `admin`.
 #
 #   spec:
 #     bootstrap:

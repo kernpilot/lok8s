@@ -10,7 +10,7 @@ metadata:
   namespace: rook-ceph
 kubeVersion: "1.35.5"
 repository: https://charts.rook.io/release
-# Rook-Ceph operator v1.20.6 (≥v1.20.5 is the floor Rook's advisory sets for
+# Rook-Ceph operator v1.21.3 (≥v1.20.5 is the floor Rook's advisory sets for
 # Ceph CVE-2025-30156 — cephx key-type support). Set the Ceph image in the
 # cluster's CephCluster CR (not here) — the latest Ceph, kept in step with this
 # operator; the advisory pairs this operator with Ceph ≥v20.2.4 / ≥v19.2.6,
@@ -21,6 +21,6 @@ repository: https://charts.rook.io/release
 # fallback fixes #17724/#18006, but GPT stays the belt-and-braces default).
 # See docs/guide/bare-metal.md.
 chart: rook-ceph
-version: v1.20.6
+version: v1.21.3
 valueFiles:
   - values.yaml

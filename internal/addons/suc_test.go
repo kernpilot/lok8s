@@ -18,6 +18,9 @@ import (
 var sucKubectlRanges = map[string][2]int{
 	// kubectl v1.34.8, v1.35.5 and v1.36.1.
 	"v8.1.1": {33, 37},
+	// kubectl 1.34, 1.35 and 1.36 (the file names the minors; the image
+	// installs the kubectl-<minor> packages).
+	"v8.2.3": {33, 37},
 }
 
 // The range follows the pin: a tag without a row, or a range that is not

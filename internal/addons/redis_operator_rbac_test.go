@@ -3,14 +3,17 @@ package addons
 // redis_operator_rbac_test.go — the gate for the redis-operator addon: the
 // RBAC that replaces the chart's ClusterRole `redis-operator`. That
 // ClusterRole grants create and delete on namespaces, Secrets, pods/exec and
-// more in every namespace, and its label aggregate-to-admin adds those rules
-// to the built-in ClusterRole `admin`, so every namespace admin gets them.
+// more in every namespace. Up to chart 0.26.1 its label aggregate-to-admin
+// added those rules to the built-in ClusterRole `admin`, so every namespace
+// admin got them. Chart 0.27.0 drops the label and renders two aggregated
+// ClusterRoles for the Redis CRs (rbac.aggregate), which the addon's
+// values.yaml turns off.
 //
 // The RBAC check is static, like suc_rbac_test.go, and it uses the same
 // evaluation helpers (rbac_helpers_test.go: rbacCall, rbacGrant,
 // rbacCheckRulesNeeded, ...).
 // redisCalls is an inventory of the Kubernetes API requests of the operator
-// (OT-CONTAINER-KIT/redis-operator v0.26.0 and the libraries it calls),
+// (OT-CONTAINER-KIT/redis-operator v0.27.0 and the libraries it calls),
 // written by hand from that source, each entry with its file:line. It is
 // not a runtime proof: a request that the inventory misses is missed here
 // too. A bump of the operator starts with a new read of the source. The
@@ -70,9 +73,9 @@ const (
 	// ClusterRoleBinding, and of the Deployment.
 	redisChartName = "redis-operator"
 	// redisImage is the operator version that redisCalls was read from.
-	redisImage = "quay.io/opstree/redis-operator:v0.26.0"
+	redisImage = "quay.io/opstree/redis-operator:v0.27.0"
 	// redisLease is the leader-election ID (redis-operator
-	// internal/cmd/manager/cmd.go:206), the name of the Lease.
+	// internal/cmd/manager/cmd.go:207), the name of the Lease.
 	redisLease = "6cab913b.redis.opstreelabs.in"
 	// aggregateLabelPrefix is the label prefix that makes Kubernetes copy a
 	// ClusterRole's rules into a built-in role (admin, edit, view).
@@ -86,12 +89,14 @@ const (
 	redisByClusterExec = "RedisCluster exec"
 )
 
-// redisCalls: op = OT-CONTAINER-KIT/redis-operator v0.26.0 (ef33adb),
+// redisCalls: op = OT-CONTAINER-KIT/redis-operator v0.27.0 (7195432),
 // paths under internal/; cr = sigs.k8s.io/controller-runtime v0.17.2;
 // client-go = k8s.io/client-go v0.29.3. Without WATCH_NAMESPACE the caches
-// watch all namespaces (op cmd/manager/cmd.go:213-219): a cache makes a
+// watch all namespaces (op cmd/manager/cmd.go:214-220): a cache makes a
 // list and a watch request across namespaces (rbacAtCluster). A read from the
-// cache makes no request (cr pkg/client/client.go:351-356). Every other
+// cache makes no request (cr pkg/client/client.go:351-356), also the list of
+// the RedisSentinels in a RedisReplication's namespace through the manager's
+// client (op k8sutils/redis-replication.go:243). Every other
 // request goes to the namespace of a Redis CR, which the operator does not
 // know in advance (rbacAtAnyNS).
 var redisCalls = []rbacCall{
@@ -100,20 +105,20 @@ var redisCalls = []rbacCall{
 	{redisByOperator, "redis.redis.opstreelabs.in", "redis", "list", rbacAtCluster, rbacAnyName, "op controller/redis/redis_controller.go:99 (cache)"},
 	{redisByOperator, "redis.redis.opstreelabs.in", "redis", "watch", rbacAtCluster, rbacAnyName, "op controller/redis/redis_controller.go:99 (cache)"},
 	{redisByOperator, "redis.redis.opstreelabs.in", "redis", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/finalizer.go:31; redis_controller.go:62"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redisclusters", "list", rbacAtCluster, rbacAnyName, "op controller/rediscluster/rediscluster_controller.go:499 (cache)"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redisclusters", "watch", rbacAtCluster, rbacAnyName, "op controller/rediscluster/rediscluster_controller.go:499 (cache)"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redisclusters", "list", rbacAtCluster, rbacAnyName, "op controller/rediscluster/rediscluster_controller.go:506 (cache)"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redisclusters", "watch", rbacAtCluster, rbacAnyName, "op controller/rediscluster/rediscluster_controller.go:506 (cache)"},
 	{redisByOperator, "redis.redis.opstreelabs.in", "redisclusters", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/finalizer.go:50; rediscluster_controller.go:81"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications", "list", rbacAtCluster, rbacAnyName, "op controller/redisreplication/redisreplication_controller.go:548; redissentinel_controller.go:173 (cache)"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications", "watch", rbacAtCluster, rbacAnyName, "op controller/redisreplication/redisreplication_controller.go:548; redissentinel_controller.go:173 (cache)"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/finalizer.go:69; redisreplication_controller.go:172"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redissentinels", "list", rbacAtCluster, rbacAnyName, "op controller/redissentinel/redissentinel_controller.go:170 (cache)"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redissentinels", "watch", rbacAtCluster, rbacAnyName, "op controller/redissentinel/redissentinel_controller.go:170 (cache)"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redissentinels", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/finalizer.go:83; redissentinel_controller.go:88"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications", "list", rbacAtCluster, rbacAnyName, "op controller/redisreplication/redisreplication_controller.go:608; redissentinel_controller.go:178 (cache)"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications", "watch", rbacAtCluster, rbacAnyName, "op controller/redisreplication/redisreplication_controller.go:608; redissentinel_controller.go:178 (cache)"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/finalizer.go:69; redisreplication_controller.go:275"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redissentinels", "list", rbacAtCluster, rbacAnyName, "op controller/redissentinel/redissentinel_controller.go:175 (cache)"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redissentinels", "watch", rbacAtCluster, rbacAnyName, "op controller/redissentinel/redissentinel_controller.go:175 (cache)"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redissentinels", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/finalizer.go:83; redissentinel_controller.go:89"},
 	// The status of a RedisCluster and of a RedisReplication (op
 	// controller/common/status.go:10). No status write for Redis or
 	// RedisSentinel.
-	{redisByOperator, "redis.redis.opstreelabs.in", "redisclusters/status", "update", rbacAtAnyNS, rbacAnyName, "op controller/rediscluster/rediscluster_controller.go:465,478"},
-	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications/status", "update", rbacAtAnyNS, rbacAnyName, "op controller/redisreplication/redisreplication_controller.go:542"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redisclusters/status", "update", rbacAtAnyNS, rbacAnyName, "op controller/rediscluster/rediscluster_controller.go:472,485"},
+	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications/status", "update", rbacAtAnyNS, rbacAnyName, "op controller/redisreplication/redisreplication_controller.go:602"},
 	// The owner reference with blockOwnerDeletion on the Sentinel Service
 	// and StatefulSet of a RedisReplication (op
 	// controller/common/reconciler/reconciler.go:30; cr
@@ -121,28 +126,28 @@ var redisCalls = []rbacCall{
 	// admission plugin OwnerReferencesPermissionEnforcement when it is on.
 	{redisByOperator, "redis.redis.opstreelabs.in", "redisreplications/finalizers", "update", rbacAtAnyNS, rbacAnyName, "kube-apiserver plugin/pkg/admission/gc (blockOwnerDeletion)"},
 	// Password and TLS Secrets, by name.
-	{redisByOperator, "", "secrets", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/secrets.go:19,40; controller/common/redis/heal.go:246, check.go:40; redisreplication_controller.go:230,289"},
+	{redisByOperator, "", "secrets", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/secrets.go:19,40; controller/common/redis/heal.go:431, check.go:43; redisreplication_sentinel.go:267"},
 	// The Redis pods.
-	{redisByOperator, "", "pods", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/redis.go:50,108,794,834,923, pod.go:18; controller/common/redis/check.go:110; redisreplication_controller.go:207"},
-	{redisByOperator, "", "pods", "list", rbacAtAnyNS, rbacAnyName, "op controller/common/redis/heal.go:53,210, check.go:62; redisreplication_controller.go:274"},
-	{redisByOperator, "", "pods", "patch", rbacAtAnyNS, rbacAnyName, "op controller/common/redis/heal.go:68"},
+	{redisByOperator, "", "pods", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/redis.go:51,109,127,905,945, pod.go:18, redis-replication-topology.go:83; controller/common/redis/check.go:128,150; redisreplication_controller.go:310, redisreplication_sentinel.go:183"},
+	{redisByOperator, "", "pods", "list", rbacAtAnyNS, rbacAnyName, "op controller/common/redis/heal.go:69,395, check.go:65; redisreplication_controller.go:363"},
+	{redisByOperator, "", "pods", "patch", rbacAtAnyNS, rbacAnyName, "op controller/common/redis/heal.go:84,94"},
 	// Services.
 	{redisByOperator, "", "services", "list", rbacAtCluster, rbacAnyName, "op controller/redis/redis_controller.go:101 (cache)"},
 	{redisByOperator, "", "services", "watch", rbacAtCluster, rbacAnyName, "op controller/redis/redis_controller.go:101 (cache)"},
-	{redisByOperator, "", "services", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/services.go:118"},
-	{redisByOperator, "", "services", "create", rbacAtAnyNS, rbacAnyName, "op k8sutils/services.go:93; controller/common/reconciler/reconciler.go:50"},
-	{redisByOperator, "", "services", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/services.go:104; controller/common/reconciler/reconciler.go:92"},
+	{redisByOperator, "", "services", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/services.go:128"},
+	{redisByOperator, "", "services", "create", rbacAtAnyNS, rbacAnyName, "op k8sutils/services.go:103; controller/common/reconciler/reconciler.go:50"},
+	{redisByOperator, "", "services", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/services.go:114; controller/common/reconciler/reconciler.go:92"},
 	// No Service delete call. An update that changes the owner references
 	// of a Service needs delete on it when the admission plugin
 	// OwnerReferencesPermissionEnforcement is on (see redisOwnerRefUpdates).
-	{redisByOperator, "", "services", "delete", rbacAtAnyNS, rbacAnyName, "kube-apiserver plugin/pkg/admission/gc/gc_admission.go:103-118 (owner reference update: op k8sutils/services.go:61,174; reconciler.go:81-92)"},
+	{redisByOperator, "", "services", "delete", rbacAtAnyNS, rbacAnyName, "kube-apiserver plugin/pkg/admission/gc/gc_admission.go:103-118 (owner reference update: op k8sutils/services.go:71,184; reconciler.go:81-92)"},
 	// StatefulSets.
-	{redisByOperator, "apps", "statefulsets", "list", rbacAtCluster, rbacAnyName, "op redis_controller.go:102, rediscluster_controller.go:500, redissentinel_controller.go:171 (cache)"},
-	{redisByOperator, "apps", "statefulsets", "watch", rbacAtCluster, rbacAnyName, "op redis_controller.go:102, rediscluster_controller.go:500, redissentinel_controller.go:171 (cache)"},
-	{redisByOperator, "apps", "statefulsets", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:49,82,1126; controller/common/redis/heal.go:201, check.go:53"},
-	{redisByOperator, "apps", "statefulsets", "create", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:1087; controller/common/reconciler/reconciler.go:50"},
-	{redisByOperator, "apps", "statefulsets", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:1098; controller/common/reconciler/reconciler.go:92"},
-	{redisByOperator, "apps", "statefulsets", "delete", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:1107"},
+	{redisByOperator, "apps", "statefulsets", "list", rbacAtCluster, rbacAnyName, "op redis_controller.go:102, rediscluster_controller.go:507, redissentinel_controller.go:176 (cache)"},
+	{redisByOperator, "apps", "statefulsets", "watch", rbacAtCluster, rbacAnyName, "op redis_controller.go:102, rediscluster_controller.go:507, redissentinel_controller.go:176 (cache)"},
+	{redisByOperator, "apps", "statefulsets", "get", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:49,82,1231; controller/common/redis/heal.go:386, check.go:56"},
+	{redisByOperator, "apps", "statefulsets", "create", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:1192; controller/common/reconciler/reconciler.go:50"},
+	{redisByOperator, "apps", "statefulsets", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:1203; controller/common/reconciler/reconciler.go:92"},
+	{redisByOperator, "apps", "statefulsets", "delete", rbacAtAnyNS, rbacAnyName, "op k8sutils/statefulset.go:1212"},
 	// PVCs: the resize, and the delete in the finalizers.
 	{redisByOperator, "", "persistentvolumeclaims", "list", rbacAtAnyNS, rbacAnyName, "op k8sutils/pvc.go:83"},
 	{redisByOperator, "", "persistentvolumeclaims", "update", rbacAtAnyNS, rbacAnyName, "op k8sutils/pvc.go:105"},
@@ -155,8 +160,8 @@ var redisCalls = []rbacCall{
 	// Events: the RedisCluster recorder in the CR's namespace, the leader
 	// election on its Lease (client-go tools/record/event.go:321 patch, 327
 	// create).
-	{redisByOperator, "", "events", "create", rbacAtAnyNS, rbacAnyName, "op cmd/manager/cmd.go:257, rediscluster_controller.go:91"},
-	{redisByOperator, "", "events", "patch", rbacAtAnyNS, rbacAnyName, "op cmd/manager/cmd.go:257, rediscluster_controller.go:91"},
+	{redisByOperator, "", "events", "create", rbacAtAnyNS, rbacAnyName, "op cmd/manager/cmd.go:258, rediscluster_controller.go:91"},
+	{redisByOperator, "", "events", "patch", rbacAtAnyNS, rbacAnyName, "op cmd/manager/cmd.go:258, rediscluster_controller.go:91"},
 	{redisByOperator, "", "events", "create", rbacAtCtrlNS, rbacAnyName, "cr pkg/leaderelection/leader_election.go:108; client-go leaselock.go:94"},
 	{redisByOperator, "", "events", "patch", rbacAtCtrlNS, rbacAnyName, "cr pkg/leaderelection/leader_election.go:108; client-go leaselock.go:94"},
 	// Leader election (the chart passes --leader-elect): a Lease in the
@@ -167,7 +172,7 @@ var redisCalls = []rbacCall{
 
 	// redis-cli in a RedisCluster pod (a POST to pods/exec; every caller in
 	// redis.go and cluster-scaling.go takes a RedisCluster).
-	{redisByClusterExec, "", "pods/exec", "create", rbacAtAnyNS, rbacAnyName, "op k8sutils/redis.go:762-769"},
+	{redisByClusterExec, "", "pods/exec", "create", rbacAtAnyNS, rbacAnyName, "op k8sutils/redis.go:873-880"},
 }
 
 // redisOwnerRefUpdates are the kinds whose updates write the owner
@@ -177,12 +182,12 @@ var redisCalls = []rbacCall{
 // plugin/pkg/admission/gc/gc_admission.go:103-118, v1.31.0), whether or not
 // the operator ever deletes one. A refused update of a Service or a
 // StatefulSet stops the resources step of a RedisReplication
-// (redisreplication_controller.go:64-79).
+// (redisreplication_controller.go:66-81).
 var redisOwnerRefUpdates = []struct {
 	group, resource, source string
 }{
-	{"", "services", "op k8sutils/services.go:61,174; controller/common/reconciler/reconciler.go:81-92"},
-	{"apps", "statefulsets", "op k8sutils/statefulset.go:406,1098; controller/common/reconciler/reconciler.go:81-92"},
+	{"", "services", "op k8sutils/services.go:71,184; controller/common/reconciler/reconciler.go:81-92"},
+	{"apps", "statefulsets", "op k8sutils/statefulset.go:409,1203; controller/common/reconciler/reconciler.go:81-92"},
 	{"policy", "poddisruptionbudgets", "op k8sutils/poddisruption.go:110,137,164,238"},
 }
 
@@ -356,6 +361,28 @@ func TestRedisOperatorBoolFlag(t *testing.T) {
 	}
 }
 
+// redisAggregateValue reads rbac.aggregate from the addon's values.yaml. It
+// reports the value and whether the file sets it.
+func redisAggregateValue(t *testing.T, addon string) (on, set bool) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(addon, "values.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		RBAC struct {
+			Aggregate *bool `yaml:"aggregate"`
+		} `yaml:"rbac"`
+	}
+	if err := yaml.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.RBAC.Aggregate == nil {
+		return false, false
+	}
+	return *v.RBAC.Aggregate, true
+}
+
 // redisChartRBACObjects returns the chart's ClusterRole and ClusterRoleBinding
 // from the fixture, and asserts that the binding binds the operator to that
 // ClusterRole.
@@ -516,12 +543,18 @@ func TestRedisOperatorRBAC(t *testing.T) {
 		t.Fatalf("chart.yaml pins redis-operator %s but %s was rendered from %s: refresh it (see its header)", pin, redisFixture, fix)
 	}
 
-	// The fixture proves the defect: the chart's ClusterRole aggregates into
-	// admin and grants namespaces, and the chart binds the operator to it.
-	chartRole, chartBinding := redisChartRBACObjects(t, fixture, n)
-	if agg := redisAggregation(t, fixtureRaw)[objKey("ClusterRole", "", redisChartName)]; !slices.Contains(agg, aggregateLabelPrefix+"admin") {
-		t.Fatalf("%s: ClusterRole/%s does not carry %sadmin (%v): the fixture is not the chart this addon fixes", redisFixture, redisChartName, aggregateLabelPrefix, agg)
+	// values.yaml turns off the aggregated ClusterRoles of the chart, so the
+	// render has no aggregation at all.
+	if on, set := redisAggregateValue(t, addon); !set || on {
+		t.Errorf("values.yaml: rbac.aggregate is %v (set: %v), want false: the chart then renders %s-view and %s-edit, which copy the CR rights into view, edit and admin", on, set, redisChartName, redisChartName)
 	}
+	if agg := redisAggregation(t, fixtureRaw); len(agg) != 0 {
+		t.Errorf("%s aggregates into built-in roles (%v): values.yaml must set rbac.aggregate to false, then refresh the fixture", redisFixture, agg)
+	}
+
+	// The fixture proves the defect: the chart's ClusterRole grants
+	// namespaces, and the chart binds the operator to it.
+	chartRole, chartBinding := redisChartRBACObjects(t, fixture, n)
 	if _, ok := redisGrantsNamespaces(chartRole); !ok {
 		t.Fatalf("%s: ClusterRole/%s grants no namespaces rule: the fixture is not the chart this addon fixes", redisFixture, redisChartName)
 	}

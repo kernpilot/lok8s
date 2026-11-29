@@ -4,15 +4,17 @@
 #
 # The chart's ClusterRole grants create, delete, get, list, patch, update and
 # watch on namespaces, secrets, pods, pods/exec, configmaps and more in every
-# namespace, plus get on every non-resource URL. It also carries the label
-# rbac.authorization.k8s.io/aggregate-to-admin, so Kubernetes adds all of
-# these rules to the built-in ClusterRole `admin`: a subject with a
-# RoleBinding to `admin` can then delete its own namespace. No object in
-# this addon carries an aggregate-to-* label.
+# namespace, plus get on every non-resource URL. Up to chart 0.26.1 it also
+# carried the label rbac.authorization.k8s.io/aggregate-to-admin, so
+# Kubernetes added all of these rules to the built-in ClusterRole `admin`: a
+# subject with a RoleBinding to `admin` could then delete its own namespace.
+# Chart 0.27.0 drops that label and renders two aggregated ClusterRoles for
+# the Redis CRs instead, which values.yaml turns off. No object in this addon
+# carries an aggregate-to-* label.
 #
 # Every rule names the call that needs it. The sources are
-# OT-CONTAINER-KIT/redis-operator v0.26.0 (commit ef33adb, the image
-# quay.io/opstree/redis-operator:v0.26.0 that chart 0.26.1 runs) and the
+# OT-CONTAINER-KIT/redis-operator v0.27.0 (commit 7195432, the image
+# quay.io/opstree/redis-operator:v0.27.0 that chart 0.27.0 runs) and the
 # libraries at the versions in its go.mod: sigs.k8s.io/controller-runtime
 # v0.17.2 and k8s.io/client-go v0.29.3.
 # internal/addons/redis_operator_rbac_test.go holds the same list of calls,
@@ -25,7 +27,7 @@
 # that to every authenticated user.
 #
 # The chart runs the operator without WATCH_NAMESPACE, so its caches watch
-# every namespace (internal/cmd/manager/cmd.go:213-219) and it handles a
+# every namespace (internal/cmd/manager/cmd.go:214-220) and it handles a
 # Redis CR in any namespace. The rules for the CRs and the objects the
 # operator makes for them are therefore cluster-wide.
 #
@@ -45,7 +47,7 @@
 #     election.
 #
 # The opt-in addon redis-operator-chart-rbac binds the chart's rules again
-# (without the aggregate-to-admin label). Do not use it unless a newer
+# (without an aggregate-to-* label). Do not use it unless a newer
 # operator needs a call that this file does not grant.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -53,18 +55,20 @@ metadata:
   name: lok8s-redis-operator
 rules:
   # The four CR kinds. Their caches list and watch them
-  # (redis/redis_controller.go:99, rediscluster/rediscluster_controller.go:499,
-  # redisreplication/redisreplication_controller.go:548,
-  # redissentinel/redissentinel_controller.go:170,173). The operator reads a
-  # CR from the cache only (controller-runtime pkg/client/client.go:351-356).
+  # (redis/redis_controller.go:99, rediscluster/rediscluster_controller.go:506,
+  # redisreplication/redisreplication_controller.go:608,
+  # redissentinel/redissentinel_controller.go:175,178). The operator reads a
+  # CR from the cache only (controller-runtime pkg/client/client.go:351-356),
+  # also the RedisSentinels of a RedisReplication's namespace
+  # (k8sutils/redis-replication.go:243, through the manager's client).
   # It adds and removes its finalizer with an update of the CR
   # (controller/common/finalizer.go:14; k8sutils/finalizer.go:31,50,69,83).
   # The operator never creates, patches or deletes a CR.
   - apiGroups: [redis.redis.opstreelabs.in]
     resources: [redis, redisclusters, redisreplications, redissentinels]
     verbs: [list, watch, update]
-  # The status of a RedisCluster (rediscluster_controller.go:465,478) and of
-  # a RedisReplication (redisreplication_controller.go:542), both through
+  # The status of a RedisCluster (rediscluster_controller.go:472,485) and of
+  # a RedisReplication (redisreplication_controller.go:602), both through
   # controller/common/status.go:10. The operator writes no status of a Redis
   # or a RedisSentinel.
   - apiGroups: [redis.redis.opstreelabs.in]
@@ -81,43 +85,44 @@ rules:
     resources: [redisreplications/finalizers]
     verbs: [update]
   # Password and TLS Secrets, read by name: k8sutils/secrets.go:19,40;
-  # controller/common/redis/heal.go:246, check.go:40;
-  # redisreplication_controller.go:230,289. The operator never lists,
-  # watches or writes a Secret.
+  # controller/common/redis/heal.go:431, check.go:43;
+  # redisreplication/redisreplication_sentinel.go:267. The operator never
+  # lists, watches or writes a Secret.
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get]
-  # The Redis pods. get: k8sutils/redis.go:50,108,794,834,923, pod.go:18;
-  # controller/common/redis/check.go:110; redisreplication_controller.go:207.
-  # list by label: controller/common/redis/heal.go:53,210, check.go:62;
-  # redisreplication_controller.go:274. patch of the role label:
-  # controller/common/redis/heal.go:68.
+  # The Redis pods. get: k8sutils/redis.go:51,109,127,905,945, pod.go:18,
+  # redis-replication-topology.go:83; controller/common/redis/check.go:128,150;
+  # redisreplication_controller.go:310, redisreplication_sentinel.go:183.
+  # list by label: controller/common/redis/heal.go:69,395, check.go:65;
+  # redisreplication_controller.go:363. patch to set and to remove the role
+  # label: controller/common/redis/heal.go:84,94.
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, patch]
   # Services. The cache (redis_controller.go:101; reconciler.go:58).
-  # get, create, update: k8sutils/services.go:118,93,104 and
+  # get, create, update: k8sutils/services.go:128,103,114 and
   # controller/common/reconciler/reconciler.go:50,92. The operator never
   # deletes a Service, but delete is still needed: an update writes the
-  # owner reference of the CR again (k8sutils/services.go:61,174;
+  # owner reference of the CR again (k8sutils/services.go:71,184;
   # reconciler.go:81-92). When that changes the owner references of an
   # existing Service (an orphaned or adopted one) and the admission plugin
   # OwnerReferencesPermissionEnforcement is on, the API server allows the
   # update only with delete on the Service (kubernetes
   # plugin/pkg/admission/gc/gc_admission.go:103-118, v1.31.0). A refused
   # update stops the resources step, and a RedisReplication then gets no
-  # replication setup (redisreplication_controller.go:64-79). StatefulSets
+  # replication setup (redisreplication_controller.go:66-81). StatefulSets
   # and PodDisruptionBudgets have the same owner-reference updates; their
   # delete is in their rules below.
   - apiGroups: [""]
     resources: [services]
     verbs: [get, list, watch, create, update, delete]
   # StatefulSets. The cache (redis_controller.go:102,
-  # rediscluster_controller.go:500, redissentinel_controller.go:171;
-  # rediscluster_controller.go:487, reconciler.go:58). get:
-  # k8sutils/statefulset.go:49,82,1126; controller/common/redis/heal.go:201,
-  # check.go:53. create, update: statefulset.go:1087,1098 and
-  # reconciler.go:50,92. delete to recreate one: statefulset.go:1107.
+  # rediscluster_controller.go:507, redissentinel_controller.go:176;
+  # rediscluster_controller.go:494, reconciler.go:58). get:
+  # k8sutils/statefulset.go:49,82,1231; controller/common/redis/heal.go:386,
+  # check.go:56. create, update: statefulset.go:1192,1203 and
+  # reconciler.go:50,92. delete to recreate one: statefulset.go:1212.
   - apiGroups: [apps]
     resources: [statefulsets]
     verbs: [get, list, watch, create, update, delete]
@@ -133,7 +138,7 @@ rules:
     resources: [poddisruptionbudgets]
     verbs: [get, create, update, delete]
   # Events. The RedisCluster recorder writes them in the CR's namespace
-  # (internal/cmd/manager/cmd.go:257, rediscluster_controller.go:91), the
+  # (internal/cmd/manager/cmd.go:258, rediscluster_controller.go:91), the
   # leader election on the Lease in redis-operator (controller-runtime
   # pkg/leaderelection/leader_election.go:108; client-go
   # tools/leaderelection/resourcelock/leaselock.go:94). client-go
@@ -156,7 +161,8 @@ subjects:
     namespace: redis-operator
 ---
 # redis-cli in a RedisCluster pod: create the cluster, add and remove
-# nodes, rebalance (k8sutils/redis.go:762-769, a POST to pods/exec; its
+# nodes, rebalance, check the cluster (k8sutils/redis.go:873-880, a POST to
+# pods/exec; its
 # callers in redis.go and cluster-scaling.go take a RedisCluster only).
 # With this grant the token can run any command in any container of any
 # pod in the cluster. RBAC cannot limit it to the Redis pods. Without a
@@ -184,7 +190,7 @@ subjects:
     namespace: redis-operator
 ---
 # Leader election (the chart passes --leader-elect). A Lease named
-# 6cab913b.redis.opstreelabs.in (internal/cmd/manager/cmd.go:205-206) in the
+# 6cab913b.redis.opstreelabs.in (internal/cmd/manager/cmd.go:206-207) in the
 # operator's namespace (controller-runtime
 # pkg/leaderelection/leader_election.go:65,74-76). client-go
 # tools/leaderelection/resourcelock/leaselock.go: get :42, create :58,
