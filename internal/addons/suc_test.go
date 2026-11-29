@@ -21,6 +21,8 @@ var sucKubectlRanges = map[string][2]int{
 	// kubectl 1.34, 1.35 and 1.36 (the file names the minors; the image
 	// installs the kubectl-<minor> packages).
 	"v8.2.3": {33, 37},
+	// kubectl 1.35, 1.36 and 1.37 (the same form of the file).
+	"v9.0.6": {34, 38},
 }
 
 // The range follows the pin: a tag without a row, or a range that is not
@@ -71,12 +73,14 @@ func TestSUCKubectl(t *testing.T) {
 	}{
 		{"v1.31.12", SUCKubectlOutOfRange, "1.31"},
 		{"v1.32.9", SUCKubectlOutOfRange, "1.32"},
-		{"v1.33.0", SUCKubectlInRange, "1.33"},
+		{"v1.33.0", SUCKubectlOutOfRange, "1.33"},
+		{"v1.34.0", SUCKubectlInRange, "1.34"},
 		{"1.35.5", SUCKubectlInRange, "1.35"},
 		{"v1.35", SUCKubectlInRange, "1.35"},
 		{"v1.36.1@sha256:" + strings.Repeat("a", 64), SUCKubectlInRange, "1.36"},
 		{"v1.37.2", SUCKubectlInRange, "1.37"},
-		{"v1.38.0", SUCKubectlOutOfRange, "1.38"},
+		{"v1.38.0", SUCKubectlInRange, "1.38"},
+		{"v1.39.0", SUCKubectlOutOfRange, "1.39"},
 		{"v2.35.0", SUCKubectlOutOfRange, "2.35"},
 		{"v1.100.0", SUCKubectlOutOfRange, "1.100"},
 		{"latest", SUCKubectlNotAVersion, ""},

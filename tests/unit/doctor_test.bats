@@ -666,10 +666,12 @@ _suc_case() {
 
 @test "suc: 1.31 is below the range and warns" { _suc_case v1.31; }
 @test "suc: 1.32 is below the range and warns" { _suc_case v1.32; }
-@test "suc: 1.33 is the first minor of the range" { _suc_case v1.33; }
+@test "suc: 1.33 is below the range and warns" { _suc_case v1.33; }
+@test "suc: 1.34 is the first minor of the range" { _suc_case v1.34; }
 @test "suc: 1.35 without a v passes on KubeOne" { _suc_case v1.35; }
-@test "suc: 1.37 is the last minor of the range" { _suc_case v1.37; }
-@test "suc: 1.38 is above the range and warns" { _suc_case v1.38; }
+@test "suc: 1.37 is in the range" { _suc_case v1.37; }
+@test "suc: 1.38 is the last minor of the range" { _suc_case v1.38; }
+@test "suc: 1.39 is above the range and warns" { _suc_case v1.39; }
 @test "suc: a version with a digest is read without the digest" { _suc_case digest; }
 @test "suc: the addon as a map entry counts" { _suc_case map-entry; }
 @test "suc: a Lo cluster without a version names the kind default" { _suc_case unset; }

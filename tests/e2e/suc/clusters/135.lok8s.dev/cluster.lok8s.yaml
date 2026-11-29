@@ -20,9 +20,9 @@ spec:
   runtime: kind
   kubernetes:
     # Not the framework default (v1.31.12). The addon's kubectl image
-    # (rancher/kuberlr-kubectl v8.2.3) bundles kubectl 1.34 to 1.36, and
+    # (rancher/kuberlr-kubectl v9.0.6) bundles kubectl 1.35 to 1.37, and
     # kuberlr allows one minor version of skew, so the drain runs within
-    # the skew policy on 1.33 to 1.37 only. The addon renders for 1.35, so
+    # the skew policy on 1.34 to 1.38 only. The addon renders for 1.35, so
     # the scenario runs on 1.35: the v1.35.0 image of the release notes of
     # kind v0.31.0, the kind that .bin/b.lock pins.
     version: v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f

@@ -1091,10 +1091,12 @@ _suc_lint_case() {
 
 @test "lint::bootstrap suc: 1.31 is below the range and warns" { _suc_lint_case v1.31; }
 @test "lint::bootstrap suc: 1.32 is below the range and warns" { _suc_lint_case v1.32; }
-@test "lint::bootstrap suc: 1.33 is the first minor of the range" { _suc_lint_case v1.33; }
+@test "lint::bootstrap suc: 1.33 is below the range and warns" { _suc_lint_case v1.33; }
+@test "lint::bootstrap suc: 1.34 is the first minor of the range" { _suc_lint_case v1.34; }
 @test "lint::bootstrap suc: 1.35 without a v passes on KubeOne" { _suc_lint_case v1.35; }
-@test "lint::bootstrap suc: 1.37 is the last minor of the range" { _suc_lint_case v1.37; }
-@test "lint::bootstrap suc: 1.38 is above the range and warns" { _suc_lint_case v1.38; }
+@test "lint::bootstrap suc: 1.37 is in the range" { _suc_lint_case v1.37; }
+@test "lint::bootstrap suc: 1.38 is the last minor of the range" { _suc_lint_case v1.38; }
+@test "lint::bootstrap suc: 1.39 is above the range and warns" { _suc_lint_case v1.39; }
 @test "lint::bootstrap suc: a version with a digest passes" { _suc_lint_case digest; }
 @test "lint::bootstrap suc: the addon as a map entry counts" { _suc_lint_case map-entry; }
 @test "lint::bootstrap suc: a Lo cluster without a version prints nothing" { _suc_lint_case unset; }

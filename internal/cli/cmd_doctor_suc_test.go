@@ -25,11 +25,12 @@ const (
 )
 
 // TestDoctorSUCKubectlCases runs every shared case: (a) the range edges
-// (1.32 and 1.38 warn, 1.33 and 1.37 pass) and 1.31, 1.35 and a digest;
-// (b) a Lo cluster without a version gets the line of the kind default, a
-// KubeOne cluster without one gets no line; (c) a version that is not vX.Y
-// or vX.Y.Z, and one that cannot be read, is not checked; (d) the addon as
-// a bare entry or a map entry counts, as a path entry or absent it does not.
+// (1.33 and 1.39 warn, 1.34 and 1.38 pass) and 1.31, 1.32, 1.35, 1.37 and
+// a digest; (b) a Lo cluster without a version gets the line of the kind
+// default, a KubeOne cluster without one gets no line; (c) a version that
+// is not vX.Y or vX.Y.Z, and one that cannot be read, is not checked; (d)
+// the addon as a bare entry or a map entry counts, as a path entry or
+// absent it does not.
 func TestDoctorSUCKubectlCases(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(sucFixtures, "cases"))
 	if err != nil {

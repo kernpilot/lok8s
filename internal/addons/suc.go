@@ -7,9 +7,9 @@ package addons
 // For a Plan with cordon or drain, the controller adds a cordon and a drain
 // init container to the Plan's Job. Both run the kubectl image that the
 // addon pins (kubectl.image in .lok8s/addons/system-upgrade-controller/
-// values.yaml). rancher/kuberlr-kubectl v8.2.3 bundles kubectl 1.34, 1.35
-// and 1.36, and its binary downloads are off. kuberlr picks a kubectl within
-// one minor of the API server, so the image serves Kubernetes 1.33 to 1.37.
+// values.yaml). rancher/kuberlr-kubectl v9.0.6 bundles kubectl 1.35, 1.36
+// and 1.37, and its binary downloads are off. kuberlr picks a kubectl within
+// one minor of the API server, so the image serves Kubernetes 1.34 to 1.38.
 // On another minor, kuberlr runs the newest kubectl of the image (the image
 // sets UseLatestIfNoCompatible), outside the kubectl version skew policy. A
 // Plan without cordon and drain is not affected.
@@ -29,8 +29,8 @@ const (
 	SUCAddon = "system-upgrade-controller"
 	// SUCKubectlMinMinor and SUCKubectlMaxMinor are the first and the last
 	// Kubernetes 1.x minor that the pinned kubectl image serves.
-	SUCKubectlMinMinor = 33
-	SUCKubectlMaxMinor = 37
+	SUCKubectlMinMinor = 34
+	SUCKubectlMaxMinor = 38
 )
 
 // SUCKubectlState is the verdict for one value of spec.kubernetes.version.
@@ -68,7 +68,7 @@ func SUCKubectl(version string) (SUCKubectlState, string) {
 	return SUCKubectlInRange, shown
 }
 
-// SUCKubectlRange is the range as the lines name it: "1.33 to 1.37".
+// SUCKubectlRange is the range as the lines name it: "1.34 to 1.38".
 func SUCKubectlRange() string {
 	return fmt.Sprintf("1.%d to 1.%d", SUCKubectlMinMinor, SUCKubectlMaxMinor)
 }
