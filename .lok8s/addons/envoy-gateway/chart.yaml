@@ -29,7 +29,10 @@
 #   EG v1.9.3 → Gateway API v1.6.1   (the same Gateway API CRDs; Envoy
 #                                     Gateway's own CRDs, RBAC and Deployment
 #                                     templates change)
-# So bumping this pin bumps Gateway API. Before a jump that crosses a Gateway
+#   EG v1.10.0 → Gateway API v1.6.1  (the same bundle as v1.9.x; each Envoy
+#                                     Gateway CRD serves and stores v1alpha1
+#                                     only, as in v1.9.3)
+# So bumping this pin can bump Gateway API. Before a jump that crosses a Gateway
 # API minor, confirm no CRD's `status.storedVersions` names a version the new
 # bundle stops serving — the apiserver rejects such an update outright:
 #   kubectl get crd -o json | jq -r '.items[]
@@ -40,7 +43,9 @@
 # Both are real; neither is a caveat. The full procedure (with the safety check
 # that has to pass first) is in docs/guide/addons.md. A rollback inside v1.9.x
 # (v1.9.3 to v1.9.0) hits neither block: both ship Gateway API v1.6.1. It was
-# not tested on a live gateway; see the SDS item below before you try it.
+# not tested on a live gateway; see the SDS item below before you try it. A
+# rollback from v1.10.0 to v1.9.x hits neither block either (the v1.10.0 item
+# below).
 #
 #   1. storedVersions. After v1.9.0 has reconciled once, tcproutes/udproutes
 #      list `v1` in storedVersions (alongside v1alpha2) and tlsroutes lists
@@ -109,6 +114,48 @@
 #     rejects any other issuer on the next apply, and the v1.9.3 controller
 #     rejects it when it translates the policy, so the protected routes stop
 #     working as soon as the new controller runs. Fix such issuers first.
+#
+# ── Upgrading to v1.10.0: the proxy image pairs with the EG minor ────────────
+# The Envoy Gateway compatibility matrix pairs v1.10 with Envoy
+# distroless-v1.40.x and Kubernetes v1.34 to v1.37 (v1.9: distroless-v1.39.x
+# and Kubernetes v1.33 to v1.36). The default proxy image of v1.10.0 is
+# distroless-v1.40.2, which has the patched CA bundle (envoy v1.40.2 release
+# notes). An EnvoyProxy that pins distroless-v1.39.6 (the v1.9.3 item above)
+# must move that pin to distroless-v1.40.x in the same change, or drop it.
+# A rollback to v1.9.x hits neither block above: both ship Gateway API
+# v1.6.1, and the Envoy Gateway CRDs keep their versions. It removes the
+# v1.10 fields from the CRDs, so an object that uses one loses it.
+# The chart adds the optional `deployment.pod.initContainers` and
+# `deployment.pod.extraContainers` values and moves the default proxy tag.
+# What changes is behaviour (the v1.10.0 release notes):
+#   - A rate-limited 429 now carries `Retry-After`. To turn it off, set
+#     `ClientTrafficPolicy.spec.headers.disableRetryAfterHeader: true`.
+#   - Admission refuses `0s` for an active health check `interval` or
+#     `timeout`, and for a passive `interval` or `baseEjectionTime`.
+#   - Active HTTP health checks use the protocol of the backend (HTTP/2 for
+#     h2c and gRPC backends). To keep HTTP/1.1, set
+#     `healthCheck.active.http.protocol: HTTP1` in the BackendTrafficPolicy.
+#   - Cookie session persistence always sets `Path=/`, and a generated
+#     session name gets a hash suffix. A route with a generated name loses
+#     affinity once.
+#   - A SecurityPolicy whose `authorization` rules name a JWT provider that
+#     its `jwt.providers` does not define is refused (`Accepted: False`), and
+#     its routes answer 500. For a policy with `mergeType` (sso-gate), the
+#     provider can come from the parent policy it merges into.
+#   - `targetRef` on the policies, `backendRef` on backend clusters and the
+#     other fields that the release notes list go in v1.11. The status of an
+#     object that uses one gets a `DeprecatedField` warning. sso-gate uses
+#     `targetSelectors`.
+#   - An invalid telemetry field of an EnvoyProxy (an access log, a metrics
+#     sink, tracing) no longer rejects the whole EnvoyProxy. Envoy Gateway
+#     ignores the field and sets a `Warning` condition, and the Gateway stays
+#     accepted. Read the EnvoyProxy status after a change.
+#   - A new runtime flag `EnvoyProxyPatch` (on by default) gates the `patch`
+#     fields of an EnvoyProxy. Envoy Gateway applies such a patch with the
+#     rights of its own ServiceAccount. On a cluster where tenants write
+#     their own EnvoyProxy, turn the flag off (`runtimeFlags.disabled` in the
+#     EnvoyGateway configuration).
+#   - The proxy starts without `--cpuset-threads`.
 apiVersion: khelm.mgoltzsche.github.com/v2
 kind: ChartRenderer
 metadata:
@@ -116,6 +163,6 @@ metadata:
   namespace: envoy-gateway-system
 repository: oci://docker.io/envoyproxy
 chart: gateway-helm
-version: v1.9.3
+version: v1.10.0
 valueFiles:
   - values.yaml

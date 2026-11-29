@@ -132,8 +132,8 @@ type notPin struct {
 // docsNotPins are the mentions in docs/ that do not restate the pin. Each
 // entry must still cover a mention, so a stale entry fails.
 var docsNotPins = []notPin{
-	{guideAddons, "| v1.9.3 | v1.6.1 |", "a row of the release history of envoy-gateway", false},
-	{guideAddons, "#### Upgrading to v1.9.3 {#envoy-gateway-v1-9-3-hazards}", "the upgrade notes of the envoy-gateway v1.9.3 release", true},
+	{guideAddons, "| v1.10.0 | v1.6.1 |", "a row of the release history of envoy-gateway", false},
+	{guideAddons, "#### Upgrading to v1.10.0 {#envoy-gateway-v1-10-0-hazards}", "the upgrade notes of the envoy-gateway v1.10.0 release", true},
 }
 
 // chartPin is one ChartRenderer document of an addon: the chart (a name, or

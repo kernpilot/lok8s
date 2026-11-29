@@ -10,4 +10,4 @@ metadata:
 kubeVersion: "1.31.12"
 repository: https://charts.hetzner.cloud
 chart: cert-manager-webhook-hetzner
-version: 0.7.0
+version: 0.9.1

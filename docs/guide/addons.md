@@ -399,10 +399,10 @@ gives the pinned chart versions.
 | Addon | What it installs | Chart |
 |-------|-----------------|-------|
 | `cilium` | Cilium CNI | `cilium/cilium` v1.20.4 |
-| `metallb` | MetalLB L2 load balancer | `metallb/metallb` v0.16.1 |
+| `metallb` | MetalLB L2 load balancer | `metallb/metallb` v0.16.2 |
 | `cert-manager` | cert-manager controller + CRDs (Issuers, Certificates) | `jetstack/cert-manager` v1.21.3 |
-| `cert-manager-webhook-hetzner` | Hetzner DNS-01 ACME solver webhook. **Opt-in**: bootstrap *after* `cert-manager`. Only clusters that issue via Hetzner DNS-01 (e.g. Let's Encrypt on a public plane) need it; kind/dev clusters serving their Gateway from a `cert:` Secret skip it. | `cert-manager-webhook-hetzner` 0.7.0 |
-| `envoy-gateway` | Envoy Gateway controller **+ the upstream Gateway API CRD bundle**. See [upgrading in place](#envoy-gateway-upgrading-in-place) before you bump the pin | `envoyproxy/gateway-helm` v1.9.3 |
+| `cert-manager-webhook-hetzner` | Hetzner DNS-01 ACME solver webhook. **Opt-in**: bootstrap *after* `cert-manager`. Only clusters that issue via Hetzner DNS-01 (e.g. Let's Encrypt on a public plane) need it; kind/dev clusters serving their Gateway from a `cert:` Secret skip it. | `cert-manager-webhook-hetzner` 0.9.1 |
+| `envoy-gateway` | Envoy Gateway controller **+ the upstream Gateway API CRD bundle**. See [upgrading in place](#envoy-gateway-upgrading-in-place) before you bump the pin | `envoyproxy/gateway-helm` v1.10.0 |
 | `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.21.1 |
 | `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.20.6, `ceph-csi-drivers` 1.0.4 |
 | `rook-ceph-csi-kms` | **Opt-in**, after `rook-ceph`: gives the CSI plugins back the API grants of the ceph-csi features that a cluster uses (a KMS type, `mounter: rbd-nbd`, block-volume metrics), one `values.kms` option per feature. No option stops the render; `all` renders the rules of earlier releases. See [rook-ceph](#rook-ceph) | local chart |
@@ -445,6 +445,7 @@ cluster-wide change, not an image bump. The versions move together:
 | v1.8.3 | v1.5.1 | `mergeType` added; standard `ListenerSet`, experimental `XListenerSet` dropped |
 | v1.9.0 | v1.6.1 | `TCPRoute`/`UDPRoute`/`TLSRoute` gain `v1` **and move their storage version to it** |
 | v1.9.3 | v1.6.1 | the same bundle; read [upgrading to v1.9.3](#envoy-gateway-v1-9-3-hazards) first |
+| v1.10.0 | v1.6.1 | the same bundle; read [upgrading to v1.10.0](#envoy-gateway-v1-10-0-hazards) first |
 
 Before any jump that crosses a Gateway API minor, check that no CRD's
 `status.storedVersions` names a version the incoming bundle stops
@@ -658,6 +659,59 @@ details.
   next apply. The v1.9.3 controller also rejects such an issuer when it
   translates the policy, so the protected routes stop working as soon as
   the new controller runs.
+
+#### Upgrading to v1.10.0 {#envoy-gateway-v1-10-0-hazards}
+
+v1.10.0 ships the same Gateway API bundle as v1.9.x (v1.6.1), and each
+Envoy Gateway CRD serves and stores `v1alpha1` only, as in v1.9.3. Thus
+neither rollback block above applies between v1.10.0 and v1.9.x. A rollback
+removes the v1.10 fields from the CRDs, so an object that uses one loses
+it. The chart adds two optional values, `deployment.pod.initContainers` and
+`deployment.pod.extraContainers`, and moves the default proxy image. The
+other changes are in behaviour. The [Envoy Gateway v1.10.0 release
+notes](https://gateway.envoyproxy.io/news/releases/notes/v1.10.0/) have the
+details.
+
+- **The proxy image pairs with the Envoy Gateway minor.** The
+  [compatibility matrix](https://gateway.envoyproxy.io/news/releases/matrix/)
+  pairs v1.10 with Envoy `distroless-v1.40.x` and Kubernetes v1.34 to v1.37
+  (v1.9: `distroless-v1.39.x` and Kubernetes v1.33 to v1.36). The default
+  proxy image of v1.10.0, `distroless-v1.40.2`, has the patched CA bundle
+  ([envoy v1.40.2 release
+  notes](https://github.com/envoyproxy/envoy/releases/tag/v1.40.2)). If your
+  `EnvoyProxy` pins `distroless-v1.39.6` (the v1.9.3 item above), move the
+  pin to a `distroless-v1.40.x` tag in the same change, or remove it.
+- **Rate-limited responses carry `Retry-After`.** To keep the old
+  behaviour, set `spec.headers.disableRetryAfterHeader: true` in the
+  `ClientTrafficPolicy`.
+- **Admission refuses `0s` health check durations**: an active `interval`
+  or `timeout`, and a passive `interval` or `baseEjectionTime`. Fix such
+  values before the bump, or the next apply of the policy fails.
+- **Active HTTP health checks use the protocol of the backend**: HTTP/2 for
+  gRPC and `kubernetes.io/h2c` backends. If a health check endpoint serves
+  HTTP/1.1 only, set `healthCheck.active.http.protocol: HTTP1` in the
+  `BackendTrafficPolicy`.
+- **Cookie session persistence always sets `Path=/`**, and a generated
+  session name gets a hash suffix. A route with a generated session name
+  loses its affinity once. Rules on the same host need distinct
+  `sessionName` values.
+- **A JWT provider that a `SecurityPolicy` names must exist.** If its
+  `authorization` rules name a provider that `jwt.providers` does not
+  define, the policy is refused (`Accepted: False`) and its routes answer
+  500. For a policy with `mergeType`, such as [`sso-gate`](#sso-gate), the
+  provider can come from the parent policy that it merges into.
+- **Deprecated fields go in v1.11**: `targetRef` on the policies,
+  `backendRef` on backend clusters, and the other fields that the release
+  notes list. An object that uses one gets a `DeprecatedField` warning in
+  its status. `sso-gate` uses `targetSelectors`.
+- **An invalid telemetry field no longer rejects the whole `EnvoyProxy`.**
+  Envoy Gateway ignores the field and sets a `Warning` condition, and the
+  Gateway stays accepted. Read the `EnvoyProxy` status after a change.
+- **`EnvoyProxy` patches are gated by a runtime flag.** The new flag
+  `EnvoyProxyPatch` is on by default. Envoy Gateway applies the `patch`
+  fields of an `EnvoyProxy` with the rights of its own ServiceAccount. On a
+  cluster where tenants write their own `EnvoyProxy`, turn the flag off
+  (`runtimeFlags.disabled` in the `EnvoyGateway` configuration).
 
 ### sso-gate — OIDC login in front of any service {#sso-gate}
 

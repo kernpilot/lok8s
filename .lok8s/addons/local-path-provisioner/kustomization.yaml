@@ -3,9 +3,9 @@
 # (controller + RBAC + the `local-path` StorageClass). Per-cluster glue — e.g. a
 # renamed default StorageClass — stays in the consumer's storage target.
 #
-# Vendored manifest is upstream v0.0.36, byte-for-byte:
-#   https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.36/deploy/local-path-storage.yaml
-#   sha256 a5b4b057e4e400a2ca7188b03dc11303f874bfe600fc837d5446d86b3d13e26c
+# Vendored manifest is upstream v0.0.37, byte-for-byte:
+#   https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.37/deploy/local-path-storage.yaml
+#   sha256 9781b39c24f3f651bd6d6e41b561e04e4904bbdb6d4f8c7a6009df3a702dcd65
 # Refresh: re-download that tag, verify the sha, replace local-path-storage.yaml.
 #
 # lok8s.dev labels are metadata-only (includeSelectors: false) so the transformer
