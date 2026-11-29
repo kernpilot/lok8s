@@ -29,6 +29,17 @@ cloudProvider: clusterapi
 # Keep resource names = "cluster-autoscaler" (matches chart.yaml metadata.name).
 fullnameOverride: cluster-autoscaler
 
+# The image follows the Kubernetes minor of kubeVersion in chart.yaml, not the
+# chart. Upstream recommends the latest cluster-autoscaler release of the minor
+# that the cluster runs (cluster-autoscaler README, "Releases"). Chart 9.60.1
+# defaults to v1.37.0. Its templates are those of chart 9.59.0 (which ships
+# v1.35.0), except for a pdb.yaml fix for a custom PDB selector, so the 1.35
+# binary gets the same flags. On a kubeVersion bump, move the tag to the latest
+# release of the new minor. On a chart bump, make sure that the templates pass
+# no flag that this release does not know.
+image:
+  tag: v1.35.3
+
 # Point the clusterapi provider at KubeOne's machine-controller CRD group.
 # (Also flips the min/max-size annotation prefix the autoscaler scans for.)
 extraEnv:
