@@ -1709,9 +1709,9 @@ After the opt-out, `lo doctor` reports the binding as
 #### Images
 
 `values.yaml` pins both images by digest: the controller
-(`rancher/system-upgrade-controller:v0.20.1@sha256:…`) and the kubectl
+(`rancher/system-upgrade-controller:v0.21.1@sha256:…`) and the kubectl
 image of the cordon and drain containers
-(`rancher/kuberlr-kubectl:v8.1.1@sha256:…`). The container runtime pulls by
+(`rancher/kuberlr-kubectl:v8.2.3@sha256:…`). The container runtime pulls by
 the digest, so a re-pushed tag changes nothing. A mirror that you set
 through `global.cattle.systemDefaultRegistry` must keep the digests. On a
 bump, change the tag and the digest together, then refresh the render
@@ -1723,17 +1723,22 @@ here.
 
 #### Kubernetes versions
 
-The pinned kubectl image serves Kubernetes 1.33 to 1.37 only. It bundles
-kubectl v1.34.8, v1.35.5 and v1.36.1, its binary downloads are off, and
-kuberlr accepts one minor of skew. On another minor, a Plan with cordon or
-drain fails at once in its drain container, with `kuberlr: ensure compatible
-kubectl available: the right kubectl is missing`. The Job retries and the
-Plan never completes. A Plan without cordon and drain is not affected.
+The pinned kubectl image serves Kubernetes 1.33 to 1.37. It bundles
+kubectl 1.34, 1.35 and 1.36, its binary downloads are off, and kuberlr
+picks a kubectl within one minor of the API server. On another minor,
+kuberlr runs the newest kubectl of the image (kubectl 1.36), because the
+image sets `UseLatestIfNoCompatible = true` in its `kuberlr.conf`. That
+kubectl is outside the [kubectl version skew
+policy](https://kubernetes.io/releases/version-skew-policy/#kubectl), so
+the cordon and the drain run untested against your API server. (Up to
+kuberlr-kubectl v8.1.1, the drain container failed instead, with `kuberlr:
+ensure compatible kubectl available: the right kubectl is missing`.) A Plan
+without cordon and drain is not affected.
 
 When `spec.bootstrap` has `system-upgrade-controller` as an entry name, `lo
 doctor` and `lo lint` compare `spec.kubernetes.version` with the range:
 
-- A minor outside the range gets a warning in both commands: `system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.33 to 1.37, not 1.31, so a Plan with cordon or drain fails: set spec.kubernetes.version to a version from 1.33 to 1.37, or use a Plan without cordon or drain`.
+- A minor outside the range gets a warning in both commands: `system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.33 to 1.37, not 1.31, so a Plan with cordon or drain runs the newest kubectl of the image, outside the kubectl version skew policy: set spec.kubernetes.version to a version from 1.33 to 1.37, or use a Plan without cordon or drain`.
 - In the range, `lo doctor` prints a check mark line.
 - A Lo cluster without a version runs the default node image of the
   installed kind (`v1.36.1` with the pinned kind `v0.32.0`), which is in

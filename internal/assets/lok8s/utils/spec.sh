@@ -516,10 +516,11 @@ spec::_is_image_tag() {
 # cordon or drain, the controller adds a cordon and a drain init container to
 # the Plan's Job. Both run the kubectl image that the addon pins (kubectl.image
 # in addons/system-upgrade-controller/values.yaml). rancher/kuberlr-kubectl
-# v8.1.1 bundles kubectl v1.34.8, v1.35.5 and v1.36.1, and its binary downloads
-# are off. kuberlr accepts one minor of skew, so the image serves Kubernetes
-# 1.33 to 1.37 only. `lo doctor` and `lo lint` compare spec.kubernetes.version
-# with the range. A Go test ties the range to the tag of the pin, and the
+# v8.2.3 bundles kubectl 1.34, 1.35 and 1.36, and its binary downloads are off.
+# kuberlr picks a kubectl within one minor of the API server, so the image
+# serves Kubernetes 1.33 to 1.37. On another minor, kuberlr runs the newest
+# kubectl of the image, outside the kubectl version skew policy. `lo doctor`
+# and `lo lint` compare spec.kubernetes.version with the range. A Go test ties the range to the tag of the pin, and the
 # shared doctor cases (tests/fixtures/doctor-suc-kubectl) tie this twin to Go.
 _SPEC_SUC_KUBECTL_MIN=33
 _SPEC_SUC_KUBECTL_MAX=37
@@ -636,5 +637,5 @@ spec::suc_kubectl_range() {
 spec::suc_kubectl_out_of_range_line() {
   local r
   r="$(spec::suc_kubectl_range)"
-  echo "system-upgrade-controller: the kubectl image of the drain container serves Kubernetes ${r}, not ${1}, so a Plan with cordon or drain fails: set spec.kubernetes.version to a version from ${r}, or use a Plan without cordon or drain"
+  echo "system-upgrade-controller: the kubectl image of the drain container serves Kubernetes ${r}, not ${1}, so a Plan with cordon or drain runs the newest kubectl of the image, outside the kubectl version skew policy: set spec.kubernetes.version to a version from ${r}, or use a Plan without cordon or drain"
 }

@@ -595,7 +595,7 @@ spec:
     - cilium
     - system-upgrade-controller
 EOF
-suc_line="system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.33 to 1.37, not 1.31, so a Plan with cordon or drain fails: set spec.kubernetes.version to a version from 1.33 to 1.37, or use a Plan without cordon or drain"
+suc_line="system-upgrade-controller: the kubectl image of the drain container serves Kubernetes 1.33 to 1.37, not 1.31, so a Plan with cordon or drain runs the newest kubectl of the image, outside the kubectl version skew policy: set spec.kubernetes.version to a version from 1.33 to 1.37, or use a Plan without cordon or drain"
 check - lint --domain suc.dev                          # the kubectl range warning of lint
 for side in bash go; do
   kver_pin "${side}: lint suc.dev warns about the kubectl range" "${WORK}/${side}.err" "[warn]   ${suc_line}"

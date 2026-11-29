@@ -33,15 +33,17 @@ global:
 # so the `<tag>@sha256:<digest>` form gives `repo:tag@sha256:<digest>`. The
 # container runtime pulls by the digest. The tag is for the reader.
 #
-# Resolved on 2026-10-26 from the Docker Hub registry API (the
-# Docker-Content-Digest header of the manifest request, equal to the sha256
-# of the index body) and cross-checked with the Docker Hub tags API. On a
-# bump, change the tag AND the digest, then refresh the render fixture
+# The first pins (v0.20.1, v8.1.1) were resolved on 2026-10-26 from the
+# Docker Hub registry API (the Docker-Content-Digest header of the manifest
+# request, equal to the sha256 of the index body) and cross-checked with the
+# Docker Hub tags API. The digests of v0.21.1 and v8.2.3 are the ones that a
+# Renovate update of these two pins resolved from the registry. On a bump,
+# change the tag AND the digest, then refresh the render fixture
 # (internal/addons/testdata/system-upgrade-controller/, its header says how).
 systemUpgradeController:
   image:
     repository: rancher/system-upgrade-controller
-    tag: v0.20.1@sha256:aaf4dbf640579a6abfa6390aab927ee664f06814e33c371e69df9dd451ca153a
+    tag: v0.21.1@sha256:14636476f2801b9b6556dd4942f3e2371e8ac9e2b33986d5a59b742bc35f5152
 
 # The image of the cordon and drain init containers that the controller adds
 # to a Plan's Job (the ConfigMap key SYSTEM_UPGRADE_JOB_KUBECTL_IMAGE). The
@@ -49,14 +51,16 @@ systemUpgradeController:
 # and this index has no Windows image: a cordon or drain on a Windows node
 # still fails to pull it. The pin does not change that.
 #
-# The image serves Kubernetes 1.33 to 1.37 only: v8.1.1 bundles kubectl
-# v1.34.8, v1.35.5 and v1.36.1, its binary downloads are off, and kuberlr
-# accepts one minor of skew. On another minor, a Plan with cordon or drain
-# fails in its drain container. `lo doctor` and `lo lint` warn about it.
+# The image serves Kubernetes 1.33 to 1.37: v8.2.3 bundles kubectl 1.34,
+# 1.35 and 1.36 (its kubectl-versions.txt), its binary downloads are off,
+# and kuberlr picks a kubectl within one minor of the API server. On another
+# minor, kuberlr runs the newest kubectl of the image (its kuberlr.conf sets
+# UseLatestIfNoCompatible = true), outside the kubectl version skew policy.
+# `lo doctor` and `lo lint` warn about it.
 # The range is SUCKubectlMinMinor and SUCKubectlMaxMinor in
 # internal/addons/suc.go (bash: .lok8s/utils/spec.sh): on a bump of the tag,
 # change the range there too. A test fails when the tag moves alone.
 kubectl:
   image:
     repository: rancher/kuberlr-kubectl
-    tag: v8.1.1@sha256:74ab36f893ba6c698c709cf53c37bc86e4b4857a96d0d22a1eb28e9be329f8df
+    tag: v8.2.3@sha256:58536e8b7e2e8d46beb9469cd414fd6c0c01c460353b2c2d18461821c7e55d78
