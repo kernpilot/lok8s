@@ -3,10 +3,19 @@
 # No cluster-specific config — Redis instances are declared by the consumer.
 #
 # The chart has a value rbac.scope (cluster or namespace), but no value that
-# narrows the rules or drops the label aggregate-to-admin. The addon's
-# kustomization deletes the chart's ClusterRole and binding, and rbac.yaml
-# grants what the operator calls. That call list holds for the arguments and
-# the environment that these defaults give the operator: --leader-elect, no
-# WATCH_NAMESPACE, no webhooks, no --metrics-secure. A change of one of them
-# (here or in an inline override) needs a new read of the operator source
-# and of rbac.yaml.
+# narrows the rules of its ClusterRole. The addon's kustomization deletes the
+# chart's ClusterRole and binding, and rbac.yaml grants what the operator
+# calls. That call list holds for the arguments and the environment that
+# these defaults give the operator: --leader-elect, no WATCH_NAMESPACE, no
+# webhooks, no --metrics-secure. A change of one of them (here or in an
+# inline override) needs a new read of the operator source and of rbac.yaml.
+
+# From chart 0.27.0, rbac.aggregate (default true) renders two more
+# ClusterRoles, redis-operator-view and redis-operator-edit. Their labels
+# aggregate-to-view, -edit and -admin copy their rules into the built-in
+# roles: every holder of view could read the Redis CRs, and every holder of
+# edit or admin could also create, change and delete them. The addon grants
+# no aggregation, so it turns the two roles off. rbac.enabled and rbac.scope
+# keep their defaults, because Helm merges this map into the chart's values.
+rbac:
+  aggregate: false

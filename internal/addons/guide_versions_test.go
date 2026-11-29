@@ -133,6 +133,7 @@ type notPin struct {
 // entry must still cover a mention, so a stale entry fails.
 var docsNotPins = []notPin{
 	{guideAddons, "| v1.10.0 | v1.6.1 |", "a row of the release history of envoy-gateway", false},
+	{guideAddons, "Chart 0.27.0 drops that label.", "the redis-operator chart release that changed its aggregation", false},
 	// The kustomize API has the version of the system-upgrade-controller
 	// image pin.
 	{"guide/toolchain.md", "the kustomize API the `lo-full` build links (`v0.21.1`)", "the kustomize API version, not the controller image", false},

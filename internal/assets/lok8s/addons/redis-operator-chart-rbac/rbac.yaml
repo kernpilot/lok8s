@@ -1,6 +1,7 @@
 # The rules of the ClusterRole `redis-operator` that the redis-operator
-# chart (0.26.1) ships, unchanged, under a name of their own and without the
-# chart's label rbac.authorization.k8s.io/aggregate-to-admin. The
+# chart (0.27.0) ships, unchanged, under a name of their own and without an
+# rbac.authorization.k8s.io/aggregate-to-* label (chart 0.26.1 and earlier
+# put aggregate-to-admin on that ClusterRole). The
 # redis-operator addon deletes the chart's ClusterRole and binding from its
 # render; this opt-in addon binds the same rules to the operator again.
 # internal/addons/redis_operator_rbac_test.go compares the rules with the

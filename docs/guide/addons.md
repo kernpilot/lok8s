@@ -406,7 +406,7 @@ gives the pinned chart versions.
 | `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.21.1 |
 | `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.20.6, `ceph-csi-drivers` 1.0.4 |
 | `rook-ceph-csi-kms` | **Opt-in**, after `rook-ceph`: gives the CSI plugins back the API grants of the ceph-csi features that a cluster uses (a KMS type, `mounter: rbd-nbd`, block-volume metrics), one `values.kms` option per feature. No option stops the render; `all` renders the rules of earlier releases. See [rook-ceph](#rook-ceph) | local chart |
-| `redis-operator` | The OT-CONTAINER-KIT Redis operator + CRDs (`Redis`, `RedisReplication`, `RedisSentinel`, `RedisCluster`). It runs with [narrowed RBAC](#redis-operator), and nothing aggregates into the built-in `admin` role. The CRs go in a target | `ot-container-kit/redis-operator` 0.26.1 |
+| `redis-operator` | The OT-CONTAINER-KIT Redis operator + CRDs (`Redis`, `RedisReplication`, `RedisSentinel`, `RedisCluster`). It runs with [narrowed RBAC](#redis-operator), and nothing aggregates into the built-in `admin` role. The CRs go in a target | `ot-container-kit/redis-operator` 0.27.0 |
 | `redis-operator-chart-rbac` | **Opt-in, not recommended**, after `redis-operator`: binds the chart's broad ClusterRole rules to the operator again (without the aggregation). See [redis-operator](#redis-operator) | raw manifests |
 | `system-upgrade-controller` | Rancher's system-upgrade-controller. It runs [without cluster-admin](#system-upgrade-controller), with both images pinned by digest. The `Plan`s go in a target | `rancher/system-upgrade-controller` 110.0.0 |
 | `system-upgrade-controller-cluster-admin` | **Opt-in, not recommended**, after `system-upgrade-controller`: binds the controller to cluster-admin again. See [system-upgrade-controller](#system-upgrade-controller) | raw manifests |
@@ -1756,19 +1756,22 @@ the range does not.
 ### redis-operator: narrowed RBAC, no aggregation into admin {#redis-operator}
 
 The `redis-operator` addon installs the OT-CONTAINER-KIT Redis operator
-(chart 0.26.1, operator v0.26.0). The chart binds the operator's
+(chart 0.27.0, operator v0.27.0). The chart binds the operator's
 ServiceAccount (`redis-operator/redis-operator`) to its ClusterRole
-`redis-operator`. That ClusterRole has two problems:
+`redis-operator`. That ClusterRole grants create, delete, get, list, patch,
+update and watch on namespaces, Secrets, ConfigMaps, pods, `pods/exec`,
+Services, PVCs and events in every namespace, and get on every non-resource
+URL. The operator calls much less (see below).
 
-- It grants create, delete, get, list, patch, update and watch on
-  namespaces, Secrets, ConfigMaps, pods, `pods/exec`, Services, PVCs and
-  events in every namespace, and get on every non-resource URL. The
-  operator calls much less (see below).
-- It carries the label `rbac.authorization.k8s.io/aggregate-to-admin`.
-  Kubernetes then copies all of its rules into the built-in ClusterRole
-  `admin`. Every subject with a RoleBinding to `admin` in a namespace can
-  then delete that namespace and read and write the Secrets there through
-  the copied rules.
+Up to chart 0.26.1, the ClusterRole also carried the label
+`rbac.authorization.k8s.io/aggregate-to-admin`. Kubernetes then copied all
+of its rules into the built-in ClusterRole `admin`, and every subject with a
+RoleBinding to `admin` in a namespace could delete that namespace and read
+and write the Secrets there. Chart 0.27.0 drops that label. Instead, its
+value `rbac.aggregate` (on by default) renders the ClusterRoles
+`redis-operator-view` and `redis-operator-edit`, which copy the rights on
+the Redis CRs into `view`, `edit` and `admin`. The addon's `values.yaml`
+sets `rbac.aggregate: false`, so the render has neither role.
 
 The addon deletes the chart's ClusterRole and ClusterRoleBinding from its
 render and binds three roles instead (`rbac.yaml`). No object of the addon
@@ -1934,7 +1937,8 @@ A modified copy takes `rbac.yaml` and the `patches:` block by hand.
 
 The bootstrap applies without prune. A cluster that ran an earlier version
 of the addon keeps `ClusterRole/redis-operator` (with the label
-`aggregate-to-admin`) and `ClusterRoleBinding/redis-operator`. The operator
+`aggregate-to-admin` of chart 0.26.1 and earlier) and
+`ClusterRoleBinding/redis-operator`. The operator
 keeps its broad rules through them, and `admin` keeps the copied rules.
 Apply the bootstrap first (`lo up`, `lo provision` or `lo bootstrap`): it
 adds the three new bindings. Then delete the old objects and check the far
@@ -2064,7 +2068,7 @@ operator then loses its access and handles no CR until they arrive.
 The opt-in addon `redis-operator-chart-rbac` binds the rules of the
 chart's ClusterRole to the operator again, under the name
 `lok8s-redis-operator-chart-rbac`. It does not restore the label
-`aggregate-to-admin`:
+`aggregate-to-admin` or the aggregated roles of the chart:
 
 ```yaml
 spec:
