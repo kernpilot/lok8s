@@ -26,6 +26,27 @@
 # and must remain in spec.versions until a storage migration ...", older
 # apiservers say "must appear in spec.versions" — grep for "spec.versions".
 #
+# UPGRADE NOTES (chart 2.20.0 / Flux 2.10.0, from the Flux release notes):
+#   - Kubernetes: 1.35.2 or later on 1.35 (1.36.1 or later on 1.36).
+#   - No rollback to chart 2.19.1. Chart 2.20.0 stores Alert and Provider as
+#     notification.toolkit.fluxcd.io/v1, and the CRDs of 2.19.1 list only
+#     v1beta3. While status.storedVersions lists v1, the apiserver refuses
+#     the older CRDs (the same check as in the precondition above).
+#   - The conversion from v1beta3 to v1 drops Alert.spec.summary,
+#     Provider.spec.interval, the static JWT token for Azure Event Hub, and
+#     the TLS and proxy settings in Provider.spec.secretRef. Move them to
+#     eventMetadata.summary, certSecretRef and proxySecretRef before the bump.
+#   - The ImageRepository tag database moves to the Flux artifact storage, so
+#     the first reconcile after the upgrade rescans every ImageRepository
+#     (--feature-gates=FluxStorage=false keeps BadgerDB). This addon sets
+#     create: false for the image controllers (below), so this applies only
+#     to a cluster that turns them on.
+#   - The default RBAC no longer grants create on serviceaccounts/token
+#     (object identity is always on). A cluster that needs it binds a
+#     ClusterRole to the controller ServiceAccount first (fluxcd/flux2#6139).
+#   - .spec.kubeConfig.configMapRef: the audiences key becomes
+#     credential.auth.fluxcd.io/audiences.
+#
 # The chart installs the Flux CRDs and the controllers selected below; it does
 # NOT create any GitRepository/Kustomization by itself.
 

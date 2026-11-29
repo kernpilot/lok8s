@@ -1089,6 +1089,13 @@ narrow the old role by hand with the same patch.
   define. The addon sets `csi.createCsiOperatorResources: true`. A copy of
   the addon that sets `false` gets no `CephConnection` and no
   `ClientProfile` from Rook, and a new cluster provisions no ceph volume.
+- Rook v1.21 supports Kubernetes v1.32 through v1.37.
+- Rook now requires Ceph msgr2 by default, and msgr2 needs Linux kernel
+  5.11 or later. For an older kernel, set
+  `network.connections.requireMsgr2: false` in the `CephCluster` (the
+  cluster supplies it, not the addon).
+- Rook no longer creates the `.nfs` pool. A new NFS install must define a
+  `CephBlockPool` for it. A cluster that already has the pool keeps it.
 :::
 
 #### The controller plugin
@@ -2195,6 +2202,11 @@ longer finds gets deleted. Read these changes before you bump:
   `.../target`) has no effect, and with `policy: sync` its records get
   deleted. Rename such annotations before the bump. If you cannot, add
   `--annotation-prefix=external-dns.alpha.kubernetes.io/` to `extraArgs`.
+  To move the annotations one at a time, add
+  `--enable-legacy-annotation-prefix` (from ExternalDNS v0.23.0) instead:
+  ExternalDNS then reads both prefixes, and on a conflict the new prefix
+  wins. It is a migration aid that a later release removes, so remove it
+  when no resource has the old prefix.
   Inline `extraArgs` replace the list of the addon, so copy its two
   arguments too. The release notes recommend a first run with
   `--dry-run=true`.
