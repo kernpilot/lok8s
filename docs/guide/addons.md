@@ -1092,8 +1092,10 @@ narrow the old role by hand with the same patch.
 - Rook v1.21 supports Kubernetes v1.32 through v1.37.
 - Rook now requires Ceph msgr2 by default, and msgr2 needs Linux kernel
   5.11 or later. For an older kernel, set
-  `network.connections.requireMsgr2: false` in the `CephCluster` (the
-  cluster supplies it, not the addon).
+  `network.connections.requireMsgr2: false` in the `CephCluster` before
+  the bump (the cluster supplies it, not the addon). The bump itself does
+  not break such a node: existing mounts keep msgr1 until a remount, and
+  the mons require msgr2 only after a mon failover.
 - Rook no longer creates the `.nfs` pool. A new NFS install must define a
   `CephBlockPool` for it. A cluster that already has the pool keeps it.
 :::
