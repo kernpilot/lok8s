@@ -44,6 +44,21 @@ var probeKinds = []string{"readinessProbe", "livenessProbe", "startupProbe"}
 // network.
 var networkHandlers = []string{"httpGet", "tcpSocket", "grpc"}
 
+// podSpecOf returns the pod spec of a workload object: spec of a Pod,
+// spec.jobTemplate.spec.template.spec of a CronJob, and
+// spec.template.spec of each other kind (Deployment, StatefulSet,
+// DaemonSet, ReplicaSet, Job). It is nil for an object with no pod spec.
+func podSpecOf(o object) map[string]any {
+	switch o.Kind {
+	case "Pod":
+		return nestedMap(o.Doc, "spec")
+	case "CronJob":
+		return nestedMap(o.Doc, "spec", "jobTemplate", "spec", "template", "spec")
+	default:
+		return nestedMap(o.Doc, "spec", "template", "spec")
+	}
+}
+
 // mailpitProbeProblems lists each container of a pod template in the
 // render with a probe that goes over the pod network, and each way the
 // probes of the mailpit container differ from mailpitProbes and
@@ -51,7 +66,7 @@ var networkHandlers = []string{"httpGet", "tcpSocket", "grpc"}
 func mailpitProbeProblems(objs map[string]object) []string {
 	var problems []string
 	for _, k := range sortedKeys(objs) {
-		spec := nestedMap(objs[k].Doc, "spec", "template", "spec")
+		spec := podSpecOf(objs[k])
 		for _, field := range []string{"initContainers", "containers"} {
 			list, _ := spec[field].([]any)
 			for _, item := range list {
@@ -196,6 +211,20 @@ func TestMailpitProbeProblemsFlagsEachChange(t *testing.T) {
 				}}}},
 			}}
 		}, "StatefulSet/mailpit/other: containers other: livenessProbe.tcpSocket sends the probe over the pod network"},
+		{"a CronJob with an httpGet probe", func(objs map[string]object) {
+			objs[objKey("CronJob", "mailpit", "job")] = object{Kind: "CronJob", Name: "job", Namespace: "mailpit", Doc: map[string]any{
+				"spec": map[string]any{"jobTemplate": map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+					"containers": []any{map[string]any{"name": "job", "readinessProbe": httpGet("/")}},
+				}}}}},
+			}}
+		}, "CronJob/mailpit/job: containers job: readinessProbe.httpGet sends the probe over the pod network"},
+		{"a Pod with a tcpSocket probe", func(objs map[string]object) {
+			objs[objKey("Pod", "mailpit", "pod")] = object{Kind: "Pod", Name: "pod", Namespace: "mailpit", Doc: map[string]any{
+				"spec": map[string]any{"containers": []any{
+					map[string]any{"name": "pod", "livenessProbe": map[string]any{"tcpSocket": map[string]any{"port": 1025}}},
+				}},
+			}}
+		}, "Pod/mailpit/pod: containers pod: livenessProbe.tcpSocket sends the probe over the pod network"},
 		{"no mailpit Deployment", func(objs map[string]object) {
 			delete(objs, mailpitDeployment)
 		}, "the render has no Deployment/mailpit/mailpit"},

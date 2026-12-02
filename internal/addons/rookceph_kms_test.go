@@ -324,8 +324,8 @@ func requireKMSRender(t *testing.T, root string) {
 }
 
 // requireKhelmRender skips (fails on CI) when the core build would exec a
-// kustomize or a khelm plugin that is not installed. what names the gate in
-// the message.
+// kustomize or a khelm plugin that is not installed. The argument what
+// names the gate in the message.
 func requireKhelmRender(t *testing.T, root, what string) {
 	t.Helper()
 	requireRenderToolchain(t, root, what)
