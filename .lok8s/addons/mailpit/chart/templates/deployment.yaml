@@ -38,18 +38,24 @@ spec:
             - name: smtp
               containerPort: 1025
               protocol: TCP
+          # The probes run wget in the container against the loopback
+          # address, so the kubelet sends no request over the pod network. A
+          # network policy that denies the node on every port of the pod
+          # then keeps the pod Ready. wget exits 0 on a 2xx answer, and 1 on
+          # an error answer, a refused connection or its own 3 s timeout.
+          # The probe timeout (5 s) is above the wget timeout.
           readinessProbe:
-            httpGet:
-              path: /readyz
-              port: 8025
+            exec:
+              command: ["wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8025/readyz"]
             initialDelaySeconds: 2
             periodSeconds: 10
+            timeoutSeconds: 5
           livenessProbe:
-            httpGet:
-              path: /livez
-              port: 8025
+            exec:
+              command: ["wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8025/livez"]
             initialDelaySeconds: 5
             periodSeconds: 30
+            timeoutSeconds: 5
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
