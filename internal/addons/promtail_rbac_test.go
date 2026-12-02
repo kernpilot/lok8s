@@ -394,11 +394,13 @@ func TestProxyGrantProblemsFlagsEachProxyGrant(t *testing.T) {
 	}
 }
 
-// TestFixtureDiffComparesLabelsAndAnnotations checks the compare of
-// TestPromtailFixtureMatchesChart offline: a label or an annotation that only
-// the render or only the fixture holds is a diff, and so is one with another
-// value. A label that the addon's kustomization adds is not a diff, but only
-// with the same key and value.
+// TestFixtureDiffComparesLabelsAndAnnotations checks fixtureDiff offline, the
+// compare of TestPromtailFixtureMatchesChart (the whole document) and of
+// TestPromtailRBAC (the document without its rules): a label, an annotation or
+// a document field that only the render or only the fixture holds is a diff,
+// and so is one with another key or another value. A label that the addon's
+// kustomization adds is not a diff on the render, but only with the same key
+// and value; on the fixture it is a diff.
 func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 	t.Parallel()
 	fixture := readObjects(t, promtailFixture)
@@ -454,6 +456,17 @@ func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 		{"an annotation with another value on the ClusterRole of the render is a diff",
 			objects(added, func(o *object) { o.Annotations["note"] = "b" }),
 			objects(nil, func(o *object) { o.Annotations["note"] = "a" }), "note:b"},
+		{"a label with another key and the same value on the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Labels["left"] = "x" }),
+			objects(nil, func(o *object) { o.Labels["right"] = "x" }), "left:x"},
+		{"an annotation with another key and the same value on the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Annotations["left"] = "x" }),
+			objects(nil, func(o *object) { o.Annotations["right"] = "x" }), "left:x"},
+		{"an added label on the ClusterRole of the fixture is a diff", objects(added, nil),
+			objects(nil, func(o *object) { o.Labels["lok8s.dev/name"] = "promtail" }), "lok8s.dev/name:promtail"},
+		{"one more field in the document of the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Doc = maps.Clone(o.Doc); o.Doc["extraField"] = "x" }), objects(nil, nil),
+			"extraField: x"},
 	}
 	// Each case runs with both parts of the document that the callers
 	// compare: the whole document (the online fixture test) and the document
@@ -475,6 +488,19 @@ func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 			})
 		}
 	}
+	// Other rules are a diff of the whole document only: the patched render
+	// compares the document without its rules, because the patch changes them.
+	t.Run("other rules on the ClusterRole of the render are a diff of the whole document only", func(t *testing.T) {
+		t.Parallel()
+		rendered := objects(added, func(o *object) { o.Doc = maps.Clone(o.Doc); o.Doc["rules"] = []any{} })
+		if diff := fixtureDiff(t, rendered, objects(nil, nil), added, wholeDoc); len(diff) != 1 ||
+			!strings.HasPrefix(diff[0], cr+":") || !strings.Contains(diff[0], "rules: []") {
+			t.Errorf("whole document: fixtureDiff = %v, want one diff of %s that holds %q", diff, cr, "rules: []")
+		}
+		if diff := fixtureDiff(t, rendered, objects(nil, nil), added, withoutRules); len(diff) != 0 {
+			t.Errorf("document without rules: fixtureDiff = %v, want no diff", diff)
+		}
+	})
 }
 
 // TestPromtailFixtureMatchesChart renders the pinned chart through the
