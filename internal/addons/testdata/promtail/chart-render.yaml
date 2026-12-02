@@ -1,0 +1,78 @@
+# Fixture for internal/addons/promtail_rbac_test.go: the RBAC objects of the
+# promtail chart as the addon renders them BEFORE the addon's patch, metadata
+# reduced to the name, the namespace and the chart's own labels and
+# annotations (without the labels of the addon's kustomization). It holds the
+# chart's ServiceAccount, its ClusterRole (the rule with nodes/proxy) and the
+# ClusterRoleBinding. The chart renders no Role or RoleBinding with the
+# addon's values. This file is written by hand from the chart templates
+# (_helpers.tpl, clusterrole.yaml, clusterrolebinding.yaml,
+# serviceaccount.yaml; release promtail in namespace monitoring, default
+# values, appVersion 3.5.1). TestPromtailFixtureMatchesChart re-renders the
+# chart (on CI, or LOK8S_ONLINE_TESTS=1) and fails on any drift from this
+# file, labels and annotations included.
+#
+# chart: promtail 6.17.1
+#
+# Refresh it on every chart bump: copy the addon directory, delete `patches:`
+# from its kustomization.yaml, render it (`KHELM_TRUST_ANY_REPO=true kustomize
+# build --enable-alpha-plugins --enable-exec <copy>`, with
+# KUSTOMIZE_PLUGIN_HOME at .kustomize), keep the ServiceAccounts, Roles,
+# ClusterRoles, RoleBindings and ClusterRoleBindings, reduce each object's
+# metadata with `yq '.metadata = (.metadata | pick(["name","namespace","labels","annotations"]))'`,
+# and delete the labels that the `labels:` of the addon's kustomization adds
+# (lok8s.dev/name, lok8s.dev/type, lok8s.dev/category).
+apiVersion: v1
+automountServiceAccountToken: true
+kind: ServiceAccount
+metadata:
+  name: promtail
+  namespace: monitoring
+  labels:
+    helm.sh/chart: promtail-6.17.1
+    app.kubernetes.io/name: promtail
+    app.kubernetes.io/instance: promtail
+    app.kubernetes.io/version: "3.5.1"
+    app.kubernetes.io/managed-by: Helm
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: promtail
+  labels:
+    helm.sh/chart: promtail-6.17.1
+    app.kubernetes.io/name: promtail
+    app.kubernetes.io/instance: promtail
+    app.kubernetes.io/version: "3.5.1"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - nodes
+      - nodes/proxy
+      - services
+      - endpoints
+      - pods
+    verbs:
+      - get
+      - watch
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: promtail
+  labels:
+    helm.sh/chart: promtail-6.17.1
+    app.kubernetes.io/name: promtail
+    app.kubernetes.io/instance: promtail
+    app.kubernetes.io/version: "3.5.1"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: promtail
+subjects:
+  - kind: ServiceAccount
+    name: promtail
+    namespace: monitoring

@@ -442,6 +442,18 @@ func renderPatched(t *testing.T, root string, fixtures [][]byte, patches *yaml.N
 // stream as it is, labels included.
 func renderPatchedStream(t *testing.T, root string, fixtures [][]byte, patches *yaml.Node) []byte {
 	t.Helper()
+	rendered, err := renderPatchedErr(t, root, fixtures, patches)
+	if err != nil {
+		t.Fatalf("render of the patched fixtures failed: %v", err)
+	}
+	return rendered
+}
+
+// renderPatchedErr is renderPatchedStream for a render that can fail: it
+// returns the error, with the stderr text of the render in it, so that a
+// gate can assert why a render fails.
+func renderPatchedErr(t *testing.T, root string, fixtures [][]byte, patches *yaml.Node) ([]byte, error) {
+	t.Helper()
 	dir := t.TempDir()
 	var resources []*yaml.Node
 	for i, fx := range fixtures {
@@ -467,9 +479,9 @@ func renderPatchedStream(t *testing.T, root string, fixtures [][]byte, patches *
 	var stderr strings.Builder
 	rendered, err := render.Build(context.Background(), dir, render.Options{Paths: projectPaths(root), Stderr: &stderr})
 	if err != nil {
-		t.Fatalf("render of the patched fixtures failed: %v\n%s", err, stderr.String())
+		return nil, fmt.Errorf("%w\n%s", err, stderr.String())
 	}
-	return rendered
+	return rendered, nil
 }
 
 // readObjects decodes one YAML file of the addon.
