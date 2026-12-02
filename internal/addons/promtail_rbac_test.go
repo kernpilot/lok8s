@@ -395,9 +395,10 @@ func TestProxyGrantProblemsFlagsEachProxyGrant(t *testing.T) {
 }
 
 // TestFixtureDiffComparesLabelsAndAnnotations checks the compare of
-// TestPromtailFixtureMatchesChart offline: a label or an annotation that the
-// render and the fixture do not share is a diff, and the labels that the
-// addon's kustomization adds are not.
+// TestPromtailFixtureMatchesChart offline: a label or an annotation that only
+// the render or only the fixture holds is a diff, and so is one with another
+// value. A label that the addon's kustomization adds is not a diff, but only
+// with the same key and value.
 func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 	t.Parallel()
 	fixture := readObjects(t, promtailFixture)
@@ -426,7 +427,7 @@ func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 		}
 		return out
 	}
-	for _, tc := range []struct {
+	cases := []struct {
 		name              string
 		rendered, fixture map[string]object
 		// want is a text that the one diff of the ClusterRole holds; empty
@@ -436,21 +437,43 @@ func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 		{"the render with only the added labels equals the fixture", objects(added, nil), objects(nil, nil), ""},
 		{"one more label on the ClusterRole of the fixture is a diff", objects(added, nil),
 			objects(nil, func(o *object) { o.Labels["extra"] = "x" }), "extra:x"},
+		{"one more label on the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Labels["extra"] = "y" }), objects(nil, nil), "extra:y"},
 		{"a chart label missing from the ClusterRole of the render is a diff",
 			objects(added, func(o *object) { delete(o.Labels, "helm.sh/chart") }), objects(nil, nil), "helm.sh/chart:"},
+		{"a chart label with another value on the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Labels["helm.sh/chart"] = "promtail-0.0.0" }), objects(nil, nil),
+			"helm.sh/chart:promtail-0.0.0"},
+		{"a label with an added key and another value on the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Labels["lok8s.dev/name"] = "other" }), objects(nil, nil),
+			"lok8s.dev/name:other"},
 		{"one more annotation on the ClusterRole of the render is a diff",
 			objects(added, func(o *object) { o.Annotations["note"] = "x" }), objects(nil, nil), "note:x"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			diff := fixtureDiff(t, tc.rendered, tc.fixture, added, wholeDoc)
-			switch {
-			case tc.want == "" && len(diff) != 0:
-				t.Errorf("fixtureDiff = %v, want no diff", diff)
-			case tc.want != "" && (len(diff) != 1 || !strings.HasPrefix(diff[0], cr+":") || !strings.Contains(diff[0], tc.want)):
-				t.Errorf("fixtureDiff = %v, want one diff of %s that holds %q", diff, cr, tc.want)
-			}
-		})
+		{"one more annotation on the ClusterRole of the fixture is a diff", objects(added, nil),
+			objects(nil, func(o *object) { o.Annotations["note"] = "y" }), "note:y"},
+		{"an annotation with another value on the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Annotations["note"] = "b" }),
+			objects(nil, func(o *object) { o.Annotations["note"] = "a" }), "note:b"},
+	}
+	// Each case runs with both parts of the document that the callers
+	// compare: the whole document (the online fixture test) and the document
+	// without its rules (the offline patched render).
+	for _, doc := range []struct {
+		name  string
+		docOf func(map[string]any) map[string]any
+	}{{"whole document", wholeDoc}, {"document without rules", withoutRules}} {
+		for _, tc := range cases {
+			t.Run(tc.name+" ("+doc.name+")", func(t *testing.T) {
+				t.Parallel()
+				diff := fixtureDiff(t, tc.rendered, tc.fixture, added, doc.docOf)
+				switch {
+				case tc.want == "" && len(diff) != 0:
+					t.Errorf("fixtureDiff = %v, want no diff", diff)
+				case tc.want != "" && (len(diff) != 1 || !strings.HasPrefix(diff[0], cr+":") || !strings.Contains(diff[0], tc.want)):
+					t.Errorf("fixtureDiff = %v, want one diff of %s that holds %q", diff, cr, tc.want)
+				}
+			})
+		}
 	}
 }
 
