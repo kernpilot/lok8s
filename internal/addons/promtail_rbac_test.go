@@ -1,0 +1,428 @@
+package addons
+
+// promtail_rbac_test.go: the gate for the RBAC patch of the promtail addon.
+// The ClusterRole of the chart grants get, list and watch on nodes/proxy,
+// and the chart has no value that changes its rule. promtail does not use
+// nodes/proxy: it reads the log files of its own node from a host path, and
+// it finds the pods with kubernetes_sd_configs role pod. The addon replaces
+// the rule with a JSON patch: a `test` op holds the rule of the chart, and a
+// `replace` op sets the same rule without nodes/proxy.
+//
+// TestPromtailRBAC is offline. It renders the addon's patches over a
+// committed fixture of the chart's RBAC objects through internal/render and
+// checks (a) the exact rule of the patched ClusterRole, (b) that no Role or
+// ClusterRole of the render grants a proxy subresource, and (c) that the
+// render fails on the `test` op when the chart has another rule. The fixture
+// is written by hand from the chart templates. TestPromtailFixtureMatchesChart
+// renders the chart itself (khelm, online) and diffs the fixture against it;
+// it runs on CI and with LOK8S_ONLINE_TESTS=1.
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/kernpilot/lok8s/internal/config"
+	"github.com/kernpilot/lok8s/internal/render"
+	"github.com/kernpilot/lok8s/internal/testutil"
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	promtailAddon   = "internal/assets/lok8s/addons/promtail"
+	promtailFixture = "testdata/promtail/chart-render.yaml"
+	// promtailName is the name of the chart's ServiceAccount, ClusterRole
+	// and ClusterRoleBinding: the fullname of release promtail.
+	promtailName = "promtail"
+	// promtailNS is the namespace of the ChartRenderer and of the
+	// kustomization's namespace transformer.
+	promtailNS = "monitoring"
+	// jsonPatchTestFailed is the error text of a failed `test` op on /rules
+	// (gopkg.in/evanphx/json-patch.v4, the JSON patch library of the
+	// kustomize API).
+	jsonPatchTestFailed = "testing value /rules failed: test failed"
+)
+
+var (
+	// promtailChartRules is the rule of the chart's ClusterRole
+	// (templates/clusterrole.yaml): the value of the patch's `test` op.
+	promtailChartRules = []map[string]any{
+		rule([]string{""}, []string{"nodes", "nodes/proxy", "services", "endpoints", "pods"}, []string{"get", "watch", "list"}),
+	}
+	// promtailRules is the rule of the patched ClusterRole: the chart's
+	// rule without nodes/proxy.
+	promtailRules = []map[string]any{
+		rule([]string{""}, []string{"nodes", "services", "endpoints", "pods"}, []string{"get", "watch", "list"}),
+	}
+	// rbacKinds are the kinds that the fixture keeps of a chart render.
+	rbacKinds = []string{"ServiceAccount", "Role", "ClusterRole", "RoleBinding", "ClusterRoleBinding"}
+)
+
+// promtailRuleProblems lists how the rules of ClusterRole/promtail in a
+// render differ from promtailRules. A render without that ClusterRole is a
+// problem too.
+func promtailRuleProblems(t *testing.T, objs map[string]object) []string {
+	t.Helper()
+	cr, ok := objs[objKey("ClusterRole", "", promtailName)]
+	if !ok {
+		return []string{fmt.Sprintf("no ClusterRole/%s in the render: have %v", promtailName, sortedKeys(objs))}
+	}
+	if got, want := canon(t, cr.Rules()), canon(t, promtailRules); got != want {
+		return []string{fmt.Sprintf("ClusterRole/%s rules:\n got: %swant: %s", promtailName, got, want)}
+	}
+	return nil
+}
+
+// proxyGrantProblems lists each resource of a Role or ClusterRole rule that
+// grants a proxy subresource. RBAC matches the resource "*" to every
+// resource and subresource, and "*/proxy" to the proxy subresource of every
+// resource.
+func proxyGrantProblems(objs map[string]object) []string {
+	var out []string
+	for _, k := range sortedKeys(objs) {
+		o := objs[k]
+		if o.Kind != "Role" && o.Kind != "ClusterRole" {
+			continue
+		}
+		for i, r := range o.Rules() {
+			for _, res := range resourcesOf(r) {
+				if res == "*" || strings.HasSuffix(res, "/proxy") {
+					out = append(out, fmt.Sprintf("%s rule %d grants %s", k, i, res))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// promtailBindingProblems lists what is wrong with the ClusterRoleBinding of
+// a render: it must bind exactly the chart's ServiceAccount to
+// ClusterRole/promtail, and that ServiceAccount must be in the render.
+func promtailBindingProblems(objs map[string]object) []string {
+	b, ok := objs[objKey("ClusterRoleBinding", "", promtailName)]
+	if !ok {
+		return []string{fmt.Sprintf("no ClusterRoleBinding/%s in the render", promtailName)}
+	}
+	var out []string
+	wantRef := map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": promtailName}
+	if !reflect.DeepEqual(b.Doc["roleRef"], wantRef) {
+		out = append(out, fmt.Sprintf("ClusterRoleBinding/%s roleRef %v, want %v", promtailName, b.Doc["roleRef"], wantRef))
+	}
+	wantSubjects := []any{map[string]any{"kind": "ServiceAccount", "name": promtailName, "namespace": promtailNS}}
+	if !reflect.DeepEqual(b.Doc["subjects"], wantSubjects) {
+		out = append(out, fmt.Sprintf("ClusterRoleBinding/%s subjects %v, want %v", promtailName, b.Doc["subjects"], wantSubjects))
+	}
+	if _, ok := objs[objKey("ServiceAccount", promtailNS, promtailName)]; !ok {
+		out = append(out, fmt.Sprintf("no ServiceAccount %s/%s in the render", promtailNS, promtailName))
+	}
+	return out
+}
+
+// errorAll reports each problem as a test error.
+func errorAll(t *testing.T, problems []string) {
+	t.Helper()
+	for _, p := range problems {
+		t.Error(p)
+	}
+}
+
+// checkPromtailPatch asserts that the kustomization has one patch: a JSON
+// patch on every ClusterRole (the target has the kind only, so that a
+// fullnameOverride cannot skip it) that tests /rules for the chart's rule
+// and then replaces /rules with promtailRules.
+func checkPromtailPatch(t *testing.T, patches *yaml.Node) {
+	t.Helper()
+	var entries []struct {
+		Target map[string]any `yaml:"target"`
+		Patch  string         `yaml:"patch"`
+	}
+	if err := patches.Decode(&entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("kustomization.yaml has %d patches, want the one JSON patch of the ClusterRole rules", len(entries))
+	}
+	e := entries[0]
+	if want := map[string]any{"kind": "ClusterRole"}; !reflect.DeepEqual(e.Target, want) {
+		t.Errorf("patch target %v, want %v and nothing else", e.Target, want)
+	}
+	var ops []struct {
+		Op    string `yaml:"op"`
+		Path  string `yaml:"path"`
+		Value any    `yaml:"value"`
+	}
+	if err := yaml.Unmarshal([]byte(e.Patch), &ops); err != nil {
+		t.Fatalf("the patch is not a JSON patch: %v\n%s", err, e.Patch)
+	}
+	want := []struct {
+		op    string
+		value []map[string]any
+	}{{"test", promtailChartRules}, {"replace", promtailRules}}
+	if len(ops) != len(want) {
+		t.Fatalf("the patch has %d ops, want test and replace of /rules:\n%s", len(ops), e.Patch)
+	}
+	for i, w := range want {
+		if ops[i].Op != w.op || ops[i].Path != "/rules" || canon(t, ops[i].Value) != canon(t, w.value) {
+			t.Errorf("patch op %d: %s %s %s, want %s /rules %s", i, ops[i].Op, ops[i].Path, canon(t, ops[i].Value), w.op, canon(t, w.value))
+		}
+	}
+}
+
+// promtailPatchesWithoutTest returns a copy of the patches block without
+// the `test` ops. Each entry keeps its target.
+func promtailPatchesWithoutTest(t *testing.T, patches *yaml.Node) *yaml.Node {
+	t.Helper()
+	var entries []map[string]any
+	if err := patches.Decode(&entries); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		body, _ := e["patch"].(string)
+		var ops []map[string]any
+		if err := yaml.Unmarshal([]byte(body), &ops); err != nil {
+			t.Fatal(err)
+		}
+		ops = slices.DeleteFunc(ops, func(op map[string]any) bool { return op["op"] == "test" })
+		out, err := yaml.Marshal(ops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e["patch"] = string(out)
+	}
+	var n yaml.Node
+	if err := n.Encode(entries); err != nil {
+		t.Fatal(err)
+	}
+	return &n
+}
+
+// promtailChartChanges are changes that a chart bump can make to the RBAC
+// objects of the fixture. The patch's `test` op must fail the render on each.
+var promtailChartChanges = []struct {
+	name   string
+	change func(t *testing.T, docs []map[string]any) []map[string]any
+}{
+	{"a chart rule with one more resource", func(t *testing.T, docs []map[string]any) []map[string]any {
+		t.Helper()
+		for _, d := range docs {
+			if d["kind"] != "ClusterRole" {
+				continue
+			}
+			rules, _ := d["rules"].([]any)
+			if len(rules) == 0 {
+				t.Fatalf("the fixture's ClusterRole has no rules: %v", d)
+			}
+			r, _ := rules[0].(map[string]any)
+			res, _ := r["resources"].([]any)
+			r["resources"] = slices.Concat(res, []any{"secrets"})
+		}
+		return docs
+	}},
+	{"a second ClusterRole with another rule", func(t *testing.T, docs []map[string]any) []map[string]any {
+		t.Helper()
+		return append(docs, map[string]any{
+			"apiVersion": "rbac.authorization.k8s.io/v1",
+			"kind":       "ClusterRole",
+			"metadata":   map[string]any{"name": promtailName + "-extra"},
+			"rules":      []any{rule([]string{""}, []string{"configmaps"}, []string{"get"})},
+		})
+	}},
+}
+
+// promtailChanged returns the fixture stream with one chart change.
+func promtailChanged(t *testing.T, fixture []byte, change func(t *testing.T, docs []map[string]any) []map[string]any) []byte {
+	t.Helper()
+	var docs []map[string]any
+	for _, d := range decodeDocs(t, fixture) {
+		docs = append(docs, d.Doc)
+	}
+	var out strings.Builder
+	for _, d := range change(t, docs) {
+		raw, err := yaml.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString("---\n")
+		out.Write(raw)
+	}
+	return []byte(out.String())
+}
+
+// withoutRules returns a copy of a document without its rules.
+func withoutRules(doc map[string]any) map[string]any {
+	out := maps.Clone(doc)
+	delete(out, "rules")
+	return out
+}
+
+func TestPromtailRBAC(t *testing.T) {
+	t.Parallel()
+	root := testutil.RepoRoot(t)
+	addon := filepath.Join(root, promtailAddon)
+	if pin, fix := chartPinVersion(t, addon, "promtail"), fixtureChartVersion(t, promtailFixture, "promtail"); pin != fix {
+		t.Fatalf("chart.yaml pins promtail %s but %s was written for %s: refresh it (see its header)", pin, promtailFixture, fix)
+	}
+	fixtureRaw, err := os.ReadFile(promtailFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := decodeObjects(t, fixtureRaw)
+	wantKeys := []string{
+		objKey("ClusterRole", "", promtailName),
+		objKey("ClusterRoleBinding", "", promtailName),
+		objKey("ServiceAccount", promtailNS, promtailName),
+	}
+	if got := sortedKeys(fixture); !reflect.DeepEqual(got, wantKeys) {
+		t.Fatalf("%s holds %v, want %v", promtailFixture, got, wantKeys)
+	}
+	// The fixture holds the rule that the `test` op holds, and the checks
+	// flag it: a check that passes on the chart's rule proves nothing.
+	if got, want := canon(t, fixture[wantKeys[0]].Rules()), canon(t, promtailChartRules); got != want {
+		t.Fatalf("%s: ClusterRole/%s rules\n got: %swant (promtailChartRules): %s", promtailFixture, promtailName, got, want)
+	}
+	if p := promtailBindingProblems(fixture); len(p) != 0 {
+		t.Fatalf("%s: %v", promtailFixture, p)
+	}
+	if len(promtailRuleProblems(t, fixture)) == 0 || len(proxyGrantProblems(fixture)) == 0 {
+		t.Fatalf("the rule checks do not flag the chart's rule in %s", promtailFixture)
+	}
+	patches, _ := patchesNode(t, addon)
+
+	t.Run("the patch tests the chart rule and replaces it without nodes/proxy", func(t *testing.T) {
+		checkPromtailPatch(t, patches)
+	})
+
+	requireRenderToolchain(t, root, "the promtail RBAC render gate")
+
+	t.Run("the patched render grants the rule without nodes/proxy and nothing else changes", func(t *testing.T) {
+		rendered := renderPatched(t, root, [][]byte{fixtureRaw}, patches)
+		errorAll(t, promtailRuleProblems(t, rendered))
+		errorAll(t, proxyGrantProblems(rendered))
+		errorAll(t, promtailBindingProblems(rendered))
+		if !reflect.DeepEqual(sortedKeys(rendered), wantKeys) {
+			t.Fatalf("the render holds %v, want %v", sortedKeys(rendered), wantKeys)
+		}
+		for _, k := range wantKeys {
+			if got, want := withoutRules(rendered[k].Doc), withoutRules(fixture[k].Doc); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s changed in the render (rules aside):\n got: %swant: %s", k, canon(t, got), canon(t, want))
+			}
+		}
+	})
+
+	t.Run("the render fails on the test op when the chart changes its RBAC", func(t *testing.T) {
+		noTest := promtailPatchesWithoutTest(t, patches)
+		for _, c := range promtailChartChanges {
+			t.Run(c.name, func(t *testing.T) {
+				changed := promtailChanged(t, fixtureRaw, c.change)
+				if _, err := renderPatchedErr(t, root, [][]byte{changed}, patches); err == nil {
+					t.Errorf("the render succeeds: the patch must fail on its test op")
+				} else if !strings.Contains(err.Error(), jsonPatchTestFailed) {
+					t.Errorf("the render fails, but not on the test op (want %q):\n%v", jsonPatchTestFailed, err)
+				}
+				// The control: the same stream renders with the patch
+				// without its test op, so the failure above comes from the
+				// test op and not from the stream.
+				rendered, err := renderPatchedErr(t, root, [][]byte{changed}, noTest)
+				if err != nil {
+					t.Fatalf("the changed fixture does not render with the patch without its test op: %v", err)
+				}
+				errorAll(t, promtailRuleProblems(t, decodeObjects(t, rendered)))
+			})
+		}
+	})
+}
+
+func TestProxyGrantProblemsFlagsEachProxyGrant(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		kind     string
+		resource string
+		flagged  bool
+	}{
+		{"a ClusterRole rule on nodes/proxy is flagged", "ClusterRole", "nodes/proxy", true},
+		{"a Role rule on pods/proxy is flagged", "Role", "pods/proxy", true},
+		{"a rule on */proxy is flagged", "ClusterRole", "*/proxy", true},
+		{"a rule on * is flagged", "ClusterRole", "*", true},
+		{"a rule on nodes is not flagged", "ClusterRole", "nodes", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			objs := map[string]object{objKey(tc.kind, "", "x"): {
+				Kind: tc.kind, Name: "x",
+				Doc: map[string]any{"rules": []any{rule([]string{""}, []string{"pods", tc.resource}, []string{"get"})}},
+			}}
+			if got := proxyGrantProblems(objs); (len(got) != 0) != tc.flagged {
+				t.Errorf("proxyGrantProblems = %v, want flagged %v", got, tc.flagged)
+			}
+		})
+	}
+}
+
+// TestPromtailFixtureMatchesChart renders the pinned chart through the
+// addon's own generator (khelm, so it downloads the chart): the RBAC objects
+// of the addon without its patch must equal the fixture, and the addon as
+// shipped must grant the rule without nodes/proxy.
+func TestPromtailFixtureMatchesChart(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("CI") == "" && os.Getenv(onlineTestsEnv) == "" {
+		t.Skipf("downloads the pinned chart: runs on CI, or with %s=1", onlineTestsEnv)
+	}
+	root := testutil.RepoRoot(t)
+	requireRenderToolchain(t, root, "the promtail fixture gate")
+	if !render.InProcessAvailable() {
+		plugin := filepath.Join(config.KustomizePluginHome(projectPaths(root)), "khelm.mgoltzsche.github.com", "v2", "chartrenderer", "ChartRenderer")
+		if _, err := os.Stat(plugin); err != nil {
+			t.Fatalf("khelm exec plugin missing at %s (b install): the fixture gate cannot render the chart", plugin)
+		}
+	}
+	addon := filepath.Join(root, promtailAddon)
+	fixture := readObjects(t, promtailFixture)
+
+	renderDir := func(mutate func(dir string)) map[string]object {
+		dir := t.TempDir()
+		if err := copyTree(addon, dir); err != nil {
+			t.Fatal(err)
+		}
+		mutate(dir)
+		var stderr strings.Builder
+		out, err := render.Build(context.Background(), dir, render.Options{
+			Paths:      projectPaths(root),
+			EnableExec: true,
+			Env:        []string{"KHELM_TRUST_ANY_REPO=true"},
+			Stderr:     &stderr,
+		})
+		if err != nil {
+			t.Fatalf("render of %s failed: %v\n%s", addon, err, stderr.String())
+		}
+		return decodeObjects(t, out)
+	}
+
+	// The fixture recipe: the addon without its patch, the RBAC objects only.
+	chart := map[string]object{}
+	for k, o := range renderDir(func(dir string) { stripPatches(t, filepath.Join(dir, "kustomization.yaml")) }) {
+		if slices.Contains(rbacKinds, o.Kind) {
+			chart[k] = o
+		}
+	}
+	if !reflect.DeepEqual(sortedKeys(chart), sortedKeys(fixture)) {
+		t.Fatalf("the chart renders %v, the fixture has %v: refresh %s", sortedKeys(chart), sortedKeys(fixture), promtailFixture)
+	}
+	for k, o := range chart {
+		if !reflect.DeepEqual(o.Doc, fixture[k].Doc) {
+			t.Errorf("%s: the chart renders\n%s\nbut the fixture has\n%s\nrefresh %s", k, canon(t, o.Doc), canon(t, fixture[k].Doc), promtailFixture)
+		}
+	}
+
+	// The addon as shipped.
+	shipped := renderDir(func(string) {})
+	errorAll(t, promtailRuleProblems(t, shipped))
+	errorAll(t, proxyGrantProblems(shipped))
+	errorAll(t, promtailBindingProblems(shipped))
+}

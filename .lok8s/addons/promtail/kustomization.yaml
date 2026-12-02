@@ -23,3 +23,36 @@ namespace: monitoring
 
 generators:
   - chart.yaml
+
+# RBAC: the ClusterRole of the chart grants get, list and watch on
+# nodes/proxy, and the chart has no value that changes its rule. promtail
+# does not use nodes/proxy: it reads the log files of its own node from a
+# host path, and it finds the pods with kubernetes_sd_configs role pod. With
+# nodes/proxy, each holder of the promtail token (a pod of the DaemonSet on
+# each node) can call the kubelet API of each node through the API server.
+# The patch below removes nodes/proxy and keeps the rest of the rule. The
+# ClusterRole keeps its name, so a bootstrap apply changes the rule of an
+# existing cluster in place.
+#
+# The patch has no target name: it applies to each ClusterRole of this
+# render, so a fullnameOverride cannot skip it. Its `test` op fails the
+# render when the rule of the chart is not the first value below (for
+# example after a chart bump): read the new rule of the chart, then change
+# both values. internal/addons/promtail_rbac_test.go renders the patch over
+# a fixture of the chart render and checks the result.
+patches:
+  - target:
+      kind: ClusterRole
+    patch: |-
+      - op: test
+        path: /rules
+        value:
+          - apiGroups: [""]
+            resources: [nodes, nodes/proxy, services, endpoints, pods]
+            verbs: [get, watch, list]
+      - op: replace
+        path: /rules
+        value:
+          - apiGroups: [""]
+            resources: [nodes, services, endpoints, pods]
+            verbs: [get, watch, list]
