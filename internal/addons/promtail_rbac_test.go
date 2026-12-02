@@ -14,8 +14,9 @@ package addons
 // ClusterRole of the render grants a proxy subresource, and (c) that the
 // render fails on the `test` op when the chart has another rule. The fixture
 // is written by hand from the chart templates. TestPromtailFixtureMatchesChart
-// renders the chart itself (khelm, online) and diffs the fixture against it;
-// it runs on CI and with LOK8S_ONLINE_TESTS=1.
+// renders the chart itself (khelm, online) and diffs the fixture against it,
+// the labels and the annotations included; it runs on CI and with
+// LOK8S_ONLINE_TESTS=1.
 
 import (
 	"context"
@@ -261,6 +262,35 @@ func withoutRules(doc map[string]any) map[string]any {
 	return out
 }
 
+// wholeDoc returns the document as it is: fixtureDiff compares all of it.
+func wholeDoc(doc map[string]any) map[string]any { return doc }
+
+// fixtureDiff lists each object of a render that is not equal to its object
+// in the fixture: the render and the fixture hold the same keys, and each
+// pair is equal as whole objects (sameObjects: the document, the labels and
+// the annotations). decodeObjects moves the labels and the annotations out
+// of the document, so a compare of the documents alone does not see them.
+// The render loses the labels of added first (withoutAddedLabels: the
+// addon's kustomization adds them, and the fixture leaves them out). docOf
+// picks the part of each document to compare.
+func fixtureDiff(t *testing.T, rendered, fixture map[string]object, added map[string]string, docOf func(map[string]any) map[string]any) []string {
+	t.Helper()
+	if got, want := sortedKeys(rendered), sortedKeys(fixture); !reflect.DeepEqual(got, want) {
+		return []string{fmt.Sprintf("the render holds %v, the fixture has %v", got, want)}
+	}
+	var out []string
+	for _, k := range sortedKeys(rendered) {
+		got := withoutAddedLabels([]object{rendered[k]}, added)[0]
+		want := fixture[k]
+		got.Doc, want.Doc = docOf(got.Doc), docOf(want.Doc)
+		if !sameObjects([]object{got}, []object{want}) {
+			out = append(out, fmt.Sprintf("%s:\n got: labels %v annotations %v\n%s want: labels %v annotations %v\n%s",
+				k, got.Labels, got.Annotations, canon(t, got.Doc), want.Labels, want.Annotations, canon(t, want.Doc)))
+		}
+	}
+	return out
+}
+
 func TestPromtailRBAC(t *testing.T) {
 	t.Parallel()
 	root := testutil.RepoRoot(t)
@@ -308,10 +338,9 @@ func TestPromtailRBAC(t *testing.T) {
 		if !reflect.DeepEqual(sortedKeys(rendered), wantKeys) {
 			t.Fatalf("the render holds %v, want %v", sortedKeys(rendered), wantKeys)
 		}
-		for _, k := range wantKeys {
-			if got, want := withoutRules(rendered[k].Doc), withoutRules(fixture[k].Doc); !reflect.DeepEqual(got, want) {
-				t.Errorf("%s changed in the render (rules aside):\n got: %swant: %s", k, canon(t, got), canon(t, want))
-			}
+		// The render of this test has no label transformer: it adds no label.
+		for _, d := range fixtureDiff(t, rendered, fixture, nil, withoutRules) {
+			t.Errorf("changed in the render (rules aside): %s", d)
 		}
 	})
 
@@ -365,6 +394,66 @@ func TestProxyGrantProblemsFlagsEachProxyGrant(t *testing.T) {
 	}
 }
 
+// TestFixtureDiffComparesLabelsAndAnnotations checks the compare of
+// TestPromtailFixtureMatchesChart offline: a label or an annotation that the
+// render and the fixture do not share is a diff, and the labels that the
+// addon's kustomization adds are not.
+func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
+	t.Parallel()
+	fixture := readObjects(t, promtailFixture)
+	cr := objKey("ClusterRole", "", promtailName)
+	if len(fixture[cr].Labels) == 0 {
+		t.Fatalf("%s: ClusterRole/%s has no labels, so this test proves nothing", promtailFixture, promtailName)
+	}
+	added := map[string]string{"lok8s.dev/name": "promtail"}
+	// objects returns a copy of the fixture: each object with the labels of
+	// add, and the ClusterRole changed by change.
+	objects := func(add map[string]string, change func(o *object)) map[string]object {
+		out := map[string]object{}
+		for k, o := range fixture {
+			o.Labels, o.Annotations = maps.Clone(o.Labels), maps.Clone(o.Annotations)
+			if o.Labels == nil {
+				o.Labels = map[string]string{}
+			}
+			if o.Annotations == nil {
+				o.Annotations = map[string]string{}
+			}
+			maps.Copy(o.Labels, add)
+			if k == cr && change != nil {
+				change(&o)
+			}
+			out[k] = o
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name              string
+		rendered, fixture map[string]object
+		// want is a text that the one diff of the ClusterRole holds; empty
+		// means no diff.
+		want string
+	}{
+		{"the render with only the added labels equals the fixture", objects(added, nil), objects(nil, nil), ""},
+		{"one more label on the ClusterRole of the fixture is a diff", objects(added, nil),
+			objects(nil, func(o *object) { o.Labels["extra"] = "x" }), "extra:x"},
+		{"a chart label missing from the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { delete(o.Labels, "helm.sh/chart") }), objects(nil, nil), "helm.sh/chart:"},
+		{"one more annotation on the ClusterRole of the render is a diff",
+			objects(added, func(o *object) { o.Annotations["note"] = "x" }), objects(nil, nil), "note:x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			diff := fixtureDiff(t, tc.rendered, tc.fixture, added, wholeDoc)
+			switch {
+			case tc.want == "" && len(diff) != 0:
+				t.Errorf("fixtureDiff = %v, want no diff", diff)
+			case tc.want != "" && (len(diff) != 1 || !strings.HasPrefix(diff[0], cr+":") || !strings.Contains(diff[0], tc.want)):
+				t.Errorf("fixtureDiff = %v, want one diff of %s that holds %q", diff, cr, tc.want)
+			}
+		})
+	}
+}
+
 // TestPromtailFixtureMatchesChart renders the pinned chart through the
 // addon's own generator (khelm, so it downloads the chart): the RBAC objects
 // of the addon without its patch must equal the fixture, and the addon as
@@ -411,13 +500,8 @@ func TestPromtailFixtureMatchesChart(t *testing.T) {
 			chart[k] = o
 		}
 	}
-	if !reflect.DeepEqual(sortedKeys(chart), sortedKeys(fixture)) {
-		t.Fatalf("the chart renders %v, the fixture has %v: refresh %s", sortedKeys(chart), sortedKeys(fixture), promtailFixture)
-	}
-	for k, o := range chart {
-		if !reflect.DeepEqual(o.Doc, fixture[k].Doc) {
-			t.Errorf("%s: the chart renders\n%s\nbut the fixture has\n%s\nrefresh %s", k, canon(t, o.Doc), canon(t, fixture[k].Doc), promtailFixture)
-		}
+	for _, d := range fixtureDiff(t, chart, fixture, kustomizationLabels(t, addon), wholeDoc) {
+		t.Errorf("the chart render differs from %s (refresh it): %s", promtailFixture, d)
 	}
 
 	// The addon as shipped.
