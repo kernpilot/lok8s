@@ -320,13 +320,21 @@ func kmsValues(t *testing.T, opts, tenantNS []string) string {
 // kustomize or a khelm plugin that is not installed.
 func requireKMSRender(t *testing.T, root string) {
 	t.Helper()
-	requireRenderToolchain(t, root, "the rook-ceph-csi-kms render gate")
+	requireKhelmRender(t, root, "the rook-ceph-csi-kms render gate")
+}
+
+// requireKhelmRender skips (fails on CI) when the core build would exec a
+// kustomize or a khelm plugin that is not installed. The argument what
+// names the gate in the message.
+func requireKhelmRender(t *testing.T, root, what string) {
+	t.Helper()
+	requireRenderToolchain(t, root, what)
 	if render.InProcessAvailable() {
 		return
 	}
 	plugin := filepath.Join(config.KustomizePluginHome(projectPaths(root)), "khelm.mgoltzsche.github.com", "v2", "chartrenderer", "ChartRenderer")
 	if _, err := os.Stat(plugin); err != nil {
-		msg := "khelm exec plugin not installed at " + plugin + " (b install): the rook-ceph-csi-kms render gate skipped"
+		msg := "khelm exec plugin not installed at " + plugin + " (b install): " + what + " skipped"
 		if os.Getenv("CI") != "" {
 			t.Fatalf("%s; on CI the toolchain must be installed before the Go tests", msg)
 		}
