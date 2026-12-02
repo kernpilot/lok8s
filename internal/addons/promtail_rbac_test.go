@@ -400,7 +400,8 @@ func TestProxyGrantProblemsFlagsEachProxyGrant(t *testing.T) {
 // a document field that only the render or only the fixture holds is a diff,
 // and so is one with another key or another value. A label that the addon's
 // kustomization adds is not a diff on the render, but only with the same key
-// and value; on the fixture it is a diff.
+// and value; on the fixture it is a diff. An object that only one side holds
+// is a diff of the key sets, and each changed object gives its own diff.
 func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 	t.Parallel()
 	fixture := readObjects(t, promtailFixture)
@@ -499,6 +500,41 @@ func TestFixtureDiffComparesLabelsAndAnnotations(t *testing.T) {
 		}
 		if diff := fixtureDiff(t, rendered, objects(nil, nil), added, withoutRules); len(diff) != 0 {
 			t.Errorf("document without rules: fixtureDiff = %v, want no diff", diff)
+		}
+	})
+	// The key sets and each object: a render without an object of the
+	// fixture is a diff of the key sets, and a change in two objects gives a
+	// diff of each.
+	keys := sortedKeys(fixture)
+	if len(keys) < 2 {
+		t.Fatalf("%s holds %d objects, want at least 2", promtailFixture, len(keys))
+	}
+	other := keys[len(keys)-1]
+	if other == cr {
+		other = keys[0]
+	}
+	t.Run("a render without an object of the fixture is a diff of the key sets", func(t *testing.T) {
+		t.Parallel()
+		rendered := objects(added, nil)
+		delete(rendered, other)
+		if diff := fixtureDiff(t, rendered, objects(nil, nil), added, wholeDoc); len(diff) != 1 ||
+			!strings.HasPrefix(diff[0], "the render holds ") {
+			t.Errorf("fixtureDiff = %v, want one diff of the key sets", diff)
+		}
+	})
+	t.Run("a change in two objects gives a diff of each", func(t *testing.T) {
+		t.Parallel()
+		rendered := objects(added, func(o *object) { o.Labels["extra"] = "x" })
+		o := rendered[other]
+		o.Labels = maps.Clone(o.Labels)
+		o.Labels["extra"] = "y"
+		rendered[other] = o
+		diff := fixtureDiff(t, rendered, objects(nil, nil), added, wholeDoc)
+		of := func(k string) bool {
+			return slices.ContainsFunc(diff, func(d string) bool { return strings.HasPrefix(d, k+":") })
+		}
+		if len(diff) != 2 || !of(cr) || !of(other) {
+			t.Errorf("fixtureDiff = %v, want a diff of %s and of %s", diff, cr, other)
 		}
 	})
 }
