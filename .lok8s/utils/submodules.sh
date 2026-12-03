@@ -54,12 +54,16 @@
 # rev-parse --show-superproject-working-tree, once for each level) and reads
 # that one, which reads the submodule with its pin. The way up stops at the
 # checkout of the project, so a path in a submodule of the project does not
-# make the check read a checkout that holds the project. The check reads
-# each checkout once. The paths of another checkout are relative
-# to the project directory too (../main/vendor/lib). A checkout can hold
-# another one (the checkout of the domain is a submodule of the checkout of
-# the project): a submodule that an earlier checkout listed is not listed
-# again.
+# make the check read a checkout that holds the project. When a checkout
+# that the check reads holds the project all the same (the project is a
+# submodule of it, at any depth), the check skips the gitlink of the project
+# and the state of each gitlink between that checkout and the project: lo
+# does not check the pin of the project (see submodules::_walk). The check
+# reads each checkout once. The paths of another checkout are relative
+# to the project directory too (../main/vendor/lib). When git names no
+# checkout above a submodule, the way up stops there, and the check reads
+# the submodule as a checkout of its own and also in the checkout that
+# holds it: a submodule that an earlier checkout listed is not listed again.
 #
 # The ls-files --stage call gives the gitlinks (mode 160000) and the commit
 # that the index pins for each one: the index tells whether there is a
@@ -121,7 +125,8 @@
 # outermost checkout that holds the checkout of the path as a submodule (up
 # to the checkout of the project). A path that does not resolve, or that is
 # in no checkout, adds nothing. A submodule that an earlier checkout listed
-# is not listed again (a checkout can hold another one).
+# is not listed again (when git names no checkout above a submodule, two
+# reads reach it).
 # Sets _SUBMODULES_CHECKED (1 when one of the directories is in a git
 # checkout, so git ran; 0 when there is no .git entry: the project has no
 # pins), _SUBMODULES_DIR (the physical path of <dir>), _SUBMODULES_GIT_RC
@@ -142,6 +147,10 @@ submodules::check() {
   _SUBMODULES_CHECKED=0 _SUBMODULES_GIT_RC=0 _SUBMODULES_GIT_ERR="" _SUBMODULES_GIT_DIR="" _SUBMODULES_DIR=""
   _SUBMODULES_OFF=() _SUBMODULES_OFF_PATHS=() _SUBMODULES_TOPS=()
   local _project _ptop="" _hasp=0 _d _t _n _rc=0 _SUBMODULES_FT_DIR _SUBMODULES_FT_TOP _SUBMODULES_OUTER
+  # The top of the checkout of the project, for submodules::_walk. A line
+  # feed alone is no path: with no checkout of the project, no gitlink is
+  # skipped.
+  local _SUBMODULES_PROJECT=$'\n'
   local -a _found=() _tops=()
   submodules::_find_top "${1}" || _rc=$?
   (( _rc != 1 )) || return 0
@@ -149,6 +158,7 @@ submodules::check() {
   if (( _rc == 0 )); then
     _ptop="${_SUBMODULES_FT_TOP}" _hasp=1
     _tops+=("${_ptop}")
+    _SUBMODULES_PROJECT="${_ptop:-/}"
   fi
   shift
   for _d in "$@"; do
@@ -260,19 +270,24 @@ submodules::_clean() {
   _SUBMODULES_CLEAN="/${_st[*]}"
 }
 
-# submodules::_resolve <path>
+# submodules::_resolve <path> [<raw>]
 # Sets _SUBMODULES_RS to the physical path of <path>, a directory or a file
 # (the Go twin: filepath.Abs, then filepath.EvalSymlinks, in findTop). A
 # relative path gets the working directory in front. The path is cleaned
 # lexically first (submodules::_clean), as kustomize reads it (a/link/.. is
 # a), then each symbolic link is resolved: cd -P for a directory, readlink
-# for a file that is a link (at most 40 links in a row). Returns 1 when
-# <path> does not resolve.
+# for a file that is a link (at most 40 links in a row). With <raw> 1 the
+# path is not cleaned first: each ".." goes up from the folder that the
+# links before it lead to, as the system opens the path (a/link/.. is the
+# folder above the target of link; the Go twin: physicalRaw in
+# internal/bootstrap). Returns 1 when <path> does not resolve.
 submodules::_resolve() {
   local _p="${1}" _d _b _l _n=0 _SUBMODULES_CLEAN
   [[ "${_p}" == /* ]] || _p="${PWD%/}/${_p}"
-  submodules::_clean "${_p}"
-  _p="${_SUBMODULES_CLEAN}"
+  if [[ "${2:-0}" != 1 ]]; then
+    submodules::_clean "${_p}"
+    _p="${_SUBMODULES_CLEAN}"
+  fi
   while :; do
     if [[ -d "${_p}" ]]; then
       # The x keeps a line feed at the end of the path (a command
@@ -393,9 +408,20 @@ submodules::_git() {
 # the checkout's own never count. git prints each path relative to <top>,
 # as each call runs there with no pathspec. Returns 1 when a git call
 # failed.
+#
+# The checkout of the project is the source of the run, as its HEAD is: lo
+# does not check its pin. A commit in a project that is a submodule of a
+# parent repository comes before the parent records it, and that is the
+# normal flow. So when a checkout that the walk reads holds the project (a
+# checkout that the run reads, or the outermost one above it), the walk
+# skips the gitlink of the project (_SUBMODULES_PROJECT, set by
+# submodules::check), and the state of each gitlink between that checkout
+# and the project (a submodule that holds the project). It still walks into
+# such a submodule, for its other submodules. The submodules of the project
+# are read from the top of the project.
 submodules::_walk() {
   local _top="${1}" _prefix="${2}" _sub="${3}" _own_m _own_u=0 _own_h=0
-  local _i _p _at _m _u _h _nco _mv _tg _head _states _path
+  local _i _p _at _m _u _h _nco _mv _tg _head _states _path _holds
   local -a _rec=() _moved=() _links=() _pins=() _tags=()
   local -A _done=() _is_moved=()
   submodules::_git "${_top}" status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no || return 1
@@ -427,6 +453,9 @@ submodules::_walk() {
   for (( _i = 0; _i < ${#_links[@]}; _i++ )); do
     _p="${_links[_i]}" _path="${_top%/}/${_links[_i]}"
     _done["${_p}"]=1
+    [[ "${_path}" != "${_SUBMODULES_PROJECT}" ]] || continue
+    _holds=0
+    [[ "${_SUBMODULES_PROJECT}" != "${_path}/"* ]] || _holds=1
     _mv="${_is_moved["${_p}"]:-0}" _tg=0 _m=0 _u=0 _h=0 _nco=0
     # A gitlink with no record of stage 0 (a merge conflict) has no pinned
     # commit: it is moved, whatever the status prints.
@@ -449,7 +478,7 @@ submodules::_walk() {
       2) _nco=1 ;;
     esac
     _states="$(submodules::states "${_mv}" "${_tg}" "${_m}" "${_u}" "${_h}" "${_nco}")"
-    [[ -z "${_states}" ]] || submodules::_insert "${_at}" "${_prefix}${_p}" "${_states}"
+    [[ -z "${_states}" || "${_holds}" == 1 ]] || submodules::_insert "${_at}" "${_prefix}${_p}" "${_states}"
   done
   # A submodule line of the status with no gitlink in the index (a staged
   # removal of the submodule).

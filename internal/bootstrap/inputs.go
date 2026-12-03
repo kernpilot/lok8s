@@ -4,32 +4,72 @@ package bootstrap
 // the submodules (bash: bootstrap::_entry_inputs and the functions after
 // it).
 //
-// lo's kustomize build runs with the load restrictor
-// LoadRestrictionsRootOnly, in-process and in the exec pipeline alike
-// (internal/render; the bash render passes no --load-restrictor, and that is
-// the default of kustomize). Under it, kustomize loads a file only when the
-// file, after kustomize resolves its links, is inside the root of the
-// kustomization that names it. A directory reference opens a new root, and
-// that root can be anywhere: the folders in resources, bases and
-// components, and a folder in generators, transformers or validators. Helm
-// reads without the restrictor: the local chart of a khelm ChartRenderer
-// config, its valueFiles and its file:// dependencies, and the chart home of
-// the helm generator of kustomize (helmCharts with helmGlobals.chartHome, or
-// a HelmChartInflationGenerator config).
+// The check takes the checkout of each path that a reader really opens, a
+// file or a folder, not the checkout of the folder that names the path. So
+// the walk resolves each path as its reader does. A reader resolves a path
+// in one of two ways:
 //
-// The walk follows these references with the path rules of kustomize and
-// khelm: a relative reference is relative to the physical root that names
-// it, the path is cleaned lexically first (a/link/.. is a), and then its
-// links are resolved. A file reference is a path of the result too, so the
-// result also holds when nothing restricts the loads. A reference that is
-// not on disk (a remote base, or a path that the render does not find) adds
-// nothing. A kustomization or a config that the walk cannot parse stops the
-// walk with an error: lo does not pass what it could not read.
+//   - Cleaned first (physical): the path is cleaned lexically (a/link/.. is
+//     a), then its links are resolved. kustomize opens each path of a
+//     kustomization in this way: its file loader joins a relative path to
+//     the root with filepath.Join, then resolves the links (CleanedAbs). khelm
+//     and the helm generator of kustomize join the paths of a chart with
+//     filepath.Join too, and the system then opens the cleaned path.
+//   - As the system opens it (physicalRaw): each link is resolved in the
+//     order of the parts, so a ".." after a link goes up from the target of
+//     the link. lo opens the valueFiles of an entry in this way (the folder
+//     of the domain and the path, joined as text). The bash render opens
+//     chart.yaml and the values files of an addon folder, and copies that
+//     folder, in this way.
+//
+// The reader of each input class:
+//
+//   - The folder of the domain (Engine.readPaths) and the folder of an
+//     entry: two readers, so the walk takes both resolutions. kustomize
+//     builds the entry folder (cleaned first). The bash render opens the
+//     files of the folder and copies it as the system does.
+//   - The files of the entry folder that lo reads itself (chart.yaml,
+//     values.yaml, each values.<name>.yaml): the Go render joins them with
+//     filepath.Join (cleaned first), the bash render opens them as the
+//     system does. The walk takes both.
+//   - The valueFiles of an entry: as the system opens them.
+//   - A reference of a kustomization (resources, bases, components,
+//     generators, transformers, validators): cleaned first, relative to the
+//     physical root that names it. A folder opens a new root, anywhere.
+//   - A file that kustomize loads with the loader of a root
+//     (kustomizationFields, and the paths of the builtin plugin configs):
+//     cleaned first. lo's kustomize build runs with the load restrictor
+//     LoadRestrictionsRootOnly, in-process and in the exec pipeline alike
+//     (internal/render; the bash render passes no --load-restrictor, and
+//     that is the default of kustomize). So the file is inside the root
+//     after its links resolve, but the root can hold another checkout (an
+//     independent repository in a folder of the root): the walk takes the
+//     checkout of the file, not of the root.
+//   - A chart of the helm generator of kustomize (helmCharts, and a
+//     HelmChartInflationGenerator item or config): its folder under the
+//     chart home, cleaned first, then each link in it.
+//   - The local chart of a khelm ChartRenderer config, its valueFiles and
+//     the file:// dependencies of the chart: cleaned first, then each link
+//     in the chart.
+//   - A link in the folder of a local chart: the loader of helm follows
+//     links (sympath.Walk), so the walk takes the target of each link, as
+//     the system resolves it, and walks each folder that a link leads to,
+//     once.
+//
+// A path that is not on disk (a remote base, a URL, a chart that helm
+// pulls, or a path that the render does not find) adds nothing. The walk
+// does not test the text of a path for a URL: a URL is not on disk, and a
+// path that is on disk counts, whatever its text. A file reference is a path
+// of the result, so the result also holds when nothing restricts the loads.
+// A kustomization or a config that the walk cannot parse, or a path field
+// with the wrong type, stops the walk with an error: lo does not pass what
+// it could not read.
 
 import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,20 +88,35 @@ var kustomizationLists = []string{"resources", "bases", "components", "generator
 // entryInputs returns the paths that the render of entry reads, besides the
 // project directory and the folder of the domain (bash:
 // bootstrap::_entry_inputs): the folder of the entry and each folder and
-// file that its kustomizations reach (inputWalk.root), the files of the
-// entry folder that lo reads itself (chart.yaml, values.yaml and each
-// values.<name>.yaml of a chart entry), then the valueFiles of the entry. An
-// entry that lo serves from its temporary copy of the files of the binary
-// (Embedded) is in no checkout: only its valueFiles count.
+// file that its kustomizations reach (inputWalk.root), cleaned first and as
+// the system opens it, the files of the entry folder that lo reads itself
+// (chart.yaml, values.yaml and each values.<name>.yaml of a chart entry), in
+// the same two ways, then the valueFiles of the entry, as the system opens
+// them. An entry that lo serves from its temporary copy of the files of the
+// binary (Embedded) is in no checkout: only its valueFiles count.
 func entryInputs(entry *Entry) ([]string, error) {
 	w := &inputWalk{key: entry.Key, seen: map[string]bool{}}
 	if !entry.Embedded {
+		raw, rawOK := physicalRaw(entry.Dir)
 		if err := w.root(entry.Dir, ""); err != nil {
 			return nil, err
 		}
+		if rawOK {
+			if err := w.root(raw, ""); err != nil {
+				return nil, err
+			}
+		}
 		w.ownFiles(entry.Dir)
+		if rawOK {
+			w.ownFiles(raw)
+		}
 	}
-	return append(w.paths, entry.ValueFiles...), nil
+	for _, f := range entry.ValueFiles {
+		if p, ok := physicalRaw(f); ok {
+			w.paths = append(w.paths, p)
+		}
+	}
+	return w.paths, nil
 }
 
 // inputWalk collects the inputs of one entry.
@@ -89,8 +144,9 @@ func (w *inputWalk) fail(file, field string) error {
 }
 
 // root walks the kustomization root dir: it adds the physical path of dir,
-// and follows the references of its kustomization file. base is the root
-// that the plugin configs in the resources of dir resolve against: "" for a
+// and follows the references of its kustomization file, then the files that
+// kustomize loads for it, then its helm charts. base is the root that the
+// plugin configs in the resources of dir resolve against: "" for a
 // kustomization, the root that names dir for a folder in generators,
 // transformers or validators (kustomize reads the configs of such a folder
 // with the loader of that root).
@@ -128,12 +184,13 @@ func (w *inputWalk) root(dir, base string) error {
 		}
 		lists[i] = items
 	}
-	home, field, err := helmHome(doc)
-	if err != nil {
+	var r fieldReader
+	refs := readKustomization(&r, doc)
+	if r.err != nil {
 		return w.fail(file, "")
 	}
-	if field != "" {
-		return w.fail(file, field)
+	if r.bad != "" {
+		return w.fail(file, r.bad)
 	}
 	for i, f := range kustomizationLists {
 		for _, item := range lists[i] {
@@ -148,10 +205,10 @@ func (w *inputWalk) root(dir, base string) error {
 			}
 		}
 	}
-	if home != "" {
-		w.paths = append(w.paths, join(phys, home))
+	for _, p := range refs.files {
+		w.file(phys, p)
 	}
-	return nil
+	return w.helm(phys, refs.home, refs.charts)
 }
 
 // reference follows one item of resources, bases or components of the root
@@ -210,19 +267,43 @@ func (w *inputWalk) configFile(file, base string) error {
 	return w.configs(docs, base, file, "")
 }
 
+// configStep is one path of a plugin config: a file, the local chart of a
+// ChartRenderer (chart), or the chart home and the chart of a
+// HelmChartInflationGenerator (helm).
+type configStep struct {
+	chart, helm bool
+	path        string
+	c           helmChart
+}
+
 // configs follows the plugin configs in docs, whose paths resolve against
-// base (file and prefix name the place of a refusal): the local chart of a
-// ChartRenderer (no repository, a chart path that is on disk) with its
-// valueFiles (each one that is not a URL), and the chart home of a
-// HelmChartInflationGenerator ("charts" when none is set). Each document is
-// checked before the walk goes on.
+// base (file and prefix name the place of a refusal). Each document is
+// checked before the walk goes on. The kinds and their path fields:
+//
+//   - ChartRenderer (khelm): the local chart (no repository, a chart path
+//     that is on disk) and each of its valueFiles.
+//   - The builtin plugins of kustomize that load files with the loader of
+//     the root (sigs.k8s.io/kustomize/api v0.21.1, internal/builtins):
+//     HelmChartInflationGenerator (chartHome, "charts" when none is set,
+//     then the chart of name, version and repo, valuesFile and
+//     additionalValuesFiles), ConfigMapGenerator and SecretGenerator (files,
+//     envs, env), PatchTransformer and PatchJson6902Transformer (path),
+//     PatchStrategicMergeTransformer (paths) and ReplacementTransformer
+//     (replacements[].path).
 func (w *inputWalk) configs(docs []*yaml.Node, base, file, prefix string) error {
-	type step struct {
-		chart bool
-		path  string
+	var r fieldReader
+	var steps []configStep
+	files := func(paths ...string) {
+		for _, p := range paths {
+			if p != "" {
+				steps = append(steps, configStep{path: p})
+			}
+		}
 	}
-	var steps []step
 	for _, doc := range docs {
+		if !r.ok() {
+			break
+		}
 		d := yqsem.Deref(doc)
 		if d == nil || d.Kind != yaml.MappingNode {
 			continue
@@ -237,62 +318,110 @@ func (w *inputWalk) configs(docs []*yaml.Node, base, file, prefix string) error 
 		}
 		switch k {
 		case "ChartRenderer":
-			var vals [3]*yaml.Node
-			for i, f := range []string{"repository", "chart", "valueFiles"} {
-				if vals[i], err = mapGet(d, f); err != nil {
-					return w.fail(file, "")
-				}
-			}
-			repo, ok := optText(vals[0])
-			if !ok {
-				return w.fail(file, prefix+"repository")
-			}
-			chart, ok := optText(vals[1])
-			if !ok {
-				return w.fail(file, prefix+"chart")
-			}
-			files, ok := pathList(vals[2])
-			if !ok {
-				return w.fail(file, prefix+"valueFiles")
+			repo := r.text(d, "repository", prefix+"repository")
+			chart := r.text(d, "chart", prefix+"chart")
+			values := r.list(d, "valueFiles", prefix+"valueFiles")
+			if !r.ok() {
+				break
 			}
 			if repo == "" && chart != "" {
-				steps = append(steps, step{chart: true, path: join(base, chart)})
+				steps = append(steps, configStep{chart: true, path: join(base, chart)})
 			}
-			for _, f := range files {
-				if !strings.Contains(f, "://") {
-					steps = append(steps, step{path: join(base, f)})
-				}
-			}
+			files(values...)
 		case "HelmChartInflationGenerator":
-			v, err := mapGet(d, "chartHome")
-			if err != nil {
-				return w.fail(file, "")
-			}
-			home, ok := optText(v)
-			if !ok {
-				return w.fail(file, prefix+"chartHome")
+			home := r.text(d, "chartHome", prefix+"chartHome")
+			c := readHelmChart(&r, d, prefix)
+			if !r.ok() {
+				break
 			}
 			if home == "" {
 				home = "charts"
 			}
-			steps = append(steps, step{path: join(base, home)})
+			steps = append(steps, configStep{helm: true, path: home, c: c})
+		case "ConfigMapGenerator", "SecretGenerator":
+			files(generatorFiles(&r, d, prefix)...)
+		case "PatchTransformer", "PatchJson6902Transformer":
+			files(r.text(d, "path", prefix+"path"))
+		case "PatchStrategicMergeTransformer":
+			files(r.list(d, "paths", prefix+"paths")...)
+		case "ReplacementTransformer":
+			for _, item := range r.maps(d, "replacements", prefix+"replacements") {
+				files(r.text(item, "path", prefix+"replacements[].path"))
+			}
 		}
 	}
+	if r.err != nil {
+		return w.fail(file, "")
+	}
+	if r.bad != "" {
+		return w.fail(file, r.bad)
+	}
 	for _, s := range steps {
-		if !s.chart {
-			w.paths = append(w.paths, s.path)
-			continue
+		var err error
+		switch {
+		case s.chart:
+			err = w.chart(s.path)
+		case s.helm:
+			err = w.helm(base, s.path, []helmChart{s.c})
+		default:
+			w.file(base, s.path)
 		}
-		if err := w.chart(s.path); err != nil {
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// chart follows the local chart at path (the path as khelm gives it to
-// helm): the chart, then its file:// dependencies of Chart.yaml and of
-// requirements.yaml, which helm resolves against path.
+// file adds the file p that a loader with the root phys opens: cleaned
+// first, then its links resolved. A file that is not on disk adds nothing.
+func (w *inputWalk) file(phys, p string) {
+	if p == "" {
+		return
+	}
+	if target, ok := physical(join(phys, p)); ok {
+		w.paths = append(w.paths, target)
+	}
+}
+
+// helm follows the charts of the helm generator of kustomize, whose root is
+// phys (bash: the "helm" and "hchart" steps): the chart home home, then for
+// each chart its folder, its valuesFile and its additionalValuesFiles.
+// kustomize finds the folder of a chart as absChartHome does
+// (internal/builtins/HelmChartInflationGenerator.go): the home, then
+// <name>-<version> when the chart sets both version and repo, then the
+// name, joined with filepath.Join. A chart with no name is an error of the
+// render, and a folder that is not on disk (helm pulls the chart into the
+// home) adds nothing but the home. Nothing is added when home is "" (no
+// chart).
+func (w *inputWalk) helm(phys, home string, charts []helmChart) error {
+	if home == "" {
+		return nil
+	}
+	abs := join(phys, home)
+	w.paths = append(w.paths, abs)
+	for _, c := range charts {
+		if c.name != "" {
+			dir := abs
+			if c.version != "" && c.repo != "" {
+				dir = filepath.Join(dir, c.name+"-"+c.version)
+			}
+			if err := w.chart(filepath.Join(dir, c.name)); err != nil {
+				return err
+			}
+		}
+		w.file(phys, c.valuesFile)
+		for _, f := range c.values {
+			w.file(phys, f)
+		}
+	}
+	return nil
+}
+
+// chart follows the local chart at path (the path as khelm or kustomize
+// gives it to helm): the chart, the target of each link in it (links), then
+// its file:// dependencies of Chart.yaml and of requirements.yaml, which
+// helm resolves against path.
 func (w *inputWalk) chart(path string) error {
 	phys, ok := physical(path)
 	if !ok {
@@ -307,6 +436,7 @@ func (w *inputWalk) chart(path string) error {
 	if !isDir(phys) {
 		return nil
 	}
+	w.links(phys)
 	var deps []string
 	for _, name := range []string{"Chart.yaml", "requirements.yaml"} {
 		file := filepath.Join(phys, name)
@@ -356,10 +486,45 @@ func (w *inputWalk) chart(path string) error {
 	return nil
 }
 
+// links walks the tree of the physical folder dir of a local chart (bash:
+// bootstrap::_in_links), in the order of the names: it adds the target of
+// each link, resolved as the system resolves it, and walks each folder that
+// is not a link and each folder that a link leads to. Each folder is walked
+// once, so a link to a folder above it does not loop. A folder that lo
+// cannot list adds nothing: helm cannot read it either.
+func (w *inputWalk) links(dir string) {
+	key := "links\x00" + dir
+	if w.seen[key] {
+		return
+	}
+	w.seen[key] = true
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		p := filepath.Join(dir, e.Name())
+		switch {
+		case e.Type()&fs.ModeSymlink != 0:
+			target, ok := physical(p)
+			if !ok {
+				continue
+			}
+			w.paths = append(w.paths, target)
+			if isDir(target) {
+				w.links(target)
+			}
+		case e.IsDir():
+			w.links(p)
+		}
+	}
+}
+
 // ownFiles adds the files of the entry folder dir that lo reads itself when
 // dir holds a chart (addons.Render): chart.yaml, values.yaml and each
 // values.<name>.yaml, in the order of their names. dir is cleaned
-// lexically first, as the walk reads it.
+// lexically first, as the Go render joins the names (entryInputs also
+// passes the folder as the system opens it).
 func (w *inputWalk) ownFiles(dir string) {
 	dir = filepath.Clean(dir)
 	if !isFile(filepath.Join(dir, "chart.yaml")) {
@@ -378,43 +543,244 @@ func (w *inputWalk) ownFiles(dir string) {
 	}
 }
 
-// helmHome is the chart home of the helmCharts of a kustomization: "" when
-// it has no chart, else helmGlobals.chartHome ("charts" when it is not
-// set). field names a field that has the wrong type.
-func helmHome(doc *yaml.Node) (home, field string, err error) {
-	globals, err := mapGet(doc, "helmGlobals")
-	if err != nil {
-		return "", "", err
-	}
-	var chartHome *yaml.Node
-	switch {
-	case globals == nil || globals.Tag == "!!null":
-	case globals.Kind != yaml.MappingNode:
-		return "", "helmGlobals", nil
-	default:
-		if chartHome, err = mapGet(globals, "chartHome"); err != nil {
-			return "", "", err
+// kustomizationRefs are the paths of a kustomization besides its
+// references (kustomizationLists): the files that the loader of the root
+// loads, and the charts of the helm generator with their chart home ("" when
+// there is no chart).
+type kustomizationRefs struct {
+	files  []string
+	home   string
+	charts []helmChart
+}
+
+// helmChart is one chart of the helm generator of kustomize: a helmCharts
+// item, a helmChartInflationGenerator item, or a HelmChartInflationGenerator
+// config. values are its additionalValuesFiles.
+type helmChart struct {
+	name, version, repo, valuesFile string
+	values                          []string
+}
+
+// readKustomization reads the path fields of the kustomization doc (bash:
+// _BS_IN_JQ_KUST), in this order. The fields and their types are those of
+// sigs.k8s.io/kustomize/api v0.21.1 (the module that go.mod pins:
+// types/kustomization.go, types/kvpairsources.go, types/patch.go,
+// types/replacementfield.go and types/helmchartargs.go):
+//
+//   - The files that kustomize loads with the loader of the root
+//     (ldr.Load): openapi.path; each item of crds, configurations and
+//     patchesStrategicMerge (an item that is an inline patch is not on
+//     disk, so it adds nothing); the path of each item of patches,
+//     patchesJson6902 and replacements; and for each item of
+//     configMapGenerator and secretGenerator its files (a [key=]path
+//     source, fileSource), envs and env.
+//   - The charts: helmCharts (name, version, repo, valuesFile,
+//     additionalValuesFiles), then the deprecated helmChartInflationGenerator
+//     (chartName, chartVersion, chartRepoUrl, chartHome, values), which
+//     kustomize turns into helmCharts (FixKustomization, SplitHelmParameters).
+//     The chart home is helmGlobals.chartHome when helmGlobals is set, else
+//     the last chartHome of a helmChartInflationGenerator item that is not
+//     empty, and "charts" when that is empty.
+//
+// A field with the wrong type sets r.bad to its name.
+func readKustomization(r *fieldReader, doc *yaml.Node) kustomizationRefs {
+	var k kustomizationRefs
+	add := func(paths ...string) {
+		for _, p := range paths {
+			if p != "" {
+				k.files = append(k.files, p)
+			}
 		}
 	}
-	h, ok := optText(chartHome)
-	if !ok {
-		return "", "helmGlobals.chartHome", nil
+	if o := r.mapping(doc, "openapi", "openapi"); o != nil {
+		add(r.text(o, "path", "openapi.path"))
 	}
-	charts, err := mapGet(doc, "helmCharts")
+	for _, f := range []string{"crds", "configurations", "patchesStrategicMerge"} {
+		add(r.list(doc, f, f)...)
+	}
+	for _, f := range []string{"patches", "patchesJson6902", "replacements"} {
+		for _, item := range r.maps(doc, f, f) {
+			add(r.text(item, "path", f+"[].path"))
+		}
+	}
+	for _, f := range []string{"configMapGenerator", "secretGenerator"} {
+		for _, item := range r.maps(doc, f, f) {
+			add(generatorFiles(r, item, f+"[].")...)
+		}
+	}
+	globals := r.mapping(doc, "helmGlobals", "helmGlobals")
+	home := ""
+	if globals != nil {
+		home = r.text(globals, "chartHome", "helmGlobals.chartHome")
+	}
+	for _, item := range r.maps(doc, "helmCharts", "helmCharts") {
+		k.charts = append(k.charts, readHelmChart(r, item, "helmCharts[]."))
+	}
+	old := ""
+	for _, item := range r.maps(doc, "helmChartInflationGenerator", "helmChartInflationGenerator") {
+		const p = "helmChartInflationGenerator[]."
+		var c helmChart
+		c.name = r.text(item, "chartName", p+"chartName")
+		c.version = r.text(item, "chartVersion", p+"chartVersion")
+		c.repo = r.text(item, "chartRepoUrl", p+"chartRepoUrl")
+		if h := r.text(item, "chartHome", p+"chartHome"); h != "" {
+			old = h
+		}
+		c.valuesFile = r.text(item, "values", p+"values")
+		k.charts = append(k.charts, c)
+	}
+	if globals == nil {
+		home = old
+	}
+	if len(k.charts) > 0 {
+		if home == "" {
+			home = "charts"
+		}
+		k.home = home
+	}
+	return k
+}
+
+// readHelmChart reads a chart of the helm generator from n (a helmCharts
+// item or a HelmChartInflationGenerator config); prefix names the field in
+// a refusal.
+func readHelmChart(r *fieldReader, n *yaml.Node, prefix string) helmChart {
+	var c helmChart
+	c.name = r.text(n, "name", prefix+"name")
+	c.version = r.text(n, "version", prefix+"version")
+	c.repo = r.text(n, "repo", prefix+"repo")
+	c.valuesFile = r.text(n, "valuesFile", prefix+"valuesFile")
+	c.values = r.list(n, "additionalValuesFiles", prefix+"additionalValuesFiles")
+	return c
+}
+
+// generatorFiles are the files of a ConfigMap or Secret generator n, in the
+// order of kustomize's kv loader: the path of each files source
+// (fileSource), each envs item, then env. prefix names the field in a
+// refusal.
+func generatorFiles(r *fieldReader, n *yaml.Node, prefix string) []string {
+	var out []string
+	for _, s := range r.list(n, "files", prefix+"files") {
+		if p, ok := fileSource(s); ok {
+			out = append(out, p)
+		}
+	}
+	out = append(out, r.list(n, "envs", prefix+"envs")...)
+	return append(out, r.text(n, "env", prefix+"env"))
+}
+
+// fileSource is the path of a files source of a generator, as kustomize
+// parses it (internal/generators: ParseFileSource): the whole source when
+// it has no "=", the part after the "=" when it has one "=" that is not
+// its first or last character. ok is false for any other source: kustomize
+// stops the render on it.
+func fileSource(s string) (string, bool) {
+	switch strings.Count(s, "=") {
+	case 0:
+		return s, true
+	case 1:
+		if strings.HasPrefix(s, "=") || strings.HasSuffix(s, "=") {
+			return "", false
+		}
+		_, p, _ := strings.Cut(s, "=")
+		return p, true
+	}
+	return "", false
+}
+
+// fieldReader reads the path fields of one YAML document. The first field
+// with the wrong type (bad, its name) or the first read that fails (err)
+// stops it: each later call returns nothing.
+type fieldReader struct {
+	bad string
+	err error
+}
+
+func (r *fieldReader) ok() bool { return r.bad == "" && r.err == nil }
+
+// get is the field key of the mapping n (nil when it is absent).
+func (r *fieldReader) get(n *yaml.Node, key string) *yaml.Node {
+	if !r.ok() {
+		return nil
+	}
+	v, err := mapGet(n, key)
 	if err != nil {
-		return "", "", err
+		r.err = err
+		return nil
 	}
-	switch {
-	case charts == nil || charts.Tag == "!!null":
-		return "", "", nil
-	case charts.Kind != yaml.SequenceNode:
-		return "", "helmCharts", nil
-	case len(charts.Content) == 0:
-		return "", "", nil
-	case h == "":
-		return "charts", "", nil
+	return v
+}
+
+// text is the text of the field key of n ("" when it is absent or null);
+// name is the field in a refusal.
+func (r *fieldReader) text(n *yaml.Node, key, name string) string {
+	v := r.get(n, key)
+	if !r.ok() {
+		return ""
 	}
-	return h, "", nil
+	s, ok := optText(v)
+	if !ok {
+		r.bad = name
+		return ""
+	}
+	return s
+}
+
+// list is the list of text items of the field key of n (none when it is
+// absent or null).
+func (r *fieldReader) list(n *yaml.Node, key, name string) []string {
+	v := r.get(n, key)
+	if !r.ok() {
+		return nil
+	}
+	items, ok := pathList(v)
+	if !ok {
+		r.bad = name
+		return nil
+	}
+	return items
+}
+
+// maps is the list of mappings of the field key of n (none when it is
+// absent or null). An item that is not a mapping is the wrong type.
+func (r *fieldReader) maps(n *yaml.Node, key, name string) []*yaml.Node {
+	v := r.get(n, key)
+	if !r.ok() || isNull(v) {
+		return nil
+	}
+	if v.Kind != yaml.SequenceNode {
+		r.bad = name
+		return nil
+	}
+	out := make([]*yaml.Node, 0, len(v.Content))
+	for _, item := range v.Content {
+		item = yqsem.Deref(item)
+		if item == nil || item.Kind != yaml.MappingNode {
+			r.bad = name
+			return nil
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// mapping is the field key of n when it is a mapping (nil when it is absent
+// or null).
+func (r *fieldReader) mapping(n *yaml.Node, key, name string) *yaml.Node {
+	v := r.get(n, key)
+	if !r.ok() || isNull(v) {
+		return nil
+	}
+	if v.Kind != yaml.MappingNode {
+		r.bad = name
+		return nil
+	}
+	return v
+}
+
+// isNull reports an absent value or a null.
+func isNull(n *yaml.Node) bool {
+	return n == nil || (n.Kind == yaml.ScalarNode && n.Tag == "!!null")
 }
 
 // kustomizationFile is the kustomization file of dir: the first of
@@ -525,14 +891,36 @@ func join(base, p string) string {
 	return filepath.Join(base, p)
 }
 
-// physical is the physical path of p: cleaned lexically first, then each
-// link resolved. ok is false when p does not resolve.
+// physical is the physical path of p, cleaned first: cleaned lexically
+// (filepath.Abs), then each link resolved. ok is false when p does not
+// resolve.
 func physical(p string) (string, bool) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", false
 	}
 	phys, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
+	return phys, true
+}
+
+// physicalRaw is the physical path of p as the system opens it: a relative
+// p gets the working directory in front, with no clean, and
+// filepath.EvalSymlinks then resolves the parts in their order, so a ".."
+// after a link goes up from the target of the link (link/../values.yaml is
+// the values.yaml next to the target of link). ok is false when p does not
+// resolve.
+func physicalRaw(p string) (string, bool) {
+	if !filepath.IsAbs(p) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", false
+		}
+		p = wd + string(filepath.Separator) + p
+	}
+	phys, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return "", false
 	}

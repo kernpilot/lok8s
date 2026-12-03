@@ -980,10 +980,24 @@ lo reads each checkout once, and a submodule of two checkouts (one
 checkout inside the other) gets one line. The paths of the lines are
 relative to the project directory.
 
-lo cleans a path lexically before it resolves its links, as kustomize does.
-For example, when `clusters/prod.example.com` is a link to
+lo checks the checkout of each path that a reader really opens, a file or
+a folder, not the checkout of the folder that names the path. A reader
+resolves a `..` after a link in one of two ways:
+
+- Cleaned first: the path is cleaned lexically, then its links are
+  resolved. kustomize, khelm and the helm generator of kustomize open
+  paths in this way.
+- As the system opens it: a `..` after a link goes up from the target of
+  the link. lo opens the `valueFiles` of an entry in this way. The bash
+  render opens the files of an addon folder, and copies that folder, in
+  this way.
+
+So lo takes the `valueFiles` as the system opens them, and the folder of
+the domain, the folder of each entry and the files of a chart entry in both
+ways. For example, when `clusters/prod.example.com` is a link to
 `/q/domains/prod.example.com`, the entry `../app` is `clusters/app` (the
-folder next to the link), not `/q/domains/app`.
+folder next to the link) for kustomize, and `/q/domains/app` for the bash
+render. lo checks the checkout of both.
 
 The Go binary serves a framework addon that is not in `PATH_LOK8S` from a
 temporary copy of its own files. That copy is in no checkout, so lo checks
@@ -1001,7 +1015,9 @@ a worktree.
 lo's kustomize build runs with the load restrictor
 `LoadRestrictionsRootOnly` (the default of kustomize, and the Go binary sets
 the same). Under it, kustomize loads a file only when the file is inside
-the root of the kustomization that names it, after its links resolve. A
+the root of the kustomization that names it, after its links resolve. But
+that root can hold another checkout (an independent repository in a folder
+of the root), so lo checks the checkout of each file, not of the root. A
 folder reference opens a new root, and that root can be anywhere. Helm
 reads its files with no such restriction.
 
@@ -1013,15 +1029,34 @@ these references:
 - Each item of `generators`, `transformers` and `validators`: a folder, a
   file or an inline config. In a khelm `ChartRenderer` config, lo follows
   the local chart (one with no `repository`), its `valueFiles`, and the
-  `file://` dependencies of its `Chart.yaml` and `requirements.yaml`. In a
-  `HelmChartInflationGenerator` config, lo follows the chart home.
-- The chart home of `helmCharts` (`helmGlobals.chartHome`, `charts` when it
-  is not set).
+  `file://` dependencies of its `Chart.yaml` and `requirements.yaml`. The
+  builtin configs of kustomize count with their path fields (see the next
+  item).
+- Each file that kustomize loads with the loader of the root:
+  `openapi.path`; each item of `crds`, `configurations` and
+  `patchesStrategicMerge`; the `path` of each item of `patches`,
+  `patchesJson6902` and `replacements`; and the `files`, `envs` and `env`
+  of each item of `configMapGenerator` and `secretGenerator`. A builtin
+  config in `generators` or `transformers` has the same fields
+  (`ConfigMapGenerator`, `SecretGenerator`, `PatchTransformer`,
+  `PatchJson6902Transformer`, `PatchStrategicMergeTransformer` and
+  `ReplacementTransformer`).
+- The charts of the helm generator of kustomize (`helmCharts`, the old
+  `helmChartInflationGenerator` field, or a `HelmChartInflationGenerator`
+  config): the chart home (`helmGlobals.chartHome`, `charts` when it is not
+  set), the folder of each chart in it (`<home>/<name>`, or
+  `<home>/<name>-<version>/<name>` when the chart sets a version and a
+  repo), its `valuesFile` and its `additionalValuesFiles`.
+- Each link in the folder of a local chart, at any depth: the loader of
+  helm follows links, so lo checks the checkout of the target of each link,
+  and walks each folder that a link leads to, once.
 
-A relative reference is relative to the folder that names it. A URL, and a
-path that is not on disk, add nothing. When lo cannot parse a kustomization
-or a config of the walk, it does not pass what it could not read. It stops
-the run as a failed git does (a kind cluster and
+A relative reference is relative to the folder that names it. A path that
+is not on disk adds nothing: a remote base, a URL, a chart that helm pulls.
+lo does not test the text of a path for a URL: a path that is on disk
+counts, whatever its text. When lo cannot parse a kustomization or a config
+of the walk, or a path field has the wrong type, lo does not pass what it
+could not read. It stops the run as a failed git does (a kind cluster and
 `--allow-unpinned-submodules` only warn), and the line names the entry, the
 file and the field:
 
@@ -1037,9 +1072,12 @@ exports the cluster settings. So a refusal changes no infrastructure and
 writes no file.
 
 The bootstrap step checks again right before the first apply, because the
-driver step can take long. When the state is the same, lo prints no line
-again. When the state changed, lo prints the lines of the new state, and
-stops in the same way.
+driver step can take long, and it always decides again whether to stop.
+The state holds everything that this decision depends on: the folder of
+the domain, the paths that the run reads, whether the cluster is a kind
+cluster, `--allow-unpinned-submodules`, and the result of the check. When
+the state is the same, lo prints no warning again. When the state changed,
+lo prints the lines of the new state, and stops in the same way.
 
 Before the first check, lo plans the entries. When the plan fails (an entry
 that does not parse, an addon folder that is not there, or an `--only`
@@ -1211,13 +1249,17 @@ Limits:
   `.git` entry up from the project is the one of that submodule: lo checks
   the submodules of that checkout. lo goes up from the checkout of another
   path (see [Other checkouts](#submodules-other-checkouts)), but not from
-  the checkout of the project. So it does not check the pin of that
-  submodule in its parent, or the other submodules of the parent, unless
-  the run also reads a path of the parent checkout (for example, the
-  folder of the domain is there). Then lo checks the parent checkout too,
-  and the line of the submodule that holds the project has the path `.`.
-- The walk of the paths that an entry reads does not follow a link inside
-  a chart folder: helm reads the chart folder as it is on disk.
+  the checkout of the project. So it does not check the other submodules
+  of the parent, unless the run also reads a path of the parent checkout
+  (for example, the folder of the domain is there). Then lo checks the
+  parent checkout too.
+- lo never checks the pin of the project itself: the checkout of the
+  project is the source of the run, as its `HEAD` is, and a commit in a
+  project that is a submodule comes before its parent records it. So when
+  lo checks a parent checkout that holds the project, it skips the gitlink
+  of the project, and the state of each submodule between that checkout
+  and the project. It still checks the other submodules of those
+  checkouts.
 - When lo stacks the values of a chart addon, it renders the addon from a
   temporary copy of its folder. A relative path in it that leaves the
   folder then resolves from the copy, not from the folder that lo checks.

@@ -4075,10 +4075,11 @@ _submodules_project() {
   # The argv: -c core.fsmonitor=false -C <dir> --git-dir=<x> --work-tree=<y> <command> ...
   # The checkout other and its submodule vendor/lib are for the tests of
   # another checkout; the checkouts q, and clusters/app with its submodule
-  # vendor/lib, for the test of a linked domain folder.
+  # vendor/lib, for the test of a linked domain folder; q with its
+  # submodule vendor/lib for the tests of a checkout in a folder of an entry.
   printf '%s\n' '#!/usr/bin/env bash' \
     'printf "%s\n" "$*" >> "${GIT_CALLS}"' \
-    'case "${4}" in */other/vendor/lib) f=otherlib ;; */other) f=other ;; */clusters/app/vendor/lib) f=applib ;; */clusters/app) f=app ;; */q) f=q ;; */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
+    'case "${4}" in */other/vendor/lib) f=otherlib ;; */other) f=other ;; */clusters/app/vendor/lib) f=applib ;; */clusters/app) f=app ;; */q/vendor/lib) f=qlib ;; */q) f=q ;; */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
     'c="${7}"; [[ "${7} ${8:-}" != "ls-files --others" ]] || c=others' \
     '[[ "${7} ${8:-}" != "rev-parse --show-superproject-working-tree" ]] || c=superproject' \
     '[[ ! -f "${GITOUT}/${f}.${c}" ]] || cat "${GITOUT}/${f}.${c}"' > "${BATS_TEST_TMPDIR}/stubbin/git"
@@ -4268,10 +4269,11 @@ _refuses_other_lib() {
 }
 
 # The folder of the domain is a link (clusters/test.lok8s.dev to
-# q/domains/test.lok8s.dev). kustomize cleans a path lexically before it
-# resolves links, so the entry ../app is clusters/app, the folder next to
-# the link, not q/domains/app. The check reads the checkout of
-# clusters/app. The Go twin is
+# q/domains/test.lok8s.dev). A ../ entry has two readers. kustomize cleans
+# a path lexically before it resolves links, so for it the entry ../app is
+# clusters/app, the folder next to the link. The bash render opens the
+# folder as the system does: q/domains/app, next to the target of the link.
+# The check reads the checkout of both. The Go twin is
 # TestAnEntryUpFromALinkedDomainFolderIsTheFolderNextToTheLink.
 @test "bootstrap::preflight: an entry up from a linked domain folder is the folder next to the link" {
   local q="${PATH_BASE}/q" app="${PATH_CLUSTERS}/app" top
@@ -4292,6 +4294,232 @@ _refuses_other_lib() {
   assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${top}' submodule update --init --recursive"
   run _git_calls
   assert_output "$(( FULL_CHECK + 1 + 1 + 2 + 2 + 5 ))"
+}
+
+# lo opens a value file as the system does: a ".." after a link goes up
+# from the target of the link. So the check takes the checkout of the file
+# that lo reads, not of the path cleaned first. Here the folder of the
+# domain holds link, a link to the folder child of a submodule of another
+# checkout, and the entry reads link/../values.yaml: the values.yaml of that
+# submodule. The same entry passes when link leads to a folder of the
+# project. The Go twin is TestTheCheckTakesAValueFileAsTheSystemOpensIt.
+@test "bootstrap::preflight: the check takes a value file as the system opens it" {
+  local domain="${PATH_CLUSTERS}/test.lok8s.dev"
+  _submodules_project KubeOne 'testcni: {valueFiles: ["link/../values.yaml"]}'
+  _submodules_pinned
+  _other_checkout
+  printf 'a: 1\n' > "${OTHER}/vendor/lib/values.yaml"
+  mkdir -p "${OTHER}/vendor/lib/child"
+  ln -s "${OTHER}/vendor/lib/child" "${domain}/link"
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  rm -f "${domain}/link"
+  mkdir -p "${domain}/sub"
+  printf 'a: 1\n' > "${domain}/values.yaml"
+  ln -s "${domain}/sub" "${domain}/link"
+  : > "${GIT_CALLS}"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  assert_output ""
+  run _git_calls
+  assert_output "${FULL_CHECK}"
+}
+
+# _app_entry <kustomization>: a spec (KubeOne, every submodule of the
+# project at its pin) with the one entry ./targets/app, whose folder APP
+# holds this kustomization. A folder targets of an earlier call is removed.
+_app_entry() {
+  APP="${PATH_CLUSTERS}/test.lok8s.dev/targets/app"
+  rm -rf "${PATH_CLUSTERS}/test.lok8s.dev/targets"
+  _submodules_project KubeOne ./targets/app
+  _submodules_pinned
+  mkdir -p "${APP}"
+  printf '%s' "${1}" > "${APP}/kustomization.yaml"
+}
+
+# _nested_q: Q, an independent checkout in the folder APP (not a submodule
+# of the project) with an initialised submodule vendor/lib at another commit
+# than the pin. The stub answers that Q holds vendor/lib, and that no
+# checkout holds Q.
+_nested_q() {
+  Q="${APP}/q"
+  mkdir -p "${Q}/.git" "${Q}/vendor/lib"
+  Q="$(cd -P "${Q}" && pwd -P)"
+  printf 'gitdir: x\n' > "${Q}/vendor/lib/.git"
+  printf '%s\0' "H 160000 $(printf 'a%.0s' {1..40}) 0"$'\t'"vendor/lib" > "${GITOUT}/q.ls-files"
+  printf '%s\n' "$(printf 'b%.0s' {1..40})" > "${GITOUT}/qlib.rev-parse"
+  printf '%s\n' "${Q}" > "${GITOUT}/qlib.superproject"
+}
+
+# kustomize loads a file only from inside the root of the kustomization
+# that names it, but that root can hold another checkout: here Q, an
+# independent repository in the folder of the entry (not a submodule of the
+# project), whose submodule vendor/lib is not at its pinned commit. The
+# check takes the checkout of each file that kustomize loads, not of the
+# root. The same files in a folder of the project pass. Each case is a
+# kustomization (FILE stands for the path of the file) and the name of the
+# file. The Go twin is
+# TestTheCheckTakesTheCheckoutOfEachFileThatKustomizeLoads.
+@test "bootstrap::preflight: the check takes the checkout of each file that kustomize loads" {
+  local tc k file
+  local -a cases=(
+    $'configMapGenerator:\n  - name: cfg\n    files:\n      - cfg.txt=FILE\n|config.txt'
+    $'secretGenerator:\n  - name: s\n    envs:\n      - FILE\n|app.env'
+    $'patches:\n  - path: FILE\n|patch.yaml'
+    $'resources:\n  - FILE\n|cm.yaml'
+    $'openapi:\n  path: FILE\n|schema.json'
+    $'replacements:\n  - path: FILE\n|replacement.yaml'
+    $'transformers:\n  - |\n    apiVersion: builtin\n    kind: PatchTransformer\n    metadata:\n      name: p\n    path: FILE\n|patch.yaml'
+  )
+  for tc in "${cases[@]}"; do
+    k="${tc%|*}" file="${tc##*|}"
+    echo "case: ${k} (in a nested checkout)"
+    _app_entry "${k//FILE/q/vendor/lib/${file}}"
+    _nested_q
+    printf 'a: 1\n' > "${Q}/vendor/lib/${file}"
+    : > "${GIT_CALLS}"
+    run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+    assert_failure 1
+    assert_line --index 0 "[error] bootstrap: submodule clusters/test.lok8s.dev/targets/app/q/vendor/lib: not at the pinned commit"
+    assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${Q}' submodule update --init --recursive"
+    run _git_calls
+    assert_output "$(( FULL_CHECK + 2 + 2 + 5 ))"
+    echo "case: ${k} (in a folder of the project)"
+    _app_entry "${k//FILE/local/${file}}"
+    mkdir -p "${APP}/local"
+    printf 'a: 1\n' > "${APP}/local/${file}"
+    : > "${GIT_CALLS}"
+    run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+    assert_success
+    assert_output ""
+    run _git_calls
+    assert_output "${FULL_CHECK}"
+  done
+}
+
+# A path field with the wrong type stops the walk: lo does not pass what it
+# could not read. The line names the entry, the kustomization file and the
+# field. Each case is a kustomization and the field. The Go twin is
+# TestAPathFieldWithTheWrongTypeStopsTheCheck.
+@test "bootstrap::preflight: a path field with the wrong type stops the check" {
+  local tc file
+  local -a cases=(
+    $'patches:\n  - path: 1\n|patches[].path'
+    $'patches:\n  - patch.yaml\n|patches'
+    $'configMapGenerator:\n  - name: cfg\n    files: a.txt\n|configMapGenerator[].files'
+    $'openapi: schema.json\n|openapi'
+    $'helmCharts:\n  - name: [app]\n|helmCharts[].name'
+    $'openapi:\n  path: [a]\n|openapi.path'
+    $'secretGenerator:\n  - name: s\n    envs: [[a]]\n|secretGenerator[].envs'
+    $'helmGlobals:\n  chartHome: true\n|helmGlobals.chartHome'
+    $'helmChartInflationGenerator:\n  - chartName: app\n    chartHome: 1\n|helmChartInflationGenerator[].chartHome'
+    $'replacements:\n  - path: {a: b}\n|replacements[].path'
+    $'transformers:\n  - |\n    kind: PatchTransformer\n    path: [a]\n|transformers[].path'
+    $'resources: a\nopenapi: b\n|resources'
+  )
+  for tc in "${cases[@]}"; do
+    echo "case: ${tc}"
+    _app_entry "${tc%|*}"
+    file="$(cd -P "${APP}" && pwd -P)/kustomization.yaml"
+    : > "${GIT_CALLS}"
+    run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+    assert_failure 1
+    assert_output "[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '${file}', and lo cannot parse its field ${tc##*|}), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+    run _git_calls
+    assert_output 0
+  done
+}
+
+# The helm generator of kustomize reads the folder of each chart under the
+# chart home (charts/<name>, or charts/<name>-<version>/<name> when the
+# chart sets a version and a repo), and the loader of helm follows each
+# link in a chart folder. The check takes the checkout of the chart folder
+# and of the target of each link. A link inside the checkout of the project
+# passes, and a link to a folder above it does not make the walk loop. The
+# bash render passes --enable-alpha-plugins, which turns the helm generator
+# on; this test runs the gate only. The Go twin is
+# TestTheCheckFollowsTheChartsOfHelmChartsAndTheLinksInThem.
+@test "bootstrap::preflight: the check follows the charts of helmCharts and the links in them" {
+  local tc lib chart=$'apiVersion: v2\nname: app\nversion: 1.0.0\n'
+  for tc in link version home template renderer; do
+    echo "case: ${tc}"
+    rm -rf "${PATH_BASE}/other"
+    case "${tc}" in
+      link|template) _app_entry $'helmCharts:\n  - name: app\n' ;;
+      version) _app_entry $'helmCharts:\n  - name: app\n    version: 1.0.0\n    repo: https://charts.example.com\n' ;;
+      home) _app_entry $'helmGlobals:\n  chartHome: vendored\nhelmCharts:\n  - name: app\n' ;;
+      renderer) _app_entry $'generators:\n  - |\n    apiVersion: khelm.mgoltzsche.github.com/v2\n    kind: ChartRenderer\n    metadata:\n      name: app\n    chart: ./local\n' ;;
+    esac
+    _other_checkout
+    lib="${OTHER}/vendor/lib"
+    mkdir -p "${lib}/chart" "${APP}/charts/app-1.0.0" "${APP}/vendored" "${APP}/charts/app/templates" "${APP}/local/templates"
+    printf '%s' "${chart}" > "${lib}/chart/Chart.yaml"
+    printf 'kind: Deployment\n' > "${lib}/deployment.yaml"
+    case "${tc}" in
+      link)
+        rm -rf "${APP}/charts/app"
+        ln -s "${lib}/chart" "${APP}/charts/app"
+        ;;
+      version) ln -s "${lib}/chart" "${APP}/charts/app-1.0.0/app" ;;
+      home) ln -s "${lib}/chart" "${APP}/vendored/app" ;;
+      template)
+        printf '%s' "${chart}" > "${APP}/charts/app/Chart.yaml"
+        ln -s "${lib}/deployment.yaml" "${APP}/charts/app/templates/deployment.yaml"
+        ;;
+      renderer)
+        printf '%s' "${chart}" > "${APP}/local/Chart.yaml"
+        ln -s "${lib}/deployment.yaml" "${APP}/local/templates/deployment.yaml"
+        ;;
+    esac
+    _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  done
+  echo "case: a link in a chart folder into the project"
+  rm -rf "${PATH_BASE}/other"
+  _app_entry $'helmCharts:\n  - name: app\n'
+  mkdir -p "${APP}/charts/app/templates" "${PATH_BASE}/shared"
+  printf '%s' "${chart}" > "${APP}/charts/app/Chart.yaml"
+  printf 'kind: Deployment\n' > "${PATH_BASE}/shared/deployment.yaml"
+  ln -s "${PATH_BASE}/shared/deployment.yaml" "${APP}/charts/app/templates/deployment.yaml"
+  ln -s "${APP}/charts" "${APP}/charts/app/loop"
+  : > "${GIT_CALLS}"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  assert_output ""
+  run _git_calls
+  assert_output "${FULL_CHECK}"
+}
+
+# The state that the apply compares with the state of the preflight holds
+# everything that its decision depends on, and the decision always runs. A
+# preflight on a kind cluster only warns; an apply on a domain that is not a
+# kind cluster, with the same submodules off, stops. A preflight with
+# --allow-unpinned-submodules, then an apply of the same domain without it,
+# stops too. (The same domain twice prints its lines once: the test
+# "bootstrap::apply checks again after a bootstrap::preflight and prints no
+# line twice".) The Go twin is
+# TestTheApplyDecidesAgainWhenTheDomainTheKindOrTheFlagChanged.
+@test "bootstrap::apply decides again when the domain, the kind of cluster or the flag changed after the bootstrap::preflight" {
+  _submodules_project KubeOne testcni
+  local out="${BATS_TEST_TMPDIR}/check.out" kind_spec="${PATH_CLUSTERS}/kind.lok8s.dev/cluster.lok8s.yaml"
+  mkdir -p "${PATH_CLUSTERS}/kind.lok8s.dev"
+  sed 's/^kind: KubeOne$/kind: Lo/' "${CLUSTER_YAML}" > "${kind_spec}"
+  bootstrap::preflight "kind.lok8s.dev" "${kind_spec}" > "${out}" 2>&1
+  grep -qxF "[warn] bootstrap: lo renders these submodules as they are on disk (a kind cluster)" "${out}"
+  : > "${GIT_CALLS}"
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_failure 1
+  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
+  assert_line --partial "[error] bootstrap: 2 submodule(s) of the project are not at the commit"
+  [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+  run _git_calls
+  assert_output "${FULL_CHECK}"
+  local bootstrap_allow_unpinned=1
+  bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}" > "${out}" 2>&1
+  grep -qxF "[warn] bootstrap: submodule lib: not at the pinned commit" "${out}"
+  bootstrap_allow_unpinned=0
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_failure 1
+  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
+  [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
 }
 
 # _real_git: the real git with no user or system configuration, a fixed

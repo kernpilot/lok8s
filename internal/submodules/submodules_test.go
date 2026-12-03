@@ -624,7 +624,9 @@ func TestCheckReadsTheCheckoutOfEachOtherDirectoryOnce(t *testing.T) {
 // domain is in a submodule of the checkout of the project, or the project
 // is in a submodule of the checkout of the domain. Each submodule gets one
 // line, and the state of a submodule as a submodule of its parent counts
-// (its own untracked files): the read of the parent gives it.
+// (its own untracked files): the read of the parent gives it. The one
+// exception is the gitlink of the project itself: the checkout of the
+// project is the source of the run, so the read of the parent skips it.
 func TestCheckListsASubmoduleOfTwoCheckoutsOnce(t *testing.T) {
 	proj := checkout(t)
 	initialised(t, proj, "lib")
@@ -642,9 +644,26 @@ func TestCheckListsASubmoduleOfTwoCheckoutsOnce(t *testing.T) {
 		}
 	})
 	t.Run("the project in a submodule", func(t *testing.T) {
-		want := Result{Checked: true, Dir: lib, Off: []Off{{Path: "nested", Moved: true}, {Path: ".", Untracked: true}}, Tops: []string{lib, proj}}
+		want := Result{Checked: true, Dir: lib, Off: []Off{{Path: "nested", Moved: true}}, Tops: []string{lib}}
 		if got := Check(t.Context(), g, lib, proj); !reflect.DeepEqual(got, want) {
 			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
+	// When git names no checkout above lib, the way up stops there: the
+	// check reads lib as a checkout of its own, and also in the checkout of
+	// the project. nested still gets one line.
+	t.Run("git names no checkout above the submodule", func(t *testing.T) {
+		g := &fakeGit{repos: map[string]fakeRepo{
+			proj:                         {ls: []string{link("lib")}},
+			lib:                          {status: []string{moved("nested")}, ls: []string{link("nested")}},
+			filepath.Join(lib, "nested"): {},
+		}}
+		want := Result{Checked: true, Dir: proj, Off: []Off{{Path: "lib/nested", Moved: true}}, Tops: []string{proj}}
+		if got := Check(t.Context(), g, proj, lib); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+		if len(g.calls) != 2+5+5+1+2+5 {
+			t.Errorf("got %d git calls, want 20 (the project, lib and nested, the way up from lib, then lib and nested again): %+v", len(g.calls), g.calls)
 		}
 	})
 }
@@ -1684,10 +1703,14 @@ func TestCheckReadsTheCheckoutOfAnotherDirectoryWithTheRealGit(t *testing.T) {
 }
 
 // A project in an initialised submodule: the first .git entry up from the
-// project is the one of that submodule. When the run also reads the
-// checkout that holds it (the folder of the domain is there), the check
-// reads both: a nested submodule moved in the project, and an untracked
-// file of the project as a submodule of its parent (the path ".").
+// project is the one of that submodule. The check reads the submodules of
+// the project from there (here a nested submodule that moved), but not the
+// pin of the project, nor its own untracked file: the checkout of the
+// project is the source of the run, as its HEAD is, and a commit in the
+// project comes before its parent records it. When the run also reads the
+// checkout that holds the project (the folder of the domain is there), the
+// check reads that checkout too, and skips the gitlink of the project in
+// it, so the result is the same.
 func TestCheckReadsTheParentCheckoutOfAProjectInASubmoduleWithTheRealGit(t *testing.T) {
 	hermeticGit(t)
 	f := newNestedFixture(t)
@@ -1698,10 +1721,81 @@ func TestCheckReadsTheParentCheckoutOfAProjectInASubmoduleWithTheRealGit(t *test
 		t.Fatalf("the project alone: Check = %+v, want %+v", got, want)
 	}
 	got := Check(t.Context(), execx.NewRunner(&config.Paths{Base: lib, Bin: filepath.Join(t.TempDir(), "bin")}), lib, f.proj)
-	want := checked(t, lib, Off{Path: "nested", Moved: true}, Off{Path: ".", Untracked: true})
-	want.Tops = append(want.Tops, f.proj)
-	if !reflect.DeepEqual(got, want) {
+	if want := checked(t, lib, Off{Path: "nested", Moved: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+}
+
+// outerFixture makes the checkout outer with two initialised submodules at
+// their pins: sibling, and the project. depth 1 puts the project at
+// outer/proj; depth 2 puts it at outer/mid/proj, a submodule of the
+// submodule mid. It returns outer and the project directory.
+func outerFixture(t *testing.T, depth int) (outer, proj string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo(t, filepath.Join(root, "proj-src"), "kustomization.yaml")
+	repo(t, filepath.Join(root, "sibling-src"), "sibling.yaml")
+	add := func(dir, src, path string) {
+		git(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", filepath.Join(root, src), path)
+	}
+	outer = filepath.Join(root, "outer")
+	repo(t, outer, "README.md")
+	top := "proj"
+	if depth == 2 {
+		repo(t, filepath.Join(root, "mid-src"), "mid.yaml")
+		add(filepath.Join(root, "mid-src"), "proj-src", "proj")
+		git(t, filepath.Join(root, "mid-src"), "commit", "-q", "-m", "proj")
+		top = "mid"
+		add(outer, "mid-src", top)
+	} else {
+		add(outer, "proj-src", top)
+	}
+	add(outer, "sibling-src", "sibling")
+	git(t, outer, "commit", "-q", "-m", "submodules")
+	git(t, outer, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q")
+	if depth == 2 {
+		return outer, filepath.Join(outer, "mid", "proj")
+	}
+	return outer, filepath.Join(outer, "proj")
+}
+
+// The project is a submodule of outer, at a commit that outer does not pin
+// (at depth 2 the submodule mid that holds it is moved too), and the run
+// reads ../sibling, another submodule of outer. The way up from sibling
+// reads outer, which holds the project: the check skips the gitlink of the
+// project and of mid there, as it does when the run reads the project
+// alone, so the run passes. When sibling moves, the check names it.
+func TestCheckSkipsThePinOfTheProjectInAnOuterCheckoutWithTheRealGit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		depth int
+	}{{"the project a submodule of outer", 1}, {"the project a submodule of a submodule of outer", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			hermeticGit(t)
+			outer, proj := outerFixture(t, tc.depth)
+			commitIn(t, proj, "next.yaml")
+			if tc.depth == 2 {
+				commitIn(t, filepath.Join(outer, "mid"), "next.yaml")
+			}
+			sibling := filepath.Join(outer, "sibling")
+			check := func() Result {
+				return Check(t.Context(), execx.NewRunner(&config.Paths{Base: proj, Bin: filepath.Join(t.TempDir(), "bin")}), proj, sibling)
+			}
+			if got, want := check(), checked(t, proj); !reflect.DeepEqual(got, want) {
+				t.Fatalf("sibling at its pin: Check = %+v, want %+v", got, want)
+			}
+			commitIn(t, sibling, "next.yaml")
+			rel, err := filepath.Rel(proj, sibling)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := check(), checkedIn(t, proj, outer, Off{Path: rel, Moved: true}); !reflect.DeepEqual(got, want) {
+				t.Errorf("sibling moved: Check = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

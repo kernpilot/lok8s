@@ -482,7 +482,9 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
 # line, and the state of a submodule as a submodule of its parent counts
 # (its own untracked files): the read of the parent gives it. The way up
 # from the submodule stops at the checkout of the project, which the check
-# reads once.
+# reads once. The one exception is the gitlink of the project itself: the
+# checkout of the project is the source of the run, so the read of the
+# parent skips it.
 @test "submodules::check lists a submodule of two checkouts once" {
   local proj="${BATS_TEST_TMPDIR}/proj" p
   checkout_dir "${proj}"
@@ -501,8 +503,30 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   run wc -l < "${GIT_CALLS}"
   assert_output 13
   submodules::check "${proj}/lib" "${proj}"
-  off_is "nested|not at the pinned commit" ".|untracked files"
-  [[ "${_SUBMODULES_DIR}" == "${p}/lib" && "${_SUBMODULES_TOPS[*]}" == "${p}/lib ${p}" ]]
+  off_is "nested|not at the pinned commit"
+  [[ "${_SUBMODULES_DIR}" == "${p}/lib" && "${_SUBMODULES_TOPS[*]}" == "${p}/lib" ]]
+}
+
+# When git names no checkout above lib, the way up stops there: the check
+# reads lib as a checkout of its own, and also in the checkout of the
+# project. nested still gets one line.
+@test "submodules::check lists a submodule once when git names no checkout above the checkout that holds it" {
+  local proj="${BATS_TEST_TMPDIR}/proj" p
+  checkout_dir "${proj}"
+  initialised "${proj}" lib
+  initialised "${proj}" lib/nested
+  p="$(cd -P "${proj}" && pwd -P)"
+  stub_git
+  git_answer "${p}" ls-files "$(link lib)"
+  git_answer "${p}/lib" status "$(moved nested)"
+  git_answer "${p}/lib" ls-files "$(link nested)"
+  submodules::check "${proj}" "${proj}/lib"
+  off_is "lib/nested|not at the pinned commit"
+  [[ "${_SUBMODULES_TOPS[*]}" == "${p}" ]]
+  # The project, lib and nested, the way up from lib, then lib and nested
+  # again.
+  run wc -l < "${GIT_CALLS}"
+  assert_output 20
 }
 
 # A checkout that is a submodule of another checkout gets its pin from that
@@ -1408,10 +1432,14 @@ conflict_fixture() {
 }
 
 # A project in an initialised submodule: the first .git entry up from the
-# project is the one of that submodule. When the run also reads the
-# checkout that holds it (the folder of the domain is there), the check
-# reads both: a nested submodule moved in the project, and an untracked
-# file of the project as a submodule of its parent (the path ".").
+# project is the one of that submodule. The check reads the submodules of
+# the project from there (here a nested submodule that moved), but not the
+# pin of the project, nor its own untracked file: the checkout of the
+# project is the source of the run, as its HEAD is, and a commit in the
+# project comes before its parent records it. When the run also reads the
+# checkout that holds the project (the folder of the domain is there), the
+# check reads that checkout too, and skips the gitlink of the project in
+# it, so the result is the same.
 # bats test_tags=real-git
 @test "the check reads the parent checkout of a project in a submodule, with the real git" {
   hermetic_git
@@ -1422,8 +1450,67 @@ conflict_fixture() {
   off_is "nested|not at the pinned commit"
   [[ "${_SUBMODULES_TOPS[*]}" == "${PROJ}/lib" ]]
   submodules::check "${PROJ}/lib" "${PROJ}"
-  off_is "nested|not at the pinned commit" ".|untracked files"
-  [[ "${_SUBMODULES_TOPS[*]}" == "${PROJ}/lib ${PROJ}" ]]
+  off_is "nested|not at the pinned commit"
+  [[ "${_SUBMODULES_TOPS[*]}" == "${PROJ}/lib" ]]
+}
+
+# make_outer_fixture <depth>: OUTER, a checkout with two initialised
+# submodules at their pins: sibling, and the project. Depth 1 puts the
+# project at OUTER/proj (PROJ); depth 2 puts it at OUTER/mid/proj, a
+# submodule of the submodule mid.
+make_outer_fixture() {
+  local _root
+  _root="$(cd -P "${BATS_TEST_TMPDIR}" && pwd -P)"
+  GIT_LOG="${BATS_TEST_TMPDIR}/git-setup.log" OUTER="${_root}/outer" PROJ="${_root}/outer/proj"
+  make_repo "${_root}/proj-src" kustomization.yaml
+  make_repo "${_root}/sibling-src" sibling.yaml
+  make_repo "${OUTER}" README.md
+  if [[ "${1}" == 2 ]]; then
+    make_repo "${_root}/mid-src" mid.yaml
+    git -C "${_root}/mid-src" -c protocol.file.allow=always submodule add -q "${_root}/proj-src" proj 2>> "${GIT_LOG}"
+    git -C "${_root}/mid-src" commit -q -m proj 2>> "${GIT_LOG}"
+    git -C "${OUTER}" -c protocol.file.allow=always submodule add -q "${_root}/mid-src" mid 2>> "${GIT_LOG}"
+    PROJ="${OUTER}/mid/proj"
+  else
+    git -C "${OUTER}" -c protocol.file.allow=always submodule add -q "${_root}/proj-src" proj 2>> "${GIT_LOG}"
+  fi
+  git -C "${OUTER}" -c protocol.file.allow=always submodule add -q "${_root}/sibling-src" sibling 2>> "${GIT_LOG}"
+  git -C "${OUTER}" commit -q -m submodules 2>> "${GIT_LOG}"
+  git -C "${OUTER}" -c protocol.file.allow=always submodule update --init --recursive -q 2>> "${GIT_LOG}"
+}
+
+# outer_check_skips_the_project <depth> <sibling-path>: the project is a
+# submodule of OUTER (make_outer_fixture <depth>), at a commit that OUTER
+# does not pin (at depth 2 the submodule mid that holds it is moved too),
+# and the run reads the submodule sibling of OUTER. The way up from sibling
+# reads OUTER, which holds the project: the check skips the gitlink of the
+# project and of mid there, as it does when the run reads the project
+# alone, so nothing is off. When sibling moves, the check names it (its
+# path relative to the project: <sibling-path>).
+outer_check_skips_the_project() {
+  hermetic_git
+  make_outer_fixture "${1}"
+  commit_in "${PROJ}" next.yaml
+  [[ "${1}" != 2 ]] || commit_in "${OUTER}/mid" next.yaml
+  submodules::check "${PROJ}" "${OUTER}/sibling"
+  off_is
+  [[ "${#_SUBMODULES_TOPS[@]}" -eq 0 ]]
+  commit_in "${OUTER}/sibling" next.yaml
+  submodules::check "${PROJ}" "${OUTER}/sibling"
+  off_is "${2}|not at the pinned commit"
+  [[ "${_SUBMODULES_TOPS[*]}" == "${OUTER}" ]]
+}
+
+# The Go twin is
+# TestCheckSkipsThePinOfTheProjectInAnOuterCheckoutWithTheRealGit.
+# bats test_tags=real-git
+@test "the check skips the pin of a project that is a submodule of an outer checkout, with the real git" {
+  outer_check_skips_the_project 1 ../sibling
+}
+
+# bats test_tags=real-git
+@test "the check skips the pin of a project that is a submodule of a submodule of an outer checkout, with the real git" {
+  outer_check_skips_the_project 2 ../../sibling
 }
 
 # untracked_hidden_by <setter>: make_fixture, an excludes file EXCLUDES that
@@ -1616,39 +1703,52 @@ stub_check() {
 }
 
 # The check reads the checkout of the project directory (PATH_BASE) and the
-# checkout of each path that the caller gives: the folder of the domain,
-# then the inputs of each entry (its folder, then its valueFiles).
+# checkout of each path that the caller gives: the folder of the domain (as
+# given, then its physical path as the system opens it, when it is on
+# disk), then the inputs of each entry (its folder, then its valueFiles as
+# the system opens them; a value file that is not on disk adds nothing).
 @test "bootstrap::_check_submodules checks the project directory, the folder of the domain and the inputs of each entry" {
   local PATH_BASE=/base d="${BATS_TEST_TMPDIR}/d" e
-  mkdir -p "${d}/one" "${d}/two"
+  mkdir -p "${d}/one" "${d}/two" "${d}/dom"
+  printf 'a: 1\n' > "${d}/a.yaml"
+  printf 'b: 2\n' > "${d}/b.yaml"
   e="$(cd -P "${d}" && pwd -P)"
   stub_check 1 0 ""
-  bootstrap::_check_submodules kubeone "" "/c/a b" ./one "${d}/one" "" ./two "${d}/two" $'/v/a.yaml\n/v/b.yaml'
+  bootstrap::_check_submodules kubeone "" "/c/a b" ./one "${d}/one" "" ./two "${d}/two" "${d}/a.yaml"$'\n/v/gone.yaml\n'"${d}/b.yaml"
   run cat "${CHECK_ARGS}"
   assert_output "/base
 /c/a b
 ${e}/one
 ${e}/two
-/v/a.yaml
-/v/b.yaml"
+${e}/a.yaml
+${e}/b.yaml"
   bootstrap::_check_submodules kubeone "" /c/d
   run cat "${CHECK_ARGS}"
   assert_output "/base
 /c/d"
+  bootstrap::_check_submodules kubeone "" "${d}/dom"
+  run cat "${CHECK_ARGS}"
+  assert_output "/base
+${d}/dom
+${e}/dom"
 }
 
 # The walk follows the references of the kustomizations of an entry (the
 # folders of resources open new roots, anywhere), its plugin configs (a
 # ChartRenderer with a local chart, its valueFiles and the file://
-# dependencies of the chart), the chart home of helmCharts, and the files of
-# the entry folder that lo reads itself. A URL and a path that is not on
-# disk add nothing.
+# dependencies of the chart), the files that kustomize loads with the
+# loader of the root (the path of a patch, the files and envs of a
+# generator), the chart home of helmCharts with the folder of each chart,
+# the target of each link in it and its valuesFile, and the files of the
+# entry folder that lo reads itself (cleaned first, then as the system
+# opens the folder). A URL and a path that is not on disk add nothing.
 @test "bootstrap::_check_submodules checks each path that the kustomizations of an entry reach" {
   local PATH_BASE=/base d="${BATS_TEST_TMPDIR}/w" r
-  mkdir -p "${d}/p/app" "${d}/p/base" "${d}/q/vendor/lib" "${d}/q/chart" "${d}/q/dep"
+  mkdir -p "${d}/p/app" "${d}/p/base" "${d}/q/vendor/lib" "${d}/q/chart" "${d}/q/dep" "${d}/p/charts/x"
   r="$(cd -P "${d}" && pwd -P)"
-  printf 'resources:\n- ../base\n- svc.yaml\n- https://example.com/remote\n- gone\ngenerators:\n- chart.yaml\nhelmGlobals:\n  chartHome: ../charts\nhelmCharts:\n- name: x\n' \
-    > "${d}/p/app/kustomization.yaml"
+  printf '%s\n' 'resources:' '- ../base' '- svc.yaml' '- https://example.com/remote' '- gone' 'generators:' '- chart.yaml' \
+    'patches:' '- path: patch.yaml' 'configMapGenerator:' '- name: c' '  files:' '  - k=cfg.txt' '  envs:' '  - app.env' \
+    'helmGlobals:' '  chartHome: ../charts' 'helmCharts:' '- name: x' '  valuesFile: hv.yaml' > "${d}/p/app/kustomization.yaml"
   printf 'resources:\n- ../../q/vendor/lib\n' > "${d}/p/base/kustomization.yaml"
   printf 'kind: ConfigMap\n' > "${d}/p/app/svc.yaml"
   printf 'kind: ChartRenderer\nchart: ../../q/chart\nvalueFiles:\n- values.extra.yaml\n- /abs/v.yaml\n- https://example.com/v.yaml\n' \
@@ -1656,6 +1756,12 @@ ${e}/two
   printf 'a: 1\n' > "${d}/p/app/values.extra.yaml"
   printf 'dependencies:\n- name: dep\n  repository: file://../dep\n- name: remote\n  repository: https://example.com/charts\n' \
     > "${d}/q/chart/Chart.yaml"
+  printf 'a: 1\n' > "${d}/p/app/patch.yaml"
+  printf 'a: 1\n' > "${d}/p/app/cfg.txt"
+  printf 'A=1\n' > "${d}/p/app/app.env"
+  printf 'a: 1\n' > "${d}/p/app/hv.yaml"
+  printf 'apiVersion: v2\nname: x\nversion: 1.0.0\n' > "${d}/p/charts/x/Chart.yaml"
+  ln -s "${d}/q/dep" "${d}/p/charts/x/dep"
   stub_check 1 0 ""
   bootstrap::_check_submodules kubeone "" /c/d ./app "${r}/p/app" /v/a.yaml
   run cat "${CHECK_ARGS}"
@@ -1669,12 +1775,19 @@ ${r}/p/app/chart.yaml
 ${r}/q/chart
 ${r}/q/dep
 ${r}/p/app/values.extra.yaml
-/abs/v.yaml
+${r}/p/app/patch.yaml
+${r}/p/app/cfg.txt
+${r}/p/app/app.env
 ${r}/p/charts
+${r}/p/charts/x
+${r}/q/dep
+${r}/p/app/hv.yaml
 ${r}/p/app/chart.yaml
 ${r}/p/app/values.yaml
 ${r}/p/app/values.extra.yaml
-/v/a.yaml"
+${r}/p/app/chart.yaml
+${r}/p/app/values.yaml
+${r}/p/app/values.extra.yaml"
 }
 
 # A file of an entry that the walk cannot parse stops the run as a failed
@@ -1791,6 +1904,34 @@ ${r}/p/app/values.extra.yaml
   assert_line --index 0 "[error] bootstrap: submodule lib: not at the pinned commit, uncommitted changes"
 }
 
+# The decision always runs: the state holds the folder of the domain, the
+# kind of cluster, the flag and the paths that the run reads, so a check
+# that differs from the preflight in one of them prints its lines and
+# decides again. Only the same state prints no line again.
+@test "bootstrap::_check_submodules decides again when the kind, the flag or the folder of the domain differs from the preflight" {
+  local seen bootstrap_allow_unpinned=0
+  stub_check 1 0 "" "lib"$'\t'"not at the pinned commit"
+  bootstrap::_check_submodules lo "" /c/d > /dev/null 2>&1
+  seen="${_BS_SUBMODULES_STATE}"
+  run bootstrap::_check_submodules kubeone "${seen}" /c/d
+  assert_failure 1
+  assert_line --index 0 "[error] bootstrap: submodule lib: not at the pinned commit"
+  bootstrap_allow_unpinned=1
+  bootstrap::_check_submodules kubeone "" /c/d > /dev/null 2>&1
+  seen="${_BS_SUBMODULES_STATE}"
+  bootstrap_allow_unpinned=0
+  run bootstrap::_check_submodules kubeone "${seen}" /c/d
+  assert_failure 1
+  assert_line --index 0 "[error] bootstrap: submodule lib: not at the pinned commit"
+  bootstrap_allow_unpinned=1
+  run bootstrap::_check_submodules kubeone "${seen}" /c/e
+  assert_success
+  assert_line --index 0 "[warn] bootstrap: submodule lib: not at the pinned commit"
+  run bootstrap::_check_submodules kubeone "${seen}" /c/d
+  assert_success
+  assert_output ""
+}
+
 # state_of <checked> <git-rc> <git-err> <item>...: appends the state that
 # bootstrap::_check_submodules gives for these results to STATES.
 state_of() {
@@ -1817,13 +1958,28 @@ state_of() {
   state_of 1 0 "" "lib"$'\t'"not at the pinned commit"
   _STUB_TOPS=(/p /q)
   state_of 1 0 "" "lib"$'\t'"not at the pinned commit"
+  unset _STUB_TOPS
+  # The same result with another kind of cluster, the flag, another folder
+  # of the domain, or another path that the run reads.
+  stub_check 1 0 ""
+  bootstrap::_check_submodules kubeone "" /c/d > /dev/null 2>&1
+  STATES+=("${_BS_SUBMODULES_STATE}")
+  local bootstrap_allow_unpinned=1
+  bootstrap::_check_submodules lo "" /c/d > /dev/null 2>&1
+  STATES+=("${_BS_SUBMODULES_STATE}")
+  bootstrap_allow_unpinned=0
+  bootstrap::_check_submodules lo "" /c/e > /dev/null 2>&1
+  STATES+=("${_BS_SUBMODULES_STATE}")
+  mkdir -p "${BATS_TEST_TMPDIR}/one"
+  bootstrap::_check_submodules lo "" /c/d ./one "${BATS_TEST_TMPDIR}/one" "" > /dev/null 2>&1
+  STATES+=("${_BS_SUBMODULES_STATE}")
   # A walk that cannot parse a file of an entry: the state names the
   # reason, and the check does not run.
   mkdir -p "${BATS_TEST_TMPDIR}/bad"
   printf 'resources:\n  a: b\n' > "${BATS_TEST_TMPDIR}/bad/kustomization.yaml"
   stub_check 1 0 ""
   bootstrap::_check_submodules lo "" /c/d ./bad "${BATS_TEST_TMPDIR}/bad" "" > /dev/null 2>&1
-  [[ "${_BS_SUBMODULES_STATE}" == "unread "* ]]
+  [[ "${_BS_SUBMODULES_STATE}" == *" unread "* ]]
   STATES+=("${_BS_SUBMODULES_STATE}")
   for (( i = 0; i < ${#STATES[@]}; i++ )); do
     [[ -n "${STATES[i]}" ]] || { echo "state ${i} is empty"; return 1; }

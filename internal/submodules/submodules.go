@@ -53,12 +53,17 @@
 // --show-superproject-working-tree, once for each level) and reads that
 // one, which reads the submodule with its pin. The way up stops at the
 // checkout of the project, so a path in a submodule of the project does not
-// make Check read a checkout that holds the project. Check reads each
+// make Check read a checkout that holds the project. When a checkout that
+// Check reads holds the project all the same (the project is a submodule
+// of it, at any depth), Check skips the gitlink of the project and the
+// state of each gitlink between that checkout and the project: lo does not
+// check the pin of the project (see checker.walk). Check reads each
 // checkout once. The paths of another checkout are
-// relative to the project directory too (../main/vendor/lib). A checkout
-// can hold another one (the checkout of the domain is a submodule of the
-// checkout of the project): a submodule that an earlier checkout listed is
-// not listed again.
+// relative to the project directory too (../main/vendor/lib). When git
+// names no checkout above a submodule, the way up stops there, and Check
+// reads the submodule as a checkout of its own and also in the checkout
+// that holds it: a submodule that an earlier checkout listed is not listed
+// again.
 //
 // The ls-files --stage call gives the gitlinks (mode 160000) and the commit
 // that the index pins for each one: the index tells whether there is a
@@ -295,7 +300,7 @@ func Check(ctx context.Context, r execx.Runner, dir string, also ...string) Resu
 		return Result{}
 	}
 	res := Result{Checked: true, Dir: project}
-	c := checker{ctx: ctx, r: r, unset: unsetEnv()}
+	c := checker{ctx: ctx, r: r, unset: unsetEnv(), project: top}
 	fail := func(err *gitError) Result {
 		res.GitRC, res.GitErr, res.GitDir = err.rc, err.line, err.dir
 		res.Off, res.Tops = nil, nil
@@ -390,6 +395,9 @@ type checker struct {
 	ctx   context.Context
 	r     execx.Runner
 	unset []string
+	// project is the top of the checkout of the project ("" when it is in
+	// no checkout). walk skips the gitlink at that path (see walk).
+	project string
 }
 
 // git runs one git call at top, bound to the repository whose work tree is
@@ -457,6 +465,16 @@ func (c checker) outermost(top, project string) (string, *gitError) {
 // set, as the checkout's own never count), and the submodules in it that
 // are off, each path with prefix in front. git prints each path relative
 // to top, as each call runs there with no pathspec.
+//
+// The checkout of the project is the source of the run, as its HEAD is: lo
+// does not check its pin. A commit in a project that is a submodule of a
+// parent repository comes before the parent records it, and that is the
+// normal flow. So when a checkout that walk reads holds the project (a
+// checkout that the run reads, or the outermost one above it), walk skips
+// the gitlink of the project, and the state of each gitlink between that
+// checkout and the project (a submodule that holds the project). It still
+// walks into such a submodule, for its other submodules. The submodules of
+// the project are read from the top of the project.
 func (c checker) walk(top, prefix string, sub bool) (own Off, offs []Off, gerr *gitError) {
 	out, gerr := c.git(top, "status", "--porcelain=v2", "-z", "--ignore-submodules=dirty", "--untracked-files=no")
 	if gerr != nil {
@@ -499,6 +517,10 @@ func (c checker) walk(top, prefix string, sub bool) (own Off, offs []Off, gerr *
 		o := Off{Path: prefix + l.Path, Moved: moved[l.Path] || l.Pin == ""}
 		delete(moved, l.Path)
 		path := filepath.Join(top, l.Path)
+		if c.project != "" && path == c.project {
+			continue
+		}
+		holds := c.project != "" && strings.HasPrefix(c.project, path+"/")
 		state := gitlinkState(path)
 		o.Tagged = l.Assumed || (l.Skipped && state != linkEmpty)
 		var nested []Off
@@ -519,7 +541,7 @@ func (c checker) walk(top, prefix string, sub bool) (own Off, offs []Off, gerr *
 		case linkFilled:
 			o.NotCheckedOut = true
 		}
-		if o.off() {
+		if o.off() && !holds {
 			offs = append(offs, o)
 		}
 		offs = append(offs, nested...)

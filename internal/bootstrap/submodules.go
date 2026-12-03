@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/ui"
@@ -89,16 +90,24 @@ func (e *Engine) plan(w io.Writer, domain, kind, clusterYAML string) ([]*node, e
 	return nodes, nil
 }
 
-// checkState is what a check of the submodules found (bash:
-// _BS_SUBMODULES_STATE): the result of internal/submodules, or why lo
-// cannot list the paths that the run reads (unread; then no check ran).
+// checkState is a check of the submodules and everything that its decision
+// depends on (bash: _BS_SUBMODULES_STATE): the folder of the domain, the
+// physical path of each path that the run reads ("" when it does not
+// resolve), whether the cluster is a kind cluster, --allow-unpinned-
+// submodules, and the result of internal/submodules, or why lo cannot list
+// the paths that the run reads (unread; then no check ran).
 type checkState struct {
+	domain string
+	inputs []string
+	kind   bool
+	allow  bool
 	res    submodules.Result
 	unread string
 }
 
 func (s checkState) equal(o checkState) bool {
-	return s.unread == o.unread && s.res.Equal(o.res)
+	return s.domain == o.domain && slices.Equal(s.inputs, o.inputs) && s.kind == o.kind && s.allow == o.allow &&
+		s.unread == o.unread && s.res.Equal(o.res)
 }
 
 // checkSubmodules runs the check of internal/submodules for every
@@ -106,33 +115,45 @@ func (s checkState) equal(o checkState) bool {
 // other path that the run reads (readPaths), before anything renders or
 // writes, and returns the state that it found. It does not ask which
 // submodules the entries read: a render can read any file of a checkout.
-// seen is the state that a Preflight found (nil when none ran): when the
-// state is the same, the Preflight printed its lines and did not stop, so
-// there is no line again.
+// seen is the state that a Preflight found (nil when none ran). The
+// decision (stop or go on) always runs. Only when the state is the same
+// (the same domain, inputs, kind of cluster, flag and result) are the
+// [warn] lines left out: the Preflight printed them and did not stop.
 func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind, domain string, nodes []*node, seen *checkState) (*checkState, error) {
-	var st checkState
+	st := checkState{
+		domain: e.Paths.Clusters + "/" + domain,
+		kind:   kind == kindClusterDriver,
+		allow:  e.Options.AllowUnpinnedSubmodules,
+	}
 	if paths, err := e.readPaths(domain, nodes); err != nil {
 		st.unread = err.Error()
 	} else {
+		for _, p := range paths {
+			phys, _ := physical(p)
+			st.inputs = append(st.inputs, phys)
+		}
 		st.res = submodules.Check(ctx, e.Runner, e.Paths.Base, paths...)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 	}
-	if seen != nil && st.equal(*seen) {
-		return &st, nil
-	}
-	return &st, e.reportSubmodules(stderr, kind, st)
+	quiet := seen != nil && st.equal(*seen)
+	return &st, e.reportSubmodules(stderr, kind, st, quiet)
 }
 
 // readPaths are the paths that a run of nodes reads besides the project
 // directory (bash: the paths that bootstrap::_check_submodules collects):
 // the folder of the domain, where a ./ or ../ entry resolves (it is in
-// another checkout when PATH_CLUSTERS points there), then the inputs of
-// each entry (entryInputs, inputs.go). An error is a file of an entry that
-// the walk cannot parse.
+// another checkout when PATH_CLUSTERS points there), cleaned first and as
+// the system opens it (inputs.go: lo joins the folder and an entry as text,
+// and opens the cluster spec in it), then the inputs of each entry
+// (entryInputs). An error is a file of an entry that the walk cannot parse.
 func (e *Engine) readPaths(domain string, nodes []*node) ([]string, error) {
-	paths := []string{e.Paths.Clusters + "/" + domain}
+	dir := e.Paths.Clusters + "/" + domain
+	paths := []string{dir}
+	if raw, ok := physicalRaw(dir); ok {
+		paths = append(paths, raw)
+	}
 	for _, n := range nodes {
 		in, err := entryInputs(n.entry)
 		if err != nil {
@@ -153,19 +174,25 @@ func (e *Engine) readPaths(domain string, nodes []*node) ([]string, error) {
 // a git that fails or is not found, stop the run in the same way, whatever
 // .gitmodules says. A project with no .git entry has no pins: on a cluster
 // that is not a kind cluster, one [warn] line says so, and the run goes on.
-func (e *Engine) reportSubmodules(stderr io.Writer, kind string, st checkState) error {
+// quiet leaves out the [warn] lines, never an [error] line or the decision.
+func (e *Engine) reportSubmodules(stderr io.Writer, kind string, st checkState, quiet bool) error {
 	stop := kind != kindClusterDriver && !e.Options.AllowUnpinnedSubmodules
+	warn := func(format string, a ...any) {
+		if !quiet {
+			ui.WarnTo(stderr, format, a...)
+		}
+	}
 	if st.unread != "" {
 		if stop {
 			return e.errorf("bootstrap: lo cannot check the submodules (%s), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules", st.unread)
 		}
-		ui.WarnTo(stderr, "bootstrap: lo cannot check the submodules (%s)", st.unread)
+		warn("bootstrap: lo cannot check the submodules (%s)", st.unread)
 		return nil
 	}
 	res := st.res
 	if !res.Checked {
 		if kind != kindClusterDriver {
-			ui.WarnTo(stderr, "bootstrap: the project is not in a git checkout, so lo has no submodule pins to check")
+			warn("bootstrap: the project is not in a git checkout, so lo has no submodule pins to check")
 		}
 		return nil
 	}
@@ -174,7 +201,7 @@ func (e *Engine) reportSubmodules(stderr io.Writer, kind string, st checkState) 
 		if stop {
 			return e.errorf("bootstrap: lo cannot check the submodules (%s), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules", why)
 		}
-		ui.WarnTo(stderr, "bootstrap: lo cannot check the submodules (%s)", why)
+		warn("bootstrap: lo cannot check the submodules (%s)", why)
 		return nil
 	}
 	if len(res.Off) == 0 {
@@ -184,7 +211,7 @@ func (e *Engine) reportSubmodules(stderr io.Writer, kind string, st checkState) 
 		if stop {
 			ui.ErrorTo(stderr, "bootstrap: submodule %s: %s", submodules.Printable(o.Path), o.States())
 		} else {
-			ui.WarnTo(stderr, "bootstrap: submodule %s: %s", submodules.Printable(o.Path), o.States())
+			warn("bootstrap: submodule %s: %s", submodules.Printable(o.Path), o.States())
 		}
 	}
 	if stop {
@@ -197,7 +224,7 @@ func (e *Engine) reportSubmodules(stderr io.Writer, kind string, st checkState) 
 	if kind == kindClusterDriver {
 		why = "a kind cluster"
 	}
-	ui.WarnTo(stderr, "bootstrap: lo renders these submodules as they are on disk (%s)", why)
+	warn("bootstrap: lo renders these submodules as they are on disk (%s)", why)
 	return nil
 }
 

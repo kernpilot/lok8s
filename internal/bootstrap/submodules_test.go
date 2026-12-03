@@ -690,10 +690,13 @@ func TestTheCheckReadsTheCheckoutOfEachPathThatAnEntryReads(t *testing.T) {
 	})
 }
 
-// A ../ entry resolves as kustomize reads it: the path is cleaned lexically
-// first, then its links are resolved. With the folder of the domain a link
-// into another directory, the entry ../app is the app folder next to the
-// link, not the one next to the target of the link.
+// A ../ entry has two readers. kustomize cleans the path lexically first,
+// then resolves its links: with the folder of the domain a link into
+// another directory, the entry ../app is the app folder next to the link.
+// The bash render opens the folder as the system does: the app folder next
+// to the target of the link (here in q). The check takes both. The app
+// checkout next to the link has a submodule that is off, so the check
+// stops; q, the checkout of the target, is read too.
 func TestAnEntryUpFromALinkedDomainFolderIsTheFolderNextToTheLink(t *testing.T) {
 	fx := submoduleEngine(t, "KubeOne")
 	fx.g.repos = pinnedRepos(fx.base)

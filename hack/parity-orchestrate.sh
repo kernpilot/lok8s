@@ -2293,6 +2293,32 @@ sub_pin "an entry up from a linked domain folder names the top next to the link"
 sub_rc 1 bootstrap --domain link.cloud
 rm -rf "${SUBP}/clusters/app" "${SUBP}/clusters/link.cloud" "${SUBQ}"
 
+# A value file as the system opens it: lo joins the folder of the domain and
+# a valueFiles path as text, and the system resolves the link vlink before
+# the "..". So ./vlink/../v.yaml is clusters/vals/vendor/v.yaml (in the
+# folder above the target of the link), not clusters/val.cloud/v.yaml (the
+# path with the ".." cleaned first). Both files exist. clusters/vals is a
+# checkout of its own (not tracked by the project) with a moved submodule:
+# both implementations stop and name its top.
+mkdir -p "${SUBP}/clusters/val.cloud/targets/vals" "${SUBP}/clusters/vals/vendor"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ./targets/vals:\n        valueFiles:\n          - ./vlink/../v.yaml\n' \
+  > "${SUBP}/clusters/val.cloud/cluster.lok8s.yaml"
+printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: vals\n' \
+  > "${SUBP}/clusters/val.cloud/targets/vals/chart.yaml"
+printf 'a: 1\n' > "${SUBP}/clusters/val.cloud/v.yaml"
+printf 'a: 1\n' > "${SUBP}/clusters/vals/vendor/v.yaml"
+sub_git -C "${SUBP}/clusters/vals" init -q -b main
+sub_git -C "${SUBP}/clusters/vals" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}/clusters/vals" add .gitmodules vendor/lib vendor/v.yaml
+sub_git -C "${SUBP}/clusters/vals" commit -q -m vals
+sub_git -C "${SUBP}/clusters/vals/vendor/lib" commit -q --allow-empty -m moved
+ln -s "${SUBP}/clusters/vals/vendor/lib" "${SUBP}/clusters/val.cloud/vlink"
+sub_check bootstrap --domain val.cloud
+sub_pin "a value file names the submodule of the checkout that the system opens" err '^\[error\] bootstrap: submodule clusters/vals/vendor/lib: not at the pinned commit$'
+sub_pin "a value file names the top of the checkout that the system opens" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ/clusters/vals'\'' submodule update --init --recursive$'
+sub_rc 1 bootstrap --domain val.cloud
+rm -rf "${SUBP}/clusters/vals" "${SUBP}/clusters/val.cloud"
+
 # A gitlink marked assume-unchanged or skip-worktree: git status skips the
 # submodule, so it is off also at its pin.
 for flag in assume-unchanged skip-worktree; do
