@@ -317,26 +317,34 @@ audit::check_cilium() {
     return 0
   fi
 
-  # Effective values: base < driver(kind) < provider < inline (later wins) — the
-  # same stacking addons::render uses, but a pure yq merge (no kustomize/network).
-  local -a vfiles=()
-  [[ -f "${cil_dir}/values.yaml" ]] && vfiles+=("${cil_dir}/values.yaml")
-  [[ -f "${cil_dir}/values.${kind}.yaml" ]] && vfiles+=("${cil_dir}/values.${kind}.yaml")
-  [[ -n "${provider}" && -f "${cil_dir}/values.${provider}.yaml" ]] && vfiles+=("${cil_dir}/values.${provider}.yaml")
+  # Effective values: the chart's own values < base < driver(kind) < provider
+  # < inline (later wins), the stack of addons::_value_stack that
+  # addons::render uses, but a pure yq merge (no kustomize/network). A stack
+  # that lo cannot read (a valueFiles entry that is not there) is the unknown
+  # below.
+  local -a vfiles=() _ADDONS_OWN=() _ADDONS_STACK=()
+  local tmp_chart="" stack_ok=0
+  addons::_own_value_files "${cil_dir}" "${kind}" "${provider}"
+  if tmp_chart=$(mktemp) && addons::_value_stack "${cil_dir}" "${tmp_chart}" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}" 2>/dev/null; then
+    stack_ok=1
+    vfiles=("${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}")
+  fi
   local tmp_inline=""
   if [[ -n "${cil_inline}" && "${cil_inline}" != "null" ]]; then
     tmp_inline=$(mktemp) && printf '%s\n' "${cil_inline}" > "${tmp_inline}" && vfiles+=("${tmp_inline}")
   fi
-  if (( ${#vfiles[@]} == 0 )); then
+  if (( stack_ok && ${#vfiles[@]} == 0 )); then
     [[ -n "${tmp_inline}" ]] && rm -f "${tmp_inline}"
+    [[ -n "${tmp_chart}" ]] && rm -f "${tmp_chart}"
     audit::_emit "${id}" "${title}" high unknown \
       "Could not read Cilium values under ${cil_dir}." \
       "Ensure the cilium addon ships values.yaml / values.${kind}.yaml."
     return 0
   fi
-  local merged audit_mode="" enforce_mode=""
-  merged=$(audit::_merge_yaml "${vfiles[@]}" 2>/dev/null) || merged=""
+  local merged="" audit_mode="" enforce_mode=""
+  (( ! stack_ok )) || merged=$(audit::_merge_yaml "${vfiles[@]}" 2>/dev/null) || merged=""
   [[ -n "${tmp_inline}" ]] && rm -f "${tmp_inline}"
+  [[ -n "${tmp_chart}" ]] && rm -f "${tmp_chart}"
   # Guard on `merged` BEFORE the yq reads: yq happily emits the `// false`
   # default for EMPTY input, which would masquerade a failed merge as
   # "enforcing" further down.

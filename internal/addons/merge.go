@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"gopkg.in/yaml.v3"
 
@@ -21,17 +20,7 @@ import (
 // file takes part, in stream order (`eval-all` reads them all). Returns the
 // merged YAML.
 func MergeValueFiles(paths ...string) ([]byte, error) {
-	acc := emptyMap()
-	for _, p := range paths {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
-		}
-		if acc, err = mergeStream(acc, raw); err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
-		}
-	}
-	return marshalNode(acc)
+	return MergeLayers(fileLayers(paths))
 }
 
 // MergeYAML merges YAML streams given as strings, same semantics as

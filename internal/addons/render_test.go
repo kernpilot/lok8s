@@ -290,9 +290,10 @@ func TestRenderBaseOnlyWhenNoOverlays(t *testing.T) {
 }
 
 func TestRenderInPlaceWhenNothingToStack(t *testing.T) {
-	// A chart pinning its OWN valueFiles (no base values.yaml, no inline)
-	// must render IN PLACE: a copy breaks cross-tree relative refs
-	// (monitoring, gatus).
+	// A chart with no own value file and no inline values renders IN
+	// PLACE: khelm reads its valueFiles and its values: map itself, and lo
+	// does not check them (the listed file here is not there). Only a
+	// render that stacks reads the valueFiles (stack_test.go).
 	dir := filepath.Join(t.TempDir(), "addon")
 	os.MkdirAll(dir, 0o755)
 	os.WriteFile(filepath.Join(dir, "chart.yaml"),
@@ -719,33 +720,27 @@ func TestRenderStagingKeepsKeepChompedTrailingNewlines(t *testing.T) {
 	}
 }
 
-// Review round 5, item 2: the staging copy keeps symlinks, and the files it
-// rewrites (chart.yaml, values.inline.yaml, values.merged.yaml) may be
-// links in the addon: a shared ChartRenderer config, shared values. The
-// staging writes each as a new private regular file in the copy, so the
-// linked originals stay byte-identical — in a dry run and in a real run
-// (the same staging path).
+// The staging copy keeps symlinks, and chart.yaml, which the staging
+// rewrites, may be a link in the addon: a shared ChartRenderer config. The
+// staging writes it as a new private regular file in the copy, so the
+// linked original stays byte-identical, in a dry run and in a real run (the
+// same staging path). The two values files that the staging writes are new
+// private regular files too. The addon cannot hold a file with one of their
+// names (TestRenderRefusesAnAddonFolderThatHoldsANameOfTheCopy).
 func TestRenderStagingNeverWritesThroughSymlinks(t *testing.T) {
+	const original = "apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: shared\nvalueFiles:\n  - values.yaml\n"
 	for _, dry := range []bool{false, true} {
 		dir := writeAddon(t)
-		shared := t.TempDir()
-		originals := map[string]string{
-			"chart.yaml":         "apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: shared\nvalueFiles:\n  - values.yaml\n",
-			"values.inline.yaml": "shared_inline: true\n",
-			"values.merged.yaml": "shared_merged: true\n",
-		}
-		for name, content := range originals {
-			target := filepath.Join(shared, name)
-			testutil.WriteFile(t, target, content)
-			_ = os.Remove(filepath.Join(dir, name))
-			if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
-				t.Fatal(err)
-			}
+		target := filepath.Join(t.TempDir(), "chart.yaml")
+		testutil.WriteFile(t, target, original)
+		_ = os.Remove(filepath.Join(dir, "chart.yaml"))
+		if err := os.Symlink(target, filepath.Join(dir, "chart.yaml")); err != nil {
+			t.Fatal(err)
 		}
 		p := testPaths(t)
 		t.Setenv(render.ModeEnv, string(render.ModeExec))
 		probe := &probeRunner{t: t, manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n", check: func(d string) {
-			for name := range originals {
+			for _, name := range []string{"chart.yaml", "values.inline.yaml", "values.merged.yaml"} {
 				fi, err := os.Lstat(filepath.Join(d, name))
 				if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
 					t.Errorf("dry=%v: %s in the copy is not a private regular file: %v %v", dry, name, fi, err)
@@ -766,14 +761,12 @@ func TestRenderStagingNeverWritesThroughSymlinks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("dry=%v: %v\n%s", dry, err, errBuf.String())
 		}
-		for name, content := range originals {
-			raw, err := os.ReadFile(filepath.Join(shared, name))
-			if err != nil || string(raw) != content {
-				t.Errorf("dry=%v: the shared %s changed: %q (%v)", dry, name, raw, err)
-			}
-			if fi, err := os.Lstat(filepath.Join(dir, name)); err != nil || fi.Mode()&os.ModeSymlink == 0 {
-				t.Errorf("dry=%v: the addon's %s is no longer a symlink", dry, name)
-			}
+		raw, err := os.ReadFile(target)
+		if err != nil || string(raw) != original {
+			t.Errorf("dry=%v: the shared chart.yaml changed: %q (%v)", dry, raw, err)
+		}
+		if fi, err := os.Lstat(filepath.Join(dir, "chart.yaml")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("dry=%v: the addon's chart.yaml is no longer a symlink", dry)
 		}
 	}
 }

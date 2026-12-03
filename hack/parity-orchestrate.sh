@@ -1063,6 +1063,47 @@ done
 printf 'base: 1\ndriver: 2\nkeep: |+\n  alpha\n\n\n' > "${WORK}/staged.want"
 parity::state_same "${WORK}/staged.want" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml keeps the trailing newlines of a |+ value" \
   || failures=$((failures + 1))
+# A chart whose chart.yaml lists its own value files (one of them in another
+# folder) and holds a values: map, plus a driver file and inline values. The
+# merge reads the listed files from the source folder in their order, then
+# the values: map, then the own files, then the inline values. The staged
+# chart.yaml lists only values.merged.yaml and has no values: map. The same
+# stub kustomize keeps the staged files.
+mkdir -p "${PROJ}/clusters/stack.dev/targets/stack" "${PROJ}/clusters/stack.dev/targets/shared"
+cat > "${PROJ}/clusters/stack.dev/cluster.lok8s.yaml" <<'YAML'
+kind: Lo
+metadata:
+  name: stackc
+spec:
+  runtime: kind
+  network:
+    name: stacknet
+    cidr: 10.99.20.0/24
+  registries:
+    tls: false
+  bootstrap:
+    - ./targets/stack:
+        values:
+          all: inline
+          inline: 3
+YAML
+printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: stack\nvalueFiles:\n  - ../shared/base.yaml\n  - overlay.yaml\nvalues:\n  all: chart\n  nested:\n    b: chart\n' \
+  > "${PROJ}/clusters/stack.dev/targets/stack/chart.yaml"
+printf 'from: shared\nall: shared\nnested:\n  a: shared\n  b: shared\n' > "${PROJ}/clusters/stack.dev/targets/shared/base.yaml"
+printf 'all: overlay\nnested:\n  a: overlay\n' > "${PROJ}/clusters/stack.dev/targets/stack/overlay.yaml"
+printf 'all: driver\ndriver: 2\n' > "${PROJ}/clusters/stack.dev/targets/stack/values.lo.yaml"
+: > "${PROJ}/.kubeconfig/stackc.yaml"
+stack_pre() { reset_fixtures; rm -rf "${PROJ}/clusters/stack.dev/.registries.json" "${PARITY_STAGED}"; mkdir -p "${PARITY_STAGED}"; }
+PARITY_PRE_EACH=stack_pre PARITY_POST_EACH=kept_post check - bootstrap --domain stack.dev
+for f in chart.yaml values.merged.yaml; do
+  parity::state_same "${WORK}/staged.bash/${f}" "${WORK}/staged.go/${f}" "the staged ${f} of a chart with its own value files" || failures=$((failures + 1))
+done
+printf 'from: shared\nall: inline\nnested:\n  a: overlay\n  b: chart\ndriver: 2\ninline: 3\n' > "${WORK}/stack.want"
+parity::state_same "${WORK}/stack.want" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml stacks the value files and the values: map of chart.yaml under the own files" \
+  || failures=$((failures + 1))
+printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: stack\nvalueFiles:\n  - values.merged.yaml\n' > "${WORK}/stack-chart.want"
+parity::state_same "${WORK}/stack-chart.want" "${WORK}/staged.go/chart.yaml" "the staged chart.yaml lists only values.merged.yaml and has no values: map" \
+  || failures=$((failures + 1))
 unset PARITY_STAGED
 
 # ── lo bootstrap --dry-run / --only ──────────────────────────────────────────

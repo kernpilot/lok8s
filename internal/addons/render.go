@@ -73,7 +73,8 @@ func IsProtectedEnv(name string) bool {
 
 // Render renders a framework addon via the canonical khelm path (bash:
 // addons::render). Stacks values base < driver(kind) < provider < inline
-// (later wins), rewrites the chart's valueFiles to the merged set, then
+// (later wins) on top of the chart's own values (ValueStack), rewrites the
+// chart's valueFiles to the merged set, then
 // `kustomize build --enable-alpha-plugins --enable-exec` (internal/render:
 // in-process, or the pinned binary under LO_RENDER=exec) + envsubst
 // (LOK8S_USER_*/LOK8S_SPEC_* placeholders) + the container-env tostring
@@ -237,66 +238,69 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 	if !fsutil.FileExists(filepath.Join(addonDir, "chart.yaml")) {
 		return buildDir, cleanup, nil
 	}
-	// Stack values: base < driver < provider < inline (later wins).
-	// Facts (provider env) beat preferences (driver flavor) beat chart
-	// defaults (base); explicit caller intent (inline) beats all.
-	var valueFiles []string
-	if f := filepath.Join(addonDir, "values.yaml"); fsutil.FileExists(f) {
-		valueFiles = append(valueFiles, f)
+	// lo's own files: base < driver < provider (OwnValueFiles). With none
+	// of them and no inline values, nothing stacks: khelm renders
+	// chart.yaml in place, with its own valueFiles and values: as they are.
+	own := OwnValueFiles(addonDir, kind, providerName)
+	if inlineValues == "" && len(own) == 0 {
+		return buildDir, cleanup, nil
 	}
-	if f := filepath.Join(addonDir, "values."+kind+".yaml"); kind != "" && fsutil.FileExists(f) {
-		valueFiles = append(valueFiles, f)
+	// The copy below gets values.merged.yaml, and values.inline.yaml when
+	// there are inline values. A file of that name in the addon folder
+	// would be replaced in the copy without a word, so lo stops.
+	if name := StagedNameInUse(addonDir, inlineValues != ""); name != "" {
+		ui.ErrorTo(stderr, "addons::render: %s holds %s, and lo writes a file with this name in its copy of the folder. Rename the file", addonDir, name)
+		return "", cleanup, fmt.Errorf("addons render: %s holds %s, a name of the copy", addonDir, name)
 	}
-	if f := filepath.Join(addonDir, "values."+providerName+".yaml"); providerName != "" && fsutil.FileExists(f) {
-		valueFiles = append(valueFiles, f)
+	// When lo stacks, the chart's own values (its valueFiles, then its
+	// values: map) go under lo's files: the copy below breaks the relative
+	// paths of the valueFiles, and the chart.yaml of the copy names the
+	// merged file only. The values: map is merged from memory, so the
+	// stack adds no file to the copy (whose names are the addon's).
+	layers, err := ValueStack(addonDir, own)
+	if err != nil {
+		ui.ErrorTo(stderr, "addons::render: %s", err)
+		return "", cleanup, fmt.Errorf("addons render: %w", err)
 	}
-	// Copy to a temp build dir when there's overlay stacking to do (a dry
-	// run copies the same way: khelm's dependency builds are refused at the
-	// ChartRenderer gate). The copy keeps symlinks, so every file the
-	// staging rewrites (values.inline.yaml, values.merged.yaml, chart.yaml)
-	// is written as a new private file (writeStagedFile), never through a
-	// link to the addon's file or a file it shares.
-	if inlineValues != "" || len(valueFiles) > 0 {
-		// Copy to a temp build dir when there's overlay stacking to do.
-		// A chart that pins its OWN chart.yaml valueFiles — e.g. a
-		// target referencing a cross-tree base
-		// `../../../../.lok8s/addons/<x>/values.yaml` (monitoring,
-		// gatus) — must render IN PLACE: a copy breaks those relative
-		// paths. Stacking addons carry no cross-tree refs.
-		tmp, err := os.MkdirTemp(dryTempRoot(dry), "lok8s-addon-")
-		if err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to create temp dir for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: temp dir: %w", err)
-		}
-		buildDir = tmp
-		cleanup = func() { _ = os.RemoveAll(tmp) }
-		// Dotfiles too (bash: `cp -r dir/.`) — a glob drops them and a
-		// chart referencing a dotfile would fail to render.
-		if err := copyTree(addonDir, tmp); err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to copy %s to temp dir", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: copy: %w", err)
-		}
-		if inlineValues != "" {
-			inline := filepath.Join(tmp, "values.inline.yaml")
-			if err := writeStagedFile(inline, []byte(inlineValues+"\n")); err != nil {
-				ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
-				return "", cleanup, fmt.Errorf("addons render: write inline values: %w", err)
-			}
-			valueFiles = append(valueFiles, inline)
-		}
-		merged, err := MergeValueFiles(valueFiles...)
-		if err != nil {
+	// Copy to a temp build dir (a dry run copies the same way: khelm's
+	// dependency builds are refused at the ChartRenderer gate). The copy
+	// keeps symlinks, so every file the staging rewrites
+	// (values.inline.yaml, values.merged.yaml, chart.yaml) is written as a
+	// new private file (writeStagedFile), never through a link to the
+	// addon's file or a file it shares.
+	tmp, err := os.MkdirTemp(dryTempRoot(dry), "lok8s-addon-")
+	if err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to create temp dir for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: temp dir: %w", err)
+	}
+	buildDir = tmp
+	cleanup = func() { _ = os.RemoveAll(tmp) }
+	// Dotfiles too (bash: `cp -r dir/.`): a glob drops them, and a
+	// chart that reads a dotfile would fail to render.
+	if err := copyTree(addonDir, tmp); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to copy %s to temp dir", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: copy: %w", err)
+	}
+	if inlineValues != "" {
+		inline := filepath.Join(tmp, "values.inline.yaml")
+		if err := writeStagedFile(inline, []byte(inlineValues+"\n")); err != nil {
 			ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: merge values: %w", err)
+			return "", cleanup, fmt.Errorf("addons render: write inline values: %w", err)
 		}
-		if err := writeStagedFile(filepath.Join(tmp, "values.merged.yaml"), merged); err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: write merged values: %w", err)
-		}
-		if err := setChartValueFiles(filepath.Join(tmp, "chart.yaml")); err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to set valueFiles in chart.yaml for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: chart.yaml valueFiles: %w", err)
-		}
+		layers = append(layers, ValueLayer{File: inline})
+	}
+	merged, err := MergeLayers(layers)
+	if err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: merge values: %w", err)
+	}
+	if err := writeStagedFile(filepath.Join(tmp, "values.merged.yaml"), merged); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: write merged values: %w", err)
+	}
+	if err := setChartValueFiles(filepath.Join(tmp, "chart.yaml")); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to set valueFiles in chart.yaml for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: chart.yaml valueFiles: %w", err)
 	}
 	return buildDir, cleanup, nil
 }
@@ -375,10 +379,13 @@ func writeStagedFile(path string, data []byte) error {
 	return f.Close()
 }
 
-// setChartValueFiles rewrites chart.yaml's valueFiles to the merged set
-// (bash: yq '.valueFiles = ["values.merged.yaml"]'). It reads chart.yaml
-// (through a link, when the copy kept one) and writes the result as a new
-// private file (writeStagedFile): the linked original stays as it is.
+// setChartValueFiles rewrites chart.yaml's valueFiles to the merged set and
+// removes its values: map, which the merged set holds already (bash:
+// yq '.valueFiles = ["values.merged.yaml"] | del(.values)'). khelm merges
+// values: after the value files, so a values: key left in the copy would
+// beat the inline values. It reads chart.yaml (through a link, when the copy
+// kept one) and writes the result as a new private file (writeStagedFile):
+// the linked original stays as it is.
 func setChartValueFiles(chartPath string) error {
 	raw, err := os.ReadFile(chartPath)
 	if err != nil {
@@ -406,6 +413,12 @@ func setChartValueFiles(chartPath string) error {
 	if !replaced {
 		doc.Content = append(doc.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "valueFiles"}, entry)
+	}
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		if doc.Content[i].Value == "values" {
+			doc.Content = append(doc.Content[:i], doc.Content[i+2:]...)
+			break
+		}
 	}
 	out, err := marshalNode(doc)
 	if err != nil {

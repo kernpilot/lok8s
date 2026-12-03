@@ -794,7 +794,10 @@ An addon that stacks values renders from a copy (a dry run and a real run
 alike). The copy keeps symlinks, and lo writes the files it changes in the
 copy (`chart.yaml`, `values.inline.yaml`, `values.merged.yaml`) as new
 private files. It never writes through a symlink to a file of the addon or
-to a file the addon shares.
+to a file the addon shares. lo writes no other file into the copy. An addon
+folder that holds `values.merged.yaml`, or `values.inline.yaml` when the
+entry has inline values, is an error (see
+[merge order](./addons.md#merge-order)).
 
 The render writes its temporary files into a private directory of the run
 (`TMPDIR`), which lo removes at the end of the run, also on SIGTERM. A Secret

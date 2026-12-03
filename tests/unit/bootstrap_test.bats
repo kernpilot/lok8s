@@ -6806,22 +6806,21 @@ SH
 # The Go twin is internal/bootstrap/dryrun_round5_test.go,
 # internal/addons/render_test.go and internal/render/chartgate_test.go.
 
-# Item 2: the staging copy keeps symlinks, and the files it rewrites
-# (chart.yaml, values.inline.yaml, values.merged.yaml) may be links in the
-# addon: a shared ChartRenderer config, shared values. Each is written as a
-# new private regular file in the copy; the linked originals stay
-# byte-identical — in a dry run and in a real run (the same staging path).
+# The staging copy keeps symlinks, and chart.yaml, which the staging
+# rewrites, may be a link in the addon: a shared ChartRenderer config. It is
+# written as a new private regular file in the copy, and the linked original
+# stays byte-identical, in a dry run and in a real run (the same staging
+# path). The two values files that the staging writes are new private
+# regular files too. The addon cannot hold a file with one of their names
+# (the test "addons::render refuses an addon folder that holds a name of its
+# copy").
 @test "addons::render: the staging never writes through a symlink (dry run and real run)" {
-  local shared="${BATS_TEST_TMPDIR}/shared" f
+  local shared="${BATS_TEST_TMPDIR}/shared"
   mkdir -p "${shared}"
   printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: shared\nvalueFiles:\n  - values.yaml\n' > "${shared}/chart.yaml"
-  printf 'shared_inline: true\n' > "${shared}/values.inline.yaml"
-  printf 'shared_merged: true\n' > "${shared}/values.merged.yaml"
-  for f in chart.yaml values.inline.yaml values.merged.yaml; do
-    rm -f "${ADDON_DIR}/${f}"
-    ln -s "${shared}/${f}" "${ADDON_DIR}/${f}"
-  done
-  ( cd "${shared}" && sha256sum chart.yaml values.inline.yaml values.merged.yaml ) > "${BATS_TEST_TMPDIR}/before"
+  rm -f "${ADDON_DIR}/chart.yaml"
+  ln -s "${shared}/chart.yaml" "${ADDON_DIR}/chart.yaml"
+  ( cd "${shared}" && sha256sum chart.yaml ) > "${BATS_TEST_TMPDIR}/before"
   export SEEN="${BATS_TEST_TMPDIR}/seen"
   kustomize() {
     local d="${@: -1}" g
@@ -6849,10 +6848,8 @@ SH
     assert_line "values.inline.yaml 600"
     assert_line "values.merged.yaml 600"
     assert_line "chart.yaml staged"
-    ( cd "${shared}" && sha256sum -c --quiet "${BATS_TEST_TMPDIR}/before" ) || { echo "dry=${dry}: a shared file changed"; return 1; }
-    for f in chart.yaml values.inline.yaml values.merged.yaml; do
-      [ -L "${ADDON_DIR}/${f}" ] || { echo "dry=${dry}: ${f} is no longer a symlink"; return 1; }
-    done
+    ( cd "${shared}" && sha256sum -c --quiet "${BATS_TEST_TMPDIR}/before" ) || { echo "dry=${dry}: the shared chart.yaml changed"; return 1; }
+    [ -L "${ADDON_DIR}/chart.yaml" ] || { echo "dry=${dry}: chart.yaml is no longer a symlink"; return 1; }
   done
 }
 
@@ -7592,4 +7589,284 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   assert_success
   assert_output --partial "[warn] bootstrap: testcni: lo cannot read the field managers of the live objects (kubectl get exited 1), so it cannot name the fields that the apply drops"
   [ "$(_csa_calls)" = "read apply" ] || { cat "${KCALLS}"; return 1; }
+}
+
+# --- The chart's own values ---------------------------------------------------
+# When lo stacks, the valueFiles and the values: map of chart.yaml go under
+# lo's own files: the listed files < the values: map < values.yaml <
+# values.<kind>.yaml < values.<provider>.yaml < inline. An own file that
+# chart.yaml lists is merged once, at its listed place. The Go twin is
+# internal/addons/stack_test.go.
+
+# _stage_capture: a kustomize stub that copies the staged chart.yaml and
+# values.merged.yaml of the copy to ${STAGED}, and writes the folder that it
+# built to ${STAGED}/dir. TMPDIR goes to a folder of the test, so that a
+# test can check that the render leaves no temp file.
+_stage_capture() {
+  export STAGED="${BATS_TEST_TMPDIR}/staged" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
+  mkdir -p "${TMPDIR}"
+  kustomize() {
+    local d="${@: -1}"
+    rm -rf "${STAGED}"; mkdir -p "${STAGED}"
+    cp "${d}/chart.yaml" "${d}/values.merged.yaml" "${STAGED}/"
+    printf '%s\n' "${d}" > "${STAGED}/dir"
+    echo "apiVersion: v1"; echo "kind: ConfigMap"; echo "metadata:"; echo "  name: x"
+  }
+  export -f kustomize
+}
+
+# _merged_is <key> <value>: the staged values.merged.yaml holds value at key.
+_merged_is() {
+  local got
+  got="$(yq -r ".${1} // \"missing\"" "${STAGED}/values.merged.yaml")"
+  [[ "${got}" == "${2}" ]] || { echo "merged .${1} = ${got}, want ${2}"; cat "${STAGED}/values.merged.yaml"; return 1; }
+}
+
+# _no_temp_left: the render left no lok8s-* file or folder in TMPDIR.
+_no_temp_left() {
+  local left
+  left="$(compgen -G "${TMPDIR}/lok8s-*")" || left=""
+  [[ -z "${left}" ]] || { echo "left in TMPDIR: ${left}"; return 1; }
+}
+
+@test "addons::render stacks the listed files of chart.yaml under the own files" {
+  local dir="${PATH_LOK8S}/addons/app"
+  mkdir -p "${dir}" "${PATH_LOK8S}/addons/shared"
+  printf 'only_listed_base: base\nlisted_order: base\nshared_all: listed\n' > "${PATH_LOK8S}/addons/shared/base.yaml"
+  printf 'only_extra: extra\nlisted_order: extra\n' > "${dir}/extra.yaml"
+  printf 'kind: ChartRenderer\nmetadata:\n  name: app\nvalueFiles:\n  - ../shared/base.yaml\n  - extra.yaml\n' > "${dir}/chart.yaml"
+  printf 'shared_all: own\n' > "${dir}/values.yaml"
+  printf 'only_driver: driver\n' > "${dir}/values.lo.yaml"
+  _stage_capture
+  run addons::render "${dir}" "lo" "" "inline_marker: inline"
+  assert_success
+  [ "$(cat "${STAGED}/dir")" != "${dir}" ]
+  _merged_is only_listed_base base
+  _merged_is only_extra extra
+  _merged_is listed_order extra
+  _merged_is shared_all own
+  _merged_is only_driver driver
+  _merged_is inline_marker inline
+  [ "$(yq -o=json -I=0 '.valueFiles' "${STAGED}/chart.yaml")" = '["values.merged.yaml"]' ]
+  [ "$(yq -r '.metadata.name' "${STAGED}/chart.yaml")" = "app" ]
+  _no_temp_left
+}
+
+@test "addons::render merges a listed own file once, at its listed place (plain name, other spelling, link)" {
+  local dir="${PATH_LOK8S}/addons/app" shared="${PATH_LOK8S}/addons/shared" listed
+  _stage_capture
+  for listed in values.yaml ./values.yaml ../shared/app.yaml; do
+    rm -rf "${dir}" "${shared}"
+    mkdir -p "${dir}" "${shared}"
+    printf 'kind: ChartRenderer\nvalueFiles:\n  - %s\n  - override.yaml\n' "${listed}" > "${dir}/chart.yaml"
+    printf 'key: override\n' > "${dir}/override.yaml"
+    if [[ "${listed}" == ../* ]]; then
+      printf 'key: own\nonly_own: own\n' > "${shared}/app.yaml"
+      ln -s "${shared}/app.yaml" "${dir}/values.yaml"
+    else
+      printf 'key: own\nonly_own: own\n' > "${dir}/values.yaml"
+    fi
+    run addons::render "${dir}" "lo" "" ""
+    assert_success
+    _merged_is key override || { echo "listed: ${listed}"; return 1; }
+    _merged_is only_own own
+  done
+}
+
+@test "addons::render stacks an absolute listed file and a listed file with a colon in its name" {
+  local dir="${PATH_LOK8S}/addons/app" abs="${BATS_TEST_TMPDIR}/abs.yaml"
+  mkdir -p "${dir}"
+  printf 'only_abs: abs\n' > "${abs}"
+  printf 'only_colon: colon\n' > "${dir}/a:b.yaml"
+  printf 'kind: ChartRenderer\nvalueFiles:\n  - "%s"\n  - a:b.yaml\n' "${abs}" > "${dir}/chart.yaml"
+  printf 'only_own: own\n' > "${dir}/values.yaml"
+  _stage_capture
+  run addons::render "${dir}" "lo" "" ""
+  assert_success
+  _merged_is only_abs abs
+  _merged_is only_colon colon
+  _merged_is only_own own
+}
+
+@test "addons::render stacks the values: map of chart.yaml and removes it from the copy" {
+  local dir="${PATH_LOK8S}/addons/app"
+  mkdir -p "${dir}"
+  printf 'only_listed: listed\nmap_vs_listed: listed\n' > "${dir}/listed.yaml"
+  printf 'kind: ChartRenderer\nmetadata:\n  name: app\nvalueFiles:\n  - listed.yaml\nvalues:\n  only_map: map\n  map_vs_listed: map\n  map_vs_own: map\n  map_vs_inline: map\n' > "${dir}/chart.yaml"
+  printf 'map_vs_own: own\n' > "${dir}/values.yaml"
+  _stage_capture
+  run addons::render "${dir}" "lo" "" "map_vs_inline: inline"
+  assert_success
+  _merged_is only_listed listed
+  _merged_is only_map map
+  _merged_is map_vs_listed map
+  _merged_is map_vs_own own
+  _merged_is map_vs_inline inline
+  [ "$(yq -r 'has("values")' "${STAGED}/chart.yaml")" = "false" ]
+  [ "$(yq -o=json -I=0 '.valueFiles' "${STAGED}/chart.yaml")" = '["values.merged.yaml"]' ]
+  [ "$(yq -r '.metadata.name' "${STAGED}/chart.yaml")" = "app" ]
+  _no_temp_left
+}
+
+# lo merges with yq's idiom: each document of a listed file takes part, and
+# a later document wins. The docs say that helm can read such a file in a
+# different way; this test pins what lo does.
+@test "addons::render merges each document of a listed file" {
+  local dir="${PATH_LOK8S}/addons/app"
+  mkdir -p "${dir}"
+  printf 'first: 1\nboth: first\n---\nsecond: 2\nboth: second\n' > "${dir}/listed.yaml"
+  printf 'kind: ChartRenderer\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
+  printf 'only_own: own\n' > "${dir}/values.yaml"
+  _stage_capture
+  run addons::render "${dir}" "lo" "" ""
+  assert_success
+  _merged_is first 1
+  _merged_is second 2
+  _merged_is both second
+  _merged_is only_own own
+}
+
+# With no own value file and no inline values, nothing stacks: khelm renders
+# chart.yaml in place and reads its valueFiles itself. lo does not check
+# them (the listed file here is not there).
+@test "addons::render renders in place and reads no listed file when nothing stacks" {
+  local dir="${PATH_LOK8S}/addons/app"
+  mkdir -p "${dir}"
+  printf 'kind: ChartRenderer\nvalueFiles:\n  - missing.yaml\nvalues:\n  a: 1\n' > "${dir}/chart.yaml"
+  export SEEN="${BATS_TEST_TMPDIR}/seen"
+  kustomize() {
+    printf '%s\n' "${@: -1}" > "${SEEN}"
+    echo "apiVersion: v1"; echo "kind: ConfigMap"; echo "metadata:"; echo "  name: x"
+  }
+  export -f kustomize
+  run addons::render "${dir}" "lo" "" ""
+  assert_success
+  [ "$(cat "${SEEN}")" = "${dir}" ]
+}
+
+# What lo cannot stack stops the render before kustomize, with an error that
+# names chart.yaml, the key and the cause. The temp file of the values: map
+# is removed on the refusal too.
+@test "addons::render refuses what it cannot stack in chart.yaml and leaves no temp file" {
+  local dir="${PATH_LOK8S}/addons/app" i
+  local chart="${dir}/chart.yaml"
+  mkdir -p "${dir}/sub"
+  printf 'a: 1\n' > "${dir}/values.yaml"
+  ln -s "${dir}/gone.yaml" "${dir}/dangling.yaml"
+  local -a charts=(
+    'valueFiles: listed.yaml\n'
+    'valueFiles:\n  a: b\n'
+    'valueFiles:\n  - 1\n'
+    'valueFiles:\n  - [a]\n'
+    'valueFiles:\n  - ~\n'
+    'valueFiles:\n  - ""\n'
+    'valueFiles:\n  - https://example.com/values.yaml\n'
+    'valueFiles:\n  - oci://example.com/charts/values\n'
+    'valueFiles:\n  - missing.yaml\n'
+    'valueFiles:\n  - sub\n'
+    'valueFiles:\n  - dangling.yaml\n'
+    'values:\n  - a\n'
+    'values: text\n'
+    'valueFiles: [broken\n'
+  )
+  local -a wants=(
+    "${chart} valueFiles: must be a list of file paths (got str)"
+    "${chart} valueFiles: must be a list of file paths (got map)"
+    "${chart} valueFiles: each element must be a file path string (got int)"
+    "${chart} valueFiles: each element must be a file path string (got seq)"
+    "${chart} valueFiles: each element must be a file path string (got null)"
+    "${chart} valueFiles: empty element, each element must be a file path"
+    "${chart} valueFiles: not a local file: https://example.com/values.yaml (lo stacks local files only)"
+    "${chart} valueFiles: not a local file: oci://example.com/charts/values (lo stacks local files only)"
+    "${chart} valueFiles: file not found: ${dir}/missing.yaml"
+    "${chart} valueFiles: not a regular file: ${dir}/sub"
+    "${chart} valueFiles: file not found: ${dir}/dangling.yaml"
+    "${chart} values: must be a map (got seq)"
+    "${chart} values: must be a map (got str)"
+    "failed to read ${chart}"
+  )
+  export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
+  mkdir -p "${TMPDIR}"
+  : > "${KCALLS}"
+  kustomize() { echo "kustomize $*" >> "${KCALLS}"; }
+  export -f kustomize
+  for i in "${!charts[@]}"; do
+    printf '%b' "${charts[i]}" > "${chart}"
+    run addons::render "${dir}" "lo" "" "inline_marker: inline"
+    assert_failure
+    assert_output --partial "addons::render: ${wants[i]}"
+  done
+  [ ! -s "${KCALLS}" ] || { cat "${KCALLS}"; return 1; }
+  _no_temp_left
+}
+
+# A dry run stacks the same values as a real run, in a copy in its boundary,
+# and leaves nothing there after the render.
+@test "addons::render --dry-run stacks the listed files of chart.yaml in the boundary copy" {
+  local dir="${PATH_LOK8S}/addons/app" b="${BATS_TEST_TMPDIR}/boundary"
+  mkdir -p "${dir}" "${PATH_LOK8S}/addons/shared" "${b}"
+  printf 'only_listed: listed\nkey: listed\n' > "${PATH_LOK8S}/addons/shared/base.yaml"
+  printf 'kind: ChartRenderer\nvalueFiles:\n  - ../shared/base.yaml\nvalues:\n  only_map: map\n' > "${dir}/chart.yaml"
+  printf 'key: own\n' > "${dir}/values.yaml"
+  _stage_capture
+  addons::dry_run_boundary "${b}"
+  local bootstrap_dry_boundary="${b}" bootstrap_dry_run=1
+  run addons::render "${dir}" "lo" "" "only_inline: inline"
+  assert_success
+  [[ "$(cat "${STAGED}/dir")" == "${b}/tmp/lok8s-addon-"* ]] || { cat "${STAGED}/dir"; return 1; }
+  _merged_is only_listed listed
+  _merged_is only_map map
+  _merged_is key own
+  _merged_is only_inline inline
+  [ "$(yq -r 'has("values")' "${STAGED}/chart.yaml")" = "false" ]
+  [ -z "$(ls -A "${b}/tmp")" ]
+}
+
+# _name_case <file> <own 0|1> <link 0|1> <inline>: an addon folder with a
+# chart.yaml that holds file (a link to nothing when link is 1), and a
+# values.yaml when own is 1, rendered with the inline values.
+_name_case() {
+  local dir="${PATH_LOK8S}/addons/app"
+  rm -rf "${dir}"
+  mkdir -p "${dir}"
+  : > "${KCALLS}"
+  printf 'kind: ChartRenderer\n' > "${dir}/chart.yaml"
+  (( ! ${2} )) || printf 'a: 1\n' > "${dir}/values.yaml"
+  if (( ${3} )); then
+    ln -s "${dir}/gone.yaml" "${dir}/${1}"
+  else
+    printf 'from_the_folder: true\n' > "${dir}/${1}"
+  fi
+  run addons::render "${dir}" "lo" "" "${4}"
+}
+
+# lo writes values.merged.yaml into its copy, and values.inline.yaml when
+# there are inline values. When lo stacks and the addon folder holds a file
+# (or a link) of such a name, the render stops before kustomize. A name that
+# lo does not write in that render, and a render that does not stack, pass.
+@test "addons::render refuses an addon folder that holds a name of its copy" {
+  local dir="${PATH_LOK8S}/addons/app"
+  local msg_tail=", and lo writes a file with this name in its copy of the folder. Rename the file"
+  export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls"
+  kustomize() {
+    echo "kustomize $*" >> "${KCALLS}"
+    echo "apiVersion: v1"; echo "kind: ConfigMap"; echo "metadata:"; echo "  name: x"
+  }
+  export -f kustomize
+  _name_case values.merged.yaml 1 0 ""
+  assert_failure
+  assert_output --partial "addons::render: ${dir} holds values.merged.yaml${msg_tail}"
+  [ ! -s "${KCALLS}" ]
+  _name_case values.merged.yaml 1 1 ""
+  assert_failure
+  assert_output --partial "addons::render: ${dir} holds values.merged.yaml${msg_tail}"
+  [ ! -s "${KCALLS}" ]
+  _name_case values.inline.yaml 0 0 "a: 2"
+  assert_failure
+  assert_output --partial "addons::render: ${dir} holds values.inline.yaml${msg_tail}"
+  [ ! -s "${KCALLS}" ]
+  _name_case values.inline.yaml 1 0 ""
+  assert_success
+  _name_case values.merged.yaml 0 0 ""
+  assert_success
 }

@@ -13,6 +13,9 @@ setup() {
   :args()  { shift; }; export -f :args
 
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
+  # The cilium check reads the value stack of libs/addons, which
+  # libs/bootstrap imports in a real run.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   # audit delegates spec.bootstrap resolution to the shared bootstrap parser
   # (same functions the apply path uses) — the `lo` entrypoint loads it first.
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
@@ -211,6 +214,54 @@ spec:
 YAML
   audit::run_domain badinline
   assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+}
+
+# The valueFiles and the values: map of the cilium chart.yaml go under the
+# own files, in the stack that the render uses (addons::_value_stack). The
+# Go twins are in internal/audit/checks_test.go.
+_chart_cilium_spec() {
+  _spec chart-cilium <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: c }
+spec:
+  kubernetes: { version: "v1.35.5" }
+  bootstrap: [ cilium ]
+YAML
+}
+
+@test "cilium: values.kubeone.yaml and the values: map of chart.yaml beat its listed file" {
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'policyAuditMode: true\npolicyEnforcementMode: never\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"
+  printf 'name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\nvalues:\n  policyEnforcementMode: always\n' \
+    > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: always)."
+}
+
+@test "cilium: with no own value file, the listed file of chart.yaml is the stack" {
+  mkdir -p "${PATH_LOK8S}/addons/cilium"
+  printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"
+  printf 'name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+}
+
+@test "cilium: a listed file of chart.yaml that is not there is unknown, never a pass" {
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'name: cilium\nvalueFiles:\n  - missing.yaml\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  [[ "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]]
 }
 
 @test "cilium not in spec.bootstrap → not-applicable pass" {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kernpilot/lok8s/internal/addons"
 	"github.com/kernpilot/lok8s/internal/assets"
 	lodriver "github.com/kernpilot/lok8s/internal/driver/lo"
 	"github.com/kernpilot/lok8s/internal/fsutil"
@@ -143,20 +144,14 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 		return
 	}
 
-	// Effective values: base < driver(kind) < provider < inline (later wins)
-	// — the same stacking addons::render uses, but a pure deep merge (no
-	// kustomize/network).
-	var vfiles []string
-	for _, name := range []string{"values.yaml", "values." + kind + ".yaml"} {
-		if fsutil.FileExists(filepath.Join(cil.dir, name)) {
-			vfiles = append(vfiles, filepath.Join(cil.dir, name))
-		}
-	}
-	if provider != "" && fsutil.FileExists(filepath.Join(cil.dir, "values."+provider+".yaml")) {
-		vfiles = append(vfiles, filepath.Join(cil.dir, "values."+provider+".yaml"))
-	}
+	// Effective values: the chart's own values < base < driver(kind) <
+	// provider < inline (later wins), the stack of addons.ValueStack that
+	// addons::render uses, but a pure deep merge (no kustomize/network). A
+	// stack that lo cannot read (a valueFiles entry that is not there) is
+	// the unknown below.
+	layers, stackErr := addons.ValueStack(cil.dir, addons.OwnValueFiles(cil.dir, kind, provider))
 	hasInline := cil.inlineInclude
-	if len(vfiles) == 0 && !hasInline {
+	if stackErr == nil && len(layers) == 0 && !hasInline {
 		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
 			Detail:      "Could not read Cilium values under " + cil.dir + ".",
 			Remediation: "Ensure the cilium addon ships values.yaml / values." + kind + ".yaml."})
@@ -167,7 +162,7 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 		inline = nil
 	}
 	auditMode, enforceMode := "", ""
-	if merged, err := mergeYAMLDocs(vfiles, inline); err == nil {
+	if merged, err := mergeValueLayers(layers, inline); stackErr == nil && err == nil {
 		auditMode = altNode(yqsem.MapGet(merged, "policyAuditMode"), "false")
 		enforceMode = altNode(yqsem.MapGet(merged, "policyEnforcementMode"), "")
 	}

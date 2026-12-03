@@ -122,13 +122,28 @@ func specLine(path string, keys ...string) int {
 // caller turns that error into an unknown finding, never a fall-through
 // pass. extra (may be nil) merges last: the inline override.
 func mergeYAMLDocs(files []string, extra *yaml.Node) (*yaml.Node, error) {
-	acc := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	layers := make([]addons.ValueLayer, 0, len(files))
 	for _, f := range files {
-		docs, err := decodeDocs(f, false)
-		if err != nil {
-			return nil, err
+		layers = append(layers, addons.ValueLayer{File: f})
+	}
+	return mergeValueLayers(layers, extra)
+}
+
+// mergeValueLayers is mergeYAMLDocs over a value stack (addons.ValueStack):
+// a file layer takes part with each of its documents, the values: map of
+// chart.yaml is one document.
+func mergeValueLayers(layers []addons.ValueLayer, extra *yaml.Node) (*yaml.Node, error) {
+	acc := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, l := range layers {
+		docs := []*yaml.Node{l.Values}
+		if l.Values == nil {
+			var err error
+			if docs, err = decodeDocs(l.File, false); err != nil {
+				return nil, err
+			}
 		}
 		for _, d := range docs {
+			var err error
 			if acc, err = addons.MergeDocument(acc, d); err != nil {
 				return nil, err
 			}

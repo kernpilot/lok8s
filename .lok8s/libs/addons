@@ -937,10 +937,110 @@ addons::_with_env() {
   "${@}"
 }
 
+# addons::_own_value_files <addon_dir> <kind> <provider>
+# Sets _ADDONS_OWN to lo's own value files of the addon that exist, in stack
+# order (the Go twin: addons.OwnValueFiles): values.yaml (the base) <
+# values.<kind>.yaml (the driver) < values.<provider>.yaml (the provider).
+# Facts (provider) beat preferences (driver) beat chart defaults (base).
+addons::_own_value_files() {
+  _ADDONS_OWN=()
+  [[ ! -f "${1}/values.yaml" ]] || _ADDONS_OWN+=("${1}/values.yaml")
+  [[ ! -f "${1}/values.${2}.yaml" ]] || _ADDONS_OWN+=("${1}/values.${2}.yaml")
+  [[ -z "${3}" || ! -f "${1}/values.${3}.yaml" ]] || _ADDONS_OWN+=("${1}/values.${3}.yaml")
+  return 0
+}
+
+# addons::_value_stack <addon_dir> <values_file> [own_file...]
+# Sets _ADDONS_STACK to the value stack of the chart addon in addon_dir under
+# the inline values of the entry, lowest layer first (the Go twin:
+# addons.ValueStack):
+#   1. the valueFiles that chart.yaml lists, in their order. A relative path
+#      resolves against addon_dir (the folder of chart.yaml, before any
+#      copy), as khelm resolves it when it renders in place. An absolute
+#      path stays as it is;
+#   2. values_file, with the values: map of chart.yaml written into it (khelm
+#      merges values: after the listed files), when chart.yaml has one;
+#   3. the own files (addons::_own_value_files) that chart.yaml does not
+#      list. A file that it lists is merged once, at its listed place. The
+#      check is for the same file (-ef), so another spelling of the path or a
+#      link to the file counts too.
+# With no chart.yaml, the stack is the own files. Prints the error and
+# returns 1 when chart.yaml holds what lo cannot stack: a valueFiles that is
+# not a list, an element that is not a string or that is empty, a URL
+# (<scheme>://; a path with a colon and no :// in it is a plain path), a
+# file that is not there or that is not a regular file, a values: that is
+# not a map.
+addons::_value_stack() {
+  local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen
+  shift 2
+  local -a _listed=()
+  _ADDONS_STACK=()
+  if [[ ! -e "${_chart}" ]]; then
+    _ADDONS_STACK=("$@")
+    return 0
+  fi
+  if ! _tag="$(yq -r '.valueFiles | tag' "${_chart}" 2>/dev/null)"; then
+    error "addons::render: failed to read ${_chart}"
+    return 1
+  fi
+  if [[ "${_tag}" != '!!null' ]]; then
+    if [[ "${_tag}" != '!!seq' ]]; then
+      error "addons::render: ${_chart} valueFiles: must be a list of file paths (got ${_tag#!!})"
+      return 1
+    fi
+    _bad="$(yq -r '[.valueFiles[] | tag | select(. != "!!str")] | .[0] // ""' "${_chart}")" \
+      || { error "addons::render: failed to read ${_chart}"; return 1; }
+    if [[ -n "${_bad}" ]]; then
+      error "addons::render: ${_chart} valueFiles: each element must be a file path string (got ${_bad#!!})"
+      return 1
+    fi
+    while IFS= read -r _vf; do
+      if [[ -z "${_vf}" ]]; then
+        error "addons::render: ${_chart} valueFiles: empty element, each element must be a file path"
+        return 1
+      fi
+      if [[ "${_vf}" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
+        error "addons::render: ${_chart} valueFiles: not a local file: ${_vf} (lo stacks local files only)"
+        return 1
+      fi
+      [[ "${_vf}" == /* ]] || _vf="${_dir}/${_vf}"
+      if [[ ! -e "${_vf}" ]]; then
+        error "addons::render: ${_chart} valueFiles: file not found: ${_vf}"
+        return 1
+      fi
+      if [[ ! -f "${_vf}" ]]; then
+        error "addons::render: ${_chart} valueFiles: not a regular file: ${_vf}"
+        return 1
+      fi
+      _listed+=("${_vf}")
+    done < <(yq -r '.valueFiles[]' "${_chart}")
+  fi
+  _ADDONS_STACK=("${_listed[@]+"${_listed[@]}"}")
+  _tag="$(yq -r '.values | tag' "${_chart}")" || { error "addons::render: failed to read ${_chart}"; return 1; }
+  case "${_tag}" in
+    '!!null') ;;
+    '!!map')
+      yq '.values' "${_chart}" > "${_vals}" || { error "addons::render: failed to read ${_chart}"; return 1; }
+      _ADDONS_STACK+=("${_vals}") ;;
+    *)
+      error "addons::render: ${_chart} values: must be a map (got ${_tag#!!})"
+      return 1 ;;
+  esac
+  for _o in "$@"; do
+    _seen=0
+    for _l in "${_listed[@]+"${_listed[@]}"}"; do
+      [[ ! "${_o}" -ef "${_l}" ]] || _seen=1
+    done
+    (( _seen )) || _ADDONS_STACK+=("${_o}")
+  done
+  return 0
+}
+
 # Render a framework addon to stdout via the canonical khelm path — the SINGLE
 # render shared by the bootstrap engine and the KubeOne driver's pre-apply addon
-# staging. Stacks values base < driver(kind) < provider < inline (later wins),
-# rewrites the chart's valueFiles to the merged set, then
+# staging. Stacks values base < driver(kind) < provider < inline (later wins)
+# on top of the chart's own values (addons::_value_stack), rewrites the
+# chart's valueFiles to the merged set, then
 # `kustomize build --enable-alpha-plugins` + envsubst (LOK8S_USER_* placeholders
 # the caller exported, e.g. cilium's k8sServiceHost).
 #
@@ -995,35 +1095,56 @@ addons::render() {
   fi
   local build_dir="${addon_dir}" _cleanup=""
   if [[ -f "${addon_dir}/chart.yaml" ]]; then
-    # Stack values: base < driver < provider < inline (later wins). Facts
-    # (provider env) beat preferences (driver flavor) beat chart defaults
-    # (base); explicit caller intent (inline) beats all.
-    local -a value_files=()
-    [[ ! -f "${addon_dir}/values.yaml" ]] || value_files+=("${addon_dir}/values.yaml")
-    [[ ! -f "${addon_dir}/values.${kind}.yaml" ]] || value_files+=("${addon_dir}/values.${kind}.yaml")
-    [[ -z "${provider_name}" ]] || [[ ! -f "${addon_dir}/values.${provider_name}.yaml" ]] \
-      || value_files+=("${addon_dir}/values.${provider_name}.yaml")
-    # Copy to a mktemp build dir ONLY when there's overlay stacking to do. A chart
-    # that pins its OWN chart.yaml valueFiles — e.g. a target referencing a
-    # cross-tree base `../../../../.lok8s/addons/<x>/values.yaml` (monitoring,
-    # gatus) — must render IN PLACE: a copy breaks those relative paths (they
-    # resolve from /tmp → /.lok8s, missing). Stacking addons carry no cross-tree refs.
-    # A dry run copies the same way: khelm's dependency builds are refused at
-    # the ChartRenderer gate, so nothing writes into the copy. The copy keeps
-    # symlinks, so every file the staging rewrites (values.inline.yaml,
-    # values.merged.yaml, chart.yaml) is written as a new private file
-    # (addons::_write_staged), never through a link to the addon's file or
-    # a file it shares.
-    if [[ -n "${inline_values}" ]] || (( ${#value_files[@]} > 0 )); then
-      build_dir=$(mktemp -d -p "${_tmp_root}" lok8s-addon-XXXXXXXX) || { error "addons::render: failed to create temp dir for ${addon_dir}"; return 1; }
+    # lo's own files: base < driver < provider (addons::_own_value_files).
+    # With none of them and no inline values, nothing stacks: khelm renders
+    # chart.yaml in place, with its own valueFiles and values: as they are.
+    local -a _ADDONS_OWN=() _ADDONS_STACK=() value_files=()
+    addons::_own_value_files "${addon_dir}" "${kind}" "${provider_name}"
+    if [[ -n "${inline_values}" ]] || (( ${#_ADDONS_OWN[@]} > 0 )); then
+      # The copy below gets values.merged.yaml, and values.inline.yaml when
+      # there are inline values. A file of that name in the addon folder
+      # would be replaced in the copy without a word, so lo stops (the Go
+      # twin: addons.StagedNameInUse). A link counts, also when its target
+      # is gone.
+      local -a _staged_names=(values.merged.yaml)
+      [[ -z "${inline_values}" ]] || _staged_names+=(values.inline.yaml)
+      local _staged_name
+      for _staged_name in "${_staged_names[@]}"; do
+        if [[ -e "${addon_dir}/${_staged_name}" || -L "${addon_dir}/${_staged_name}" ]]; then
+          error "addons::render: ${addon_dir} holds ${_staged_name}, and lo writes a file with this name in its copy of the folder. Rename the file"
+          return 1
+        fi
+      done
+      # When lo stacks, the chart's own values (its valueFiles, then its
+      # values: map) go under lo's files (addons::_value_stack): the copy
+      # below breaks the relative paths of the valueFiles, and the
+      # chart.yaml of the copy names the merged file only. The values: map
+      # goes to a temp file outside the copy, so the stack adds no file to
+      # the copy (whose names are the addon's).
+      local _chart_values
+      _chart_values=$(mktemp -p "${_tmp_root}" lok8s-chart-values-XXXXXXXX) \
+        || { error "addons::render: failed to create a temp file for ${addon_dir}"; return 1; }
+      if ! addons::_value_stack "${addon_dir}" "${_chart_values}" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}"; then
+        rm -f "${_chart_values}"
+        return 1
+      fi
+      value_files=("${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}")
+      # Copy to a mktemp build dir. A dry run copies the same way: khelm's
+      # dependency builds are refused at the ChartRenderer gate, so nothing
+      # writes into the copy. The copy keeps symlinks, so every file the
+      # staging rewrites (values.inline.yaml, values.merged.yaml,
+      # chart.yaml) is written as a new private file (addons::_write_staged),
+      # never through a link to the addon's file or a file it shares.
+      build_dir=$(mktemp -d -p "${_tmp_root}" lok8s-addon-XXXXXXXX) \
+        || { error "addons::render: failed to create temp dir for ${addon_dir}"; rm -f "${_chart_values}"; return 1; }
       _cleanup="${build_dir}"
       # `/.` (not `/*`) so dotfiles (.helmignore, kustomize overlays, …) come too —
       # a glob drops them and a chart referencing a dotfile would fail to render.
       cp -r "${addon_dir}/." "${build_dir}/" \
-        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${build_dir}"; return 1; }
+        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${build_dir}" "${_chart_values}"; return 1; }
       if [[ -n "${inline_values}" ]]; then
         printf '%s\n' "${inline_values}" | addons::_write_staged "${build_dir}/values.inline.yaml" \
-          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${build_dir}"; return 1; }
+          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${build_dir}" "${_chart_values}"; return 1; }
         value_files+=("${build_dir}/values.inline.yaml")
       fi
       # yq's output is kept byte for byte: the `x` sentinel stops the command
@@ -1035,9 +1156,13 @@ addons::render() {
       if ! _staged="$(yq eval-all '. as $item ireduce ({}; . * $item)' "${value_files[@]}" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/values.merged.yaml"; then
         error "addons::render: failed to merge values for ${addon_dir}"
-        rm -rf "${build_dir}"; return 1
+        rm -rf "${build_dir}" "${_chart_values}"; return 1
       fi
-      if ! _staged="$(yq '.valueFiles = ["values.merged.yaml"]' "${build_dir}/chart.yaml" && printf x)" \
+      rm -f "${_chart_values}"
+      # The values: map is in the merged file now. khelm merges values:
+      # after the value files, so a values: key left in the copy would beat
+      # the inline values.
+      if ! _staged="$(yq '.valueFiles = ["values.merged.yaml"] | del(.values)' "${build_dir}/chart.yaml" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/chart.yaml"; then
         error "addons::render: failed to set valueFiles in chart.yaml for ${addon_dir}"
         rm -rf "${build_dir}"; return 1

@@ -137,15 +137,51 @@ Later files override earlier ones. Deep-merge semantics: nested keys
 combine instead of replace. Lists do not merge: a list in a later layer
 replaces the whole list of an earlier layer.
 
-1. `values.yaml`: base (shared across all drivers and providers)
-2. `values.${kind}.yaml`: driver (`lo`, `kubeone`, `capi`, `kkp`)
-3. `values.${provider}.yaml`: provider (`hetzner`, `aws`, ...)
-4. Inline overrides from `spec.bootstrap` (per-cluster): `valueFiles:`
+1. The values of `chart.yaml`: the files that it lists in `valueFiles:`
+   (in list order), then its `values:` map. khelm uses this order too.
+2. `values.yaml`: base (shared across all drivers and providers)
+3. `values.${kind}.yaml`: driver (`lo`, `kubeone`, `capi`, `kkp`)
+4. `values.${provider}.yaml`: provider (`hetzner`, `aws`, ...)
+5. Inline overrides from `spec.bootstrap` (per-cluster): `valueFiles:`
    entries first (in list order), then the inline `values:` map on top
+
+lo merges only when the addon has a file of step 2 to 4, or when the
+entry has inline overrides (step 5). Then lo renders a copy of the addon
+folder. The `chart.yaml` of the copy lists only `values.merged.yaml`, the
+result of the merge, and has no `values:` map. Otherwise lo renders the
+addon folder as it is, and khelm reads `chart.yaml` itself.
+
+### The values of chart.yaml
+
+- A relative path in `valueFiles:` resolves against the addon folder, as
+  khelm resolves it. An absolute path stays as it is. A listed file can be
+  outside the project: lo reads the same file that khelm reads.
+- lo merges local files only. A path that starts with a URL scheme
+  (`https://`, `oci://`) is an error. A path with a colon but no `://`,
+  for example `a:b.yaml`, is a plain file path.
+- A listed file that is missing, or that is not a regular file, is an
+  error. A `values:` that is not a map is an error too.
+- If `chart.yaml` lists a file of step 2 to 4 (for example `values.yaml`),
+  lo merges it once, at its listed place. lo looks for the same file, so
+  `./values.yaml` or a link to `values.yaml` counts too.
+- lo merges each YAML document of a values file in turn, but helm reads
+  only the first one. YAML tags can also merge differently in lo and in
+  helm. Keep one document per values file, with no tags.
+- The copy holds `values.merged.yaml`, and `values.inline.yaml` when the
+  entry has inline overrides. When lo merges, an addon folder that holds a
+  file with one of these names is an error. Rename the file.
+- In the copy, other relative paths that leave the addon folder do not
+  resolve: a `chart: ../x`, a kustomization `resources: [../x]`, the
+  `valueFiles:` of a second chart file. The render then fails because it
+  cannot find the file. Keep such a path inside the addon folder, or make
+  it absolute.
 
 ### Why this order
 
-The four layers are not a strict refinement hierarchy: driver and
+The values of `chart.yaml` come first because khelm renders them when lo
+does not merge. The layers of lo refine them.
+
+The four layers of lo are not a strict refinement hierarchy: driver and
 provider are **orthogonal axes** (the same driver runs on many
 providers, the same provider supports many drivers). When they
 disagree the framework has to pick a winner. The rule:
@@ -235,8 +271,9 @@ spec:
   `cluster.lok8s.yaml`, the same base `./targets/...` entries resolve from).
   Absolute paths pass through unchanged. The files merge in list order **between**
   the provider values and the inline `values:` map, so the full stack is
-  `values.yaml` < `values.${kind}.yaml` < `values.${provider}.yaml` <
-  `valueFiles:` (in order) < `values:`. The inline map stays the most explicit
+  the values of `chart.yaml` < `values.yaml` < `values.${kind}.yaml` <
+  `values.${provider}.yaml` < `valueFiles:` (in order) < `values:`. The
+  inline map stays the most explicit
   signal. Same deep-merge semantics as every other layer (nested maps combine,
   lists replace). It must be a YAML list of path strings. A missing file is a hard
   error (never silently skipped), and like `values:` it is chart-addons-only.

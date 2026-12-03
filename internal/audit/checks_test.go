@@ -259,6 +259,50 @@ func TestCheckCiliumNonBooleanAuditModeIsUnknown(t *testing.T) {
 	}
 }
 
+// The valueFiles and the values: map of the cilium chart.yaml go under the
+// own files, in the stack that the render uses: values.yaml beats the
+// listed file (audit mode off), and the values: map beats it too.
+func TestCheckCiliumChartValuesStackUnderTheOwnFiles(t *testing.T) {
+	a := newFixtureAuditor(t)
+	ciliumAddon(t, a, map[string]string{"values.yaml": "policyAuditMode: false\n"})
+	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium-base.yaml"),
+		"policyAuditMode: true\npolicyEnforcementMode: never\n")
+	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium", "chart.yaml"),
+		"name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\nvalues:\n  policyEnforcementMode: always\n")
+	setupDomain(t, a, "d.dev", "kind: Lo\n")
+	f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+	if f.Status != "pass" || !strings.Contains(f.Detail, "policyEnforcementMode: always") {
+		t.Errorf("%+v", f)
+	}
+}
+
+// With no own value file, the listed file of chart.yaml is the stack.
+func TestCheckCiliumChartListedFileWithoutOwnFiles(t *testing.T) {
+	a := newFixtureAuditor(t)
+	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium-base.yaml"), "policyAuditMode: true\n")
+	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium", "chart.yaml"),
+		"name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\n")
+	setupDomain(t, a, "d.dev", "kind: Lo\n")
+	f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+	if f.Status != "fail" || !strings.Contains(f.Detail, "policyAuditMode: true") {
+		t.Errorf("%+v", f)
+	}
+}
+
+// A listed file that is not there makes the values unreadable: unknown,
+// never a pass on the own files alone.
+func TestCheckCiliumChartListedFileMissingIsUnknown(t *testing.T) {
+	a := newFixtureAuditor(t)
+	ciliumAddon(t, a, map[string]string{"values.yaml": "policyAuditMode: false\n"})
+	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium", "chart.yaml"),
+		"name: cilium\nvalueFiles:\n  - missing.yaml\n")
+	setupDomain(t, a, "d.dev", "kind: Lo\n")
+	f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+	if f.Status != "unknown" || !strings.Contains(f.Detail, "Could not parse/merge") {
+		t.Errorf("%+v", f)
+	}
+}
+
 func TestCheckCiliumNoValuesAtAll(t *testing.T) {
 	a := newFixtureAuditor(t)
 	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium", "chart.yaml"), "name: cilium\n")

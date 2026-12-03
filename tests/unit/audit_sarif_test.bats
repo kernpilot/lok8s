@@ -16,6 +16,9 @@ setup() {
   :args()  { shift; }; export -f :args
 
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
+  # The cilium check reads the value stack of libs/addons, which
+  # libs/bootstrap imports in a real run.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   source "${_PROJECT_ROOT}/.lok8s/libs/audit"
   # The Kubernetes support table is dated: pin the audit's day so a fixture
