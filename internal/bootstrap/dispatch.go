@@ -11,7 +11,6 @@ import (
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/fsutil"
-	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/yqsem"
 	"gopkg.in/yaml.v3"
 )
@@ -172,7 +171,7 @@ func ProvisionHooks(p *config.Paths, r execx.Runner, stdout, stderr io.Writer, o
 	preflight func(ctx context.Context, domain, clusterYAML string) error,
 	apply func(ctx context.Context, domain, clusterYAML, kubeconfig string) error,
 ) {
-	var seen *submodules.Result
+	var seen *checkState
 	preflight = func(ctx context.Context, domainName, clusterYAML string) error {
 		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts}
 		err := e.Preflight(ctx, domainName, clusterYAML)
