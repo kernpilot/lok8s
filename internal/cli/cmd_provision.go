@@ -53,7 +53,7 @@ func (f *bootstrapModeFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.withRestore, "with-restore", false, "With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)")
 	cmd.Flags().BoolVar(&f.ignoreNondet, "ignore-nondeterministic", false, "Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)")
 	cmd.Flags().BoolVar(&f.skipCSA, "skip-client-side-owned", false, "Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops")
-	cmd.Flags().BoolVar(&f.allowUnpinned, "allow-unpinned-submodules", false, "Render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)")
+	cmd.Flags().BoolVar(&f.allowUnpinned, "allow-unpinned-submodules", false, "Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)")
 }
 
 // options validates the combination and returns the engine's Options. A

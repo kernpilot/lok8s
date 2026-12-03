@@ -23,6 +23,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/kapply"
+	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/ui"
 	"github.com/kernpilot/lok8s/internal/yqsem"
 	"gopkg.in/yaml.v3"
@@ -99,9 +100,10 @@ type Engine struct {
 	// dry run (apply).
 	boundary *addons.DryRunBoundary
 
-	// submodulesChecked: Preflight checked the submodules, so apply does
-	// not check them again.
-	submodulesChecked bool
+	// submodulesSeen is the state of the submodules that Preflight found
+	// (nil when no Preflight ran, or it found no entry). apply checks them
+	// again, and prints no line again for the same state.
+	submodulesSeen *submodules.Result
 }
 
 func (e *Engine) stdout() io.Writer {
@@ -221,9 +223,10 @@ func (e *Engine) remapDryRunExit(err error) error {
 // error can never land a partial write first and only then fail.
 func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig string) error {
 	stderr := e.stderr()
-	// A Preflight covers this Apply only (an early return included).
-	preflighted := e.submodulesChecked
-	e.submodulesChecked = false
+	// The state that a Preflight found covers this Apply only (an early
+	// return included).
+	seen := e.submodulesSeen
+	e.submodulesSeen = nil
 
 	// LOK8S_BOOTSTRAP_DRYRUN/LOK8S_BOOTSTRAP_ALLOW_GENERATORS: the
 	// sentinel every lo state writer checks at its source (dryrunenv.go).
@@ -327,15 +330,13 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 		}
 	}
 
-	// The submodules that the render reads (submodules.go), when no
-	// Preflight checked them before the driver step (a direct caller of
-	// Apply): once, after the plan is valid, and before the dry run's
-	// boundary (which puts a refusing git first on the render's PATH) and
-	// anything that renders or writes.
-	if !preflighted {
-		if err := e.checkSubmodules(ctx, stderr, kind, nodes); err != nil {
-			return err
-		}
+	// The submodules of the project (submodules.go), also after a Preflight:
+	// the driver step between the two can take long. After the plan is
+	// valid, and before the dry run's boundary (which puts a refusing git
+	// first on the render's PATH), restore.d and anything that renders or
+	// writes. A state that the Preflight found gets no line again.
+	if _, err := e.checkSubmodules(ctx, stderr, kind, seen); err != nil {
+		return err
 	}
 
 	// The dry run's render boundary (internal/addons/dryrun.go): the

@@ -91,30 +91,36 @@ func gitCheckout(t *testing.T, p *config.Paths) string {
 	}
 	testutil.WriteFile(t, filepath.Join(base, ".gitmodules"), "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n")
 	testutil.WriteFile(t, filepath.Join(base, "lib", ".git"), "gitdir: x\n")
-	testutil.WriteFile(t, filepath.Join(base, "lib", "values.yaml"), "from_lib: true\n")
 	return base
 }
 
-// answerGit answers the two git calls of the check in each repository
-// (-C <dir> --git-dir=<x> --work-tree=<y> status|ls-files ...): the fields
-// of status and ls for the project base, none for each other directory. It
-// fails every call that is not one of the two.
+// answerGit answers the git calls of the check in each repository (-C
+// <dir> --git-dir=<x> --work-tree=<y> <command> ...): the fields of status
+// and of ls-files --stage for the project base, the pin of libLink for
+// rev-parse, and nothing for the other calls. It fails every call that the
+// check does not make.
 func answerGit(base string, status, ls []string) func(c execx.Cmd) error {
 	return func(c execx.Cmd) error {
 		i := slices.Index(c.Args, "-C")
 		if c.Name != "git" || i < 0 || len(c.Args) < i+5 {
 			return errors.New("no exec under test")
 		}
-		command := c.Args[i+4]
-		if command != "status" && command != "ls-files" {
-			return fmt.Errorf("a git call that the check does not make: %q", c.Args)
-		}
 		var fields []string
-		if c.Args[i+1] == base {
-			fields = status
-			if command == "ls-files" {
+		switch command, top := c.Args[i+4], c.Args[i+1] == base; {
+		case command == "rev-parse":
+			fmt.Fprintln(c.Stdout, fakeOID)
+			return nil
+		case command == "ls-files" && slices.Contains(c.Args, "--others"):
+		case command == "ls-files":
+			if top {
 				fields = ls
 			}
+		case command == "status":
+			if top {
+				fields = status
+			}
+		default:
+			return fmt.Errorf("a git call that the check does not make: %q", c.Args)
 		}
 		for _, f := range fields {
 			fmt.Fprint(c.Stdout, f+"\x00")
@@ -123,8 +129,8 @@ func answerGit(base string, status, ls []string) func(c execx.Cmd) error {
 	}
 }
 
-// `lo provision` and `lo up` check the submodules that the bootstrap reads
-// before the real-infrastructure gate: without the flag the run stops
+// `lo provision` and `lo up` check the submodules of the project before the
+// real-infrastructure gate: without the flag the run stops
 // there with [error] lines; with the flag the lines are [warn] lines and
 // the run goes on to the gate (which refuses non-interactively). The flag
 // must reach the hooks of the real dispatcher.
@@ -145,7 +151,7 @@ func TestProvisionAndUpCheckTheSubmodulesBeforeTheGate(t *testing.T) {
 			testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons", "testcni", "chart.yaml"),
 				"apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: testcni\n")
 			testutil.WriteFile(t, filepath.Join(p.Clusters, "sub.cloud", "cluster.lok8s.yaml"),
-				"kind: KubeOne\nmetadata:\n  name: sub\nspec:\n  kubernetes:\n    version: \"1.31.0\"\n  bootstrap:\n    - testcni: {valueFiles: [../../lib/values.yaml]}\n")
+				"kind: KubeOne\nmetadata:\n  name: sub\nspec:\n  kubernetes:\n    version: \"1.31.0\"\n  bootstrap:\n    - testcni\n")
 			r.handler = answerGit(base, libMoved, []string{libLink})
 			_, stderr, err := runLo(t, NewRoot(p), tc.argv...)
 			if tc.flag {
@@ -168,7 +174,7 @@ func TestProvisionAndUpCheckTheSubmodulesBeforeTheGate(t *testing.T) {
 			}
 			for _, want := range []string{
 				"[error] bootstrap: submodule lib: not at the pinned commit\n",
-				"[error] bootstrap: 1 submodule(s) that the render reads are not at the commit that the project pins",
+				"[error] bootstrap: 1 submodule(s) of the project are not at the commit that the project pins",
 			} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("stderr misses %q:\n%s", want, stderr)
@@ -192,14 +198,14 @@ func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
 		nCalls int
 	}{
 		{"two submodules off", answerGit(base, twoOff, []string{libLink}),
-			"[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit); apps/lib2 (not at the pinned commit)\n", 4},
+			"[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit); apps/lib2 (not at the pinned commit)\n", 6},
 		{"a failed git", func(c execx.Cmd) error {
 			fmt.Fprint(c.Stderr, "fatal: not a git repository\n")
 			return exitCodeErr(128)
 		}, "[warn] lo build: lo cannot check the submodules (git exited 128: fatal: not a git repository)\n", 1},
 		{"a failed git with no stderr", func(execx.Cmd) error { return exitCodeErr(128) },
 			"[warn] lo build: lo cannot check the submodules (git exited 128)\n", 1},
-		{"all submodules at their pins", answerGit(base, []string{"? clusters/"}, []string{libLink}), "", 4},
+		{"all submodules at their pins", answerGit(base, []string{"? clusters/"}, []string{libLink}), "", 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &scriptRunner{handler: tc.git}

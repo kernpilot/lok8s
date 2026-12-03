@@ -27,7 +27,7 @@ type Hooks struct {
 	KubehzRegister func(ctx context.Context, domain, clusterYAML string) error
 
 	// Preflight is the check of the bootstrap that needs no cluster (bash:
-	// bootstrap::preflight): the submodules that the selected entries read.
+	// bootstrap::preflight): the submodules of the project.
 	// It runs before the gate and the driver step, so a refusal changes no
 	// infrastructure. Errors abort.
 	Preflight func(ctx context.Context, domain, clusterYAML string) error
@@ -200,8 +200,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string, bootstrapO
 		return ui.Handled(fmt.Errorf("unknown cluster kind %s", kind))
 	}
 
-	// The check of the bootstrap that needs no cluster (the submodules that
-	// the render reads): before the gate, the provider and the driver, so a
+	// The check of the bootstrap that needs no cluster (the submodules of the
+	// project): before the gate, the provider and the driver, so a
 	// refusal changes no infrastructure.
 	if d.Hooks.Preflight != nil {
 		if err := d.Hooks.Preflight(ctx, domainName, clusterYAML); err != nil {

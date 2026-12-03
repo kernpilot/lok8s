@@ -5,51 +5,63 @@
 // project records for it (its gitlink). When a submodule is at another
 // commit, or has changes, a render of the project gives other manifests
 // than the pinned ones, and nothing in the render shows it. `lo bootstrap`
-// stops before the render when a submodule that the render reads is off (a
-// kind cluster only warns), and `lo build` warns.
+// stops before the render when any submodule of the project is off (a kind
+// cluster only warns), and `lo build` warns. The check does not ask which
+// submodules a render reads: the render can read any file of the checkout,
+// and lo does not model kustomize.
 //
 // Check finds the git checkout of the project without git: the first
 // directory up from the project directory that has a .git entry (a
 // directory, or the file of a linked worktree or of a submodule). Without
-// a .git entry there is nothing to check and git does not run. Else Check
-// reads each repository from the project directory down, with two calls
-// each:
+// a .git entry the project has no pins, and git does not run. Else Check
+// reads the repository of the project with two calls:
 //
 //	git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> \
-//	    status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- .
+//	    status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no -- .
 //	git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> \
 //	    ls-files --stage -v -z -- .
+//
+// and each initialised submodule in it, nested ones included, with four:
+//
+//	git ... -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
+//	git ... status (as above), git ... ls-files --stage -v -z -- .
+//	git ... ls-files --others --exclude-per-directory=.gitignore -z -- .
 //
 // <top> is the top of the work tree of the repository: the directory with
 // the .git entry. --git-dir and --work-tree bind each call to that
 // repository and that directory, so that a core.worktree setting cannot
 // point git at another tree than the one that the render reads.
 //
-// The status call gives the submodules whose commit is not the pinned one
-// (--ignore-submodules=dirty overrides each ignore setting of the git
-// configuration and of .gitmodules, and leaves the changes inside a
-// submodule to the call in that submodule), and the changed and untracked
-// files of the repository itself. The ls-files call gives the gitlinks: the
-// index tells whether there is a submodule, not .gitmodules, so a gitlink
-// with no .gitmodules entry is checked by its path. With -v it also gives
-// the tag of each file. git status does not compare a file that is marked
-// assume-unchanged (a lowercase tag) or skip-worktree (S), so such a file
-// counts as a change of its repository: an assume-unchanged file always,
-// a skip-worktree file when it is on disk (a sparse checkout leaves it
-// out). Check then reads each initialised submodule in the same way, with
-// its own calls, so that an ignore setting inside a submodule cannot hide
-// a nested submodule. --untracked-files=normal overrides
-// status.showUntrackedFiles, and core.fsmonitor=false keeps git from
+// The ls-files --stage call gives the gitlinks (mode 160000) and the commit
+// that the index pins for each one: the index tells whether there is a
+// submodule, not .gitmodules, so a gitlink with no .gitmodules entry is
+// checked by its path. A submodule is not at the pinned commit when the
+// HEAD of its checkout (the rev-parse call) is not the commit of the index,
+// or when the status call of its parent names it: a staged change of the
+// gitlink, a merge conflict, or a staged removal. --ignore-submodules=dirty
+// overrides each ignore setting of the git configuration and of
+// .gitmodules, and leaves the changes inside a submodule to the calls in
+// that submodule. With -v the ls-files call also gives the tag of each
+// record. git status does not compare a record that is marked
+// assume-unchanged (a lowercase tag) or skip-worktree (S): such a file
+// counts as a change of its repository, and such a gitlink is off. An
+// assume-unchanged record counts always, a skip-worktree record when its
+// path is on disk (a sparse checkout leaves it out).
+//
+// The untracked files of a submodule come from the ls-files --others call:
+// it reads the .gitignore files of the work tree only, not core.excludesFile
+// and not info/exclude, so a configuration of the host or of the repository
+// cannot hide an untracked file. core.fsmonitor=false keeps git from
 // starting a file system monitor hook of the repository. The calls run
 // without the variables that point git at another repository or add git
 // configuration (GIT_DIR and the others in gitEnvUnset, and each
-// GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), and with
-// GIT_OPTIONAL_LOCKS=0, so that git does not write the index.
+// GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), with GIT_OPTIONAL_LOCKS=0,
+// so that git does not write the index, and with GIT_NO_REPLACE_OBJECTS=1,
+// so that a replace ref cannot hide a change.
 //
-// A checkout with no .gitmodules file on a host without git gets no check:
-// a git that is not found there means that there is nothing that lo can
-// check, not a failed check. With a .gitmodules file, a git that is not
-// found is a failed check.
+// A git that fails, or that is not found, is a failed check, also when the
+// checkout has no .gitmodules file: the index, not .gitmodules, lists the
+// gitlinks.
 //
 // git status -z prints each path relative to the top of the work tree, and
 // git ls-files prints it relative to the directory that it runs in. For a
@@ -67,6 +79,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -82,6 +95,10 @@ var gitEnvUnset = []string{
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
 	"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
 }
+
+// gitEnv is the environment that each git call gets in addition: git does
+// not write the index, and does not read replace refs.
+var gitEnv = []string{"GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1"}
 
 // unsetEnv is gitEnvUnset and the name of each GIT_CONFIG_KEY_<n> and
 // GIT_CONFIG_VALUE_<n> of the environment.
@@ -106,14 +123,17 @@ type Off struct {
 	// Path is the path of the submodule relative to the project directory,
 	// as it is on disk (Printable gives the text for a line).
 	Path string
-	// Moved: the HEAD of the submodule is not the commit that the HEAD of
-	// the project pins (a commit in the submodule, another checkout, a
-	// staged change of the gitlink, or a merge conflict).
+	// Moved: the HEAD of the submodule is not the commit that the index of
+	// its parent pins, or the parent has a staged change of the gitlink, a
+	// merge conflict of it, or a staged removal of it.
 	Moved bool
+	// Tagged: the index of the parent marks the gitlink assume-unchanged, or
+	// skip-worktree while its path is on disk, so git status skips it.
+	Tagged bool
 	// Modified: the submodule has changes to tracked files, staged or not.
 	Modified bool
-	// Untracked: the submodule has untracked files (files that its
-	// .gitignore leaves out do not count).
+	// Untracked: the submodule has untracked files (files that a .gitignore
+	// file of the submodule leaves out do not count).
 	Untracked bool
 	// Hidden: the submodule has files that git status does not compare: a
 	// file marked assume-unchanged, or a file marked skip-worktree that is
@@ -124,13 +144,18 @@ type Off struct {
 	NotCheckedOut bool
 }
 
-func (o Off) off() bool { return o.Moved || o.Modified || o.Untracked || o.Hidden || o.NotCheckedOut }
+func (o Off) off() bool {
+	return o.Moved || o.Tagged || o.Modified || o.Untracked || o.Hidden || o.NotCheckedOut
+}
 
 // States is the text of the states of o, in a fixed order.
 func (o Off) States() string {
 	var s []string
 	if o.Moved {
 		s = append(s, "not at the pinned commit")
+	}
+	if o.Tagged {
+		s = append(s, "a gitlink that git status skips (assume-unchanged or skip-worktree)")
 	}
 	if o.Modified {
 		s = append(s, "uncommitted changes")
@@ -149,9 +174,9 @@ func (o Off) States() string {
 
 // Result is what Check found.
 type Result struct {
-	// Checked: the project is in a git checkout, so git ran. False when
-	// there is nothing to check: no .git entry, or no .gitmodules file and
-	// no git.
+	// Checked: the project is in a git checkout (a .git entry at or above
+	// the project directory), so git ran. False when there is no .git
+	// entry: the project has no pins.
 	Checked bool
 	// Dir is the physical path of the project directory: the base of each
 	// Off.Path. Set when Checked.
@@ -170,6 +195,11 @@ type Result struct {
 	Off []Off
 }
 
+// Equal reports whether r and o found the same state.
+func (r Result) Equal(o Result) bool {
+	return r.Checked == o.Checked && r.Dir == o.Dir && r.GitRC == o.GitRC && r.GitErr == o.GitErr && slices.Equal(r.Off, o.Off)
+}
+
 // Check reads the state of the submodules inside the project directory
 // dir. A cancel of ctx gives a Result with a GitRC: the caller checks
 // ctx.Err() first.
@@ -184,12 +214,8 @@ func Check(ctx context.Context, r execx.Runner, dir string) Result {
 	if rel, err := filepath.Rel(top, project); err == nil && rel != "." {
 		strip = filepath.ToSlash(rel) + "/"
 	}
-	_, offs, err := c.walk(project, top, "", strip)
+	_, offs, err := c.walk(project, top, "", strip, false)
 	if err != nil {
-		// No .gitmodules and no git: nothing that lo can check.
-		if err.rc == 127 && !isFile(filepath.Join(top, ".gitmodules")) {
-			return Result{}
-		}
 		res.GitRC, res.GitErr = err.rc, err.line
 		return res
 	}
@@ -220,7 +246,7 @@ func (c checker) git(dir, top string, args ...string) (string, *gitError) {
 		Name:   "git",
 		Args:   argv,
 		Unset:  c.unset,
-		Env:    []string{"GIT_OPTIONAL_LOCKS=0"},
+		Env:    append([]string{}, gitEnv...),
 		Stdout: &out,
 		Stderr: &errOut,
 	})
@@ -248,12 +274,13 @@ func (c checker) git(dir, top string, args ...string) (string, *gitError) {
 }
 
 // walk reads the repository at dir, whose work tree is top: its own
-// changed, untracked and hidden files (own), and the submodules in it that
-// are off, each path with prefix in front. strip is the path of dir in its
-// work tree with a "/" at the end ("" when dir is the top): walk removes it
-// from each status path.
-func (c checker) walk(dir, top, prefix, strip string) (own Off, offs []Off, gerr *gitError) {
-	out, gerr := c.git(dir, top, "status", "--porcelain=v2", "-z", "--ignore-submodules=dirty", "--untracked-files=normal", "--", ".")
+// changed, untracked and hidden files (own; the untracked files only when
+// sub is set, as the project's own never count), and the submodules in it
+// that are off, each path with prefix in front. strip is the path of dir
+// in its work tree with a "/" at the end ("" when dir is the top): walk
+// removes it from each status path.
+func (c checker) walk(dir, top, prefix, strip string, sub bool) (own Off, offs []Off, gerr *gitError) {
+	out, gerr := c.git(dir, top, "status", "--porcelain=v2", "-z", "--ignore-submodules=dirty", "--untracked-files=no", "--", ".")
 	if gerr != nil {
 		return Off{}, nil, gerr
 	}
@@ -266,6 +293,14 @@ func (c checker) walk(dir, top, prefix, strip string) (own Off, offs []Off, gerr
 		return Off{}, nil, gerr
 	}
 	idx := ParseIndex(ls)
+	untracked := false
+	if sub {
+		others, gerr := c.git(dir, top, "ls-files", "--others", "--exclude-per-directory=.gitignore", "-z", "--", ".")
+		if gerr != nil {
+			return Off{}, nil, gerr
+		}
+		untracked = others != ""
+	}
 	hidden := len(idx.Assumed) > 0
 	for _, p := range idx.Skipped {
 		if _, err := os.Lstat(filepath.Join(dir, p)); err == nil {
@@ -276,17 +311,27 @@ func (c checker) walk(dir, top, prefix, strip string) (own Off, offs []Off, gerr
 	for _, p := range st.Moved {
 		moved[p] = true
 	}
-	for _, p := range idx.Links {
-		o := Off{Path: prefix + p, Moved: moved[p]}
-		delete(moved, p)
+	for _, l := range idx.Links {
+		o := Off{Path: prefix + l.Path, Moved: moved[l.Path]}
+		delete(moved, l.Path)
+		path := filepath.Join(dir, l.Path)
+		state := gitlinkState(path)
+		o.Tagged = l.Assumed || (l.Skipped && state != linkEmpty)
 		var nested []Off
-		switch path := filepath.Join(dir, p); gitlinkState(path) {
+		switch state {
 		case linkCheckout:
-			sub, n, gerr := c.walk(path, path, prefix+p+"/", "")
+			head, gerr := c.git(path, path, "rev-parse", "HEAD")
 			if gerr != nil {
 				return Off{}, nil, gerr
 			}
-			o.Modified, o.Untracked, o.Hidden, nested = sub.Modified, sub.Untracked, sub.Hidden, n
+			if l.Pin != "" && strings.TrimSpace(head) != l.Pin {
+				o.Moved = true
+			}
+			subOwn, n, gerr := c.walk(path, path, prefix+l.Path+"/", "", true)
+			if gerr != nil {
+				return Off{}, nil, gerr
+			}
+			o.Modified, o.Untracked, o.Hidden, nested = subOwn.Modified, subOwn.Untracked, subOwn.Hidden, n
 		case linkFilled:
 			o.NotCheckedOut = true
 		}
@@ -302,7 +347,7 @@ func (c checker) walk(dir, top, prefix, strip string) (own Off, offs []Off, gerr
 			offs = append(offs, Off{Path: prefix + p, Moved: true})
 		}
 	}
-	return Off{Modified: st.Modified, Untracked: st.Untracked, Hidden: hidden}, offs, nil
+	return Off{Modified: st.Modified, Untracked: untracked, Hidden: hidden}, offs, nil
 }
 
 const (
@@ -353,19 +398,14 @@ func findTop(dir string) (project, top string) {
 	}
 }
 
-func isFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
-}
-
 // Status is what ParseStatus reads from one repository.
 type Status struct {
 	// Moved are the submodules whose commit is not the pinned one, in the
 	// order of git's output.
 	Moved []string
 	// Modified: a tracked file of the repository has a change, staged or
-	// not. Untracked: the repository has an untracked file.
-	Modified, Untracked bool
+	// not.
+	Modified bool
 }
 
 // ParseStatus reads the output of git status --porcelain=v2 -z. A submodule
@@ -373,8 +413,9 @@ type Status struct {
 // gitlink is staged (X is not "."), or when it has a merge conflict; the
 // other submodule entries do not count (a removed directory has no change
 // flag). The entry of a file (sub field "N...") is a change of the
-// repository, and so is an untracked entry ("?"). An ignored entry ("!") and
-// an entry of another shape do not count.
+// repository. An untracked entry ("?"; the untracked files come from
+// ls-files), an ignored entry ("!") and an entry of another shape do not
+// count.
 func ParseStatus(out string) Status {
 	var st Status
 	fields := strings.Split(out, "\x00")
@@ -393,11 +434,6 @@ func ParseStatus(out string) Status {
 			i++ // origPath is the next field
 		case "u": // XY sub m1 m2 m3 mW h1 h2 h3 path
 			n = 9
-		case "?":
-			if rest != "" {
-				st.Untracked = true
-			}
-			continue
 		default:
 			continue
 		}
@@ -421,11 +457,23 @@ func ParseStatus(out string) Status {
 	return st
 }
 
+// Link is a gitlink of the index.
+type Link struct {
+	Path string
+	// Pin is the object of the record of stage 0: the commit that the index
+	// pins. "" for a merge conflict, which has records of stages 1 to 3
+	// only (git status names it).
+	Pin string
+	// Assumed: the record is marked assume-unchanged (a lowercase tag).
+	// Skipped: it is marked skip-worktree only (the tag S).
+	Assumed, Skipped bool
+}
+
 // Index is what ParseIndex reads from one repository.
 type Index struct {
-	// Links are the paths of the gitlinks (mode 160000), each once, in the
-	// order of the output.
-	Links []string
+	// Links are the gitlinks (mode 160000), each path once, in the order of
+	// the output.
+	Links []Link
 	// Assumed are the files marked assume-unchanged (a lowercase tag), and
 	// Skipped the files marked skip-worktree only (the tag S), in the order
 	// of the output. A gitlink is in neither list.
@@ -450,64 +498,31 @@ func ParseIndex(out string) Index {
 		if len(f) != 3 {
 			continue
 		}
+		assumed := len(tag) == 1 && tag[0] >= 'a' && tag[0] <= 'z'
+		skipped := tag == "S"
 		if f[0] == "160000" {
-			// A merge conflict gives one entry for each stage.
-			if n := len(idx.Links); n == 0 || idx.Links[n-1] != path {
-				idx.Links = append(idx.Links, path)
+			// A merge conflict gives one record for each stage.
+			n := len(idx.Links)
+			if n == 0 || idx.Links[n-1].Path != path {
+				idx.Links = append(idx.Links, Link{Path: path})
+				n++
 			}
+			l := &idx.Links[n-1]
+			if f[2] == "0" {
+				l.Pin = f[1]
+			}
+			l.Assumed = l.Assumed || assumed
+			l.Skipped = l.Skipped || skipped
 			continue
 		}
 		switch {
-		case len(tag) == 1 && tag[0] >= 'a' && tag[0] <= 'z':
+		case assumed:
 			idx.Assumed = append(idx.Assumed, path)
-		case tag == "S":
+		case skipped:
 			idx.Skipped = append(idx.Skipped, path)
 		}
 	}
 	return idx
-}
-
-// Reads is what a render reads: Paths are files and directories that it
-// reads, Dirs are directories that it reads whole. Each path is absolute
-// and physical (symbolic links resolved).
-type Reads struct {
-	Paths []string
-	Dirs  []string
-}
-
-// InScope returns the offs whose submodule a render reads (r): a read path
-// is the directory of the submodule or is inside it, or the submodule is
-// inside a directory that the render reads whole. dir is the base of each
-// Off.Path (Result.Dir).
-func InScope(offs []Off, dir string, r Reads) []Off {
-	var in []Off
-	for _, o := range offs {
-		if r.reads(filepath.Join(dir, o.Path)) {
-			in = append(in, o)
-		}
-	}
-	return in
-}
-
-// reads reports whether the render reads something of the submodule at
-// the path sub.
-func (r Reads) reads(sub string) bool {
-	for _, p := range r.Paths {
-		if within(p, sub) {
-			return true
-		}
-	}
-	for _, d := range r.Dirs {
-		if within(sub, d) || within(d, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-// within reports whether path is dir or inside it.
-func within(path, dir string) bool {
-	return path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, "/")+"/")
 }
 
 // Printable is s with each control character (a byte below 0x20, and 0x7f)

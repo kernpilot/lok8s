@@ -222,7 +222,7 @@ jobs:
           log="$(mktemp)"
           bats --filter-tags real-git tests/unit/ | tee "${log}"
           plan="$(head -n 1 "${log}")"
-          if [[ "${plan}" != "1..17" ]]; then echo "::error::the real-git TAP plan is '${plan}', not 1..17"; exit 1; fi
+          if [[ "${plan}" != "1..28" ]]; then echo "::error::the real-git TAP plan is '${plan}', not 1..28"; exit 1; fi
           if grep -q '# skip' "${log}"; then echo "::error::a real-git bats test skipped"; exit 1; fi
 
       - name: CRD drift gate (lo crds check)

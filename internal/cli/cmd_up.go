@@ -77,7 +77,7 @@ func newUpCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	f.BoolVarP(&openTilt, "open-tilt", "o", false, "Open Tilt in a browser (interactive mode only)")
 	f.BoolVar(&ci, "ci", false, "Headless: build+deploy+wait-ready via `tilt ci`, exit with real status (no TTY/browser)")
 	f.StringVarP(&timeout, "timeout", "t", "", "Readiness timeout for --ci (e.g. 300s, 10m); passed to `tilt ci`")
-	f.BoolVar(&allowUnpinned, "allow-unpinned-submodules", false, "Bootstrap step: render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)")
+	f.BoolVar(&allowUnpinned, "allow-unpinned-submodules", false, "Bootstrap step: render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)")
 	printTokenFlag(cmd)
 	return argshFlagErrors(cmd)
 }

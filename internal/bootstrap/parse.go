@@ -34,10 +34,6 @@ type Entry struct {
 	// Inline is the merged inline helm values as YAML ("" when none;
 	// "null" for an explicit `values: null`, matching yq -r).
 	Inline string
-	// ValueFiles are the `valueFiles:` paths that Inline merges, resolved
-	// against the cluster directory (the check of the submodules reads
-	// them).
-	ValueFiles []string
 	// EnvLines is the newline-separated KEY=value envsubst overrides
 	// ("" when none) — the exact shape bash hands _apply_one.
 	EnvLines string
@@ -149,7 +145,6 @@ func ParseEntry(p *config.Paths, stderr io.Writer, domain, entry string) (*Entry
 	e := &Entry{
 		Raw: spec.Raw, Key: spec.Key, Name: spec.Name, Dir: spec.Dir,
 		Wait: spec.Wait, Deps: spec.Deps, Explicit: spec.Explicit, Builtin: spec.Builtin,
-		ValueFiles: spec.ValueFiles,
 	}
 	switch {
 	case spec.Legacy:
