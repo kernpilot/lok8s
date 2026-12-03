@@ -198,18 +198,22 @@ func TestPrintableAndFirstLineTakeOutControlCharacters(t *testing.T) {
 }
 
 func TestResultEqualComparesEachField(t *testing.T) {
-	base := Result{Checked: true, Dir: "/p", Off: []Off{{Path: "lib", Moved: true}}}
-	if !base.Equal(Result{Checked: true, Dir: "/p", Off: []Off{{Path: "lib", Moved: true}}}) {
+	tops := []string{"/p"}
+	base := Result{Checked: true, Dir: "/p", Off: []Off{{Path: "lib", Moved: true}}, Tops: tops}
+	if !base.Equal(Result{Checked: true, Dir: "/p", Off: []Off{{Path: "lib", Moved: true}}, Tops: []string{"/p"}}) {
 		t.Errorf("two equal results are not Equal")
 	}
 	for name, other := range map[string]Result{
-		"Checked": {Dir: "/p", Off: base.Off},
-		"Dir":     {Checked: true, Dir: "/q", Off: base.Off},
-		"GitRC":   {Checked: true, Dir: "/p", GitRC: 128, Off: base.Off},
-		"GitErr":  {Checked: true, Dir: "/p", GitErr: "x", Off: base.Off},
-		"a state": {Checked: true, Dir: "/p", Off: []Off{{Path: "lib", Moved: true, Untracked: true}}},
-		"a path":  {Checked: true, Dir: "/p", Off: []Off{{Path: "lib2", Moved: true}}},
-		"Off":     {Checked: true, Dir: "/p"},
+		"Checked":  {Dir: "/p", Off: base.Off, Tops: tops},
+		"Dir":      {Checked: true, Dir: "/q", Off: base.Off, Tops: tops},
+		"GitRC":    {Checked: true, Dir: "/p", GitRC: 128, Off: base.Off, Tops: tops},
+		"GitErr":   {Checked: true, Dir: "/p", GitErr: "x", Off: base.Off, Tops: tops},
+		"a state":  {Checked: true, Dir: "/p", Off: []Off{{Path: "lib", Moved: true, Untracked: true}}, Tops: tops},
+		"a path":   {Checked: true, Dir: "/p", Off: []Off{{Path: "lib2", Moved: true}}, Tops: tops},
+		"Off":      {Checked: true, Dir: "/p", Tops: tops},
+		"a top":    {Checked: true, Dir: "/p", Off: base.Off, Tops: []string{"/q"}},
+		"one more": {Checked: true, Dir: "/p", Off: base.Off, Tops: []string{"/p", "/q"}},
+		"Tops":     {Checked: true, Dir: "/p", Off: base.Off},
 	} {
 		if base.Equal(other) || other.Equal(base) {
 			t.Errorf("a result with another %s is Equal", name)
@@ -332,6 +336,16 @@ func checkout(t *testing.T) string {
 	return dir
 }
 
+// found is the Result of a check of the project directory dir that found
+// offs, all in the checkout whose top is top.
+func found(dir, top string, offs ...Off) Result {
+	r := Result{Checked: true, Dir: dir, Off: offs}
+	if len(offs) > 0 {
+		r.Tops = []string{top}
+	}
+	return r
+}
+
 // initialised gives the path rel in dir the .git file of a submodule.
 func initialised(t *testing.T, dir, rel string) {
 	t.Helper()
@@ -387,7 +401,7 @@ func TestCheckRunsGitWithoutAGitmodulesFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &fakeGit{repos: map[string]fakeRepo{noModules: {status: []string{moved("lib")}, ls: []string{link("lib")}}}}
-	if got, want := Check(t.Context(), g, noModules), (Result{Checked: true, Dir: noModules, Off: []Off{{Path: "lib", Moved: true}}}); !reflect.DeepEqual(got, want) {
+	if got, want := Check(t.Context(), g, noModules), found(noModules, noModules, Off{Path: "lib", Moved: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
 	modulesDir, err := filepath.EvalSymlinks(t.TempDir())
@@ -429,7 +443,7 @@ func TestCheckRunsTwoGitCallsInTheCheckoutAndFiveInEachSubmoduleWithoutTheReposi
 		lib: {},
 	}}
 	got := Check(t.Context(), g, symlink)
-	if want := (Result{Checked: true, Dir: dir, Off: []Off{{Path: "lib", Moved: true}}}); !reflect.DeepEqual(got, want) {
+	if want := found(dir, dir, Off{Path: "lib", Moved: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
 	status := []string{"status", "--porcelain=v2", "-z", "--ignore-submodules=dirty", "--untracked-files=no"}
@@ -454,6 +468,7 @@ func TestCheckRunsTwoGitCallsInTheCheckoutAndFiveInEachSubmoduleWithoutTheReposi
 		}
 		for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
 			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+			"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 			"GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_7"} {
 			if !slices.Contains(c.Unset, v) {
 				t.Errorf("call %d: Unset %q does not hold %s", i, c.Unset, v)
@@ -509,10 +524,102 @@ func TestCheckGivesEachPathRelativeToAProjectInASubdirectory(t *testing.T) {
 		{Path: "../b/lib", Moved: true},
 		{Path: "../../vendor/lib", Untracked: true},
 		{Path: "gone", Moved: true},
-	}}
+	}, Tops: []string{dir}}
 	if got := Check(t.Context(), g, sub); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
+}
+
+// A run can read directories outside the checkout of the project (the
+// folder of the domain, the folder of an entry). The check reads the
+// checkout of each such directory once, after the checkout of the project,
+// with each path relative to the project directory. A directory in a
+// checkout that the check read already, a directory that is gone, and a
+// directory in no checkout add no read.
+func TestCheckReadsTheCheckoutOfEachOtherDirectoryOnce(t *testing.T) {
+	proj := checkout(t)
+	initialised(t, proj, "lib")
+	other := checkout(t)
+	initialised(t, other, "vendor/lib")
+	plain, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skipInCheckout(t, plain)
+	for _, d := range []string{filepath.Join(proj, "clusters", "a"), filepath.Join(other, "clusters", "a")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := &fakeGit{repos: map[string]fakeRepo{
+		proj:                                  {status: []string{moved("lib")}, ls: []string{link("lib")}},
+		other:                                 {ls: []string{link("vendor/lib")}},
+		filepath.Join(other, "vendor", "lib"): {others: []string{"new.yaml"}},
+	}}
+	rel, err := filepath.Rel(proj, filepath.Join(other, "vendor", "lib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(rel, "../") {
+		t.Fatalf("the two checkouts are not side by side: %s", rel)
+	}
+	got := Check(t.Context(), g, proj,
+		filepath.Join(other, "clusters", "a"), filepath.Join(proj, "clusters", "a"),
+		filepath.Join(plain, "gone"), plain, other)
+	want := Result{Checked: true, Dir: proj, Off: []Off{{Path: "lib", Moved: true}, {Path: rel, Untracked: true}}, Tops: []string{proj, other}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+	if len(g.calls) != 2+5+2+5 {
+		t.Errorf("got %d git calls, want 14 (each checkout and each submodule once): %+v", len(g.calls), g.calls)
+	}
+	t.Run("a project in no checkout", func(t *testing.T) {
+		g := &fakeGit{repos: g.repos}
+		rel, err := filepath.Rel(plain, filepath.Join(other, "vendor", "lib"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := Result{Checked: true, Dir: plain, Off: []Off{{Path: rel, Untracked: true}}, Tops: []string{other}}
+		if got := Check(t.Context(), g, plain, filepath.Join(other, "clusters", "a")); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("a failed git in the second checkout gives no submodule", func(t *testing.T) {
+		repos := map[string]fakeRepo{proj: g.repos[proj], other: {fail: "status", err: exitErr(128), stderr: "fatal: x\n"}}
+		want := Result{Checked: true, Dir: proj, GitRC: 128, GitErr: "fatal: x"}
+		if got := Check(t.Context(), &fakeGit{repos: repos}, proj, other); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
+}
+
+// A checkout can hold the checkout of another directory: the folder of the
+// domain is in a submodule of the checkout of the project, or the project
+// is in a submodule of the checkout of the domain. Each submodule gets one
+// line, and the state of a submodule as a submodule of its parent counts
+// (its own untracked files): the read of the parent gives it.
+func TestCheckListsASubmoduleOfTwoCheckoutsOnce(t *testing.T) {
+	proj := checkout(t)
+	initialised(t, proj, "lib")
+	initialised(t, proj, "lib/nested")
+	lib := filepath.Join(proj, "lib")
+	g := &fakeGit{repos: map[string]fakeRepo{
+		proj:                         {ls: []string{link("lib")}},
+		lib:                          {status: []string{moved("nested")}, ls: []string{link("nested")}, others: []string{"new.yaml"}},
+		filepath.Join(lib, "nested"): {},
+	}}
+	t.Run("the folder of the domain in a submodule", func(t *testing.T) {
+		want := Result{Checked: true, Dir: proj, Off: []Off{{Path: "lib", Untracked: true}, {Path: "lib/nested", Moved: true}}, Tops: []string{proj}}
+		if got := Check(t.Context(), g, proj, lib); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("the project in a submodule", func(t *testing.T) {
+		want := Result{Checked: true, Dir: lib, Off: []Off{{Path: "nested", Moved: true}, {Path: ".", Untracked: true}}, Tops: []string{lib, proj}}
+		if got := Check(t.Context(), g, lib, proj); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
 }
 
 func TestFromProjectGivesThePathRelativeToTheProjectDirectory(t *testing.T) {
@@ -553,7 +660,7 @@ func TestCheckReadsNestedSubmodulesAndTheChangesOfEachOne(t *testing.T) {
 		{Path: "lib", Modified: true},
 		{Path: "lib/nested", Moved: true, Untracked: true},
 		{Path: "other", Moved: true},
-	}}
+	}, Tops: []string{dir}}
 	if got := Check(t.Context(), g, dir); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
@@ -578,7 +685,7 @@ func TestCheckCountsAGitlinkPathThatIsNotCheckedOutButNotEmpty(t *testing.T) {
 		{Path: "filled", NotCheckedOut: true},
 		{Path: "file", NotCheckedOut: true},
 		{Path: "symlink", NotCheckedOut: true},
-	}}
+	}, Tops: []string{dir}}
 	if got := Check(t.Context(), g, dir); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
@@ -592,7 +699,7 @@ func TestCheckCountsAStagedRemovalOfASubmodule(t *testing.T) {
 	g := &fakeGit{repos: map[string]fakeRepo{
 		dir: {status: []string{"1 D. S... 160000 000000 000000 " + h + " " + z + " lib"}},
 	}}
-	if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, Off: []Off{{Path: "lib", Moved: true}}}); !reflect.DeepEqual(got, want) {
+	if got, want := Check(t.Context(), g, dir), found(dir, dir, Off{Path: "lib", Moved: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
 }
@@ -621,7 +728,7 @@ func TestCheckCountsTheFilesThatGitStatusSkips(t *testing.T) {
 				dir:                       {ls: []string{link("lib"), "h 100644 " + h + " 0\town.yaml"}},
 				filepath.Join(dir, "lib"): {ls: tc.ls},
 			}}
-			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, Off: tc.want}); !reflect.DeepEqual(got, want) {
+			if got, want := Check(t.Context(), g, dir), found(dir, dir, tc.want...); !reflect.DeepEqual(got, want) {
 				t.Errorf("Check = %+v, want %+v", got, want)
 			}
 		})
@@ -706,7 +813,7 @@ func TestCheckComparesTheHeadOfEachSubmoduleWithThePinOfTheIndex(t *testing.T) {
 				dir:                       {ls: []string{tc.rec}},
 				filepath.Join(dir, "lib"): {head: tc.head},
 			}}
-			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, Off: tc.want}); !reflect.DeepEqual(got, want) {
+			if got, want := Check(t.Context(), g, dir), found(dir, dir, tc.want...); !reflect.DeepEqual(got, want) {
 				t.Errorf("Check = %+v, want %+v", got, want)
 			}
 		})
@@ -743,7 +850,7 @@ func TestCheckReadsTheUntrackedFilesOfASubmoduleFromLsFiles(t *testing.T) {
 				dir:                       {ls: []string{link("lib")}, others: []string{"own.yaml"}, gitignores: []string{".gitignore"}},
 				filepath.Join(dir, "lib"): tc.lib,
 			}}
-			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, Off: []Off{{Path: "lib", Untracked: true}}}); !reflect.DeepEqual(got, want) {
+			if got, want := Check(t.Context(), g, dir), found(dir, dir, Off{Path: "lib", Untracked: true}); !reflect.DeepEqual(got, want) {
 				t.Errorf("Check = %+v, want %+v", got, want)
 			}
 			for _, c := range g.calls {
@@ -886,14 +993,26 @@ func realCheck(t *testing.T, dir string) Result {
 	return Check(t.Context(), execx.NewRunner(&config.Paths{Base: dir, Bin: filepath.Join(t.TempDir(), "bin")}), dir)
 }
 
-// checked is the Result of a check of dir that found offs.
+// checked is the Result of a check of dir, the top of its checkout, that
+// found offs.
 func checked(t *testing.T, dir string, offs ...Off) Result {
+	t.Helper()
+	return checkedIn(t, dir, dir, offs...)
+}
+
+// checkedIn is the Result of a check of dir that found offs, all in the
+// checkout whose top is top.
+func checkedIn(t *testing.T, dir, top string, offs ...Off) Result {
 	t.Helper()
 	physical, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Result{Checked: true, Dir: physical, Off: offs}
+	physicalTop, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found(physical, physicalTop, offs...)
 }
 
 func TestCheckWithTheRealGit(t *testing.T) {
@@ -1112,7 +1231,7 @@ func TestCheckReadsEverySubmoduleOfTheCheckoutWithPathsRelativeToTheProjectDirec
 	commitIn(t, filepath.Join(f.proj, "apps", "lib2"), "next2.yaml")
 	testutil.WriteFile(t, filepath.Join(f.proj, "apps", "lib2", "new.yaml"), "d: 4\n")
 	apps := filepath.Join(f.proj, "apps")
-	if got, want := realCheck(t, apps), checked(t, apps, Off{Path: "lib2", Moved: true, Untracked: true}, Off{Path: "../lib", Moved: true}); !reflect.DeepEqual(got, want) {
+	if got, want := realCheck(t, apps), checkedIn(t, apps, f.proj, Off{Path: "lib2", Moved: true, Untracked: true}, Off{Path: "../lib", Moved: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check(apps) = %+v, want %+v", got, want)
 	}
 	want := checked(t, f.proj, Off{Path: "apps/lib2", Moved: true, Untracked: true}, Off{Path: "lib", Moved: true})
@@ -1394,6 +1513,85 @@ func TestCheckCountsAnUntrackedGitignoreFileThatLeavesOutItselfWithTheRealGit(t 
 				t.Errorf("Check = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+// GIT_LITERAL_PATHSPECS=1 of the caller makes ':(glob)**/.gitignore' a
+// literal path: the call that lists the untracked .gitignore files finds
+// none, and a .gitignore file that leaves out itself and a manifest would
+// hide both. The check runs git without it. Each case first shows that the
+// variable is in force: both ls-files --others calls print nothing.
+func TestCheckCountsAnUntrackedGitignoreFileWithThePathspecVariablesOfTheCaller(t *testing.T) {
+	for _, dir := range []string{"", "sub"} {
+		t.Run("in the folder "+cmp.Or(dir, "."), func(t *testing.T) {
+			hermeticGit(t)
+			f := newFixture(t)
+			lib := filepath.Join(f.proj, "lib")
+			testutil.WriteFile(t, filepath.Join(lib, dir, ".gitignore"), "*\n")
+			testutil.WriteFile(t, filepath.Join(lib, dir, "new.yaml"), "c: 3\n")
+			if out := git(t, lib, "ls-files", "--others", "-z", "--", gitignoreSpec); out == "" {
+				t.Fatalf("without the variable, the call lists no .gitignore file")
+			}
+			t.Setenv("GIT_LITERAL_PATHSPECS", "1")
+			for _, args := range [][]string{
+				{"ls-files", "--others", "--exclude-per-directory=.gitignore"},
+				{"ls-files", "--others", "-z", "--", gitignoreSpec},
+			} {
+				if out := git(t, lib, args...); out != "" {
+					t.Fatalf("the variable is not in force, git %s prints:\n%s", strings.Join(args, " "), out)
+				}
+			}
+			if got, want := realCheck(t, f.proj), checked(t, f.proj, Off{Path: "lib", Untracked: true}); !reflect.DeepEqual(got, want) {
+				t.Errorf("Check = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// The folder of the domain can be in another checkout (PATH_CLUSTERS points
+// there, for example in a run from a clean worktree). The check reads that
+// checkout too, with paths relative to the project directory.
+func TestCheckReadsTheCheckoutOfAnotherDirectoryWithTheRealGit(t *testing.T) {
+	hermeticGit(t)
+	f := newFixture(t)
+	other := newFixture(t)
+	commitIn(t, filepath.Join(other.proj, "lib"), "next.yaml")
+	domain := filepath.Join(other.proj, "clusters", "a")
+	if err := os.MkdirAll(domain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := realCheck(t, f.proj), checked(t, f.proj); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the project alone: Check = %+v, want %+v", got, want)
+	}
+	rel, err := filepath.Rel(f.proj, filepath.Join(other.proj, "lib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Check(t.Context(), execx.NewRunner(&config.Paths{Base: f.proj, Bin: filepath.Join(t.TempDir(), "bin")}), f.proj, domain)
+	if want := checkedIn(t, f.proj, other.proj, Off{Path: rel, Moved: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+}
+
+// A project in an initialised submodule: the first .git entry up from the
+// project is the one of that submodule. When the run also reads the
+// checkout that holds it (the folder of the domain is there), the check
+// reads both: a nested submodule moved in the project, and an untracked
+// file of the project as a submodule of its parent (the path ".").
+func TestCheckReadsTheParentCheckoutOfAProjectInASubmoduleWithTheRealGit(t *testing.T) {
+	hermeticGit(t)
+	f := newNestedFixture(t)
+	lib := filepath.Join(f.proj, "lib")
+	commitIn(t, filepath.Join(lib, "nested"), "next.yaml")
+	testutil.WriteFile(t, filepath.Join(lib, "new.yaml"), "c: 3\n")
+	if got, want := realCheck(t, lib), checked(t, lib, Off{Path: "nested", Moved: true}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the project alone: Check = %+v, want %+v", got, want)
+	}
+	got := Check(t.Context(), execx.NewRunner(&config.Paths{Base: lib, Bin: filepath.Join(t.TempDir(), "bin")}), lib, f.proj)
+	want := checked(t, lib, Off{Path: "nested", Moved: true}, Off{Path: ".", Untracked: true})
+	want.Tops = append(want.Tops, f.proj)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Check = %+v, want %+v", got, want)
 	}
 }
 

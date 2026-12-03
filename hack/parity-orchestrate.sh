@@ -2309,7 +2309,8 @@ mv "${WORK}/subp-git" "${SUBP}/.git"
 sub_git -C "${SUBP}/vendor/lib" commit -q --allow-empty -m moved
 sub_check bootstrap --domain sub.cloud
 sub_pin "the real run names the submodule" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
-sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) of the project are not at the commit that the project pins, or have changes, so lo stops before the render\. Check out the pinned commits \(git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first\), or pass --allow-unpinned-submodules$'
+sub_pin "the real run names the command for the top of the checkout" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''/.*'\'' submodule update --init --recursive$'
+sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) of the project are not at the commit that the project pins, or have changes, so lo stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
 sub_rc 1 bootstrap --domain sub.cloud
 sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only other
 sub_pin "--only an entry that reads no submodule still names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'

@@ -42,6 +42,15 @@
 // (../../vendor/lib). Each path of a Result is relative to the project
 // directory, with a ../ for each folder up.
 //
+// A run can also read directories outside the checkout of the project: the
+// folder of the domain (PATH_CLUSTERS can point at another checkout) and
+// the folder of an entry. Check finds the checkout of each such directory
+// (the also arguments) in the same way, and reads each checkout once. The
+// paths of another checkout are relative to the project directory too
+// (../main/vendor/lib). A checkout can hold another one (the checkout of
+// the domain is a submodule of the checkout of the project): a submodule
+// that an earlier checkout listed is not listed again.
+//
 // The ls-files --stage call gives the gitlinks (mode 160000) and the commit
 // that the index pins for each one: the index tells whether there is a
 // submodule, not .gitmodules, so a gitlink with no .gitmodules entry is
@@ -70,11 +79,12 @@
 // .gitignore file with the line * hides itself and each untracked file of
 // its folder from the first call, so it counts. core.fsmonitor=false keeps git from
 // starting a file system monitor hook of the repository. The calls run
-// without the variables that point git at another repository or add git
-// configuration (GIT_DIR and the others in gitEnvUnset, and each
-// GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), with GIT_OPTIONAL_LOCKS=0,
-// so that git does not write the index, and with GIT_NO_REPLACE_OBJECTS=1,
-// so that a replace ref cannot hide a change.
+// without the variables that point git at another repository, add git
+// configuration or change how git reads a pathspec (GIT_DIR, the others in
+// gitEnvUnset such as GIT_LITERAL_PATHSPECS, and each GIT_CONFIG_KEY_<n> and
+// GIT_CONFIG_VALUE_<n>), with GIT_OPTIONAL_LOCKS=0, so that git does not
+// write the index, and with GIT_NO_REPLACE_OBJECTS=1, so that a replace ref
+// cannot hide a change.
 //
 // A git that fails, or that is not found, is a failed check, also when the
 // checkout has no .gitmodules file: the index, not .gitmodules, lists the
@@ -103,13 +113,18 @@ import (
 
 // gitEnvUnset are the variables that make git read another repository, an
 // index or object store other than the checkout's own (a git hook exports
-// some of them), or that add git configuration (GIT_CONFIG_COUNT with its
+// some of them), that add git configuration (GIT_CONFIG_COUNT with its
 // GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, which unsetEnv adds, and
-// GIT_CONFIG_PARAMETERS, the -c settings of a calling git).
+// GIT_CONFIG_PARAMETERS, the -c settings of a calling git), or that change
+// how git reads a pathspec.
 var gitEnvUnset = []string{
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
 	"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+	// The variables that change how git reads a pathspec:
+	// GIT_LITERAL_PATHSPECS=1 makes ':(glob)**/.gitignore' a literal path,
+	// so the call that lists the untracked .gitignore files finds none.
+	"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
 }
 
 // gitEnv is the environment that each git call gets in addition: git does
@@ -209,48 +224,90 @@ type Result struct {
 	// without control characters ("" when it printed nothing, and for
 	// GitRC 127).
 	GitErr string
-	// Off are the submodules of the checkout that are not at their pinned
+	// Off are the submodules of the checkouts that are not at their pinned
 	// commit or have changes, nested ones included: each one after the
-	// submodule that holds it, in the order of the paths of each repository.
+	// submodule that holds it, in the order of the paths of each
+	// repository, the checkout of the project first.
 	Off []Off
+	// Tops are the physical paths of the top of each checkout whose read
+	// found an Off of the list, each once, in the order of the reads. When
+	// no Off is found, Tops is empty.
+	Tops []string
 }
 
 // Equal reports whether r and o found the same state.
 func (r Result) Equal(o Result) bool {
-	return r.Checked == o.Checked && r.Dir == o.Dir && r.GitRC == o.GitRC && r.GitErr == o.GitErr && slices.Equal(r.Off, o.Off)
+	return r.Checked == o.Checked && r.Dir == o.Dir && r.GitRC == o.GitRC && r.GitErr == o.GitErr &&
+		slices.Equal(r.Off, o.Off) && slices.Equal(r.Tops, o.Tops)
 }
 
 // Check reads the state of the submodules of the git checkout of the
-// project directory dir. A cancel of ctx gives a Result with a GitRC: the
-// caller checks ctx.Err() first.
-func Check(ctx context.Context, r execx.Runner, dir string) Result {
+// project directory dir, and of the checkout of each directory of also (a
+// directory that the run reads besides the project), each checkout once:
+// the checkout of the project first, then in the order of also. A directory
+// that does not resolve, or that is in no checkout, adds nothing. A cancel
+// of ctx gives a Result with a GitRC: the caller checks ctx.Err() first.
+func Check(ctx context.Context, r execx.Runner, dir string, also ...string) Result {
 	project, top := findTop(dir)
-	if top == "" {
+	if project == "" {
+		return Result{}
+	}
+	var tops []string
+	if top != "" {
+		tops = append(tops, top)
+	}
+	for _, d := range also {
+		if _, t := findTop(d); t != "" && !slices.Contains(tops, t) {
+			tops = append(tops, t)
+		}
+	}
+	if len(tops) == 0 {
 		return Result{}
 	}
 	res := Result{Checked: true, Dir: project}
 	c := checker{ctx: ctx, r: r, unset: unsetEnv()}
-	_, offs, err := c.walk(top, "", false)
-	if err != nil {
-		res.GitRC, res.GitErr = err.rc, err.line
-		return res
+	in := fromRoot(project)
+	listed := map[string]bool{}
+	for _, t := range tops {
+		// Each path of the walk is relative to the root directory, so that
+		// the paths of each checkout compare.
+		prefix := fromRoot(t)
+		if prefix != "" {
+			prefix += "/"
+		}
+		_, offs, err := c.walk(t, prefix, false)
+		if err != nil {
+			res.GitRC, res.GitErr = err.rc, err.line
+			res.Off, res.Tops = nil, nil
+			return res
+		}
+		found := false
+		for _, o := range offs {
+			if listed[o.Path] {
+				continue
+			}
+			listed[o.Path] = true
+			o.Path = fromProject(in, o.Path)
+			res.Off = append(res.Off, o)
+			found = true
+		}
+		if found {
+			res.Tops = append(res.Tops, t)
+		}
 	}
-	in := ""
-	if rel, err := filepath.Rel(top, project); err == nil && rel != "." {
-		in = filepath.ToSlash(rel)
-	}
-	for i := range offs {
-		offs[i].Path = fromProject(in, offs[i].Path)
-	}
-	res.Off = offs
 	return res
 }
 
-// fromProject is the path p of the checkout (relative to the top of its
-// work tree) relative to the project directory, whose path in the checkout
-// is in ("" when the project directory is the top): p without in when p is
-// inside the project directory, else a ../ for each folder up to the first
-// folder of in that holds p.
+// fromRoot is the physical path p relative to the root directory: p
+// without the first slash ("" for the root directory).
+func fromRoot(p string) string {
+	return strings.TrimPrefix(filepath.ToSlash(p), "/")
+}
+
+// fromProject is the path p relative to the project directory, whose path
+// is in. Both are relative to the root directory (fromRoot). The result is
+// p without in when p is inside the project directory, else a ../ for each
+// folder up to the first folder of in that holds p.
 func fromProject(in, p string) string {
 	levels := 0
 	for in != "" && p != in && !strings.HasPrefix(p, in+"/") {

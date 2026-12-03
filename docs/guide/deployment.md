@@ -903,8 +903,9 @@ checked out, or has changes, the render holds other manifests than the
 pinned ones, and nothing in the render shows it.
 
 So `lo bootstrap`, `lo provision` (with or without `--bootstrap`) and `lo up`
-check every submodule of the git checkout of the project. A submodule is off
-when:
+check every submodule of the git checkout of the project, and of the
+checkout of each other directory that the run reads
+([other checkouts](#submodules-other-checkouts)). A submodule is off when:
 
 - Its HEAD is not the commit that the project pins: a new commit, another
   checkout, a staged change of the gitlink, or a merge conflict (also one
@@ -943,11 +944,30 @@ This has a cost: a real-infrastructure run from a checkout with any
 submodule off stops, also when no entry reads that submodule. There are two
 ways on:
 
-- Check out the pins: `git submodule update --init --recursive`. To keep
-  your work in progress, run lo from a clean worktree of the project
-  (`git worktree add`, then the same command in that worktree).
+- Check out the pins: `git -C <top> submodule update --init --recursive`,
+  where `<top>` is the top of the checkout (lo prints this command for each
+  checkout). This also resets each submodule that you moved on purpose. To
+  keep such a move, run lo from a new worktree of the project instead
+  (`git worktree add <dir>`, then
+  `git -C <dir> submodule update --init --recursive`).
 - Pass `--allow-unpinned-submodules`: lo prints the same lines as warnings
   and renders the submodules as they are on disk.
+
+#### Other checkouts {#submodules-other-checkouts}
+
+A run also reads directories outside the project directory: the folder of
+the domain (`<PATH_CLUSTERS>/<domain>`), where a `./` or `../` entry
+resolves, and the folder of each entry. When such a directory is in another
+checkout (for example, `PATH_CLUSTERS` points at another checkout), lo
+checks the submodules of that checkout too. lo reads each checkout once,
+and a submodule of two checkouts (one checkout inside the other) gets one
+line. The paths of the lines are relative to the project directory.
+
+`PATH_BASE`, `PATH_CLUSTERS` and `PATH_LOK8S` override the directories that
+lo finds (`lo doctor` shows the paths in effect). When your shell exports
+them, a run from a new worktree still reads the directories that they name,
+and lo checks the checkouts of those directories. Unset them for a run from
+a worktree.
 
 #### When lo checks
 
@@ -972,13 +992,22 @@ nothing renders, and there is no check.
 
 #### What lo prints
 
-lo prints one line for each submodule that is off and one summary line.
-Then it stops before the render:
+lo prints one line for each submodule that is off, then the lines that say
+how to continue, and one summary line. Then it stops before the render:
 
 ```
 [error] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes
-[error] bootstrap: 1 submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules
+[error] bootstrap: to check out the pinned commits, run: git -C '/work/project' submodule update --init --recursive
+[error] bootstrap: this command also resets each submodule that you moved on purpose. To keep such a move, run lo from a new worktree of the project instead: git worktree add <dir>, then git -C <dir> submodule update --init --recursive
+[error] bootstrap: for a staged gitlink, first run git restore --staged <path> in the repository that holds the gitlink
+[error] bootstrap: 1 submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
 ```
+
+The command names the top of the checkout, because the project and a
+directory that the run reads can be in different checkouts, and an update
+in one checkout does not reach the submodules of another. When submodules
+of more than one checkout are off, lo prints one command for each
+checkout.
 
 A path with a control character (for example a line feed) shows each such
 character as `?`.
@@ -987,11 +1016,16 @@ The exit code is 1, and 2 in a dry run: a refusal is never the 0
 ("unchanged") or the 1 ("differs") of a dry run. To continue:
 
 1. If you staged a new commit of a submodule (`git add vendor/lib`), unstage
-   it first: `git restore --staged vendor/lib`.
+   it first, in the repository that holds the gitlink:
+   `git restore --staged vendor/lib`. For a nested submodule, that is its
+   parent submodule: `git -C vendor/lib restore --staged nested`.
 2. If you marked a gitlink `assume-unchanged` or `skip-worktree`, remove
    the mark: `git update-index --no-assume-unchanged vendor/lib` or
    `git update-index --no-skip-worktree vendor/lib`.
-3. Check out the pinned commits: `git submodule update --init --recursive`.
+3. Run the command that lo prints for each checkout:
+   `git -C <top> submodule update --init --recursive`. It also resets each
+   submodule that you moved on purpose. To keep such a move, commit the new
+   pin in the project first, or run lo from a new worktree of the project.
 4. Commit or remove the changes in the submodules.
 
 Or pass `--allow-unpinned-submodules` (`lo bootstrap`, `lo provision` and
@@ -1024,9 +1058,11 @@ line and continues (a kind cluster prints none):
 
 lo finds the checkout without git: the first directory at or above the
 project directory with a `.git` entry. That directory is the top of the
-work tree. A `.git` entry that git cannot use (a symbolic link whose target
-is gone) counts too: git then fails, and lo stops the run. lo reads the
-repository of the checkout at its top, with no pathspec, with two calls:
+work tree. lo finds the checkout of each other directory that the run
+reads in the same way. A `.git` entry that git cannot use (a symbolic link
+whose target is gone) counts too: git then fails, and lo stops the run. lo
+reads the repository of each checkout at its top, with no pathspec, with
+two calls:
 
 ```
 git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no
@@ -1072,6 +1108,10 @@ git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-f
 - git configuration from the environment (`GIT_CONFIG_COUNT` with each
   `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, and
   `GIT_CONFIG_PARAMETERS`) does not apply.
+- The variables that change how git reads a pathspec
+  (`GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
+  `GIT_ICASE_PATHSPECS`) do not apply. With `GIT_LITERAL_PATHSPECS=1`, the
+  last call would list no `.gitignore` file.
 
 The bash implementation (`lok8s.yaml` `spec.implementation`) keeps the
 output of git in a temporary folder. When it cannot make one, the check
@@ -1100,18 +1140,22 @@ Limits:
   entry is ready reads the submodules later still.
 - When the project is itself inside an initialised submodule, the first
   `.git` entry up from the project is the one of that submodule: lo checks
-  the submodules of that checkout, not the pin of the submodule in its
-  parent.
+  the submodules of that checkout. It does not check the pin of that
+  submodule in its parent, or the other submodules of the parent, unless
+  the run also reads a directory of the parent checkout (for example, the
+  folder of the domain is there). Then lo checks the parent checkout too,
+  and the line of the submodule that holds the project has the path `.`.
 - In a linked worktree (`git worktree add`), lo reads the submodules of
   that worktree.
 - When lok8s applies the bootstrap through another path (the operator), the
   check runs in the bootstrap step itself: after the plan of the entries,
   before the render.
 
-`lo build` runs the same check. It prints one warning line that names each
-submodule that is off, and continues: the build of the dev loop renders the
-submodules as they are on purpose. For a project that is not in a git
-checkout, it prints no line.
+`lo build` runs the same check, on the checkout of the project and the
+checkout of the folder of the domain. It prints one warning line that names
+each submodule that is off, and continues: the build of the dev loop
+renders the submodules as they are on purpose. For a project that is not in
+a git checkout, it prints no line.
 
 ## Provisioning from CI
 

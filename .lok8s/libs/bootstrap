@@ -2831,6 +2831,7 @@ bootstrap::_only_unknown() {
 # the same state. Returns 1 when the run stops.
 bootstrap::preflight() {
   local _pf_domain="${1}" _pf_yaml="${2}" _pf_kind _pf_n=0
+  local -a _pf_dirs=()
   _BS_SUBMODULES_SEEN=""
   _pf_kind=$(domain::spec_driver "${_pf_yaml}" 2>/dev/null) || _pf_kind=""
   if ! bootstrap::_preflight_plan "${_pf_domain}" "${_pf_yaml}" "${_pf_kind}" 2>/dev/null; then
@@ -2840,20 +2841,21 @@ bootstrap::preflight() {
     return 1
   fi
   (( _pf_n > 0 )) || return 0
-  bootstrap::_check_submodules "${_pf_kind}" "" || return 1
+  bootstrap::_check_submodules "${_pf_kind}" "" "${PATH_CLUSTERS}/${_pf_domain}" "${_pf_dirs[@]+"${_pf_dirs[@]}"}" || return 1
   _BS_SUBMODULES_SEEN="${_BS_SUBMODULES_STATE}"
 }
 
 # bootstrap::_preflight_plan <domain> <cluster_yaml> <kind>
 # The plan of bootstrap::preflight (the Go twin: Engine.plan): parses the
 # entries and applies --only, as bootstrap::apply does, with its lines on
-# stderr. Sets _pf_n, the number of the selected entries (a variable of
-# bootstrap::preflight, dynamic scoping). Returns 1 on a planning error.
+# stderr. Sets _pf_n, the number of the selected entries, and _pf_dirs,
+# their folders (variables of bootstrap::preflight, dynamic scoping).
+# Returns 1 on a planning error.
 bootstrap::_preflight_plan() {
   local _pp_out _pp_entry _pp_want _pp_k _pp_hit
   local _nm _dr _in _ev _wt _dp _ex _ky
   local -a _pp_entries=() _pp_names=() _pp_keys=() _pp_dirs=() _pp_wants=() _pp_keep=()
-  _pf_n=0
+  _pf_n=0 _pf_dirs=()
   _pp_out="$(bootstrap::_resolve_entries "${2}" "${3}")" || return 1
   mapfile -t _pp_entries <<< "${_pp_out}"
   for _pp_entry in "${_pp_entries[@]+"${_pp_entries[@]}"}"; do
@@ -2890,16 +2892,21 @@ bootstrap::_preflight_plan() {
   for (( _pp_k = 0; _pp_k < ${#_pp_names[@]}; _pp_k++ )); do
     (( _pp_keep[_pp_k] )) || continue
     _pf_n=$(( _pf_n + 1 ))
+    _pf_dirs+=("${_pp_dirs[_pp_k]}")
   done
   return 0
 }
 
-# bootstrap::_check_submodules <kind> <seen>
-# The check of every submodule of the project (the Go twin:
-# Engine.checkSubmodules; utils/submodules.sh), before anything renders or
-# writes. It does not ask which submodules the entries read: a render can
-# read any file of the checkout. It sets _BS_SUBMODULES_STATE to the state
-# that it found, as one string. <seen> is the state that a
+# bootstrap::_check_submodules <kind> <seen> [<dir>...]
+# The check of every submodule of the checkout of the project, and of the
+# checkout of each <dir> (the Go twin: Engine.checkSubmodules and
+# Engine.readDirs; utils/submodules.sh), before anything renders or writes.
+# Each <dir> is a directory that the run reads besides the project: the
+# folder of the domain, where a ./ or ../ entry resolves (it is in another
+# checkout when PATH_CLUSTERS points there), then the folder of each entry.
+# It does not ask which submodules the entries read: a render can read any
+# file of a checkout. It sets _BS_SUBMODULES_STATE to the state that it
+# found, as one string. <seen> is the state that a
 # bootstrap::preflight found ("" when none ran): when the state is the
 # same, the preflight printed its lines and did not stop, so there is no
 # line again. A submodule that is not at the commit that the project pins,
@@ -2914,12 +2921,14 @@ bootstrap::_preflight_plan() {
 # on a cluster that is not a kind cluster, one [warn] line says so, and it
 # returns 0.
 bootstrap::_check_submodules() {
-  local _kind="${1}" _stop=0 _o _why
-  submodules::check "${PATH_BASE}"
+  local _kind="${1}" _seen="${2}" _stop=0 _o _why _t
+  shift 2
+  submodules::check "${PATH_BASE}" "$@"
   printf -v _BS_SUBMODULES_STATE '%q ' "${_SUBMODULES_CHECKED}" "${_SUBMODULES_DIR}" \
     "${_SUBMODULES_GIT_RC}" "${_SUBMODULES_GIT_ERR}" "${#_SUBMODULES_OFF[@]}" \
-    "${_SUBMODULES_OFF_PATHS[@]+"${_SUBMODULES_OFF_PATHS[@]}"}" "${_SUBMODULES_OFF[@]+"${_SUBMODULES_OFF[@]}"}"
-  [[ -z "${2}" || "${2}" != "${_BS_SUBMODULES_STATE}" ]] || return 0
+    "${_SUBMODULES_OFF_PATHS[@]+"${_SUBMODULES_OFF_PATHS[@]}"}" "${_SUBMODULES_OFF[@]+"${_SUBMODULES_OFF[@]}"}" \
+    "${#_SUBMODULES_TOPS[@]}" "${_SUBMODULES_TOPS[@]+"${_SUBMODULES_TOPS[@]}"}"
+  [[ -z "${_seen}" || "${_seen}" != "${_BS_SUBMODULES_STATE}" ]] || return 0
   if (( ! _SUBMODULES_CHECKED )); then
     [[ "${_kind}" == lo ]] || warn "bootstrap: the project is not in a git checkout, so lo has no submodule pins to check"
     return 0
@@ -2943,7 +2952,18 @@ bootstrap::_check_submodules() {
     fi
   done
   if (( _stop )); then
-    error "bootstrap: ${#_SUBMODULES_OFF[@]} submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules"
+    # How to check out the pinned commits (the Go twin: recoveryLines): one
+    # command for the top of each checkout that holds a submodule that is
+    # off (the project and a directory that the run reads can be in
+    # different checkouts, and an update in one checkout does not reach the
+    # submodules of another), what that command resets with the route that
+    # keeps such a change, and the step for a staged gitlink.
+    for _t in "${_SUBMODULES_TOPS[@]+"${_SUBMODULES_TOPS[@]}"}"; do
+      error "bootstrap: to check out the pinned commits, run: git -C $(bootstrap::_sh_quote "$(submodules::printable "${_t}")") submodule update --init --recursive"
+    done
+    error "bootstrap: this command also resets each submodule that you moved on purpose. To keep such a move, run lo from a new worktree of the project instead: git worktree add <dir>, then git -C <dir> submodule update --init --recursive"
+    error "bootstrap: for a staged gitlink, first run git restore --staged <path> in the repository that holds the gitlink"
+    error "bootstrap: ${#_SUBMODULES_OFF[@]} submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
     return 1
   fi
   _why="--allow-unpinned-submodules"
@@ -3243,7 +3263,7 @@ bootstrap::apply() {
   # puts a refusing git first on the render's PATH), restore.d and anything
   # that renders or writes. A state that the preflight found gets no line
   # again.
-  bootstrap::_check_submodules "${kind}" "${_bs_seen}" || return 1
+  bootstrap::_check_submodules "${kind}" "${_bs_seen}" "${PATH_CLUSTERS}/${domain}" "${_dirs[@]+"${_dirs[@]}"}" || return 1
 
   # The dry run's render boundary (libs/addons: addons::dry_run_boundary):
   # the restricted plugin home, the refusing docker/git/helm, the empty helm

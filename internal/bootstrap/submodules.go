@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/ui"
@@ -50,7 +52,7 @@ func (e *Engine) preflight(ctx context.Context, domain, clusterYAML string) erro
 	if len(nodes) == 0 {
 		return nil
 	}
-	seen, err := e.checkSubmodules(ctx, e.stderr(), kind, nil)
+	seen, err := e.checkSubmodules(ctx, e.stderr(), kind, domain, nodes, nil)
 	if err != nil {
 		return err
 	}
@@ -91,14 +93,15 @@ func (e *Engine) plan(w io.Writer, domain, kind, clusterYAML string) ([]*node, e
 }
 
 // checkSubmodules runs the check of internal/submodules for every
-// submodule of the project, before anything renders or writes, and
-// returns the state that it found. It does not ask which submodules the
-// entries read: a render can read any file of the checkout. seen is the
-// state that a Preflight found (nil when none ran): when the state is the
-// same, the Preflight printed its lines and did not stop, so there is no
-// line again.
-func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind string, seen *submodules.Result) (*submodules.Result, error) {
-	res := submodules.Check(ctx, e.Runner, e.Paths.Base)
+// submodule of the checkout of the project, and of the checkout of each
+// other directory that the run reads (readDirs), before anything renders
+// or writes, and returns the state that it found. It does not ask which
+// submodules the entries read: a render can read any file of a checkout.
+// seen is the state that a Preflight found (nil when none ran): when the
+// state is the same, the Preflight printed its lines and did not stop, so
+// there is no line again.
+func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind, domain string, nodes []*node, seen *submodules.Result) (*submodules.Result, error) {
+	res := submodules.Check(ctx, e.Runner, e.Paths.Base, e.readDirs(domain, nodes)...)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -106,6 +109,25 @@ func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind str
 		return &res, nil
 	}
 	return &res, e.reportSubmodules(stderr, kind, res)
+}
+
+// readDirs are the directories that a run of nodes reads besides the
+// project directory (bash: the arguments of bootstrap::_check_submodules
+// after <seen>): the folder of the domain, where a ./ or ../ entry
+// resolves, then the folder of each entry. The folder of the domain is in
+// another checkout when PATH_CLUSTERS points there. A framework addon that
+// lo serves from its own temporary copy of the files of the binary is in no
+// checkout, and is left out.
+func (e *Engine) readDirs(domain string, nodes []*node) []string {
+	dirs := []string{e.Paths.Clusters + "/" + domain}
+	lok8s := filepath.Clean(e.Paths.Lok8s) + string(filepath.Separator)
+	for _, n := range nodes {
+		if n.entry.Builtin && !strings.HasPrefix(n.entry.Dir, lok8s) {
+			continue
+		}
+		dirs = append(dirs, n.entry.Dir)
+	}
+	return dirs
 }
 
 // reportSubmodules prints the lines of res. A submodule that is not at the
@@ -145,7 +167,10 @@ func (e *Engine) reportSubmodules(stderr io.Writer, kind string, res submodules.
 		}
 	}
 	if stop {
-		return e.errorf("bootstrap: %d submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules", len(res.Off))
+		for _, l := range recoveryLines(res.Tops) {
+			ui.ErrorTo(stderr, "%s", l)
+		}
+		return e.errorf("bootstrap: %d submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules", len(res.Off))
 	}
 	why := "--allow-unpinned-submodules"
 	if kind == kindClusterDriver {
@@ -153,6 +178,24 @@ func (e *Engine) reportSubmodules(stderr io.Writer, kind string, res submodules.
 	}
 	ui.WarnTo(stderr, "bootstrap: lo renders these submodules as they are on disk (%s)", why)
 	return nil
+}
+
+// recoveryLines are the lines of a refusal that tell how to check out the
+// pinned commits (bash: in bootstrap::_check_submodules): one command for
+// the top of each checkout that holds a submodule that is off (the project
+// and a directory that the run reads can be in different checkouts, and an
+// update in one checkout does not reach the submodules of another), what
+// that command resets with the route that keeps such a change, and the
+// step for a staged gitlink.
+func recoveryLines(tops []string) []string {
+	lines := make([]string, 0, len(tops)+2)
+	for _, top := range tops {
+		lines = append(lines, "bootstrap: to check out the pinned commits, run: git -C "+shQuote(submodules.Printable(top))+" submodule update --init --recursive")
+	}
+	return append(lines,
+		"bootstrap: this command also resets each submodule that you moved on purpose. To keep such a move, run lo from a new worktree of the project instead: git worktree add <dir>, then git -C <dir> submodule update --init --recursive",
+		"bootstrap: for a staged gitlink, first run git restore --staged <path> in the repository that holds the gitlink",
+	)
 }
 
 // gitFailure is the text of a failed git call: "git exited <rc>", and the

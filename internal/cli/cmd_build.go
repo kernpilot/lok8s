@@ -105,7 +105,7 @@ func runBuild(ctx context.Context, paths *config.Paths, o buildOpts, stdout, std
 	// names each one that is not at the commit that the project pins, or
 	// has changes. The build never stops on it (the dev loop builds from
 	// the submodules as they are on purpose); `lo bootstrap` does.
-	warnSubmodules(ctx, newRunner(paths), paths.Base, stderr)
+	warnSubmodules(ctx, newRunner(paths), paths.Base, stderr, paths.Clusters+"/"+d)
 
 	// Ambient KUBECONFIG default, exactly what the argsh entrypoint
 	// exported before dispatching (lo main): spec metadata.name > --cluster
@@ -145,9 +145,12 @@ func runBuild(ctx context.Context, paths *config.Paths, o buildOpts, stdout, std
 // warnSubmodules is the check of the submodules of `lo build` (bash:
 // build::_warn_submodules): one [warn] line for all the submodules that are
 // not at their pinned commit or have changes, or one when git fails. No
-// line when there is nothing to check or nothing is off.
-func warnSubmodules(ctx context.Context, r execx.Runner, dir string, stderr io.Writer) {
-	res := submodules.Check(ctx, r, dir)
+// line when there is nothing to check or nothing is off. It reads the
+// checkout of the project directory dir, and the checkout of each also
+// directory: the folder of the domain, which is in another checkout when
+// PATH_CLUSTERS points there.
+func warnSubmodules(ctx context.Context, r execx.Runner, dir string, stderr io.Writer, also ...string) {
+	res := submodules.Check(ctx, r, dir, also...)
 	switch {
 	case ctx.Err() != nil, !res.Checked:
 	case res.GitRC != 0 && res.GitErr != "":

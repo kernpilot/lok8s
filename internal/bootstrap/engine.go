@@ -335,7 +335,7 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 	// valid, and before the dry run's boundary (which puts a refusing git
 	// first on the render's PATH), restore.d and anything that renders or
 	// writes. A state that the Preflight found gets no line again.
-	if _, err := e.checkSubmodules(ctx, stderr, kind, seen); err != nil {
+	if _, err := e.checkSubmodules(ctx, stderr, kind, domain, nodes, seen); err != nil {
 		return err
 	}
 

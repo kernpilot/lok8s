@@ -4071,9 +4071,11 @@ _submodules_project() {
   printf '%s\0' "1 .M N... 100644 100644 100644 ${h} ${h} values.yaml" > "${GITOUT}/lib2.status"
   printf '%s\0' "new.yaml" > "${GITOUT}/lib2.others"
   # The argv: -c core.fsmonitor=false -C <dir> --git-dir=<x> --work-tree=<y> <command> ...
+  # The checkout other and its submodule vendor/lib are for the test of
+  # another checkout.
   printf '%s\n' '#!/usr/bin/env bash' \
     'printf "%s\n" "$*" >> "${GIT_CALLS}"' \
-    'case "${4}" in */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
+    'case "${4}" in */other/vendor/lib) f=otherlib ;; */other) f=other ;; */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
     'c="${7}"; [[ "${7} ${8:-}" != "ls-files --others" ]] || c=others' \
     '[[ ! -f "${GITOUT}/${f}.${c}" ]] || cat "${GITOUT}/${f}.${c}"' > "${BATS_TEST_TMPDIR}/stubbin/git"
   chmod +x "${BATS_TEST_TMPDIR}/stubbin/git"
@@ -4106,10 +4108,77 @@ FULL_CHECK=12
   assert_failure 1
   assert_line "[error] bootstrap: submodule apps/lib2: uncommitted changes, untracked files"
   assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
-  assert_line "[error] bootstrap: 2 submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules"
+  assert_line "[error] bootstrap: to check out the pinned commits, run: git -C '$(cd -P "${PATH_BASE}" && pwd -P)' submodule update --init --recursive"
+  assert_line "[error] bootstrap: 2 submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
   [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
   run _git_calls
   assert_output "${FULL_CHECK}"
+}
+
+# The folder of the domain can be in another checkout (PATH_CLUSTERS points
+# there; here a repository in the project directory that is not a
+# submodule). A ./ or ../ entry resolves there, so the preflight and the
+# apply read that checkout too, and the command to check out the pinned
+# commits names its top. The Go twin is
+# TestTheCheckReadsTheCheckoutOfTheFolderOfTheDomain.
+@test "bootstrap::preflight and bootstrap::apply: the check reads the checkout of the folder of the domain" {
+  _submodules_project KubeOne testcni
+  _submodules_pinned
+  local other="${PATH_BASE}/other" top step want
+  mkdir -p "${other}/.git" "${other}/vendor/lib" "${other}/clusters"
+  printf 'gitdir: x\n' > "${other}/vendor/lib/.git"
+  printf '%s\0' "H 160000 $(printf 'a%.0s' {1..40}) 0"$'\t'"vendor/lib" > "${GITOUT}/other.ls-files"
+  printf '%s\n' "$(printf 'b%.0s' {1..40})" > "${GITOUT}/otherlib.rev-parse"
+  cp -R "${PATH_CLUSTERS}/test.lok8s.dev" "${other}/clusters/"
+  top="$(cd -P "${other}" && pwd -P)"
+  PATH_CLUSTERS="${other}/clusters" CLUSTER_YAML="${other}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  want="[error] bootstrap: submodule other/vendor/lib: not at the pinned commit
+[error] bootstrap: to check out the pinned commits, run: git -C '${top}' submodule update --init --recursive
+[error] bootstrap: this command also resets each submodule that you moved on purpose. To keep such a move, run lo from a new worktree of the project instead: git worktree add <dir>, then git -C <dir> submodule update --init --recursive
+[error] bootstrap: for a staged gitlink, first run git restore --staged <path> in the repository that holds the gitlink
+[error] bootstrap: 1 submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+  for step in preflight apply; do
+    : > "${GIT_CALLS}"
+    if [[ "${step}" == preflight ]]; then
+      run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+    else
+      run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+    fi
+    assert_failure 1
+    assert_output "${want}"
+    [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+    run _git_calls
+    assert_output "$(( FULL_CHECK + 2 + 5 ))"
+  done
+}
+
+# A ../ entry can name a folder in another checkout (here a repository in
+# the project directory that is not a submodule). The render reads that
+# folder, so the preflight and the apply read that checkout too. The Go
+# twin is TestTheCheckReadsTheCheckoutOfTheFolderOfAnEntry.
+@test "bootstrap::preflight and bootstrap::apply: the check reads the checkout of the folder of an entry" {
+  local other="${PATH_BASE}/other" step
+  _submodules_project KubeOne ../../other/app
+  _submodules_pinned
+  mkdir -p "${other}/.git" "${other}/vendor/lib" "${other}/app"
+  printf 'resources: []\n' > "${other}/app/kustomization.yaml"
+  printf 'gitdir: x\n' > "${other}/vendor/lib/.git"
+  printf '%s\0' "H 160000 $(printf 'a%.0s' {1..40}) 0"$'\t'"vendor/lib" > "${GITOUT}/other.ls-files"
+  printf '%s\n' "$(printf 'b%.0s' {1..40})" > "${GITOUT}/otherlib.rev-parse"
+  for step in preflight apply; do
+    : > "${GIT_CALLS}"
+    if [[ "${step}" == preflight ]]; then
+      run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+    else
+      run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+    fi
+    assert_failure 1
+    assert_line --index 0 "[error] bootstrap: submodule other/vendor/lib: not at the pinned commit"
+    assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '$(cd -P "${other}" && pwd -P)' submodule update --init --recursive"
+    [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+    run _git_calls
+    assert_output "$(( FULL_CHECK + 2 + 5 ))"
+  done
 }
 
 # A refusal of a dry run is the dry run's error rc 2: never 0 ("unchanged")

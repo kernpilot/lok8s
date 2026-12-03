@@ -82,7 +82,7 @@ main::build() {
   # names each one that is not at the commit that the project pins, or has
   # changes. The build never stops on it (the dev loop builds from the
   # submodules as they are on purpose); `lo bootstrap` does.
-  build::_warn_submodules
+  build::_warn_submodules "${PATH_CLUSTERS}/${domain}"
 
   _resolve_kubeconfig_for_domain || return 1
   # --keys-only: the render goes to stdout with the values of every Secret
@@ -99,14 +99,17 @@ main::build() {
     build::artifacts "${domain}"
 }
 
-# build::_warn_submodules
+# build::_warn_submodules [<dir>...]
 # The check of the submodules of `lo build` (the Go twin: warnSubmodules in
 # internal/cli/cmd_build.go; utils/submodules.sh): one [warn] line for all the
 # submodules that are not at their pinned commit or have changes, or one when
-# git fails. No line when there is nothing to check or nothing is off.
+# git fails. No line when there is nothing to check or nothing is off. It
+# reads the checkout of the project, and the checkout of each <dir>: the
+# folder of the domain, which is in another checkout when PATH_CLUSTERS
+# points there.
 build::_warn_submodules() {
   local _o _s=""
-  submodules::check "${PATH_BASE}"
+  submodules::check "${PATH_BASE}" "$@"
   (( _SUBMODULES_CHECKED )) || return 0
   if (( _SUBMODULES_GIT_RC != 0 )); then
     warn "lo build: lo cannot check the submodules (git exited ${_SUBMODULES_GIT_RC}${_SUBMODULES_GIT_ERR:+: ${_SUBMODULES_GIT_ERR}})"

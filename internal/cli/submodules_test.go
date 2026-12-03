@@ -225,6 +225,41 @@ func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
 			}
 		})
 	}
+	// The folder of the domain in another checkout (PATH_CLUSTERS points
+	// there): the build renders it, so its submodule that is off counts.
+	t.Run("a domain folder in another checkout", func(t *testing.T) {
+		other, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, filepath.Join(other, "vendor", "lib", ".git"), "gitdir: x\n")
+		if err := os.MkdirAll(filepath.Join(other, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		domain := filepath.Join(other, "clusters", "a")
+		if err := os.MkdirAll(domain, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rel, err := filepath.Rel(base, filepath.Join(other, "vendor", "lib"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		inProject := answerGit(base, nil, links)
+		inOther := answerGit(other, []string{"1 .M SC.. 160000 160000 160000 " + fakeOID + " " + fakeOID + " vendor/lib"},
+			[]string{"H 160000 " + fakeOID + " 0\tvendor/lib"})
+		r := &scriptRunner{handler: func(c execx.Cmd) error {
+			if i := slices.Index(c.Args, "-C"); i >= 0 && i+1 < len(c.Args) && (c.Args[i+1] == other || strings.HasPrefix(c.Args[i+1], other+"/")) {
+				return inOther(c)
+			}
+			return inProject(c)
+		}}
+		var stderr bytes.Buffer
+		warnSubmodules(t.Context(), r, p.Base, &stderr, domain)
+		want := "[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: " + rel + " (not at the pinned commit)\n"
+		if stderr.String() != want || len(r.calls) != 2*checkCalls(1) {
+			t.Errorf("stderr = %q after %d git calls, want %q after %d", stderr.String(), len(r.calls), want, 2*checkCalls(1))
+		}
+	})
 	t.Run("a cancelled build", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
@@ -250,6 +285,46 @@ func TestRunBuildWarnsForTheSubmodulesThatAreOff(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	_ = runBuild(t.Context(), p, buildOpts{domainFlag: "nope.dev"}, &stdout, &stderr)
 	want := "lo build: domain nope.dev\n[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit)\n"
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr:\n%s\nwant it to hold:\n%s", stderr.String(), want)
+	}
+}
+
+// runBuild also reads the checkout of the folder of the domain: with
+// PATH_CLUSTERS in another checkout, a submodule of that checkout that is
+// off gets the warning, also when the checkout of the project is at its
+// pins.
+func TestRunBuildReadsTheCheckoutOfTheFolderOfTheDomain(t *testing.T) {
+	p, r, _ := orchestrateProject(t)
+	t.Setenv("KUBECONFIG", "") // runBuild sets it
+	base := gitCheckout(t, p)
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(other, "vendor", "lib", ".git"), "gitdir: x\n")
+	for _, d := range []string{".git", filepath.Join("clusters", "nope.dev")} {
+		if err := os.MkdirAll(filepath.Join(other, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.Clusters = filepath.Join(other, "clusters")
+	rel, err := filepath.Rel(base, filepath.Join(other, "vendor", "lib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inProject := answerGit(base, nil, []string{libLink})
+	inOther := answerGit(other, []string{"1 .M SC.. 160000 160000 160000 " + fakeOID + " " + fakeOID + " vendor/lib"},
+		[]string{"H 160000 " + fakeOID + " 0\tvendor/lib"})
+	r.handler = func(c execx.Cmd) error {
+		if i := slices.Index(c.Args, "-C"); i >= 0 && i+1 < len(c.Args) && (c.Args[i+1] == other || strings.HasPrefix(c.Args[i+1], other+"/")) {
+			return inOther(c)
+		}
+		return inProject(c)
+	}
+	var stdout, stderr bytes.Buffer
+	_ = runBuild(t.Context(), p, buildOpts{domainFlag: "nope.dev"}, &stdout, &stderr)
+	want := "lo build: domain nope.dev\n[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: " + rel + " (not at the pinned commit)\n"
 	if !strings.Contains(stderr.String(), want) {
 		t.Errorf("stderr:\n%s\nwant it to hold:\n%s", stderr.String(), want)
 	}
