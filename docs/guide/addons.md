@@ -51,7 +51,7 @@ entry does not set and no other manager owns (`--skip-client-side-owned`
 leaves these objects out; see [Deployment](./deployment.md)),
 `(Helm hooks: N re-created, M left out)` when the entry has Helm hooks
 that the real run creates again or leaves out (see [Helm
-hooks](#helm-hooks)),
+hooks](#helm-hooks); not on `rendered`),
 `(non-repeatable)` when the render generated or updated secret
 material that the store does not hold, or read such material that an
 earlier entry of the run generated, and `(partial: KRM function skipped)`
@@ -130,58 +130,83 @@ separated by commas, each event trimmed and in lower case.
   the hook out of the apply. lo never runs these events, so a `pre-delete`
   Job does not run at a bootstrap.
 
+lo creates a hook again only when it is one of these kinds, in any case
+of the letters: `Pod`, `ServiceAccount`, `ConfigMap` and `Secret` (the
+core group), `Job` (`batch`), and `Role`, `RoleBinding`, `ClusterRole` and
+`ClusterRoleBinding` (`rbac.authorization.k8s.io`). lo never deletes an
+object of another kind, for example a CustomResourceDefinition, a
+Namespace, a PersistentVolumeClaim, a PersistentVolume, a StatefulSet, or
+a `Job` of another group. A hook of such a kind is applied in place, with a
+`[warn]` line. The delete uses the propagation policy `Background`: the
+garbage collector deletes the dependents of the copy, for example the Pods
+of a Job. A hook ServiceAccount is deleted too: a pod that runs with it can
+get 401 answers from the API server until the kubelet renews its token.
+
 Before the apply of an entry with a hook to create again, lo does these
 steps. Each kubectl call runs with `KUBERC=off`.
 
-1. It reads the API of the hook (`kubectl get --raw /api/v1` or
+1. It reads the field managers of the live objects of the entry (see
+   [Deployment](./deployment.md)). With `--skip-client-side-owned`, an
+   object that a client-side writer owns is left out of the apply, and lo
+   does not delete its live copy. If this read fails with
+   `--skip-client-side-owned`, the entry fails before the first delete.
+2. It reads the API of the hook (`kubectl get --raw /api/v1` or
    `/apis/<group>/<version>`) and finds its kind there. If the server does
    not serve the kind at any version, no live copy can exist. If the server
    serves the kind at another version only, the entry fails: lo cannot
-   tell if a live copy exists.
-2. It reads the live copies: their names, `uid` and `resourceVersion`, and
+   tell if a live copy exists. An answer of another shape (for example `{}`)
+   makes the entry fail.
+3. It reads the live copies: their names, `uid` and `resourceVersion`, and
    if they have the annotation `helm.sh/hook`. lo reads no value.
-3. It checks each live copy. A copy that lo did not ask for makes the entry
+4. It checks each live copy. A copy that lo did not ask for makes the entry
    fail. A live object with the same name and without the annotation stays,
-   and a `[warn]` line names it.
-4. It deletes each copy with the annotation
+   and a `[warn]` line names it. lo checks the kind again, as the API server
+   gives it: a copy of a kind that lo does not delete makes the entry fail.
+   lo checks all copies before the first delete.
+5. It deletes each copy with the annotation
    (`kubectl delete --raw <path> -f -`). The delete has the preconditions
    `uid` and `resourceVersion` of the read. If the object changed after the
    read, the API server refuses the delete (409 Conflict), and the entry
-   fails.
-5. It waits until the copies are gone (`kubectl wait --for=delete`, 120
-   seconds).
+   fails. If the copy is gone at the delete (404 NotFound, for example the
+   TTL of a Job deleted it), lo goes on.
+6. It waits until the copies are gone (`kubectl wait --for=delete`, 120
+   seconds). The wait finds a copy by its name, not by its `uid`: if
+   another client creates the object again after the delete, the wait runs
+   to its timeout and the entry fails.
 
 If a step fails, the entry fails before its apply, and lo does not show
 the kubectl message. This includes a read that fails for a missing CRD or
-for a webhook.
-
-lo never deletes a CustomResourceDefinition, a Namespace, a
-PersistentVolumeClaim or a PersistentVolume, in any case of the letters. A
-hook of such a kind is applied in place, with a `[warn]` line. The delete
-checks the kind again, as the API server gives it. A hook ServiceAccount
-is deleted too: a pod that runs with it can get 401 answers from the API
-server until the kubelet renews its token.
+for a webhook. If the entry fails after a delete (at a later delete, the
+wait or the apply), an `[error]` line names each copy that is gone: run
+the entry again to create them. After a cancel (INT, TERM or HUP), lo
+sends no more deletes. A delete that started before the cancel can still
+end on the server.
 
 lo does not apply an entry with hooks when its render holds one of these:
 
-- a List (an object with the key `items`) with a hook on the List or on an
-  item;
+- a List (an object with the key `items`), with or without a hook on the
+  List or on an item;
 - a value of `helm.sh/hook` with a character that is not ASCII;
-- two objects with the same group, kind, namespace and name.
+- two objects with the same group, kind (in any case of the letters) and
+  name, in the same namespace, or with no namespace on one of the two. lo
+  does not read the default namespace of the kubeconfig, so an object with
+  no namespace can be the same object as one with a namespace.
 
-A render that lo cannot read is applied as before, unless it holds the
-text `helm.sh/hook`.
+The check runs before any call to the cluster. A render that lo cannot read
+is applied as before, unless it holds the text `helm.sh/hook`.
 
 lo does not keep the order of the hooks. It ignores
 `helm.sh/hook-weight` and applies the hooks together with the other
 objects of the entry. For an entry with such hooks, a real run prints
-`bootstrap: <entry>: Helm hooks: N re-created, M left out`. A dry run reads
-and deletes nothing for the hooks: it diffs the entry without these hooks
-and adds the same counts to the line of the entry. A dry run cannot see a
+`bootstrap: <entry>: Helm hooks: N re-created, M left out` after the apply
+worked. A dry run reads and deletes nothing for the hooks: it diffs the
+entry without these hooks and adds the same counts to the line of the
+entry, but not to a line `rendered` (`--no-diff`). A dry run cannot see a
 live object without the annotation, which the real run applies in place.
 Thus an entry with a hook to create again is `inconclusive (Helm hooks not
-diffed)` when the diff finds no change. For an entry without hooks, lo
-reads nothing more and prints no line.
+diffed)` when the diff finds no change. The counts of a dry run do not
+apply `--skip-client-side-owned` to the hooks. For an entry without hooks,
+lo reads nothing more and prints no line.
 
 ## Addon resolution
 

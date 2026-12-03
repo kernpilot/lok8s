@@ -31,13 +31,13 @@ var raceRe = regexp.MustCompile(`ensure CRDs are installed first|failed calling 
 // envsubst), the kapply apply, the immutable/terminating fail-fast, the
 // CRD/webhook race-retry (the 6-retry class), and — only when job.Wait
 // is non-empty — the post-apply WaitReady. Returns 0 on success, 1 on an
-// unrecoverable render/apply error. Before the apply, lo deletes the live
-// copies of the Helm hooks that it creates again, and leaves out the hooks
-// that it never runs (helmhooks.go). Then the check of the
-// field managers (clientside.go) names each live object whose fields a
-// client-side writer owns, or leaves it out (--skip-client-side-owned);
-// after an apply that worked, it names the labels and annotations that the
-// apply dropped.
+// unrecoverable render/apply error. Before the apply, lo leaves out the
+// Helm hooks that it never runs (helmhooks.go), and the check of the field
+// managers (clientside.go) names each live object whose fields a
+// client-side writer owns, or leaves it out (--skip-client-side-owned).
+// Then lo deletes the live copies of the Helm hooks that it creates again
+// and that the check did not leave out. After an apply that worked, the
+// check names the labels and annotations that the apply dropped.
 //
 // The bash MUST-run-in-a-subshell rule (KAPPLY_LAST_OUTPUT isolation across
 // concurrent jobs) maps to the Applier being function-local here: each
@@ -88,17 +88,22 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	if !ok {
 		return 1
 	}
-	if len(plan.recreate)+len(plan.leftOut) > 0 {
-		fmt.Fprintln(stderr, hookCountsText(job.Name, plan))
-	}
-	if !e.recreateHooks(ctx, stderr, job.Name, job.Kubeconfig, rendered, plan) {
-		return 1
+	// counts prints the line of the counts of the hooks: only when the
+	// entry did not fail, after the apply.
+	counts := func() {
+		if len(plan.recreate)+len(plan.leftOut) > 0 {
+			fmt.Fprintln(stderr, hookCountsText(job.Name, plan))
+		}
 	}
 	if len(plan.leftOut) > 0 && strings.TrimSpace(plan.manifest) == "" {
+		counts()
 		ui.DebugTo(stderr, "bootstrap: %s: nothing is left to apply", job.Name)
 		return e.waitAsked(ctx, job, applier, plan.manifest, kcFlags, stderr)
 	}
 
+	// The check of the field managers runs before the first delete of a
+	// hook: --skip-client-side-owned takes an object of a client-side
+	// writer out of the apply, and lo then deletes no live copy of it.
 	csa, ok := e.clientSideBefore(ctx, stderr, job.Name, job.Kubeconfig, plan.manifest)
 	if !ok {
 		return 1
@@ -106,8 +111,22 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	if csa.readFailed != 0 {
 		ui.WarnTo(stderr, "%s", csaReadFailedText(job.Name, csa.readFailed))
 	}
+	plan.recreate = slices.DeleteFunc(plan.recreate, func(l string) bool { return slices.Contains(csa.dropped, l) })
+	gone, ok := e.recreateHooks(ctx, stderr, job.Name, job.Kubeconfig, rendered, plan)
+	// fail ends an entry that fails after live copies of its hooks are
+	// gone: the [error] line names them.
+	fail := func() int {
+		if len(gone) > 0 {
+			ui.ErrorTo(stderr, "%s", hookGoneText(job.Name, gone))
+		}
+		return 1
+	}
+	if !ok {
+		return fail()
+	}
 	manifest := csa.manifest
 	if strings.TrimSpace(manifest) == "" {
+		counts()
 		ui.DebugTo(stderr, "bootstrap: %s: nothing is left to apply", job.Name)
 		return e.waitAsked(ctx, job, applier, plan.manifest, kcFlags, stderr)
 	}
@@ -124,7 +143,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	// wall.
 	if rc != 0 && (kapply.ImmutableRe.MatchString(out) || kapply.TerminatingRe.MatchString(out)) {
 		ui.ErrorTo(stderr, "bootstrap: %s has objects blocked by an immutable/terminating conflict — see above (try: lo up --force-recreate)", job.Name)
-		return 1
+		return fail()
 	}
 
 	// Generic apply failure: non-zero and the output matches NEITHER an
@@ -133,7 +152,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	// "succeeding".
 	if rc != 0 && !raceRe.MatchString(out) {
 		ui.ErrorTo(stderr, "bootstrap: %s apply failed (rc=%d) — see above", job.Name, rc)
-		return 1
+		return fail()
 	}
 
 	if raceRe.MatchString(out) {
@@ -164,7 +183,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 				break
 			}
 			if e.sleep(ctx, time.Duration(delay)*time.Second) != nil {
-				return 1
+				return fail()
 			}
 			if delay < 15 {
 				delay += 3
@@ -172,10 +191,11 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 		}
 		if retryRC != 0 || raceRe.MatchString(out) {
 			ui.ErrorTo(stderr, "bootstrap: %s still failing after %d retries — CRDs/webhook not ready (see above)", job.Name, maxRetries)
-			return 1
+			return fail()
 		}
 	}
 
+	counts()
 	e.clientSideAfter(ctx, stderr, job.Name, job.Kubeconfig, csa)
 	return e.waitAsked(ctx, job, applier, plan.manifest, kcFlags, stderr)
 }

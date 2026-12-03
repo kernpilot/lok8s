@@ -358,7 +358,8 @@ func (e *Engine) runDryRun(ctx context.Context, nodes []*node, base Job, restore
 // listed on their own lines), `(client-side owned: N)` or `(client-side
 // owned, left out: N)` (live objects whose fields a client-side writer
 // owns, named on [warn] lines), `(Helm hooks: N re-created, M left out)`
-// (the hooks that the diff leaves out, helmhooks.go), `(non-repeatable)`
+// (the hooks that the diff leaves out, helmhooks.go; not on "rendered"),
+// `(non-repeatable)`
 // (the render generated
 // secret material), `(partial: KRM function skipped)` or `(partial: a
 // reference outside the project was not inspected)`.
@@ -391,7 +392,9 @@ func (r dryResult) render(s ui.Style) string {
 	case r.clientSide > 0:
 		word += fmt.Sprintf(" (client-side owned: %d)", r.clientSide)
 	}
-	if r.hooksRecreated+r.hooksLeftOut > 0 {
+	// No mark on "rendered" (--no-diff): a gate that renders each entry
+	// reads that word alone.
+	if r.hooksRecreated+r.hooksLeftOut > 0 && r.status != dryRendered {
 		word += fmt.Sprintf(" (Helm hooks: %d re-created, %d left out)", r.hooksRecreated, r.hooksLeftOut)
 	}
 	if r.nonRepeatable {
@@ -545,17 +548,15 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 // objectLabel names a rendered object: `<apiVersion> <kind> <namespace>/<name>`,
 // or `<apiVersion> <kind> <name>` for a cluster-scoped one (bash:
 // bootstrap::_nd_objects prints the same).
+// The metadata is read with mapField: a key that is not a string (1: x)
+// does not hide the name, as for scanHooks and the bash twin.
 func objectLabel(doc map[string]any) string {
-	str := func(v any) string {
-		s, _ := v.(string)
-		return s
-	}
-	meta, _ := doc["metadata"].(map[string]any)
-	name, ns := str(meta["name"]), str(meta["namespace"])
+	meta, _ := mapField(doc, "metadata")
+	name, ns := stringField(meta, "name"), stringField(meta, "namespace")
 	if ns != "" {
 		name = ns + "/" + name
 	}
-	return str(doc["apiVersion"]) + " " + str(doc["kind"]) + " " + name
+	return stringField(doc, "apiVersion") + " " + stringField(doc, "kind") + " " + name
 }
 
 // splitObjects decodes a rendered YAML stream into its objects, in order,

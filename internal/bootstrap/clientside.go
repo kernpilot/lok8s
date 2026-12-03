@@ -509,6 +509,9 @@ type csaCheck struct {
 	objects []clientSideObject
 	// leftOut is the count of the objects left out.
 	leftOut int
+	// dropped are the labels of these objects (objectLabel): lo deletes
+	// no live copy of a Helm hook among them.
+	dropped []string
 	// readFailed is the exit code of a read that failed (0: it worked).
 	readFailed int
 }
@@ -573,7 +576,7 @@ func (e *Engine) clientSideBefore(ctx context.Context, stderr io.Writer, entry, 
 			ui.ErrorTo(stderr, "bootstrap: %s: cannot take the objects of a client-side writer out of the manifest", entry)
 			return c, false
 		}
-		c.manifest, c.leftOut = rest, len(drop)
+		c.manifest, c.leftOut, c.dropped = rest, len(drop), drop
 	}
 	return c, true
 }
