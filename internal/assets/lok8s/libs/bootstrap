@@ -2127,6 +2127,9 @@ bootstrap::_hooks_dry_failed() {
 # run checked. Each document of the hook path keeps its final line breaks
 # (a sentinel): a last value in a block with the indicator |+ keeps its
 # value in the dry run as in the apply.
+# Before step 1, an object of <apply> with a key that is not a scalar
+# (kapply::non_scalar_key) fails the entry: the heal cannot know which
+# object it is.
 # Returns 1 when a dry run fails: lo printed the [error] line and deletes
 # nothing. In a worker of the scheduler, a private dir of the scheduler
 # (_BS_SCHED_DIR) that is gone is a cancel: it returns 1 with no line and
@@ -2137,6 +2140,14 @@ bootstrap::_hooks_dry_run() {
   local _entry="${1}" _kc="${2}" _labels _other _i _doc
   local -a _dry_replace_objs=() _dry_replace_docs=()
   [[ -z "${_BS_SCHED_DIR:-}" || -d "${_BS_SCHED_DIR}" ]] || return 1
+  # The heal of the apply reads the identity of each object of <apply>
+  # (kapply::heal_scope). A key that is not a scalar hides it: yq and
+  # kubectl can read another object than the heal. The line holds no
+  # "field is immutable", so the scheduler does not park the entry.
+  if kapply::non_scalar_key "${3}"; then
+    error "bootstrap: ${_entry}: an object of the entry has a key that is an alias, a map or a list, so lo cannot know which object the heal of the apply recreates; lo deletes no live copy of a Helm hook and does not apply the entry"
+    return 1
+  fi
   if ! _labels="$(printf '%s\n' "${_dlabels[@]}" | jq -s -c . 2>/dev/null)" \
     || ! _other="$(bootstrap::_without_labels "${3}" "${_labels}" && printf .)"; then
     error "bootstrap: ${_entry}: cannot take the Helm hooks out of the manifest"
@@ -3104,10 +3115,13 @@ bootstrap::_dry_run_one() {
   fi
   # The entry renders TWICE: an object whose content differs between the
   # two renders is regenerated on every apply (Cilium's CA and TLS Secrets).
-  local rendered second _render_rc=0
-  rendered=$(addons::render "${addon_dir}" "${kind}" "${provider_name}" "${inline_values}" "${env_lines}") || _render_rc=$?
+  # Both renders keep their exact bytes (a sentinel), as the apply reads
+  # the render (bootstrap::_apply_one): a last value in a block with the
+  # indicator |+ keeps its final line breaks also at the end of the render.
+  local rendered second _exact _render_rc=0
+  _exact=$(addons::render "${addon_dir}" "${kind}" "${provider_name}" "${inline_values}" "${env_lines}" && printf .) || _render_rc=$?
   if (( _render_rc == 0 )); then
-    second=$(addons::render "${addon_dir}" "${kind}" "${provider_name}" "${inline_values}" "${env_lines}") || _render_rc=$?
+    second=$(addons::render "${addon_dir}" "${kind}" "${provider_name}" "${inline_values}" "${env_lines}" && printf .) || _render_rc=$?
   fi
   local _m _non_repeatable=0 _chart_refused=0
   while IFS= read -r _m; do
@@ -3133,19 +3147,24 @@ bootstrap::_dry_run_one() {
     echo "error${_tail}"
     return 0
   fi
+  _exact="${_exact%.}" second="${second%.}"
+  # rendered: the render with its final line breaks cut, as a command
+  # substitution cuts them, for the file of --render-dir and the hook plan
+  # (the Go twin: the render with one trailing newline).
+  rendered="${_exact%"${_exact##*[!$'\n']}"}"
   local -a _nd=()
   local _ndout
-  if ! _ndout="$(bootstrap::_nd_objects "${rendered}" "${second}")"; then
+  if ! _ndout="$(bootstrap::_nd_objects "${_exact}" "${second}")"; then
     error "bootstrap: ${addon_name}: cannot compare the two renders"
     echo "error${_tail}"
     return 0
   fi
   [[ -z "${_ndout}" ]] || mapfile -t _nd <<< "${_ndout}"
-  # The diff input holds the bytes that kubectl diff gets: the render with
-  # one line break at its end, as the Go twin. The filters below keep the
-  # final line breaks of each document (a sentinel): a last value in a
+  # The diff input holds the bytes that kubectl diff gets: the exact
+  # render, as the apply sends it and as the Go twin. The filters below keep
+  # the final line breaks of each document (a sentinel): a last value in a
   # block with the indicator |+ keeps its value.
-  local _diff_input="${rendered}"$'\n' _without=""
+  local _diff_input="${_exact}" _without=""
   if (( ${bootstrap_ignore_nondet:-0} )) && (( ${#_nd[@]} > 0 )); then
     # A failed pass can leave an empty diff input, which would read as
     # unchanged: the entry is an error (the Go twin returns an error too).

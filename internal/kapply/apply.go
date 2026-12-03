@@ -33,6 +33,7 @@ package kapply
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -477,14 +478,60 @@ func NewHealScope(manifests ...string) HealScope {
 	return s
 }
 
+// NonScalarKey reports whether a document of manifest has a key that is
+// not a scalar (plainKeys), or whether manifest does not parse. bash:
+// kapply::non_scalar_key.
+func NonScalarKey(manifest string) bool {
+	dec := yaml.NewDecoder(strings.NewReader(manifest))
+	for {
+		var n yaml.Node
+		if err := dec.Decode(&n); err != nil {
+			return !errors.Is(err, io.EOF)
+		}
+		if !plainKeys(&n) {
+			return true
+		}
+	}
+}
+
+// plainKeys reports whether each key of each map in n is a scalar: not an
+// alias, a map or a list. It does not follow an alias: the node of an
+// anchor is in n once, where the anchor is. yqsem.LookupMerged (and a path
+// read of yq) matches an alias key by the name of its anchor, and kubectl
+// reads it by its value, so lo cannot know which object such a document
+// is. bash: _KAPPLY_NON_SCALAR_KEY_YQ.
+func plainKeys(n *yaml.Node) bool {
+	if n == nil {
+		return true
+	}
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Kind != yaml.ScalarNode {
+				return false
+			}
+		}
+	}
+	// An alias node has no Content: the walk does not follow it.
+	for _, c := range n.Content {
+		if !plainKeys(c) {
+			return false
+		}
+	}
+	return true
+}
+
 // healKey returns the HealKey of the document n. It reads aliases and
 // merge keys (<<) the way yq reads a path with
 // --yaml-fix-merge-anchor-to-spec (yqsem.LookupMerged). A part that is
 // missing or null is "". It returns false (lo cannot use the key) when the
-// document or its metadata is not a map, when a merge key of the metadata
-// or on a path is not valid, or when a part is not a string: two objects
-// then cannot share one key because lo read a part as "".
+// document has a key that is not a scalar (plainKeys), when the document
+// or its metadata is not a map, when a merge key of the metadata or on a
+// path is not valid, or when a part is not a string: two objects then
+// cannot share one key because lo read a part as "".
 func healKey(n *yaml.Node) (HealKey, bool) {
+	if !plainKeys(n) {
+		return HealKey{}, false
+	}
 	root := yqsem.Deref(n)
 	if root == nil || root.Kind != yaml.MappingNode {
 		return HealKey{}, false

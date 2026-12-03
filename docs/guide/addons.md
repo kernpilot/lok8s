@@ -214,9 +214,15 @@ steps. Each kubectl call runs with `KUBERC=off`.
      kind, namespace and name). An object with the same kind and name in
      another namespace stays. When an error of the apply names no such
      object, the heal recreates nothing for it, a `[warn]` line says so,
-     and the entry fails. lo reads an alias and a merge key (`<<`) in these
-     four fields. An object whose `metadata` is not a map, or with a value
-     that is not a string in one of these fields, is never in this scope.
+     and the entry fails. lo reads an alias value and a merge key (`<<`) in
+     these four fields. An object whose `metadata` is not a map, or with a
+     value that is not a string in one of these fields, is never in this
+     scope. An object of the entry with a key that is an alias, a map or a
+     list, at any level, makes the entry fail before the first delete: yq
+     reads an alias key by the name of its anchor, and kubectl by its
+     value. For example, with `labels: {key: &namespace generateName}`,
+     the key `*namespace : a` is `namespace` for yq and `generateName` for
+     kubectl.
 
      The error of the apply names the kind and the name of the object, with
      no namespace. lo does not compare the group of the error: an error of
@@ -286,6 +292,12 @@ steps. Each kubectl call runs with `KUBERC=off`.
    after the read of the field managers (step 1) is lost when the heal
    recreates the object.
 
+   The heal sends each object that it recreates as lo writes the YAML
+   again, not with the bytes of the render. Comments, the layout, the
+   document markers (`---`) and CRLF line ends can change. The values stay
+   the same: an anchor, the value of an alias, and the text of a block
+   with the indicator `|+`.
+
    The server can also change between the dry run and the apply.
 6. It deletes each copy with the annotation
    (`kubectl delete --raw <path> -f -`). Before each delete, lo prints a
@@ -321,6 +333,15 @@ create the copies. After a cancel (INT,
 TERM or HUP), lo sends no more deletes. A delete that started before the
 cancel can still end on the server. The `[error]` line can be missing
 after a cancel: the line of each delete names the copies.
+
+The deletes and the apply are not one transaction. If a later delete
+fails, a cancel stops the entry, or the wait runs to its timeout, a hook
+copy that lo deleted first stays deleted. lo does not create it again in
+that run. Until the entry runs again, the cluster has no copy of that
+hook: for example, a hook Job does not run, and a new Pod that uses a hook
+ServiceAccount cannot start. Read the `[error]` line (or, after a cancel,
+the line of each delete), then run the entry again: its apply creates
+the copies again.
 
 lo does not apply an entry with hooks when its render holds one of these:
 

@@ -487,13 +487,17 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 		ui.ErrorTo(stderr, "bootstrap: %s: cannot compare the two renders: %v", job.Name, err)
 		return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
 	}
-	// One trailing newline, like the bash `printf '%s\n' "${rendered}"`
-	// of a command substitution: the files must match byte for byte.
-	rendered = strings.TrimRight(rendered, "\n") + "\n"
+	// The diff input holds the exact bytes of the render, as the apply
+	// sends them (applyOne): a last value in a block with the indicator |+
+	// keeps its final line breaks also at the end of the render. The file
+	// of --render-dir gets the render with one trailing newline, like the
+	// bash `printf '%s\n' "${rendered}"` of a command substitution: the
+	// files must match byte for byte.
 	diffInput := rendered
+	rendered = strings.TrimRight(rendered, "\n") + "\n"
 	var without []string
 	if e.Options.IgnoreNondeterministic && len(nondeterministic) > 0 {
-		if diffInput, err = withoutObjects(rendered, nondeterministic); err != nil {
+		if diffInput, err = withoutObjects(diffInput, nondeterministic); err != nil {
 			ui.ErrorTo(stderr, "bootstrap: %s: %v", job.Name, err)
 			return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
 		}

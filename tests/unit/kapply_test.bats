@@ -140,6 +140,11 @@ Error from server (Invalid): Deployment.apps \"web\" is invalid: spec.selector: 
   assert_output 1
 }
 
+# The ConfigMap b/c with the id k and the alias key *namespace: a path read
+# of yq reads its namespace as a, explode and kubectl read the key as
+# generateName. The Go twin: aliasKeyDoc.
+ALIAS_KEY_DOC=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\n  labels: {id: k, key: &namespace generateName}\n  *namespace : a\nimmutable: true\n'
+
 # _hs_doc <id> <apiVersion> <kind> <metadata lines>: a manifest object with
 # the label id (the test finds the object in replace.stdin by it). The Go
 # twin: healScopeDoc.
@@ -161,19 +166,22 @@ _hs_err() {
 # reads an alias and a merge key (<<) of the namespace, and an object with a
 # part that is not a string has no identity: a scope with the "" of that
 # part does not hold it. The recreated copy keeps an anchor of the metadata
-# that the data uses. When the scope holds no object with the kind and
+# that the data uses. An object with an alias key (ALIAS_KEY_DOC) has no
+# identity: yq reads its namespace as a, kubectl as b, and the heal
+# recreates it for no scope. When the scope holds no object with the kind and
 # the name, a fixed line says so. With no --heal-only, each object with the
 # kind and the name, as before. The Go twin:
 # TestImmutableHealScopeRecreatesOnlyTheScope.
 @test "kapply: --heal-only recreates only the objects of the scope" {
   local line='[warn] kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it'
-  local two gw cluster alias merged notstr scope_a scope_b own cm c name m out scope want unchecked got
+  local two gw cluster alias merged notstr aliaskey scope_a scope_b own cm c name m out scope want unchecked got
   two="$(_hs_doc a v1 ConfigMap $'  name: c\n  namespace: a\n')"$'\n---\n'"$(_hs_doc b v1 ConfigMap $'  name: c\n  namespace: b\n')"$'\n'
   gw="$(_hs_doc g1 gateway.networking.k8s.io/v1 Gateway $'  name: c\n  namespace: n\n')"$'\n---\n'"$(_hs_doc g2 networking.istio.io/v1 Gateway $'  name: c\n  namespace: n\n')"$'\n'
   cluster="$(_hs_doc cl example.com/v1 Thing $'  name: c\n')"$'\n---\n'"$(_hs_doc ns example.com/v1 Thing $'  name: c\n  namespace: a\n')"$'\n'
   alias="$(_hs_doc a v1 ConfigMap $'  name: c\n  namespace: a\n')"$'\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels: {id: &n b}\n  name: c\n  namespace: *n\ndata: {x: *n}\nimmutable: true\n'
   merged="$(_hs_doc m v1 ConfigMap $'  name: c\n  <<: {namespace: b}\n')"$'\n---\n'"$(_hs_doc d v1 ConfigMap $'  name: c\n')"$'\n'
   notstr="$(_hs_doc i v1 ConfigMap $'  name: c\n  namespace: 7\n')"$'\n'
+  aliaskey="$(_hs_doc a v1 ConfigMap $'  name: c\n  namespace: a\n')"$'\n---\n'"${ALIAS_KEY_DOC}"
   scope_a="$(kapply::heal_scope $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n')"
   [[ "${scope_a}" == '["[\"v1\",\"ConfigMap\",\"a\",\"c\"]"]' ]] || fail "heal_scope: ${scope_a}"
   scope_b="$(kapply::heal_scope $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\n')"
@@ -187,7 +195,8 @@ _hs_err() {
     'a kind in another case|two|ConfigMap|["[\"v1\",\"configmap\",\"a\",\"c\"]"]||1' \
     'cluster-scoped beside namespaced|cluster|Thing.example.com|["[\"example.com/v1\",\"Thing\",\"\",\"c\"]"]|cl|0' \
     "an alias namespace|alias|ConfigMap|${scope_b}|b|0" "a merged namespace|merged|ConfigMap|${cm}|d|0" \
-    "a namespace that is not a string|notstr|ConfigMap|${cm}||1" "its own scope|notstr|ConfigMap|${own}||1"; do
+    "a namespace that is not a string|notstr|ConfigMap|${cm}||1" "its own scope|notstr|ConfigMap|${own}||1" \
+    "an alias key, the scope of a/c|aliaskey|ConfigMap|${scope_a}|a|0" "an alias key, the scope of b/c|aliaskey|ConfigMap|${scope_b}||1"; do
     IFS='|' read -r name m out scope want unchecked <<< "${c}"
     export APPLY_OUT; APPLY_OUT="$(_hs_err "${out}")"
     : > "${KLOG}"; rm -f "${BATS_TEST_TMPDIR}/replace.stdin"
@@ -206,8 +215,9 @@ _hs_err() {
 # scope reads an alias (of the namespace or of the kind) and a merge key
 # (<<) the way the Go twin does, a
 # key of the map wins over a merged one, a missing or null part is "", and
-# a document whose metadata is not a map, or with a part that is not a
-# string, is not in the scope.
+# a document whose metadata is not a map, with a part that is not a
+# string, or with a key that is not a scalar (in the metadata or not), is
+# not in the scope.
 @test "kapply: heal_scope keys each object as the Go twin does" {
   local docs got
   docs=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n'
@@ -226,10 +236,30 @@ _hs_err() {
   docs+=$'---\napiVersion: v1\nkind: Namespace\n'
   docs+=$'---\n- a\n'
   docs+=$'---\nx\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ak\n  namespace: b\n  labels: {key: &namespace generateName}\n  *namespace : a\n'
+  docs+=$'---\nx: &k z\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: dk}\ndata:\n  *k : v\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: lk\n  ? [x]\n  : y\n'
   got="$(kapply::heal_scope "${docs}" $'apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\n')" || fail "heal_scope failed"
   [[ "${got}" == '["[\"v1\",\"ConfigMap\",\"a\",\"c\"]","[\"v1\",\"ConfigMap\",\"b\",\"al\"]","[\"v1\",\"ConfigMap\",\"n\",\"ak\"]","[\"v1\",\"ConfigMap\",\"b\",\"mg\"]","[\"v1\",\"ConfigMap\",\"d\",\"own\"]","[\"v1\",\"Namespace\",\"\",\"nul\"]","[\"\",\"Namespace\",\"\",\"nov\"]","[\"apps/v1\",\"Deployment\",\"\",\"d\"]"]' ]] \
     || fail "heal_scope: ${got}"
   [[ "$(kapply::heal_scope)" == '[]' ]] || fail "heal_scope of no manifest: $(kapply::heal_scope)"
+}
+
+# The twin of TestNonScalarKey: true (0) for a document with a key that is
+# an alias, a map or a list at any level (also outside the metadata, and in
+# a map that a merge key names), and for a manifest that does not parse.
+# An alias value is not a key.
+@test "kapply: non_scalar_key reads each key of each document" {
+  local c name m want got
+  for c in $'plain keys\na: 1\n---\nb: [c, {d: e}]\n\n1' $'no document\n\n1' $'an alias value\na: &x 1\nb: *x\n\n1' \
+    "an alias key"$'\n'"${ALIAS_KEY_DOC}"$'\n0' $'a list as a key\nm:\n  ? [x]\n  : 1\n\n0' $'a map as a key\nm:\n  ? {x: 1}\n  : 1\n\n0' \
+    $'an alias key in a list of the second document\na: 1\n---\na: &x k\nl:\n- {*x : 1}\n\n0' \
+    $'an alias key in a map that a merge key names\nx: &x k\ns: &s {*x : 1}\nmetadata:\n  <<: *s\n\n0' $'no YAML\na: [\n\n0'; do
+    name="${c%%$'\n'*}" m="${c#*$'\n'}" want="${c##*$'\n'}"
+    m="${m%$'\n'*}"
+    got=0; kapply::non_scalar_key "${m}" || got=1
+    [[ "${got}" == "${want}" ]] || fail "${name}: non_scalar_key gave ${got}, not ${want}"
+  done
 }
 
 # kapply::heals matches the whole kind and the whole name of an error: an

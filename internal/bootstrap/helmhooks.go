@@ -1578,6 +1578,10 @@ func hookDryRunFailed(t hookTarget, line, msg string) {
 // dryNoDelete ends each [error] line of the dry run.
 const dryNoDelete = "lo deletes no live copy of a Helm hook and does not apply the entry"
 
+// nonScalarKeyText is the cause of the [error] line of an entry with an
+// object with a key that is not a scalar (kapply.NonScalarKey).
+const nonScalarKeyText = "an object of the entry has a key that is an alias, a map or a list, so lo cannot know which object the heal of the apply recreates"
+
 // dryApply runs one server dry run as the apply sends it: KUBERC=off
 // kubectl --kubeconfig <kc> apply --server-side --force-conflicts
 // --dry-run=server -f -, stdin on stdin. It returns the exit code (0 when
@@ -1617,10 +1621,21 @@ func (e *Engine) dryApply(ctx context.Context, t hookTarget, stdin string) (rc i
 // the objects of step 2 that the heal recreates, the only objects whose
 // new copy the dry run checked. It is not nil when ok. ok is false when a
 // dry run fails (a cancel too): lo printed the [error] line (none for a
-// cancel), and deletes nothing. What the dry run cannot see is in
-// docs/guide/addons.md (a check of the name, a check that needs the old
+// cancel), and deletes nothing. Before step 1, an object of t.manifest
+// with a key that is not a scalar (kapply.NonScalarKey) fails the entry:
+// the heal cannot know which object it is. What the dry run cannot see is
+// in docs/guide/addons.md (a check of the name, a check that needs the old
 // copy, an object that the same apply creates first).
 func (e *Engine) hookDryRun(ctx context.Context, t hookTarget, dels []hookDelete) (heal kapply.HealScope, ok bool) {
+	// The heal of the apply reads the identity of each object of
+	// t.manifest (kapply.NewHealScope). A key that is not a scalar hides
+	// it: yq and kubectl can read another object than the heal. The line
+	// holds no "field is immutable", so the scheduler does not park the
+	// entry.
+	if kapply.NonScalarKey(t.manifest) {
+		ui.ErrorTo(t.stderr, "bootstrap: %s: %s; %s", t.entry, nonScalarKeyText, dryNoDelete)
+		return nil, false
+	}
 	labels := make([]string, 0, len(dels))
 	for _, d := range dels {
 		labels = append(labels, d.label)

@@ -22,13 +22,20 @@ import (
 
 // alternatingRunner renders a CA Secret whose data changes on every
 // render (a chart that mints TLS material per render) next to a stable
-// ConfigMap (stable, when set, is its document); kubectl diff answers via
-// diffRC from what it is given.
+// ConfigMap (stable, when set, is its document; last puts it after the
+// Secret, at the end of the render); kubectl diff answers via diffRC from
+// what it is given.
 type alternatingRunner struct {
 	renders int
 	diffIn  []string
 	diffRC  func(stdin string) int
 	stable  string
+	last    bool
+}
+
+// alternatingSecret is the CA Secret of the render n of alternatingRunner.
+func alternatingSecret(n int) string {
+	return fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n", n)
 }
 
 func (r *alternatingRunner) Run(_ context.Context, c execx.Cmd) error {
@@ -39,7 +46,11 @@ func (r *alternatingRunner) Run(_ context.Context, c execx.Cmd) error {
 		if stable == "" {
 			stable = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\n"
 		}
-		fmt.Fprintf(c.Stdout, "%s---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n", stable, r.renders)
+		if r.last {
+			fmt.Fprintf(c.Stdout, "%s---\n%s", alternatingSecret(r.renders), stable)
+			return nil
+		}
+		fmt.Fprintf(c.Stdout, "%s---\n%s", stable, alternatingSecret(r.renders))
 		return nil
 	case "kubectl":
 		if isFieldManagerRead(c) {
@@ -118,6 +129,38 @@ func TestDryRunNonDeterministicKeepsTheLastBlock(t *testing.T) {
 	}
 	if len(r.diffIn) != 1 || r.diffIn[0] != stable {
 		t.Errorf("kubectl diff got %q, want %q", r.diffIn, stable)
+	}
+}
+
+// The diff input keeps the exact bytes at the end of the render, as the
+// apply sends them: the ConfigMap stable is the last document of the
+// render and ends with a block with the indicator |+ and three line
+// breaks. kubectl diff gets the whole render, or with
+// --ignore-nondeterministic the bytes of stable. bats: "bootstrap::apply
+// --dry-run: the diff input keeps the exact bytes at the end of the
+// render".
+func TestDryRunKeepsTheBytesAtTheEndOfTheRender(t *testing.T) {
+	const stable = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n"
+	for _, tc := range []struct {
+		name   string
+		ignore bool
+		want   string
+	}{
+		{"the whole render", false, alternatingSecret(1) + "---\n" + stable},
+		{"--ignore-nondeterministic", true, stable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, spec, kc := dryEngine(t, "testcni")
+			r := &alternatingRunner{diffRC: func(string) int { return 0 }, stable: stable, last: true}
+			e.Runner = r
+			e.Options.IgnoreNondeterministic = tc.ignore
+			if err := e.Apply(t.Context(), "test.lok8s.dev", spec, kc); err != nil {
+				t.Fatalf("Apply: %v\n%s", err, stdoutOf(e))
+			}
+			if len(r.diffIn) != 1 || r.diffIn[0] != tc.want {
+				t.Errorf("kubectl diff got %q, want %q", r.diffIn, tc.want)
+			}
+		})
 	}
 }
 

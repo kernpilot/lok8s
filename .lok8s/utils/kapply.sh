@@ -81,21 +81,32 @@ _KAPPLY_TERMINATING_RE='object is being deleted|being deleted:|because it is bei
 # same way.
 _KAPPLY_HEAL_OBJECT_RE='[A-Z][A-Za-z]+(\.[a-z0-9.-]+)? "[^"]+" is invalid'
 
+# The yq expression that is true for a document with a key that is not a
+# scalar (an alias, a map or a list) in a map anywhere in it (the Go twin:
+# kapply.plainKeys). `..` does not follow an alias: it reads the node of an
+# anchor once, where the anchor is. A path read of yq matches an alias key
+# by the name of its anchor (`*namespace : a` is the key "namespace"), and
+# explode and kubectl read it by its value: lo cannot know which object
+# such a document is.
+_KAPPLY_NON_SCALAR_KEY_YQ='[.. | select(kind == "map") | keys | .[] | select(kind != "scalar")] | length > 0'
+
 # The yq expression of the identity of a manifest object for the scope of
 # the heal (the Go twin: kapply.healKey): the JSON list of its apiVersion,
 # kind, metadata.namespace and metadata.name. Run it with
 # --yaml-fix-merge-anchor-to-spec: it reads aliases (explode) and merge keys
 # (<<) as the Go twin does. A part that is missing or null is "". It gives
-# no key (lo cannot use one) when the document or its metadata is not a
-# map, or when a part is not a string: two objects then cannot share one
-# key because lo read a part as "". The `// null` keeps a missing part in
+# no key (lo cannot use one) when the document has a key that is not a
+# scalar (_KAPPLY_NON_SCALAR_KEY_YQ, before explode resolves an alias key),
+# when the document or its metadata is not a map, or when a part is not a
+# string: two objects then cannot share one key because lo read a part as
+# "". The `// null` keeps a missing part in
 # the list also inside select and `as`, where yq gives no value for it.
 # yq gives [] for a document that the first select drops, so the list must
 # have four parts. explode changes the document that it reads, and the
 # filter of the heal sends that document to kubectl: an anchor in the
 # metadata would go, and an alias to it in the data would then point to
 # nothing. So the expression reads a copy (to_yaml | from_yaml).
-_KAPPLY_HEAL_KEY_YQ='to_yaml | from_yaml | select(kind == "map" and (.metadata | explode(.) | kind) == "map" and ([.apiVersion, .kind, .metadata.namespace, .metadata.name] | map(explode(.)) | all_c(tag == "!!str" or tag == "!!null"))) | [.apiVersion // null, .kind // null, .metadata.namespace // null, .metadata.name // null] | select(length == 4) | map(explode(.) | select(tag == "!!str") // "") | to_json(0)'
+_KAPPLY_HEAL_KEY_YQ='select(('"${_KAPPLY_NON_SCALAR_KEY_YQ}"') | not) | to_yaml | from_yaml | select(kind == "map" and (.metadata | explode(.) | kind) == "map" and ([.apiVersion, .kind, .metadata.namespace, .metadata.name] | map(explode(.)) | all_c(tag == "!!str" or tag == "!!null"))) | [.apiVersion // null, .kind // null, .metadata.namespace // null, .metadata.name // null] | select(length == 4) | map(explode(.) | select(tag == "!!str") // "") | to_json(0)'
 
 # kapply::show_sensitive — whether the opt-in is on: LO_SHOW_SENSITIVE_OUTPUT
 # is exactly 1. With it, lo prints the kubectl output that it keeps private by
@@ -685,6 +696,17 @@ kapply::_heal_objects() {
 kapply::heals() {
   [[ $- != *x* ]] || { local -; set +x; }
   kapply::_heal_objects "${1}" | LC_ALL=C grep -a -xF -- "${2} ${3}" >/dev/null
+}
+
+# kapply::non_scalar_key <manifest>: 0 when a document of <manifest> has a
+# key that is not a scalar (_KAPPLY_NON_SCALAR_KEY_YQ), or when yq cannot
+# read <manifest>; 1 when each key is a scalar. The Go twin:
+# kapply.NonScalarKey.
+kapply::non_scalar_key() {
+  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  local out
+  out="$(printf '%s' "${1}" | yq -N "${_KAPPLY_NON_SCALAR_KEY_YQ}" 2>/dev/null)" || return 0
+  [[ "${out}" == *true* ]]
 }
 
 # kapply::heal_scope <manifest>...: the JSON list of the identities

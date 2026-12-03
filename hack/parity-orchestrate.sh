@@ -1142,7 +1142,10 @@ fi
 # octal mode (0755) and a YAML 1.1 bool (yes). keep adds, after the hooks,
 # a ConfigMap cilium-keep whose last block has the indicator |+ and three
 # line breaks, and then a test hook that lo leaves out: cilium-keep is the
-# last object of the diff input of a dry run.
+# last object of the diff input of a dry run. keeplast adds the test hook
+# first and cilium-keep last: cilium-keep is the last object of the render.
+# aliaskey adds a ConfigMap cilium-ak with the alias key *namespace: yq
+# reads its namespace as a, kubectl as kube-system.
 if [[ -n "${PARITY_HOOKS:-}" && "${name}" == cilium ]]; then
   parity_crb() {  # <namespace> <annotations>
     printf -- '---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: cilium-crb\n  namespace: %s\n%sroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: cilium\nsubjects:\n- kind: ServiceAccount\n  name: cilium\n  namespace: kube-system\n' "${1}" "${2}"
@@ -1292,10 +1295,13 @@ metadata:
   annotations:
     helm.sh/hook: "pre-install, typo"
 HOOKS
-  if [[ "${PARITY_HOOKS_EXTRA:-}" == keep ]]; then
-    printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
-    printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: cilium-keep-test\n  namespace: kube-system\n  annotations:\n    helm.sh/hook: test\nspec:\n  containers: []\n'
-  fi
+  parity_keep() { printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'; }
+  parity_keep_test() { printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: cilium-keep-test\n  namespace: kube-system\n  annotations:\n    helm.sh/hook: test\nspec:\n  containers: []\n'; }
+  case "${PARITY_HOOKS_EXTRA:-}" in
+    keep) parity_keep; parity_keep_test ;;
+    keeplast) parity_keep_test; parity_keep ;;
+    aliaskey) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-ak\n  namespace: kube-system\n  labels: {key: &namespace generateName}\n  *namespace : a\nimmutable: true\n' ;;
+  esac
 fi
 SH
 parity::stub "${PROJ}" kubectl <<'SH'
@@ -1886,6 +1892,20 @@ for side in bash go; do
     fail "${side}: the diff input lost the final line breaks of the |+ block"; tail -n 4 "${WORK}/block.${side}" | cat -A | sed 's/^/  /'
   fi
 done
+# The diff input keeps the exact bytes at the end of the render: the
+# ConfigMap cilium-keep is the last object of the render, after the test
+# hook that lo leaves out.
+PARITY_HOOKS_EXTRA=keeplast hook_check - bootstrap --domain dry.dev --dry-run --only cilium
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the dry run with a |+ block at the end of the render" || failures=$((failures + 1))
+for side in bash go; do
+  tls_pin "${side}: the dry run with a |+ block at the end of the render counts the test hook" "${WORK}/${side}.out" "^bootstrap dry-run: cilium: inconclusive \(Helm hooks not diffed\) \(Helm hooks: 2 re-created, 6 left out\)$"
+  hook_block "${side}" "== diff"
+  if [[ "$(cat "${WORK}/block.${side}"; printf .)" == *$'  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n.' ]]; then
+    echo "ok: ${side}: the diff input keeps the final line breaks at the end of the render"
+  else
+    fail "${side}: the diff input lost the final line breaks at the end of the render"; tail -n 4 "${WORK}/block.${side}" | cat -A | sed 's/^/  /'
+  fi
+done
 # --no-diff: the line of the entry is "rendered" alone, with no mark of the
 # hooks (a gate that renders each entry reads that word), and no kubectl.
 hook_check - bootstrap --domain dry.dev --dry-run --no-diff --only cilium
@@ -2239,6 +2259,18 @@ for hook_extra in anchor alias; do
   for side in bash go; do
     tls_absent "${side}: a hook name with an ${hook_extra}: no delete" "${WORK}/kubectl.${side}.log" " delete "
   done
+done
+# An object of the entry with an alias key (the ConfigMap cilium-ak): the
+# heal of the apply cannot know which object it is, so both refuse the
+# entry with the same line after the read of the live copies, before any
+# dry run, delete or replace.
+hook_fails "an object with an alias key" \
+  "[error] bootstrap: cilium: an object of the entry has a key that is an alias, a map or a list, so lo cannot know which object the heal of the apply recreates; ${hook_dry_no}" \
+  " -o go-template=" PARITY_HOOKS_EXTRA=aliaskey PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1
+for side in bash go; do
+  tls_absent "${side}: an object with an alias key: no dry run" "${WORK}/kubectl.${side}.log" " --dry-run=server "
+  tls_absent "${side}: an object with an alias key: no delete" "${WORK}/kubectl.${side}.log" " delete "
+  tls_absent "${side}: an object with an alias key: no replace" "${WORK}/kubectl.${side}.log" " replace "
 done
 # The bytes of a new copy: the YAML of the render with the temporary name,
 # an octal mode and a YAML 1.1 bool with their text (through JSON, 0755

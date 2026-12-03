@@ -1412,6 +1412,11 @@ const hookDryHidden = ". lo does not show the kubectl message: it can quote a va
 // kind.
 const hookDryRole = "[error] bootstrap: testcni: Role mon/t: the server dry run failed (kubectl apply exited 1), so lo deletes no live copy of a Helm hook and does not apply the entry" + hookDryHidden
 
+// hookAliasKeyDoc is a ConfigMap with the alias key *namespace: yq reads
+// its namespace as a, kubectl as b. bats: the alias key of "Helm hooks: a
+// server dry run that fails stops the entry before the first delete".
+const hookAliasKeyDoc = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\n  labels: {key: &namespace generateName}\n  *namespace : a\nimmutable: true\n"
+
 // hookCRB is a ClusterRoleBinding hook with the namespace a in the
 // manifest (kubectl drops it), and its live copy.
 const (
@@ -1427,8 +1432,10 @@ const (
 // error with a part of the output, and a missing CRD), a read of another
 // shape, a live copy that answers no hook, a server dry run that fails (an
 // invalid new copy of a hook Job or ClusterRoleBinding, an other object
-// that the server refuses, named with no opt-in: no delete), a read of the
-// temporary name that fails or finds a live object, a precondition that
+// that the server refuses, named with no opt-in: no delete), an object
+// with an alias key (the heal cannot know which object it is: no dry run,
+// no delete), a read of the temporary name that fails or finds a live
+// object, a precondition that
 // fails, a delete or a wait that fails. A step after a delete names the
 // copies that are gone, and a delete with another error, or with a lost
 // answer, names the copy as one that can be gone; the apply that fails
@@ -1490,6 +1497,9 @@ func TestApplyOneHelmHookFailures(t *testing.T) {
 		{"the read of the temporary name fails", hookJobDoc, hookHandler{api: hookStdAPI(), read: roleRead, tmpErr: "Error from server (Forbidden): CANARY-HOOK-READ"}, 1,
 			[]string{"read", "api /apis/batch/v1", "get", "tmp-get"},
 			"[error] bootstrap: testcni: Helm hook Job mon/patch: lo cannot read the temporary name patch-lodry of the dry run (kubectl get exited 1), so lo deletes no live copy of a Helm hook and does not apply the entry\n"},
+		{"an object with an alias key", hookJobDoc + "---\n" + hookAliasKeyDoc, hookHandler{api: hookStdAPI(), read: roleRead}, 1,
+			[]string{"read", "api /apis/batch/v1", "get"},
+			"[error] bootstrap: testcni: an object of the entry has a key that is an alias, a map or a list, so lo cannot know which object the heal of the apply recreates; lo deletes no live copy of a Helm hook and does not apply the entry\n"},
 		{"a hook name that is an alias", "apiVersion: batch/v1\nkind: Job\nmetadata:\n  namespace: mon\n  labels:\n    app: &n patch\n  name: *n\n  annotations:\n    helm.sh/hook: pre-install\n" +
 			"spec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: patch\n        image: example.com/patch:1\n",
 			hookHandler{api: hookStdAPI(), read: roleRead}, 1,

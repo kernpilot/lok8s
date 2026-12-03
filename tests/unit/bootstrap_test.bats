@@ -6741,6 +6741,36 @@ SH
   printf '%s' "${STABLE}" | cmp -s - "${DIFFIN}" || fail "kubectl diff got: $(cat -A "${DIFFIN}")"
 }
 
+# The twin of TestDryRunKeepsTheBytesAtTheEndOfTheRender: the diff input
+# keeps the exact bytes at the end of the render, as the apply sends them.
+# The ConfigMap stable is the last document of the render and ends with a
+# block with the indicator |+ and three line breaks. kubectl diff gets the
+# whole render, or with --ignore-nondeterministic the bytes of stable.
+@test "bootstrap::apply --dry-run: the diff input keeps the exact bytes at the end of the render" {
+  write_cluster_spec "testcni"
+  export RENDERS="${BATS_TEST_TMPDIR}/renders" DIFFIN="${BATS_TEST_TMPDIR}/diff.in"
+  export STABLE=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
+  local secret=$'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et1\n' ignore want
+  kustomize() {
+    echo x >> "${RENDERS}"
+    printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n---\n%s' "$(wc -l < "${RENDERS}")" "${STABLE}"
+  }
+  kubectl() {
+    [[ " $* " == *" diff "* ]] || { [[ " $* " != *" -f - "* ]] || cat >/dev/null; return 0; }
+    cat > "${DIFFIN}"
+  }
+  export -f kustomize kubectl
+  local bootstrap_dry_run=1 bootstrap_ignore_nondet
+  for ignore in 0 1; do
+    : > "${RENDERS}"; rm -f "${DIFFIN}"
+    bootstrap_ignore_nondet="${ignore}" want="${STABLE}"
+    (( ignore )) || want="${secret}---"$'\n'"${STABLE}"
+    run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+    assert_success
+    printf '%s' "${want}" | cmp -s - "${DIFFIN}" || fail "ignore=${ignore}: kubectl diff got: $(cat -A "${DIFFIN}")"
+  done
+}
+
 # A deterministic render lists nothing; when --ignore-nondeterministic leaves
 # nothing to diff, the entry is unchanged and kubectl is never asked.
 @test "bootstrap::apply --dry-run --ignore-nondeterministic: nothing left to diff is unchanged" {

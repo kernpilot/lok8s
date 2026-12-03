@@ -1440,9 +1440,10 @@ ${DEL_SA}
 # that the server refuses (a Job with restartPolicy Always, a
 # ClusterRoleBinding with a bad roleRef), an other object that it refuses
 # (named, with no opt-in), a read of the temporary name that fails or
-# finds a live object, and a hook name that is an alias or has an anchor
-# stop the entry before the first delete, and lo does not print the
-# kubectl message.
+# finds a live object, a hook name that is an alias or has an anchor, and
+# an object with an alias key (the heal cannot know which object it is: no
+# dry run) stop the entry before the first delete, and lo does not print
+# the kubectl message.
 @test "Helm hooks: a server dry run that fails stops the entry before the first delete" {
   local alias="${JOB#*$'\n'*$'\n'*$'\n'*$'\n'}" anchor
   # The Job with the name as an alias of a label, and as an anchor.
@@ -1482,6 +1483,11 @@ ${DEL_SA}
   HOOK_READ="${READ_JOB}" _recreate "${anchor}"
   _expect 1 "api /apis/batch/v1,get" \
     "[error] bootstrap: mon: Helm hook Job mon/patch: lo cannot build the dry run of a new copy (metadata.name must be one plain string, with no anchor, alias, tag or merge key), so ${DRY_FAIL}"
+  _again
+  # The twin of hookAliasKeyDoc: yq reads its namespace as a, kubectl as b.
+  HOOK_READ="${READ_JOB}" _recreate "${JOB}"$'\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\n  labels: {key: &namespace generateName}\n  *namespace : a\nimmutable: true\n'
+  _expect 1 "api /apis/batch/v1,get" \
+    "[error] bootstrap: mon: an object of the entry has a key that is an alias, a map or a list, so lo cannot know which object the heal of the apply recreates; ${DRY_FAIL}"
   [[ ! -e "${BATS_TEST_TMPDIR}/deleted" ]] || fail "deleted: $(cat "${BATS_TEST_TMPDIR}/deleted")"
 }
 
