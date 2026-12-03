@@ -433,6 +433,7 @@ type manifestDoc struct {
 	name      string
 	namespace string
 	key       HealKey
+	keyOK     bool // healKey: lo can use key
 }
 
 func parseManifestDocs(manifest string) []manifestDoc {
@@ -447,41 +448,67 @@ func parseManifestDocs(manifest string) []manifestDoc {
 		d.kind = yqsem.Scalar(yqsem.Lookup(&n, "kind"))
 		d.name = yqsem.Scalar(yqsem.Lookup(&n, "metadata", "name"))
 		d.namespace = yqsem.Scalar(yqsem.Lookup(&n, "metadata", "namespace"))
-		d.key = HealKey{APIVersion: healString(yqsem.Lookup(&n, "apiVersion")), Kind: healString(yqsem.Lookup(&n, "kind")),
-			Namespace: healString(yqsem.Lookup(&n, "metadata", "namespace")), Name: healString(yqsem.Lookup(&n, "metadata", "name"))}
+		d.key, d.keyOK = healKey(&n)
 		docs = append(docs, d)
 	}
 	return docs
 }
 
 // HealKey is the identity of a manifest object for HealScope: its
-// apiVersion, kind, metadata.namespace and metadata.name, as the manifest
-// writes them. A value that is not a string is "" (bash: the yq
-// expression _KAPPLY_HEAL_KEY_YQ).
+// apiVersion, kind, metadata.namespace and metadata.name (healKey). bash:
+// the yq expression _KAPPLY_HEAL_KEY_YQ.
 type HealKey struct{ APIVersion, Kind, Namespace, Name string }
 
 // HealScope is a set of HealKey (Applier.HealScope).
 type HealScope map[HealKey]bool
 
 // NewHealScope is the HealScope of the objects of the manifests (each
-// document of each). It is not nil, also with no object.
+// document of each). A document without a key that lo can use (healKey)
+// is not in it. It is not nil, also with no object.
 func NewHealScope(manifests ...string) HealScope {
 	s := HealScope{}
 	for _, m := range manifests {
 		for _, d := range parseManifestDocs(m) {
-			s[d.key] = true
+			if d.keyOK {
+				s[d.key] = true
+			}
 		}
 	}
 	return s
 }
 
-// healString is the value of a string scalar, else "".
-func healString(n *yaml.Node) string {
-	n = yqsem.Deref(n)
-	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
-		return ""
+// healKey returns the HealKey of the document n. It reads aliases and
+// merge keys (<<) the way yq reads a path with
+// --yaml-fix-merge-anchor-to-spec (yqsem.LookupMerged). A part that is
+// missing or null is "". It returns false (lo cannot use the key) when the
+// document or its metadata is not a map, when a merge key of the metadata
+// or on a path is not valid, or when a part is not a string: two objects
+// then cannot share one key because lo read a part as "".
+func healKey(n *yaml.Node) (HealKey, bool) {
+	root := yqsem.Deref(n)
+	if root == nil || root.Kind != yaml.MappingNode {
+		return HealKey{}, false
 	}
-	return n.Value
+	meta, err := yqsem.LookupMerged(root, "metadata")
+	if err != nil || meta == nil || meta.Kind != yaml.MappingNode || yqsem.CheckMerges(meta) != nil {
+		return HealKey{}, false
+	}
+	var parts [4]string
+	for i, path := range [4][]string{{"apiVersion"}, {"kind"}, {"metadata", "namespace"}, {"metadata", "name"}} {
+		v, err := yqsem.LookupMerged(root, path...)
+		if err != nil {
+			return HealKey{}, false
+		}
+		// LookupMerged gives the node of an alias, not the alias.
+		switch {
+		case v == nil || v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null":
+		case v.Kind == yaml.ScalarNode && v.ShortTag() == "!!str":
+			parts[i] = v.Value
+		default:
+			return HealKey{}, false
+		}
+	}
+	return HealKey{APIVersion: parts[0], Kind: parts[1], Namespace: parts[2], Name: parts[3]}, true
 }
 
 func marshalDoc(d manifestDoc) string {
@@ -581,7 +608,7 @@ func (a *Applier) healImmutable(ctx context.Context, manifest, out string, kubec
 			continue
 		}
 		if a.HealScope != nil {
-			sel = slices.DeleteFunc(sel, func(d manifestDoc) bool { return !a.HealScope[d.key] })
+			sel = slices.DeleteFunc(sel, func(d manifestDoc) bool { return !d.keyOK || !a.HealScope[d.key] })
 			if len(sel) == 0 {
 				unchecked = true
 				continue

@@ -3141,15 +3141,20 @@ bootstrap::_dry_run_one() {
     return 0
   fi
   [[ -z "${_ndout}" ]] || mapfile -t _nd <<< "${_ndout}"
-  local _diff_input="${rendered}" _without=""
+  # The diff input holds the bytes that kubectl diff gets: the render with
+  # one line break at its end, as the Go twin. The filters below keep the
+  # final line breaks of each document (a sentinel): a last value in a
+  # block with the indicator |+ keeps its value.
+  local _diff_input="${rendered}"$'\n' _without=""
   if (( ${bootstrap_ignore_nondet:-0} )) && (( ${#_nd[@]} > 0 )); then
     # A failed pass can leave an empty diff input, which would read as
     # unchanged: the entry is an error (the Go twin returns an error too).
-    if ! _diff_input="$(bootstrap::_without_objects "${rendered}" "${_nd[@]}")"; then
+    if ! _diff_input="$(bootstrap::_without_objects "${_diff_input}" "${_nd[@]}" && printf .)"; then
       error "bootstrap: ${addon_name}: cannot remove the non-deterministic objects from the diff input"
       echo "error${_tail}"
       return 0
     fi
+    _diff_input="${_diff_input%.}"
     _without="its non-deterministic objects"
   fi
   # The Helm hooks (bootstrap::_hooks_plan): the real run creates some of
@@ -3162,11 +3167,12 @@ bootstrap::_dry_run_one() {
     return 0
   fi
   if (( _hk_run + _hk_left > 0 )); then
-    if ! _diff_input="$(bootstrap::_without_labels "${_diff_input}" "${_hk_drop}")"; then
+    if ! _diff_input="$(bootstrap::_without_labels "${_diff_input}" "${_hk_drop}" && printf .)"; then
       error "bootstrap: ${addon_name}: cannot take the Helm hooks out of the diff input"
       echo "error${_tail}"
       return 0
     fi
+    _diff_input="${_diff_input%.}"
     _without="${_without:+${_without} and }its Helm hooks"
   fi
   # Before the diff, the check of the field managers (bootstrap::_csa_before)
@@ -3424,7 +3430,10 @@ bootstrap::_diff_manifest() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
   local rendered="${1}" stem="${2}" kubeconfig="${3}" label="${4}"
-  local diff_input="${5-${1}}" without="${6-}"
+  # kubectl diff gets the bytes of <diff-input>; with no <diff-input>, the
+  # render with one line break at its end.
+  local diff_input="${1}"$'\n' without="${6-}"
+  (( $# < 5 )) || diff_input="${5}"
   # umask 077 for the duration of the writes below: these are RENDERED
   # Secrets (restore.d, or an addon carrying one) — never world/group
   # readable, even transiently.
@@ -3465,7 +3474,7 @@ bootstrap::_diff_manifest() {
   # of the manifest (see the error line at the end).
   local _derr _diff _drc=0 _emsg
   _derr="$(mktemp -p "${bootstrap_dry_boundary:-${TMPDIR:-/tmp}}")" || { error "bootstrap: dry-run: no temp file"; echo error; return 0; }
-  _diff=$(printf '%s\n' "${diff_input}" \
+  _diff=$(printf '%s' "${diff_input}" \
     | KUBERC=off kubectl --kubeconfig "${kubeconfig}" diff --server-side --force-conflicts -f - 2>"${_derr}") || _drc=$?
   _emsg="$(cat "${_derr}" 2>/dev/null || true)"
   rm -f "${_derr}"

@@ -82,10 +82,20 @@ _KAPPLY_TERMINATING_RE='object is being deleted|being deleted:|because it is bei
 _KAPPLY_HEAL_OBJECT_RE='[A-Z][A-Za-z]+(\.[a-z0-9.-]+)? "[^"]+" is invalid'
 
 # The yq expression of the identity of a manifest object for the scope of
-# the heal (the Go twin: kapply.HealKey): the JSON list of its apiVersion,
-# kind, metadata.namespace and metadata.name, as the manifest writes them;
-# a value that is not a string is "".
-_KAPPLY_HEAL_KEY_YQ='[.apiVersion, .kind, .metadata.namespace, .metadata.name] | map(select(tag == "!!str") // "") | to_json(0)'
+# the heal (the Go twin: kapply.healKey): the JSON list of its apiVersion,
+# kind, metadata.namespace and metadata.name. Run it with
+# --yaml-fix-merge-anchor-to-spec: it reads aliases (explode) and merge keys
+# (<<) as the Go twin does. A part that is missing or null is "". It gives
+# no key (lo cannot use one) when the document or its metadata is not a
+# map, or when a part is not a string: two objects then cannot share one
+# key because lo read a part as "". The `// null` keeps a missing part in
+# the list also inside select and `as`, where yq gives no value for it.
+# yq gives [] for a document that the first select drops, so the list must
+# have four parts. explode changes the document that it reads, and the
+# filter of the heal sends that document to kubectl: an anchor in the
+# metadata would go, and an alias to it in the data would then point to
+# nothing. So the expression reads a copy (to_yaml | from_yaml).
+_KAPPLY_HEAL_KEY_YQ='to_yaml | from_yaml | select(kind == "map" and (.metadata | explode(.) | kind) == "map" and ([.apiVersion, .kind, .metadata.namespace, .metadata.name] | map(explode(.)) | all_c(tag == "!!str" or tag == "!!null"))) | [.apiVersion // null, .kind // null, .metadata.namespace // null, .metadata.name // null] | select(length == 4) | map(explode(.) | select(tag == "!!str") // "") | to_json(0)'
 
 # kapply::show_sensitive — whether the opt-in is on: LO_SHOW_SENSITIVE_OUTPUT
 # is exactly 1. With it, lo prints the kubectl output that it keeps private by
@@ -535,8 +545,14 @@ kapply::apply() {
     esac
   done
   # The sentinel keeps the final newlines: kubectl gets the bytes of stdin
-  # (a last `|+` block scalar keeps its value).
-  local manifest; manifest="$(cat; printf .)"; manifest="${manifest%.}"
+  # (a last `|+` block scalar keeps its value). When the read of stdin
+  # fails, lo applies nothing: the part that it read is not the manifest.
+  local manifest
+  if ! manifest="$(cat && printf .)"; then
+    error "kapply: lo could not read the manifest from stdin, so it applies nothing"
+    return 1
+  fi
+  manifest="${manifest%.}"
 
   kapply::_apply_pass "${label}" "${manifest}" "${kubectl_flags[@]}"
   local rc=$?
@@ -673,13 +689,13 @@ kapply::heals() {
 
 # kapply::heal_scope <manifest>...: the JSON list of the identities
 # (_KAPPLY_HEAL_KEY_YQ) of each document of each <manifest>: the scope of
-# kapply::apply --heal-only. Prints [] for no document. The Go twin:
-# kapply.NewHealScope.
+# kapply::apply --heal-only. A document with no identity is not in it.
+# Prints [] for no document. The Go twin: kapply.NewHealScope.
 kapply::heal_scope() {
   [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local m
   for m in "$@"; do
-    printf '%s' "${m}" | yq -N 'select(. != null) | '"${_KAPPLY_HEAL_KEY_YQ}" 2>/dev/null || return 1
+    printf '%s' "${m}" | yq --yaml-fix-merge-anchor-to-spec -N 'select(. != null) | '"${_KAPPLY_HEAL_KEY_YQ}" 2>/dev/null || return 1
   done | jq -R -s -c 'split("\n") | map(select(. != ""))'
 }
 
@@ -720,7 +736,7 @@ kapply::_heal_immutable() {
     if (( scoped )); then
       # shellcheck disable=SC2016 # $k is a variable of yq, not of the shell
       sel=$(printf '%s' "${sel}" | KAPPLY_HEAL_SCOPE="${scope}" \
-        yq 'select(. != null and (('"${_KAPPLY_HEAL_KEY_YQ}"') as $k | strenv(KAPPLY_HEAL_SCOPE) | from_json | any_c(. == $k)))' 2>/dev/null && printf .) || sel=""
+        yq --yaml-fix-merge-anchor-to-spec 'select(. != null and (('"${_KAPPLY_HEAL_KEY_YQ}"') as $k | strenv(KAPPLY_HEAL_SCOPE) | from_json | any_c(. == $k)))' 2>/dev/null && printf .) || sel=""
       sel="${sel%.}"
       [[ -n "${sel}" ]] || { unchecked=1; continue; }
     fi

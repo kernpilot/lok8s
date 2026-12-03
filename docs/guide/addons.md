@@ -214,7 +214,24 @@ steps. Each kubectl call runs with `KUBERC=off`.
      kind, namespace and name). An object with the same kind and name in
      another namespace stays. When an error of the apply names no such
      object, the heal recreates nothing for it, a `[warn]` line says so,
-     and the entry fails.
+     and the entry fails. lo reads an alias and a merge key (`<<`) in these
+     four fields. An object whose `metadata` is not a map, or with a value
+     that is not a string in one of these fields, is never in this scope.
+
+     The error of the apply names the kind and the name of the object, with
+     no namespace. lo does not compare the group of the error: an error of
+     `Thing.other.example.com "one"` also names the object
+     `Thing.example.com/one`. The heal then recreates only an object of
+     the scope, so such an error cannot recreate an object whose new copy
+     no dry run checked.
+
+     Only an entry that deletes a live copy of a Helm hook has this scope.
+     `lo deploy`, the Tilt hooks (`tilt.hooks`) and an entry with no live
+     copy of a hook to delete run no such dry run. With force, their heal
+     recreates each object of the manifest with the kind and the name of
+     the error, in each namespace: an error of an object in one namespace
+     also recreates the object with the same kind and name in another
+     namespace.
 
    An error that names its object in a form that the heal of the apply
    does not read is never excused, also with force: the heal reads

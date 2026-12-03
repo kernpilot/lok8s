@@ -1139,7 +1139,10 @@ fi
 # cilium-thing, a Service cilium-hook-svc and a TLS Secret cilium-tls (no
 # hooks); anchor and alias add a hook ConfigMap cilium-alias whose name has
 # an anchor, or is an alias; bytes adds a hook Job cilium-bytes with an
-# octal mode (0755) and a YAML 1.1 bool (yes).
+# octal mode (0755) and a YAML 1.1 bool (yes). keep adds, after the hooks,
+# a ConfigMap cilium-keep whose last block has the indicator |+ and three
+# line breaks, and then a test hook that lo leaves out: cilium-keep is the
+# last object of the diff input of a dry run.
 if [[ -n "${PARITY_HOOKS:-}" && "${name}" == cilium ]]; then
   parity_crb() {  # <namespace> <annotations>
     printf -- '---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: cilium-crb\n  namespace: %s\n%sroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: cilium\nsubjects:\n- kind: ServiceAccount\n  name: cilium\n  namespace: kube-system\n' "${1}" "${2}"
@@ -1289,6 +1292,10 @@ metadata:
   annotations:
     helm.sh/hook: "pre-install, typo"
 HOOKS
+  if [[ "${PARITY_HOOKS_EXTRA:-}" == keep ]]; then
+    printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
+    printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: cilium-keep-test\n  namespace: kube-system\n  annotations:\n    helm.sh/hook: test\nspec:\n  containers: []\n'
+  fi
 fi
 SH
 parity::stub "${PROJ}" kubectl <<'SH'
@@ -1864,6 +1871,20 @@ for side in bash go; do
   tls_pin    "${side}: the diff has the Namespace hook" "${WORK}/block.${side}" "^  name: cilium-ns$"
   tls_absent "${side}: the diff has no hook that the real run creates again" "${WORK}/block.${side}" "^  name: cilium-(pre|sa)$"
   tls_absent "${side}: the diff has no hook that lo leaves out" "${WORK}/block.${side}" "${hook_left_out}"
+done
+# The diff input keeps the final line breaks of its last object: the
+# ConfigMap cilium-keep ends with a block with the indicator |+ and three
+# line breaks, and lo leaves out the test hook after it.
+PARITY_HOOKS_EXTRA=keep hook_check - bootstrap --domain dry.dev --dry-run --only cilium
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the dry run with a last |+ block" || failures=$((failures + 1))
+for side in bash go; do
+  tls_pin "${side}: the dry run with a last |+ block counts the test hook" "${WORK}/${side}.out" "^bootstrap dry-run: cilium: inconclusive \(Helm hooks not diffed\) \(Helm hooks: 2 re-created, 6 left out\)$"
+  hook_block "${side}" "== diff"
+  if [[ "$(cat "${WORK}/block.${side}"; printf .)" == *$'  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n.' ]]; then
+    echo "ok: ${side}: the diff input keeps the final line breaks of the |+ block"
+  else
+    fail "${side}: the diff input lost the final line breaks of the |+ block"; tail -n 4 "${WORK}/block.${side}" | cat -A | sed 's/^/  /'
+  fi
 done
 # --no-diff: the line of the entry is "rendered" alone, with no mark of the
 # hooks (a gate that renders each entry reads that word), and no kubectl.

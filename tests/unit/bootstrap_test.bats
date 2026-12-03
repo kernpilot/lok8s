@@ -2982,43 +2982,58 @@ PRIVATE_REFUSED='[warn] kapply: the private output file is not safe to write (lo
 }
 
 # The twin of TestHookDryRunOptInKeepsThePark: LO_SHOW_SENSITIVE_OUTPUT=1
-# does not change the park decision of the scheduler for an entry whose
-# dry run of the Helm hooks failed: the kubectl message goes to the stderr
-# of the run (_BS_LIVE_FD), and the scheduler parks an entry on its own
-# output. A terminating object and a failed dry run whose message names an
-# immutable field do not park; the [error] line of a field that is
-# immutable (no force) parks, as the prompt of the line says.
-@test "Helm hooks: LO_SHOW_SENSITIVE_OUTPUT=1 does not change the park" {
-  local head='bootstrap: a: Secret mon/c: ' end='lo deletes no live copy of a Helm hook and does not apply the entry'
-  local c opt out rc park got shown
+# does not change the verdict of the dry run of the other objects of an
+# entry with Helm hooks, or the park decision of the scheduler. One fixed
+# input goes through the real classifier (bootstrap::_hooks_dry_other: the
+# dry run of the Secret fails) and the real scheduler, with the opt-in on
+# and off. The kubectl message goes to the stderr of the run (_BS_LIVE_FD),
+# and the scheduler parks an entry on its own output. A terminating object
+# and a failed dry run whose message names an immutable field do not park;
+# the [error] line of a field that is immutable (no force) parks, as the
+# prompt of the line says.
+@test "Helm hooks: LO_SHOW_SENSITIVE_OUTPUT=1 does not change the verdict or the park" {
+  local head='[error] bootstrap: a: Secret mon/c: ' end='lo deletes no live copy of a Helm hook and does not apply the entry'
+  local c opt out rc park got shown line
   write_cluster_spec "a"
   mkdir -p "${PATH_LOK8S}/addons/a"
   unset LOK8S_FORCE_RECREATE
-  bootstrap::_apply_one() { bootstrap::_hooks_dry_failed "${1}" "${DRY_LINE}" "${DRY_MSG}"; return 1; }
+  export DRY_OTHER=$'apiVersion: v1\nkind: Secret\nmetadata:\n  name: c\n  namespace: mon\ntype: kubernetes.io/tls\ndata:\n  tls.crt: eA==\n  tls.key: eA==\n'
+  bootstrap::_apply_one() {
+    local -a _dry_replace_objs=() _dry_replace_docs=()
+    bootstrap::_hooks_dry_other "${1}" "${5}" "${DRY_OTHER}" "${DRY_OTHER}"
+  }
+  kubectl() {
+    [[ " $* " == *" apply --server-side --force-conflicts --dry-run=server -f - " ]] || return 9
+    cat >/dev/null
+    printf '%s\n' "${DRY_MSG}" >&2
+    return 1
+  }
+  export -f kubectl
   for c in terminating failed immutable; do
     case "${c}" in
       terminating)
-        export DRY_LINE="${head}the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${end}"
+        line="${head}the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${end}"
         export DRY_MSG='Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated' park=0 ;;
       failed)
-        export DRY_LINE="${head}the server dry run failed (kubectl apply exited 1), so ${end}"
+        line="${head}the server dry run failed (kubectl apply exited 1), so ${end}"
         export DRY_MSG=$'The Secret "c" is invalid: \n* type: Invalid value: "kubernetes.io/tls": field is immutable\n* data[tls.crt]: Required value' park=0 ;;
       immutable)
-        export DRY_LINE="${head}a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${end}"
+        line="${head}a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${end}"
         export DRY_MSG='The Secret "c" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable' park=1 ;;
     esac
     for opt in 0 1; do
       if (( opt )); then export LO_SHOW_SENSITIVE_OUTPUT=1; else unset LO_SHOW_SENSITIVE_OUTPUT; fi
       out="${BATS_TEST_TMPDIR}/park-${c}-${opt}.out" rc=0
       bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1 </dev/null || rc=$?
-      [[ "${rc}" != 0 ]] || fail "${c} (opt-in ${opt}): the entry did not fail"
+      [[ "${rc}" != 0 ]] || fail "${c} (opt-in ${opt}): the entry did not fail: $(cat "${out}")"
+      grep -qF -- "${line}" "${out}" || fail "${c} (opt-in ${opt}): no verdict line: $(cat "${out}")"
       got=0; grep -q 'will confirm at the end' "${out}" && got=1
       [[ "${got}" == "${park}" ]] || fail "${c} (opt-in ${opt}): parked ${got}, not ${park}: $(cat "${out}")"
       shown=0; grep -qF -- "${DRY_MSG%%$'\n'*}" "${out}" && shown=1
       [[ "${shown}" == "${opt}" ]] || fail "${c} (opt-in ${opt}): the message shown ${shown}: $(cat "${out}")"
     done
   done
-  unset LO_SHOW_SENSITIVE_OUTPUT DRY_LINE DRY_MSG
+  unset LO_SHOW_SENSITIVE_OUTPUT DRY_MSG DRY_OTHER
 }
 
 @test "bootstrap::apply: a background job's private file sits in the 0700 scheduler dir and is removed at the reap" {
@@ -6699,6 +6714,31 @@ SH
   ! grep -q cilium-ca "${DIFFIN}"
   grep -q 'name: stable' "${DIFFIN}"
   grep -q cilium-ca "${dir}/01-testcni.yaml"
+}
+
+# The twin of TestDryRunNonDeterministicKeepsTheLastBlock: the diff input
+# keeps the final line breaks of its last object. The ConfigMap stable ends
+# with a block with the indicator |+ and three line breaks, and the CA
+# Secret after it is left out: kubectl diff gets the bytes of stable.
+@test "bootstrap::apply --dry-run --ignore-nondeterministic: the diff input keeps the final line breaks of its last object" {
+  write_cluster_spec "testcni"
+  export RENDERS="${BATS_TEST_TMPDIR}/renders" DIFFIN="${BATS_TEST_TMPDIR}/diff.in"
+  export STABLE=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
+  : > "${RENDERS}"
+  kustomize() {
+    echo x >> "${RENDERS}"
+    printf '%s---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n' "${STABLE}" "$(wc -l < "${RENDERS}")"
+  }
+  kubectl() {
+    [[ " $* " == *" diff "* ]] || { [[ " $* " != *" -f - "* ]] || cat >/dev/null; return 0; }
+    cat > "${DIFFIN}"
+  }
+  export -f kustomize kubectl
+  local bootstrap_dry_run=1 bootstrap_ignore_nondet=1
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  assert_line "bootstrap dry-run: testcni: unchanged (non-deterministic: 1)"
+  printf '%s' "${STABLE}" | cmp -s - "${DIFFIN}" || fail "kubectl diff got: $(cat -A "${DIFFIN}")"
 }
 
 # A deterministic render lists nothing; when --ignore-nondeterministic leaves

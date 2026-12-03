@@ -22,18 +22,24 @@ import (
 
 // alternatingRunner renders a CA Secret whose data changes on every
 // render (a chart that mints TLS material per render) next to a stable
-// ConfigMap; kubectl diff answers via diffRC from what it is given.
+// ConfigMap (stable, when set, is its document); kubectl diff answers via
+// diffRC from what it is given.
 type alternatingRunner struct {
 	renders int
 	diffIn  []string
 	diffRC  func(stdin string) int
+	stable  string
 }
 
 func (r *alternatingRunner) Run(_ context.Context, c execx.Cmd) error {
 	switch c.Name {
 	case "kustomize":
 		r.renders++
-		fmt.Fprintf(c.Stdout, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n", r.renders)
+		stable := r.stable
+		if stable == "" {
+			stable = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\n"
+		}
+		fmt.Fprintf(c.Stdout, "%s---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n", stable, r.renders)
 		return nil
 	case "kubectl":
 		if isFieldManagerRead(c) {
@@ -92,6 +98,26 @@ func TestDryRunNonDeterministicObjects(t *testing.T) {
 		} else if driver.ExitCode(err) != 1 || !strings.Contains(out, "testcni: differs changed=1 new=0 (non-deterministic: 1)\n") {
 			t.Errorf("default: err=%v\n%s", err, out)
 		}
+	}
+}
+
+// --ignore-nondeterministic: the diff input keeps the final line breaks of
+// its last object. The ConfigMap stable ends with a block with the
+// indicator |+ and three line breaks, and the CA Secret after it is left
+// out: kubectl diff gets the bytes of stable. bats: "bootstrap::apply
+// --dry-run --ignore-nondeterministic: the diff input keeps the final line
+// breaks of its last object".
+func TestDryRunNonDeterministicKeepsTheLastBlock(t *testing.T) {
+	const stable = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n"
+	e, _, spec, kc := dryEngine(t, "testcni")
+	r := &alternatingRunner{diffRC: func(string) int { return 0 }, stable: stable}
+	e.Runner = r
+	e.Options.IgnoreNondeterministic = true
+	if err := e.Apply(t.Context(), "test.lok8s.dev", spec, kc); err != nil {
+		t.Fatalf("Apply: %v\n%s", err, stdoutOf(e))
+	}
+	if len(r.diffIn) != 1 || r.diffIn[0] != stable {
+		t.Errorf("kubectl diff got %q, want %q", r.diffIn, stable)
 	}
 }
 

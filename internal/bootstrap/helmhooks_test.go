@@ -833,9 +833,11 @@ func hookFakePath(f []string) string {
 // that an apply created) does not serve, an annotation that is not a
 // string, and an invalid Job, Pod, CustomResourceDefinition or
 // (Cluster)RoleBinding. They print the errors and exit 1, with hookCanary
-// in the message. The apply creates each object that it does not refuse
-// (a deleted copy is live again, live), as kubectl goes on after an
-// object that the server refuses; then it exits applyRC when it is set.
+// in the message. With race, the first apply prints hookRaceErr (a CRD
+// that is not ready) and exits 1 (raced). The apply creates each object
+// that it does not refuse (a deleted copy is live again, live), as
+// kubectl goes on after an object that the server refuses; then it exits
+// applyRC when it is set.
 // The apply of an object whose key "<namespace>/<name>" is in immutable
 // prints its value and exits 1 while the old copy is live, as a field
 // that is immutable. replace --force -f - deletes each object of its stdin
@@ -875,6 +877,7 @@ type hookHandler struct {
 	replaced         []string
 	recreated        []string
 	refusedCreate    []string
+	race, raced      bool
 }
 
 // hookKey is the key "<namespace>/<name>" of the object m.
@@ -1180,6 +1183,11 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 			return &rcError{h.waitRC}
 		}
 	case "apply":
+		if h.race && !h.raced {
+			h.raced = true
+			fmt.Fprintln(c.Stderr, hookRaceErr)
+			return &rcError{1}
+		}
 		// kubectl goes on after an object that the server refuses.
 		took, refused := h.refuse(c.Stderr, stdin)
 		took = slices.DeleteFunc(took, func(m map[string]any) bool {
@@ -2251,14 +2259,15 @@ func TestApplyOneSkipClientSideOwnedEachDocument(t *testing.T) {
 }
 
 // The objects of the tests of the verdicts of the dry run: a CRD of the
-// kind Thing (example.com, served at v1, not at v1beta1), an object of
-// that kind, a Namespace, a Service, a ConfigMap and a Secret (TLS, with
+// kind Thing (example.com, served at v1 and at v1alpha1, which it does
+// not store, not at v1beta1), an object of that kind, a Namespace, a Service, a ConfigMap and a Secret (TLS, with
 // its keys).
 const (
 	hookCRD = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: things.example.com\n" +
 		"spec:\n  group: example.com\n  names:\n    plural: things\n    kind: Thing\n  scope: Namespaced\n" +
 		"  versions:\n  - name: v1\n    served: true\n    storage: true\n    schema:\n      openAPIV3Schema:\n        type: object\n" +
-		"  - name: v1beta1\n    served: false\n    storage: false\n"
+		"  - name: v1beta1\n    served: false\n    storage: false\n" +
+		"  - name: v1alpha1\n    served: true\n    storage: false\n"
 	hookThing  = "apiVersion: example.com/v1\nkind: Thing\nmetadata:\n  name: one\n  namespace: mon\n"
 	hookNSNew  = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: new\n"
 	hookSvc    = "apiVersion: v1\nkind: Service\nmetadata:\n  name: hook-svc\n  namespace: mon\nspec:\n  ports:\n  - port: 443\n"
@@ -2377,6 +2386,8 @@ func TestHookDryRunVerdicts(t *testing.T) {
 			copies: []string{"patch-lodry", "c-lodry"}},
 		{name: "a CRD version that the CRD does not serve", manifest: hookDocs(hookJobDoc, hookCRD, strings.Replace(hookThing, "example.com/v1", "example.com/v1beta1", 1)),
 			err: hookDryError("Thing mon/one", "the server dry run failed (kubectl apply exited 1), so ")},
+		{name: "a CRD version that the CRD serves and does not store", manifest: hookDocs(hookJobDoc, hookCRD, strings.Replace(hookThing, "example.com/v1", "example.com/v1alpha1", 1)),
+			lines: []string{hookDryExcused(thingErr)}, copies: []string{"patch-lodry"}},
 		{name: "a Secret from Opaque to TLS with no key, with force", manifest: hookDocs(hookJobDoc, strings.TrimSuffix(hookSecret, "data:\n  tls.crt: eA==\n  tls.key: eA==\n")), force: true,
 			dryErr: map[string]string{"c": `The Secret "c" is invalid: ` + "\n" + `* type: Invalid value: "kubernetes.io/tls": field is immutable` + "\n* data[tls.crt]: Required value\n* data[tls.key]: Required value"},
 			err:    hookDryError("Secret mon/c", "the server dry run failed (kubectl apply exited 1), so ")},
@@ -2444,6 +2455,10 @@ const (
 	hookTwoCM = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: mon\nimmutable: true\ndata:\n  k: new\n" +
 		"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: other\nimmutable: true\ndata:\n  k: new\n"
 	hookSealedCMErr = "The ConfigMap \"c\" is invalid: data: Forbidden: field is immutable when `immutable` is set"
+	// hookRaceErr is the error of an apply before a CRD is ready: the
+	// entry applies again.
+	hookRaceErr = "error: resource mapping not found for name: \"one\" namespace: \"mon\" from \"STDIN\": no matches for kind \"Thing\" in version \"example.com/v1\"\n" +
+		"ensure CRDs are installed first"
 )
 
 // The heal of the apply recreates only the objects that the hook path
@@ -2461,6 +2476,8 @@ const (
 //     and the entry fails as blocked.
 //   - an entry that deletes no hook (no dry run): the heal recreates each
 //     object with the kind and the name of the error, as before.
+//   - the first apply hits a CRD that is not ready: lo applies again (the
+//     retry) with the same scope.
 //
 // bats: "Helm hooks: the heal recreates only the objects that the dry run
 // checked".
@@ -2476,6 +2493,7 @@ func TestHookHealScope(t *testing.T) {
 		rc        int
 		end       string
 		unchecked bool
+		race      bool
 	}{
 		{name: "one of two namespaces", read: hookJobRead, dryErr: map[string]string{"mon/c": hookSealedCMErr},
 			replaced: []string{"mon/c"}, end: "bootstrap: testcni: Helm hooks: 1 re-created, 0 left out\n"},
@@ -2485,12 +2503,14 @@ func TestHookHealScope(t *testing.T) {
 			rc: 1, end: blocked + hookMissingJob, unchecked: true},
 		{name: "no hook to delete", read: "H\tv1\tList\t\t\t\t\t\n",
 			replaced: []string{"mon/c", "other/c"}, end: "bootstrap: testcni: Helm hooks: 1 re-created, 0 left out\n"},
+		{name: "a race before the heal", read: hookJobRead, dryErr: map[string]string{"mon/c": hookSealedCMErr}, race: true,
+			replaced: []string{"mon/c"}, end: "bootstrap: testcni: Helm hooks: 1 re-created, 0 left out\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, f, job := hookJob(t, hookDocs(hookJobDoc, hookTwoCM))
 			job.Force = true
 			h := &hookHandler{api: hookStdAPI(), read: tc.read, dryErr: tc.dryErr, createErr: tc.createErr,
-				immutable: map[string]string{"mon/c": hookSealedCMErr}}
+				immutable: map[string]string{"mon/c": hookSealedCMErr}, race: tc.race}
 			f.handler = h.handle
 			var errOut bytes.Buffer
 			rc := e.applyOne(t.Context(), job, io.Discard, &errOut)
@@ -2504,10 +2524,32 @@ func TestHookHealScope(t *testing.T) {
 			if got := strings.Contains(errOut.String(), kapply.UncheckedImmutableText); got != tc.unchecked {
 				t.Errorf("the line %q: %v, want %v:\n%s", kapply.UncheckedImmutableText, got, tc.unchecked, errOut.String())
 			}
+			if n := len(slices.DeleteFunc(slices.Clone(h.calls), func(c string) bool { return c != "apply" })); tc.race && (!h.raced || n < 3) {
+				t.Errorf("no apply again after the race: %q", h.calls)
+			}
 			if strings.Contains(errOut.String(), "CANARY") || h.badCopy {
 				t.Errorf("lo printed the kubectl output, or a bad dry run of a new copy:\n%s", errOut.String())
 			}
 		})
+	}
+}
+
+// When the dry run of the other objects fails, the dry run of each object
+// alone gets the bytes of the object in the apply. The ConfigMap keep ends
+// with a block with the indicator |+ and three line breaks before the
+// next document. bats: "Helm hooks: the dry run of each other object alone
+// gets the bytes of the apply".
+func TestHookDryOtherGetsTheBytesOfTheApply(t *testing.T) {
+	const keep = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: keep\n  namespace: mon\ndata:\n  k: |+\n    a\n\n\n"
+	e, f, job := hookJob(t, hookDocs(hookJobDoc, keep, hookSvc))
+	h := &hookHandler{api: hookStdAPI(), read: hookJobRead, batchErr: "Error from server (Forbidden): " + hookCanary}
+	f.handler = h.handle
+	var errOut bytes.Buffer
+	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 1 {
+		t.Fatalf("rc = %d\n%s", rc, errOut.String())
+	}
+	if dry := h.stdins["apply-dry"]; len(dry) != 3 || dry[1] != keep {
+		t.Errorf("the dry runs of the other objects got %q, want the second to be %q", dry, keep)
 	}
 }
 
@@ -2556,11 +2598,11 @@ func TestHookDryRunEachObjectAlone(t *testing.T) {
 
 // The verdicts of the cases of tests/fixtures/helm-hook-dry-errors.txt,
 // with the context of the entry that holds the CRD of Thing (example.com,
-// served at v1 only), the Namespace new and the Service mon/hook-svc.
+// served at v1 and v1alpha1), the Namespace new and the Service mon/hook-svc.
 // bats: "Helm hooks: the verdict of each case of the dry run".
 func TestDryClassifyCases(t *testing.T) {
 	c := newDryContext(hookDocs(hookCRD, hookNSNew, hookSvc, hookCM))
-	if want := (dryContext{crds: map[[3]string]bool{{"example.com", "Thing", "v1"}: true}, namespaces: map[string]bool{"new": true},
+	if want := (dryContext{crds: map[[3]string]bool{{"example.com", "Thing", "v1"}: true, {"example.com", "Thing", "v1alpha1"}: true}, namespaces: map[string]bool{"new": true},
 		services: map[[2]string]bool{{"mon", "hook-svc"}: true}}); !maps.Equal(c.crds, want.crds) || !maps.Equal(c.namespaces, want.namespaces) || !maps.Equal(c.services, want.services) {
 		t.Fatalf("context %+v, want %+v", c, want)
 	}
@@ -2689,15 +2731,19 @@ func TestHookDryRunShowsTheMessageUnderTheOptIn(t *testing.T) {
 	}
 }
 
-// LO_SHOW_SENSITIVE_OUTPUT=1 does not change the verdict of a dry run or
-// the park decision of the scheduler: the kubectl message goes to the
+// LO_SHOW_SENSITIVE_OUTPUT=1 does not change the verdict of the dry run of
+// the other objects of an entry with Helm hooks, or the park decision of
+// the scheduler. One fixed input goes through the real hook path
+// (applyOne, dryClassify: the dry run of the Secret fails) and the real
+// scheduler, with the opt-in on and off. The kubectl message goes to the
 // stderr of the run (Job.Live), and the scheduler parks an entry on its
-// own stderr. A terminating object and a failed dry run whose message
+// own output. A terminating object and a failed dry run whose message
 // names an immutable field do not park; the [error] line of a field that
 // is immutable (no force) parks, as the prompt of the line says. bats:
-// "Helm hooks: LO_SHOW_SENSITIVE_OUTPUT=1 does not change the park".
+// "Helm hooks: LO_SHOW_SENSITIVE_OUTPUT=1 does not change the verdict or
+// the park".
 func TestHookDryRunOptInKeepsThePark(t *testing.T) {
-	const head = "bootstrap: a: Secret mon/c: "
+	const head = "[error] bootstrap: testcni: Secret mon/c: "
 	for _, tc := range []struct {
 		name, line, msg string
 		park            bool
@@ -2711,26 +2757,36 @@ func TestHookDryRunOptInKeepsThePark(t *testing.T) {
 	} {
 		for _, optIn := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s (opt-in: %v)", tc.name, optIn), func(t *testing.T) {
+				he, f, hjob := hookJob(t, hookDocs(hookJobDoc, hookSecret))
 				setDebug(t, false)
 				if optIn {
 					t.Setenv(kapply.ShowSensitiveEnv, "1")
 				} else {
 					t.Setenv(kapply.ShowSensitiveEnv, "")
 				}
+				h := &hookHandler{api: hookStdAPI(), read: hookJobRead, dryErr: map[string]string{"c": tc.msg}}
+				f.handler = h.handle
 				e, _, spec, kc, _ := schedEngine(t, "a")
 				e.ApplyOne = func(ctx context.Context, job Job, stdout, stderr io.Writer) int {
-					hookDryRunFailed(hookTarget{entry: job.Name, stderr: stderr, live: job.Live}, tc.line, tc.msg)
-					return 1
+					j := hjob
+					j.Private, j.Live, j.Force, j.NonInteractive = job.Private, job.Live, job.Force, job.NonInteractive
+					return he.applyOne(ctx, j, stdout, stderr)
 				}
 				if err := e.Apply(t.Context(), "test.lok8s.dev", spec, kc); err == nil {
 					t.Fatal("the entry did not fail")
 				}
 				out := outputOf(e)
+				if !strings.Contains(out, tc.line) {
+					t.Errorf("no verdict line %q:\n%s", tc.line, out)
+				}
 				if parked := strings.Contains(out, "will confirm at the end"); parked != tc.park {
 					t.Errorf("parked = %v, want %v:\n%s", parked, tc.park, out)
 				}
 				if shown := strings.Contains(out, tc.msg); shown != optIn {
 					t.Errorf("the message shown = %v, want %v:\n%s", shown, optIn, out)
+				}
+				if slices.ContainsFunc(h.calls, func(c string) bool { return strings.HasPrefix(c, "delete ") }) {
+					t.Errorf("a delete: %q", h.calls)
 				}
 			})
 		}

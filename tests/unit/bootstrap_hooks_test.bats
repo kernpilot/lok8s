@@ -222,10 +222,11 @@ MISSING_JOB="[error] bootstrap: mon: lo deleted the live copies of the Helm hook
 
 # The objects of the tests of the verdicts of the dry run (the Go twins:
 # hookCRD, hookThing, hookNSNew, hookSvc, hookCM, hookSecret): a CRD of the
-# kind Thing (example.com, served at v1, not at v1beta1), an object of that
-# kind, a Namespace, a Service, a ConfigMap and a Secret (TLS, with its
-# keys; SECRET_NO_KEY: with no key). WEBHOOK_ERR: the server cannot call
-# the webhook of the Service mon/hook-svc.
+# kind Thing (example.com, served at v1 and at v1alpha1, which it does not
+# store, not at v1beta1), an object of that kind, a Namespace, a Service, a
+# ConfigMap and a Secret (TLS, with its keys; SECRET_NO_KEY: with no key).
+# WEBHOOK_ERR: the server cannot call the webhook of the Service
+# mon/hook-svc.
 CRD='apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -245,6 +246,9 @@ spec:
         type: object
   - name: v1beta1
     served: false
+    storage: false
+  - name: v1alpha1
+    served: true
     storage: false'
 THING='apiVersion: example.com/v1
 kind: Thing
@@ -283,6 +287,10 @@ IMMUTABLE_ERR='The Secret "c" is invalid: type: Invalid value: "kubernetes.io/tl
 # SEALED_ERR: the error of a change of the data of a Secret c with
 # immutable: true (the Go twin: hookSealedErr).
 SEALED_ERR='The Secret "c" is invalid: data: Forbidden: field is immutable when `immutable` is set'
+# RACE_ERR: the error of an apply before a CRD is ready (the Go twin:
+# hookRaceErr). The entry applies again.
+RACE_ERR='error: resource mapping not found for name: "one" namespace: "mon" from "STDIN": no matches for kind "Thing" in version "example.com/v1"
+ensure CRDs are installed first'
 
 # _docs <doc>...: the documents of a manifest, joined with ---.
 _docs() {
@@ -419,12 +427,14 @@ _fake_apply() {
 # it touches bad_copy and exits 9; with HOOK_COPY_ERR it prints that on
 # stderr and exits 1. Another dry run ("apply-dry": the other objects, or
 # one of them) writes the names of its objects to a line of
-# apply-dry.names, prints HOOK_BATCH_ERR and exits 1 when that is set and
-# it gets more than one object, and prints the message of _dry_err of the
-# first of its objects that has one and exits 1. Each dry run refuses what
-# _fake_refuse refuses. The apply (apply --server-side --force-conflicts
-# -f -, the pass of the real kapply::apply) makes each object live again
-# (_fake_apply); for an object with a message of _immutable that replace
+# apply-dry.names and its stdin to apply-dry.<number of that line>, prints
+# HOOK_BATCH_ERR and exits 1 when that is set and it gets more than one
+# object, and prints the message of _dry_err of the first of its objects
+# that has one and exits 1. Each dry run refuses what _fake_refuse refuses.
+# The apply (apply --server-side --force-conflicts -f -, the pass of the
+# real kapply::apply) with HOOK_RACE_APPLY prints RACE_ERR (a CRD that is
+# not ready) and exits 1 the first time. Else it makes each object live
+# again (_fake_apply); for an object with a message of _immutable that replace
 # did not create again, it prints that message, and for an object whose
 # create replace refused, HOOK_CREATE_ERR; then it exits 1. replace
 # --force -f - writes the key <namespace>/<name> of each object of its
@@ -521,6 +531,7 @@ _kubectl() {
         _fake_refuse "${d}/in" || return 1 ;;
       apply-dry)
         yq -o=json -I=0 'select(. != null and tag == "!!map")' < "${d}/in" | jq -s -r 'map(.metadata.name // "") | join(",")' >> "${d}/apply-dry.names"
+        cp "${d}/in" "${d}/apply-dry.$(wc -l < "${d}/apply-dry.names" | tr -d ' ')"
         if [[ -n "${HOOK_BATCH_ERR:-}" ]] && (( $(yq -o=json -I=0 'select(. != null and tag == "!!map")' < "${d}/in" | jq -s length) > 1 )); then
           printf '%s\n' "${HOOK_BATCH_ERR}" >&2
           return 1
@@ -538,6 +549,11 @@ _kubectl() {
         _fake_refuse "${d}/in" || return 1 ;;
       apply)
         local k rc=0
+        if [[ -n "${HOOK_RACE_APPLY:-}" && ! -e "${d}/race_done" ]]; then
+          touch "${d}/race_done"
+          printf '%s\n' "${RACE_ERR}" >&2
+          return 1
+        fi
         _fake_apply "$(cat "${d}/in")"
         while IFS= read -r k; do
           if grep -qxF -- "${k}" "${d}/refused_create" 2>/dev/null; then
@@ -610,7 +626,8 @@ _recreate() {
 # stdins, the errors of _dry_err and the race go, the deleted copies stay
 # deleted.
 _again() {
-  rm -f "${BATS_TEST_TMPDIR}"/{calls,argv,gone,maybe,in,tmp.last,tmp-names,raced,apply-dry.names,replaced,recreated,refused_create}
+  rm -f "${BATS_TEST_TMPDIR}"/{calls,argv,gone,maybe,in,tmp.last,tmp-names,raced,race_done,apply-dry.names,replaced,recreated,refused_create}
+  rm -f "${BATS_TEST_TMPDIR}"/apply-dry.[0-9]*
   rm -f "${BATS_TEST_TMPDIR}"/{read,get,tmp-get,apply-dry,copy-dry,delete,wait,apply,replace}.stdin
   rm -rf "${BATS_TEST_TMPDIR}/dryerr" "${BATS_TEST_TMPDIR}/immutable"
 }
@@ -1615,6 +1632,8 @@ ${line}"
     '[warn] bootstrap: mon: Secret mon/c: a field cannot change in place, and the apply recreates the object (--force-recreate): lo dry-runs a new copy under a temporary name' patch-lodry,c-lodry
   _verdict "a CRD version that the CRD does not serve" 0 "$(_docs "${JOB}" "${CRD}" "${THING/example.com\/v1/example.com/v1beta1}")" "" "" \
     "$(_dry_error 'Thing mon/one' "${failed}")"
+  _verdict "a CRD version that the CRD serves and does not store" 0 "$(_docs "${JOB}" "${CRD}" "${THING/example.com\/v1/example.com/v1alpha1}")" "" "" "" \
+    "$(_dry_excused 'Thing mon/one')" patch-lodry
   _verdict "a Secret from Opaque to TLS with no key, with force" 1 "$(_docs "${JOB}" "${SECRET_NO_KEY}")" c \
     $'The Secret "c" is invalid: \n* type: Invalid value: "kubernetes.io/tls": field is immutable\n* data[tls.crt]: Required value\n* data[tls.key]: Required value' \
     "$(_dry_error 'Secret mon/c' "${failed}")"
@@ -1681,7 +1700,8 @@ ${7}"
 # of the failed apply and names the deleted hooks. An apply that is
 # immutable after a dry run that passed recreates nothing. An entry that
 # deletes no hook (no dry run) recreates each object with the kind and the
-# name, as before.
+# name, as before. When the first apply hits a CRD that is not ready, lo
+# applies again (the retry) with the same scope.
 @test "Helm hooks: the heal recreates only the objects that the dry run checked" {
   local created='Error from server (Forbidden): admission webhook "deny.example.com" denied the request: CANARY-HOOK-VALUE'
   _heal "one of two namespaces" "${READ_JOB}" mon/c "" mon/c 0 'bootstrap: mon: Helm hooks: 1 re-created, 0 left out' 0
@@ -1689,6 +1709,22 @@ ${7}"
   _heal "no verdict replace" "${READ_JOB}" "" "" "" 1 \
     "[error] bootstrap: mon has objects blocked by an immutable/terminating conflict — see above (try: lo up --force-recreate)"$'\n'"${MISSING_JOB}" 1
   _heal "no hook to delete" 'H\tv1\tList\t\t\t\t\t\n' "" "" mon/c,other/c 0 'bootstrap: mon: Helm hooks: 1 re-created, 0 left out' 0
+  HOOK_RACE_APPLY=1 _heal "a race before the heal" "${READ_JOB}" mon/c "" mon/c 0 'bootstrap: mon: Helm hooks: 1 re-created, 0 left out' 0
+  [[ -e "${BATS_TEST_TMPDIR}/race_done" && "$(grep -c '^apply$' "${BATS_TEST_TMPDIR}/calls")" -ge 3 ]] \
+    || fail "a race before the heal: no apply again: $(paste -sd, "${BATS_TEST_TMPDIR}/calls")"
+}
+
+# The twin of TestHookDryOtherGetsTheBytesOfTheApply: when the dry run of
+# the other objects fails, the dry run of each object alone gets the bytes
+# of the object in the apply. The ConfigMap keep ends with a block with the
+# indicator |+ and three line breaks before the next document.
+@test "Helm hooks: the dry run of each other object alone gets the bytes of the apply" {
+  local keep=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: keep\n  namespace: mon\ndata:\n  k: |+\n    a\n\n\n'
+  _std_api
+  HOOK_READ="${READ_JOB}" HOOK_BATCH_ERR='Error from server (Forbidden): CANARY-HOOK-READ' _recreate "${JOB}"$'\n---\n'"${keep}"$'---\n'"${SVC}"$'\n'
+  [[ "$(paste -sd' ' "${BATS_TEST_TMPDIR}/apply-dry.names")" == 'keep,hook-svc keep hook-svc' ]] || fail "the dry runs got: $(cat "${BATS_TEST_TMPDIR}/apply-dry.names")"
+  printf '%s' "${keep}" | cmp -s - "${BATS_TEST_TMPDIR}/apply-dry.2" \
+    || fail "the dry run of keep alone got: $(cat -A "${BATS_TEST_TMPDIR}/apply-dry.2")"
 }
 
 # The twin of TestHookDryCopyGetsTheBytesOfTheApply: the hook ConfigMap
@@ -1716,19 +1752,19 @@ ${7}"
 
 # The twin of TestDryClassifyCases: the verdict of each case of
 # tests/fixtures/helm-hook-dry-errors.txt, with the context of the entry
-# that holds the CRD of Thing (example.com, served at v1 only), the
+# that holds the CRD of Thing (example.com, served at v1 and v1alpha1), the
 # Namespace new and the Service mon/hook-svc. The stderr of a case is a
 # YAML string in double quotes: yq reads it.
 @test "Helm hooks: the verdict of each case of the dry run" {
   local ctx line force want raw stderr got n=0
   ctx="$(bootstrap::_dry_context "$(_docs "${CRD}" "${NS_NEW}" "${SVC}" "${CM}")")"
-  [[ "${ctx}" == '{"crds":[["example.com","Thing","v1"]],"ns":["new"],"svcs":[["mon","hook-svc"]]}' ]] || fail "context ${ctx}"
+  [[ "${ctx}" == '{"crds":[["example.com","Thing","v1"],["example.com","Thing","v1alpha1"]],"ns":["new"],"svcs":[["mon","hook-svc"]]}' ]] || fail "context ${ctx}"
   while IFS= read -r line; do
     [[ "${line}" != '#'* ]] || continue
     force="${line%%|*}" raw="${line#*|}"
     want="${raw%%|*}" raw="${raw#*|}"
     [[ "${force}" == 0 || "${force}" == 1 ]] || fail "a case of another shape: ${line}"
-    stderr="$(printf 's: "%s"\n' "${raw}" | yq '.s'; printf .)" || fail "yq cannot read ${line}"
+    stderr="$(printf 's: "%s"\n' "${raw}" | yq '.s' && printf .)" || fail "yq cannot read ${line}"
     stderr="${stderr%$'\n.'}"
     got="$(bootstrap::_dry_classify "${stderr}" "${ctx}" "${force}")"
     got="${got/$'\t'/:}"

@@ -140,39 +140,123 @@ Error from server (Invalid): Deployment.apps \"web\" is invalid: spec.selector: 
   assert_output 1
 }
 
+# _hs_doc <id> <apiVersion> <kind> <metadata lines>: a manifest object with
+# the label id (the test finds the object in replace.stdin by it). The Go
+# twin: healScopeDoc.
+_hs_doc() {
+  printf 'apiVersion: %s\nkind: %s\nmetadata:\n  labels: {id: %s}\n%simmutable: true\n' "${2}" "${3}" "${1}" "${4}"
+}
+
+# _hs_err <kind>: the immutable-field error of the object with the kind
+# <kind> (with its group) and the name c. The Go twin: healScopeErr.
+_hs_err() {
+  printf 'Error from server (Invalid): %s "c" is invalid: data: Forbidden: field is immutable when `immutable` is set' "${1}"
+}
+
 # With --heal-only <scope> the heal recreates only the objects of the scope (the
 # identities whose new copy passed a server dry run), not each object with
-# the kind and the name of the error. When the scope holds no object with
-# the kind and the name, a fixed line says so. With no --heal-only, each
-# object with the kind and the name, as before. The Go twins:
-# TestImmutableHealScopeRecreatesOnlyTheScope, TestNewHealScopeKeys.
+# the kind and the name of the error. The identity is exact: the apiVersion
+# (two groups with one kind), the kind (in another case), the namespace (a
+# cluster-scoped object beside a namespaced one with the same name). It
+# reads an alias and a merge key (<<) of the namespace, and an object with a
+# part that is not a string has no identity: a scope with the "" of that
+# part does not hold it. The recreated copy keeps an anchor of the metadata
+# that the data uses. When the scope holds no object with the kind and
+# the name, a fixed line says so. With no --heal-only, each object with the
+# kind and the name, as before. The Go twin:
+# TestImmutableHealScopeRecreatesOnlyTheScope.
 @test "kapply: --heal-only recreates only the objects of the scope" {
-  local m=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\nimmutable: true\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\nimmutable: true\n'
   local line='[warn] kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it'
-  local scope_a c scope want got unchecked
+  local two gw cluster alias merged notstr scope_a scope_b own cm c name m out scope want unchecked got
+  two="$(_hs_doc a v1 ConfigMap $'  name: c\n  namespace: a\n')"$'\n---\n'"$(_hs_doc b v1 ConfigMap $'  name: c\n  namespace: b\n')"$'\n'
+  gw="$(_hs_doc g1 gateway.networking.k8s.io/v1 Gateway $'  name: c\n  namespace: n\n')"$'\n---\n'"$(_hs_doc g2 networking.istio.io/v1 Gateway $'  name: c\n  namespace: n\n')"$'\n'
+  cluster="$(_hs_doc cl example.com/v1 Thing $'  name: c\n')"$'\n---\n'"$(_hs_doc ns example.com/v1 Thing $'  name: c\n  namespace: a\n')"$'\n'
+  alias="$(_hs_doc a v1 ConfigMap $'  name: c\n  namespace: a\n')"$'\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels: {id: &n b}\n  name: c\n  namespace: *n\ndata: {x: *n}\nimmutable: true\n'
+  merged="$(_hs_doc m v1 ConfigMap $'  name: c\n  <<: {namespace: b}\n')"$'\n---\n'"$(_hs_doc d v1 ConfigMap $'  name: c\n')"$'\n'
+  notstr="$(_hs_doc i v1 ConfigMap $'  name: c\n  namespace: 7\n')"$'\n'
   scope_a="$(kapply::heal_scope $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n')"
   [[ "${scope_a}" == '["[\"v1\",\"ConfigMap\",\"a\",\"c\"]"]' ]] || fail "heal_scope: ${scope_a}"
-  # A value that is not a string is "" (the Go twin: TestNewHealScopeKeys).
-  got="$(kapply::heal_scope $'kind: Secret\nmetadata:\n  name: 7\n')"
-  [[ "${got}" == '["[\"\",\"Secret\",\"\",\"\"]"]' ]] || fail "heal_scope of a name 7: ${got}"
+  scope_b="$(kapply::heal_scope $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\n')"
+  own="$(kapply::heal_scope "${notstr}")"
+  [[ "${own}" == '[]' ]] || fail "heal_scope of a namespace 7: ${own}"
+  cm='["[\"v1\",\"ConfigMap\",\"\",\"c\"]"]'
   export APPLY_RC=1 LOK8S_FORCE_RECREATE=1
-  export APPLY_OUT='Error from server (Invalid): ConfigMap "c" is invalid: data: Forbidden: field is immutable when `immutable` is set'
-  for c in "a:${scope_a}:0" 'none:[]:1' 'nil::0'; do
-    want="${c%%:*}" scope="${c#*:}" unchecked="${scope##*:}" scope="${scope%:*}"
+  # <name>|<manifest>|<kind of the error>|<scope, or nil>|<ids>|<unchecked>
+  for c in "scope a/c|two|ConfigMap|${scope_a}|a|0" 'empty scope|two|ConfigMap|[]||1' 'nil scope|two|ConfigMap|nil|a,b|0' \
+    'two groups|gw|Gateway.gateway.networking.k8s.io|["[\"gateway.networking.k8s.io/v1\",\"Gateway\",\"n\",\"c\"]"]|g1|0' \
+    'a kind in another case|two|ConfigMap|["[\"v1\",\"configmap\",\"a\",\"c\"]"]||1' \
+    'cluster-scoped beside namespaced|cluster|Thing.example.com|["[\"example.com/v1\",\"Thing\",\"\",\"c\"]"]|cl|0' \
+    "an alias namespace|alias|ConfigMap|${scope_b}|b|0" "a merged namespace|merged|ConfigMap|${cm}|d|0" \
+    "a namespace that is not a string|notstr|ConfigMap|${cm}||1" "its own scope|notstr|ConfigMap|${own}||1"; do
+    IFS='|' read -r name m out scope want unchecked <<< "${c}"
+    export APPLY_OUT; APPLY_OUT="$(_hs_err "${out}")"
     : > "${KLOG}"; rm -f "${BATS_TEST_TMPDIR}/replace.stdin"
-    if [[ "${want}" == nil ]]; then
-      run _kapply "${m}"
+    if [[ "${scope}" == nil ]]; then
+      run _kapply "${!m}"
     else
-      run _kapply_flags "${m}" --heal-only "${scope}"
+      run _kapply_flags "${!m}" --heal-only "${scope}"
     fi
-    got="$(yq -N '.metadata.namespace' "${BATS_TEST_TMPDIR}/replace.stdin" 2>/dev/null | paste -sd, -)"
-    case "${want}" in
-      a)    [[ "${got}" == a && "$(grep -c 'replace --force' "${KLOG}")" == 1 ]] || fail "scope a: replaced ${got}" ;;
-      none) [[ ! -e "${BATS_TEST_TMPDIR}/replace.stdin" ]] || fail "scope []: replaced ${got}" ;;
-      nil)  [[ "${got}" == a,b && "$(grep -c 'replace --force' "${KLOG}")" == 1 ]] || fail "no scope: replaced ${got}" ;;
-    esac
+    got="$(yq -N '.metadata.labels.id' "${BATS_TEST_TMPDIR}/replace.stdin" 2>/dev/null | sort | paste -sd, -)"
+    [[ "${got}" == "${want}" ]] || fail "${name}: replace --force got the ids ${got}, not ${want}"
     if [[ "${unchecked}" == 1 ]]; then assert_line "${line}"; else refute_line "${line}"; fi
   done
+}
+
+# The documents of the Go twin TestNewHealScopeKeys (healKeyDocs): the
+# scope reads an alias (of the namespace or of the kind) and a merge key
+# (<<) the way the Go twin does, a
+# key of the map wins over a merged one, a missing or null part is "", and
+# a document whose metadata is not a map, or with a part that is not a
+# string, is not in the scope.
+@test "kapply: heal_scope keys each object as the Go twin does" {
+  local docs got
+  docs=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels: {id: &n b}\n  name: al\n  namespace: *n\n'
+  docs+=$'---\nx: &k ConfigMap\napiVersion: v1\nkind: *k\nmetadata:\n  name: ak\n  namespace: n\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mg\n  <<: {namespace: b}\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: d\n  <<: {namespace: b}\n  name: own\n'
+  docs+=$'---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: nul\n  namespace: ~\n'
+  docs+=$'---\nkind: Namespace\nmetadata: {name: nov}\n'
+  docs+=$'---\nkind: Secret\nmetadata:\n  name: 7\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: f\n  namespace: false\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: m\n  namespace: {a: b}\n'
+  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nx: &f false\nmetadata:\n  name: af\n  namespace: *f\n'
+  docs+=$'---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: !foo t\n'
+  docs+=$'---\napiVersion: v1\nkind: Namespace\nmetadata: 5\n'
+  docs+=$'---\napiVersion: v1\nkind: Namespace\n'
+  docs+=$'---\n- a\n'
+  docs+=$'---\nx\n'
+  got="$(kapply::heal_scope "${docs}" $'apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\n')" || fail "heal_scope failed"
+  [[ "${got}" == '["[\"v1\",\"ConfigMap\",\"a\",\"c\"]","[\"v1\",\"ConfigMap\",\"b\",\"al\"]","[\"v1\",\"ConfigMap\",\"n\",\"ak\"]","[\"v1\",\"ConfigMap\",\"b\",\"mg\"]","[\"v1\",\"ConfigMap\",\"d\",\"own\"]","[\"v1\",\"Namespace\",\"\",\"nul\"]","[\"\",\"Namespace\",\"\",\"nov\"]","[\"apps/v1\",\"Deployment\",\"\",\"d\"]"]' ]] \
+    || fail "heal_scope: ${got}"
+  [[ "$(kapply::heal_scope)" == '[]' ]] || fail "heal_scope of no manifest: $(kapply::heal_scope)"
+}
+
+# kapply::heals matches the whole kind and the whole name of an error: an
+# error that names ab does not name a. The Go twin: TestHeals.
+@test "kapply: heals matches the whole kind and name of the error" {
+  local out='Error from server (Invalid): ConfigMap "ab" is invalid: data: Forbidden: field is immutable when `immutable` is set'
+  kapply::heals "${out}" ConfigMap ab || fail "ab: no match"
+  ! kapply::heals "${out}" ConfigMap a || fail "a matched an error that names ab"
+  ! kapply::heals "${out}" Config ab || fail "the kind Config matched ConfigMap"
+  ! kapply::heals "${out/\"ab\"/\"a\"}" ConfigMap ab || fail "ab matched an error that names a"
+}
+
+# A reader of the manifest that fails after a part (a render that stops)
+# gives no apply: the part is not the manifest. A fixed line says so.
+@test "kapply: a read of the manifest that fails applies nothing" {
+  cat() {
+    if (( $# == 0 )); then
+      printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n'
+      return 7
+    fi
+    command cat "$@"
+  }
+  run kapply::apply < /dev/null
+  unset -f cat
+  assert_failure
+  assert_line '[error] kapply: lo could not read the manifest from stdin, so it applies nothing'
+  [[ ! -s "${KLOG}" ]] || fail "kubectl ran: $(command cat "${KLOG}")"
 }
 
 @test "heal: the object line comes from the manifest, with its control bytes escaped" {
