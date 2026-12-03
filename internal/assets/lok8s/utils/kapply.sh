@@ -69,6 +69,45 @@ _KAPPLY_OK=' (serverside-applied|created|configured|unchanged|applied|deleted|an
 _KAPPLY_IMMUTABLE_RE='field is immutable'
 _KAPPLY_TERMINATING_RE='object is being deleted|being deleted:|because it is being terminated'
 
+# The object that an immutable-field error of kubectl names (the Go twin:
+# kapply.HealObjectExpr, the same text: a Go test compares them):
+#   client-side : `The <Kind> "<name>" is invalid: <field>: ... immutable`
+#   server-side : `Error from server (Invalid): <Kind>.<group> "<name>" is invalid: ...`
+# (core resources have no `.<group>`). The heal (kapply::_heal_immutable)
+# reads the kind and the name of each object with it. The server dry run of
+# the bootstrap builds its expressions of an Invalid error from it, so the
+# dry run says "the apply recreates the object" only for an error that the
+# heal acts on. grep -E (LC_ALL=C), jq (Oniguruma) and Go (RE2) read it the
+# same way.
+_KAPPLY_HEAL_OBJECT_RE='[A-Z][A-Za-z]+(\.[a-z0-9.-]+)? "[^"]+" is invalid'
+
+# The yq expression that is true for a document with a key that is not a
+# scalar (an alias, a map or a list) in a map anywhere in it (the Go twin:
+# kapply.plainKeys). `..` does not follow an alias: it reads the node of an
+# anchor once, where the anchor is. A path read of yq matches an alias key
+# by the name of its anchor (`*namespace : a` is the key "namespace"), and
+# explode and kubectl read it by its value: lo cannot know which object
+# such a document is.
+_KAPPLY_NON_SCALAR_KEY_YQ='[.. | select(kind == "map") | keys | .[] | select(kind != "scalar")] | length > 0'
+
+# The yq expression of the identity of a manifest object for the scope of
+# the heal (the Go twin: kapply.healKey): the JSON list of its apiVersion,
+# kind, metadata.namespace and metadata.name. Run it with
+# --yaml-fix-merge-anchor-to-spec: it reads aliases (explode) and merge keys
+# (<<) as the Go twin does. A part that is missing or null is "". It gives
+# no key (lo cannot use one) when the document has a key that is not a
+# scalar (_KAPPLY_NON_SCALAR_KEY_YQ, before explode resolves an alias key),
+# when the document or its metadata is not a map, or when a part is not a
+# string: two objects then cannot share one key because lo read a part as
+# "". The `// null` keeps a missing part in
+# the list also inside select and `as`, where yq gives no value for it.
+# yq gives [] for a document that the first select drops, so the list must
+# have four parts. explode changes the document that it reads, and the
+# filter of the heal sends that document to kubectl: an anchor in the
+# metadata would go, and an alias to it in the data would then point to
+# nothing. So the expression reads a copy (to_yaml | from_yaml).
+_KAPPLY_HEAL_KEY_YQ='select(('"${_KAPPLY_NON_SCALAR_KEY_YQ}"') | not) | to_yaml | from_yaml | select(kind == "map" and (.metadata | explode(.) | kind) == "map" and ([.apiVersion, .kind, .metadata.namespace, .metadata.name] | map(explode(.)) | all_c(tag == "!!str" or tag == "!!null"))) | [.apiVersion // null, .kind // null, .metadata.namespace // null, .metadata.name // null] | select(length == 4) | map(explode(.) | select(tag == "!!str") // "") | to_json(0)'
+
 # kapply::show_sensitive — whether the opt-in is on: LO_SHOW_SENSITIVE_OUTPUT
 # is exactly 1. With it, lo prints the kubectl output that it keeps private by
 # default (the output of kubectl apply, and at debug the diff text of a
@@ -498,19 +537,33 @@ kapply::output_matches() {
 kapply::apply() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
-  # A leading `--label <phase>` names the progress block (the addon/target);
-  # everything else is passed through to kubectl.
+  # A leading `--label <phase>` names the progress block (the addon/target).
+  # `--heal-only <scope>` (the Go twin: Applier.HealScope) is the JSON list
+  # of the identities (kapply::heal_scope) of the only manifest objects that
+  # the immutable heal can recreate, also when it is empty ([]): the
+  # bootstrap gives the objects whose new copy passed a server dry run
+  # before the delete of a Helm hook. With no --heal-only, the heal
+  # recreates each manifest object with the kind and the name of the error
+  # (lo deploy, the lifecycle hooks, an entry of the bootstrap that deletes
+  # no Helm hook). Everything else is passed through to kubectl.
   local label="resources"
-  local -a kubectl_flags=()
+  local -a kubectl_flags=() heal_args=()
   while (( $# )); do
     case "${1}" in
       --label) label="${2:-resources}"; shift 2 ;;
+      --heal-only) heal_args=(--heal-only "${2:-[]}"); shift 2 || shift ;;
       *)       kubectl_flags+=("${1}"); shift ;;
     esac
   done
   # The sentinel keeps the final newlines: kubectl gets the bytes of stdin
-  # (a last `|+` block scalar keeps its value).
-  local manifest; manifest="$(cat; printf .)"; manifest="${manifest%.}"
+  # (a last `|+` block scalar keeps its value). When the read of stdin
+  # fails, lo applies nothing: the part that it read is not the manifest.
+  local manifest
+  if ! manifest="$(cat && printf .)"; then
+    error "kapply: lo could not read the manifest from stdin, so it applies nothing"
+    return 1
+  fi
+  manifest="${manifest%.}"
 
   kapply::_apply_pass "${label}" "${manifest}" "${kubectl_flags[@]}"
   local rc=$?
@@ -525,7 +578,7 @@ kapply::apply() {
   kapply::_confirm_heal || return "${rc}"
 
   warn "healing blocked objects, then re-applying once"
-  (( immutable ))   && kapply::_heal_immutable "${manifest}" "${out}" "${kubectl_flags[@]}"
+  (( immutable ))   && kapply::_heal_immutable "${manifest}" "${out}" ${heal_args[@]+"${heal_args[@]}"} "${kubectl_flags[@]}"
   (( terminating )) && kapply::_heal_terminating "${manifest}" "${out}" "${kubectl_flags[@]}"
 
   # Re-apply through the SAME display pass — collapses like the first apply.
@@ -626,34 +679,90 @@ kapply::_progress() {
   fi
 }
 
-# Recreate the objects kubectl reported as having an immutable-field conflict.
-# kubectl phrases this two ways, both handled here:
-#   client-side : `The <Kind> "<name>" is invalid: <field>: ... immutable`
-#   server-side : `Error from server (Invalid): <Kind>.<group> "<name>" is invalid: ...`
-# (core resources have no `.<group>`). We recreate by kind+name from the same
-# manifest — `replace --force` = delete + create, which bypasses immutability.
-# The kind and the name come from the error text, which an admission webhook
-# can write: the heal acts only on the manifest objects with that kind and
-# name (yq gets them through strenv, never in the expression), and prints the
+# kapply::_heal_objects <out>: one line "<kind> <name>" for each object that
+# an immutable-field error of the kubectl output <out> names
+# (_KAPPLY_HEAL_OBJECT_RE), once each, sorted. The error text gives no
+# namespace. The Go twin: immutableObjects.
+kapply::_heal_objects() {
+  printf '%s\n' "${1}" | LC_ALL=C grep -a -oE "${_KAPPLY_HEAL_OBJECT_RE}" \
+    | LC_ALL=C sed -E 's/(\.[a-z0-9.-]+)? "/ /; s/" is invalid$//' | LC_ALL=C sort -u
+}
+
+# kapply::heals <out> <kind> <name>: whether an immutable-field error of the
+# kubectl output <out> names an object with the kind <kind> and the name
+# <name>, as the heal reads it: only then can the heal recreate that object
+# (with --heal-only, only when the scope holds it too). The Go twin:
+# kapply.Heals.
+kapply::heals() {
+  [[ $- != *x* ]] || { local -; set +x; }
+  kapply::_heal_objects "${1}" | LC_ALL=C grep -a -xF -- "${2} ${3}" >/dev/null
+}
+
+# kapply::non_scalar_key <manifest>: 0 when a document of <manifest> has a
+# key that is not a scalar (_KAPPLY_NON_SCALAR_KEY_YQ), or when yq cannot
+# read <manifest>; 1 when each key is a scalar. The Go twin:
+# kapply.NonScalarKey.
+kapply::non_scalar_key() {
+  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  local out
+  out="$(printf '%s' "${1}" | yq -N "${_KAPPLY_NON_SCALAR_KEY_YQ}" 2>/dev/null)" || return 0
+  [[ "${out}" == *true* ]]
+}
+
+# kapply::heal_scope <manifest>...: the JSON list of the identities
+# (_KAPPLY_HEAL_KEY_YQ) of each document of each <manifest>: the scope of
+# kapply::apply --heal-only. A document with no identity is not in it.
+# Prints [] for no document. The Go twin: kapply.NewHealScope.
+kapply::heal_scope() {
+  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  local m
+  for m in "$@"; do
+    printf '%s' "${m}" | yq --yaml-fix-merge-anchor-to-spec -N 'select(. != null) | '"${_KAPPLY_HEAL_KEY_YQ}" 2>/dev/null || return 1
+  done | jq -R -s -c 'split("\n") | map(select(. != ""))'
+}
+
+# Recreate the objects kubectl reported as having an immutable-field conflict
+# (kapply::_heal_objects). We recreate by kind+name from the same manifest —
+# `replace --force` = delete + create, which bypasses immutability. The kind
+# and the name come from the error text, which an admission webhook can
+# write: the heal acts only on the manifest objects with that kind and name
+# (yq gets them through strenv, never in the expression), and prints the
 # object from the manifest values, escaped (kapply::escape). A name that
 # matches none is not healed and not printed; one fixed line says so. The
-# error text gives no namespace. The Go twin: Applier.healImmutable.
+# error text gives no namespace. With `--heal-only <scope>` after <out>
+# (kapply::apply), the heal acts only on the objects of the scope; when
+# the scope holds no object with the kind and the name of an error, one
+# fixed line says so. The documents keep
+# their final line breaks (a sentinel): a last value in a block with the
+# indicator |+ keeps its value. The Go twin: Applier.healImmutable.
 kapply::_heal_immutable() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
-  local manifest="${1}" out="${2}"; shift 2
+  local manifest="${1}" out="${2}" scope="" scoped=0; shift 2
+  if [[ "${1-}" == --heal-only ]]; then
+    scope="${2:-[]}" scoped=1
+    shift 2 || shift
+  fi
   local -a kubectl_flags=("${@}")
-  local kind name sel label oname unmatched=0
+  local kind name sel label oname unmatched=0 unchecked=0
   while read -r kind name; do
     [[ -n "${kind}" && -n "${name}" ]] || continue
     sel=$(printf '%s' "${manifest}" \
       | KAPPLY_HEAL_KIND="${kind}" KAPPLY_HEAL_NAME="${name}" \
-        yq 'select(.kind == strenv(KAPPLY_HEAL_KIND) and .metadata.name == strenv(KAPPLY_HEAL_NAME))' 2>/dev/null) || sel=""
+        yq 'select(.kind == strenv(KAPPLY_HEAL_KIND) and .metadata.name == strenv(KAPPLY_HEAL_NAME))' 2>/dev/null && printf .) || sel=""
+    sel="${sel%.}"
     if [[ -z "${sel}" ]]; then
       unmatched=1
       continue
     fi
-    label=$(printf '%s\n' "${sel}" | yq 'select(document_index == 0) | .kind + "/" + .metadata.name' 2>/dev/null) || label=""
+    if (( scoped )); then
+      # shellcheck disable=SC2016 # $k is a variable of yq, not of the shell
+      sel=$(printf '%s' "${sel}" | KAPPLY_HEAL_SCOPE="${scope}" \
+        yq --yaml-fix-merge-anchor-to-spec 'select(. != null and (('"${_KAPPLY_HEAL_KEY_YQ}"') as $k | strenv(KAPPLY_HEAL_SCOPE) | from_json | any_c(. == $k)))' 2>/dev/null && printf .) || sel=""
+      sel="${sel%.}"
+      [[ -n "${sel}" ]] || { unchecked=1; continue; }
+    fi
+    label=$(printf '%s' "${sel}" | yq 'select(document_index == 0) | .kind + "/" + .metadata.name' 2>/dev/null) || label=""
     label=$(kapply::escape "${label}")
     oname="${label#*/}"
     # The crown-jewel confirm applies only to Secrets the manifest actually
@@ -661,20 +770,22 @@ kapply::_heal_immutable() {
     # too (e.g. a type: change) and gets the generic heal, no re-key drama.
     if [[ "${kind}" == "Secret" ]]; then
       local sealed
-      sealed=$(printf '%s\n' "${sel}" | yq '.immutable // false' 2>/dev/null)
+      sealed=$(printf '%s' "${sel}" | yq '.immutable // false' 2>/dev/null)
       if [[ "${sealed}" == *true* ]]; then
         kapply::_confirm_secret_recreate "${oname}" \
           || { warn "  keeping sealed Secret/${oname} (re-key declined)"; continue; }
       fi
     fi
     warn "  recreating immutable ${label}"
-    printf '%s\n' "${sel}" \
+    printf '%s' "${sel}" \
       | KUBERC=off kubectl "${kubectl_flags[@]}" replace --force -f - >/dev/null 2>&1 \
       || warn "  could not recreate ${label}"
-  done < <(printf '%s\n' "${out}" | grep -oE '[A-Z][A-Za-z]+(\.[a-z0-9.-]+)? "[^"]+" is invalid' \
-            | sed -E 's/(\.[a-z0-9.-]+)? "/ /; s/" is invalid$//' | sort -u)
+  done < <(kapply::_heal_objects "${out}")
   if (( unmatched )); then
     warn "kapply: an immutable-field error named no object of this manifest"
+  fi
+  if (( unchecked )); then
+    warn "kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it"
   fi
 }
 

@@ -1167,8 +1167,9 @@ YAML
 
 @test "bootstrap::_resolve_parked: --force auto-recreates a parked entry (no prompt)" {
   # Directly exercise the ACCEPT branch: with LOK8S_FORCE_RECREATE set, _resolve_parked
-  # re-applies each parked entry FOREGROUND with force (kapply deletes+recreates) and
-  # marks it completed — no tty prompt, dependents NOT skipped. Relies on dynamic
+  # re-applies each parked entry with force, one at a time in a background worker that
+  # it waits for (kapply deletes+recreates; the worker is in _BS_INFLIGHT, so a cancel
+  # stops it), and marks it completed — no tty prompt, dependents NOT skipped. Relies on dynamic
   # scoping for the launch locals, so we set them in a wrapper that calls it.
   local applied="${BATS_TEST_TMPDIR}/reapplied.log"; : > "${applied}"
   bootstrap::_apply_one() { echo "$1" >> "${applied}"; return 0; }
@@ -2978,6 +2979,61 @@ PRIVATE_REFUSED='[warn] kapply: the private output file is not safe to write (lo
   grep -q "app-system" "${p}"
   grep -q 'will confirm at the end' "${out}"
   [ "$(cat "${out}" "${p}" | grep -c "${CANARY_VALUE}" || true)" -eq 0 ]
+}
+
+# The twin of TestHookDryRunOptInKeepsThePark: LO_SHOW_SENSITIVE_OUTPUT=1
+# does not change the verdict of the dry run of the other objects of an
+# entry with Helm hooks, or the park decision of the scheduler. One fixed
+# input goes through the real classifier (bootstrap::_hooks_dry_other: the
+# dry run of the Secret fails) and the real scheduler, with the opt-in on
+# and off. The kubectl message goes to the stderr of the run (_BS_LIVE_FD),
+# and the scheduler parks an entry on its own output. A terminating object
+# and a failed dry run whose message names an immutable field do not park;
+# the [error] line of a field that is immutable (no force) parks, as the
+# prompt of the line says.
+@test "Helm hooks: LO_SHOW_SENSITIVE_OUTPUT=1 does not change the verdict or the park" {
+  local head='[error] bootstrap: a: Secret mon/c: ' end='lo deletes no live copy of a Helm hook and does not apply the entry'
+  local c opt out rc park got shown line
+  write_cluster_spec "a"
+  mkdir -p "${PATH_LOK8S}/addons/a"
+  unset LOK8S_FORCE_RECREATE
+  export DRY_OTHER=$'apiVersion: v1\nkind: Secret\nmetadata:\n  name: c\n  namespace: mon\ntype: kubernetes.io/tls\ndata:\n  tls.crt: eA==\n  tls.key: eA==\n'
+  bootstrap::_apply_one() {
+    local -a _dry_replace_objs=() _dry_replace_docs=()
+    bootstrap::_hooks_dry_other "${1}" "${5}" "${DRY_OTHER}" "${DRY_OTHER}"
+  }
+  kubectl() {
+    [[ " $* " == *" apply --server-side --force-conflicts --dry-run=server -f - " ]] || return 9
+    cat >/dev/null
+    printf '%s\n' "${DRY_MSG}" >&2
+    return 1
+  }
+  export -f kubectl
+  for c in terminating failed immutable; do
+    case "${c}" in
+      terminating)
+        line="${head}the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${end}"
+        export DRY_MSG='Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated' park=0 ;;
+      failed)
+        line="${head}the server dry run failed (kubectl apply exited 1), so ${end}"
+        export DRY_MSG=$'The Secret "c" is invalid: \n* type: Invalid value: "kubernetes.io/tls": field is immutable\n* data[tls.crt]: Required value' park=0 ;;
+      immutable)
+        line="${head}a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${end}"
+        export DRY_MSG='The Secret "c" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable' park=1 ;;
+    esac
+    for opt in 0 1; do
+      if (( opt )); then export LO_SHOW_SENSITIVE_OUTPUT=1; else unset LO_SHOW_SENSITIVE_OUTPUT; fi
+      out="${BATS_TEST_TMPDIR}/park-${c}-${opt}.out" rc=0
+      bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1 </dev/null || rc=$?
+      [[ "${rc}" != 0 ]] || fail "${c} (opt-in ${opt}): the entry did not fail: $(cat "${out}")"
+      grep -qF -- "${line}" "${out}" || fail "${c} (opt-in ${opt}): no verdict line: $(cat "${out}")"
+      got=0; grep -q 'will confirm at the end' "${out}" && got=1
+      [[ "${got}" == "${park}" ]] || fail "${c} (opt-in ${opt}): parked ${got}, not ${park}: $(cat "${out}")"
+      shown=0; grep -qF -- "${DRY_MSG%%$'\n'*}" "${out}" && shown=1
+      [[ "${shown}" == "${opt}" ]] || fail "${c} (opt-in ${opt}): the message shown ${shown}: $(cat "${out}")"
+    done
+  done
+  unset LO_SHOW_SENSITIVE_OUTPUT DRY_MSG DRY_OTHER
 }
 
 @test "bootstrap::apply: a background job's private file sits in the 0700 scheduler dir and is removed at the reap" {
@@ -6660,6 +6716,93 @@ SH
   grep -q cilium-ca "${dir}/01-testcni.yaml"
 }
 
+# The twin of TestDryRunNonDeterministicKeepsTheLastBlock: the diff input
+# keeps the final line breaks of its last object. The ConfigMap stable ends
+# with a block with the indicator |+ and three line breaks, and the CA
+# Secret after it is left out: kubectl diff gets the bytes of stable.
+@test "bootstrap::apply --dry-run --ignore-nondeterministic: the diff input keeps the final line breaks of its last object" {
+  write_cluster_spec "testcni"
+  export RENDERS="${BATS_TEST_TMPDIR}/renders" DIFFIN="${BATS_TEST_TMPDIR}/diff.in"
+  export STABLE=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
+  : > "${RENDERS}"
+  kustomize() {
+    echo x >> "${RENDERS}"
+    printf '%s---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n' "${STABLE}" "$(wc -l < "${RENDERS}")"
+  }
+  kubectl() {
+    [[ " $* " == *" diff "* ]] || { [[ " $* " != *" -f - "* ]] || cat >/dev/null; return 0; }
+    cat > "${DIFFIN}"
+  }
+  export -f kustomize kubectl
+  local bootstrap_dry_run=1 bootstrap_ignore_nondet=1
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  assert_line "bootstrap dry-run: testcni: unchanged (non-deterministic: 1)"
+  printf '%s' "${STABLE}" | cmp -s - "${DIFFIN}" || fail "kubectl diff got: $(cat -A "${DIFFIN}")"
+}
+
+# The twin of TestDryRunKeepsTheBytesAtTheEndOfTheRender: the diff input
+# keeps the exact bytes at the end of the render, as the apply sends them.
+# The ConfigMap stable is the last document of the render and ends with a
+# block with the indicator |+ and three line breaks. kubectl diff gets the
+# whole render, or with --ignore-nondeterministic the bytes of stable.
+@test "bootstrap::apply --dry-run: the diff input keeps the exact bytes at the end of the render" {
+  write_cluster_spec "testcni"
+  export RENDERS="${BATS_TEST_TMPDIR}/renders" DIFFIN="${BATS_TEST_TMPDIR}/diff.in"
+  export STABLE=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
+  local secret=$'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et1\n' ignore want
+  kustomize() {
+    echo x >> "${RENDERS}"
+    printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n---\n%s' "$(wc -l < "${RENDERS}")" "${STABLE}"
+  }
+  kubectl() {
+    [[ " $* " == *" diff "* ]] || { [[ " $* " != *" -f - "* ]] || cat >/dev/null; return 0; }
+    cat > "${DIFFIN}"
+  }
+  export -f kustomize kubectl
+  local bootstrap_dry_run=1 bootstrap_ignore_nondet
+  for ignore in 0 1; do
+    : > "${RENDERS}"; rm -f "${DIFFIN}"
+    bootstrap_ignore_nondet="${ignore}" want="${STABLE}"
+    (( ignore )) || want="${secret}---"$'\n'"${STABLE}"
+    run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+    assert_success
+    printf '%s' "${want}" | cmp -s - "${DIFFIN}" || fail "ignore=${ignore}: kubectl diff got: $(cat -A "${DIFFIN}")"
+  done
+}
+
+# The twin of TestApplyAndDryRunSendTheBytesAtTheEndOfTheRender: the real
+# apply sends the exact bytes of the render, with the block with the
+# indicator |+ at its end, and the dry run diffs the same bytes.
+@test "bootstrap::apply: the apply and the dry run send the exact bytes at the end of the render" {
+  write_cluster_spec "testcni"
+  export RENDERS="${BATS_TEST_TMPDIR}/renders" DIFFIN="${BATS_TEST_TMPDIR}/diff.in" APPLYIN="${BATS_TEST_TMPDIR}/apply.in"
+  export STABLE=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
+  local render=$'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et1\n---\n'"${STABLE}"
+  kustomize() {
+    echo x >> "${RENDERS}"
+    printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n---\n%s' "$(wc -l < "${RENDERS}")" "${STABLE}"
+  }
+  # The stdin of the real apply goes to APPLYIN (one apply: a second one
+  # appends), the stdin of the diff to DIFFIN.
+  kubectl() {
+    if [[ " $* " == *" apply "* && " $* " == *" --server-side "* && " $* " != *" --dry-run"* ]]; then cat >> "${APPLYIN}"; return 0; fi
+    [[ " $* " == *" diff "* ]] || { [[ " $* " != *" -f - "* ]] || cat >/dev/null; return 0; }
+    cat > "${DIFFIN}"
+  }
+  export -f kustomize kubectl
+  : > "${RENDERS}"; : > "${APPLYIN}"
+  local bootstrap_dry_run=0 bootstrap_render_dir=""
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  printf '%s' "${render}" | cmp -s - "${APPLYIN}" || fail "kubectl apply got: $(cat -A "${APPLYIN}")"
+  : > "${RENDERS}"
+  bootstrap_dry_run=1
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  cmp -s "${APPLYIN}" "${DIFFIN}" || fail "kubectl diff got: $(cat -A "${DIFFIN}")"
+}
+
 # A deterministic render lists nothing; when --ignore-nondeterministic leaves
 # nothing to diff, the entry is unchanged and kubectl is never asked.
 @test "bootstrap::apply --dry-run --ignore-nondeterministic: nothing left to diff is unchanged" {
@@ -7151,12 +7294,12 @@ SH
 # --- The check of the field managers (the Go twin: clientside_test.go) ------
 
 # The read of the field managers of a live Namespace demo (the Go twin:
-# nsLines): a client-side apply (kubectl-client-side-apply, an Update entry
+# nsLines; the uid u-ns, the resourceVersion 11): a client-side apply (kubectl-client-side-apply, an Update entry
 # that owns the last-applied annotation) created it with the labels app and
 # team and the annotation note. That entry owns the label
 # kubernetes.io/metadata.name too: the API server set it in the same write.
 _csa_ns_read() {
-  printf 'O\tv1\tNamespace\t\tdemo\n'
+  printf 'O\tv1\tNamespace\t\tdemo\tu-ns\t11\n'
   printf 'M\tkubectl-client-side-apply\tUpdate\t\tv1\t{".":{},"f:app":{},"f:kubernetes.io/metadata.name":{},"f:team":{}}\t{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{},"f:note":{}}\n'
 }
 
@@ -7211,7 +7354,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
 @test "bootstrap::_csa_objects names the writers and the keys that the apply drops" {
   local -r la='"f:kubectl.kubernetes.io/last-applied-configuration":{}'
   local -r w=$'M\tkubectl-client-side-apply\tUpdate\t\tv1\t'
-  local -r o=$'O\tv1\tNamespace\t\tdemo\n'
+  local -r o=$'O\tv1\tNamespace\t\tdemo\tu-ns\t11\n'
   local -r ns=$'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: demo\n  labels:\n    app: y\n'
   local -r head='Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set'
   # The status of bootstrap::_csa_objects counts: a pipe into cut would
@@ -7221,7 +7364,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   run csa "$(_csa_ns_read)" "${ns}"
   assert_success; assert_output "${head}: label team; annotation note"
   run bootstrap::_csa_objects "${ns}" "$(_csa_ns_read)"
-  assert_output "${head}: label team; annotation note"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"Namespace","s":"","n":"demo","obj":"Namespace demo","ul":["team"],"ua":["note"]}\t"v1 Namespace demo"'
+  assert_output "${head}: label team; annotation note"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"Namespace","s":"","n":"demo","obj":"Namespace demo","ul":["team"],"ua":["note"]}\t["v1 Namespace demo"]'
   # No live object.
   run csa "" "${ns}"
   assert_success; assert_output ""
@@ -7230,7 +7373,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   assert_output ""
   # The target sets every key: no key named, and no check after the apply.
   run bootstrap::_csa_objects "${ns}" "${o}${w}"'{"f:app":{}}'$'\t{'"${la}"$'}\n'
-  assert_output "${head}"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t-\t"v1 Namespace demo"'
+  assert_output "${head}"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t-\t["v1 Namespace demo"]'
   # A key that another manager owns too stays.
   run csa "${o}${w}"'{"f:team":{},"f:tier":{}}'$'\t{'"${la}"$'}\nM\tkubectl-label\tUpdate\t\tv1\t{"f:team":{}}\t\n' "${ns}"
   assert_output "${head}: label tier"
@@ -7244,18 +7387,18 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   run csa "${o}"$'M\ttilt\tUpdate\t\tv1\t{"f:b":{},"f:a":{}}\t{'"${la}"$'}\n'"${w}"$'\t{'"${la}"$'}\n' "${ns}"
   assert_output "Namespace demo: client-side writers (kubectl-client-side-apply, tilt) own fields; the apply moves them to lo and drops what the target does not set: labels a, b"
   # A namespaced object matches a manifest object with no namespace.
-  run bootstrap::_csa_objects $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n' $'O\tv1\tConfigMap\tdemo\tcm\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
-  assert_output $'ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team\tConfigMap demo/cm: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"ConfigMap","s":"demo","n":"cm","obj":"ConfigMap demo/cm","ul":["team"],"ua":[]}\t"v1 ConfigMap cm"'
+  run bootstrap::_csa_objects $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n' $'O\tv1\tConfigMap\tdemo\tcm\tu-cm\t3\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
+  assert_output $'ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team\tConfigMap demo/cm: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"ConfigMap","s":"demo","n":"cm","obj":"ConfigMap demo/cm","ul":["team"],"ua":[]}\t["v1 ConfigMap cm"]'
   # An object of another group is not the manifest object: lo cannot find
   # its document. Its label is ?, and its skip text is the [error] line.
-  run bootstrap::_csa_objects "${ns}" $'O\tapps/v1\tNamespace\t\tdemo\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
+  run bootstrap::_csa_objects "${ns}" $'O\tapps/v1\tNamespace\t\tdemo\tu-ns\t11\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
   assert_success
   assert_output "Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields, and lo cannot find its document in the manifest, so it cannot name the fields that the apply drops"$'\tNamespace demo: a client-side writer (kubectl-client-side-apply) owns fields, and lo cannot find its document in the manifest, so --skip-client-side-owned cannot leave it out\t-\t?'
   # The name label of a Namespace is set by the API server; the same label
   # of another kind is named.
   run csa "${o}${w}"'{"f:kubernetes.io/metadata.name":{},"f:team":{}}'$'\t{'"${la}"$'}\n' "${ns}"
   assert_output "${head}: label team"
-  run csa $'O\tv1\tConfigMap\tdemo\tcm\n'"${w}"'{"f:kubernetes.io/metadata.name":{}}'$'\t{'"${la}"$'}\n' $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n'
+  run csa $'O\tv1\tConfigMap\tdemo\tcm\tu-cm\t3\n'"${w}"'{"f:kubernetes.io/metadata.name":{}}'$'\t{'"${la}"$'}\n' $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n'
   assert_output "ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label kubernetes.io/metadata.name"
   # Only the entry of the writer with the apiVersion of the target moves to
   # lo, and the apply drops its keys. kubectl drops each other Update entry
@@ -7265,11 +7408,11 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   local -r dep=$'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n'
   local -r wa=$'M\tkubectl-client-side-apply\tUpdate\t\tapps/v1\t'
   local -r dh='Deployment demo/web: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set'
-  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:tier":{}}\t\n' "${dep}"
+  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\tu-web\t5\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:tier":{}}\t\n' "${dep}"
   assert_output "${dh}: label team"
-  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t\n' "${dep}"
+  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\tu-web\t5\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t\n' "${dep}"
   assert_output "${dh}: label team"
-  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t{'"${la}"$'}\n' "${dep}"
+  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\tu-web\t5\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t{'"${la}"$'}\n' "${dep}"
   assert_output ""
   # Control bytes and backslashes are escaped.
   run csa "${o}"$'M\tevil\e[31m\\\tUpdate\t\tv1\t{"f:k\\u0007x":{}}\t{'"${la}"$'}\n' "${ns}"
@@ -7521,7 +7664,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
 @test "bootstrap::_apply_one: a client-side writer is named before the apply and the dropped keys after it" {
   write_cluster_spec "testcni"
   _csa_render
-  _csa_kubectl_stub "$(_csa_ns_read)" $'O\tv1\tNamespace\t\tdemo\nM\tkubectl\tApply\t\tv1\t{"f:app":{}}\t\nM\tkubectl-last-applied\tApply\t\tv1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\n'
+  _csa_kubectl_stub "$(_csa_ns_read)" $'O\tv1\tNamespace\t\tdemo\tu-ns\t11\nM\tkubectl\tApply\t\tv1\t{"f:app":{}}\t\nM\tkubectl-last-applied\tApply\t\tv1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\n'
   run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
   assert_success
   assert_output --partial "[warn] bootstrap: testcni: Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team; annotation note"
@@ -7530,7 +7673,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   [ "$(grep -c '^read KUBERC=off$' "${KCALLS}")" -eq 2 ]
   grep -q 'kind: Namespace' "${BATS_TEST_TMPDIR}/stdin.apply.1"
 
-  _csa_kubectl_stub $'O\tv1\tConfigMap\tdemo\tcm\nM\tkubectl\tApply\t\tv1\t\t\n'
+  _csa_kubectl_stub $'O\tv1\tConfigMap\tdemo\tcm\tu-cm\t3\nM\tkubectl\tApply\t\tv1\t\t\n'
   run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
   assert_success
   refute_output --partial "client-side"
@@ -7592,4 +7735,27 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   assert_success
   assert_output --partial "[warn] bootstrap: testcni: lo cannot read the field managers of the live objects (kubectl get exited 1), so it cannot name the fields that the apply drops"
   [ "$(_csa_calls)" = "read apply" ] || { cat "${KCALLS}"; return 1; }
+}
+
+# --skip-client-side-owned and one ClusterRoleBinding of a client-side
+# writer that the manifest names in the namespaces a and b (an entry with
+# no hook: kubectl drops the namespace and applies both to the one live
+# object). lo leaves both documents out of the apply, and names the object
+# once. Go: TestApplyOneSkipClientSideOwnedEachDocument.
+@test "bootstrap::_apply_one: --skip-client-side-owned leaves out each document of one cluster-scoped object" {
+  write_cluster_spec "testcni"
+  kustomize() {
+    local crb='apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: operator\n  namespace: %s\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: operator\n'
+    printf "${crb}---\n${crb}---\n" a b
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: keep\n'
+  }
+  export -f kustomize
+  _csa_kubectl_stub $'O\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\toperator\tu-4\t5\nM\tkubectl-client-side-apply\tUpdate\t\trbac.authorization.k8s.io/v1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\n'
+  local bootstrap_skip_csa=1
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  [ "$(grep -c 'left out of the apply' <<< "${output}")" -eq 1 ] || { echo "${output}"; return 1; }
+  assert_output --partial "[warn] bootstrap: testcni: ClusterRoleBinding operator: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields"
+  [ "$(_csa_calls)" = "read apply" ] || { cat "${KCALLS}"; return 1; }
+  [ "$(yq -r '.metadata.name' "${BATS_TEST_TMPDIR}/stdin.apply.1" | grep -v '^---$' | paste -sd,)" = keep ] || { cat "${BATS_TEST_TMPDIR}/stdin.apply.1"; return 1; }
 }

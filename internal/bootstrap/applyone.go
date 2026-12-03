@@ -31,11 +31,14 @@ var raceRe = regexp.MustCompile(`ensure CRDs are installed first|failed calling 
 // envsubst), the kapply apply, the immutable/terminating fail-fast, the
 // CRD/webhook race-retry (the 6-retry class), and — only when job.Wait
 // is non-empty — the post-apply WaitReady. Returns 0 on success, 1 on an
-// unrecoverable render/apply error. Before the apply, the check of the
-// field managers (clientside.go) names each live object whose fields a
-// client-side writer owns, or leaves it out (--skip-client-side-owned);
-// after an apply that worked, it names the labels and annotations that the
-// apply dropped.
+// unrecoverable render/apply error. Before the apply, lo leaves out the
+// Helm hooks that it never runs (helmhooks.go), and the check of the field
+// managers (clientside.go) names each live object whose fields a
+// client-side writer owns, or leaves it out (--skip-client-side-owned).
+// Then a server dry run checks what the apply sends, and lo deletes the
+// live copies of the Helm hooks that it creates again and that the check
+// did not leave out. After an apply that worked, the check names the
+// labels and annotations that the apply dropped.
 //
 // The bash MUST-run-in-a-subshell rule (KAPPLY_LAST_OUTPUT isolation across
 // concurrent jobs) maps to the Applier being function-local here: each
@@ -76,23 +79,74 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	applier := e.newApplier(job, stdout, stderr)
 	kcFlags := []string{"--kubeconfig", job.Kubeconfig}
 
-	csa, ok := e.clientSideBefore(ctx, stderr, job.Name, job.Kubeconfig, rendered)
+	// The Helm hooks of the render (helmhooks.go): lo deletes the live
+	// copies of the hooks of an install or an upgrade, so that the apply
+	// creates them again, and leaves out the hooks of a test, a delete or a
+	// rollback. An entry with no hook gets no read and no line, and applies
+	// the render as before. From here on, the entry applies and waits for
+	// plan.manifest: the render without the hooks that lo leaves out.
+	plan, ok := planHooks(stderr, job.Name, rendered)
+	if !ok {
+		return 1
+	}
+	// counts prints the line of the counts of the hooks: only when the
+	// entry did not fail, after the apply.
+	counts := func() {
+		if len(plan.recreate)+len(plan.leftOut) > 0 {
+			fmt.Fprintln(stderr, hookCountsText(job.Name, plan))
+		}
+	}
+	if len(plan.leftOut) > 0 && strings.TrimSpace(plan.manifest) == "" {
+		counts()
+		ui.DebugTo(stderr, "bootstrap: %s: nothing is left to apply", job.Name)
+		return e.waitAsked(ctx, job, applier, plan.manifest, kcFlags, stderr)
+	}
+
+	// The check of the field managers runs before the first delete of a
+	// hook: --skip-client-side-owned takes an object of a client-side
+	// writer out of the apply, and lo then deletes no live copy of it.
+	csa, ok := e.clientSideBefore(ctx, stderr, job.Name, job.Kubeconfig, plan.manifest)
 	if !ok {
 		return 1
 	}
 	if csa.readFailed != 0 {
 		ui.WarnTo(stderr, "%s", csaReadFailedText(job.Name, csa.readFailed))
 	}
+	plan.recreate = slices.DeleteFunc(plan.recreate, func(l string) bool { return slices.Contains(csa.dropped, l) })
+	target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: rendered, manifest: csa.manifest, stderr: stderr, live: job.Live,
+		checked: e.Options.SkipClientSideOwned, snapshot: csa.live, force: applier.ForceRecreate}
+	// heal: with a dry run (lo deletes a copy of a hook), the heal of the
+	// apply recreates only the objects whose new copy the dry run checked
+	// (kapply.Applier.HealScope); with no dry run, nil keeps each object
+	// with the kind and the name of an immutable-field error.
+	loss, heal, ok := e.recreateHooks(ctx, target, plan)
+	applier.HealScope = heal
+	// fail ends an entry that fails after its first delete: the [error]
+	// line names the live copies of its hooks that are gone or can be
+	// gone, on the stderr of the run (Job.Live), as the line of each
+	// delete. From the apply on (loss.applied), the line names them as
+	// copies that can be missing: the apply can have created them again.
+	fail := func() int {
+		if !loss.empty() {
+			ui.ErrorTo(target.liveOut(), "%s", hookGoneText(job.Name, loss))
+		}
+		return 1
+	}
+	if !ok {
+		return fail()
+	}
 	manifest := csa.manifest
 	if strings.TrimSpace(manifest) == "" {
+		counts()
 		ui.DebugTo(stderr, "bootstrap: %s: nothing is left to apply", job.Name)
-		return e.waitAsked(ctx, job, applier, rendered, kcFlags, stderr)
+		return e.waitAsked(ctx, job, applier, plan.manifest, kcFlags, stderr)
 	}
 
 	// Apply with server-side + CRD retry. The applier heals immutable /
 	// stuck-Terminating conflicts (interactive prompt, or force-recreate),
 	// and passes CRD-not-installed / webhook-not-ready errors through
 	// unchanged so the transient-race retry below still fires.
+	loss.applied = true
 	out, rc := applier.Apply(ctx, job.Name, manifest, kcFlags...)
 
 	// Unrecoverable conflict that wasn't healed (declined the prompt, or
@@ -101,7 +155,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	// wall.
 	if rc != 0 && (kapply.ImmutableRe.MatchString(out) || kapply.TerminatingRe.MatchString(out)) {
 		ui.ErrorTo(stderr, "bootstrap: %s has objects blocked by an immutable/terminating conflict — see above (try: lo up --force-recreate)", job.Name)
-		return 1
+		return fail()
 	}
 
 	// Generic apply failure: non-zero and the output matches NEITHER an
@@ -110,7 +164,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	// "succeeding".
 	if rc != 0 && !raceRe.MatchString(out) {
 		ui.ErrorTo(stderr, "bootstrap: %s apply failed (rc=%d) — see above", job.Name, rc)
-		return 1
+		return fail()
 	}
 
 	if raceRe.MatchString(out) {
@@ -128,7 +182,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 		// webhook/controller Deployments must be Available before the
 		// resources they validate will apply. Wait on THIS addon's
 		// rendered workloads.
-		_ = applier.WaitReady(ctx, job.Name, 120, rendered, kcFlags...)
+		_ = applier.WaitReady(ctx, job.Name, 120, plan.manifest, kcFlags...)
 		// (3) Retry with backoff to absorb the brief gap between a webhook
 		// Deployment going Available and its Service endpoints being Ready.
 		const maxRetries = 6
@@ -141,7 +195,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 				break
 			}
 			if e.sleep(ctx, time.Duration(delay)*time.Second) != nil {
-				return 1
+				return fail()
 			}
 			if delay < 15 {
 				delay += 3
@@ -149,12 +203,13 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 		}
 		if retryRC != 0 || raceRe.MatchString(out) {
 			ui.ErrorTo(stderr, "bootstrap: %s still failing after %d retries — CRDs/webhook not ready (see above)", job.Name, maxRetries)
-			return 1
+			return fail()
 		}
 	}
 
+	counts()
 	e.clientSideAfter(ctx, stderr, job.Name, job.Kubeconfig, csa)
-	return e.waitAsked(ctx, job, applier, rendered, kcFlags, stderr)
+	return e.waitAsked(ctx, job, applier, plan.manifest, kcFlags, stderr)
 }
 
 // waitAsked is the health wait after the apply. It runs only when the

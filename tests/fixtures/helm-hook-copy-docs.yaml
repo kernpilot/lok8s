@@ -1,0 +1,92 @@
+# The cases of the dry run of a new copy of an object (Go: dryCopyDoc in
+# internal/bootstrap/helmhooks.go; bash: bootstrap::_hooks_dry_copy with
+# _BOOTSTRAP_DRY_NAME_YQ in .lok8s/libs/bootstrap). Each case has the
+# document (doc), the copy that the read of the temporary name and the dry
+# run get (copy: "" when lo refuses the document, before any call of
+# kubectl) and the temporary name (tmp). lo changes only metadata.name (to
+# the temporary name, in double quotes): each value keeps its text and its
+# style (an octal 0755 and a YAML 1.1 bool yes stay as they are), a comment
+# stays, and a last value in a block with the indicator |+ keeps its final
+# line breaks. lo refuses a name that it cannot change alone: an alias, an
+# anchor, a tag (also on a flow map), a merge key, a key two times, a
+# block, a name that is not an ASCII string, a document that is not one
+# object. The Go tests (TestDryCopyDoc) and the bats tests ("Helm hooks:
+# the dry run of a new copy keeps the YAML ...") read this file: both
+# implementations get the same cases. The case keep (a Helm hook) is also
+# the hook of the tests of the whole entry ("the dry run of a new copy
+# gets the bytes of the apply").
+- doc: "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: patch # the name\n  namespace: mon\nspec:\n  template:\n    spec:\n      volumes:\n      - name: v\n        secret:\n          defaultMode: 0755\n      containers:\n      - name: c\n        env:\n        - name: E\n          value: yes\n"
+  copy: "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: \"patch-lodry\" # the name\n  namespace: mon\nspec:\n  template:\n    spec:\n      volumes:\n        - name: v\n          secret:\n            defaultMode: 0755\n      containers:\n        - name: c\n          env:\n            - name: E\n              value: yes\n"
+  tmp: "patch-lodry"
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  'name': 'cilium-config'\n"
+  copy: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  'name': \"ciliumx-lodry\"\n"
+  tmp: "ciliumx-lodry"
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: mon}\n"
+  copy: "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: \"a-lodry\", namespace: mon}\n"
+  tmp: "a-lodry"
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: keep\n  namespace: mon\n  annotations:\n    helm.sh/hook: pre-install\ndata:\n  x: |+\n    a\n\n\n"
+  copy: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: \"keep-lodry\"\n  namespace: mon\n  annotations:\n    helm.sh/hook: pre-install\ndata:\n  x: |+\n    a\n\n\n"
+  tmp: "keep-lodry"
+- doc: "# a comment\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n"
+  copy: "# a comment\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: \"a-lodry\"\n"
+  tmp: "a-lodry"
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels:\n    app: &n a\n  name: *n\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: &n a\n  labels:\n    app: *n\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: !!str a\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: 123\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: [a]\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: |\n    a\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: >\n    a\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: \"a\\u00e9\"\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  name: b\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: mon\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata: &m\n  name: a\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nm: &m\n  name: a\nmetadata: *m\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata: !!map\n  name: a\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata: !!map {name: a}\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  <<: {namespace: mon}\n  name: a\n"
+  copy: ""
+  tmp: ""
+- doc: "base: &b\n  apiVersion: v1\n<<: *b\nkind: ConfigMap\nmetadata:\n  name: a\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\nmetadata:\n  name: b\n"
+  copy: ""
+  tmp: ""
+- doc: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n"
+  copy: ""
+  tmp: ""
+- doc: "- a\n"
+  copy: ""
+  tmp: ""
+- doc: ""
+  copy: ""
+  tmp: ""

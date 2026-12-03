@@ -1,0 +1,37 @@
+# The class of each value of the annotation helm.sh/hook: one case on each
+# line, "<value>|<class>". The value is the text of a YAML string in double
+# quotes: \t, \v, \0 and \u are escapes. The Go tests
+# (internal/bootstrap/helmhooks_test.go) and the bats tests
+# (tests/unit/bootstrap_hooks_test.bats) read this file: both
+# implementations get the same cases. A line that starts with # is a
+# comment.
+pre-install|run
+post-install|run
+pre-upgrade|run
+post-upgrade|run
+test,pre-upgrade|run
+pre-install, Pre-Upgrade|run
+\tPOST-INSTALL \v|run
+test|skip
+test-success|skip
+pre-delete|skip
+post-delete|skip
+pre-rollback|skip
+post-rollback|skip
+test,pre-delete,post-rollback|skip
+  PRE-DELETE\t|skip
+test-failure|unknown
+crd-install|unknown
+crd-install,post-install|unknown
+pre-install,typo|unknown
+pre-delete,typo|unknown
+test,crd-install|unknown
+,|unknown
+pre-install,|unknown
+pre-install-x|unknown
+|unknown
+pre_install|unknown
+pre-install\0|unknown
+ pre-delete |invalid
+pre-install,é|invalid
+PRE-İNSTALL|invalid
