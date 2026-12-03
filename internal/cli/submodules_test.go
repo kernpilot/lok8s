@@ -77,6 +77,12 @@ var (
 	libLink = "H 160000 " + fakeOID + " 0\tlib"
 )
 
+// checkCalls is the number of git calls of a full check of a checkout with n
+// gitlinks in its index, each one a submodule with no submodules of its own:
+// two in the checkout (status, ls-files --stage) and five in each submodule
+// (rev-parse, status, ls-files --stage and the two ls-files --others calls).
+func checkCalls(n int) int { return 2 + 5*n }
+
 // gitCheckout makes the project directory of p a git checkout (a .git
 // directory and a .gitmodules file) with an initialised submodule lib, and
 // returns the physical path of the project.
@@ -191,21 +197,24 @@ func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
 	p := synthProject(t)
 	base := gitCheckout(t, p)
 	twoOff := append(append([]string{}, libMoved...), "1 M. S... 160000 160000 160000 "+fakeOID+" "+fakeOID+" apps/lib2")
+	// The index holds one gitlink (lib). apps/lib2 is only a line of the
+	// status (a staged removal): the check reads no repository there.
+	links := []string{libLink}
 	for _, tc := range []struct {
 		name   string
 		git    func(c execx.Cmd) error
 		want   string
 		nCalls int
 	}{
-		{"two submodules off", answerGit(base, twoOff, []string{libLink}),
-			"[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit); apps/lib2 (not at the pinned commit)\n", 6},
+		{"two submodules off", answerGit(base, twoOff, links),
+			"[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit); apps/lib2 (not at the pinned commit)\n", checkCalls(len(links))},
 		{"a failed git", func(c execx.Cmd) error {
 			fmt.Fprint(c.Stderr, "fatal: not a git repository\n")
 			return exitCodeErr(128)
 		}, "[warn] lo build: lo cannot check the submodules (git exited 128: fatal: not a git repository)\n", 1},
 		{"a failed git with no stderr", func(execx.Cmd) error { return exitCodeErr(128) },
 			"[warn] lo build: lo cannot check the submodules (git exited 128)\n", 1},
-		{"all submodules at their pins", answerGit(base, []string{"? clusters/"}, []string{libLink}), "", 6},
+		{"all submodules at their pins", answerGit(base, []string{"? clusters/"}, links), "", checkCalls(len(links))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := &scriptRunner{handler: tc.git}

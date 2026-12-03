@@ -252,15 +252,16 @@ func Check(ctx context.Context, r execx.Runner, dir string) Result {
 // inside the project directory, else a ../ for each folder up to the first
 // folder of in that holds p.
 func fromProject(in, p string) string {
-	up := ""
+	levels := 0
 	for in != "" && p != in && !strings.HasPrefix(p, in+"/") {
 		if i := strings.LastIndexByte(in, '/'); i >= 0 {
 			in = in[:i]
 		} else {
 			in = ""
 		}
-		up += "../"
+		levels++
 	}
+	up := strings.Repeat("../", levels)
 	switch {
 	case in == "":
 		return up + p
