@@ -30,7 +30,8 @@ package bootstrap
 // them.
 //
 // The read gets no value of an object: only its apiVersion, kind,
-// namespace and name, and for each managedFields entry the manager, the
+// namespace, name, uid and resourceVersion, and for each managedFields
+// entry the manager, the
 // operation, the subresource, the apiVersion and the key names of its
 // labels and annotations. lo escapes each name before it prints it
 // (kapply.EscapeText): a client can write any manager name and any key
@@ -62,11 +63,12 @@ const (
 )
 
 // csaObjectTemplate prints one object: a line "O<TAB>apiVersion<TAB>kind
-// <TAB>namespace<TAB>name", then for each managedFields entry a line
+// <TAB>namespace<TAB>name<TAB>uid<TAB>resourceVersion", then for each
+// managedFields entry a line
 // "M<TAB>manager<TAB>operation<TAB>subresource<TAB>apiVersion<TAB>labels
 // <TAB>annotations". labels and annotations are the JSON of the f:labels
 // and f:annotations sets of the entry: key names, no values.
-const csaObjectTemplate = `{"O\t"}{.apiVersion}{"\t"}{.kind}{"\t"}{.metadata.namespace}{"\t"}{.metadata.name}{"\n"}` +
+const csaObjectTemplate = `{"O\t"}{.apiVersion}{"\t"}{.kind}{"\t"}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.metadata.resourceVersion}{"\n"}` +
 	`{range .metadata.managedFields[*]}{"M\t"}{.manager}{"\t"}{.operation}{"\t"}{.subresource}{"\t"}{.apiVersion}{"\t"}` +
 	`{.fieldsV1.f:metadata.f:labels}{"\t"}{.fieldsV1.f:metadata.f:annotations}{"\n"}{end}`
 
@@ -87,7 +89,13 @@ type fieldsEntry struct {
 // liveObject is one object of the read.
 type liveObject struct {
 	group, kind, namespace, name string
-	entries                      []fieldsEntry
+	// uid and resourceVersion are those of the read. Under
+	// --skip-client-side-owned, lo deletes the live copy of a hook only
+	// when the read of the live copies has the same uid and
+	// resourceVersion (recreateHooks): the delete then has the
+	// preconditions of the read that checked its field managers.
+	uid, resourceVersion string
+	entries              []fieldsEntry
 }
 
 // csaRead is one read of the field managers.
@@ -164,10 +172,10 @@ func parseFieldManagers(out string) []liveObject {
 	for line := range strings.SplitSeq(out, "\n") {
 		f := strings.Split(line, "\t")
 		switch {
-		case f[0] == "O" && len(f) == 5:
+		case f[0] == "O" && len(f) == 7:
 			cur = -1
 			if f[4] != "" {
-				objs = append(objs, liveObject{group: apiGroup(f[1]), kind: f[2], namespace: f[3], name: f[4]})
+				objs = append(objs, liveObject{group: apiGroup(f[1]), kind: f[2], namespace: f[3], name: f[4], uid: f[5], resourceVersion: f[6]})
 				cur = len(objs) - 1
 			}
 		case f[0] == "M" && len(f) == 7 && cur >= 0:
@@ -289,28 +297,34 @@ func manifestObjects(stream string) (objs []manifestObject, ok bool) {
 // matchManifest finds the manifest object of a live object: the same
 // group, kind and name, and the first one with the same namespace, else
 // the first one with no namespace (the namespace of the kubeconfig), else
-// the first one.
-func matchManifest(docs []manifestObject, o liveObject) (manifestObject, bool) {
+// the first one. labels are the labels of each manifest object with the
+// group, kind, name and namespace of the one it found, in the order of
+// the manifest, each once: kubectl applies them all to the one live
+// object (two ClusterRoleBindings with one name in two namespaces of the
+// manifest: kubectl drops the namespace, objectNamespace).
+func matchManifest(docs []manifestObject, o liveObject) (doc manifestObject, labels []string, ok bool) {
 	var cand []manifestObject
 	for _, d := range docs {
 		if d.group == o.group && d.kind == o.kind && d.name == o.name {
 			cand = append(cand, d)
 		}
 	}
-	for _, d := range cand {
-		if d.namespace == o.namespace {
-			return d, true
-		}
+	i := slices.IndexFunc(cand, func(d manifestObject) bool { return d.namespace == o.namespace })
+	if i < 0 {
+		i = slices.IndexFunc(cand, func(d manifestObject) bool { return d.namespace == "" })
+	}
+	if i < 0 && len(cand) > 0 {
+		i = 0
+	}
+	if i < 0 {
+		return manifestObject{}, nil, false
 	}
 	for _, d := range cand {
-		if d.namespace == "" {
-			return d, true
+		if d.namespace == cand[i].namespace && !slices.Contains(labels, d.label) {
+			labels = append(labels, d.label)
 		}
 	}
-	if len(cand) > 0 {
-		return cand[0], true
-	}
-	return manifestObject{}, false
+	return cand[i], labels, true
 }
 
 // clientSideObject is one live object whose fields a client-side writer
@@ -319,8 +333,10 @@ type clientSideObject struct {
 	// object names it: "<Kind> <namespace>/<name>", or "<Kind> <name>",
 	// escaped.
 	object string
-	// label is the label of its manifest object (withoutObjects).
-	label string
+	// labels are the labels of its manifest objects (withoutObjects): one,
+	// or more for one object that the manifest names more than once
+	// (matchManifest).
+	labels []string
 	// noDocument: lo cannot find the manifest object of the live object
 	// (an item of a kind List, for example: kubectl reads the items, lo
 	// does not). lo cannot leave it out, and cannot name its keys.
@@ -363,7 +379,7 @@ func clientSideObjects(docs []manifestObject, live []liveObject) []clientSideObj
 		if len(writers) == 0 {
 			continue
 		}
-		doc, ok := matchManifest(docs, o)
+		doc, labels, ok := matchManifest(docs, o)
 		if !ok {
 			out = append(out, clientSideObject{
 				object: objectName(o), group: o.group, kind: o.kind, namespace: o.namespace, name: o.name,
@@ -389,7 +405,7 @@ func clientSideObjects(docs []manifestObject, live []liveObject) []clientSideObj
 			continue
 		}
 		c := clientSideObject{
-			object: objectName(o), label: doc.label,
+			object: objectName(o), labels: labels,
 			group: o.group, kind: o.kind, namespace: o.namespace, name: o.name,
 			writers:          sortedKeys(writers),
 			unsetLabels:      minus(sortedKeys(owned.labels), append(serverSetLabels(o), doc.labels...)),
@@ -537,6 +553,11 @@ type csaCheck struct {
 	// dropped are the labels of these objects (objectLabel): lo deletes
 	// no live copy of a Helm hook among them.
 	dropped []string
+	// live is the read (each live object with its uid and
+	// resourceVersion). Under --skip-client-side-owned, the delete of the
+	// live copy of a hook takes its preconditions from it
+	// (hookTarget.snapshot).
+	live []liveObject
 	// readFailed is the exit code of a read that failed (0: it worked).
 	readFailed int
 }
@@ -545,7 +566,8 @@ type csaCheck struct {
 // manifest and prints a [warn] line for each object whose fields a
 // client-side writer owns. Under --skip-client-side-owned each line says
 // that the object is left out, and the manifest of the check is without
-// these objects. ok is false when the entry fails: when a cancel stopped
+// these objects: without each manifest object that kubectl applies to such
+// a live object (matchManifest). ok is false when the entry fails: when a cancel stopped
 // the read (no line), under --skip-client-side-owned when the read failed,
 // the manifest does not parse or lo cannot find the document of an object
 // (lo cannot find the objects to leave out), or when the objects cannot be
@@ -580,7 +602,9 @@ func (e *Engine) clientSideBefore(ctx context.Context, stderr io.Writer, entry, 
 		ui.WarnTo(stderr, "bootstrap: %s: lo cannot read the objects of the manifest, so it cannot name the fields that the apply drops", entry)
 		return c, true
 	}
+	c.live = read.objects
 	var drop []string
+	left := 0
 	for _, o := range clientSideObjects(docs, read.objects) {
 		if skip && o.noDocument {
 			ui.ErrorTo(stderr, "bootstrap: %s: %s", entry, o.skipText())
@@ -588,7 +612,8 @@ func (e *Engine) clientSideBefore(ctx context.Context, stderr io.Writer, entry, 
 		}
 		if skip {
 			ui.WarnTo(stderr, "bootstrap: %s: %s", entry, o.skipText())
-			drop = append(drop, o.label)
+			drop = append(drop, o.labels...)
+			left++
 			continue
 		}
 		ui.WarnTo(stderr, "bootstrap: %s: %s", entry, o.warnText())
@@ -601,7 +626,7 @@ func (e *Engine) clientSideBefore(ctx context.Context, stderr io.Writer, entry, 
 			ui.ErrorTo(stderr, "bootstrap: %s: cannot take the objects of a client-side writer out of the manifest", entry)
 			return c, false
 		}
-		c.manifest, c.leftOut, c.dropped = rest, len(drop), drop
+		c.manifest, c.leftOut, c.dropped = rest, left, drop
 	}
 	return c, true
 }

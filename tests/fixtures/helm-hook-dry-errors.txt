@@ -1,0 +1,68 @@
+# The verdict of lo for the stderr of a server dry run of one object that
+# failed (Go: dryClassify, bash: bootstrap::_dry_classify): one case on each
+# line, "<force>|<verdict>|<stderr>". <force> is 1 when the apply recreates
+# an object with a field that is immutable (--force-recreate), else 0.
+# <verdict> is excused, replace, terminating, immutable, failed, or
+# webhook:<name> (the name as lo prints it, escaped). <stderr> is the text
+# of a YAML string in double quotes (\n is a new line, \e an escape). Each
+# case has the same context, what the entry creates: the CRD of the kind
+# Thing of the group example.com, the Namespace new, and the Service
+# hook-svc in the namespace mon. The Go tests
+# (internal/bootstrap/helmhooks_test.go) and the bats tests
+# (tests/unit/bootstrap_hooks_test.bats) read this file: both
+# implementations get the same cases. A line that starts with # is a
+# comment.
+#
+# A missing kind: excused only when the entry holds the CRD of its group
+# and its kind.
+0|excused|error: resource mapping not found for name: \"one\" namespace: \"mon\" from \"STDIN\": no matches for kind \"Thing\" in version \"example.com/v1\"\nensure CRDs are installed first\n
+0|excused|error: unable to recognize \"STDIN\": no matches for kind \"Thing\" in version \"example.com/v1beta1\"
+0|failed|error: resource mapping not found for name: \"one\" namespace: \"mon\" from \"STDIN\": no matches for kind \"Other\" in version \"example.com/v1\"\nensure CRDs are installed first\n
+0|failed|error: resource mapping not found for name: \"one\" namespace: \"mon\" from \"STDIN\": no matches for kind \"Thing\" in version \"other.example.com/v1\"\nensure CRDs are installed first\n
+0|failed|error: resource mapping not found for name: \"one\" namespace: \"mon\" from \"STDIN\": no matches for kind \"thing\" in version \"example.com/v1\"\nensure CRDs are installed first\n
+# A missing namespace: excused only when the entry holds that Namespace.
+0|excused|Error from server (NotFound): namespaces \"new\" not found\n
+0|failed|Error from server (NotFound): namespaces \"old\" not found\n
+0|failed|Error from server (NotFound): namespaces \"new\" not found: CANARY\n
+# A webhook that the server cannot call: excused only when the entry holds
+# its Service (the name and the namespace of the host of its URL).
+0|excused|Error from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": failed to call webhook: Post \"https://hook-svc.mon.svc:443/validate?timeout=10s\": dial tcp 10.0.0.1:443: connect: connection refused\n
+0|excused|Error from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": failed to call webhook: Post \"https://hook-svc.mon.svc.cluster.local/validate\": context deadline exceeded\n
+0|webhook:v.example.com|Error from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": failed to call webhook: Post \"https://hook-svc.other.svc:443/validate?timeout=10s\": dial tcp 10.0.0.1:443: connect: connection refused\n
+0|webhook:v.example.com|Error from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": failed to call webhook: Post \"https://other-svc.mon.svc:443/validate?timeout=10s\": no endpoints available for service \"other-svc\"\n
+1|webhook:v\x1b.example.com|Error from server (InternalError): Internal error occurred: failed calling webhook \"v\e.example.com\": failed to call webhook: Post \"https://other-svc.mon.svc:443/validate\": EOF\n
+0|failed|Error from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": failed to call webhook: Post \"https://hooks.example.com/validate\": dial tcp: lookup hooks.example.com: no such host\n
+# Terminating: never excused.
+0|terminating|Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated\n
+1|terminating|Error from server (AlreadyExists): object is being deleted: jobs.batch \"x\" already exists\n
+# A field that is immutable: replace with force, else immutable. One
+# cause, more causes (a line for each), and the list of more than one
+# object. A Secret that changes from Opaque to TLS with no tls.crt and no
+# tls.key has two causes that are not a field that is immutable: failed,
+# also with force.
+0|immutable|The Secret \"c\" is invalid: type: Invalid value: \"kubernetes.io/tls\": field is immutable\n
+1|replace|The Secret \"c\" is invalid: type: Invalid value: \"kubernetes.io/tls\": field is immutable\n
+1|failed|The Secret \"c\" is invalid: \n* type: Invalid value: \"kubernetes.io/tls\": field is immutable\n* data[tls.crt]: Required value\n* data[tls.key]: Required value\n
+0|failed|The Secret \"c\" is invalid: \n* type: Invalid value: \"kubernetes.io/tls\": field is immutable\n* data[tls.crt]: Required value\n* data[tls.key]: Required value\n
+1|replace|The Job \"x\" is invalid: \n* spec.selector: Invalid value: {\"matchLabels\":{\"a\":\"b\"}}: field is immutable\n* spec.template: Invalid value: core.PodTemplateSpec{Spec: core.PodSpec{}}: field is immutable\n
+0|immutable|The Job \"x\" is invalid: \n* spec.selector: Invalid value: {\"matchLabels\":{\"a\":\"b\"}}: field is immutable\n* spec.template: Invalid value: core.PodTemplateSpec{Spec: core.PodSpec{}}: field is immutable\n
+1|failed|Error from server (Invalid): Secret \"c\" is invalid: [type: Invalid value: \"kubernetes.io/tls\": field is immutable, data[tls.crt]: Required value]\n
+1|replace|Error from server (Invalid): Thing.example.com \"one\" is invalid: [spec.a: Invalid value: \"x\": field is immutable, spec.b: Invalid value: \"y\": field is immutable]\n
+1|failed|The StatefulSet \"db\" is invalid: spec: Forbidden: updates to statefulset spec for fields other than 'replicas', 'ordinals', 'template', 'updateStrategy', 'persistentVolumeClaimRetentionPolicy' and 'minReadySeconds' are forbidden\n
+1|failed|The Secret \"c\" is invalid: type: Invalid value: \"kubernetes.io/tls\": field is immutable (CANARY)\n
+1|failed|The Secret \"c\" is invalid\n
+# Each cause must be excused. The verdict is the verdict of the cause of
+# the highest rank: failed, terminating, webhook, immutable, replace,
+# excused.
+1|failed|Error from server (NotFound): namespaces \"new\" not found\nError from server (Forbidden): CANARY\n
+1|webhook:v.example.com|Error from server (NotFound): namespaces \"new\" not found\nError from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": failed to call webhook: Post \"https://other-svc.mon.svc:443/validate\": EOF\n
+0|immutable|Warning: x\nError from server (NotFound): namespaces \"new\" not found\nThe Secret \"c\" is invalid: type: Invalid value: \"kubernetes.io/tls\": field is immutable\n
+1|replace|Error from server (NotFound): namespaces \"new\" not found\nThe Secret \"c\" is invalid: type: Invalid value: \"kubernetes.io/tls\": field is immutable\n
+1|terminating|The Secret \"c\" is invalid: type: Invalid value: \"kubernetes.io/tls\": field is immutable\nError from server (Forbidden): unable to create new content in namespace mon because it is being terminated\n
+0|failed|Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated\nError from server (Forbidden): CANARY\n
+0|terminating|Error from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": failed to call webhook: Post \"https://other-svc.mon.svc:443/validate\": EOF\nError from server (Forbidden): unable to create new content in namespace mon because it is being terminated\n
+# No cause: failed.
+0|failed|
+0|failed|Warning: x\n
+0|failed|ensure CRDs are installed first\n
+0|failed|The Secret \"c\" is invalid: \n

@@ -141,7 +141,9 @@ a `Job` of another group. A hook of such a kind is applied in place, with a
 garbage collector deletes the dependents of the copy, for example the Pods
 of a Job. The list of kinds applies only to the objects that lo deletes.
 The garbage collector also deletes each object of any kind that has an
-owner reference to a deleted copy. A hook ServiceAccount is deleted too: a
+owner reference to a deleted copy, also an object of a kind that lo does
+not delete (for example a PersistentVolumeClaim with an owner reference to
+a hook Job). A hook ServiceAccount is deleted too: a
 pod that runs with it can get 401 answers from the API server until the
 kubelet renews its token.
 
@@ -170,43 +172,93 @@ steps. Each kubectl call runs with `KUBERC=off`.
    gives it: a copy of a kind that lo does not delete makes the entry fail.
    lo checks all copies before the first delete.
 5. If a live copy is to be deleted, it runs a server dry run of the
-   objects that the apply sends after the deletes:
-   - the other objects of the entry
-     (`kubectl apply --server-side --force-conflicts --dry-run=server -f -`);
-   - a new copy of each hook to delete, as a create
-     (`kubectl create --dry-run=server -f -`), under a temporary name in
-     the same namespace: the name of the hook, cut to 57 characters, then
-     `-lodry`.
+   objects that the apply sends after the deletes. Each dry run sends the
+   request of the apply
+   (`kubectl apply --server-side --force-conflicts --dry-run=server -f -`):
+   - the other objects of the entry, in one dry run. If this dry run
+     fails, each object gets a dry run alone, and lo reads the error of
+     each object that fails;
+   - a new copy of each hook to delete, under a temporary name in the same
+     namespace. The temporary name has the length of the name of the hook:
+     its last 6 characters become `-lodry` (a name of 6 characters or less
+     gets `-lodry` after it). Before this dry run, lo reads the temporary
+     name (`kubectl get -f - --ignore-not-found -o name`): a live object
+     with that name makes the entry fail, because the dry run would then
+     update that object. The new copy is the YAML of the render with only
+     the name changed: each other value keeps its text (for example an
+     octal `0755`, or `yes` as a YAML 1.1 bool). A hook whose
+     `metadata.name` has an anchor, is an alias, or has a tag makes the
+     entry fail: lo cannot change the name alone.
+
+   lo excuses an object of the other objects only when it excuses each
+   cause of its error:
+   - a kind that the server does not know, when the entry holds the CRD of
+     that group and kind;
+   - a namespace that is not there, when the entry holds that Namespace;
+   - a webhook that the server cannot call, when the entry holds the
+     Service of the webhook (the host of its URL,
+     `<name>.<namespace>.svc`). A webhook whose Service the entry does not
+     hold makes the entry fail, and the `[error]` line names the webhook.
+     A webhook with a URL of another shape makes the entry fail too;
+   - a field that is immutable, only with `--force-recreate` (or
+     `LOK8S_FORCE_RECREATE`, or a yes at the prompt): the apply then
+     recreates the object, and lo also runs the dry run of a new copy of
+     it under a temporary name. Without force, the entry fails before the
+     first delete, and the `[error]` line says that a field is immutable:
+     run again with `--force-recreate`, or answer yes at the prompt.
+
+   An object that is being deleted (or whose namespace is) is never
+   excused. An error with more than one cause is excused only when each
+   cause is excused. For example, a Secret that changes from `Opaque` to
+   `kubernetes.io/tls` with no `tls.crt` and no `tls.key` has three causes.
+   Two of them are not an immutable field, so the entry fails, also with
+   force. For each excused object, lo prints a `[warn]` line that names it.
 
    If a dry run fails, lo deletes nothing and the entry fails. The
-   `[error]` line names the hook, or says that the dry run of the other
-   objects failed. lo does not show the kubectl message, unless
-   `LO_SHOW_SENSITIVE_OUTPUT=1`: the message can quote a value of the
-   manifest. The dry run of the other objects stops the entry only for an
-   error that the apply does not handle. For these errors lo prints a
-   `[warn]` line and goes on: a missing CRD or namespace that the entry
-   creates (a dry run creates nothing), a webhook that is not ready, a field
-   that is immutable, or an object that is being deleted.
+   `[error]` line names the object (and the webhook). lo does not show the
+   kubectl message, unless `LO_SHOW_SENSITIVE_OUTPUT=1`: the message can
+   quote a value of the manifest.
 
-   The dry run cannot see all errors of the apply. It cannot see a check
-   that depends on the old copy being gone (for example a ResourceQuota
-   that counts the old copy), or a check that depends on the name (a policy
-   that matches the name of the hook). A live object with the temporary
-   name makes the dry run fail. The server can also change between the dry
-   run and the apply.
+   The dry run cannot see all errors of the apply:
+   - a check that depends on the name: an admission webhook or a policy
+     that reads the name of the hook sees the temporary name, not the
+     name;
+   - a check that depends on the old copy being gone, for example a
+     ResourceQuota that counts the old copy;
+   - a check that needs the old copy. If the rights of the user of lo come
+     from a hook Role or RoleBinding, the RBAC escalation check of the dry
+     run passes while the old copy grants these rights. After the delete,
+     the create of the new copy can fail;
+   - the check that the ServiceAccount of a hook Pod exists: the dry run
+     sees the old copy of a hook ServiceAccount, which lo deletes before
+     the apply;
+   - a policy or a webhook that the same apply installs before the hook
+     (the dry run creates nothing, so the server does not use them yet);
+   - a webhook that is not ready on the kind of the hook. The dry run of a
+     new copy fails closed: lo deletes nothing and the entry fails. Wait
+     until the webhook serves, then run the entry again. If the entry
+     itself installs that webhook, apply it first in an entry of its own;
+   - the heal of the apply: with force, kubectl recreates an object with
+     `replace --force`, a delete and a create. The dry run sends a
+     server-side apply of a new copy, not this request.
+
+   The server can also change between the dry run and the apply.
 6. It deletes each copy with the annotation
    (`kubectl delete --raw <path> -f -`). Before each delete, lo prints a
    line that names the copy:
    `bootstrap: <entry>: Helm hook <object>: lo deletes the live copy, ...`.
    This line goes to the output at once, also while lo runs entries in
    parallel, so a cancel does not drop it. The delete has the
-   preconditions `uid` and `resourceVersion` of the read. If the object
-   changed after the read, the API server refuses the delete (409
-   Conflict), and the entry fails. If the copy is gone at the delete (404
-   NotFound, for example the TTL of a Job deleted it), lo goes on. If the
-   delete fails in another way (for example the connection closes after the
-   server deleted the object), lo cannot tell if the copy is gone, and the
-   entry fails.
+   preconditions `uid` and `resourceVersion` of the read. With
+   `--skip-client-side-owned`, these come from the read of the field
+   managers (step 1), which decided that no client-side writer owns the
+   copy: a copy that step 1 did not read, or that changed after step 1,
+   makes the entry fail before the first delete. If the object changed
+   after the read, the API server refuses the delete (409 Conflict), and
+   the entry fails. If the copy is gone at the delete (404 NotFound, for
+   example the TTL of a Job deleted it), lo goes on. If the delete fails in
+   another way (for example the connection closes after the server deleted
+   the object), lo cannot tell if the copy is gone, and the entry fails.
 7. It waits until the copies are gone (`kubectl wait --for=delete`, 120
    seconds). The wait finds a copy by its name, not by its `uid`: if
    another client creates the object again after the delete, the wait runs
@@ -214,10 +266,14 @@ steps. Each kubectl call runs with `KUBERC=off`.
 
 If a step fails, the entry fails before its apply, and lo does not show
 the kubectl message. This includes a read that fails for a missing CRD or
-for a webhook. If the entry fails after a delete (at a later delete, the
-wait or the apply), an `[error]` line names each copy that is gone, and
-each copy that can be gone (lo sent its delete and did not get a success,
-a 404 or a 409): run the entry again to create them. After a cancel (INT,
+for a webhook. If the entry fails after a delete (at a later delete or the
+wait), an `[error]` line names each copy that is gone, and each copy that
+can be gone (lo sent its delete and did not get a success, a 404 or a
+409): run the entry again to create them. If the apply fails, the apply
+can have created some copies again: the `[error]` line names each deleted
+copy as one that can be missing, with the path of each copy. To check,
+read the path with `kubectl get --raw <path>`, then run the entry again to
+create the copies. After a cancel (INT,
 TERM or HUP), lo sends no more deletes. A delete that started before the
 cancel can still end on the server. The `[error]` line can be missing
 after a cancel: the line of each delete names the copies.

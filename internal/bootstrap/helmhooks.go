@@ -57,15 +57,24 @@ package bootstrap
 // The check of the field managers (clientside.go) runs before the first
 // delete. Under --skip-client-side-owned it takes each object of a
 // client-side writer out of the apply and out of the hooks that lo creates
-// again: lo deletes no live copy of such a hook. Before the first delete,
-// a server dry run checks what the apply sends after the deletes
-// (hookDryRun): the other objects of the entry, and a new copy of each
-// hook under a temporary name. When the dry run fails, lo deletes nothing
-// and the entry fails. A delete that the API server answers with NotFound
-// found the copy gone: lo goes on, and the wait checks that it is gone.
-// The wait finds a copy by its name, not by its uid: when another client
-// creates the object again after the delete, the wait runs to its timeout
-// and the entry fails.
+// again: lo deletes no live copy of such a hook, and the delete of each
+// other copy has the uid and the resourceVersion of that read (a copy
+// that changed after it stops the entry). Before the first delete, a
+// server dry run with the request of the apply (apply --server-side
+// --force-conflicts --dry-run=server) checks what the apply sends after
+// the deletes (hookDryRun): the other objects of the entry, and a new copy
+// of each hook under a temporary name with the length of the name. When
+// the other objects fail, each object gets a dry run alone, and lo excuses
+// an object only when it excuses each cause of its error (dryClassify: a
+// missing CRD, a missing namespace or a webhook Service that the entry
+// creates; a field that is immutable only with force, and then a new copy
+// gets a dry run too). When the dry run fails, lo deletes nothing and the
+// entry fails with a line that names the object. What the dry run cannot
+// see is in docs/guide/addons.md. A delete that the API server answers
+// with NotFound found the copy gone: lo goes on, and the wait checks that
+// it is gone. The wait finds a copy by its name, not by its uid: when
+// another client creates the object again after the delete, the wait runs
+// to its timeout and the entry fails.
 //
 // Before each delete, lo prints a line that names the copy on the stderr
 // of the run (Job.Live): the scheduler does not buffer it, so a cancel
@@ -73,8 +82,10 @@ package bootstrap
 // delete, the wait, the apply or a cancel), the [error] line hookGoneText
 // names each copy that is gone, and each copy that can be gone (lo sent
 // its delete and did not get a success, a NotFound or a Conflict): a new
-// run of the entry creates them again. lo prints the line of the counts
-// only after the apply worked.
+// run of the entry creates them again. When the apply fails, the apply can
+// have created some of them again: the line names them all as copies that
+// can be missing, with the path of each to read. lo prints the line of the
+// counts only after the apply worked.
 //
 // A dry run reads and deletes nothing for the hooks: it diffs the render
 // without the hooks that the real run creates again or leaves out, and
@@ -153,6 +164,17 @@ var (
 		{"apiregistration.k8s.io", "apiservice"}:                             true,
 		{"networking.k8s.io", "ingressclass"}:                                true,
 		{"node.k8s.io", "runtimeclass"}:                                      true,
+		{"certificates.k8s.io", "certificatesigningrequest"}:                 true,
+		{"certificates.k8s.io", "clustertrustbundle"}:                        true,
+		{"flowcontrol.apiserver.k8s.io", "flowschema"}:                       true,
+		{"flowcontrol.apiserver.k8s.io", "prioritylevelconfiguration"}:       true,
+		{"networking.k8s.io", "servicecidr"}:                                 true,
+		{"networking.k8s.io", "ipaddress"}:                                   true,
+		{"storage.k8s.io", "volumeattributesclass"}:                          true,
+		{"resource.k8s.io", "deviceclass"}:                                   true,
+		{"resource.k8s.io", "resourceslice"}:                                 true,
+		{"admissionregistration.k8s.io", "mutatingadmissionpolicy"}:          true,
+		{"admissionregistration.k8s.io", "mutatingadmissionpolicybinding"}:   true,
 	}
 )
 
@@ -466,6 +488,10 @@ type hookLoss struct {
 	// closed, or an error of the server other than NotFound and
 	// Conflict). The server can have deleted the copy.
 	maybe []hookCopy
+	// applied: the entry failed at or after its apply. kubectl goes on
+	// after an object that the server refuses, so the apply can have
+	// created the copies again: lo cannot tell.
+	applied bool
 }
 
 // empty reports whether no copy is gone and no copy can be gone.
@@ -485,10 +511,21 @@ func hookNames(copies []hookCopy) string {
 // hookGoneText is the [error] line of an entry that fails after its first
 // delete (bash: bootstrap::_hooks_gone): it names each copy that is gone
 // and each copy that can be gone, and a new run of the entry creates them
-// again.
+// again. After the apply (applied) lo cannot tell which copies the apply
+// created again: the line names them all as copies that can be missing,
+// with the path of each to read.
 func hookGoneText(entry string, l hookLoss) string {
 	const again = "lo did not create them again: run the entry again to create them"
 	const maybe = "can be gone (lo cannot tell from the result of the delete)"
+	if l.applied {
+		all := append(slices.Clone(l.gone), l.maybe...)
+		paths := make([]string, 0, len(all))
+		for _, c := range all {
+			paths = append(paths, c.path)
+		}
+		return fmt.Sprintf("bootstrap: %s: lo deleted the live copies of the Helm hooks %s, and the apply that creates them again failed, so they can be missing: to check, read %s with kubectl get --raw, and run the entry again to create them",
+			entry, hookNames(all), strings.Join(paths, ", "))
+	}
 	switch {
 	case len(l.maybe) == 0:
 		return fmt.Sprintf("bootstrap: %s: the live copies of the Helm hooks %s are gone and %s", entry, hookNames(l.gone), again)
@@ -527,6 +564,9 @@ type hookCopy struct {
 	apiVersion, kind, namespace, name, uid, resourceVersion string
 	// hook: the live copy has the annotation helm.sh/hook.
 	hook bool
+	// path is the path of the copy (hookDeleteRequest): its delete, and
+	// the read that hookGoneText names.
+	path string
 }
 
 // parseHookCopies reads the output of hookTemplate. ok is false for a line
@@ -958,7 +998,8 @@ func hookDeleteRequest(c hookCopy, res apiResource) (hookDelete, bool) {
 	}
 	body := compactJSON(options{Kind: "DeleteOptions", APIVersion: "v1",
 		Preconditions: preconditions{UID: c.uid, ResourceVersion: c.resourceVersion}, PropagationPolicy: "Background"})
-	return hookDelete{copy: c, path: path + "/" + res.plural + "/" + c.name, body: body + "\n"}, true
+	c.path = path + "/" + res.plural + "/" + c.name
+	return hookDelete{copy: c, path: c.path, body: body + "\n"}, true
 }
 
 // hookTarget is the entry whose hooks recreateHooks deletes.
@@ -973,6 +1014,39 @@ type hookTarget struct {
 	// delete and the line of the copies that are gone go there. nil:
 	// stderr.
 	stderr, live io.Writer
+	// checked: --skip-client-side-owned checked the field managers of the
+	// live objects with the read snapshot (csaCheck.live). lo then deletes
+	// a copy only when snapshot has it with the uid and the
+	// resourceVersion of the read of the live copies, so the
+	// preconditions of the delete are those of the read that decided its
+	// owner: a client-side write after that read stops the entry.
+	checked  bool
+	snapshot []liveObject
+	// force: the apply recreates an object with a field that is immutable
+	// (kapply.Applier.ForceRecreate: --force-recreate,
+	// LOK8S_FORCE_RECREATE, the re-apply of a parked entry). The dry run
+	// excuses such a field only then (hookDryRun).
+	force bool
+}
+
+// checkedCopy reports why lo does not delete the live copy c under
+// --skip-client-side-owned: "" when the snapshot of the check of the
+// field managers has c (its group, kind, namespace and name) with the same
+// uid and resourceVersion.
+func (t hookTarget) checkedCopy(c hookCopy) string {
+	if !t.checked {
+		return ""
+	}
+	i := slices.IndexFunc(t.snapshot, func(o liveObject) bool {
+		return o.group == apiGroup(c.apiVersion) && o.kind == c.kind && o.namespace == c.namespace && o.name == c.name
+	})
+	switch {
+	case i < 0:
+		return "the check of the field managers did not read the live copy"
+	case t.snapshot[i].uid != c.uid || t.snapshot[i].resourceVersion != c.resourceVersion:
+		return "the live copy changed after the check of the field managers"
+	}
+	return ""
 }
 
 // liveOut is the writer of the lines of the deletes.
@@ -998,8 +1072,11 @@ func (t hookTarget) liveOut() io.Writer {
 //  3. Each live copy must answer one hook (matchCopy). A copy without the
 //     annotation helm.sh/hook gets a [warn] line and stays. lo deletes no
 //     copy of a kind that is not in hookDeletableKinds (the group of the
-//     copy and the kind that the server gave). It checks all copies before
-//     the first delete.
+//     copy and the kind that the server gave). Under
+//     --skip-client-side-owned, lo deletes no copy that the check of the
+//     field managers did not read with the same uid and resourceVersion
+//     (hookTarget.checkedCopy). It checks all copies before the first
+//     delete.
 //  4. The server dry run (hookDryRun) checks the other objects of the
 //     entry and a new copy of each hook to delete. A dry run that fails
 //     makes the entry fail before the first delete.
@@ -1096,6 +1173,10 @@ func (e *Engine) recreateHooks(ctx context.Context, t hookTarget, p hookPlan) (l
 			ui.ErrorTo(t.stderr, "bootstrap: %s: %s: lo does not delete an object of this kind, so it does not apply the entry", t.entry, c.object())
 			return loss, false
 		}
+		if why := t.checkedCopy(c); why != "" {
+			ui.ErrorTo(t.stderr, "bootstrap: %s: %s: %s, so lo does not delete it and does not apply the entry", t.entry, c.object(), why)
+			return loss, false
+		}
 		d, ok := hookDeleteRequest(c, *res[i])
 		if !ok {
 			ui.ErrorTo(t.stderr, "bootstrap: %s: %s: lo cannot build the delete of the live copy, so it does not apply the entry", t.entry, c.object())
@@ -1164,129 +1245,281 @@ func (e *Engine) recreateHooks(ctx context.Context, t hookTarget, p hookPlan) (l
 	return loss, true
 }
 
-// hookDrySuffix ends the name of the dry run of a new copy of a hook
+// hookDrySuffix ends the temporary name of the dry run of a new copy
 // (hookDryName).
 const hookDrySuffix = "-lodry"
 
-// hookDryName is the name of the dry run of a new copy of the hook with
-// the name name (bash: the name in bootstrap::_hooks_dry_run): the name,
-// cut so that the result has at most 63 characters (the limit of a label
-// value: the name of a Job goes into a label of its Pods), with no - or .
-// at the end of the cut, then hookDrySuffix. lo deletes only a copy whose
-// name matches pathSegmentRe, so the name is ASCII.
+// dryNameRe is a name that lo gives a temporary name: ASCII, so that each
+// character is one byte (bash: the name test of _BOOTSTRAP_DRY_NAME_YQ).
+var dryNameRe = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+
+// hookDryName is the temporary name of the dry run of a new copy of the
+// object with the name name (bash: bootstrap::_dry_name). It has the
+// length of the name, so that a check of the length (the 63 characters of
+// the name of a Job, which goes into a label of its Pods) sees the same
+// length: the end of the name becomes hookDrySuffix. A name of at most 6
+// characters gets the suffix after it. A - or . before the suffix becomes
+// x (a name with ".-" is not valid). When the result is the name itself
+// (a name that ends with -lodry), its last character becomes x.
 func hookDryName(name string) string {
-	if n := 63 - len(hookDrySuffix); len(name) > n {
-		name = name[:n]
+	tmp := name + hookDrySuffix
+	if n := len(name) - len(hookDrySuffix); n > 0 {
+		head := name[:n]
+		if strings.HasSuffix(head, "-") || strings.HasSuffix(head, ".") {
+			head = head[:n-1] + "x"
+		}
+		tmp = head + hookDrySuffix
 	}
-	return strings.TrimRight(name, "-.") + hookDrySuffix
+	if tmp == name {
+		tmp = tmp[:len(tmp)-1] + "x"
+	}
+	return tmp
 }
 
-// mappingValue is the value of the last pair of the map node n with the
-// key key, or nil.
-func mappingValue(n *yaml.Node, key string) *yaml.Node {
-	if n == nil || n.Kind != yaml.MappingNode {
-		return nil
+// plainMap reports whether the map node n has no merge key (<<) and no
+// key that is an alias (bash: the key tests of _BOOTSTRAP_DRY_NAME_YQ).
+func plainMap(n *yaml.Node) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; k.Kind == yaml.AliasNode || k.ShortTag() == "!!merge" {
+			return false
+		}
 	}
+	return true
+}
+
+// oneValue is the value of the key key of the map node n, or nil when n
+// holds the key not once (no time, or more than one time).
+func oneValue(n *yaml.Node, key string) *yaml.Node {
 	var v *yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if k := n.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+			if v != nil {
+				return nil
+			}
 			v = n.Content[i+1]
 		}
 	}
 	return v
 }
 
-// renamedObject is the object of the stream doc (one object, as
-// onlyObjects gives it) with the name name, as YAML: each map keeps the
-// last pair of a key that it holds more than once (lastKeyWins), as
-// kubectl reads it. ok is false when doc does not hold exactly one object,
-// or when the object has no metadata map with a name that is a string (the
-// bash twin reads the object as JSON: name: 123 is a number there).
-func renamedObject(doc, name string) (string, bool) {
+// dryCopyDoc is the object of the stream doc (one object, as onlyObjects
+// gives it) with its temporary name (hookDryName), as YAML: lo changes only
+// the value of metadata.name (in double quotes). The document stays YAML,
+// as the apply sends it: each other value keeps its text and its style (an
+// octal 0755 and a YAML 1.1 bool yes stay as they are, as kubectl reads
+// them in the apply), and a comment stays; the encoder indents the items
+// of a list again, as yq does (bash: bootstrap::_hooks_dry_copy, with yq).
+// ok is false when doc does not hold exactly one object, or when
+// lo cannot change the name alone: the object or its metadata holds a merge
+// key (<<) or a key that is an alias; metadata or metadata.name is not
+// there once; metadata is not a plain map (an alias, an anchor, a tag);
+// metadata.name is not a plain string (an alias, an anchor, a tag, a
+// literal or folded block) of the characters of dryNameRe. An alias or an
+// anchor on the name would change other values of the YAML too.
+func dryCopyDoc(doc string) (obj, tmp string, ok bool) {
 	dec := yaml.NewDecoder(strings.NewReader(doc))
-	var obj *yaml.Node
+	var top, root *yaml.Node
 	for {
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
 			if !errors.Is(err, io.EOF) {
-				return "", false
+				return "", "", false
 			}
 			break
 		}
-		root := &node
-		if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
-			root = root.Content[0]
+		r := &node
+		if r.Kind == yaml.DocumentNode && len(r.Content) == 1 {
+			r = r.Content[0]
 		}
-		if root.Kind != yaml.MappingNode || root.ShortTag() != "!!map" {
+		if r.Kind != yaml.MappingNode || r.ShortTag() != "!!map" {
 			continue
 		}
-		if obj != nil {
-			return "", false
+		if root != nil {
+			return "", "", false
 		}
-		obj = lastKeyWins(root)
+		top, root = &node, r
 	}
-	n := mappingValue(mappingValue(obj, "metadata"), "name")
-	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
-		return "", false
+	if root == nil || !plainMap(root) {
+		return "", "", false
 	}
-	n.Value, n.Tag, n.Style = name, "!!str", yaml.DoubleQuotedStyle
-	var b bytes.Buffer
-	enc := yaml.NewEncoder(&b)
-	enc.SetIndent(2)
-	if enc.Encode(obj) != nil || enc.Close() != nil {
-		return "", false
+	meta := oneValue(root, "metadata")
+	if meta == nil || meta.Kind != yaml.MappingNode || meta.Anchor != "" || meta.ShortTag() != "!!map" ||
+		meta.Style&yaml.TaggedStyle != 0 || !plainMap(meta) {
+		return "", "", false
 	}
-	return b.String(), true
+	n := oneValue(meta, "name")
+	if n == nil || n.Kind != yaml.ScalarNode || n.Anchor != "" || n.ShortTag() != "!!str" ||
+		n.Style&(yaml.TaggedStyle|yaml.LiteralStyle|yaml.FoldedStyle) != 0 || !dryNameRe.MatchString(n.Value) {
+		return "", "", false
+	}
+	tmp = hookDryName(n.Value)
+	n.Value, n.Style = tmp, yaml.DoubleQuotedStyle
+	out, err := marshalYAML(top)
+	if err != nil {
+		return "", "", false
+	}
+	return out, tmp, true
 }
 
+// The lines of the stderr of a server dry run of one object that
+// dryClassify reads (bash: _BOOTSTRAP_DRY_*_RE, the same expressions; Go
+// and jq read each of them the same way). dryHintRe is the second line of
+// a missing CRD. kubectl prints an Invalid error of one object as "The
+// <Kind> "<name>" is invalid: <cause>", or, with more than one cause, as
+// that line with no cause (dryHeaderRe) and a line "* <cause>" for each
+// cause (dryBulletRe); an error of more than one object as "Error from
+// server (Invalid): <Kind> "<name>" is invalid: [<cause>, <cause>]"
+// (dryInvalidRe reads both, dryCauseRe splits the list).
 var (
-	// dryCRDRe and dryNamespaceRe are the errors of a dry run for an
-	// object whose CRD or namespace does not exist yet: the dry run creates
-	// nothing, so it cannot see a CRD or a Namespace that the apply
-	// creates. dryWebhookRe: a webhook that is not ready; the apply waits
-	// for it and tries again (raceRe).
-	dryCRDRe       = regexp.MustCompile(`ensure CRDs are installed first|no matches for kind|resource mapping not found`)
-	dryNamespaceRe = regexp.MustCompile(`namespaces "[^"]*" not found`)
-	dryWebhookRe   = regexp.MustCompile(`failed calling webhook`)
+	dryCRDRe         = regexp.MustCompile(`\Aerror: (?:resource mapping not found for name: "[^"]*" namespace: "[^"]*" from "[^"]*"|unable to recognize "[^"]*"): no matches for kind "([^"]+)" in version "([^"]+)"\z`)
+	dryHintRe        = regexp.MustCompile(`\Aensure CRDs are installed first\z`)
+	dryNamespaceRe   = regexp.MustCompile(`\AError from server \(NotFound\): namespaces "([^"]+)" not found\z`)
+	dryWebhookRe     = regexp.MustCompile(`\AError from server \(InternalError\): Internal error occurred: failed calling webhook "([^"]+)": failed to call webhook: Post "https://([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)\.([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)\.svc(?:\.cluster\.local)?(?::[0-9]+)?(?:/[^"]*)?": `)
+	dryTerminatingRe = regexp.MustCompile(`object is being deleted|being deleted:|because it is being terminated`)
+	dryInvalidRe     = regexp.MustCompile(`\A(?:Error from server \(Invalid\): |The )[A-Za-z0-9]+(?:\.[a-z0-9.-]+)? "[^"]+" is invalid: (.+)\z`)
+	dryHeaderRe      = regexp.MustCompile(`\AThe [A-Za-z0-9]+(?:\.[a-z0-9.-]+)? "[^"]+" is invalid: ?\z`)
+	dryBulletRe      = regexp.MustCompile(`\A\* (.+)\z`)
+	dryCauseRe       = regexp.MustCompile(`, (?<c>[^\s,:"]+: (?:Not found|Required value|Duplicate value|Invalid value|Unsupported value|Forbidden|Too long|Too many|Internal error|Type error))`)
+	dryImmutableRe   = regexp.MustCompile(`: field is immutable\z`)
 )
 
-// manifestCreates reports whether the stream holds a
-// CustomResourceDefinition (crd) or a Namespace (ns), the kind in any
-// case (bash: bootstrap::_dry_kinds).
-func manifestCreates(stream string) (crd, ns bool) {
+// dryContext is what the entry creates that a server dry run cannot see
+// (bash: bootstrap::_dry_context): the group and the kind of each
+// CustomResourceDefinition (spec.group, spec.names.kind), the name of
+// each Namespace, and the namespace and the name of each Service. Each
+// kind is the kind of the core group or of apiextensions.k8s.io, in this
+// case of the letters.
+type dryContext struct {
+	crds, services map[[2]string]bool
+	namespaces     map[string]bool
+}
+
+// newDryContext reads the dryContext of the stream (what the entry
+// applies). A document that does not decode ends the read.
+func newDryContext(stream string) dryContext {
+	c := dryContext{crds: map[[2]string]bool{}, services: map[[2]string]bool{}, namespaces: map[string]bool{}}
 	dec := yaml.NewDecoder(strings.NewReader(stream))
 	for {
 		var node yaml.Node
 		if dec.Decode(&node) != nil {
-			return crd, ns
+			return c
 		}
 		m, isObject, err := decodeObject(&node)
 		if err != nil || !isObject {
 			continue
 		}
-		group, kind := apiGroup(stringField(m, "apiVersion")), asciiLower(stringField(m, "kind"))
-		crd = crd || (group == "apiextensions.k8s.io" && kind == "customresourcedefinition")
-		ns = ns || (group == "" && kind == "namespace")
+		meta, _ := mapField(m, "metadata")
+		spec, _ := mapField(m, "spec")
+		names, _ := mapField(spec, "names")
+		switch group, kind := apiGroup(stringField(m, "apiVersion")), stringField(m, "kind"); {
+		case group == "apiextensions.k8s.io" && kind == "CustomResourceDefinition":
+			c.crds[[2]string{stringField(spec, "group"), stringField(names, "kind")}] = true
+		case group == "" && kind == "Namespace":
+			c.namespaces[stringField(meta, "name")] = true
+		case group == "" && kind == "Service":
+			c.services[[2]string{stringField(meta, "namespace"), stringField(meta, "name")}] = true
+		}
 	}
 }
 
-// dryRunExcused reports whether the stderr of a server dry run of the
-// other objects of an entry (other) has only errors that the apply
-// handles: a webhook that is not ready, an immutable or a terminating
-// object (kapply.ImmutableRe, kapply.TerminatingRe: the heal), a missing
-// CRD when the entry holds a CRD, and a missing namespace when the entry
-// holds a Namespace. Each line is such an error, a warning or empty, and
-// one line is such an error (onlyErrors; bash: bootstrap::_csa_race_only).
-func dryRunExcused(other, stderr string) bool {
-	res := []*regexp.Regexp{dryWebhookRe, kapply.ImmutableRe, kapply.TerminatingRe}
-	crd, ns := manifestCreates(other)
-	if crd {
-		res = append(res, dryCRDRe)
+// dryVerdict is what lo does with an object whose server dry run failed
+// (dryClassify). The bash twin prints the same words.
+type dryVerdict string
+
+const (
+	// dryExcused: each error is one that the apply waits for: a missing
+	// CRD or Namespace that the entry creates, or a webhook whose Service
+	// the entry creates (the retry of the apply, raceRe).
+	dryExcused dryVerdict = "excused"
+	// dryReplace: as dryExcused, and the server refuses a field that is
+	// immutable, with force: the heal of the apply recreates the object, so
+	// lo dry-runs a new copy of it under a temporary name (dryCopy).
+	dryReplace dryVerdict = "replace"
+	// dryTerminating: the object or its namespace is being deleted.
+	dryTerminating dryVerdict = "terminating"
+	// dryWebhook: a webhook that the server cannot call, and the entry does
+	// not create its Service.
+	dryWebhook dryVerdict = "webhook"
+	// dryImmutable: each cause of the error is a field that is immutable,
+	// with no force: only a recreate can change the object.
+	dryImmutable dryVerdict = "immutable"
+	// dryFailed: another error, or an error with a cause of another kind.
+	dryFailed dryVerdict = "failed"
+)
+
+// dryRank orders the verdicts of the causes of one error: the verdict of
+// the object is the verdict of its cause with the highest rank (the first
+// such cause).
+var dryRank = map[dryVerdict]int{dryExcused: 1, dryReplace: 2, dryImmutable: 3, dryWebhook: 4, dryTerminating: 5, dryFailed: 6}
+
+// dryClassify reads the stderr of a server dry run of one object that
+// failed (bash: bootstrap::_dry_classify). Each line that is not empty, a
+// warning of the API server ("Warning: "), dryHintRe or dryHeaderRe is a
+// cause, with its verdict (dryLine); the object gets the verdict of the
+// highest rank (dryRank: failed, terminating, webhook, immutable, replace,
+// excused). So the object is excused only when each cause is (dryExcused,
+// or dryReplace with force). A stderr with no cause is dryFailed. webhook
+// is the name of the webhook of dryWebhook, escaped (kapply.EscapeText).
+func dryClassify(stderr string, c dryContext, force bool) (v dryVerdict, webhook string) {
+	v = dryFailed
+	best := 0
+	for line := range strings.SplitSeq(stderr, "\n") {
+		if line == "" || strings.HasPrefix(line, "Warning: ") || dryHintRe.MatchString(line) || dryHeaderRe.MatchString(line) {
+			continue
+		}
+		if lv, w := dryLine(line, c, force); dryRank[lv] > best {
+			v, webhook, best = lv, w, dryRank[lv]
+		}
 	}
-	if ns {
-		res = append(res, dryNamespaceRe)
+	return v, webhook
+}
+
+// dryLine is the verdict of one cause of dryClassify. A line of an
+// Invalid error is dryReplace (with force) or dryImmutable only when each
+// of its causes is a field that is immutable.
+func dryLine(line string, c dryContext, force bool) (dryVerdict, string) {
+	if m := dryCRDRe.FindStringSubmatch(line); m != nil {
+		if c.crds[[2]string{apiGroup(m[2]), m[1]}] {
+			return dryExcused, ""
+		}
+		return dryFailed, ""
 	}
-	return onlyErrors(stderr, res...)
+	if m := dryNamespaceRe.FindStringSubmatch(line); m != nil {
+		if c.namespaces[m[1]] {
+			return dryExcused, ""
+		}
+		return dryFailed, ""
+	}
+	if m := dryWebhookRe.FindStringSubmatch(line); m != nil {
+		if c.services[[2]string{m[3], m[2]}] {
+			return dryExcused, ""
+		}
+		return dryWebhook, kapply.EscapeText(m[1])
+	}
+	if dryTerminatingRe.MatchString(line) {
+		return dryTerminating, ""
+	}
+	var causes string
+	if m := dryInvalidRe.FindStringSubmatch(line); m != nil {
+		causes = m[1]
+		if strings.HasPrefix(causes, "[") && strings.HasSuffix(causes, "]") {
+			causes = causes[1 : len(causes)-1]
+		}
+		causes = dryCauseRe.ReplaceAllString(causes, "\n${c}")
+	} else if m := dryBulletRe.FindStringSubmatch(line); m != nil {
+		causes = m[1]
+	} else {
+		return dryFailed, ""
+	}
+	for cause := range strings.SplitSeq(causes, "\n") {
+		if !dryImmutableRe.MatchString(cause) {
+			return dryFailed, ""
+		}
+	}
+	if force {
+		return dryReplace, ""
+	}
+	return dryImmutable, ""
 }
 
 // hookDryRunFailed prints the [error] line of a dry run that failed. lo
@@ -1305,24 +1538,48 @@ func hookDryRunFailed(stderr io.Writer, line, msg string) {
 	ui.ErrorTo(stderr, "%s", line)
 }
 
+// dryNoDelete ends each [error] line of the dry run.
+const dryNoDelete = "lo deletes no live copy of a Helm hook and does not apply the entry"
+
+// dryApply runs one server dry run as the apply sends it: KUBERC=off
+// kubectl --kubeconfig <kc> apply --server-side --force-conflicts
+// --dry-run=server -f -, stdin on stdin. It returns the exit code (0 when
+// it worked) and the stderr; ok is false at a cancel.
+func (e *Engine) dryApply(ctx context.Context, t hookTarget, stdin string) (rc int, msg string, ok bool) {
+	var errOut strings.Builder
+	err := e.Runner.Run(ctx, execx.Cmd{
+		Name:   "kubectl",
+		Args:   []string{"--kubeconfig", t.kubeconfig, "apply", "--server-side", "--force-conflicts", "--dry-run=server", "-f", "-"},
+		Env:    []string{execx.KubeRCOff},
+		Stdin:  strings.NewReader(stdin),
+		Stdout: io.Discard, Stderr: &errOut,
+	})
+	if ctx.Err() != nil {
+		return 0, "", false
+	}
+	if err != nil {
+		return hookExitCode(err), errOut.String(), true
+	}
+	return 0, "", true
+}
+
 // hookDryRun is the server dry run before the first delete (bash:
 // bootstrap::_hooks_dry_run). The apply after the deletes creates each
 // deleted hook again and applies the other objects of the entry: the dry
-// run checks both before lo deletes a copy. All calls run with KUBERC=off
-// and --kubeconfig <kc>:
+// run checks both before lo deletes a copy, with the request of the apply
+// (dryApply). All calls run with KUBERC=off and --kubeconfig <kc>:
 //
-//  1. The other objects (t.manifest without the hooks of dels): apply
-//     --server-side --force-conflicts --dry-run=server -f -, as the apply
-//     sends them. When it fails with only errors that the apply handles
-//     (dryRunExcused), lo prints a [warn] line and goes on.
-//  2. Each hook of dels, under the name hookDryName (the same namespace):
-//     create --dry-run=server -f -. The real step is a create, not an
-//     update of the live copy, and the live copy has the name of the hook.
+//  1. The other objects (t.manifest without the hooks of dels), in one dry
+//     run (dryOther). When it fails, a dry run of each object alone finds
+//     the objects that fail, and dryClassify reads the error of each.
+//  2. A new copy of each object that the heal of the apply recreates (an
+//     immutable field, with force) and of each hook of dels, under a
+//     temporary name (dryCopy).
 //
 // ok is false when a dry run fails (a cancel too): lo printed the [error]
-// line (none for a cancel), and deletes nothing. The dry run cannot see a
-// check that depends on the old copy being gone (a quota that counts it),
-// or on the name (an object with the temporary name makes it fail).
+// line (none for a cancel), and deletes nothing. What the dry run cannot
+// see is in docs/guide/addons.md (a check of the name, a check that needs
+// the old copy, an object that the same apply creates first).
 func (e *Engine) hookDryRun(ctx context.Context, t hookTarget, dels []hookDelete) bool {
 	labels := make([]string, 0, len(dels))
 	for _, d := range dels {
@@ -1333,52 +1590,145 @@ func (e *Engine) hookDryRun(ctx context.Context, t hookTarget, dels []hookDelete
 		ui.ErrorTo(t.stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", t.entry)
 		return false
 	}
-	if strings.TrimSpace(other) != "" {
-		var errOut strings.Builder
-		err := e.Runner.Run(ctx, execx.Cmd{
-			Name:   "kubectl",
-			Args:   []string{"--kubeconfig", t.kubeconfig, "apply", "--server-side", "--force-conflicts", "--dry-run=server", "-f", "-"},
-			Env:    []string{execx.KubeRCOff},
-			Stdin:  strings.NewReader(other),
-			Stdout: io.Discard, Stderr: &errOut,
-		})
-		if ctx.Err() != nil {
-			return false
-		}
-		switch {
-		case err == nil:
-		case dryRunExcused(other, errOut.String()):
-			ui.WarnTo(t.stderr, "bootstrap: %s: the server dry run of the other objects of the entry found a missing CRD or namespace that the entry creates, a webhook that is not ready, or an immutable or terminating object: the apply handles these, so lo goes on", t.entry)
-		default:
-			hookDryRunFailed(t.stderr, fmt.Sprintf("bootstrap: %s: the server dry run of the other objects of the entry failed (kubectl apply exited %d), so lo deletes no live copy of a Helm hook and does not apply the entry", t.entry, hookExitCode(err)), errOut.String())
-			return false
-		}
+	replace, ok := e.dryOther(ctx, t, other)
+	if !ok {
+		return false
 	}
 	for _, d := range dels {
 		doc, err := onlyObjects(t.manifest, []string{d.label})
-		obj, ok := "", err == nil
-		if ok {
-			obj, ok = renamedObject(doc, hookDryName(d.copy.name))
-		}
-		if !ok {
-			ui.ErrorTo(t.stderr, "bootstrap: %s: Helm hook %s: lo cannot build the dry run of a new copy, so it deletes no live copy and does not apply the entry", t.entry, d.copy.object())
-			return false
-		}
-		var errOut strings.Builder
-		err = e.Runner.Run(ctx, execx.Cmd{
-			Name:   "kubectl",
-			Args:   []string{"--kubeconfig", t.kubeconfig, "create", "--dry-run=server", "-f", "-"},
-			Env:    []string{execx.KubeRCOff},
-			Stdin:  strings.NewReader(obj),
-			Stdout: io.Discard, Stderr: &errOut,
-		})
-		if ctx.Err() != nil {
-			return false
-		}
 		if err != nil {
-			hookDryRunFailed(t.stderr, fmt.Sprintf("bootstrap: %s: Helm hook %s: the server dry run of a new copy failed (kubectl create exited %d), so lo deletes no live copy and does not apply the entry", t.entry, d.copy.object(), hookExitCode(err)), errOut.String())
+			ui.ErrorTo(t.stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", t.entry)
 			return false
 		}
+		if !e.dryCopy(ctx, t, "Helm hook "+d.copy.object(), doc) {
+			return false
+		}
+	}
+	for _, r := range replace {
+		if !e.dryCopy(ctx, t, r.object, r.doc) {
+			return false
+		}
+	}
+	return true
+}
+
+// dryObject is an object of the dry run: its name (objectName, escaped)
+// and its document.
+type dryObject struct{ object, doc string }
+
+// dryOther is step 1 of hookDryRun: the dry run of the other objects. When
+// the dry run of all of them fails, each object gets a dry run alone, in
+// the order of the manifest (each label once). An object whose dry run
+// fails gets the verdict of dryClassify (the dryContext of t.manifest):
+// dryExcused gives a [warn] line and lo goes on; dryReplace a [warn] line,
+// and the object goes into replace (a new copy for step 2). Each other
+// verdict makes the entry fail with an [error] line that names the object
+// (and the webhook), before any delete; the line of dryImmutable holds the
+// text "field is immutable", so the scheduler parks the entry, and the
+// prompt or --force-recreate re-applies it with force. When each object
+// alone works, the entry fails too: lo cannot tell what failed. ok is
+// false when the entry must fail, or at a cancel.
+func (e *Engine) dryOther(ctx context.Context, t hookTarget, other string) (replace []dryObject, ok bool) {
+	if strings.TrimSpace(other) == "" {
+		return nil, true
+	}
+	rc, _, ok := e.dryApply(ctx, t, other)
+	if !ok || rc == 0 {
+		return nil, ok
+	}
+	docs, parsed := manifestObjects(other)
+	if !parsed {
+		ui.ErrorTo(t.stderr, "bootstrap: %s: the server dry run of the other objects of the entry failed (kubectl apply exited %d), and lo cannot read its objects, so %s", t.entry, rc, dryNoDelete)
+		return nil, false
+	}
+	dc := newDryContext(t.manifest)
+	seen, failed := map[string]bool{}, false
+	for _, d := range docs {
+		if seen[d.label] {
+			continue
+		}
+		seen[d.label] = true
+		doc, err := onlyObjects(other, []string{d.label})
+		if err != nil {
+			ui.ErrorTo(t.stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", t.entry)
+			return nil, false
+		}
+		one, msg, ok := e.dryApply(ctx, t, doc)
+		if !ok {
+			return nil, false
+		}
+		if one == 0 {
+			continue
+		}
+		failed = true
+		name := objectName(liveObject{kind: d.kind, namespace: d.namespace, name: d.name})
+		head := fmt.Sprintf("bootstrap: %s: %s: ", t.entry, name)
+		switch v, webhook := dryClassify(msg, dc, t.force); v {
+		case dryExcused:
+			ui.WarnTo(t.stderr, "%sthe server dry run found a missing CRD or namespace that the entry creates, or a webhook whose Service the entry creates: the apply waits for these, so lo goes on", head)
+		case dryReplace:
+			ui.WarnTo(t.stderr, "%sa field cannot change in place, and the apply recreates the object (--force-recreate): lo dry-runs a new copy under a temporary name", head)
+			replace = append(replace, dryObject{object: name, doc: doc})
+		case dryTerminating:
+			hookDryRunFailed(t.stderr, head+"the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; "+dryNoDelete, msg)
+			return nil, false
+		case dryWebhook:
+			hookDryRunFailed(t.stderr, fmt.Sprintf("%sthe server dry run cannot call the webhook %s, and the entry does not create its Service: wait until the webhook serves, then run the entry again; %s", head, webhook, dryNoDelete), msg)
+			return nil, false
+		case dryImmutable:
+			hookDryRunFailed(t.stderr, head+"a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; "+dryNoDelete, msg)
+			return nil, false
+		default:
+			hookDryRunFailed(t.stderr, fmt.Sprintf("%sthe server dry run failed (kubectl apply exited %d), so %s", head, one, dryNoDelete), msg)
+			return nil, false
+		}
+	}
+	if !failed {
+		ui.ErrorTo(t.stderr, "bootstrap: %s: the server dry run of the other objects of the entry failed (kubectl apply exited %d), and the dry run of each object alone worked, so %s", t.entry, rc, dryNoDelete)
+		return nil, false
+	}
+	return replace, true
+}
+
+// dryCopy is the dry run of a new copy of the object of doc (one object)
+// under its temporary name (dryCopyDoc, the same namespace), as the apply
+// after the delete sends it (dryApply). First a read of the temporary name
+// (get -f - --ignore-not-found -o name): a live object with that name
+// would make the dry run an update, so it makes the entry fail. what names
+// the object in the lines. ok is false when the entry must fail (lo
+// printed the [error] line), or at a cancel.
+func (e *Engine) dryCopy(ctx context.Context, t hookTarget, what, doc string) bool {
+	obj, tmp, ok := dryCopyDoc(doc)
+	if !ok {
+		ui.ErrorTo(t.stderr, "bootstrap: %s: %s: lo cannot build the dry run of a new copy (metadata.name must be one plain string, with no anchor, alias, tag or merge key), so %s", t.entry, what, dryNoDelete)
+		return false
+	}
+	var out strings.Builder
+	err := e.Runner.Run(ctx, execx.Cmd{
+		Name:   "kubectl",
+		Args:   []string{"--kubeconfig", t.kubeconfig, "get", "-f", "-", "--ignore-not-found", "-o", "name"},
+		Env:    []string{execx.KubeRCOff},
+		Stdin:  strings.NewReader(obj),
+		Stdout: &out, Stderr: io.Discard,
+	})
+	if ctx.Err() != nil {
+		return false
+	}
+	if err != nil {
+		ui.ErrorTo(t.stderr, "bootstrap: %s: %s: lo cannot read the temporary name %s of the dry run (kubectl get exited %d), so %s", t.entry, what, tmp, hookExitCode(err), dryNoDelete)
+		return false
+	}
+	if strings.TrimSpace(out.String()) != "" {
+		ui.ErrorTo(t.stderr, "bootstrap: %s: %s: a live object has the temporary name %s of the dry run, so %s", t.entry, what, tmp, dryNoDelete)
+		return false
+	}
+	rc, msg, ok := e.dryApply(ctx, t, obj)
+	if !ok {
+		return false
+	}
+	if rc != 0 {
+		hookDryRunFailed(t.stderr, fmt.Sprintf("bootstrap: %s: %s: the server dry run of a new copy failed (kubectl apply exited %d), so %s", t.entry, what, rc, dryNoDelete), msg)
+		return false
 	}
 	return true
 }

@@ -113,12 +113,14 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 		ui.WarnTo(stderr, "%s", csaReadFailedText(job.Name, csa.readFailed))
 	}
 	plan.recreate = slices.DeleteFunc(plan.recreate, func(l string) bool { return slices.Contains(csa.dropped, l) })
-	target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: rendered, manifest: csa.manifest, stderr: stderr, live: job.Live}
+	target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: rendered, manifest: csa.manifest, stderr: stderr, live: job.Live,
+		checked: e.Options.SkipClientSideOwned, snapshot: csa.live, force: applier.ForceRecreate}
 	loss, ok := e.recreateHooks(ctx, target, plan)
 	// fail ends an entry that fails after its first delete: the [error]
 	// line names the live copies of its hooks that are gone or can be
 	// gone, on the stderr of the run (Job.Live), as the line of each
-	// delete.
+	// delete. From the apply on (loss.applied), the line names them as
+	// copies that can be missing: the apply can have created them again.
 	fail := func() int {
 		if !loss.empty() {
 			ui.ErrorTo(target.liveOut(), "%s", hookGoneText(job.Name, loss))
@@ -139,6 +141,7 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	// stuck-Terminating conflicts (interactive prompt, or force-recreate),
 	// and passes CRD-not-installed / webhook-not-ready errors through
 	// unchanged so the transient-race retry below still fires.
+	loss.applied = true
 	out, rc := applier.Apply(ctx, job.Name, manifest, kcFlags...)
 
 	// Unrecoverable conflict that wasn't healed (declined the prompt, or

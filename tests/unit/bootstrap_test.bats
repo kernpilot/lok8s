@@ -7152,12 +7152,12 @@ SH
 # --- The check of the field managers (the Go twin: clientside_test.go) ------
 
 # The read of the field managers of a live Namespace demo (the Go twin:
-# nsLines): a client-side apply (kubectl-client-side-apply, an Update entry
+# nsLines; the uid u-ns, the resourceVersion 11): a client-side apply (kubectl-client-side-apply, an Update entry
 # that owns the last-applied annotation) created it with the labels app and
 # team and the annotation note. That entry owns the label
 # kubernetes.io/metadata.name too: the API server set it in the same write.
 _csa_ns_read() {
-  printf 'O\tv1\tNamespace\t\tdemo\n'
+  printf 'O\tv1\tNamespace\t\tdemo\tu-ns\t11\n'
   printf 'M\tkubectl-client-side-apply\tUpdate\t\tv1\t{".":{},"f:app":{},"f:kubernetes.io/metadata.name":{},"f:team":{}}\t{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{},"f:note":{}}\n'
 }
 
@@ -7212,7 +7212,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
 @test "bootstrap::_csa_objects names the writers and the keys that the apply drops" {
   local -r la='"f:kubectl.kubernetes.io/last-applied-configuration":{}'
   local -r w=$'M\tkubectl-client-side-apply\tUpdate\t\tv1\t'
-  local -r o=$'O\tv1\tNamespace\t\tdemo\n'
+  local -r o=$'O\tv1\tNamespace\t\tdemo\tu-ns\t11\n'
   local -r ns=$'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: demo\n  labels:\n    app: y\n'
   local -r head='Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set'
   # The status of bootstrap::_csa_objects counts: a pipe into cut would
@@ -7222,7 +7222,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   run csa "$(_csa_ns_read)" "${ns}"
   assert_success; assert_output "${head}: label team; annotation note"
   run bootstrap::_csa_objects "${ns}" "$(_csa_ns_read)"
-  assert_output "${head}: label team; annotation note"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"Namespace","s":"","n":"demo","obj":"Namespace demo","ul":["team"],"ua":["note"]}\t"v1 Namespace demo"'
+  assert_output "${head}: label team; annotation note"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"Namespace","s":"","n":"demo","obj":"Namespace demo","ul":["team"],"ua":["note"]}\t["v1 Namespace demo"]'
   # No live object.
   run csa "" "${ns}"
   assert_success; assert_output ""
@@ -7231,7 +7231,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   assert_output ""
   # The target sets every key: no key named, and no check after the apply.
   run bootstrap::_csa_objects "${ns}" "${o}${w}"'{"f:app":{}}'$'\t{'"${la}"$'}\n'
-  assert_output "${head}"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t-\t"v1 Namespace demo"'
+  assert_output "${head}"$'\tNamespace demo: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t-\t["v1 Namespace demo"]'
   # A key that another manager owns too stays.
   run csa "${o}${w}"'{"f:team":{},"f:tier":{}}'$'\t{'"${la}"$'}\nM\tkubectl-label\tUpdate\t\tv1\t{"f:team":{}}\t\n' "${ns}"
   assert_output "${head}: label tier"
@@ -7245,18 +7245,18 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   run csa "${o}"$'M\ttilt\tUpdate\t\tv1\t{"f:b":{},"f:a":{}}\t{'"${la}"$'}\n'"${w}"$'\t{'"${la}"$'}\n' "${ns}"
   assert_output "Namespace demo: client-side writers (kubectl-client-side-apply, tilt) own fields; the apply moves them to lo and drops what the target does not set: labels a, b"
   # A namespaced object matches a manifest object with no namespace.
-  run bootstrap::_csa_objects $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n' $'O\tv1\tConfigMap\tdemo\tcm\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
-  assert_output $'ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team\tConfigMap demo/cm: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"ConfigMap","s":"demo","n":"cm","obj":"ConfigMap demo/cm","ul":["team"],"ua":[]}\t"v1 ConfigMap cm"'
+  run bootstrap::_csa_objects $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n' $'O\tv1\tConfigMap\tdemo\tcm\tu-cm\t3\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
+  assert_output $'ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team\tConfigMap demo/cm: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\t{"g":"","k":"ConfigMap","s":"demo","n":"cm","obj":"ConfigMap demo/cm","ul":["team"],"ua":[]}\t["v1 ConfigMap cm"]'
   # An object of another group is not the manifest object: lo cannot find
   # its document. Its label is ?, and its skip text is the [error] line.
-  run bootstrap::_csa_objects "${ns}" $'O\tapps/v1\tNamespace\t\tdemo\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
+  run bootstrap::_csa_objects "${ns}" $'O\tapps/v1\tNamespace\t\tdemo\tu-ns\t11\n'"${w}"'{"f:team":{}}'$'\t{'"${la}"$'}\n'
   assert_success
   assert_output "Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields, and lo cannot find its document in the manifest, so it cannot name the fields that the apply drops"$'\tNamespace demo: a client-side writer (kubectl-client-side-apply) owns fields, and lo cannot find its document in the manifest, so --skip-client-side-owned cannot leave it out\t-\t?'
   # The name label of a Namespace is set by the API server; the same label
   # of another kind is named.
   run csa "${o}${w}"'{"f:kubernetes.io/metadata.name":{},"f:team":{}}'$'\t{'"${la}"$'}\n' "${ns}"
   assert_output "${head}: label team"
-  run csa $'O\tv1\tConfigMap\tdemo\tcm\n'"${w}"'{"f:kubernetes.io/metadata.name":{}}'$'\t{'"${la}"$'}\n' $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n'
+  run csa $'O\tv1\tConfigMap\tdemo\tcm\tu-cm\t3\n'"${w}"'{"f:kubernetes.io/metadata.name":{}}'$'\t{'"${la}"$'}\n' $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n'
   assert_output "ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label kubernetes.io/metadata.name"
   # Only the entry of the writer with the apiVersion of the target moves to
   # lo, and the apply drops its keys. kubectl drops each other Update entry
@@ -7266,11 +7266,11 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   local -r dep=$'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n'
   local -r wa=$'M\tkubectl-client-side-apply\tUpdate\t\tapps/v1\t'
   local -r dh='Deployment demo/web: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set'
-  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:tier":{}}\t\n' "${dep}"
+  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\tu-web\t5\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:tier":{}}\t\n' "${dep}"
   assert_output "${dh}: label team"
-  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t\n' "${dep}"
+  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\tu-web\t5\n'"${wa}"'{"f:team":{}}'$'\t{'"${la}"$'}\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t\n' "${dep}"
   assert_output "${dh}: label team"
-  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t{'"${la}"$'}\n' "${dep}"
+  run csa $'O\tapps/v1\tDeployment\tdemo\tweb\tu-web\t5\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{"f:team":{}}\t{'"${la}"$'}\n' "${dep}"
   assert_output ""
   # Control bytes and backslashes are escaped.
   run csa "${o}"$'M\tevil\e[31m\\\tUpdate\t\tv1\t{"f:k\\u0007x":{}}\t{'"${la}"$'}\n' "${ns}"
@@ -7522,7 +7522,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
 @test "bootstrap::_apply_one: a client-side writer is named before the apply and the dropped keys after it" {
   write_cluster_spec "testcni"
   _csa_render
-  _csa_kubectl_stub "$(_csa_ns_read)" $'O\tv1\tNamespace\t\tdemo\nM\tkubectl\tApply\t\tv1\t{"f:app":{}}\t\nM\tkubectl-last-applied\tApply\t\tv1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\n'
+  _csa_kubectl_stub "$(_csa_ns_read)" $'O\tv1\tNamespace\t\tdemo\tu-ns\t11\nM\tkubectl\tApply\t\tv1\t{"f:app":{}}\t\nM\tkubectl-last-applied\tApply\t\tv1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\n'
   run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
   assert_success
   assert_output --partial "[warn] bootstrap: testcni: Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team; annotation note"
@@ -7531,7 +7531,7 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   [ "$(grep -c '^read KUBERC=off$' "${KCALLS}")" -eq 2 ]
   grep -q 'kind: Namespace' "${BATS_TEST_TMPDIR}/stdin.apply.1"
 
-  _csa_kubectl_stub $'O\tv1\tConfigMap\tdemo\tcm\nM\tkubectl\tApply\t\tv1\t\t\n'
+  _csa_kubectl_stub $'O\tv1\tConfigMap\tdemo\tcm\tu-cm\t3\nM\tkubectl\tApply\t\tv1\t\t\n'
   run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
   assert_success
   refute_output --partial "client-side"
@@ -7593,4 +7593,27 @@ _csa_calls() { sed 's/ .*//' "${KCALLS}" | paste -sd' ' -; }
   assert_success
   assert_output --partial "[warn] bootstrap: testcni: lo cannot read the field managers of the live objects (kubectl get exited 1), so it cannot name the fields that the apply drops"
   [ "$(_csa_calls)" = "read apply" ] || { cat "${KCALLS}"; return 1; }
+}
+
+# --skip-client-side-owned and one ClusterRoleBinding of a client-side
+# writer that the manifest names in the namespaces a and b (an entry with
+# no hook: kubectl drops the namespace and applies both to the one live
+# object). lo leaves both documents out of the apply, and names the object
+# once. Go: TestApplyOneSkipClientSideOwnedEachDocument.
+@test "bootstrap::_apply_one: --skip-client-side-owned leaves out each document of one cluster-scoped object" {
+  write_cluster_spec "testcni"
+  kustomize() {
+    local crb='apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: operator\n  namespace: %s\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: operator\n'
+    printf "${crb}---\n${crb}---\n" a b
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: keep\n'
+  }
+  export -f kustomize
+  _csa_kubectl_stub $'O\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\toperator\tu-4\t5\nM\tkubectl-client-side-apply\tUpdate\t\trbac.authorization.k8s.io/v1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\n'
+  local bootstrap_skip_csa=1
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  [ "$(grep -c 'left out of the apply' <<< "${output}")" -eq 1 ] || { echo "${output}"; return 1; }
+  assert_output --partial "[warn] bootstrap: testcni: ClusterRoleBinding operator: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields"
+  [ "$(_csa_calls)" = "read apply" ] || { cat "${KCALLS}"; return 1; }
+  [ "$(yq -r '.metadata.name' "${BATS_TEST_TMPDIR}/stdin.apply.1" | grep -v '^---$' | paste -sd,)" = keep ] || { cat "${BATS_TEST_TMPDIR}/stdin.apply.1"; return 1; }
 }
