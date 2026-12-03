@@ -14,46 +14,62 @@
 #
 # submodules::check finds the git checkout of the project without git: the
 # first directory up from the project directory that has a .git entry (a
-# directory, or the file of a linked worktree or of a submodule). Without a
-# .git entry the project has no pins, and git does not run. Else it reads
-# the repository of the project with two calls:
+# directory, the file of a linked worktree or of a submodule, or a symbolic
+# link, also one whose target is gone). Without a .git entry the project
+# has no pins, and git does not run. A .git entry that git cannot use (a
+# symbolic link to nothing) makes git fail, so the check fails. Else it
+# reads the repository of the checkout at the top of its work tree, with no
+# pathspec, with two calls:
 #
-#   git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> \
-#       status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no -- .
-#   git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> \
-#       ls-files --stage -v -z -- .
+#   git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> \
+#       status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no
+#   git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> \
+#       ls-files --stage -v -z
 #
-# and each initialised submodule in it, nested ones included, with four:
+# and each initialised submodule in it, nested ones included, with five:
 #
 #   git ... -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
-#   git ... status (as above), git ... ls-files --stage -v -z -- .
-#   git ... ls-files --others --exclude-per-directory=.gitignore -z -- .
+#   git ... status (as above), git ... ls-files --stage -v -z
+#   git ... ls-files --others --exclude-per-directory=.gitignore -z
+#   git ... ls-files --others -z -- ':(glob)**/.gitignore'
 #
 # <top> is the top of the work tree of the repository: the directory with
 # the .git entry. --git-dir and --work-tree bind each call to that
 # repository and that directory, so that a core.worktree setting cannot
 # point git at another tree than the one that the render reads.
 #
+# The check reads every gitlink of the checkout, also one outside the
+# project directory: a kustomization can read a folder next to the project
+# (../../vendor/lib). Each path of the result is relative to the project
+# directory, with a ../ for each folder up.
+#
 # The ls-files --stage call gives the gitlinks (mode 160000) and the commit
 # that the index pins for each one: the index tells whether there is a
 # submodule, not .gitmodules, so a gitlink with no .gitmodules entry is
 # checked by its path. A submodule is not at the pinned commit when the HEAD
-# of its checkout (the rev-parse call) is not the commit of the index, or
-# when the status call of its parent names it: a staged change of the
-# gitlink, a merge conflict, or a staged removal. --ignore-submodules=dirty
-# overrides each ignore setting of the git configuration and of
-# .gitmodules, and leaves the changes inside a submodule to the calls in
-# that submodule. With -v the ls-files call also gives the tag of each
-# record. git status does not compare a record that is marked
-# assume-unchanged (a lowercase tag) or skip-worktree (S): such a file
-# counts as a change of its repository, and such a gitlink is off. An
-# assume-unchanged record counts always, a skip-worktree record when its
-# path is on disk (a sparse checkout leaves it out).
+# of its checkout (the rev-parse call) is not the commit of the index, when
+# the index has no record of stage 0 for the gitlink (a merge conflict, also
+# one against a file: records of stages 1 to 3 only), or when the status
+# call of its parent names it: a staged change of the gitlink, a merge
+# conflict, or a staged removal. --ignore-submodules=dirty overrides each
+# ignore setting of the git configuration and of .gitmodules, and leaves
+# the changes inside a submodule to the calls in that submodule. With -v
+# the ls-files call also gives the tag of each record. git status does not
+# compare a record that is marked assume-unchanged (a lowercase tag) or
+# skip-worktree (S): such a file counts as a change of its repository, and
+# such a gitlink is off. An assume-unchanged record counts always. A
+# skip-worktree file counts when it is on disk (a sparse checkout leaves it
+# out), and a skip-worktree gitlink when its path holds something: as for a
+# submodule that is not initialised, a path that is gone or an empty
+# directory renders nothing.
 #
-# The untracked files of a submodule come from the ls-files --others call:
-# it reads the .gitignore files of the work tree only, not core.excludesFile
-# and not info/exclude, so a configuration of the host or of the repository
-# cannot hide an untracked file. core.fsmonitor=false keeps git from
+# The untracked files of a submodule come from the two ls-files --others
+# calls. The first one reads the .gitignore files of the work tree only,
+# not core.excludesFile and not info/exclude, so a configuration of the
+# host or of the repository cannot hide an untracked file. The second one
+# lists each untracked .gitignore file with no exclude rule: an untracked
+# .gitignore file with the line * hides itself and each untracked file of
+# its folder from the first call, so it counts. core.fsmonitor=false keeps git from
 # starting a file system monitor hook of the repository. The calls run
 # without the variables that point git at another repository or add git
 # configuration (GIT_DIR and the others in submodules::_git, and each
@@ -65,23 +81,20 @@
 # checkout has no .gitmodules file: the index, not .gitmodules, lists the
 # gitlinks.
 #
-# git status -z prints each path relative to the top of the work tree, and
-# git ls-files prints it relative to the directory that it runs in. For a
-# project in a subdirectory of its checkout, the check removes the path of
-# the project in the checkout from the status paths of the first
-# repository.
-#
 # The check keeps the output of git in a temporary directory (mktemp -d).
 # When lo cannot make one, the check fails as a failed git call does (rc
 # 1). The Go twin keeps the output in memory and has no such failure.
 #
-# The changes of the project itself never count. A submodule that is not
-# initialised (no .git entry in its directory) has nothing of its own to
-# render when its directory is gone or empty, and it does not count. When
-# its path holds files, the render reads them, and it counts.
+# The changed and untracked files of the checkout itself never count, in
+# the project directory or outside it: only its submodules count. A
+# submodule that is not initialised (no .git entry in its directory) has
+# nothing of its own to render when its directory is gone or empty, and it
+# does not count. When its path holds files, the render reads them, and it
+# counts.
 
 # submodules::check <dir>
-# Reads the state of the submodules inside the project directory <dir>.
+# Reads the state of the submodules of the git checkout of the project
+# directory <dir>.
 # Sets _SUBMODULES_CHECKED (1 when the project is in a git checkout, so git
 # ran; 0 when there is no .git entry: the project has no pins),
 # _SUBMODULES_DIR (the physical path of <dir>), _SUBMODULES_GIT_RC (the exit
@@ -91,9 +104,9 @@
 # one item for each submodule that is not at its pinned commit or has
 # changes, nested ones included (each one after the submodule that holds
 # it, in the order of the paths of each repository): _SUBMODULES_OFF_PATHS
-# (the path relative to <dir>, as it is on disk) and _SUBMODULES_OFF
-# ("<path><TAB><states>", the path with each control character replaced by
-# "?"). Returns 0.
+# (the path relative to <dir>, as it is on disk, with a ../ for each folder
+# up) and _SUBMODULES_OFF ("<path><TAB><states>", the path with each
+# control character replaced by "?"). Returns 0.
 submodules::check() {
   _SUBMODULES_CHECKED=0 _SUBMODULES_GIT_RC=0 _SUBMODULES_GIT_ERR="" _SUBMODULES_DIR=""
   _SUBMODULES_OFF=() _SUBMODULES_OFF_PATHS=()
@@ -102,30 +115,55 @@ submodules::check() {
   # substitution drops each one).
   _project="$(cd -P -- "${1}" 2>/dev/null && pwd -P && printf x)" || return 0
   _project="${_project%?x}"
-  # The walk up: "" stands for the root directory.
+  # The walk up: "" stands for the root directory. The entry itself
+  # counts, not its target: a symbolic link whose target is gone is an
+  # entry, and git fails on it.
   _top="${_project%/}"
-  while [[ ! -e "${_top}/.git" ]]; do
+  while [[ ! -L "${_top}/.git" && ! -e "${_top}/.git" ]]; do
     [[ -n "${_top}" ]] || return 0
     _top="${_top%/*}"
   done
   _SUBMODULES_CHECKED=1 _SUBMODULES_DIR="${_project}"
-  local _SUBMODULES_TMP
+  local _SUBMODULES_TMP _SUBMODULES_IN=""
   if ! _SUBMODULES_TMP="$(mktemp -d)"; then
     _SUBMODULES_GIT_RC=1 _SUBMODULES_GIT_ERR="lo cannot make a temporary directory"
     return 0
   fi
-  local _strip=""
-  [[ "${_top}" == "${_project%/}" ]] || _strip="${_project#"${_top}"/}/"
+  # The path of the project directory in the checkout ("" at the top).
+  [[ "${_top}" == "${_project%/}" ]] || _SUBMODULES_IN="${_project#"${_top}"/}"
   # "" (the root directory) is "/" as a work tree.
-  if ! submodules::_walk "${_project}" "${_top:-/}" "" "${_strip}" 0; then
+  if ! submodules::_walk "${_top:-/}" "" 0; then
     _SUBMODULES_OFF=() _SUBMODULES_OFF_PATHS=()
   fi
   rm -rf -- "${_SUBMODULES_TMP}"
   return 0
 }
 
-# submodules::_git <dir> <top> <arg...>
-# One git call in <dir>, bound to the repository whose work tree is <top>.
+# submodules::_from_project <path>
+# Sets _SUBMODULES_REL to <path> of the checkout (relative to the top of its
+# work tree) relative to the project directory, whose path in the checkout
+# is _SUBMODULES_IN (the Go twin: fromProject): <path> without it when
+# <path> is inside the project directory, else a ../ for each folder up to
+# the first folder of _SUBMODULES_IN that holds <path>.
+submodules::_from_project() {
+  local _in="${_SUBMODULES_IN}" _p="${1}" _up=""
+  while [[ -n "${_in}" && "${_p}" != "${_in}" && "${_p}" != "${_in}/"* ]]; do
+    if [[ "${_in}" == */* ]]; then _in="${_in%/*}"; else _in=""; fi
+    _up+="../"
+  done
+  if [[ -z "${_in}" ]]; then
+    _SUBMODULES_REL="${_up}${_p}"
+  elif [[ "${_p}" == "${_in}" ]]; then
+    # The project directory is the path of the gitlink.
+    _up="${_up%/}"
+    _SUBMODULES_REL="${_up:-.}"
+  else
+    _SUBMODULES_REL="${_up}${_p#"${_in}"/}"
+  fi
+}
+
+# submodules::_git <top> <arg...>
+# One git call at <top>, bound to the repository whose work tree is <top>.
 # Its stdout goes to the file out of _SUBMODULES_TMP. Returns 0; or, when
 # git fails, sets _SUBMODULES_GIT_RC and _SUBMODULES_GIT_ERR and returns 1.
 # An exit code of 126 or 127 is a git that is not found or does not start:
@@ -137,15 +175,15 @@ submodules::check() {
 # the -c settings of a calling git). It runs with GIT_OPTIONAL_LOCKS=0 and
 # GIT_NO_REPLACE_OBJECTS=1.
 submodules::_git() {
-  local _dir="${1}" _top="${2}" _rc=0 _err _v
+  local _top="${1}" _rc=0 _err _v
   local -a _unset=(-u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR
     -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE
     -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS)
   for _v in "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"; do
     _unset+=(-u "${_v}")
   done
-  shift 2
-  _err="$(env "${_unset[@]}" GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 git -c core.fsmonitor=false -C "${_dir}" \
+  shift
+  _err="$(env "${_unset[@]}" GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 git -c core.fsmonitor=false -C "${_top}" \
     --git-dir="${_top%/}/.git" --work-tree="${_top}" "$@" 2>&1 >"${_SUBMODULES_TMP}/out")" || _rc=$?
   (( _rc != 0 )) || return 0
   if (( _rc == 126 || _rc == 127 )); then
@@ -157,29 +195,27 @@ submodules::_git() {
   return 1
 }
 
-# submodules::_walk <dir> <top> <prefix> <strip> <sub>
-# Reads the repository at <dir>, whose work tree is <top> (the Go twin:
+# submodules::_walk <top> <prefix> <sub>
+# Reads the repository whose work tree is <top> (the Go twin:
 # checker.walk): appends each submodule in it that is off to the two arrays
 # of submodules::check, its path with <prefix> in front, and sets
 # _SUBMODULES_OWN_M, _SUBMODULES_OWN_U and _SUBMODULES_OWN_H (1: the
 # repository has a changed file, an untracked file, a file that git status
 # skips). The untracked files are read only when <sub> is 1 (a submodule):
-# the project's own never count. <strip> is the path of <dir> in its work
-# tree with a "/" at the end ("" when <dir> is the top): the walk removes it
-# from each status path. Returns 1 when a git call failed.
+# the checkout's own never count. git prints each path relative to <top>,
+# as each call runs there with no pathspec. Returns 1 when a git call
+# failed.
 submodules::_walk() {
-  local _dir="${1}" _top="${2}" _prefix="${3}" _strip="${4}" _sub="${5}" _own_m _own_u=0 _own_h=0
-  local _i _p _at _m _u _h _nco _mv _tg _head _states
+  local _top="${1}" _prefix="${2}" _sub="${3}" _own_m _own_u=0 _own_h=0
+  local _i _p _at _m _u _h _nco _mv _tg _head _states _path
   local -a _rec=() _moved=() _links=() _pins=() _tags=()
   local -A _done=() _is_moved=()
-  submodules::_git "${_dir}" "${_top}" status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no -- . || return 1
+  submodules::_git "${_top}" status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no || return 1
   mapfile -d '' -t _rec < "${_SUBMODULES_TMP}/out"
   submodules::parse_status "${_rec[@]+"${_rec[@]}"}"
-  for _p in "${_SUBMODULES_PS_MOVED[@]+"${_SUBMODULES_PS_MOVED[@]}"}"; do
-    _moved+=("${_p#"${_strip}"}")
-  done
+  _moved=("${_SUBMODULES_PS_MOVED[@]+"${_SUBMODULES_PS_MOVED[@]}"}")
   _own_m="${_SUBMODULES_PS_M}"
-  submodules::_git "${_dir}" "${_top}" ls-files --stage -v -z -- . || return 1
+  submodules::_git "${_top}" ls-files --stage -v -z || return 1
   _rec=()
   mapfile -d '' -t _rec < "${_SUBMODULES_TMP}/out"
   submodules::parse_index "${_rec[@]+"${_rec[@]}"}"
@@ -188,30 +224,38 @@ submodules::_walk() {
   _tags=("${_SUBMODULES_PI_TAGS[@]+"${_SUBMODULES_PI_TAGS[@]}"}")
   (( ${#_SUBMODULES_PI_ASSUMED[@]} == 0 )) || _own_h=1
   for _p in "${_SUBMODULES_PI_SKIPPED[@]+"${_SUBMODULES_PI_SKIPPED[@]}"}"; do
-    if [[ -e "${_dir}/${_p}" || -L "${_dir}/${_p}" ]]; then _own_h=1; fi
+    if [[ -e "${_top%/}/${_p}" || -L "${_top%/}/${_p}" ]]; then _own_h=1; fi
   done
   if (( _sub )); then
-    submodules::_git "${_dir}" "${_top}" ls-files --others --exclude-per-directory=.gitignore -z -- . || return 1
+    submodules::_git "${_top}" ls-files --others --exclude-per-directory=.gitignore -z || return 1
+    [[ ! -s "${_SUBMODULES_TMP}/out" ]] || _own_u=1
+    # An untracked .gitignore file can leave out itself and the untracked
+    # files of its folder from the call above: each one counts, with no
+    # exclude rule.
+    submodules::_git "${_top}" ls-files --others -z -- ':(glob)**/.gitignore' || return 1
     [[ ! -s "${_SUBMODULES_TMP}/out" ]] || _own_u=1
   fi
   for _p in "${_moved[@]+"${_moved[@]}"}"; do _is_moved["${_p}"]=1; done
   for (( _i = 0; _i < ${#_links[@]}; _i++ )); do
-    _p="${_links[_i]}"
+    _p="${_links[_i]}" _path="${_top%/}/${_links[_i]}"
     _done["${_p}"]=1
     _mv="${_is_moved["${_p}"]:-0}" _tg=0 _m=0 _u=0 _h=0 _nco=0
+    # A gitlink with no record of stage 0 (a merge conflict) has no pinned
+    # commit: it is moved, whatever the status prints.
+    [[ -n "${_pins[_i]}" ]] || _mv=1
     _at=${#_SUBMODULES_OFF[@]}
-    submodules::_link_state "${_dir}/${_p}"
+    submodules::_link_state "${_path}"
     # An assume-unchanged gitlink always; a skip-worktree one when its path
-    # is on disk.
+    # is not gone or empty.
     case "${_tags[_i]}:${_SUBMODULES_LINK}" in
       a:*|s:[12]) _tg=1 ;;
     esac
     case "${_SUBMODULES_LINK}" in
       1)
-        submodules::_git "${_dir}/${_p}" "${_dir}/${_p}" rev-parse HEAD || return 1
+        submodules::_git "${_path}" rev-parse HEAD || return 1
         _head="$(< "${_SUBMODULES_TMP}/out")"
         [[ -z "${_pins[_i]}" || "${_head}" == "${_pins[_i]}" ]] || _mv=1
-        submodules::_walk "${_dir}/${_p}" "${_dir}/${_p}" "${_prefix}${_p}/" "" 1 || return 1
+        submodules::_walk "${_path}" "${_prefix}${_p}/" 1 || return 1
         _m="${_SUBMODULES_OWN_M}" _u="${_SUBMODULES_OWN_U}" _h="${_SUBMODULES_OWN_H}"
         ;;
       2) _nco=1 ;;
@@ -230,11 +274,13 @@ submodules::_walk() {
 
 # submodules::_insert <index> <path> <states>
 # Puts one submodule into the two arrays at <index> (before the nested
-# submodules that the walk of it added).
+# submodules that the walk of it added). <path> is relative to the top of
+# the checkout; the arrays hold it relative to the project directory.
 submodules::_insert() {
-  local _i="${1}"
-  _SUBMODULES_OFF_PATHS=("${_SUBMODULES_OFF_PATHS[@]:0:_i}" "${2}" "${_SUBMODULES_OFF_PATHS[@]:_i}")
-  _SUBMODULES_OFF=("${_SUBMODULES_OFF[@]:0:_i}" "$(submodules::printable "${2}")"$'\t'"${3}" "${_SUBMODULES_OFF[@]:_i}")
+  local _i="${1}" _SUBMODULES_REL
+  submodules::_from_project "${2}"
+  _SUBMODULES_OFF_PATHS=("${_SUBMODULES_OFF_PATHS[@]:0:_i}" "${_SUBMODULES_REL}" "${_SUBMODULES_OFF_PATHS[@]:_i}")
+  _SUBMODULES_OFF=("${_SUBMODULES_OFF[@]:0:_i}" "$(submodules::printable "${_SUBMODULES_REL}")"$'\t'"${3}" "${_SUBMODULES_OFF[@]:_i}")
 }
 
 # submodules::_link_state <path>
@@ -326,7 +372,8 @@ submodules::parse_status() {
 # (a merge conflict gives one record for each stage): _SUBMODULES_PI_LINKS
 # (the path), _SUBMODULES_PI_PINS (the object of the record of stage 0: the
 # commit that the index pins; "" for a merge conflict, which has records of
-# stages 1 to 3 only) and _SUBMODULES_PI_TAGS ("a" when a record is marked
+# stages 1 to 3 only: the check counts such a gitlink as moved) and
+# _SUBMODULES_PI_TAGS ("a" when a record is marked
 # assume-unchanged: a lowercase tag; else "s" when one is marked
 # skip-worktree: the tag S; else ""). Sets _SUBMODULES_PI_ASSUMED (the files
 # marked assume-unchanged) and _SUBMODULES_PI_SKIPPED (the files marked

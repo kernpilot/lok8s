@@ -159,7 +159,7 @@ func (d *Dispatcher) loadProvider(ctx context.Context, name string) (driver.Prov
 // Flow, in the bash order: resolve spec FIRST (fail fast, before any driver
 // touches infra) → load provider creds → deploy-domain refusal → read kind
 // (never defaulted when malformed) → driver-existence check → Preflight
-// hook (the submodules that the bootstrap reads) → the
+// hook (every submodule of the checkout of the project) → the
 // real-infrastructure gate (a decline propagates driver.ErrDeclined) →
 // [provider load+validate] → driver construction → [bootstrap-only guard |
 // driver.Provision (ErrFullLifecycle → success, skip the tail) →

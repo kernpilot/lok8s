@@ -903,16 +903,21 @@ checked out, or has changes, the render holds other manifests than the
 pinned ones, and nothing in the render shows it.
 
 So `lo bootstrap`, `lo provision` (with or without `--bootstrap`) and `lo up`
-check every submodule of the project. A submodule is off when:
+check every submodule of the git checkout of the project. A submodule is off
+when:
 
 - Its HEAD is not the commit that the project pins: a new commit, another
-  checkout, a staged change of the gitlink or a merge conflict.
+  checkout, a staged change of the gitlink, or a merge conflict (also one
+  of the gitlink against a file).
 - git status skips its gitlink: the gitlink is marked `assume-unchanged`,
-  or marked `skip-worktree` while its directory is on disk. git does not
-  compare such a gitlink, so lo cannot show that it is at its pin.
+  or marked `skip-worktree` while its directory holds something (a
+  directory that is gone or empty renders nothing, as for a submodule that
+  is not initialised). git does not compare such a gitlink, so lo cannot
+  show that it is at its pin.
 - It has changes to tracked files, staged or not.
 - It has untracked files. Files that its `.gitignore` files leave out do
-  not count.
+  not count, but an untracked `.gitignore` file counts: one with the line
+  `*` leaves out itself and the other files of its folder.
 - It has files that git status skips: a file marked `assume-unchanged`, or
   a file marked `skip-worktree` that is on disk. git does not compare such
   a file, so lo cannot show that it is unchanged.
@@ -929,7 +934,10 @@ The check does not ask which submodules an entry reads. A render can read
 any file of the checkout: the resources and components of a kustomization,
 the files of generators and transformers, local charts and their
 dependencies, and the programs that a plugin starts. lo does not try to
-model kustomize, so every submodule of the project counts.
+model kustomize, so every submodule of the checkout counts. That includes a
+submodule outside the project directory: a kustomization can read a folder
+next to the project (`../../vendor/lib`). Its line gives the path from the
+project directory, with a `../` for each folder up.
 
 This has a cost: a real-infrastructure run from a checkout with any
 submodule off stops, also when no entry reads that submodule. There are two
@@ -1016,25 +1024,30 @@ line and continues (a kind cluster prints none):
 
 lo finds the checkout without git: the first directory at or above the
 project directory with a `.git` entry. That directory is the top of the
-work tree. lo reads the project with two calls, where `<top>` is the top of
-the work tree of that repository:
+work tree. A `.git` entry that git cannot use (a symbolic link whose target
+is gone) counts too: git then fails, and lo stops the run. lo reads the
+repository of the checkout at its top, with no pathspec, with two calls:
 
 ```
-git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no -- .
-git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> ls-files --stage -v -z -- .
+git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no
+git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> ls-files --stage -v -z
 ```
 
-It reads each initialised submodule with the same two calls, and two more:
+It reads each initialised submodule with the same two calls, and three more:
 
 ```
 git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
-git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others --exclude-per-directory=.gitignore -z -- .
+git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others --exclude-per-directory=.gitignore -z
+git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others -z -- ':(glob)**/.gitignore'
 ```
 
 - The index tells which paths are submodules (gitlinks), not
   `.gitmodules`: a gitlink with no `.gitmodules` entry is checked too.
 - lo compares the HEAD of each submodule with the commit that the index of
   its parent pins. It does not rely only on the status of the parent.
+- A gitlink with no record of stage 0 in the index (a merge conflict, also
+  one against a file) has no pinned commit. lo counts it as not at the
+  pinned commit from the index alone.
 - An ignore setting does not hide a submodule: not in your git
   configuration, not in `.gitmodules`, and not in the `.gitmodules` of a
   submodule for its nested submodules.
@@ -1042,6 +1055,11 @@ git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-f
   reads only the `.gitignore` files of the work tree. `core.excludesFile`
   (of the repository, your user or the system) and `info/exclude` do not
   hide an untracked file, and neither does `status.showUntrackedFiles`.
+- The last call lists each untracked `.gitignore` file with no exclude
+  rule, so a `.gitignore` file that leaves out itself counts. Some tools
+  write such a file into a cache folder (pytest and the Python `venv`
+  module do). Remove that folder from the submodule before the run, or
+  the submodule counts.
 - `--git-dir` and `--work-tree` bind each call to the tree that the render
   reads: a `core.worktree` setting does not move it.
 - lo starts no file system monitor hook (`core.fsmonitor`), and git does not
@@ -1063,12 +1081,27 @@ The Go binary keeps the output in memory and has no such failure.
 
 Limits:
 
-- A change to a file of the project itself does not count, only the
-  submodules do.
-- git can run the clean filters of a repository (for example Git LFS) when
-  it compares the files.
-- When the project is itself inside a submodule, lo checks the submodules
-  inside the project, not the pin of the submodule that holds it.
+- A change to a file of the checkout itself does not count, in the project
+  directory or outside it. Only the submodules count.
+- The git configuration in the files of a repository, of your user and of
+  the system still applies, and some of it changes what git reports.
+  `core.fileMode=false` hides a new file mode. A clean or process filter
+  (for example Git LFS) and the line-ending settings (`core.autocrlf`, the
+  `eol` and `text` attributes) make git compare the filtered content, not
+  the bytes on disk. `core.ignoreCase=true` can hide an untracked file whose
+  name differs from a tracked one only in case. git also runs those filters
+  when it compares the files.
+- A sparse checkout, or a file marked `skip-worktree` that you deleted,
+  leaves files of the pinned commit out of the disk. The render then reads
+  less than the pin holds, and lo does not count it.
+- The last check is right before the first apply, not at each read. lo
+  does not see a change to a submodule after that check, while it decrypts,
+  renders and applies the entries. An entry that renders after an earlier
+  entry is ready reads the submodules later still.
+- When the project is itself inside an initialised submodule, the first
+  `.git` entry up from the project is the one of that submodule: lo checks
+  the submodules of that checkout, not the pin of the submodule in its
+  parent.
 - In a linked worktree (`git worktree add`), lo reads the submodules of
   that worktree.
 - When lok8s applies the bootstrap through another path (the operator), the

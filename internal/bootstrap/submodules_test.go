@@ -28,9 +28,9 @@ type gitStub struct {
 }
 
 // stubRepo is the output of the git calls in one repository: the fields of
-// the status call, of the ls-files --stage call and of the ls-files --others
-// call, and the HEAD that rev-parse prints ("" gives fakeOID, the pin of
-// gitlink).
+// the status call, of the ls-files --stage call and of the two ls-files
+// --others calls (the same fields for both), and the HEAD that rev-parse
+// prints ("" gives fakeOID, the pin of gitlink).
 type stubRepo struct {
 	status, ls, others []string
 	head               string
@@ -82,8 +82,8 @@ var (
 		"bootstrap: submodule apps/lib2: uncommitted changes, untracked files\n"
 	refusal = "[error] bootstrap: 2 submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules\n"
 	// fullCheck is the number of git calls of a check of the fixture: two
-	// in the project, four in lib, four in apps/lib2.
-	fullCheck = 10
+	// in the project, five in lib, five in apps/lib2.
+	fullCheck = 12
 	// noPins is the line of a project with no .git entry.
 	noPins = "[warn] bootstrap: the project is not in a git checkout, so lo has no submodule pins to check\n"
 )
@@ -372,7 +372,9 @@ func TestEverySubmoduleCountsAlsoOneThatNoEntryNames(t *testing.T) {
 
 // A project with no .git entry has no pins: git does not run, and a
 // cluster that is not a kind cluster gets one [warn] line, also after a
-// Preflight. A kind cluster gets no line.
+// Preflight. A kind cluster gets no line. The test needs a temp directory
+// outside a git checkout. In CI (CI is set) a temp directory inside one
+// fails the test: there a skip would hide that it did not run.
 func TestAProjectOutsideAGitCheckoutRunsNoGitAndWarnsOnce(t *testing.T) {
 	for _, tc := range []struct {
 		kind, want string
@@ -381,6 +383,9 @@ func TestAProjectOutsideAGitCheckoutRunsNoGitAndWarnsOnce(t *testing.T) {
 			e, f, _, _, p := testEngine(t)
 			for d := p.Base; ; d = filepath.Dir(d) {
 				if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+					if os.Getenv("CI") != "" {
+						t.Fatalf("the temp directory is inside a git checkout (%s), and CI must run this test", d)
+					}
 					t.Skipf("the temp directory is inside a git checkout (%s)", d)
 				}
 				if filepath.Dir(d) == d {

@@ -4095,8 +4095,8 @@ _submodules_pinned() {
 _git_calls() { awk 'END { print NR }' "${GIT_CALLS}"; }
 
 # FULL_CHECK: the git calls of one check of _submodules_project: two in the
-# project and four in each of the two submodules.
-FULL_CHECK=10
+# project and five in each of the two submodules.
+FULL_CHECK=12
 
 # A refusal of a real run is rc 1, and nothing renders. The Go twin is
 # TestSubmodulesOffStopARealRunBeforeTheRender.
@@ -4167,7 +4167,8 @@ FULL_CHECK=10
 }
 
 # _skip_in_checkout <dir>: skip a test that needs no .git entry at or above
-# <dir>.
+# <dir>. Each test that calls it has the tag real-git: CI runs it again on
+# the runner, where a skip fails the step.
 _skip_in_checkout() {
   local _d="${1}"
   while :; do
@@ -4181,6 +4182,7 @@ _skip_in_checkout() {
 # not a kind cluster gets one [warn] line for the preflight and the apply
 # together, and the run goes on. The Go twin is
 # TestAProjectOutsideAGitCheckoutRunsNoGitAndWarnsOnce.
+# bats test_tags=real-git
 @test "bootstrap::preflight and bootstrap::apply: a project outside a git checkout runs no git and warns once" {
   local kind want out="${BATS_TEST_TMPDIR}/outside.out"
   for kind in KubeOne Lo; do

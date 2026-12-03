@@ -89,8 +89,9 @@ text_is() {
 # variables of its environment (the names of the GIT_CONFIG_KEY_<n> and
 # GIT_CONFIG_VALUE_<n> that are set, after "config="), then prints the
 # fields that git_answer set for its directory and command, or fails as
-# git_fail set. The command of an ls-files --others call is "others". A
-# rev-parse call with no answer prints STUB_HEAD (H, the pin of link).
+# git_fail set. The command of an ls-files --others call is "others", or
+# "gitignores" with the pathspec of the .gitignore files. A rev-parse call
+# with no answer prints STUB_HEAD (H, the pin of link).
 stub_git() {
   mkdir -p "${STUB_BIN}" "${STUB_OUT}"
   export STUB_HEAD="${H}"
@@ -109,6 +110,7 @@ while (( $# > 0 )); do
   esac
 done
 [[ "${sub}" != ls-files || " $* " != *" --others "* ]] || sub=others
+[[ "${sub}" != others || "${@: -1}" != ':(glob)**/.gitignore' ]] || sub=gitignores
 key="${dir//\//_}.${sub}"
 for f in "${STUB_OUT}/${key}" "${STUB_OUT}/all"; do
   if [[ -f "${f}.rc" ]]; then
@@ -128,7 +130,8 @@ STUB
 }
 
 # git_answer <dir> <command> <field>...: what the stub prints for a call of
-# <command> (status, ls-files, others) in <dir>: each field and a NUL byte.
+# <command> (status, ls-files, others, gitignores) in <dir>: each field and
+# a NUL byte.
 git_answer() {
   local _key="${1//\//_}.${2}"
   shift 2
@@ -165,7 +168,9 @@ initialised() {
   printf 'gitdir: x\n' > "${1}/${2}/.git"
 }
 
-# skip_in_checkout <dir>: skip a test that needs no .git entry at or above dir.
+# skip_in_checkout <dir>: skip a test that needs no .git entry at or above
+# dir. Each test that calls it has the tag real-git: CI runs it again on the
+# runner, where a skip fails the step.
 skip_in_checkout() {
   local _d="${1}"
   while :; do
@@ -264,6 +269,7 @@ off_is() {
 
 # --- submodules::check: the calls --------------------------------------------
 
+# bats test_tags=real-git
 @test "submodules::check runs no git without a .git entry" {
   stub_git
   local plain="${BATS_TEST_TMPDIR}/plain" d
@@ -277,6 +283,24 @@ off_is() {
     }
   done
   [[ ! -e "${GIT_CALLS}" ]]
+}
+
+# A .git entry counts, not its target: at a symbolic link whose target is
+# gone, the walk up stops and git runs there (and fails), so the check does
+# not read the project as one outside a git checkout.
+@test "submodules::check runs git at a .git link whose target is gone" {
+  local proj="${BATS_TEST_TMPDIR}/proj" p
+  mkdir -p "${proj}"
+  p="$(cd -P "${proj}" && pwd -P)"
+  ln -s "${p}/gone" "${p}/.git"
+  stub_git
+  git_fail 128 $'fatal: not a git repository\n' "${p}" status
+  submodules::check "${proj}"
+  [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: not a git repository" ]]
+  [[ "${_SUBMODULES_DIR}" == "${p}" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+  run cat "${GIT_CALLS}"
+  assert_line --index 0 --partial "-c core.fsmonitor=false -C ${p} --git-dir=${p}/.git --work-tree=${p} status "
+  [[ "${#lines[@]}" -eq 1 ]]
 }
 
 # no_git: NOGIT, a PATH with the tools of the check but no git.
@@ -313,7 +337,7 @@ no_git() {
   done
 }
 
-@test "submodules::check runs two git calls in the project and four in each submodule without the repository variables" {
+@test "submodules::check runs two git calls in the checkout and five in each submodule without the repository variables" {
   local proj="${BATS_TEST_TMPDIR}/proj" link="${BATS_TEST_TMPDIR}/link" physical
   checkout_dir "${proj}"
   initialised "${proj}" lib
@@ -332,12 +356,13 @@ no_git() {
   local top="-c core.fsmonitor=false -C ${physical} --git-dir=${physical}/.git --work-tree=${physical}"
   local lib="-c core.fsmonitor=false -C ${physical}/lib --git-dir=${physical}/lib/.git --work-tree=${physical}/lib"
   run cat "${GIT_CALLS}"
-  assert_output "${top} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no -- . ${env}
-${top} ls-files --stage -v -z -- . ${env}
+  assert_output "${top} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no ${env}
+${top} ls-files --stage -v -z ${env}
 ${lib} rev-parse HEAD ${env}
-${lib} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no -- . ${env}
-${lib} ls-files --stage -v -z -- . ${env}
-${lib} ls-files --others --exclude-per-directory=.gitignore -z -- . ${env}"
+${lib} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no ${env}
+${lib} ls-files --stage -v -z ${env}
+${lib} ls-files --others --exclude-per-directory=.gitignore -z ${env}
+${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
 }
 
 @test "submodules::check finds the checkout above a subdirectory of the project" {
@@ -351,27 +376,55 @@ ${lib} ls-files --others --exclude-per-directory=.gitignore -z -- . ${env}"
   off_is
   [[ "${_SUBMODULES_DIR}" == "${physical}" ]]
   run cat "${GIT_CALLS}"
-  assert_line --index 0 --partial "-C ${physical} --git-dir=${top}/.git --work-tree=${top} status "
-  assert_line --index 1 --partial "-C ${physical} --git-dir=${top}/.git --work-tree=${top} ls-files "
+  assert_line --index 0 --partial "-C ${top} --git-dir=${top}/.git --work-tree=${top} status "
+  assert_line --index 1 --partial "-C ${top} --git-dir=${top}/.git --work-tree=${top} ls-files "
+  [[ "${#lines[@]}" -eq 2 ]]
 }
 
-# git status -z prints each path relative to the top of the work tree, and
-# git ls-files relative to the directory that it runs in. The check removes
-# the path of the project from the status paths of the first repository
-# only: a nested repository is read at its top.
-@test "submodules::check matches the status paths of a project in a subdirectory" {
-  local proj="${BATS_TEST_TMPDIR}/proj" sub
+# The check reads every gitlink of the checkout, also the ones outside the
+# project directory, and gives each path relative to the project directory:
+# a ../ for each folder up. git prints the paths of the first repository
+# relative to the top of the checkout, and those of a nested repository
+# relative to its own top.
+@test "submodules::check gives each path relative to a project in a subdirectory" {
+  local proj="${BATS_TEST_TMPDIR}/proj" p rel
   checkout_dir "${proj}"
-  mkdir -p "${proj}/clusters/a"
-  initialised "${proj}/clusters/a" lib
-  sub="$(cd -P "${proj}/clusters/a" && pwd -P)"
+  for rel in clusters/a/lib clusters/b/lib vendor/lib; do initialised "${proj}" "${rel}"; done
+  p="$(cd -P "${proj}" && pwd -P)"
   stub_git
-  git_answer "${sub}" status "$(moved clusters/a/lib)" "$(moved clusters/a/gone)"
-  git_answer "${sub}" ls-files "$(link lib)"
-  git_answer "${sub}/lib" status "$(moved nested)"
-  git_answer "${sub}/lib" ls-files "$(link nested)"
+  git_answer "${p}" status "$(moved clusters/a/lib)" "$(moved clusters/a/gone)"
+  git_answer "${p}" ls-files "$(link clusters/a/lib)" "$(link clusters/b/lib)" "$(link vendor/lib)"
+  git_answer "${p}/clusters/a/lib" status "$(moved nested)"
+  git_answer "${p}/clusters/a/lib" ls-files "$(link nested)"
+  git_head "${p}/clusters/b/lib" "$(printf 'b%.0s' {1..40})"
+  git_answer "${p}/vendor/lib" others "new.yaml"
   submodules::check "${proj}/clusters/a"
-  off_is "lib|not at the pinned commit" "lib/nested|not at the pinned commit" "gone|not at the pinned commit"
+  off_is "lib|not at the pinned commit" "lib/nested|not at the pinned commit" "../b/lib|not at the pinned commit" \
+    "../../vendor/lib|untracked files" "gone|not at the pinned commit"
+  [[ "${_SUBMODULES_OFF_PATHS[*]}" == "lib lib/nested ../b/lib ../../vendor/lib gone" ]]
+}
+
+@test "submodules::_from_project gives the path relative to the project directory" {
+  local in p want i=0
+  local -a cases=(
+    "" lib lib
+    "" a/lib a/lib
+    clusters/a clusters/a/lib lib
+    clusters/a clusters/a/lib/nested lib/nested
+    clusters/a clusters/b/lib ../b/lib
+    clusters/a clusters/ab ../ab
+    clusters/a vendor/lib ../../vendor/lib
+    clusters/a clusters ..
+    clusters/a clusters/a .
+  )
+  while (( i < ${#cases[@]} )); do
+    in="${cases[i]}" p="${cases[i + 1]}" want="${cases[i + 2]}" i=$(( i + 3 ))
+    _SUBMODULES_IN="${in}" submodules::_from_project "${p}"
+    [[ "${_SUBMODULES_REL}" == "${want}" ]] || {
+      echo "in=${in} p=${p}: got ${_SUBMODULES_REL}, want ${want}"
+      return 1
+    }
+  done
 }
 
 @test "submodules::check keeps a line feed at the end of the project path" {
@@ -518,7 +571,9 @@ ${lib} ls-files --others --exclude-per-directory=.gitignore -z -- . ${env}"
 
 # The rev-parse call compares the HEAD of each checkout with the pin of the
 # index: a submodule at another commit is moved also when the status of its
-# parent prints no line of it. A tag of the gitlink is a state of its own.
+# parent prints no line of it. A gitlink with no record of stage 0 (a merge
+# conflict) has no pin: it is moved, also when the status prints no line of
+# it. A tag of the gitlink is a state of its own.
 @test "submodules::check compares the head of each submodule with the pin of the index" {
   local other t=$'\t' i=0 rec head gone want proj p
   other="$(printf 'b%.0s' {1..40})"
@@ -526,7 +581,8 @@ ${lib} ls-files --others --exclude-per-directory=.gitignore -z -- . ${env}"
   local -a cases=(
     "$(link lib)" "${H}" 0 ""
     "$(link lib)" "${other}" 0 "lib|not at the pinned commit"
-    "M 160000 ${H} 1${t}lib" "${other}" 0 ""
+    "M 160000 ${H} 2${t}lib" "${H}" 0 "lib|not at the pinned commit"
+    "M 160000 ${H} 1${t}lib" "${H}" 1 "lib|not at the pinned commit"
     "h 160000 ${H} 0${t}lib" "${H}" 0 "lib|${tagged}"
     "h 160000 ${H} 0${t}lib" "${other}" 0 "lib|not at the pinned commit, ${tagged}"
     "S 160000 ${H} 0${t}lib" "${other}" 0 "lib|not at the pinned commit, ${tagged}"
@@ -556,24 +612,30 @@ ${lib} ls-files --others --exclude-per-directory=.gitignore -z -- . ${env}"
   [[ ${#_SUBMODULES_OFF[@]} -eq 0 ]]
 }
 
-# The untracked files of a submodule come from ls-files --others, not from
-# the status call; the project's own untracked files are not read.
+# The untracked files of a submodule come from the two ls-files --others
+# calls, not from the status call: an untracked file that the .gitignore
+# files leave in, and an untracked .gitignore file. The project's own
+# untracked files are not read.
 @test "submodules::check reads the untracked files of a submodule from ls-files" {
-  local proj="${BATS_TEST_TMPDIR}/proj" p
-  checkout_dir "${proj}"
-  initialised "${proj}" lib
-  p="$(cd -P "${proj}" && pwd -P)"
+  local proj p call
   stub_git
-  git_answer "${p}" ls-files "$(link lib)"
-  git_answer "${p}" others "own.yaml"
-  git_answer "${p}/lib" others "new.yaml"
-  submodules::check "${proj}"
-  off_is "lib|untracked files"
-  run grep -c -F -e "-C ${p} --git-dir=${p}/.git --work-tree=${p} ls-files --others" "${GIT_CALLS}"
-  assert_output 0
-  git_fail 128 $'fatal: x\n' "${p}/lib" others
-  submodules::check "${proj}"
-  [[ "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: x" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+  for call in others gitignores; do
+    proj="${BATS_TEST_TMPDIR}/proj-${call}"
+    checkout_dir "${proj}"
+    initialised "${proj}" lib
+    p="$(cd -P "${proj}" && pwd -P)"
+    git_answer "${p}" ls-files "$(link lib)"
+    git_answer "${p}" others "own.yaml"
+    git_answer "${p}" gitignores ".gitignore"
+    git_answer "${p}/lib" "${call}" "sub/.gitignore"
+    submodules::check "${proj}"
+    off_is "lib|untracked files"
+    run grep -c -F -e "-C ${p} --git-dir=${p}/.git --work-tree=${p} ls-files --others" "${GIT_CALLS}"
+    assert_output 0
+    git_fail 128 $'fatal: x\n' "${p}/lib" "${call}"
+    submodules::check "${proj}"
+    [[ "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: x" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+  done
 }
 
 # --- submodules::check: the real git ------------------------------------------
@@ -813,11 +875,11 @@ commit_in() {
   off_is "lib|not at the pinned commit"
 }
 
-# git status -z prints each path relative to the top of the work tree, and
-# git ls-files relative to the directory that it runs in. For a project in
-# a subdirectory of its checkout, the check must match the two.
+# A kustomization of a project in a subdirectory of its checkout can read a
+# folder next to it (../lib). The check reads every submodule of the
+# checkout, with paths relative to the project directory.
 # bats test_tags=real-git
-@test "the check reads only the submodules inside the project directory, with paths relative to it" {
+@test "the check reads every submodule of the checkout, with paths relative to the project directory" {
   hermetic_git
   make_fixture
   git -C "${PROJ}" -c protocol.file.allow=always submodule add -q "${SRC}" apps/lib2 2>> "${GIT_LOG}"
@@ -826,8 +888,8 @@ commit_in() {
   commit_in "${PROJ}/apps/lib2" next2.yaml
   printf 'd: 4\n' > "${PROJ}/apps/lib2/new.yaml"
   submodules::check "${PROJ}/apps"
-  off_is "lib2|not at the pinned commit, untracked files"
-  [[ "${_SUBMODULES_OFF_PATHS[*]}" == lib2 ]]
+  off_is "lib2|not at the pinned commit, untracked files" "../lib|not at the pinned commit"
+  [[ "${_SUBMODULES_OFF_PATHS[*]}" == "lib2 ../lib" ]]
   submodules::check "${PROJ}"
   off_is "apps/lib2|not at the pinned commit, untracked files" "lib|not at the pinned commit"
 }
@@ -850,28 +912,29 @@ commit_in() {
 # git configuration from the environment of the caller (GIT_CONFIG_COUNT
 # with GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, and
 # GIT_CONFIG_PARAMETERS, the -c settings of a calling git) must not hide a
-# change. Here it sets core.excludesFile to a file that ignores each file.
-# Each case first shows that the setting is in force.
+# change. Here it sets core.fileMode=false, so that git status does not see
+# a new mode of a file. Each case first shows that the setting is in force.
 # bats test_tags=real-git
 @test "the check ignores the git configuration of the environment" {
   hermetic_git
   make_fixture
-  local excludes="${BATS_TEST_TMPDIR}/excludes"
-  printf '*\n' > "${excludes}"
-  printf 'c: 3\n' > "${PROJ}/lib/new.yaml"
-  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="${excludes}"
+  chmod +x "${PROJ}/lib/lib.yaml"
   run git -C "${PROJ}/lib" status --porcelain=v2
   assert_success
-  refute_output --partial "? "
+  assert_output --partial " lib.yaml"
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fileMode GIT_CONFIG_VALUE_0=false
+  run git -C "${PROJ}/lib" status --porcelain=v2
+  assert_success
+  assert_output ""
   submodules::check "${PROJ}"
-  off_is "lib|untracked files"
+  off_is "lib|uncommitted changes"
   unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-  export GIT_CONFIG_PARAMETERS="'core.excludesFile=${excludes}'"
+  export GIT_CONFIG_PARAMETERS="'core.fileMode=false'"
   run git -C "${PROJ}/lib" status --porcelain=v2
   assert_success
-  refute_output --partial "? "
+  assert_output ""
   submodules::check "${PROJ}"
-  off_is "lib|untracked files"
+  off_is "lib|uncommitted changes"
 }
 
 # A core.worktree setting of a submodule points git at another tree. The
@@ -985,6 +1048,86 @@ commit_in() {
     assert_output ""
     submodules::check "${PROJ}"
     off_is "lib/nested|not at the pinned commit, ${tagged}"
+  done
+}
+
+# bats test_tags=real-git
+@test "a .git link whose target is gone fails the check, with the real git" {
+  hermetic_git
+  local proj
+  proj="$(cd -P "${BATS_TEST_TMPDIR}" && pwd -P)/proj"
+  mkdir -p "${proj}"
+  ln -s "${proj}/gone" "${proj}/.git"
+  submodules::check "${proj}"
+  [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 128 && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+  [[ "${_SUBMODULES_GIT_ERR}" == "fatal: not a git repository"* ]]
+}
+
+# conflict_fixture <other>: make_fixture, then a merge of the branch other
+# into main that stops with a conflict on lib. main moves lib to a new
+# commit. other moves lib to another new commit (<other> gitlink), or puts a
+# file at lib (<other> file). The index then has no record of stage 0 for
+# lib.
+conflict_fixture() {
+  local _side _wt="${BATS_TEST_TMPDIR}/other"
+  make_fixture
+  git -C "${PROJ}" branch other
+  _side="$(git -C "${PROJ}/lib" commit-tree "HEAD^{tree}" -p HEAD -m side)"
+  commit_in "${PROJ}/lib" next.yaml
+  git -C "${PROJ}" add lib
+  git -C "${PROJ}" commit -q -m "lib moves"
+  git -C "${PROJ}" worktree add -q "${_wt}" other 2>> "${GIT_LOG}"
+  if [[ "${1}" == gitlink ]]; then
+    git -C "${_wt}" update-index --cacheinfo "160000,${_side},lib"
+  else
+    git -C "${_wt}" update-index --cacheinfo "100644,$(git -C "${_wt}" hash-object -w kustomization.yaml),lib"
+  fi
+  git -C "${_wt}" commit -q -m "other side"
+  run git -C "${PROJ}" merge -q --no-edit other
+  assert_failure 1
+  run git -C "${PROJ}" ls-files --stage -- lib
+  assert_success
+  assert_output --partial "160000 "
+  refute_output --partial $' 0\tlib'
+}
+
+# A merge conflict of a gitlink leaves records of stages 1 to 3 only in the
+# index, also against a file: there is no pinned commit.
+# bats test_tags=real-git
+@test "a conflicted gitlink against a gitlink is not at the pinned commit, with the real git" {
+  hermetic_git
+  conflict_fixture gitlink
+  submodules::check "${PROJ}"
+  off_is "lib|not at the pinned commit"
+}
+
+# bats test_tags=real-git
+@test "a conflicted gitlink against a file is not at the pinned commit, with the real git" {
+  hermetic_git
+  conflict_fixture file
+  submodules::check "${PROJ}"
+  off_is "lib|not at the pinned commit"
+}
+
+# An untracked .gitignore file with the line * leaves out itself and each
+# untracked file of its folder from ls-files --others: at the top of the
+# submodule and in a folder. Each case first shows that the file hides
+# itself from that call.
+# bats test_tags=real-git
+@test "an untracked .gitignore file that leaves out itself counts, with the real git" {
+  hermetic_git
+  local dir
+  for dir in "" sub/; do
+    rm -rf "${BATS_TEST_TMPDIR}/src" "${BATS_TEST_TMPDIR}/proj"
+    make_fixture
+    mkdir -p "${PROJ}/lib/${dir}"
+    printf '*\n' > "${PROJ}/lib/${dir}.gitignore"
+    printf 'c: 3\n' > "${PROJ}/lib/${dir}new.yaml"
+    run git -C "${PROJ}/lib" ls-files --others --exclude-per-directory=.gitignore
+    assert_success
+    assert_output ""
+    submodules::check "${PROJ}"
+    off_is "lib|untracked files"
   done
 }
 
