@@ -229,7 +229,10 @@ off_is() {
 }
 
 # --- submodules::check: the real git ------------------------------------------
+# The argsh container of CI has no git, so these tests skip there. CI runs the
+# real-git tag again on the runner, where a skip fails the step.
 
+# bats test_tags=real-git
 @test "a changed, staged or untracked file of the project gives no line" {
   hermetic_git
   make_fixture
@@ -244,6 +247,7 @@ off_is() {
   off_is
 }
 
+# bats test_tags=real-git
 @test "a commit, a change, a new file and a staged gitlink in a submodule each give their state" {
   hermetic_git
   make_fixture
@@ -261,6 +265,7 @@ off_is() {
   off_is "lib|not at the pinned commit"
 }
 
+# bats test_tags=real-git
 @test "the check overrides diff.ignoreSubmodules of the global configuration" {
   hermetic_git
   make_fixture
@@ -272,6 +277,7 @@ off_is() {
   off_is "lib|not at the pinned commit"
 }
 
+# bats test_tags=real-git
 @test "the check overrides ignore = all in .gitmodules" {
   hermetic_git
   make_fixture
@@ -285,6 +291,7 @@ off_is() {
   off_is "lib|not at the pinned commit"
 }
 
+# bats test_tags=real-git
 @test "a submodule that is not initialised or whose directory is gone does not count" {
   hermetic_git
   make_fixture
@@ -297,6 +304,7 @@ off_is() {
   off_is
 }
 
+# bats test_tags=real-git
 @test "the check reads the submodules of a linked worktree, not those of the main checkout" {
   hermetic_git
   make_fixture
@@ -316,6 +324,7 @@ off_is() {
   off_is "lib|not at the pinned commit"
 }
 
+# bats test_tags=real-git
 @test "the check reads only the submodules inside the project directory" {
   hermetic_git
   make_fixture
