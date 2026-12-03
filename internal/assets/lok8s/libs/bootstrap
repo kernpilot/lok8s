@@ -44,13 +44,14 @@ import ^utils/kapply
 import ^libs/addons
 import ^utils/keysonly
 import ^utils/spec
+import ^utils/submodules
 
 # ── CLI entry point ──────────────────────────────────────
 
 main::bootstrap() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local dry_run=0 render_dir="" no_diff=0 only="" allow_generators=0 with_restore=0 ignore_nondeterministic=0
-  local skip_client_side_owned=0
+  local skip_client_side_owned=0 allow_unpinned_submodules=0
   # Review round 2, item E: whether --only was GIVEN at all, read from the
   # RAW argv before :args ever touches it — :args alone cannot tell
   # "--only ''" apart from "--only never given" (both leave `only` empty).
@@ -66,6 +67,7 @@ main::bootstrap() {
     'with-restore|:+'   'With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)'
     'ignore-nondeterministic|:+' 'Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)'
     'skip-client-side-owned|:+' "Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops"
+    'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the render (a kind cluster only warns)'
     "${args[@]:-}"
   )
   :args "Apply bootstrap addons" "${@}"
@@ -84,6 +86,7 @@ main::bootstrap() {
   local bootstrap_allow_generators="${allow_generators}" bootstrap_with_restore="${with_restore}"
   local bootstrap_ignore_nondet="${ignore_nondeterministic}"
   local bootstrap_skip_csa="${skip_client_side_owned}"
+  local bootstrap_allow_unpinned="${allow_unpinned_submodules}"
   local _rc=0
   bootstrap::dispatch "${domain}" || _rc=$?
   bootstrap::_dry_run_exit "${_rc}"
@@ -2789,6 +2792,48 @@ bootstrap::_sched_signal() {
   kill -s "${1}" "${BASHPID}"
 }
 
+# bootstrap::_check_submodules <kind>
+# The check of the submodules of the project before the render (the Go
+# twin: Engine.checkSubmodules; utils/submodules.sh). A submodule that is not
+# at the commit that the project pins, or that has changes, gets one line.
+# On a cluster that is not a kind cluster (<kind> is not lo) the lines are
+# [error] lines and the function returns 1, so the run stops before the
+# render (rc 1, and rc 2 in a dry run, never the "differs" rc 1 of a dry
+# run), unless --allow-unpinned-submodules is given (bootstrap_allow_unpinned,
+# dynamic scoping): then, and on a kind cluster, they are [warn] lines and
+# it returns 0. A git that fails or is not found stops the run in the same
+# way. A project that is not in a git checkout, or has no .gitmodules, gets
+# no check and no line.
+bootstrap::_check_submodules() {
+  local _kind="${1}" _stop=0 _o _why
+  submodules::check "${PATH_BASE}"
+  (( _SUBMODULES_CHECKED )) || return 0
+  [[ "${_kind}" == lo ]] || (( ${bootstrap_allow_unpinned:-0} )) || _stop=1
+  if (( _SUBMODULES_GIT_RC != 0 )); then
+    if (( _stop )); then
+      error "bootstrap: lo cannot check the submodules (git exited ${_SUBMODULES_GIT_RC}), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+      return 1
+    fi
+    warn "bootstrap: lo cannot check the submodules (git exited ${_SUBMODULES_GIT_RC})"
+    return 0
+  fi
+  (( ${#_SUBMODULES_OFF[@]} > 0 )) || return 0
+  for _o in "${_SUBMODULES_OFF[@]}"; do
+    if (( _stop )); then
+      error "bootstrap: submodule ${_o%%$'\t'*}: ${_o#*$'\t'}"
+    else
+      warn "bootstrap: submodule ${_o%%$'\t'*}: ${_o#*$'\t'}"
+    fi
+  done
+  if (( _stop )); then
+    error "bootstrap: ${#_SUBMODULES_OFF[@]} submodule(s) not at the commit that the project pins, or with changes, so lo stops before the render. Check out the pinned commits (git submodule update), or pass --allow-unpinned-submodules"
+    return 1
+  fi
+  _why="--allow-unpinned-submodules"
+  [[ "${_kind}" != lo ]] || _why="a kind cluster"
+  warn "bootstrap: lo renders these submodules as they are on disk (${_why})"
+}
+
 # bootstrap::apply <domain> <cluster_yaml> <kubeconfig>
 # Reads spec.bootstrap from the cluster YAML and runs the entries as a
 # topological-parallel DAG (capped at LOK8S_BOOTSTRAP_PARALLEL, default 8);
@@ -3070,6 +3115,12 @@ bootstrap::apply() {
   if [[ -n "${bootstrap_select:-}" ]]; then
     bootstrap::_select_only "${bootstrap_select}" || return 1
   fi
+
+  # The submodules of the project (bootstrap::_check_submodules): once,
+  # after the plan is valid, and before the dry run's boundary (which puts a
+  # refusing git first on the render's PATH) and anything that renders or
+  # writes.
+  bootstrap::_check_submodules "${kind}" || return 1
 
   # The dry run's render boundary (libs/addons: addons::dry_run_boundary):
   # the restricted plugin home, the refusing docker/git/helm, the empty helm

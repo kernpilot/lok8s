@@ -439,15 +439,16 @@ lo bootstrap [flags]
 ### Options
 
 ```
-      --allow-generators[=true|false]          Run the addon's own executable code in a dry run (exec plugins, KRM functions, bash: generators, remote bases) as trusted, with a real run's side effects (default: refused)
-      --dry-run[=true|false]                   Render every entry and apply nothing: diff each one against the cluster (exit 0 unchanged, 1 changes, 2 error)
-  -h, --help[=true|false]                      help for bootstrap
-      --ignore-nondeterministic[=true|false]   Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)
-      --no-diff[=true|false]                   Dry run without the kubectl diff: render only, no cluster access
-      --only strings                           Apply (or dry-run) only these spec.bootstrap entries, comma-separated. A value selects every entry whose name (name:, else the last path element), key as written in spec.bootstrap (./targets/flux) or directory name (of an addon or a target) is equal to it: --only rook-ceph also selects ./targets/rook-ceph named rook-ceph-cluster. dependsOn is not expanded
-      --render-dir string                      Write the dry run's manifests (NN-<entry>.yaml) and diffs (NN-<entry>.diff) into this directory
-      --skip-client-side-owned[=true|false]    Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops
-      --with-restore[=true|false]              With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)
+      --allow-generators[=true|false]            Run the addon's own executable code in a dry run (exec plugins, KRM functions, bash: generators, remote bases) as trusted, with a real run's side effects (default: refused)
+      --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the render (a kind cluster only warns)
+      --dry-run[=true|false]                     Render every entry and apply nothing: diff each one against the cluster (exit 0 unchanged, 1 changes, 2 error)
+  -h, --help[=true|false]                        help for bootstrap
+      --ignore-nondeterministic[=true|false]     Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)
+      --no-diff[=true|false]                     Dry run without the kubectl diff: render only, no cluster access
+      --only strings                             Apply (or dry-run) only these spec.bootstrap entries, comma-separated. A value selects every entry whose name (name:, else the last path element), key as written in spec.bootstrap (./targets/flux) or directory name (of an addon or a target) is equal to it: --only rook-ceph also selects ./targets/rook-ceph named rook-ceph-cluster. dependsOn is not expanded
+      --render-dir string                        Write the dry run's manifests (NN-<entry>.yaml) and diffs (NN-<entry>.diff) into this directory
+      --skip-client-side-owned[=true|false]      Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops
+      --with-restore[=true|false]                With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)
 ```
 
 ### SEE ALSO
@@ -3436,17 +3437,18 @@ lo provision [flags]
 ### Options
 
 ```
-      --allow-generators[=true|false]          Run the addon's own executable code in a dry run (exec plugins, KRM functions, bash: generators, remote bases) as trusted, with a real run's side effects (default: refused)
-  -b, --bootstrap[=true|false]                 Re-apply spec.bootstrap only on an existing cluster (skip the infra reconcile)
-      --dry-run[=true|false]                   Render every entry and apply nothing: diff each one against the cluster (exit 0 unchanged, 1 changes, 2 error)
-  -h, --help[=true|false]                      help for provision
-      --ignore-nondeterministic[=true|false]   Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)
-      --no-diff[=true|false]                   Dry run without the kubectl diff: render only, no cluster access
-      --only strings                           Apply (or dry-run) only these spec.bootstrap entries, comma-separated. A value selects every entry whose name (name:, else the last path element), key as written in spec.bootstrap (./targets/flux) or directory name (of an addon or a target) is equal to it: --only rook-ceph also selects ./targets/rook-ceph named rook-ceph-cluster. dependsOn is not expanded
-      --print-token[=true|false]               Also print the one-time claim ticket when stdout is not a terminal, or in a CI run (LOK8S_NONINTERACTIVE nonempty, or CI nonempty and not "false"): that output then holds a secret
-      --render-dir string                      Write the dry run's manifests (NN-<entry>.yaml) and diffs (NN-<entry>.diff) into this directory
-      --skip-client-side-owned[=true|false]    Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops
-      --with-restore[=true|false]              With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)
+      --allow-generators[=true|false]            Run the addon's own executable code in a dry run (exec plugins, KRM functions, bash: generators, remote bases) as trusted, with a real run's side effects (default: refused)
+      --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the render (a kind cluster only warns)
+  -b, --bootstrap[=true|false]                   Re-apply spec.bootstrap only on an existing cluster (skip the infra reconcile)
+      --dry-run[=true|false]                     Render every entry and apply nothing: diff each one against the cluster (exit 0 unchanged, 1 changes, 2 error)
+  -h, --help[=true|false]                        help for provision
+      --ignore-nondeterministic[=true|false]     Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)
+      --no-diff[=true|false]                     Dry run without the kubectl diff: render only, no cluster access
+      --only strings                             Apply (or dry-run) only these spec.bootstrap entries, comma-separated. A value selects every entry whose name (name:, else the last path element), key as written in spec.bootstrap (./targets/flux) or directory name (of an addon or a target) is equal to it: --only rook-ceph also selects ./targets/rook-ceph named rook-ceph-cluster. dependsOn is not expanded
+      --print-token[=true|false]                 Also print the one-time claim ticket when stdout is not a terminal, or in a CI run (LOK8S_NONINTERACTIVE nonempty, or CI nonempty and not "false"): that output then holds a secret
+      --render-dir string                        Write the dry run's manifests (NN-<entry>.yaml) and diffs (NN-<entry>.diff) into this directory
+      --skip-client-side-owned[=true|false]      Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops
+      --with-restore[=true|false]                With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)
 ```
 
 ### SEE ALSO

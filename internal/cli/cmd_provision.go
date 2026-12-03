@@ -41,6 +41,7 @@ type bootstrapModeFlags struct {
 	withRestore     bool
 	ignoreNondet    bool
 	skipCSA         bool
+	allowUnpinned   bool
 }
 
 func (f *bootstrapModeFlags) bind(cmd *cobra.Command) {
@@ -52,6 +53,7 @@ func (f *bootstrapModeFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.withRestore, "with-restore", false, "With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)")
 	cmd.Flags().BoolVar(&f.ignoreNondet, "ignore-nondeterministic", false, "Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)")
 	cmd.Flags().BoolVar(&f.skipCSA, "skip-client-side-owned", false, "Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops")
+	cmd.Flags().BoolVar(&f.allowUnpinned, "allow-unpinned-submodules", false, "Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the render (a kind cluster only warns)")
 }
 
 // options validates the combination and returns the engine's Options. A
@@ -89,7 +91,9 @@ func (f *bootstrapModeFlags) options(stderr io.Writer, bootstrapOnly, onlyChange
 		ui.ErrorTo(stderr, "--with-restore requires --only")
 		return bootstrap.Options{}, ErrHandled
 	}
-	opts := bootstrap.Options{DryRun: f.dryRun, RenderDir: f.renderDir, NoDiff: f.noDiff, AllowGenerators: f.allowGenerators, WithRestore: f.withRestore, IgnoreNondeterministic: f.ignoreNondet, SkipClientSideOwned: f.skipCSA}
+	// --allow-unpinned-submodules is not in the --bootstrap list above: a
+	// full provision runs the bootstrap too, and checks the submodules.
+	opts := bootstrap.Options{DryRun: f.dryRun, RenderDir: f.renderDir, NoDiff: f.noDiff, AllowGenerators: f.allowGenerators, WithRestore: f.withRestore, IgnoreNondeterministic: f.ignoreNondet, SkipClientSideOwned: f.skipCSA, AllowUnpinnedSubmodules: f.allowUnpinned}
 	for _, name := range f.only {
 		if name = strings.TrimSpace(name); name != "" {
 			opts.Only = append(opts.Only, name)

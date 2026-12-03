@@ -83,6 +83,11 @@ type Options struct {
 	// (clientside.go). Default off: the apply takes such an object, and
 	// lo names the fields that the apply drops.
 	SkipClientSideOwned bool
+	// AllowUnpinnedSubmodules renders the submodules of the project as they
+	// are on disk when one is not at the commit that the project pins, or
+	// has changes (submodules.go). Default off: the run stops before the
+	// render, except on a kind cluster, which only warns.
+	AllowUnpinnedSubmodules bool
 }
 
 // ErrDryRunDiffers is the dry run's "something would change" exit (rc 1).

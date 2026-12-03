@@ -2164,4 +2164,169 @@ rm -rf "${PROJ}/clusters/kept.cloud"
 rm -f "${PROJ}/.bin/hcloud"
 unset PARITY_HCLOUD_LOG PARITY_HCLOUD_MARK HCLOUD_CONFIG
 
+# ── lo bootstrap and lo build: the check of the submodules ──────────────────
+# A project of its own (SUBP): a real git checkout with one submodule,
+# vendor/lib (a local repository, SUBSRC), and two domains with one
+# spec.bootstrap entry each: sub.cloud (KubeOne) and sub.dev (Lo, a kind
+# cluster). A render reads the working tree of a submodule. So when a
+# submodule is not at the commit that the project pins, or has changes,
+# lo bootstrap stops before the render: rc 1, and rc 2 in a dry run (never
+# 0, never the rc 1 of "differs"). --allow-unpinned-submodules and a kind
+# cluster only warn, and lo build warns on one line. A file of the project
+# itself never counts: lok8s.yaml (the switch of this harness) changes on
+# every run, and .lok8s, .bin and .kubeconfig are not tracked. The projects
+# of the other sections are not in a git checkout, so they get no check and
+# no line. The git of the host runs with an empty global configuration.
+# kubectl is never reached: a refusal stops before it, and the other cases
+# are dry runs with --no-diff.
+parity::require_tools git
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+SUBP="${WORK}/subp" SUBSRC="${WORK}/sub-src" SUBWT="${WORK}/sub-wt"
+export GIT_CONFIG_GLOBAL="${WORK}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME="lo parity" GIT_AUTHOR_EMAIL=parity@example.com
+export GIT_COMMITTER_NAME="lo parity" GIT_COMMITTER_EMAIL=parity@example.com
+: > "${GIT_CONFIG_GLOBAL}"
+sub_git() {  # <git argv>: a git of the setup; its output goes to a log
+  git "$@" >> "${WORK}/sub-git.log" 2>&1 || fail "setup: git $*"
+}
+sub_check() { PARITY_DIR_GO="${SUBP}" PARITY_DIR_BASH="${SUBP}" check - "$@"; }
+sub_rc() { PARITY_DIR="${SUBP}" expect_rc "$@"; }
+sub_wt_check() { PARITY_DIR_GO="${SUBWT}" PARITY_DIR_BASH="${SUBWT}" check - "$@"; }
+sub_wt_rc() { PARITY_DIR="${SUBWT}" expect_rc "$@"; }
+sub_pin() {  # <label> <out|err> <regex>: a line of the last pair, on each side
+  local side
+  for side in bash go; do tls_pin "${side}: ${1}" "${WORK}/${side}.${2}" "${3}"; done
+}
+sub_absent() {  # <label> <out|err> <regex>: no such line, on each side
+  local side
+  for side in bash go; do tls_absent "${side}: ${1}" "${WORK}/${side}.${2}" "${3}"; done
+}
+
+mkdir -p "${SUBSRC}"
+printf 'resources: []\n' > "${SUBSRC}/kustomization.yaml"
+sub_git -C "${SUBSRC}" init -q -b main
+sub_git -C "${SUBSRC}" add .
+sub_git -C "${SUBSRC}" commit -q -m lib
+parity::new_project "${SUBP}"
+parity::own_bin "${SUBP}"
+parity::stub "${SUBP}" kustomize <<'SH'
+#!/usr/bin/env bash
+# Parity stub kustomize: one ConfigMap named after the rendered directory.
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n' "$(basename "${@: -1}")"
+SH
+parity::stub "${SUBP}" kind <<'SH'
+#!/usr/bin/env bash
+# Parity stub: no kind cluster exists, and nothing is created or deleted.
+exit 0
+SH
+parity::stub "${SUBP}" docker <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a docker that owns nothing (each inspect fails).
+case "${1:-} ${2:-}" in
+  "network inspect"|"inspect "*) exit 1 ;;
+esac
+exit 0
+SH
+for tool in kubectl tilt kubeone helm hcloud; do parity::stub_refuse "${SUBP}" "${tool}"; done
+mkdir -p "${SUBP}/clusters/sub.cloud/targets/app" "${SUBP}/clusters/sub.dev/targets/app" "${SUBP}/.kubeconfig"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  bootstrap:\n    - ./targets/app\n' \
+  > "${SUBP}/clusters/sub.cloud/cluster.lok8s.yaml"
+printf 'kind: Lo\nmetadata:\n  name: subd\nspec:\n  runtime: kind\n  network:\n    name: subnet\n    cidr: 10.99.47.0/24\n  registries:\n    tls: false\n  bootstrap:\n    - ./targets/app\n' \
+  > "${SUBP}/clusters/sub.dev/cluster.lok8s.yaml"
+for d in sub.cloud sub.dev; do
+  printf 'resources: []\n' > "${SUBP}/clusters/${d}/targets/app/kustomization.yaml"
+  printf 'resources: []\n' > "${SUBP}/clusters/${d}/kustomization.yaml"
+done
+printf 'notes\n' > "${SUBP}/README.md"
+: > "${SUBP}/.kubeconfig/subc.yaml"
+: > "${SUBP}/.kubeconfig/subd.yaml"
+sub_git -C "${SUBP}" init -q -b main
+sub_git -C "${SUBP}" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}" add README.md clusters .gitmodules vendor/lib
+sub_git -C "${SUBP}" commit -q -m project
+
+# The submodule at its pin; a changed file and an untracked file of the
+# project: no line, and the dry run renders (rc 0).
+printf 'changed\n' >> "${SUBP}/README.md"
+mkdir -p "${SUBP}/scratch"
+printf 'new\n' > "${SUBP}/scratch/new.txt"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a file of the project names no submodule" err "submodule"
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+
+# A commit in the submodule.
+sub_git -C "${SUBP}/vendor/lib" commit -q --allow-empty -m moved
+sub_check bootstrap --domain sub.cloud
+sub_pin "the real run names the submodule" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) not at the commit that the project pins, or with changes, so lo stops before the render\. Check out the pinned commits \(git submodule update\), or pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.cloud --dry-run
+sub_absent "a refused dry run reports no entry" out '^bootstrap dry-run:'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_check provision --domain sub.cloud --bootstrap --dry-run
+sub_rc 2 provision --domain sub.cloud --bootstrap --dry-run
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_pin "the flag warns" err '^\[warn\] bootstrap: lo renders these submodules as they are on disk \(--allow-unpinned-submodules\)$'
+sub_absent "the flag prints no error" err '^\[error\]'
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_check provision --domain sub.cloud --bootstrap --dry-run --no-diff --allow-unpinned-submodules
+sub_rc 0 provision --domain sub.cloud --bootstrap --dry-run --no-diff --allow-unpinned-submodules
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_pin "a kind cluster warns" err '^\[warn\] bootstrap: lo renders these submodules as they are on disk \(a kind cluster\)$'
+sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
+sub_check build --domain sub.dev
+sub_pin "lo build warns on one line" err '^\[warn\] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: vendor/lib \(not at the pinned commit\)$'
+sub_rc 0 build --domain sub.dev
+
+# A staged gitlink, a changed tracked file and an untracked file.
+sub_git -C "${SUBP}" add vendor/lib
+printf '# changed\n' >> "${SUBP}/vendor/lib/kustomization.yaml"
+printf 'new\n' > "${SUBP}/vendor/lib/new.yaml"
+sub_check bootstrap --domain sub.cloud
+sub_pin "each state is named" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes, untracked files$'
+sub_rc 1 bootstrap --domain sub.cloud
+
+# A git that fails: a stub first in the project's .bin.
+parity::stub "${SUBP}" git <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a git that fails.
+exit 128
+SH
+sub_check bootstrap --domain sub.cloud
+sub_pin "a failed git stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_pin "a kind cluster only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128\)$'
+sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
+sub_check build --domain sub.dev
+sub_pin "lo build warns on a failed git" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 128\)$'
+rm -f "${SUBP}/.bin/git"
+[[ ! -e "${ROOT}/.bin/git" ]] || ln -s "${ROOT}/.bin/git" "${SUBP}/.bin/git"
+
+# The project in a linked worktree (its .git is a file): the check reads
+# the submodules of the worktree, not those of the main checkout (which is
+# off in each state above). The vendor/lib of the worktree is not
+# initialised first (no line), then at its pin (no line), then it has a
+# commit of its own.
+sub_git -C "${SUBP}" worktree add -q -b sub-wt "${SUBWT}"
+[[ -f "${SUBWT}/.git" ]] || fail "the worktree has no .git file"
+cp -R "${ROOT}/.lok8s" "${SUBWT}/.lok8s"
+ln -s "${SUBP}/.bin" "${SUBWT}/.bin"
+cp -R "${SUBP}/.kubeconfig" "${SUBWT}/.kubeconfig"
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a submodule that is not initialised does not count" err "submodule"
+sub_wt_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_git -C "${SUBWT}" -c protocol.file.allow=always submodule update --init -q
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a submodule at its pin in the worktree does not count" err "submodule"
+sub_git -C "${SUBWT}/vendor/lib" commit -q --allow-empty -m wt-moved
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "the worktree names its own submodule state" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_wt_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
+  SUBP SUBSRC SUBWT
+
 report

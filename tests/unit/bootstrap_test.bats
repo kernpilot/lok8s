@@ -4036,6 +4036,83 @@ _dry_race_case() {
   refute_output --partial "command not found"
 }
 
+# --- the check of the submodules (bootstrap::_check_submodules) ---------------
+
+# _apply_at_the_boundary: bootstrap::apply, then the exit code of the command
+# boundary (main::bootstrap: bootstrap::_dry_run_exit).
+_apply_at_the_boundary() {
+  _BOOTSTRAP_DRY_DIFFERS=0 _BOOTSTRAP_DRY_INTERRUPTED=0
+  local _rc=0
+  bootstrap::apply "$@" || _rc=$?
+  bootstrap::_dry_run_exit "${_rc}"
+}
+
+# _submodules_off_project <kind>: the project in a git checkout with a
+# .gitmodules file, a git first on PATH that reports two submodules that are
+# off, and a cluster spec of the driver kind <kind> with one entry, testcni.
+_submodules_off_project() {
+  local h
+  h="$(printf 'a%.0s' {1..40})"
+  mkdir -p "${PATH_BASE}/.git" "${BATS_TEST_TMPDIR}/stubbin"
+  printf '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n' > "${PATH_BASE}/.gitmodules"
+  printf '1 .M SC.. 160000 160000 160000 %s %s lib\n1 .M S.MU 160000 160000 160000 %s %s apps/lib2\n' \
+    "${h}" "${h}" "${h}" "${h}" > "${BATS_TEST_TMPDIR}/git.out"
+  printf '#!/usr/bin/env bash\ncat %q\n' "${BATS_TEST_TMPDIR}/git.out" > "${BATS_TEST_TMPDIR}/stubbin/git"
+  chmod +x "${BATS_TEST_TMPDIR}/stubbin/git"
+  export PATH="${BATS_TEST_TMPDIR}/stubbin:${PATH}"
+  printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: %s\nmetadata:\n  name: e2e-test\nspec:\n  provider:\n    name: hetzner\n  bootstrap:\n  - testcni\n' \
+    "${1}" > "${CLUSTER_YAML}"
+}
+
+# A refusal of a real run is rc 1, and nothing renders. The Go twin is
+# TestSubmodulesOffStopARealRunBeforeTheRender.
+@test "bootstrap::apply: submodules that are off stop a real run before the render with rc 1" {
+  _submodules_off_project KubeOne
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_failure 1
+  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
+  assert_line "[error] bootstrap: submodule apps/lib2: uncommitted changes, untracked files"
+  assert_line "[error] bootstrap: 2 submodule(s) not at the commit that the project pins, or with changes, so lo stops before the render. Check out the pinned commits (git submodule update), or pass --allow-unpinned-submodules"
+  [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+}
+
+# A refusal of a dry run is the dry run's error rc 2: never 0 ("unchanged")
+# and never the 1 of "differs". The Go twin is
+# TestSubmodulesOffStopADryRunWithItsErrorCode.
+@test "bootstrap::apply --dry-run: submodules that are off stop the dry run with rc 2, never 0 or the rc 1 of differs" {
+  _submodules_off_project KubeOne
+  local bootstrap_dry_run=1 nd
+  for nd in 0 1; do
+    local bootstrap_no_diff="${nd}"
+    run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+    assert_failure 2
+    assert_line --partial "[error] bootstrap: 2 submodule(s) not at the commit that the project pins"
+    refute_output --partial "bootstrap dry-run:"
+    [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+  done
+}
+
+# --allow-unpinned-submodules and a kind cluster warn, and the run renders.
+# The Go twin is TestSubmodulesOffOnlyWarnWithTheFlagOrOnAKindCluster.
+@test "bootstrap::apply: submodules that are off only warn with --allow-unpinned-submodules or on a kind cluster" {
+  _submodules_off_project KubeOne
+  local bootstrap_allow_unpinned=1
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_success
+  assert_line "[warn] bootstrap: submodule lib: not at the pinned commit"
+  assert_line "[warn] bootstrap: lo renders these submodules as they are on disk (--allow-unpinned-submodules)"
+  refute_output --partial "[error]"
+  [ -s "${CAPTURED_BUILD_DIR_FILE}" ]
+  : > "${CAPTURED_BUILD_DIR_FILE}"
+  _submodules_off_project Lo
+  bootstrap_allow_unpinned=0
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_success
+  assert_line "[warn] bootstrap: lo renders these submodules as they are on disk (a kind cluster)"
+  refute_output --partial "[error]"
+  [ -s "${CAPTURED_BUILD_DIR_FILE}" ]
+}
+
 # kubectl diff's rc 1 means "differences found" by convention, but a
 # generic failure can land on the same rc — the race-class pattern (the
 # same regex bootstrap::_apply_one's CRD/webhook retry uses), at ANY exit

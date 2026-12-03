@@ -320,6 +320,13 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 		}
 	}
 
+	// The submodules of the project (submodules.go): once, after the plan
+	// is valid, and before the dry run's boundary (which puts a refusing
+	// git first on the render's PATH) and anything that renders or writes.
+	if err := e.checkSubmodules(ctx, stderr, kind); err != nil {
+		return err
+	}
+
 	// The dry run's render boundary (internal/addons/dryrun.go): the
 	// restricted plugin home, the refusing stubs, the run store, the
 	// render's TMPDIR, the report file. Built once, after the plan is valid

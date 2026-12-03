@@ -65,6 +65,10 @@ domain example.com has no kustomization.yaml — compose its targets there,
 e.g. resources: [./targets/foo, ../../.targets/bar]
 ```
 
+When a git submodule of the project is not at the commit that the project
+pins, or has changes, the build prints one warning line and continues (see
+[The submodules of the project](#submodules)).
+
 ### Split output (GitOps) {#split-output}
 
 A domain with `spec.build.artifacts: split` (or a `spec.gitops.provider`) also
@@ -890,6 +894,62 @@ it, as if `--only` were absent. The same flags exist on `lo bootstrap`.
 
 It requires an already-provisioned cluster (an existing
 `.kubeconfig/<cluster-name>.yaml`); otherwise it errors and changes nothing.
+
+### The submodules of the project {#submodules}
+
+A render reads the files of a git submodule as they are on disk, not the
+commit that the project records for it. When a submodule has another commit
+checked out, or has changes, the render holds other manifests than the
+pinned ones, and nothing in the render shows it.
+
+So `lo bootstrap`, `lo provision` (with or without `--bootstrap`) and the
+bootstrap step of `lo up` check the submodules inside the project directory
+before they render. A submodule is off when:
+
+- Its HEAD is not the commit that the project pins: a new commit, another
+  checkout, a staged change of the gitlink or a merge conflict.
+- It has changes to tracked files.
+- It has untracked files. Files that its `.gitignore` leaves out do not
+  count.
+
+lo prints one line for each submodule that is off and one summary line.
+Then it stops before it renders or writes anything:
+
+```
+[error] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes
+[error] bootstrap: 1 submodule(s) not at the commit that the project pins, or with changes, so lo stops before the render. Check out the pinned commits (git submodule update), or pass --allow-unpinned-submodules
+```
+
+The exit code is 1, and 2 in a dry run: a refusal is never the 0
+("unchanged") or the 1 ("differs") of a dry run. To continue, check out the
+pinned commits (`git submodule update`) and commit or remove the changes.
+Or pass `--allow-unpinned-submodules` to render the submodules as they are
+on disk: the lines are then warnings, and one more line says why the run
+continues.
+
+On a kind cluster (a spec of `kind: Lo`) the check only warns,
+because the local dev loop renders the submodules as they are on purpose.
+`lo up` has no such flag. On a cluster that is not a kind cluster, run
+`lo provision` with the flag instead.
+
+- lo reads the state with one `git status --porcelain=v2
+  --ignore-submodules=none` call. An ignore setting in your git
+  configuration or in `.gitmodules` does not hide a submodule.
+- A change to a file of the project itself does not count, only the
+  submodules do.
+- A submodule that is not initialised (an empty directory) does not count:
+  it has nothing to render.
+- In a linked worktree (`git worktree add`), lo reads the submodules of
+  that worktree.
+- A project that is not in a git checkout, or that has no `.gitmodules`
+  file, gets no check, and git does not run.
+- When git fails or is not installed, lo cannot show that the submodules
+  are at their pins. It stops in the same way (a kind cluster warns), and
+  `--allow-unpinned-submodules` continues.
+
+`lo build` runs the same check, prints one warning line that names each
+submodule that is off, and continues: the build of the dev loop renders the
+submodules as they are on purpose.
 
 ## Provisioning from CI
 

@@ -16,6 +16,8 @@ import (
 	"github.com/kernpilot/lok8s/internal/build"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/domain"
+	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/ui"
 )
 
@@ -99,6 +101,12 @@ func runBuild(ctx context.Context, paths *config.Paths, o buildOpts, stdout, std
 	// piping the artifacts is unaffected.
 	fmt.Fprintf(stderr, "lo build: domain %s\n", d)
 
+	// A build renders the working trees of the submodules: one [warn] line
+	// names each one that is not at the commit that the project pins, or
+	// has changes. The build never stops on it (the dev loop builds from
+	// the submodules as they are on purpose); `lo bootstrap` does.
+	warnSubmodules(ctx, newRunner(paths), paths.Base, stderr)
+
 	// Ambient KUBECONFIG default, exactly what the argsh entrypoint
 	// exported before dispatching (lo main): spec metadata.name > --cluster
 	// flag > LOK8S_CLUSTER_NAME > "local".
@@ -132,6 +140,21 @@ func runBuild(ctx context.Context, paths *config.Paths, o buildOpts, stdout, std
 		return ErrHandled
 	}
 	return nil
+}
+
+// warnSubmodules is the check of the submodules of `lo build` (bash:
+// build::_warn_submodules): one [warn] line for all the submodules that are
+// not at their pinned commit or have changes, or one when git fails. No
+// line when there is nothing to check or nothing is off.
+func warnSubmodules(ctx context.Context, r execx.Runner, dir string, stderr io.Writer) {
+	res := submodules.Check(ctx, r, dir)
+	switch {
+	case ctx.Err() != nil, !res.Checked:
+	case res.GitRC != 0:
+		ui.WarnTo(stderr, "lo build: lo cannot check the submodules (git exited %d)", res.GitRC)
+	case len(res.Off) > 0:
+		ui.WarnTo(stderr, "lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: %s", submodules.Summary(res.Off))
+	}
 }
 
 func newBuildCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
