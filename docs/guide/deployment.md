@@ -902,54 +902,138 @@ commit that the project records for it. When a submodule has another commit
 checked out, or has changes, the render holds other manifests than the
 pinned ones, and nothing in the render shows it.
 
-So `lo bootstrap`, `lo provision` (with or without `--bootstrap`) and the
-bootstrap step of `lo up` check the submodules inside the project directory
-before they render. A submodule is off when:
+So `lo bootstrap`, `lo provision` (with or without `--bootstrap`) and `lo up`
+check the submodules that the bootstrap reads. A submodule is off when:
 
 - Its HEAD is not the commit that the project pins: a new commit, another
   checkout, a staged change of the gitlink or a merge conflict.
-- It has changes to tracked files.
+- It has changes to tracked files, staged or not.
 - It has untracked files. Files that its `.gitignore` leaves out do not
   count.
+- It is not initialised (its directory has no `.git` entry), but its
+  directory holds files: the render reads them. An empty directory does not
+  count.
+
+A nested submodule (a submodule inside a submodule) is checked in the same
+way, and gets a line of its own.
+
+#### When lo checks
+
+`lo provision` and `lo up` check before the real-infrastructure gate, the
+provider and the driver. `lo bootstrap` checks before the driver step that
+exports the cluster settings. So a refusal changes no infrastructure and
+writes no file. One check covers the run: the bootstrap step does not check
+again.
+
+When lo cannot plan the entries (for example, an `--only` value that names
+no entry), it does not check first. The bootstrap step then reports that
+error, after the driver step.
+
+#### Which submodules count
+
+Only the submodules that the selected entries read count (with `--only`, the
+entries that it selects). lo finds the reads in the YAML of the entries:
+
+- The directory of each entry, and its `valueFiles`.
+- For each directory with a kustomization file (`kustomization.yaml`,
+  `kustomization.yml` or `Kustomization`): each path that a string value of
+  that file names (`resources`, `components`, the files of a generator, and
+  so on). For a `key=path` value, the part after the first `=` counts too.
+  lo reads a directory that a value names in the same way.
+- A directory without a kustomization file counts whole.
+- The configuration files that `generators`, `transformers` and `validators`
+  name (for example the `chart.yaml` of a chart addon): each path that a
+  string value names.
+
+A remote reference (a URL, a git or GitHub reference), a path that does not
+exist and a path outside the project do not count. A value that only looks
+like a path (a name that is also a directory) counts too: the scope errs on
+the side of the check. lo does not find a path that a program computes when
+it runs (an exec plugin, a KRM function or a script).
+
+#### What lo prints
 
 lo prints one line for each submodule that is off and one summary line.
-Then it stops before it renders or writes anything:
+Then it stops before the render:
 
 ```
 [error] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes
-[error] bootstrap: 1 submodule(s) not at the commit that the project pins, or with changes, so lo stops before the render. Check out the pinned commits (git submodule update), or pass --allow-unpinned-submodules
+[error] bootstrap: 1 submodule(s) that the render reads are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules
 ```
 
+A path with a control character (for example a line feed) shows each such
+character as `?`.
+
 The exit code is 1, and 2 in a dry run: a refusal is never the 0
-("unchanged") or the 1 ("differs") of a dry run. To continue, check out the
-pinned commits (`git submodule update`) and commit or remove the changes.
-Or pass `--allow-unpinned-submodules` to render the submodules as they are
-on disk: the lines are then warnings, and one more line says why the run
-continues.
+("unchanged") or the 1 ("differs") of a dry run. To continue:
 
-On a kind cluster (a spec of `kind: Lo`) the check only warns,
-because the local dev loop renders the submodules as they are on purpose.
-`lo up` has no such flag. On a cluster that is not a kind cluster, run
-`lo provision` with the flag instead.
+1. If you staged a new commit of a submodule (`git add vendor/lib`), unstage
+   it first: `git restore --staged vendor/lib`.
+2. Check out the pinned commits: `git submodule update --init --recursive`.
+3. Commit or remove the changes in the submodules.
 
-- lo reads the state with one `git status --porcelain=v2
-  --ignore-submodules=none` call. An ignore setting in your git
-  configuration or in `.gitmodules` does not hide a submodule.
+Or pass `--allow-unpinned-submodules` (`lo bootstrap`, `lo provision` and
+`lo up` have it) to render the submodules as they are on disk. The lines are
+then warnings, and one more line says why the run continues.
+
+On a kind cluster (a spec of `kind: Lo`) the check only warns, because the
+local dev loop renders the submodules as they are on purpose.
+
+When git fails or is not installed, lo cannot show that the submodules are
+at their pins. It stops in the same way (a kind cluster warns), and
+`--allow-unpinned-submodules` continues. The line gives the exit code of git
+and the first line of its error output:
+
+```
+[error] bootstrap: lo cannot check the submodules (git exited 128: fatal: not a git repository), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
+#### How lo reads the state
+
+lo reads each repository (the project, then each initialised submodule)
+with two calls:
+
+```
+git -c core.fsmonitor=false -C <dir> status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- .
+git -c core.fsmonitor=false -C <dir> ls-files --stage -z -- .
+```
+
+- An ignore setting does not hide a submodule: not in your git
+  configuration, not in `.gitmodules`, and not in the `.gitmodules` of a
+  submodule for its nested submodules.
+- `status.showUntrackedFiles` does not hide an untracked file.
+- lo starts no file system monitor hook (`core.fsmonitor`), and git does not
+  write the index (`GIT_OPTIONAL_LOCKS=0`).
+- The variables that point git at another repository (`GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the others) do not apply: a git hook
+  that runs lo does not change the result.
+
+Limits:
+
 - A change to a file of the project itself does not count, only the
   submodules do.
-- A submodule that is not initialised (an empty directory) does not count:
-  it has nothing to render.
+- git can run the clean filters of a repository (for example Git LFS) when
+  it compares the files.
+- A file that is marked `assume-unchanged` or `skip-worktree` does not
+  count: git does not compare it.
+- lo finds the checkout without git: the first directory at or above the
+  project directory with a `.git` entry. That directory is the top of the
+  work tree. A `core.worktree` setting that puts the work tree in another
+  place is not supported.
+- When the project is itself inside a submodule, lo checks the submodules
+  inside the project, not the pin of the submodule that holds it.
 - In a linked worktree (`git worktree add`), lo reads the submodules of
   that worktree.
 - A project that is not in a git checkout, or that has no `.gitmodules`
   file, gets no check, and git does not run.
-- When git fails or is not installed, lo cannot show that the submodules
-  are at their pins. It stops in the same way (a kind cluster warns), and
-  `--allow-unpinned-submodules` continues.
+- When lok8s applies the bootstrap through another path (the operator), the
+  check runs in the bootstrap step itself: after the plan of the entries,
+  before the render.
 
-`lo build` runs the same check, prints one warning line that names each
-submodule that is off, and continues: the build of the dev loop renders the
-submodules as they are on purpose.
+`lo build` runs the same check on all the submodules inside the project
+directory (not only the ones that one entry reads). It prints one warning
+line that names each submodule that is off, and continues: the build of the
+dev loop renders the submodules as they are on purpose.
 
 ## Provisioning from CI
 

@@ -26,6 +26,12 @@ type Hooks struct {
 	// Any error aborts the dispatch (each bash step is `|| return 1`).
 	KubehzRegister func(ctx context.Context, domain, clusterYAML string) error
 
+	// Preflight is the check of the bootstrap that needs no cluster (bash:
+	// bootstrap::preflight): the submodules that the selected entries read.
+	// It runs before the gate and the driver step, so a refusal changes no
+	// infrastructure. Errors abort.
+	Preflight func(ctx context.Context, domain, clusterYAML string) error
+
 	// BootstrapApply is bootstrap::apply — the spec.bootstrap addon DAG.
 	// kubeconfig is .kubeconfig/<metadata.name>.yaml. Errors abort.
 	BootstrapApply func(ctx context.Context, domain, clusterYAML, kubeconfig string) error
@@ -152,7 +158,8 @@ func (d *Dispatcher) loadProvider(ctx context.Context, name string) (driver.Prov
 //
 // Flow, in the bash order: resolve spec FIRST (fail fast, before any driver
 // touches infra) → load provider creds → deploy-domain refusal → read kind
-// (never defaulted when malformed) → driver-existence check → the
+// (never defaulted when malformed) → driver-existence check → Preflight
+// hook (the submodules that the bootstrap reads) → the
 // real-infrastructure gate (a decline propagates driver.ErrDeclined) →
 // [provider load+validate] → driver construction → [bootstrap-only guard |
 // driver.Provision (ErrFullLifecycle → success, skip the tail) →
@@ -191,6 +198,15 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string, bootstrapO
 		ui.ErrorTo(stderr, "Unknown cluster kind: %s (missing %s)", kind,
 			filepath.Join(d.Paths.Lok8s, "drivers", kind, "main"))
 		return ui.Handled(fmt.Errorf("unknown cluster kind %s", kind))
+	}
+
+	// The check of the bootstrap that needs no cluster (the submodules that
+	// the render reads): before the gate, the provider and the driver, so a
+	// refusal changes no infrastructure.
+	if d.Hooks.Preflight != nil {
+		if err := d.Hooks.Preflight(ctx, domainName, clusterYAML); err != nil {
+			return err
+		}
 	}
 
 	// Real-infrastructure gate: summary + confirmation BEFORE the provider

@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kernpilot/lok8s/internal/bootstrap"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/domain"
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -39,9 +40,10 @@ type upDeps struct {
 
 func newUpCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	var (
-		openTilt bool
-		ci       bool
-		timeout  string
+		openTilt      bool
+		ci            bool
+		timeout       string
+		allowUnpinned bool
 	)
 	cmd := &cobra.Command{
 		Use:          "up",
@@ -54,6 +56,8 @@ func newUpCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			d := ambientMainEnv(cmd, paths)
 			disp := newDispatcher(cmd, paths)
+			disp.Hooks.Preflight, disp.Hooks.BootstrapApply = bootstrap.ProvisionHooks(paths, disp.Runner, disp.Stdout, disp.Stderr,
+				bootstrap.Options{AllowUnpinnedSubmodules: allowUnpinned})
 			deps := upDeps{
 				dispatch: func(ctx context.Context, domainName string) error { return disp.Dispatch(ctx, domainName, false) },
 				tilt: &tilt.Context{
@@ -73,6 +77,7 @@ func newUpCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	f.BoolVarP(&openTilt, "open-tilt", "o", false, "Open Tilt in a browser (interactive mode only)")
 	f.BoolVar(&ci, "ci", false, "Headless: build+deploy+wait-ready via `tilt ci`, exit with real status (no TTY/browser)")
 	f.StringVarP(&timeout, "timeout", "t", "", "Readiness timeout for --ci (e.g. 300s, 10m); passed to `tilt ci`")
+	f.BoolVar(&allowUnpinned, "allow-unpinned-submodules", false, "Bootstrap step: render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)")
 	printTokenFlag(cmd)
 	return argshFlagErrors(cmd)
 }

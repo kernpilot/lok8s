@@ -98,6 +98,10 @@ type Engine struct {
 	// boundary is the dry run's render boundary, set for the length of a
 	// dry run (apply).
 	boundary *addons.DryRunBoundary
+
+	// submodulesChecked: Preflight checked the submodules, so apply does
+	// not check them again.
+	submodulesChecked bool
 }
 
 func (e *Engine) stdout() io.Writer {
@@ -217,6 +221,9 @@ func (e *Engine) remapDryRunExit(err error) error {
 // error can never land a partial write first and only then fail.
 func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig string) error {
 	stderr := e.stderr()
+	// A Preflight covers this Apply only (an early return included).
+	preflighted := e.submodulesChecked
+	e.submodulesChecked = false
 
 	// LOK8S_BOOTSTRAP_DRYRUN/LOK8S_BOOTSTRAP_ALLOW_GENERATORS: the
 	// sentinel every lo state writer checks at its source (dryrunenv.go).
@@ -320,11 +327,15 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 		}
 	}
 
-	// The submodules of the project (submodules.go): once, after the plan
-	// is valid, and before the dry run's boundary (which puts a refusing
-	// git first on the render's PATH) and anything that renders or writes.
-	if err := e.checkSubmodules(ctx, stderr, kind); err != nil {
-		return err
+	// The submodules that the render reads (submodules.go), when no
+	// Preflight checked them before the driver step (a direct caller of
+	// Apply): once, after the plan is valid, and before the dry run's
+	// boundary (which puts a refusing git first on the render's PATH) and
+	// anything that renders or writes.
+	if !preflighted {
+		if err := e.checkSubmodules(ctx, stderr, kind, nodes); err != nil {
+			return err
+		}
 	}
 
 	// The dry run's render boundary (internal/addons/dryrun.go): the

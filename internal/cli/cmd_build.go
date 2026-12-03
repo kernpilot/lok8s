@@ -150,6 +150,8 @@ func warnSubmodules(ctx context.Context, r execx.Runner, dir string, stderr io.W
 	res := submodules.Check(ctx, r, dir)
 	switch {
 	case ctx.Err() != nil, !res.Checked:
+	case res.GitRC != 0 && res.GitErr != "":
+		ui.WarnTo(stderr, "lo build: lo cannot check the submodules (git exited %d: %s)", res.GitRC, res.GitErr)
 	case res.GitRC != 0:
 		ui.WarnTo(stderr, "lo build: lo cannot check the submodules (git exited %d)", res.GitRC)
 	case len(res.Off) > 0:

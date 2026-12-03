@@ -440,7 +440,7 @@ lo bootstrap [flags]
 
 ```
       --allow-generators[=true|false]            Run the addon's own executable code in a dry run (exec plugins, KRM functions, bash: generators, remote bases) as trusted, with a real run's side effects (default: refused)
-      --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the render (a kind cluster only warns)
+      --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)
       --dry-run[=true|false]                     Render every entry and apply nothing: diff each one against the cluster (exit 0 unchanged, 1 changes, 2 error)
   -h, --help[=true|false]                        help for bootstrap
       --ignore-nondeterministic[=true|false]     Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)
@@ -3438,7 +3438,7 @@ lo provision [flags]
 
 ```
       --allow-generators[=true|false]            Run the addon's own executable code in a dry run (exec plugins, KRM functions, bash: generators, remote bases) as trusted, with a real run's side effects (default: refused)
-      --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the render (a kind cluster only warns)
+      --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)
   -b, --bootstrap[=true|false]                   Re-apply spec.bootstrap only on an existing cluster (skip the infra reconcile)
       --dry-run[=true|false]                     Render every entry and apply nothing: diff each one against the cluster (exit 0 unchanged, 1 changes, 2 error)
   -h, --help[=true|false]                        help for provision
@@ -4424,11 +4424,12 @@ lo up [flags]
 ### Options
 
 ```
-      --ci[=true|false]            Headless: build+deploy+wait-ready via tilt ci, exit with real status (no TTY/browser)
-  -h, --help[=true|false]          help for up
-  -o, --open-tilt[=true|false]     Open Tilt in a browser (interactive mode only)
-      --print-token[=true|false]   Also print the one-time claim ticket when stdout is not a terminal, or in a CI run (LOK8S_NONINTERACTIVE nonempty, or CI nonempty and not "false"): that output then holds a secret
-  -t, --timeout tilt ci            Readiness timeout for --ci (e.g. 300s, 10m); passed to tilt ci
+      --allow-unpinned-submodules[=true|false]   Bootstrap step: render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)
+      --ci[=true|false]                          Headless: build+deploy+wait-ready via tilt ci, exit with real status (no TTY/browser)
+  -h, --help[=true|false]                        help for up
+  -o, --open-tilt[=true|false]                   Open Tilt in a browser (interactive mode only)
+      --print-token[=true|false]                 Also print the one-time claim ticket when stdout is not a terminal, or in a CI run (LOK8S_NONINTERACTIVE nonempty, or CI nonempty and not "false"): that output then holds a secret
+  -t, --timeout tilt ci                          Readiness timeout for --ci (e.g. 300s, 10m); passed to tilt ci
 ```
 
 ### SEE ALSO

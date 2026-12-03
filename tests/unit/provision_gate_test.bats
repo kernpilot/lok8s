@@ -173,6 +173,26 @@ EOF
   assert_output --partial "DRIVER-DESTROY-RAN"
 }
 
+# The check of the submodules that the bootstrap reads (bootstrap::preflight)
+# runs before the gate and the driver: a refusal changes no infrastructure.
+# The Go twin is TestDispatchRunsThePreflightBeforeTheGateAndTheDriver.
+@test "provision::dispatch runs bootstrap::preflight before the gate" {
+  _assume_tty
+  _setup_dispatch_stubs
+  bootstrap::preflight() { echo "PREFLIGHT ${1} ${2}"; return 1; }
+  run provision::dispatch "test.prod" 1 <<< "yes"
+  assert_failure 1
+  assert_line "PREFLIGHT test.prod ${SPEC}"
+  refute_output --partial "re-apply 3 bootstrap addons"
+  refute_output --partial "DRIVER-PROVISION-RAN"
+  bootstrap::preflight() { echo "PREFLIGHT"; }
+  run provision::dispatch "test.prod" 1 <<< "n"
+  [ "${status}" -eq 3 ]
+  assert_line --index 0 "PREFLIGHT"
+  assert_output --partial "re-apply 3 bootstrap addons"
+  refute_output --partial "DRIVER-PROVISION-RAN"
+}
+
 @test "dispatch: bootstrap_only maps to the bootstrap gate action" {
   _assume_tty
   _setup_dispatch_stubs

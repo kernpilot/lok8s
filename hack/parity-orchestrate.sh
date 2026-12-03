@@ -2166,19 +2166,22 @@ unset PARITY_HCLOUD_LOG PARITY_HCLOUD_MARK HCLOUD_CONFIG
 
 # ── lo bootstrap and lo build: the check of the submodules ──────────────────
 # A project of its own (SUBP): a real git checkout with one submodule,
-# vendor/lib (a local repository, SUBSRC), and two domains with one
-# spec.bootstrap entry each: sub.cloud (KubeOne) and sub.dev (Lo, a kind
-# cluster). A render reads the working tree of a submodule. So when a
-# submodule is not at the commit that the project pins, or has changes,
-# lo bootstrap stops before the render: rc 1, and rc 2 in a dry run (never
-# 0, never the rc 1 of "differs"). --allow-unpinned-submodules and a kind
-# cluster only warn, and lo build warns on one line. A file of the project
-# itself never counts: lok8s.yaml (the switch of this harness) changes on
-# every run, and .lok8s, .bin and .kubeconfig are not tracked. The projects
-# of the other sections are not in a git checkout, so they get no check and
-# no line. The git of the host runs with an empty global configuration.
-# kubectl is never reached: a refusal stops before it, and the other cases
-# are dry runs with --no-diff.
+# vendor/lib (a local repository, SUBSRC), and two domains: sub.cloud
+# (KubeOne) with the spec.bootstrap entries ./targets/app (its
+# kustomization reads vendor/lib) and ./targets/other (it reads no
+# submodule), and sub.dev (Lo, a kind cluster) with ./targets/app. A render
+# reads the working tree of a submodule. So when a submodule that the
+# selected entries read is not at the commit that the project pins, or has
+# changes, lo bootstrap stops before the render: rc 1, and rc 2 in a dry
+# run (never 0, never the rc 1 of "differs"). An entry that reads no
+# submodule (--only other) gets no line. --allow-unpinned-submodules and a
+# kind cluster only warn, and lo build warns on one line for the whole
+# project. A file of the project itself never counts: lok8s.yaml (the
+# switch of this harness) changes on every run, and .lok8s, .bin and
+# .kubeconfig are not tracked. The projects of the other sections are not
+# in a git checkout, so they get no check and no line. The git of the host
+# runs with an empty global configuration. kubectl is never reached: a
+# refusal stops before it, and the other cases are dry runs with --no-diff.
 parity::require_tools git
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
   GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
@@ -2229,13 +2232,15 @@ esac
 exit 0
 SH
 for tool in kubectl tilt kubeone helm hcloud; do parity::stub_refuse "${SUBP}" "${tool}"; done
-mkdir -p "${SUBP}/clusters/sub.cloud/targets/app" "${SUBP}/clusters/sub.dev/targets/app" "${SUBP}/.kubeconfig"
-printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  bootstrap:\n    - ./targets/app\n' \
+mkdir -p "${SUBP}/clusters/sub.cloud/targets/app" "${SUBP}/clusters/sub.cloud/targets/other" \
+  "${SUBP}/clusters/sub.dev/targets/app" "${SUBP}/.kubeconfig"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ./targets/app\n    - ./targets/other\n' \
   > "${SUBP}/clusters/sub.cloud/cluster.lok8s.yaml"
+printf 'resources: []\n' > "${SUBP}/clusters/sub.cloud/targets/other/kustomization.yaml"
 printf 'kind: Lo\nmetadata:\n  name: subd\nspec:\n  runtime: kind\n  network:\n    name: subnet\n    cidr: 10.99.47.0/24\n  registries:\n    tls: false\n  bootstrap:\n    - ./targets/app\n' \
   > "${SUBP}/clusters/sub.dev/cluster.lok8s.yaml"
 for d in sub.cloud sub.dev; do
-  printf 'resources: []\n' > "${SUBP}/clusters/${d}/targets/app/kustomization.yaml"
+  printf 'resources:\n  - ../../../../vendor/lib\n' > "${SUBP}/clusters/${d}/targets/app/kustomization.yaml"
   printf 'resources: []\n' > "${SUBP}/clusters/${d}/kustomization.yaml"
 done
 printf 'notes\n' > "${SUBP}/README.md"
@@ -2259,8 +2264,17 @@ sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
 sub_git -C "${SUBP}/vendor/lib" commit -q --allow-empty -m moved
 sub_check bootstrap --domain sub.cloud
 sub_pin "the real run names the submodule" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
-sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) not at the commit that the project pins, or with changes, so lo stops before the render\. Check out the pinned commits \(git submodule update\), or pass --allow-unpinned-submodules$'
+sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) that the render reads are not at the commit that the project pins, or have changes, so lo stops before the render\. Check out the pinned commits \(git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first\), or pass --allow-unpinned-submodules$'
 sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only other
+sub_absent "--only an entry that reads no submodule gives no line" err "submodule"
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --only other
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only app
+sub_pin "--only an entry that reads the submodule names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff --only app
+sub_check provision --domain sub.cloud --bootstrap --dry-run --no-diff --only other
+sub_absent "provision --only an entry that reads no submodule gives no line" err "submodule"
+sub_rc 0 provision --domain sub.cloud --bootstrap --dry-run --no-diff --only other
 sub_check bootstrap --domain sub.cloud --dry-run
 sub_absent "a refused dry run reports no entry" out '^bootstrap dry-run:'
 sub_rc 2 bootstrap --domain sub.cloud --dry-run
@@ -2298,6 +2312,9 @@ SH
 sub_check bootstrap --domain sub.cloud
 sub_pin "a failed git stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
 sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_pin "the flag only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128\)$'
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
 sub_check bootstrap --domain sub.dev --dry-run --no-diff
 sub_pin "a kind cluster only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128\)$'
 sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff

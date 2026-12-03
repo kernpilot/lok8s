@@ -4047,46 +4047,71 @@ _apply_at_the_boundary() {
   bootstrap::_dry_run_exit "${_rc}"
 }
 
-# _submodules_off_project <kind>: the project in a git checkout with a
-# .gitmodules file, a git first on PATH that reports two submodules that are
-# off, and a cluster spec of the driver kind <kind> with one entry, testcni.
-_submodules_off_project() {
-  local h
+# READS_BOTH: the entry testcni with valueFiles in the two submodules of
+# _submodules_project (the paths are relative to the cluster directory).
+READS_BOTH='testcni: {valueFiles: [../../lib/values.yaml, ../../apps/lib2/values.yaml]}'
+
+# _submodules_project <kind> <entry>...: the project in a git checkout with
+# two initialised submodules, each with a values.yaml: lib (at another
+# commit) and apps/lib2 (a changed and an untracked file). A git first on
+# PATH answers the two calls of the check in each repository and logs each
+# call to GIT_CALLS. The cluster spec has the driver kind <kind> and the
+# entries.
+_submodules_project() {
+  local kind="${1}" h d e entries=""
+  shift
   h="$(printf 'a%.0s' {1..40})"
-  mkdir -p "${PATH_BASE}/.git" "${BATS_TEST_TMPDIR}/stubbin"
+  export GITOUT="${BATS_TEST_TMPDIR}/gitout" GIT_CALLS="${BATS_TEST_TMPDIR}/git.calls"
+  mkdir -p "${PATH_BASE}/.git" "${BATS_TEST_TMPDIR}/stubbin" "${GITOUT}"
+  : > "${GIT_CALLS}"
   printf '[submodule "lib"]\n\tpath = lib\n\turl = ../lib\n' > "${PATH_BASE}/.gitmodules"
-  printf '1 .M SC.. 160000 160000 160000 %s %s lib\n1 .M S.MU 160000 160000 160000 %s %s apps/lib2\n' \
-    "${h}" "${h}" "${h}" "${h}" > "${BATS_TEST_TMPDIR}/git.out"
-  printf '#!/usr/bin/env bash\ncat %q\n' "${BATS_TEST_TMPDIR}/git.out" > "${BATS_TEST_TMPDIR}/stubbin/git"
+  for d in lib apps/lib2; do
+    mkdir -p "${PATH_BASE}/${d}"
+    printf 'gitdir: x\n' > "${PATH_BASE}/${d}/.git"
+    printf 'from_%s: true\n' "${d##*/}" > "${PATH_BASE}/${d}/values.yaml"
+  done
+  printf '%s\0' "1 .M SC.. 160000 160000 160000 ${h} ${h} lib" > "${GITOUT}/project.status"
+  printf '%s\0' "160000 ${h} 0"$'\t'"apps/lib2" "160000 ${h} 0"$'\t'"lib" > "${GITOUT}/project.ls-files"
+  printf '%s\0' "1 .M N... 100644 100644 100644 ${h} ${h} values.yaml" "? new.yaml" > "${GITOUT}/lib2.status"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'printf "%s\n" "$*" >> "${GIT_CALLS}"' \
+    'case "${4}" in */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
+    '[[ ! -f "${GITOUT}/${f}.${5}" ]] || cat "${GITOUT}/${f}.${5}"' > "${BATS_TEST_TMPDIR}/stubbin/git"
   chmod +x "${BATS_TEST_TMPDIR}/stubbin/git"
   export PATH="${BATS_TEST_TMPDIR}/stubbin:${PATH}"
-  printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: %s\nmetadata:\n  name: e2e-test\nspec:\n  provider:\n    name: hetzner\n  bootstrap:\n  - testcni\n' \
-    "${1}" > "${CLUSTER_YAML}"
+  for e in "$@"; do entries+="  - ${e}"$'\n'; done
+  printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: %s\nmetadata:\n  name: e2e-test\nspec:\n  provider:\n    name: hetzner\n  bootstrap:\n%s' \
+    "${kind}" "${entries}" > "${CLUSTER_YAML}"
 }
+
+# _git_calls: the number of git calls that the stub logged.
+_git_calls() { awk 'END { print NR }' "${GIT_CALLS}"; }
 
 # A refusal of a real run is rc 1, and nothing renders. The Go twin is
 # TestSubmodulesOffStopARealRunBeforeTheRender.
-@test "bootstrap::apply: submodules that are off stop a real run before the render with rc 1" {
-  _submodules_off_project KubeOne
+@test "bootstrap::apply: submodules that the render reads stop a real run before the render with rc 1" {
+  _submodules_project KubeOne "${READS_BOTH}"
   run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
   assert_failure 1
-  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
   assert_line "[error] bootstrap: submodule apps/lib2: uncommitted changes, untracked files"
-  assert_line "[error] bootstrap: 2 submodule(s) not at the commit that the project pins, or with changes, so lo stops before the render. Check out the pinned commits (git submodule update), or pass --allow-unpinned-submodules"
+  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
+  assert_line "[error] bootstrap: 2 submodule(s) that the render reads are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules"
   [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+  run _git_calls
+  assert_output 6
 }
 
 # A refusal of a dry run is the dry run's error rc 2: never 0 ("unchanged")
 # and never the 1 of "differs". The Go twin is
 # TestSubmodulesOffStopADryRunWithItsErrorCode.
-@test "bootstrap::apply --dry-run: submodules that are off stop the dry run with rc 2, never 0 or the rc 1 of differs" {
-  _submodules_off_project KubeOne
+@test "bootstrap::apply --dry-run: submodules that the render reads stop the dry run with rc 2, never 0 or the rc 1 of differs" {
+  _submodules_project KubeOne "${READS_BOTH}"
   local bootstrap_dry_run=1 nd
   for nd in 0 1; do
     local bootstrap_no_diff="${nd}"
     run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
     assert_failure 2
-    assert_line --partial "[error] bootstrap: 2 submodule(s) not at the commit that the project pins"
+    assert_line --partial "[error] bootstrap: 2 submodule(s) that the render reads are not at the commit that the project pins"
     refute_output --partial "bootstrap dry-run:"
     [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
   done
@@ -4094,8 +4119,8 @@ _submodules_off_project() {
 
 # --allow-unpinned-submodules and a kind cluster warn, and the run renders.
 # The Go twin is TestSubmodulesOffOnlyWarnWithTheFlagOrOnAKindCluster.
-@test "bootstrap::apply: submodules that are off only warn with --allow-unpinned-submodules or on a kind cluster" {
-  _submodules_off_project KubeOne
+@test "bootstrap::apply: submodules that the render reads only warn with --allow-unpinned-submodules or on a kind cluster" {
+  _submodules_project KubeOne "${READS_BOTH}"
   local bootstrap_allow_unpinned=1
   run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
   assert_success
@@ -4104,13 +4129,97 @@ _submodules_off_project() {
   refute_output --partial "[error]"
   [ -s "${CAPTURED_BUILD_DIR_FILE}" ]
   : > "${CAPTURED_BUILD_DIR_FILE}"
-  _submodules_off_project Lo
+  _submodules_project Lo "${READS_BOTH}"
   bootstrap_allow_unpinned=0
   run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
   assert_success
+  assert_line "[warn] bootstrap: submodule apps/lib2: uncommitted changes, untracked files"
   assert_line "[warn] bootstrap: lo renders these submodules as they are on disk (a kind cluster)"
   refute_output --partial "[error]"
   [ -s "${CAPTURED_BUILD_DIR_FILE}" ]
+}
+
+# The check names only the submodules that the render reads: an entry with
+# no valueFiles reads only its own directory. The Go twin is
+# TestASubmoduleThatTheRenderDoesNotReadGivesNoLine.
+@test "bootstrap::apply: a submodule that the render does not read gives no line" {
+  _submodules_project KubeOne "testcni: {valueFiles: [../../lib/values.yaml]}"
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_failure 1
+  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
+  assert_line --partial "[error] bootstrap: 1 submodule(s) that the render reads"
+  refute_output --partial "apps/lib2"
+  _submodules_project KubeOne testcni
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_success
+  refute_output --partial "submodule"
+  [ -s "${CAPTURED_BUILD_DIR_FILE}" ]
+}
+
+# --only: the preflight reads only the selected entries. A value that names
+# no entry is a planning error: the preflight leaves it to bootstrap::apply
+# and runs no git. The Go twin is
+# TestPreflightChecksOnlyTheEntriesThatOnlySelects.
+@test "bootstrap::preflight checks only the entries that --only selects" {
+  mkdir -p "${PATH_LOK8S}/addons/other"
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: other\n' \
+    > "${PATH_LOK8S}/addons/other/chart.yaml"
+  _submodules_project KubeOne "${READS_BOTH}" other
+  local bootstrap_select=other
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  assert_output ""
+  bootstrap_select="other, testcni"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_failure 1
+  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
+  : > "${GIT_CALLS}"
+  bootstrap_select=nosuch
+  _BS_SUBMODULES_CHECKED=1
+  bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  [ "${_BS_SUBMODULES_CHECKED}" -eq 0 ]
+  run _git_calls
+  assert_output 0
+}
+
+# A preflight covers the next bootstrap::apply only: that apply runs no git,
+# and the apply after it checks again. The Go twin is
+# TestAPreflightCoversOneApply.
+@test "bootstrap::apply does not check again after a bootstrap::preflight, and the next apply checks" {
+  _submodules_project KubeOne "${READS_BOTH}"
+  local bootstrap_allow_unpinned=1 out="${BATS_TEST_TMPDIR}/apply.out"
+  bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}" > "${out}" 2>&1
+  grep -qxF "[warn] bootstrap: submodule lib: not at the pinned commit" "${out}"
+  run _git_calls
+  assert_output 6
+  bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1
+  run grep -F submodule "${out}"
+  assert_failure 1
+  run _git_calls
+  assert_output 6
+  bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1
+  grep -qxF "[warn] bootstrap: submodule lib: not at the pinned commit" "${out}"
+  run _git_calls
+  assert_output 12
+}
+
+# The check of the submodules runs before driver::export, which can write
+# project state of its own, and a refusal stops there. The Go twin is
+# TestDispatchChecksTheSubmodulesBeforeTheDriverExport.
+@test "bootstrap::dispatch runs bootstrap::preflight before driver::export" {
+  write_cluster_spec "testcni"
+  _write_fake_driver_with_export
+  bootstrap::preflight() { echo "preflight ${1} spec_domain=[${LOK8S_SPEC_CLUSTER_DOMAIN:-EMPTY}]"; return 1; }
+  bootstrap::apply() { echo "apply"; }
+  run bootstrap::dispatch "test.lok8s.dev"
+  assert_failure 1
+  assert_line "preflight test.lok8s.dev spec_domain=[EMPTY]"
+  refute_line "apply"
+  bootstrap::preflight() { echo "preflight"; }
+  run bootstrap::dispatch "test.lok8s.dev"
+  assert_success
+  assert_line --index 0 "preflight"
+  assert_line "apply"
 }
 
 # kubectl diff's rc 1 means "differences found" by convention, but a

@@ -67,7 +67,7 @@ main::bootstrap() {
     'with-restore|:+'   'With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)'
     'ignore-nondeterministic|:+' 'Dry run: judge each entry without the objects its chart regenerates on every apply (they are still listed)'
     'skip-client-side-owned|:+' "Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops"
-    'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the render (a kind cluster only warns)'
+    'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)'
     "${args[@]:-}"
   )
   :args "Apply bootstrap addons" "${@}"
@@ -230,6 +230,11 @@ bootstrap::dispatch() {
     error "Unknown cluster kind: ${kind} (missing ${kind_script})"
     return 1
   fi
+
+  # The submodules that the render reads (bootstrap::preflight): before
+  # driver::export, which can write project state of its own.
+  bootstrap::preflight "${domain}" "${cluster_yaml}" || return 1
+
   # shellcheck source=/dev/null
   source "${kind_script}"
 
@@ -365,6 +370,9 @@ bootstrap::_parse_entry() {
   local _bs_discard_explicit="" _bs_discard_key=""
   local -n _o_explicit="${9:-_bs_discard_explicit}" _o_key="${10:-_bs_discard_key}"
   _o_name=""; _o_dir=""; _o_inline=""; _o_env=""; _o_wait="false"; _o_deps=""; _o_explicit="false"; _o_key=""
+  # The resolved valueFiles of the entry (the check of the submodules reads
+  # them: bootstrap::_render_reads).
+  _BS_VALUE_FILES=()
 
   local _raw _valjson=""
   if [[ "${_entry}" == \{* ]]; then
@@ -510,6 +518,7 @@ bootstrap::_parse_entry() {
         fi
         _vf_files+=("${_vf}")
       done < <(yq -r '.valueFiles[]' <<<"${_valjson}")
+      _BS_VALUE_FILES=("${_vf_files[@]+"${_vf_files[@]}"}")
       if (( ${#_vf_files[@]} > 0 )); then
         # Pre-merge (files in list order, inline `values:` on top) with the SAME
         # deep-merge idiom addons::render stacks values with (maps deep-merge,
@@ -1676,6 +1685,14 @@ bootstrap::_derive_edges() {
   return 0
 }
 
+# bootstrap::_entry_named <want> <name> <key> <dir>
+# Whether the --only value <want> names the entry: its identity <name>, its
+# key as written in spec.bootstrap <key>, or the name of its directory <dir>
+# (spec::entry_base). bootstrap::_select_only and bootstrap::preflight use it.
+bootstrap::_entry_named() {
+  [[ "${2}" == "${1}" || "${3}" == "${1}" || "$(spec::entry_base "${3}" "${4}")" == "${1}" ]]
+}
+
 # bootstrap::_select_only <names-csv>
 # Keep only the entries named (comma-separated) in the calling frame's parallel
 # arrays and edge set, then re-derive the scheduler fields. A name matches the
@@ -1696,8 +1713,7 @@ bootstrap::_select_only() {
     [[ -n "${_want}" ]] || continue
     _found=0
     for (( _k3 = 0; _k3 < n; _k3++ )); do
-      if [[ "${_names[_k3]}" == "${_want}" || "${_rawkeys[_k3]:-}" == "${_want}" \
-            || "$(spec::entry_base "${_rawkeys[_k3]:-}" "${_dirs[_k3]}")" == "${_want}" ]]; then
+      if bootstrap::_entry_named "${_want}" "${_names[_k3]}" "${_rawkeys[_k3]:-}" "${_dirs[_k3]}"; then
         _keep[_k3]=1; _found=1
       fi
     done
@@ -1734,7 +1750,7 @@ bootstrap::_select_only() {
     done <<< "${_depnames[_k3]}"
   done
 
-  local -a _n_names=() _n_dirs=() _n_inlines=() _n_envs=() _n_waits=() _n_depnames=() _n_explicit=() _n_rawkeys=()
+  local -a _n_names=() _n_dirs=() _n_inlines=() _n_envs=() _n_waits=() _n_depnames=() _n_explicit=() _n_rawkeys=() _n_vfiles=()
   local -A _remap=()
   local _new=0
   for (( _k3 = 0; _k3 < n; _k3++ )); do
@@ -1742,7 +1758,7 @@ bootstrap::_select_only() {
     _remap["${_k3}"]="${_new}"
     _n_names+=("${_names[_k3]}"); _n_dirs+=("${_dirs[_k3]}"); _n_inlines+=("${_inlines[_k3]}")
     _n_envs+=("${_envs[_k3]}"); _n_waits+=("${_waits[_k3]}"); _n_depnames+=("${_depnames[_k3]}")
-    _n_explicit+=("${_explicit[_k3]}"); _n_rawkeys+=("${_rawkeys[_k3]:-}")
+    _n_explicit+=("${_explicit[_k3]}"); _n_rawkeys+=("${_rawkeys[_k3]:-}"); _n_vfiles+=("${_vfiles[_k3]:-}")
     _new=$(( _new + 1 ))
   done
   local -A _n_edge=()
@@ -1756,6 +1772,7 @@ bootstrap::_select_only() {
   _inlines=("${_n_inlines[@]+"${_n_inlines[@]}"}"); _envs=("${_n_envs[@]+"${_n_envs[@]}"}")
   _waits=("${_n_waits[@]+"${_n_waits[@]}"}"); _depnames=("${_n_depnames[@]+"${_n_depnames[@]}"}")
   _explicit=("${_n_explicit[@]+"${_n_explicit[@]}"}"); _rawkeys=("${_n_rawkeys[@]+"${_n_rawkeys[@]}"}")
+  _vfiles=("${_n_vfiles[@]+"${_n_vfiles[@]}"}")
   for _key in "${!_edge[@]}"; do unset "_edge[${_key}]"; done
   for _key in "${!_n_edge[@]}"; do _edge["${_key}"]=1; done
   n="${_new}"
@@ -2792,11 +2809,67 @@ bootstrap::_sched_signal() {
   kill -s "${1}" "${BASHPID}"
 }
 
-# bootstrap::_check_submodules <kind>
-# The check of the submodules of the project before the render (the Go
-# twin: Engine.checkSubmodules; utils/submodules.sh). A submodule that is not
-# at the commit that the project pins, or that has changes, gets one line.
-# On a cluster that is not a kind cluster (<kind> is not lo) the lines are
+# bootstrap::preflight <domain> <cluster_yaml>
+# Checks the submodules that the selected entries read, before the driver
+# step (the Go twin: Engine.Preflight): provision::dispatch calls it before
+# the gate and the driver (`lo provision`, `lo up`), and bootstrap::dispatch
+# before driver::export. It plans the entries without a line and without a
+# write (a planning error is bootstrap::apply's to report: then
+# bootstrap::apply checks the submodules after its own plan). It sets
+# _BS_SUBMODULES_CHECKED=1 when it checked, so that the next
+# bootstrap::apply does not check again. Returns 1 when the run stops.
+bootstrap::preflight() {
+  local _pf_domain="${1}" _pf_yaml="${2}" _pf_kind _pf_entry _pf_want _pf_k _pf_hit
+  local _nm _dr _in _ev _wt _dp _ex _ky
+  local -a _pf_entries=() _pf_names=() _pf_keys=() _pf_dirs=() _pf_vfs=() _pf_wants=() _pf_keep=()
+  local -a _pf_sel_dirs=() _pf_sel_vfs=()
+  _BS_SUBMODULES_CHECKED=0
+  _pf_kind=$(domain::spec_driver "${_pf_yaml}" 2>/dev/null) || _pf_kind=""
+  mapfile -t _pf_entries < <(bootstrap::_resolve_entries "${_pf_yaml}" "${_pf_kind}" 2>/dev/null)
+  for _pf_entry in "${_pf_entries[@]+"${_pf_entries[@]}"}"; do
+    [[ -n "${_pf_entry}" ]] || continue
+    bootstrap::_parse_entry "${_pf_domain}" "${_pf_entry}" _nm _dr _in _ev _wt _dp _ex _ky 2>/dev/null || return 0
+    _pf_names+=("${_nm}") _pf_keys+=("${_ky}") _pf_dirs+=("${_dr}")
+    _pf_vfs+=("$(printf '%s\n' "${_BS_VALUE_FILES[@]+"${_BS_VALUE_FILES[@]}"}")")
+  done
+  # --only, as bootstrap::_select_only reads it; a value that names no
+  # entry is a planning error.
+  for (( _pf_k = 0; _pf_k < ${#_pf_names[@]}; _pf_k++ )); do
+    _pf_keep[_pf_k]=1
+    [[ -z "${bootstrap_select:-}" ]] || _pf_keep[_pf_k]=0
+  done
+  if [[ -n "${bootstrap_select:-}" ]]; then
+    IFS=',' read -ra _pf_wants <<< "${bootstrap_select}"
+    for _pf_want in "${_pf_wants[@]+"${_pf_wants[@]}"}"; do
+      _pf_want="${_pf_want#"${_pf_want%%[![:space:]]*}"}"; _pf_want="${_pf_want%"${_pf_want##*[![:space:]]}"}"
+      [[ -n "${_pf_want}" ]] || continue
+      _pf_hit=0
+      for (( _pf_k = 0; _pf_k < ${#_pf_names[@]}; _pf_k++ )); do
+        if bootstrap::_entry_named "${_pf_want}" "${_pf_names[_pf_k]}" "${_pf_keys[_pf_k]}" "${_pf_dirs[_pf_k]}"; then
+          _pf_keep[_pf_k]=1 _pf_hit=1
+        fi
+      done
+      (( _pf_hit )) || return 0
+    done
+  fi
+  _BS_SUBMODULES_CHECKED=1
+  for (( _pf_k = 0; _pf_k < ${#_pf_names[@]}; _pf_k++ )); do
+    (( _pf_keep[_pf_k] )) || continue
+    _pf_sel_dirs+=("${_pf_dirs[_pf_k]}") _pf_sel_vfs+=("${_pf_vfs[_pf_k]}")
+  done
+  (( ${#_pf_sel_dirs[@]} > 0 )) || return 0
+  bootstrap::_check_submodules "${_pf_kind}" _pf_sel_dirs _pf_sel_vfs
+}
+
+# bootstrap::_check_submodules <kind> <dirs> <valuefiles>
+# The check of the submodules that the render reads (the Go twin:
+# Engine.checkSubmodules; utils/submodules.sh), once per run, before
+# anything renders or writes. <dirs> and <valuefiles> are the names of two
+# arrays of the caller: the directory of each selected entry, and its
+# valueFiles (one item for each entry, the paths separated by line feeds).
+# The scope is bootstrap::_render_reads. A submodule that is not at the
+# commit that the project pins, or that has changes, gets one line. On a
+# cluster that is not a kind cluster (<kind> is not lo) the lines are
 # [error] lines and the function returns 1, so the run stops before the
 # render (rc 1, and rc 2 in a dry run, never the "differs" rc 1 of a dry
 # run), unless --allow-unpinned-submodules is given (bootstrap_allow_unpinned,
@@ -2810,13 +2883,17 @@ bootstrap::_check_submodules() {
   (( _SUBMODULES_CHECKED )) || return 0
   [[ "${_kind}" == lo ]] || (( ${bootstrap_allow_unpinned:-0} )) || _stop=1
   if (( _SUBMODULES_GIT_RC != 0 )); then
+    _why="git exited ${_SUBMODULES_GIT_RC}${_SUBMODULES_GIT_ERR:+: ${_SUBMODULES_GIT_ERR}}"
     if (( _stop )); then
-      error "bootstrap: lo cannot check the submodules (git exited ${_SUBMODULES_GIT_RC}), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+      error "bootstrap: lo cannot check the submodules (${_why}), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
       return 1
     fi
-    warn "bootstrap: lo cannot check the submodules (git exited ${_SUBMODULES_GIT_RC})"
+    warn "bootstrap: lo cannot check the submodules (${_why})"
     return 0
   fi
+  (( ${#_SUBMODULES_OFF[@]} > 0 )) || return 0
+  bootstrap::_render_reads "${_SUBMODULES_DIR}" "${2}" "${3}"
+  submodules::in_scope
   (( ${#_SUBMODULES_OFF[@]} > 0 )) || return 0
   for _o in "${_SUBMODULES_OFF[@]}"; do
     if (( _stop )); then
@@ -2826,12 +2903,186 @@ bootstrap::_check_submodules() {
     fi
   done
   if (( _stop )); then
-    error "bootstrap: ${#_SUBMODULES_OFF[@]} submodule(s) not at the commit that the project pins, or with changes, so lo stops before the render. Check out the pinned commits (git submodule update), or pass --allow-unpinned-submodules"
+    error "bootstrap: ${#_SUBMODULES_OFF[@]} submodule(s) that the render reads are not at the commit that the project pins, or have changes, so lo stops before the render. Check out the pinned commits (git submodule update --init --recursive; for a staged gitlink, git restore --staged <path> first), or pass --allow-unpinned-submodules"
     return 1
   fi
   _why="--allow-unpinned-submodules"
   [[ "${_kind}" != lo ]] || _why="a kind cluster"
   warn "bootstrap: lo renders these submodules as they are on disk (${_why})"
+}
+
+# bootstrap::_render_reads <project> <dirs> <valuefiles>
+# What the render of the entries reads inside <project> (a physical path),
+# the Go twin: renderReads. <dirs> and <valuefiles> are the arrays of
+# bootstrap::_check_submodules. Sets _SUBMODULES_READ_PATHS (files and
+# directories that the render reads) and _SUBMODULES_READ_DIRS (directories
+# that it reads whole), each path physical. It reads only, and only YAML:
+#   - the directory of each entry, whole, and its valueFiles;
+#   - for each directory on the way: when it has a kustomization file
+#     (kustomization.yaml, kustomization.yml or Kustomization), the
+#     directory and each path that a string value of that file names
+#     (relative to the directory, or absolute; for "key=path", the part
+#     after the first "=" too). A directory that a value names is read in
+#     the same way. A directory without a kustomization file is read whole;
+#   - each file that the generators, transformers or validators of a
+#     kustomization name (a generator configuration, such as the chart.yaml
+#     of a chart): each path that a string value of that file names,
+#     relative to the file's directory or to the kustomization directory.
+# A remote reference (a URL, a git or GitHub reference), a path that does
+# not exist and a path outside the project are left out. A string value
+# that only looks like a path (a name that is also a directory) adds a read
+# too: the scope errs on the side of the check.
+bootstrap::_render_reads() {
+  local _rr_project="${1}" _rr_d _rr_v _rr_p _rr_i=0 _RR_PATH="" _RR_LEX=""
+  local -n _rr_dirs="${2}" _rr_vfs="${3}"
+  local -a _rr_queue=() _RR_CANDS=()
+  local -A _rr_seen=()
+  _SUBMODULES_READ_PATHS=() _SUBMODULES_READ_DIRS=()
+  for _rr_d in "${_rr_dirs[@]+"${_rr_dirs[@]}"}"; do
+    if bootstrap::_read_resolve "${_rr_project}" "${_rr_d}" && [[ -d "${_RR_PATH}" ]]; then
+      _rr_p="${_RR_PATH}"
+      _SUBMODULES_READ_DIRS+=("${_rr_p}")
+      bootstrap::_read_enqueue "${_rr_p}"
+    fi
+  done
+  for _rr_v in "${_rr_vfs[@]+"${_rr_vfs[@]}"}"; do
+    while IFS= read -r _rr_d; do
+      [[ -n "${_rr_d}" ]] || continue
+      if bootstrap::_read_resolve "${_rr_project}" "${_rr_d}"; then
+        _SUBMODULES_READ_PATHS+=("${_RR_PATH}")
+      fi
+    done <<< "${_rr_v}"
+  done
+  while (( _rr_i < ${#_rr_queue[@]} )); do
+    _rr_d="${_rr_queue[_rr_i]}"
+    _rr_i=$(( _rr_i + 1 ))
+    bootstrap::_read_visit "${_rr_d}"
+  done
+  return 0
+}
+
+# bootstrap::_read_resolve <project> <path>
+# Sets _RR_PATH to the physical path of <path> (a relative one is relative
+# to the current directory), cleaned first without a look at the disk:
+# returns 1 when it does not exist or is outside <project>. (The x after
+# each realpath keeps a line feed at the end of a path: a command
+# substitution drops each one.)
+bootstrap::_read_resolve() {
+  local _p
+  _p="$(realpath -s -m -- "${2}" 2>/dev/null && printf x)" || return 1
+  _p="${_p%?x}"
+  _p="$(realpath -e -- "${_p}" 2>/dev/null && printf x)" || return 1
+  _p="${_p%?x}"
+  [[ "${_p}" == "${1}" || "${_p}" == "${1}/"* ]] || return 1
+  _RR_PATH="${_p}"
+}
+
+# bootstrap::_read_enqueue <dir>: a directory to visit, once (the queue of
+# bootstrap::_render_reads, dynamic scoping).
+bootstrap::_read_enqueue() {
+  [[ -z "${_rr_seen["${1}"]:-}" ]] || return 0
+  _rr_seen["${1}"]=1
+  _rr_queue+=("${1}")
+}
+
+# bootstrap::_read_visit <dir>: reads the directory <dir> (physical, inside
+# the project) for bootstrap::_render_reads.
+bootstrap::_read_visit() {
+  local _d="${1}" _kfile="" _name _real _s _c _cfg _p
+  local -a _strs=() _cfgs=()
+  for _name in kustomization.yaml kustomization.yml Kustomization; do
+    if [[ -f "${_d}/${_name}" ]]; then _kfile="${_d}/${_name}"; break; fi
+  done
+  if [[ -z "${_kfile}" ]]; then
+    _SUBMODULES_READ_DIRS+=("${_d}")
+    return 0
+  fi
+  _SUBMODULES_READ_PATHS+=("${_d}")
+  bootstrap::_read_resolve "${_rr_project}" "${_kfile}" || return 0
+  _real="${_RR_PATH}"
+  [[ -f "${_real}" ]] || return 0
+  mapfile -t _strs < <(bootstrap::_yaml_strings "${_real}")
+  for _s in "${_strs[@]+"${_strs[@]}"}"; do
+    bootstrap::_read_add "${_d}" "${_s}"
+  done
+  mapfile -t _cfgs < <(yq -r -N '(.generators, .transformers, .validators) | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(test("\n") | not)' "${_real}" 2>/dev/null)
+  for _s in "${_cfgs[@]+"${_cfgs[@]}"}"; do
+    [[ -n "${_s}" ]] || continue
+    bootstrap::_read_candidates "${_s}"
+    for _c in "${_RR_CANDS[@]+"${_RR_CANDS[@]}"}"; do
+      bootstrap::_read_lexical "${_d}" "${_c}" || continue
+      _cfg="${_RR_LEX}"
+      if bootstrap::_read_resolve "${_rr_project}" "${_cfg}" && [[ -f "${_RR_PATH}" ]]; then
+        bootstrap::_read_config "${_RR_PATH}" "${_cfg%/*}" "${_d}"
+      fi
+    done
+  done
+  return 0
+}
+
+# bootstrap::_read_config <file> <base> <kdir>: the generator configuration
+# <file> (physical): each path that one of its string values names,
+# relative to <base> (the directory of the file as the kustomization names
+# it) or to the kustomization directory <kdir>.
+bootstrap::_read_config() {
+  local _s
+  local -a _strs=()
+  mapfile -t _strs < <(bootstrap::_yaml_strings "${1}")
+  for _s in "${_strs[@]+"${_strs[@]}"}"; do
+    bootstrap::_read_add "${2}" "${_s}"
+    bootstrap::_read_add "${3}" "${_s}"
+  done
+}
+
+# bootstrap::_yaml_strings <file>: prints each string value of <file> on a
+# line (the Go twin: yamlStrings): every scalar with the tag !!str that is
+# not a key of a map, is not empty and has no line break.
+bootstrap::_yaml_strings() {
+  yq -r -N '.. | select(tag == "!!str") | select(test("\n") | not)' "${1}" 2>/dev/null | awk 'length($0) > 0'
+}
+
+# bootstrap::_read_add <base> <value>: the path that the string <value>
+# names, relative to <base> (a directory goes into the queue).
+bootstrap::_read_add() {
+  local _c _l _p
+  bootstrap::_read_candidates "${2}"
+  for _c in "${_RR_CANDS[@]+"${_RR_CANDS[@]}"}"; do
+    if [[ "${_c}" == /* ]]; then _l="${_c}"; else _l="${1}/${_c}"; fi
+    # Most values name no path: no realpath call for them.
+    [[ "${_c}" == *..* || -e "${_l}" || -L "${_l}" ]] || continue
+    bootstrap::_read_lexical "${1}" "${_c}" || continue
+    bootstrap::_read_resolve "${_rr_project}" "${_RR_LEX}" || continue
+    _p="${_RR_PATH}"
+    if [[ -d "${_p}" ]]; then
+      bootstrap::_read_enqueue "${_p}"
+    else
+      _SUBMODULES_READ_PATHS+=("${_p}")
+    fi
+  done
+}
+
+# bootstrap::_read_candidates <value>: sets _RR_CANDS to the paths that a
+# string value can name: the value, and for "key=path" the part after the
+# first "=". A remote reference is not one.
+bootstrap::_read_candidates() {
+  _RR_CANDS=()
+  bootstrap::_read_candidate "${1}"
+  [[ "${1}" != *=* ]] || bootstrap::_read_candidate "${1#*=}"
+}
+
+bootstrap::_read_candidate() {
+  [[ -n "${1}" && "${1}" != *://* && "${1}" != git@* && "${1}" != github.com/* ]] || return 0
+  _RR_CANDS+=("${1}")
+}
+
+# bootstrap::_read_lexical <base> <path>: sets _RR_LEX to <path> relative
+# to <base> (an absolute <path> as it is), cleaned without a look at the
+# disk (link/../x is x next to link, as kustomize reads it).
+bootstrap::_read_lexical() {
+  local _in="${2}"
+  [[ "${_in}" == /* ]] || _in="${1}/${2}"
+  _RR_LEX="$(realpath -s -m -- "${_in}" 2>/dev/null && printf x)" || return 1
+  _RR_LEX="${_RR_LEX%?x}"
 }
 
 # bootstrap::apply <domain> <cluster_yaml> <kubeconfig>
@@ -2843,6 +3094,10 @@ bootstrap::_check_submodules() {
 # bootstrap_select (main::bootstrap, main::provision); unset = a plain apply.
 bootstrap::apply() {
   local domain="${1}" cluster_yaml="${2}" kubeconfig="${3}"
+  # A bootstrap::preflight covers this apply only (an early return
+  # included).
+  local _bs_preflighted="${_BS_SUBMODULES_CHECKED:-0}"
+  _BS_SUBMODULES_CHECKED=0
 
   # The per-domain secrets store, on a real run and a dry run alike (lo
   # provision drives the bootstrap directly, not via `lo build`, so the
@@ -2988,7 +3243,7 @@ bootstrap::apply() {
   [[ "${max_parallel}" =~ ^[0-9]+$ ]] && (( max_parallel >= 1 )) || max_parallel=8
 
   # Parse ALL entries up front into parallel arrays (array index = DAG node).
-  local -a _names=() _dirs=() _inlines=() _envs=() _waits=() _depnames=() _explicit=() _rawkeys=()
+  local -a _names=() _dirs=() _inlines=() _envs=() _waits=() _depnames=() _explicit=() _rawkeys=() _vfiles=()
   local n=0 entry
   for entry in "${bootstrap_entries[@]}"; do
     [[ -n "${entry}" ]] || continue
@@ -3001,6 +3256,7 @@ bootstrap::apply() {
     _names+=("${_nm}"); _dirs+=("${_dr}"); _inlines+=("${_in}")
     _envs+=("${_ev}"); _waits+=("${_wt}"); _depnames+=("${_dp}"); _explicit+=("${_ex}")
     _rawkeys+=("${_ky}")
+    _vfiles+=("$(printf '%s\n' "${_BS_VALUE_FILES[@]+"${_BS_VALUE_FILES[@]}"}")")
     n=$(( n + 1 ))
   done
   (( n > 0 )) || { debug "bootstrap: nothing to apply for ${domain} (kind=${kind})"; return 0; }
@@ -3116,11 +3372,14 @@ bootstrap::apply() {
     bootstrap::_select_only "${bootstrap_select}" || return 1
   fi
 
-  # The submodules of the project (bootstrap::_check_submodules): once,
-  # after the plan is valid, and before the dry run's boundary (which puts a
-  # refusing git first on the render's PATH) and anything that renders or
-  # writes.
-  bootstrap::_check_submodules "${kind}" || return 1
+  # The submodules that the render reads (bootstrap::_check_submodules),
+  # when no bootstrap::preflight checked them before the driver step (a
+  # direct caller of bootstrap::apply): once, after the plan is valid, and
+  # before the dry run's boundary (which puts a refusing git first on the
+  # render's PATH) and anything that renders or writes.
+  if (( ! _bs_preflighted )); then
+    bootstrap::_check_submodules "${kind}" _dirs _vfiles || return 1
+  fi
 
   # The dry run's render boundary (libs/addons: addons::dry_run_boundary):
   # the restricted plugin home, the refusing docker/git/helm, the empty helm

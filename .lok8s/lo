@@ -283,16 +283,19 @@ main::up() {
   local force="${force:-0}"
   # --print-token goes down to kubehz::register_cluster as an argument of
   # provision::dispatch, not through dynamic scope.
-  local open_tilt ci timeout print_token=0
+  local open_tilt ci timeout print_token=0 allow_unpinned_submodules=0
   local -a args=(
     'open-tilt|o:+'  'Open Tilt in a browser (interactive mode only)'
     'ci|:+'          'Headless: build+deploy+wait-ready via `tilt ci`, exit with real status (no TTY/browser)'
     'timeout|t'      'Readiness timeout for --ci (e.g. 300s, 10m); passed to `tilt ci`'
     'force|f:^:+'    'Skip the real-infrastructure confirmation (cloud drivers)'
     'print-token|:+' 'Also print the one-time claim ticket when stdout is not a terminal, or in a CI run (LOK8S_NONINTERACTIVE nonempty, or CI nonempty and not "false"): that output then holds a secret'
+    'allow-unpinned-submodules|:+' 'Bootstrap step: render the submodules of the project as they are on disk when one that the render reads is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)'
     "${args[@]}"
   )
   :args "Starting cluster" "${@}"
+  # The bootstrap step reads it through dynamic scoping (main::provision).
+  local bootstrap_allow_unpinned="${allow_unpinned_submodules}"
 
   _lo_header "${domain}"
 

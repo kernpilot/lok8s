@@ -1,12 +1,13 @@
 package cli
 
-// submodules_test.go: the --allow-unpinned-submodules flag of `lo bootstrap`
-// and `lo provision`, and the [warn] line of `lo build` (the check itself:
-// internal/submodules and internal/bootstrap).
+// submodules_test.go: the --allow-unpinned-submodules flag of `lo bootstrap`,
+// `lo provision` and `lo up`, and the [warn] line of `lo build` (the check
+// itself: internal/submodules and internal/bootstrap).
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/testutil"
 )
@@ -49,10 +51,10 @@ func TestAllowUnpinnedSubmodulesReachesTheEngineOptions(t *testing.T) {
 	}
 }
 
-func TestBootstrapAndProvisionHaveTheFlag(t *testing.T) {
+func TestBootstrapProvisionAndUpHaveTheFlag(t *testing.T) {
 	p := synthProject(t)
 	root := NewRoot(p)
-	for _, name := range []string{"bootstrap", "provision"} {
+	for _, name := range []string{"bootstrap", "provision", "up"} {
 		cmd, _, err := root.Find([]string{name})
 		if err != nil {
 			t.Fatal(err)
@@ -63,52 +65,141 @@ func TestBootstrapAndProvisionHaveTheFlag(t *testing.T) {
 	}
 }
 
-// buildGit answers the git status of the check with out and err.
-type buildGit struct {
-	calls int
-	out   string
-	err   error
-}
-
-func (g *buildGit) Run(_ context.Context, c execx.Cmd) error {
-	g.calls++
-	if c.Stdout != nil {
-		fmt.Fprint(c.Stdout, g.out)
+var (
+	fakeOID = strings.Repeat("a", 40)
+	// libMoved is the status of a project whose submodule lib has another
+	// commit, and of a changed file of the project (which does not count).
+	libMoved = []string{
+		"1 .M N... 100644 100644 100644 " + fakeOID + " " + fakeOID + " kustomization.yaml",
+		"1 .M SC.. 160000 160000 160000 " + fakeOID + " " + fakeOID + " lib",
 	}
-	return g.err
-}
+	libLink = "160000 " + fakeOID + " 0\tlib"
+)
 
-type exitCodeErr int
-
-func (e exitCodeErr) Error() string { return "exit status" }
-func (e exitCodeErr) ExitCode() int { return int(e) }
-
-func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+// gitCheckout makes the project directory of p a git checkout (a .git
+// directory and a .gitmodules file) with an initialised submodule lib, and
+// returns the physical path of the project.
+func gitCheckout(t *testing.T, p *config.Paths) string {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(p.Base)
+	if err != nil {
 		t.Fatal(err)
 	}
-	testutil.WriteFile(t, filepath.Join(dir, ".gitmodules"), "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n")
-	h := strings.Repeat("a", 40)
-	twoOff := "1 .M N... 100644 100644 100644 " + h + " " + h + " kustomization.yaml\n" +
-		"1 .M SC.. 160000 160000 160000 " + h + " " + h + " lib\n" +
-		"1 .M S.MU 160000 160000 160000 " + h + " " + h + " apps/lib2\n"
+	if err := os.MkdirAll(filepath.Join(base, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(base, ".gitmodules"), "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n")
+	testutil.WriteFile(t, filepath.Join(base, "lib", ".git"), "gitdir: x\n")
+	testutil.WriteFile(t, filepath.Join(base, "lib", "values.yaml"), "from_lib: true\n")
+	return base
+}
+
+// answerGit answers the two git calls of the check in each repository: the
+// fields of status and ls for the project base, none for each other
+// directory. It fails every call that is not git.
+func answerGit(base string, status, ls []string) func(c execx.Cmd) error {
+	return func(c execx.Cmd) error {
+		if c.Name != "git" || len(c.Args) < 5 {
+			return errors.New("no exec under test")
+		}
+		var fields []string
+		if c.Args[3] == base {
+			fields = status
+			if c.Args[4] == "ls-files" {
+				fields = ls
+			}
+		}
+		for _, f := range fields {
+			fmt.Fprint(c.Stdout, f+"\x00")
+		}
+		return nil
+	}
+}
+
+// `lo provision` and `lo up` check the submodules that the bootstrap reads
+// before the real-infrastructure gate: without the flag the run stops
+// there with [error] lines; with the flag the lines are [warn] lines and
+// the run goes on to the gate (which refuses non-interactively). The flag
+// must reach the hooks of the real dispatcher.
+func TestProvisionAndUpCheckTheSubmodulesBeforeTheGate(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		git  *buildGit
-		want string
+		argv []string
+		flag bool
 	}{
-		{"two submodules off", &buildGit{out: twoOff},
-			"[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit); apps/lib2 (uncommitted changes, untracked files)\n"},
-		{"a failed git", &buildGit{out: twoOff, err: exitCodeErr(128)},
-			"[warn] lo build: lo cannot check the submodules (git exited 128)\n"},
-		{"all submodules at their pins", &buildGit{out: "? clusters/\n"}, ""},
+		{"provision", []string{"provision", "--domain", "sub.cloud"}, false},
+		{"provision with the flag", []string{"provision", "--domain", "sub.cloud", "--allow-unpinned-submodules"}, true},
+		{"up", []string{"up", "--domain", "sub.cloud"}, false},
+		{"up with the flag", []string{"up", "--domain", "sub.cloud", "--allow-unpinned-submodules"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			p, r, exits := orchestrateProject(t)
+			base := gitCheckout(t, p)
+			testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons", "testcni", "chart.yaml"),
+				"apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: testcni\n")
+			testutil.WriteFile(t, filepath.Join(p.Clusters, "sub.cloud", "cluster.lok8s.yaml"),
+				"kind: KubeOne\nmetadata:\n  name: sub\nspec:\n  kubernetes:\n    version: \"1.31.0\"\n  bootstrap:\n    - testcni: {valueFiles: [../../lib/values.yaml]}\n")
+			r.handler = answerGit(base, libMoved, []string{libLink})
+			_, stderr, err := runLo(t, NewRoot(p), tc.argv...)
+			if tc.flag {
+				for _, want := range []string{
+					"[warn] bootstrap: submodule lib: not at the pinned commit\n",
+					"[warn] bootstrap: lo renders these submodules as they are on disk (--allow-unpinned-submodules)\n",
+					"real infrastructure",
+				} {
+					if !strings.Contains(stderr, want) {
+						t.Errorf("stderr misses %q:\n%s", want, stderr)
+					}
+				}
+				if len(*exits) != 1 || (*exits)[0] != 3 {
+					t.Errorf("exits = %v, want the decline of the gate (3)", *exits)
+				}
+				return
+			}
+			if !errors.Is(err, ErrHandled) || len(*exits) != 0 {
+				t.Errorf("err = %v, exits = %v, want the refusal (handled, no exit)", err, *exits)
+			}
+			for _, want := range []string{
+				"[error] bootstrap: submodule lib: not at the pinned commit\n",
+				"[error] bootstrap: 1 submodule(s) that the render reads are not at the commit that the project pins",
+			} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr misses %q:\n%s", want, stderr)
+				}
+			}
+			if strings.Contains(stderr, "real infrastructure") {
+				t.Errorf("the gate ran after the refusal:\n%s", stderr)
+			}
+		})
+	}
+}
+
+func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
+	p := synthProject(t)
+	base := gitCheckout(t, p)
+	twoOff := append(append([]string{}, libMoved...), "1 M. S... 160000 160000 160000 "+fakeOID+" "+fakeOID+" apps/lib2")
+	for _, tc := range []struct {
+		name   string
+		git    func(c execx.Cmd) error
+		want   string
+		nCalls int
+	}{
+		{"two submodules off", answerGit(base, twoOff, []string{libLink}),
+			"[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit); apps/lib2 (not at the pinned commit)\n", 4},
+		{"a failed git", func(c execx.Cmd) error {
+			fmt.Fprint(c.Stderr, "fatal: not a git repository\n")
+			return exitCodeErr(128)
+		}, "[warn] lo build: lo cannot check the submodules (git exited 128: fatal: not a git repository)\n", 1},
+		{"a failed git with no stderr", func(execx.Cmd) error { return exitCodeErr(128) },
+			"[warn] lo build: lo cannot check the submodules (git exited 128)\n", 1},
+		{"all submodules at their pins", answerGit(base, []string{"? clusters/"}, []string{libLink}), "", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &scriptRunner{handler: tc.git}
 			var stderr bytes.Buffer
-			warnSubmodules(t.Context(), tc.git, dir, &stderr)
-			if stderr.String() != tc.want || tc.git.calls != 1 {
-				t.Errorf("stderr = %q after %d git calls, want %q after 1", stderr.String(), tc.git.calls, tc.want)
+			warnSubmodules(t.Context(), r, p.Base, &stderr)
+			if stderr.String() != tc.want || len(r.calls) != tc.nCalls {
+				t.Errorf("stderr = %q after %d git calls, want %q after %d", stderr.String(), len(r.calls), tc.want, tc.nCalls)
 			}
 		})
 	}
@@ -116,9 +207,28 @@ func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		var stderr bytes.Buffer
-		warnSubmodules(ctx, &buildGit{out: twoOff}, dir, &stderr)
+		warnSubmodules(ctx, &scriptRunner{handler: answerGit(base, twoOff, []string{libLink})}, p.Base, &stderr)
 		if stderr.Len() != 0 {
 			t.Errorf("stderr = %q, want empty", stderr.String())
 		}
 	})
+}
+
+type exitCodeErr int
+
+func (e exitCodeErr) Error() string { return "exit status" }
+func (e exitCodeErr) ExitCode() int { return int(e) }
+
+// runBuild warns with the runner of newRunner, before the render.
+func TestRunBuildWarnsForTheSubmodulesThatAreOff(t *testing.T) {
+	p, r, _ := orchestrateProject(t)
+	t.Setenv("KUBECONFIG", "") // runBuild sets it
+	base := gitCheckout(t, p)
+	r.handler = answerGit(base, libMoved, []string{libLink})
+	var stdout, stderr bytes.Buffer
+	_ = runBuild(t.Context(), p, buildOpts{domainFlag: "nope.dev"}, &stdout, &stderr)
+	want := "lo build: domain nope.dev\n[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: lib (not at the pinned commit)\n"
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr:\n%s\nwant it to hold:\n%s", stderr.String(), want)
+	}
 }

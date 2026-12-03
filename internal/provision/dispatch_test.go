@@ -452,3 +452,62 @@ func TestDispatchBootstrapDryRunSkipsGateAndWriters(t *testing.T) {
 		t.Errorf("a full provision with the dry-run field set must still be gated, got %v", err)
 	}
 }
+
+// The Preflight hook (the check of the bootstrap that needs no cluster)
+// runs after the driver-existence check, and before the gate and the
+// driver: its error stops the dispatch before either. Bash twin:
+// "provision::dispatch runs bootstrap::preflight before the gate".
+func TestDispatchRunsThePreflightBeforeTheGateAndTheDriver(t *testing.T) {
+	log := []string{}
+	d, errBuf := loDispatcher(t, &fakeDriver{log: &log})
+	d.Hooks.Preflight = func(ctx context.Context, domain, yaml string) error {
+		log = append(log, "preflight:"+domain)
+		if !strings.HasSuffix(yaml, filepath.Join("test.lok8s.dev", "cluster.lok8s.yaml")) {
+			t.Errorf("preflight spec = %s", yaml)
+		}
+		return nil
+	}
+	if err := d.Dispatch(t.Context(), "test.lok8s.dev", false); err != nil {
+		t.Fatal(err)
+	}
+	if joined := strings.Join(log, ","); joined != "preflight:test.lok8s.dev,provision:test.lok8s.dev" {
+		t.Errorf("log = %s", joined)
+	}
+
+	// A cloud kind, so that the gate would refuse: the error of the
+	// Preflight comes first, and nothing else runs.
+	testutil.WriteFile(t, filepath.Join(d.Paths.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml"),
+		"kind: KubeOne\nmetadata:\n  name: test-cluster\nspec:\n  kubernetes:\n    version: \"1.31.0\"\n")
+	d.Drivers = func(name string) (driver.Factory, bool) {
+		if name != "kubeone" {
+			return nil, false
+		}
+		return func(deps *driver.Deps) (driver.Driver, error) {
+			log = append(log, "driver made")
+			return &fakeDriver{log: &log}, nil
+		}, true
+	}
+	d.Interactive = func() bool { return false }
+	refused := errors.New("refused")
+	for _, bootstrapOnly := range []bool{false, true} {
+		log = nil
+		d.Hooks.Preflight = func(ctx context.Context, domain, yaml string) error {
+			log = append(log, "preflight")
+			return refused
+		}
+		if err := d.Dispatch(t.Context(), "test.lok8s.dev", bootstrapOnly); !errors.Is(err, refused) {
+			t.Errorf("bootstrapOnly=%v: err = %v, want the error of the Preflight", bootstrapOnly, err)
+		}
+		if joined := strings.Join(log, ","); joined != "preflight" {
+			t.Errorf("bootstrapOnly=%v: log = %s, want the Preflight only", bootstrapOnly, joined)
+		}
+	}
+	refuteContains(t, errBuf.String(), "real infrastructure")
+
+	// An unknown kind stops before the Preflight.
+	log = nil
+	d.Drivers = func(string) (driver.Factory, bool) { return nil, false }
+	if err := d.Dispatch(t.Context(), "test.lok8s.dev", false); err == nil || len(log) != 0 {
+		t.Errorf("unknown kind: err = %v, log = %v, want an error and no Preflight", err, log)
+	}
+}

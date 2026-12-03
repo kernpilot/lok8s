@@ -209,11 +209,11 @@ jobs:
         # The argsh container of "Run unit tests" has no git, so the bats
         # tests tagged `real-git` skip there: git as the oracle of the
         # .gitignore that lo writes into a secrets store (one test), and the
-        # check of the submodules against real git repositories (seven
+        # check of the submodules against real git repositories (eleven
         # tests). This step runs them on the runner, with its git and the
         # bats that the steps above installed. It downloads nothing. The
-        # step fails when git is missing, when the plan is not 1..8 (the
-        # eight tagged tests) or when a test skipped.
+        # step fails when git is missing, when the plan is not 1..12 (the
+        # twelve tagged tests) or when a test skipped.
         run: |
           set -euo pipefail
           export PATH="${GITHUB_WORKSPACE}/.bin:${HOME}/.local/bin:${PATH}"
@@ -222,7 +222,7 @@ jobs:
           log="$(mktemp)"
           bats --filter-tags real-git tests/unit/ | tee "${log}"
           plan="$(head -n 1 "${log}")"
-          if [[ "${plan}" != "1..8" ]]; then echo "::error::the real-git TAP plan is '${plan}', not 1..8"; exit 1; fi
+          if [[ "${plan}" != "1..12" ]]; then echo "::error::the real-git TAP plan is '${plan}', not 1..12"; exit 1; fi
           if grep -q '# skip' "${log}"; then echo "::error::a real-git bats test skipped"; exit 1; fi
 
       - name: CRD drift gate (lo crds check)
