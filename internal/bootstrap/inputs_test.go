@@ -84,7 +84,7 @@ func preflightPasses(t *testing.T, fx submoduleFixture, calls int) {
 // otherCalls is the number of git calls of a check of the fixture that also
 // reads the checkout of otherCheckout or nestedCheckout: two calls on the
 // way up from vendor/lib, two in that checkout and five in vendor/lib.
-const otherCalls = fullCheck + 2 + 2 + 5
+var otherCalls = fullCheck + 2 + 2 + 5
 
 // lo opens a value file as the system does: a ".." after a link goes up from
 // the target of the link. So the check takes the checkout of the file that
