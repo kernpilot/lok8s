@@ -1123,6 +1123,65 @@ if [[ -n "${PARITY_ND_COUNTER:-}" ]]; then
   echo x >> "${PARITY_ND_COUNTER}"
   printf -- '---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: %s-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%s\n' "${name}" "$(wc -l < "${PARITY_ND_COUNTER}" | tr -d ' ')"
 fi
+# The Helm hooks of a chart, as khelm renders them: two hooks of an install
+# or an upgrade (one event in upper case and with spaces), a test Pod, a
+# pre-delete Job, a Namespace with an install event and an object with an
+# event that lo does not know.
+if [[ -n "${PARITY_HOOKS:-}" && "${name}" == cilium ]]; then
+  cat <<'HOOKS'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-pre
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: " Pre-Install ,pre-upgrade"
+    helm.sh/hook-delete-policy: hook-succeeded
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cilium-sa
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: post-upgrade
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cilium-test
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: test
+spec:
+  containers: []
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cilium-pre-delete
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: pre-delete
+spec: {}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cilium-ns
+  annotations:
+    helm.sh/hook: pre-install
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-old
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: crd-install
+HOOKS
+fi
 SH
 parity::stub "${PROJ}" kubectl <<'SH'
 #!/usr/bin/env bash
@@ -1132,12 +1191,35 @@ parity::stub "${PROJ}" kubectl <<'SH'
 # managers answers PARITY_CSA_READ (the first read of a side) and
 # PARITY_CSA_AFTER (a later one), or nothing (no live object); with
 # PARITY_CSA_FAIL it fails as a forbidden read does. With PARITY_CSA_APPLY
-# an apply works (the real-run cases of the check).
+# an apply works (the real-run cases of the check). The read of the live
+# copies of the Helm hooks answers PARITY_HOOK_READ, or nothing; it fails
+# with PARITY_HOOK_READ_FAIL, and fails for a missing CRD only with
+# PARITY_HOOK_READ_RACE. A delete works only with PARITY_HOOK_DELETE, and
+# fails with PARITY_HOOK_DELETE_FAIL. With PARITY_STDIN_LOG, the stdin of
+# the hook read, the delete, the diff and the apply of the entry is logged
+# byte for byte (the hook read and the delete with their KUBERC).
 echo "kubectl $*" >> "${PARITY_KUBECTL_LOG}"
 # Only a `-f -` call carries a manifest: never read stdin otherwise (a stub
 # that always reads hangs on a terminal or an open pipe).
 manifest=""
-[[ " $* " != *" -f - "* ]] || manifest="$(cat)"
+if [[ " $* " == *" -f - "* && -n "${PARITY_STDIN_LOG:-}" ]]; then
+  stdin_copy="$(mktemp)"
+  cat > "${stdin_copy}"
+  manifest="$(cat "${stdin_copy}")"
+  case " $* " in
+    *" -o go-template="*|*" delete -f - "*)
+      printf '== %s KUBERC=%s\n' "${3:-}" "${KUBERC:-<unset>}" >> "${PARITY_STDIN_LOG}"
+      cat "${stdin_copy}" >> "${PARITY_STDIN_LOG}"
+      printf '== end\n' >> "${PARITY_STDIN_LOG}" ;;
+    *" diff "*|*" apply --server-side --force-conflicts -f - ")
+      printf '== %s\n' "${3:-}" >> "${PARITY_STDIN_LOG}"
+      cat "${stdin_copy}" >> "${PARITY_STDIN_LOG}"
+      printf '== end\n' >> "${PARITY_STDIN_LOG}" ;;
+  esac
+  rm -f "${stdin_copy}"
+elif [[ " $* " == *" -f - "* ]]; then
+  manifest="$(cat)"
+fi
 case " $* " in
   *" get -f - "*" --show-managed-fields "*)
     if [[ -n "${PARITY_CSA_FAIL:-}" ]]; then
@@ -1150,6 +1232,26 @@ case " $* " in
       cat "${PARITY_CSA_READ}"
     fi
     exit 0 ;;
+  *" get -f - --ignore-not-found -o go-template="*)
+    if [[ -n "${PARITY_HOOK_READ_FAIL:-}" ]]; then
+      echo "Error from server (Forbidden): configmaps is forbidden: HOOK-STDERR-CANARY" >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_READ_RACE:-}" ]]; then
+      echo 'error: resource mapping not found for name: "x" namespace: "" from "STDIN": no matches for kind "X" in version "example.com/v1"' >&2
+      exit 1
+    fi
+    [[ -z "${PARITY_HOOK_READ:-}" ]] || cat "${PARITY_HOOK_READ}"
+    exit 0 ;;
+  *" delete -f - "*)
+    if [[ -n "${PARITY_HOOK_DELETE_FAIL:-}" ]]; then
+      echo "error: HOOK-STDERR-CANARY" >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_DELETE:-}" ]]; then
+      echo 'configmap "cilium-pre" deleted'
+      exit 0
+    fi ;;
   *" apply "*)
     if [[ -n "${PARITY_CSA_APPLY:-}" ]]; then
       echo "configmap/cilium serverside-applied"
@@ -1352,6 +1454,131 @@ for side in bash go; do
   tls_absent "${side}: nothing is left to apply" "${WORK}/kubectl.${side}.log" " apply --server-side --force-conflicts -f -$"
 done
 PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read" dry_expect_rc 0 bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+
+# ── lo bootstrap: the Helm hooks ─────────────────────────────────────────────
+# The render of the cilium entry carries Helm hooks (PARITY_HOOKS, see the
+# stub kustomize). A dry run reads and deletes nothing: it diffs the render
+# without the two hooks of an install or an upgrade and without the test
+# Pod and the pre-delete Job, and counts them on the line of the entry. The
+# real run reads the live copies of the two hooks (KUBERC=off), deletes the
+# copy that has the annotation helm.sh/hook before the apply, names the copy
+# without it, and applies the render without the test Pod and the pre-delete
+# Job. A Namespace hook and a hook with an event that lo does not know are
+# applied in place, each with a [warn] line. A read or a delete that fails
+# fails the entry before its apply (rc 1), and lo never prints the kubectl
+# message. The stub kubectl logs the stdin of the calls (PARITY_STDIN_LOG):
+# both sides must send the same bytes.
+printf 'H\tv1\tConfigMap\tkube-system\tcilium-pre\thook\nH\tv1\tServiceAccount\tkube-system\tcilium-sa\t\n' > "${WORK}/hook.read"
+export PARITY_HOOKS=1 PARITY_STDIN_LOG="${WORK}/stdin.log"
+hook_pre() { dry_pre; rm -f "${WORK}/stdin.log"; }
+hook_post() {  # <impl>: dry_post, and the stdin log per side (normalized)
+  dry_post "${1}"
+  if [[ -f "${WORK}/stdin.log" ]]; then
+    sed -E "s|${PROJ}|PROJ|g" "${WORK}/stdin.log" > "${WORK}/stdin.${1}.log"
+    rm -f "${WORK}/stdin.log"
+  else
+    : > "${WORK}/stdin.${1}.log"
+  fi
+}
+hook_check() { PARITY_PRE_EACH=hook_pre PARITY_POST_EACH=hook_post check "$@"; }
+hook_expect_rc() { PARITY_PRE_EACH=hook_pre expect_rc "$@"; }
+hook_both() {  # <side>: stdout and stderr of the side in one file (a real run prints the lines of an entry on stdout)
+  cat "${WORK}/${1}.out" "${WORK}/${1}.err" > "${WORK}/${1}.both"
+}
+hook_block() {  # <side> <header>: the stdin of one call, from the stdin log of the side
+  HOOK_HEADER="${2}" awk 'BEGIN { h = ENVIRON["HOOK_HEADER"] }
+      $0 == h { on = 1; next }
+      on && $0 == "== end" { exit }
+      on' "${WORK}/stdin.${1}.log" > "${WORK}/block.${1}"
+}
+hook_kept='[warn] bootstrap: cilium: Helm hook Namespace cilium-ns: lo never deletes an object of this kind, so it applies the object in place'
+hook_unknown='[warn] bootstrap: cilium: Helm hook ConfigMap kube-system/cilium-old: lo does not know its event, so it applies the object as an object without a hook'
+hook_entry_apply=' apply --server-side --force-conflicts -f -$'
+# The dry run.
+hook_check - bootstrap --domain dry.dev --dry-run --only cilium
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the dry run with Helm hooks" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the dry run with Helm hooks" || failures=$((failures + 1))
+hook_expect_rc 0 bootstrap --domain dry.dev --dry-run --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  tls_pin    "${side}: the dry run counts the Helm hooks" "${WORK}/${side}.out" "^bootstrap dry-run: cilium: unchanged \(Helm hooks: 2 re-created, 2 left out\)$"
+  csa_pin    "${side}: the dry run names the Namespace hook" "${WORK}/${side}.both" "${hook_kept}"
+  csa_pin    "${side}: the dry run names the unknown event" "${WORK}/${side}.both" "${hook_unknown}"
+  tls_absent "${side}: the dry run reads no live copy" "${WORK}/kubectl.${side}.log" " -o go-template="
+  tls_absent "${side}: the dry run deletes nothing" "${WORK}/kubectl.${side}.log" " delete "
+  hook_block "${side}" "== diff"
+  tls_pin    "${side}: the diff has the Namespace hook" "${WORK}/block.${side}" "^  name: cilium-ns$"
+  tls_pin    "${side}: the diff has the hook of an unknown event" "${WORK}/block.${side}" "^  name: cilium-old$"
+  tls_absent "${side}: the diff has no hook that the real run creates again or leaves out" "${WORK}/block.${side}" "^  name: cilium-(pre|sa|test|pre-delete)$"
+done
+# The real run: a live hook copy and a live object without the annotation.
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the real run with Helm hooks" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with Helm hooks" || failures=$((failures + 1))
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin "${side}: the real run counts the Helm hooks" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 2 re-created, 2 left out"
+  csa_pin "${side}: the real run names the Namespace hook" "${WORK}/${side}.both" "${hook_kept}"
+  csa_pin "${side}: the real run names the unknown event" "${WORK}/${side}.both" "${hook_unknown}"
+  csa_pin "${side}: the live object without the annotation stays" "${WORK}/${side}.both" '[warn] bootstrap: cilium: ServiceAccount kube-system/cilium-sa: the live object is not a Helm hook, so lo does not delete it before the apply'
+  tls_pin "${side}: the read of the live copies" "${WORK}/kubectl.${side}.log" '^kubectl --kubeconfig PROJ/\.kubeconfig/dryc\.yaml get -f - --ignore-not-found -o go-template=\{\{define "o"\}\}'
+  tls_pin "${side}: the delete of the live copy" "${WORK}/kubectl.${side}.log" "^kubectl --kubeconfig PROJ/\.kubeconfig/dryc\.yaml delete -f - --ignore-not-found --wait --timeout=120s$"
+  if HOOK_APPLY="${hook_entry_apply}" awk 'BEGIN { p = ENVIRON["HOOK_APPLY"] }
+      / delete -f - / && !d { d = NR }
+      $0 ~ p && !a { a = NR }
+      END { exit !(d && a && d < a) }' "${WORK}/kubectl.${side}.log"; then
+    echo "ok: ${side}: the delete comes before the apply of the entry"
+  else
+    fail "${side}: the delete does not come before the apply of the entry"
+  fi
+  hook_block "${side}" "== get KUBERC=off"
+  tls_pin    "${side}: the read gets the first hook" "${WORK}/block.${side}" "^  name: cilium-pre$"
+  tls_pin    "${side}: the read gets the second hook" "${WORK}/block.${side}" "^  name: cilium-sa$"
+  tls_absent "${side}: the read gets only these hooks" "${WORK}/block.${side}" "^  name: cilium(-ns|-old|-test|-pre-delete)?$"
+  hook_block "${side}" "== delete KUBERC=off"
+  printf '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cilium-pre","namespace":"kube-system"}}\n' > "${WORK}/delete.want"
+  if cmp -s "${WORK}/delete.want" "${WORK}/block.${side}"; then echo "ok: ${side}: the delete gets the live hook copy only"; else
+    fail "${side}: the stdin of the delete is not the live hook copy:"; sed 's/^/  /' "${WORK}/block.${side}" | head -10
+  fi
+  hook_block "${side}" "== apply"
+  tls_pin    "${side}: the apply has the first hook that lo creates again" "${WORK}/block.${side}" "^  name: cilium-pre$"
+  tls_pin    "${side}: the apply has the second hook that lo creates again" "${WORK}/block.${side}" "^  name: cilium-sa$"
+  tls_pin    "${side}: the apply has the Namespace hook" "${WORK}/block.${side}" "^  name: cilium-ns$"
+  tls_absent "${side}: the apply leaves out the test and the pre-delete hooks" "${WORK}/block.${side}" "^  name: cilium-(test|pre-delete)$"
+done
+# No live copy: no delete.
+PARITY_CSA_APPLY=1 hook_check - bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  tls_absent "${side}: no live copy, no delete" "${WORK}/kubectl.${side}.log" " delete "
+  tls_pin    "${side}: no live copy, the entry is applied" "${WORK}/kubectl.${side}.log" "${hook_entry_apply}"
+done
+# The read fails only for a missing CRD: the entry goes on, with no delete.
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ_RACE=1 hook_check - bootstrap --domain dry.dev --only cilium
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ_RACE=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  tls_absent "${side}: a missing CRD, no delete" "${WORK}/kubectl.${side}.log" " delete "
+  tls_pin    "${side}: a missing CRD, the entry is applied" "${WORK}/kubectl.${side}.log" "${hook_entry_apply}"
+done
+# The read fails: the entry fails before its apply.
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ_FAIL=1 hook_check - bootstrap --domain dry.dev --only cilium
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ_FAIL=1 hook_expect_rc 1 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: a failed read fails the entry" "${WORK}/${side}.both" "[error] bootstrap: cilium: lo cannot read the live copies of the Helm hooks (kubectl get exited 1), so it does not apply the entry"
+  tls_absent "${side}: no kubectl message of the read" "${WORK}/${side}.both" "HOOK-STDERR-CANARY"
+  tls_absent "${side}: a failed read, no apply of the entry" "${WORK}/kubectl.${side}.log" "${hook_entry_apply}"
+done
+# The delete fails: the entry fails before its apply.
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE_FAIL=1 hook_check - bootstrap --domain dry.dev --only cilium
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE_FAIL=1 hook_expect_rc 1 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: a failed delete fails the entry" "${WORK}/${side}.both" "[error] bootstrap: cilium: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry"
+  tls_absent "${side}: no kubectl message of the delete" "${WORK}/${side}.both" "HOOK-STDERR-CANARY"
+  tls_absent "${side}: a failed delete, no apply of the entry" "${WORK}/kubectl.${side}.log" "${hook_entry_apply}"
+done
+unset PARITY_HOOKS PARITY_STDIN_LOG
 
 # ── Review round 3: the in-place dry run ─────────────────────────────────────
 # A dry run renders IN PLACE, exactly as a real run does. The project now

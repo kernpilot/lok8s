@@ -48,6 +48,9 @@ them), `(client-side owned: N)` when a client-side writer (for example a
 entry: the apply takes these fields over and removes the ones that the
 entry does not set and no other manager owns (`--skip-client-side-owned`
 leaves these objects out; see [Deployment](./deployment.md)),
+`(Helm hooks: N re-created, M left out)` when the entry has Helm hooks
+that the real run creates again or leaves out (see [Helm
+hooks](#helm-hooks)),
 `(non-repeatable)` when the render generated or updated secret
 material that the store does not hold, or read such material that an
 earlier entry of the run generated, and `(partial: KRM function skipped)`
@@ -105,6 +108,45 @@ the rendered manifests and diffs, Secrets in plaintext (mode 0700).
 description, with the table of what a dry run refuses and what it does not
 prevent, is in [Deployment](deployment.md#preview-first-dry-run). Every flag
 here also exists on `lo provision --bootstrap`.
+
+### Helm hooks
+
+A chart can hold Helm hooks: objects with the annotation `helm.sh/hook`.
+khelm puts them into the render, next to the other objects of the chart.
+Helm creates a hook only at its events, but a server-side apply has no
+events. lo reads the events of each hook (a list separated by commas, each
+event trimmed and in lower case, as Helm reads it):
+
+- An event of an install or an upgrade (`pre-install`, `post-install`,
+  `pre-upgrade`, `post-upgrade`): lo creates the hook again at each apply,
+  whatever its `helm.sh/hook-delete-policy`. Before the apply, lo reads the
+  live copies and deletes each copy that has the annotation
+  `helm.sh/hook`. Thus a hook Job runs again at each bootstrap, as at a
+  `helm upgrade`. A live object with the same name and without the
+  annotation stays, and a `[warn]` line names it.
+- Only events of a test, a delete or a rollback (`test`, `test-success`,
+  `test-failure`, `pre-delete`, `post-delete`, `pre-rollback`,
+  `post-rollback`): lo leaves the hook out of the apply. lo never runs these
+  events, so a `pre-delete` Job does not run at a bootstrap.
+- An event that lo does not know (for example `crd-install` of Helm 2): lo
+  applies the object as an object without a hook, with a `[warn]` line.
+
+lo never deletes a CustomResourceDefinition, a Namespace, a
+PersistentVolumeClaim or a PersistentVolume. A hook of such a kind is
+applied in place, with a `[warn]` line. A hook ServiceAccount is deleted
+too: a pod that runs with it can get 401 answers from the API server until
+the kubelet renews its token. If the read or the delete of the live copies
+fails, the entry fails before its apply, and lo does not show the kubectl
+message. A read that fails only because a CRD is missing is not a failure:
+no object of that kind can be live yet.
+
+lo does not keep the order of the hooks. It ignores
+`helm.sh/hook-weight` and applies the hooks together with the other
+objects of the entry. For an entry with such hooks, a real run prints
+`bootstrap: <entry>: Helm hooks: N re-created, M left out`. A dry run reads
+and deletes nothing: it diffs the entry without these hooks and adds the
+same counts to the line of the entry. For an entry without hooks, lo reads
+nothing more and prints no line.
 
 ## Addon resolution
 

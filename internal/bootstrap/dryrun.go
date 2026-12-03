@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -140,6 +141,10 @@ type dryResult struct {
 	// out of the diff.
 	clientSide int
 	leftOut    bool
+	// hooksRecreated and hooksLeftOut count the Helm hooks that the real
+	// run creates again and leaves out (helmhooks.go): the dry run diffs
+	// the render without them.
+	hooksRecreated, hooksLeftOut int
 }
 
 // Inconclusive reasons.
@@ -345,7 +350,9 @@ func (e *Engine) runDryRun(ctx context.Context, nodes []*node, base Job, restore
 // marks: `(non-deterministic: N)` (objects regenerated on every apply,
 // listed on their own lines), `(client-side owned: N)` or `(client-side
 // owned, left out: N)` (live objects whose fields a client-side writer
-// owns, named on [warn] lines), `(non-repeatable)` (the render generated
+// owns, named on [warn] lines), `(Helm hooks: N re-created, M left out)`
+// (the hooks that the diff leaves out, helmhooks.go), `(non-repeatable)`
+// (the render generated
 // secret material), `(partial: KRM function skipped)` or `(partial: a
 // reference outside the project was not inspected)`.
 func (r dryResult) render(s ui.Style) string {
@@ -376,6 +383,9 @@ func (r dryResult) render(s ui.Style) string {
 		word += fmt.Sprintf(" (client-side owned, left out: %d)", r.clientSide)
 	case r.clientSide > 0:
 		word += fmt.Sprintf(" (client-side owned: %d)", r.clientSide)
+	}
+	if r.hooksRecreated+r.hooksLeftOut > 0 {
+		word += fmt.Sprintf(" (Helm hooks: %d re-created, %d left out)", r.hooksRecreated, r.hooksLeftOut)
 	}
 	if r.nonRepeatable {
 		word += " (non-repeatable)"
@@ -408,6 +418,10 @@ func (r dryResult) render(s ui.Style) string {
 // does not show what the apply drops of these fields, so the entry counts
 // as "differs" when the diff finds no change. --skip-client-side-owned
 // diffs without these objects, as the real run applies without them.
+//
+// The diff leaves out the Helm hooks that the real run creates again or
+// leaves out (helmhooks.go), and the line of the entry counts them. A hook
+// that the real run creates again alone does not make the entry differ.
 func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult {
 	stderr := e.stderr()
 	if reason, skip := e.skipReason(job); skip {
@@ -471,6 +485,21 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 		}
 		without = append(without, "its non-deterministic objects")
 	}
+	// The Helm hooks (helmhooks.go): the real run creates some of them
+	// again and leaves the others out, so the diff leaves both out. The dry
+	// run reads and deletes nothing.
+	plan, ok := planHooks(stderr, job.Name, rendered)
+	if !ok {
+		return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
+	}
+	if drop := append(slices.Clone(plan.recreate), plan.leftOut...); len(drop) > 0 {
+		if diffInput, err = withoutObjects(diffInput, drop); err != nil {
+			// The error of the YAML decoder can quote a value: fixed text.
+			ui.ErrorTo(stderr, "bootstrap: %s: cannot take the Helm hooks out of the diff input", job.Name)
+			return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
+		}
+		without = append(without, "its Helm hooks")
+	}
 	// The check of the field managers reads the cluster: not with
 	// --no-diff, and not for an input with no object.
 	var csa csaCheck
@@ -494,6 +523,7 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 		res.status = dryDiffers
 	}
 	res.clientSide, res.leftOut = len(csa.objects)+csa.leftOut, csa.leftOut > 0
+	res.hooksRecreated, res.hooksLeftOut = len(plan.recreate), len(plan.leftOut)
 	res.nonRepeatable, res.partial, res.nondeterministic = nonRepeatable, partial, nondeterministic
 	return res
 }
@@ -645,17 +675,30 @@ func nondeterministicObjects(first, second string) ([]string, error) {
 // withoutObjects is the rendered stream without the named objects (what
 // --ignore-nondeterministic diffs). Empty when nothing is left.
 func withoutObjects(stream string, drop []string) (string, error) {
-	skip := map[string]bool{}
-	for _, l := range drop {
-		skip[l] = true
+	return filterObjects(stream, drop, false)
+}
+
+// onlyObjects is the rendered stream with the named objects only (the
+// Helm hooks that lo reads; bash: bootstrap::_only_labels). Empty when
+// none is there.
+func onlyObjects(stream string, keep []string) (string, error) {
+	return filterObjects(stream, keep, true)
+}
+
+// filterObjects keeps the objects of the stream whose label is in labels
+// (keep), or the other objects (!keep), in the order of the stream.
+func filterObjects(stream string, labels []string, keep bool) (string, error) {
+	named := map[string]bool{}
+	for _, l := range labels {
+		named[l] = true
 	}
-	labels, _, docs, err := splitObjects(stream)
+	order, _, docs, err := splitObjects(stream)
 	if err != nil {
 		return "", err
 	}
 	var parts []string
-	for _, l := range labels {
-		if skip[l] {
+	for _, l := range order {
+		if named[l] != keep {
 			continue
 		}
 		raw, err := marshalYAML(docs[l])
