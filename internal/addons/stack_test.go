@@ -111,6 +111,21 @@ func TestRenderMergesAListedOwnFileOnceAtItsListedPlace(t *testing.T) {
 			tc.setup(t, root, dir)
 			_, merged, _ := stagedFiles(t, dir, "")
 			wantMerged(t, merged, map[string]string{"key": "override", "only_own": "own"})
+			// The layers themselves: the own file is not in the stack a
+			// second time, also not where it would merge to the same result.
+			layers, err := ValueStack(dir, OwnValueFiles(dir, "lo", ""))
+			if err != nil {
+				t.Fatalf("ValueStack: %v", err)
+			}
+			want := []string{dir + "/" + tc.listed, dir + "/override.yaml"}
+			if len(layers) != len(want) {
+				t.Fatalf("the stack = %+v, want the files %v, each once", layers, want)
+			}
+			for i, l := range layers {
+				if l.File != want[i] || l.Values != nil {
+					t.Errorf("layer %d = %+v, want the file %s", i, l, want[i])
+				}
+			}
 		})
 	}
 }
@@ -222,6 +237,24 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 			"CHART values: must be a map (got str)"},
 		{"chart.yaml does not parse", "valueFiles: [broken\n",
 			"failed to read CHART"},
+		{"two documents", "kind: ChartRenderer\n---\nkind: Other\n",
+			"CHART holds more than one YAML document (lo stacks a chart.yaml with one document only)"},
+		{"a document start at the end", "valueFiles:\n  - listed.yaml\n---\n",
+			"CHART holds more than one YAML document (lo stacks a chart.yaml with one document only)"},
+		{"a merge key", "<<: {valueFiles: [listed.yaml]}\n",
+			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+		{"a merge key in the values map", "values:\n  <<: {a: 1}\n",
+			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+		{"an anchor and an alias", "valueFiles: &v [listed.yaml]\nother: *v\n",
+			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+		{"an anchor alone", "metadata: &m {name: app}\n",
+			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+		{"a line break in a path", "valueFiles:\n  - \"a\\nb\"\n",
+			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
+		{"a control character after an empty element", "valueFiles:\n  - \"\"\n  - \"a\\tb\"\n",
+			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
+		{"a C1 control character in a path", "valueFiles:\n  - \"a\\u0085b\"\n",
+			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "addons", "app")
@@ -239,6 +272,24 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 				t.Errorf("ValueStack error = %v (stack %+v), want %q", err, layers, want)
 			}
 		})
+	}
+}
+
+// A quoted "<<" is a plain string key, not a merge key: lo stacks such a
+// chart.yaml. A path with a character above the control characters (an
+// accented letter, a no-break space) is a plain path too.
+func TestValueStackTakesAQuotedMergeKeyNameAndAPlainNonASCIIPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "addons", "app")
+	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"),
+		"kind: ChartRenderer\n\"<<\": a string key\nvalueFiles:\n  - \"caf\\u00e9\\u00a0listed.yaml\"\n")
+	listed := filepath.Join(dir, "caf\u00e9\u00a0listed.yaml")
+	testutil.WriteFile(t, listed, "only_listed: listed\n")
+	layers, err := ValueStack(dir, nil)
+	if err != nil {
+		t.Fatalf("ValueStack: %v", err)
+	}
+	if len(layers) != 1 || layers[0].File != listed {
+		t.Errorf("the stack = %+v, want the listed file %s", layers, listed)
 	}
 }
 

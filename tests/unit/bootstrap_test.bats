@@ -7670,7 +7670,27 @@ _no_temp_left() {
     assert_success
     _merged_is key override || { echo "listed: ${listed}"; return 1; }
     _merged_is only_own own
+    # The layers themselves: the own file is not in the stack a second
+    # time, also not where it would merge to the same result.
+    addons::_own_value_files "${dir}" lo ""
+    addons::_value_stack "${dir}" "${BATS_TEST_TMPDIR}/chart-values" "${_ADDONS_OWN[@]}"
+    [[ "${#_ADDONS_STACK[@]}" == 2 && "${_ADDONS_STACK[0]}" == "${dir}/${listed}" && "${_ADDONS_STACK[1]}" == "${dir}/override.yaml" ]] \
+      || { echo "listed: ${listed}"; declare -p _ADDONS_STACK; return 1; }
   done
+}
+
+# A quoted "<<" is a plain string key, not a merge key: lo stacks such a
+# chart.yaml. A path with a character above the control characters (an
+# accented letter, a no-break space) is a plain path too. The Go twin is
+# TestValueStackTakesAQuotedMergeKeyNameAndAPlainNonASCIIPath.
+@test "addons::_value_stack takes a quoted merge key name and a plain non-ASCII path" {
+  local dir="${PATH_LOK8S}/addons/app" listed
+  mkdir -p "${dir}"
+  listed="${dir}/caf"$'\xc3\xa9\xc2\xa0'"listed.yaml"
+  printf 'kind: ChartRenderer\n"<<": a string key\nvalueFiles:\n  - "caf\\u00e9\\u00a0listed.yaml"\n' > "${dir}/chart.yaml"
+  printf 'only_listed: listed\n' > "${listed}"
+  addons::_value_stack "${dir}" "${BATS_TEST_TMPDIR}/chart-values"
+  [[ "${#_ADDONS_STACK[@]}" == 1 && "${_ADDONS_STACK[0]}" == "${listed}" ]] || { declare -p _ADDONS_STACK; return 1; }
 }
 
 @test "addons::render stacks an absolute listed file and a listed file with a colon in its name" {
@@ -7768,6 +7788,15 @@ _no_temp_left() {
     'values:\n  - a\n'
     'values: text\n'
     'valueFiles: [broken\n'
+    'kind: ChartRenderer\n---\nkind: Other\n'
+    'valueFiles:\n  - listed.yaml\n---\n'
+    '<<: {valueFiles: [listed.yaml]}\n'
+    'values:\n  <<: {a: 1}\n'
+    'valueFiles: &v [listed.yaml]\nother: *v\n'
+    'metadata: &m {name: app}\n'
+    'valueFiles:\n  - "a\\nb"\n'
+    'valueFiles:\n  - ""\n  - "a\\tb"\n'
+    'valueFiles:\n  - "a\\u0085b"\n'
   )
   local -a wants=(
     "${chart} valueFiles: must be a list of file paths (got str)"
@@ -7784,6 +7813,15 @@ _no_temp_left() {
     "${chart} values: must be a map (got seq)"
     "${chart} values: must be a map (got str)"
     "failed to read ${chart}"
+    "${chart} holds more than one YAML document (lo stacks a chart.yaml with one document only)"
+    "${chart} holds more than one YAML document (lo stacks a chart.yaml with one document only)"
+    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
+    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
+    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
+    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
+    "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
+    "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
+    "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
   )
   export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
   mkdir -p "${TMPDIR}"

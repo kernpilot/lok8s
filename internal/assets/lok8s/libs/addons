@@ -965,19 +965,41 @@ addons::_own_value_files() {
 #      check is for the same file (-ef), so another spelling of the path or a
 #      link to the file counts too.
 # With no chart.yaml, the stack is the own files. Prints the error and
-# returns 1 when chart.yaml holds what lo cannot stack: a valueFiles that is
-# not a list, an element that is not a string or that is empty, a URL
-# (<scheme>://; a path with a colon and no :// in it is a plain path), a
-# file that is not there or that is not a regular file, a values: that is
-# not a map.
+# returns 1 when chart.yaml holds what lo cannot stack: more than one YAML
+# document, a YAML anchor, alias or merge key (<<) anywhere in the document,
+# a valueFiles that is not a list, an element that is not a string, that
+# holds a control character or that is empty, a URL (<scheme>://; a path
+# with a colon and no :// in it is a plain path), a file that is not there
+# or that is not a regular file, a values: that is not a map. lo does not
+# model what khelm makes of a second document or of a merge key: it refuses
+# them. The loop below reads one line for each element, so a line break in
+# a path would make two paths: lo refuses each control character first.
 addons::_value_stack() {
-  local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen
+  local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen _n
   shift 2
   local -a _listed=()
   _ADDONS_STACK=()
   if [[ ! -e "${_chart}" ]]; then
     _ADDONS_STACK=("$@")
     return 0
+  fi
+  # yq counts an empty file as one document, Go as none: both are "not more
+  # than one" (yqsem.LoadDocs).
+  if ! _n="$(yq eval-all '[.] | length' "${_chart}" 2>/dev/null)"; then
+    error "addons::render: failed to read ${_chart}"
+    return 1
+  fi
+  if [[ "${_n}" != 0 && "${_n}" != 1 ]]; then
+    error "addons::render: ${_chart} holds more than one YAML document (lo stacks a chart.yaml with one document only)"
+    return 1
+  fi
+  if ! _n="$(yq '[... | select(kind == "alias" or anchor != "" or tag == "!!merge")] | length' "${_chart}" 2>/dev/null)"; then
+    error "addons::render: failed to read ${_chart}"
+    return 1
+  fi
+  if [[ "${_n}" != 0 ]]; then
+    error "addons::render: ${_chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
+    return 1
   fi
   if ! _tag="$(yq -r '.valueFiles | tag' "${_chart}" 2>/dev/null)"; then
     error "addons::render: failed to read ${_chart}"
@@ -992,6 +1014,12 @@ addons::_value_stack() {
       || { error "addons::render: failed to read ${_chart}"; return 1; }
     if [[ -n "${_bad}" ]]; then
       error "addons::render: ${_chart} valueFiles: each element must be a file path string (got ${_bad#!!})"
+      return 1
+    fi
+    _n="$(yq '[.valueFiles[] | select(test("[\x00-\x1f\x7f-\x9f]"))] | length' "${_chart}")" \
+      || { error "addons::render: failed to read ${_chart}"; return 1; }
+    if [[ "${_n}" != 0 ]]; then
+      error "addons::render: ${_chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
       return 1
     fi
     while IFS= read -r _vf; do

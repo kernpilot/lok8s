@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -68,6 +69,10 @@ type ValueLayer struct {
 // :// in it (a:b.yaml) is a plain path.
 var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
+// controlChar matches a control character: U+0000 to U+001F and U+007F to
+// U+009F (bash: the same class in a yq test()).
+var controlChar = regexp.MustCompile(`[\x00-\x1f\x7f-\x9f]`)
+
 // ValueStack returns the value stack of the chart addon in addonDir under
 // the inline values of the entry, lowest layer first:
 //
@@ -83,29 +88,38 @@ var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 //     a link to the file counts too.
 //
 // With no chart.yaml, the stack is own. The error names chart.yaml and what
-// lo cannot stack: a valueFiles that is not a list, an element that is not
-// a string or that is empty, a URL, a file that is not there or that is not
-// a regular file, a values: that is not a map. The render prints it after
-// "addons::render: ".
+// lo cannot stack: more than one YAML document, a YAML anchor, alias or
+// merge key (<<) anywhere in the document, a valueFiles that is not a list,
+// an element that is not a string, that holds a control character or that
+// is empty, a URL, a file that is not there or that is not a regular file,
+// a values: that is not a map. lo does not model what khelm makes of a
+// second document or of a merge key: it refuses them. The render prints
+// the error after "addons::render: ".
 func ValueStack(addonDir string, own []string) ([]ValueLayer, error) {
 	chart := addonDir + "/chart.yaml"
-	raw, err := os.ReadFile(chart)
+	docs, err := yqsem.LoadDocs(chart)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fileLayers(own), nil
-	}
-	var root yaml.Node
-	if err == nil {
-		err = yaml.Unmarshal(raw, &root)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s", chart)
 	}
-	listed, err := listedValueFiles(chart, addonDir, yqsem.MapGet(&root, "valueFiles"))
+	if len(docs) > 1 {
+		return nil, fmt.Errorf("%s holds more than one YAML document (lo stacks a chart.yaml with one document only)", chart)
+	}
+	var root *yaml.Node
+	if len(docs) == 1 {
+		root = docs[0]
+	}
+	if usesAnchors(root) {
+		return nil, fmt.Errorf("%s holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)", chart)
+	}
+	listed, err := listedValueFiles(chart, addonDir, yqsem.MapGet(root, "valueFiles"))
 	if err != nil {
 		return nil, err
 	}
 	layers := fileLayers(listed)
-	switch values := yqsem.MapGet(&root, "values"); tagOf(values) {
+	switch values := yqsem.MapGet(root, "values"); tagOf(values) {
 	case "!!null":
 	case "!!map":
 		layers = append(layers, ValueLayer{Values: values})
@@ -122,8 +136,10 @@ func ValueStack(addonDir string, own []string) ([]ValueLayer, error) {
 
 // listedValueFiles checks the valueFiles of chart.yaml (vf) and returns each
 // one resolved against addonDir. The checks and their order are the ones of
-// the valueFiles of an entry (bootstrapspec), plus the URL check and the
-// check for a regular file.
+// the valueFiles of an entry (bootstrapspec), plus the control character
+// check, the URL check and the check for a regular file. The bash twin
+// reads the list one line for each element, so a line break in a path
+// would make two paths there: lo refuses each control character.
 func listedValueFiles(chart, addonDir string, vf *yaml.Node) ([]string, error) {
 	switch t := tagOf(vf); t {
 	case "!!null":
@@ -135,6 +151,11 @@ func listedValueFiles(chart, addonDir string, vf *yaml.Node) ([]string, error) {
 	for _, el := range vf.Content {
 		if t := tagOf(el); t != "!!str" {
 			return nil, fmt.Errorf("%s valueFiles: each element must be a file path string (got %s)", chart, strings.TrimPrefix(t, "!!"))
+		}
+	}
+	for _, el := range vf.Content {
+		if controlChar.MatchString(yqsem.Deref(el).Value) {
+			return nil, fmt.Errorf("%s valueFiles: an element holds a line break or another control character (lo stacks a file path without them)", chart)
 		}
 	}
 	var files []string
@@ -159,6 +180,20 @@ func listedValueFiles(chart, addonDir string, vf *yaml.Node) ([]string, error) {
 		files = append(files, v)
 	}
 	return files, nil
+}
+
+// usesAnchors reports whether n, or a node under it, has an anchor (&a), is
+// an alias (*a) or is a merge key (<<, tag !!merge). It follows no alias.
+// bash: yq '[... | select(kind == "alias" or anchor != "" or tag ==
+// "!!merge")] | length'.
+func usesAnchors(n *yaml.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Kind == yaml.AliasNode || n.Anchor != "" || n.Tag == "!!merge" {
+		return true
+	}
+	return slices.ContainsFunc(n.Content, usesAnchors)
 }
 
 // tagOf is the tag that yq's `tag` prints for n: !!null for an absent key.
