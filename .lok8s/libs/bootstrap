@@ -1170,97 +1170,218 @@ bootstrap::_csa_after() {
 # also applies the hooks of events that an install or an upgrade never
 # runs: a test Pod, or a pre-delete Job that then runs at each apply.
 #
-# lo reads the events of each hook: a list separated by commas, each event
-# trimmed and in lower case, as Helm reads it. An event of an install or an
-# upgrade (pre-install, post-install, pre-upgrade, post-upgrade): lo creates
-# the hook again at each apply, whatever its delete policy. Before the apply
-# it reads the live copies and deletes each copy that has the annotation
-# helm.sh/hook. A live object with the same name and without the annotation
-# is not deleted: a [warn] line names it, and the apply takes it in place.
-# Only events of a test, a delete or a rollback: lo leaves the hook out of
-# the apply. lo never runs these events. An event that lo does not know
-# (crd-install, an event of Helm 2): lo applies the object as an object
-# without a hook, with a [warn] line.
+# lo reads the events of each hook as Helm v3.22.1 reads them
+# (pkg/releaseutil/manifest_sorter.go): a list separated by commas, each
+# event trimmed and in lower case. A value with a character that is not
+# ASCII makes the entry fail: this shell cannot trim and lower such a value
+# as Helm does. An event that Helm does not know (crd-install of Helm 2,
+# test-failure, a typo): Helm skips the whole hook, so lo leaves the hook
+# out of the apply, with a [warn] line, also next to known events. An event
+# of an install or an upgrade (pre-install, post-install, pre-upgrade,
+# post-upgrade): lo creates the hook again at each apply, whatever its
+# delete policy. Before the apply it deletes each live copy that has the
+# annotation helm.sh/hook (bootstrap::_hooks_recreate). A live object with
+# the same name and without the annotation is not deleted: a [warn] line
+# names it, and the apply takes it in place. Only events of a test, a
+# delete or a rollback (test, test-success, pre-delete, post-delete,
+# pre-rollback, post-rollback): lo leaves the hook out of the apply.
 #
 # lo never deletes an object of the kinds CustomResourceDefinition,
-# Namespace, PersistentVolumeClaim and PersistentVolume: a hook of such a
-# kind is applied in place, with a [warn] line. A dry run reads and deletes
-# nothing: it diffs the render without the hooks that the real run creates
-# again or leaves out, and counts them on the line of the entry. lo does not
-# keep the order of the hooks (their events and helm.sh/hook-weight). An
-# entry with no hook runs as before: no read, no line.
+# Namespace, PersistentVolumeClaim and PersistentVolume (in any case of the
+# letters): a hook of such a kind is applied in place, with a [warn] line.
+# The delete checks the kind again on the live copy. An entry with hooks
+# fails before any read or delete when its manifest holds a List (an object
+# with the key items) with a hook on the List or on an item, or holds two
+# objects with the same group, kind, namespace and name. A manifest that lo
+# cannot read is applied as before, unless it holds the text helm.sh/hook:
+# then the entry fails.
+#
+# A dry run reads and deletes nothing for the hooks: it diffs the render
+# without the hooks that the real run creates again or leaves out, and
+# counts them on the line of the entry. It cannot see a live object
+# without the annotation, which the real run applies in place: so an entry
+# with a hook that the real run creates again is never "unchanged". lo does
+# not keep the order of the hooks (their events and helm.sh/hook-weight).
+# An entry with no hook runs as before: no read, no line.
 
 # The go-template of the read of the live copies of the hooks (the Go twin:
 # hookTemplate). For each object a line "H<TAB>apiVersion<TAB>kind<TAB>
-# namespace<TAB>name<TAB>mark": the mark is "hook" when the live copy has
-# the annotation helm.sh/hook (with any value), else empty. The read gets
-# no value of the object. kubectl prints a List for the objects of a stdin:
-# the template reads its items, else the one object. A List with no items
-# gives a line with no name, which the parse skips. Each field is read with
-# `with`: kubectl prints a missing key as "<no value>".
-_BOOTSTRAP_HOOK_TEMPLATE='{{define "o"}}H{{"\t"}}{{with .apiVersion}}{{.}}{{end}}{{"\t"}}{{with .kind}}{{.}}{{end}}{{"\t"}}{{with .metadata}}{{with .namespace}}{{.}}{{end}}{{"\t"}}{{with .name}}{{.}}{{end}}{{"\t"}}{{range $k, $v := .annotations}}{{if eq $k "helm.sh/hook"}}hook{{end}}{{end}}{{end}}{{"\n"}}{{end}}{{if .items}}{{range .items}}{{template "o" .}}{{end}}{{else}}{{template "o" .}}{{end}}'
+# namespace<TAB>name<TAB>uid<TAB>resourceVersion<TAB>mark": the mark is
+# "hook" when the live copy has the annotation helm.sh/hook (with any
+# value), else empty. The read gets no value of the object. kubectl prints
+# a List for the objects of a stdin: the template reads its items, else the
+# one object. A List with no items gives a line with no name. Each field is
+# read with `with`: kubectl prints a missing key as "<no value>".
+_BOOTSTRAP_HOOK_TEMPLATE='{{define "o"}}H{{"\t"}}{{with .apiVersion}}{{.}}{{end}}{{"\t"}}{{with .kind}}{{.}}{{end}}{{"\t"}}{{with .metadata}}{{with .namespace}}{{.}}{{end}}{{"\t"}}{{with .name}}{{.}}{{end}}{{"\t"}}{{with .uid}}{{.}}{{end}}{{"\t"}}{{with .resourceVersion}}{{.}}{{end}}{{"\t"}}{{range $k, $v := .annotations}}{{if eq $k "helm.sh/hook"}}hook{{end}}{{end}}{{end}}{{"\n"}}{{end}}{{if .items}}{{range .items}}{{template "o" .}}{{end}}{{else}}{{template "o" .}}{{end}}'
 
-# The program of bootstrap::_hook_objects (the Go twins: hookObjects and
-# classifyHook), over the objects of the manifest (one JSON object each):
-# for each object whose annotation helm.sh/hook is a string, a line with
-# its class (run, skip, unknown or kept), its name (obj, escaped) and its
-# label (the label of bootstrap::_object_lines) as a JSON string, separated
-# by tabs. An event is trimmed of ASCII white space and set in lower case
-# (ASCII only, as the Go twin does). An empty value is one empty event,
-# which lo does not know (jq splits "" into no event at all).
-_BOOTSTRAP_HOOK_JQ='
+# The functions of the jq programs of the Helm hooks, after
+# _BOOTSTRAP_CSA_JQ_DEFS (esc, group, obj). kept: a kind that lo never
+# deletes, in any case (the Go twin: keptKind). seg: a word that lo puts
+# into a path of the API server (the Go twin: pathSegment). gv: the group
+# and the version of an apiVersion, or null (the Go twin:
+# splitAPIVersion). apipath: the path of the resources of {g, v} (the Go
+# twin: apiPath). The anchors are \A and \z: in jq, ^ and $ also match at
+# a line break.
+_BOOTSTRAP_HOOK_JQ_DEFS='
 def str: if type == "string" then . else "" end;
+def kept: ascii_downcase | . == "customresourcedefinition" or . == "namespace" or . == "persistentvolumeclaim" or . == "persistentvolume";
+def seg: type == "string" and test("\\A[A-Za-z0-9._:-]+\\z") and . != "." and . != "..";
+def gv: if test("\\A[a-z0-9]+\\z") then {g: "", v: .} elif test("\\A[a-z0-9]([a-z0-9.-]*[a-z0-9])?/[a-z0-9]+\\z") then (split("/") | {g: .[0], v: .[1]}) else null end;
+def apipath: if .g == "" then "/api/" + .v else "/apis/" + .g + "/" + .v end;
+'
+
+# The program of bootstrap::_hook_objects (the Go twins: scanHooks and
+# classifyHook), over the objects of the manifest (one JSON array). For
+# each object with the key items that has the annotation helm.sh/hook (any
+# value) on itself or on an item: a line "list". For each other object
+# whose annotation helm.sh/hook is a string: a line with its class (run,
+# skip, unknown, kept or invalid), its name (obj, escaped) and its label
+# (the label of bootstrap::_object_lines) as a JSON string, separated by
+# tabs. Then, for the first object with the group, the kind (in lower case),
+# the namespace and the name of an earlier object: a line "dup" with its
+# name. A value with a code point over 127 is invalid. An event is trimmed
+# of ASCII white space and set in lower case. An empty value is one empty
+# event, which Helm does not know (jq splits "" into no event at all).
+_BOOTSTRAP_HOOK_JQ='
 def trimws: sub("\\A[\u0009-\u000d ]+"; "") | sub("[\u0009-\u000d ]+\\z"; "");
 def runev: . == "pre-install" or . == "post-install" or . == "pre-upgrade" or . == "post-upgrade";
-def skipev: . == "test" or . == "test-success" or . == "test-failure" or . == "pre-delete" or . == "post-delete" or . == "pre-rollback" or . == "post-rollback";
+def skipev: . == "test" or . == "test-success" or . == "pre-delete" or . == "post-delete" or . == "pre-rollback" or . == "post-rollback";
+def hookin: type == "object"
+  and (((.metadata | type == "object") and (.metadata.annotations | type == "object") and (.metadata.annotations | has("helm.sh/hook")))
+    or ((.items | type == "array") and any(.items[]; hookin)));
+def class($h; $k):
+  if ($h | explode | any(. > 127)) then "invalid"
+  else ((if $h == "" then [""] else ($h | split(",")) end) | map(trimws | ascii_downcase)) as $ev
+    | if any($ev[]; (runev or skipev) | not) then "unknown"
+      elif any($ev[]; runev) then (if ($k | kept) then "kept" else "run" end)
+      else "skip" end
+  end;
+reduce .[] as $o ({lines: [], seen: {}, dup: null};
+  ($o.metadata | if type == "object" then . else {} end) as $m
+  | ($o.kind | str) as $k
+  | ($m.namespace | str) as $ns
+  | ($m.name | str) as $n
+  | ([($o.apiVersion | str | group), ($k | ascii_downcase), $ns, $n] | tojson) as $id
+  | (if .seen[$id] and .dup == null then .dup = ({k: $k, s: $ns, n: $n} | obj) else . end)
+  | .seen[$id] = true
+  | if ($o | has("items")) then
+      (if ($o | hookin) then .lines += ["list"] else . end)
+    else
+      ($m.annotations | if type == "object" then .["helm.sh/hook"] else null end) as $h
+      | if ($h | type) == "string" then
+          .lines += [[class($h; $k), ({k: $k, s: $ns, n: $n} | obj),
+            ("\($o.apiVersion | str) \($k) \(if $ns != "" then $ns + "/" else "" end)\($n)" | tojson)] | join("\t")]
+        else . end
+    end)
+| .lines + (if .dup != null then ["dup\t\(.dup)"] else [] end)
+| .[]
+'
+
+# The program of bootstrap::_hook_requests (the Go twin: hookRequests), over
+# each object of the hooks that lo creates again: a line "R<TAB>group<TAB>
+# version<TAB>name<TAB>request", or "B<TAB>-<TAB>-<TAB>name<TAB>request"
+# when the apiVersion does not match gv. The group of the core group is
+# "-": read with IFS=<TAB>, an empty field would join the next one. name is
+# obj (escaped), request the hook as JSON: a (apiVersion), k (kind), s
+# (namespace), n (name), l (the label).
+_BOOTSTRAP_HOOK_REQ_JQ='
 (.metadata | if type == "object" then . else {} end) as $m
-| ($m.annotations | if type == "object" then .["helm.sh/hook"] else null end) as $h
-| select($h | type == "string")
-| (.kind | str) as $k
-| ($m.namespace | str) as $ns
-| ($m.name | str) as $n
-| ((if $h == "" then [""] else ($h | split(",")) end) | map(trimws | ascii_downcase)) as $ev
-| any($ev[]; runev) as $run
-| any($ev[]; (runev or skipev) | not) as $unknown
-| (if $run and any(("CustomResourceDefinition", "Namespace", "PersistentVolumeClaim", "PersistentVolume"); . == $k) then "kept"
-   elif $run then "run"
-   elif $unknown then "unknown"
-   else "skip" end) as $c
-| [$c, ({k: $k, s: $ns, n: $n} | obj), ("\(.apiVersion | str) \($k) \(if $ns != "" then $ns + "/" else "" end)\($n)" | tojson)]
+| {a: (.apiVersion | str), k: (.kind | str), s: ($m.namespace | str), n: ($m.name | str)}
+| .l = "\(.a) \(.k) \(if .s != "" then .s + "/" else "" end)\(.n)"
+| (.a | gv) as $gv
+| [(if $gv == null then "B" else "R" end), (if $gv == null or $gv.g == "" then "-" else $gv.g end), ($gv.v // "-"), obj, tojson]
 | join("\t")
 '
 
-# The program of bootstrap::_hooks_recreate (the Go twins: parseHookCopies
-# and hookDeleteManifest), over the read of the live copies (the input, one
-# string): for each live copy with the annotation, a line "D<TAB>name<TAB>
-# document" (the document of the delete: its apiVersion, kind, name, and
-# its namespace when it has one, as JSON); for each other live copy, a line
-# "W<TAB>name". A line of another shape, or with no name, is skipped.
+# The programs of bootstrap::_hook_api (the Go twins: parseResourceList and
+# parseGroup), over the answer slurped (one JSON value only). The first
+# reads an APIResourceList into a list of {kind, plural, namespaced}: a
+# subresource (a name with a slash) is not a kind, and an item null is
+# skipped. The second reads an APIGroup into the list of its versions.
+# Another shape is an error.
+_BOOTSTRAP_HOOK_LIST_JQ='
+if length != 1 then error("shape") else .[0] end
+| if type == "object" and ((.resources // []) | type == "array") then
+  [(.resources // [])[] | select(. != null)
+    | if type == "object" then . else error("shape") end
+    | {name: (.name // ""), kind: (.kind // ""), namespaced: (.namespaced // false)}
+    | if (.name | type == "string") and (.kind | type == "string") and (.namespaced | type == "boolean") then . else error("shape") end
+    | select(.name != "" and .kind != "" and (.name | contains("/") | not))
+    | {kind, plural: .name, namespaced}]
+else error("shape") end
+'
+_BOOTSTRAP_HOOK_GROUP_JQ='
+if length != 1 then error("shape") else .[0] end
+| if type == "object" and ((.versions // []) | type == "array") then
+  [(.versions // [])[]
+    | if type == "object" then (.version // "") else error("shape") end
+    | if type == "string" and test("\\A[a-z0-9]+\\z") then . else error("shape") end]
+else error("shape") end
+'
+
+# The program of bootstrap::_hooks_recreate (the Go twins: parseHookCopies,
+# matchCopy and hookDeleteRequest), over the read of the live copies (the
+# input, one string), with $reqs (the hooks, a JSON list of {a, k, s, n})
+# and $res (for each hook its resource {kind, plural, namespaced}, or null
+# when the server does not serve its kind). For each live copy, in order:
+# "W<TAB>name" for a copy without the annotation, "D<TAB>name<TAB>path<TAB>
+# body<TAB>document" for a copy to delete (the DeleteOptions with the
+# preconditions uid and resourceVersion, and the document of the wait, as
+# JSON). At the first failure a line "E<TAB>reason[<TAB>name]" ends the
+# output: shape (a line of another shape, or with no name that is not the
+# line of an empty List), member (a copy that answers no hook), kept (a
+# kind that lo never deletes) or build (a word that lo does not put into
+# the path).
 _BOOTSTRAP_HOOK_LIVE_JQ='
-split("\n")[]
-| split("\t")
-| select(length == 6 and .[0] == "H" and .[4] != "")
-| ({k: .[2], s: .[3], n: .[4]} | obj) as $o
-| if .[5] == "hook" then
-    ["D", $o, ({apiVersion: .[1], kind: .[2], metadata: ({name: .[4]} + (if .[3] != "" then {namespace: .[3]} else {} end))} | tojson)]
-  else
-    ["W", $o]
-  end
-| join("\t")
+reduce (split("\n")[] | select(. != "")) as $line ({out: [], used: ($reqs | map(false)), stop: false};
+  if .stop then . else
+    . as $st
+    | ($line | split("\t")) as $f
+    | if ($f | length) != 8 or $f[0] != "H" then .out += ["E\tshape"] | .stop = true
+      elif $f[4] == "" then
+        (if $f[2] == "List" and ($f[3] + $f[5] + $f[6] + $f[7]) == "" then . else .out += ["E\tshape"] | .stop = true end)
+      else
+        {a: $f[1], k: $f[2], s: $f[3], n: $f[4], u: $f[5], r: $f[6], h: ($f[7] == "hook")} as $c
+        | ($c | obj) as $o
+        | (first(range(0; $reqs | length)
+            | select(. as $i | $res[$i] as $x | $reqs[$i] as $q
+              | ($st.used[$i] | not) and $x != null and $c.a == $q.a and $c.k == $x.kind and $c.n == $q.n
+                and (if $x.namespaced then ($c.s != "" and ($q.s == "" or $q.s == $c.s)) else $c.s == "" end))) // -1) as $i
+        | if $i < 0 then .out += ["E\tmember\t" + $o] | .stop = true
+          else
+            .used[$i] = true
+            | $res[$i] as $x
+            | if ($c.h | not) then .out += ["W\t" + $o]
+              elif ($c.k | kept) then .out += ["E\tkept\t" + $o] | .stop = true
+              else
+                ($c.a | gv) as $gv
+                | if $gv == null or (([$x.plural, $c.n, $c.u, $c.r] + (if $x.namespaced then [$c.s] else [] end)) | all(.[]; seg) | not) then
+                    .out += ["E\tbuild\t" + $o] | .stop = true
+                  else
+                    .out += [["D", $o,
+                      (($gv | apipath) + (if $x.namespaced then "/namespaces/" + $c.s else "" end) + "/" + $x.plural + "/" + $c.n),
+                      ({kind: "DeleteOptions", apiVersion: "v1", preconditions: {uid: $c.u, resourceVersion: $c.r}, propagationPolicy: "Background"} | tojson),
+                      ({apiVersion: $c.a, kind: $c.k, metadata: ({name: $c.n} + (if $c.s != "" then {namespace: $c.s} else {} end))} | tojson)]
+                      | join("\t")]
+                  end
+              end
+          end
+      end
+  end)
+| .out[]
 '
 
 # bootstrap::_hook_objects <manifest>
-# One line for each Helm hook of <manifest>, in order (the program
-# _BOOTSTRAP_HOOK_JQ; the Go twin: hookObjects). A document that is not a
-# map with the plain map tag is not an object, as for
-# bootstrap::_object_lines. Returns 1 when the manifest does not parse. No
-# message of yq or jq: it can quote the manifest.
+# The lines of _BOOTSTRAP_HOOK_JQ for <manifest> (the Go twin: scanHooks).
+# A document that is not a map with the plain map tag is not an object, as
+# for bootstrap::_object_lines. Returns 1 when the manifest does not parse.
+# No message of yq or jq: it can quote the manifest.
 bootstrap::_hook_objects() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
   local -a _hk_pipe
   printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' 2>/dev/null \
-    | jq -r "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ}" 2>/dev/null
+    | jq -s -r "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ}" 2>/dev/null
   _hk_pipe=("${PIPESTATUS[@]}")
   (( _hk_pipe[0] == 0 && _hk_pipe[1] == 0 && _hk_pipe[2] == 0 ))
 }
@@ -1268,27 +1389,55 @@ bootstrap::_hook_objects() {
 # bootstrap::_hooks_plan <addon_name> <manifest>
 # The Go twin: planHooks. Finds the Helm hooks of <manifest> (the render of
 # the entry), and prints a line for each: a [debug] line for a hook that lo
-# creates again or leaves out, a [warn] line for a hook with an event that
-# lo does not know or of a kind that lo never deletes (lo applies both in
-# place). A manifest that does not parse gets a [debug] line only, and lo
-# applies it as before. Sets in the scope of the caller: _hk_manifest (the
-# manifest without the hooks that lo leaves out: what the entry applies; the
-# manifest itself when lo leaves out no hook), _hk_recreate (the labels of
-# the hooks that lo creates again, a JSON list), _hk_drop (the labels of the
-# hooks that lo creates again or leaves out, a JSON list: what a dry run
-# leaves out of the diff), _hk_run and _hk_left (their counts). Returns 1
-# when lo cannot take the hooks out of the manifest. The labels stay JSON
-# up to yq: a label can hold a NUL. _hk_manifest keeps the last line break
-# of yq, as the Go twin does.
+# creates again or leaves out for its events, a [warn] line for a hook with
+# an event that Helm does not know (lo leaves it out) or of a kind that lo
+# never deletes (lo applies it in place). Returns 1 when the entry must
+# fail: a List with a hook, a hook value with a character that is not
+# ASCII, two objects with one identity, a manifest that lo cannot read and
+# that holds the text helm.sh/hook, or a manifest that lo cannot take the
+# hooks out of. A manifest without that text that lo cannot read gets a
+# [debug] line only, and lo applies it as before. Sets in the scope of the
+# caller: _hk_manifest (the manifest without the hooks that lo leaves out:
+# what the entry applies; the manifest itself when lo leaves out no hook),
+# _hk_recreate (the labels of the hooks that lo creates again, a JSON list),
+# _hk_drop (the labels of the hooks that lo creates again or leaves out, a
+# JSON list: what a dry run leaves out of the diff), _hk_run and _hk_left
+# (their counts). The labels stay JSON up to yq: a label can hold a NUL.
+# _hk_manifest keeps the last line break of yq, as the Go twin does.
 bootstrap::_hooks_plan() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
-  local _entry="${1}" _lines _c _o _l _left_json
+  local _entry="${1}" _lines _c _o _l _left_json _hooks=0 _invalid="" _dup="" _list=0
   local -a _run=() _left=()
   _hk_manifest="${2}" _hk_recreate='[]' _hk_drop='[]' _hk_run=0 _hk_left=0
   if ! _lines="$(bootstrap::_hook_objects "${2}")"; then
+    if [[ "${2}" == *helm.sh/hook* ]]; then
+      error "bootstrap: ${_entry}: lo cannot read the objects of the manifest, and the manifest holds the text helm.sh/hook, so lo does not apply the entry"
+      return 1
+    fi
     debug "bootstrap: ${_entry}: lo cannot read the objects of the manifest, so it does not look for Helm hooks"
     return 0
+  fi
+  while IFS=$'\t' read -r _c _o _l; do
+    case "${_c}" in
+      list) _list=1 ;;
+      dup) _dup="${_o}" ;;
+      invalid) _hooks=1; [[ -n "${_invalid}" ]] || _invalid="${_o}" ;;
+      run|skip|unknown|kept) _hooks=1 ;;
+    esac
+  done < <(printf '%s\n' "${_lines}")
+  if (( _list )); then
+    error "bootstrap: ${_entry}: the manifest holds a List with a Helm hook, so lo does not apply the entry"
+    return 1
+  fi
+  (( _hooks )) || return 0
+  if [[ -n "${_invalid}" ]]; then
+    error "bootstrap: ${_entry}: Helm hook ${_invalid}: the value of helm.sh/hook holds a character that is not ASCII, so lo does not apply the entry"
+    return 1
+  fi
+  if [[ -n "${_dup}" ]]; then
+    error "bootstrap: ${_entry}: the manifest holds ${_dup} two times, so lo does not apply the entry"
+    return 1
   fi
   while IFS=$'\t' read -r _c _o _l; do
     case "${_c}" in
@@ -1299,7 +1448,8 @@ bootstrap::_hooks_plan() {
         debug "bootstrap: ${_entry}: Helm hook ${_o}: left out (lo does not run test, delete and rollback hooks)"
         _left+=("${_l}") ;;
       unknown)
-        warn "bootstrap: ${_entry}: Helm hook ${_o}: lo does not know its event, so it applies the object as an object without a hook" ;;
+        warn "bootstrap: ${_entry}: Helm hook ${_o}: Helm does not know one of its events, so lo leaves the hook out, as Helm does"
+        _left+=("${_l}") ;;
       kept)
         warn "bootstrap: ${_entry}: Helm hook ${_o}: lo never deletes an object of this kind, so it applies the object in place" ;;
     esac
@@ -1325,56 +1475,211 @@ bootstrap::_hooks_plan() {
   return 0
 }
 
+# bootstrap::_hook_requests <stream>
+# The lines of _BOOTSTRAP_HOOK_REQ_JQ for the objects of <stream> (the
+# hooks of bootstrap::_only_labels; the Go twin: hookRequests). Returns 1
+# when the stream does not parse.
+bootstrap::_hook_requests() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  local -a _hk_pipe
+  printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' 2>/dev/null \
+    | jq -r "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}${_BOOTSTRAP_HOOK_REQ_JQ}" 2>/dev/null
+  _hk_pipe=("${PIPESTATUS[@]}")
+  (( _hk_pipe[0] == 0 && _hk_pipe[1] == 0 && _hk_pipe[2] == 0 ))
+}
+
+# bootstrap::_hook_status_only <reason> <stderr>
+# The Go twin: statusOnly. Each line of a kubectl stderr is a warning
+# ("Warning: …"), empty, or an error of the API server with the reason
+# <reason>, and one line is such an error.
+bootstrap::_hook_status_only() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *x* ]] || { local -; set +x; }
+  local _line _found=1 _re='^Error from server \(([A-Za-z]+)\): '
+  while IFS= read -r _line; do
+    case "${_line}" in
+      ""|"Warning: "*) ;;
+      *)
+        [[ "${_line}" =~ ${_re} && "${BASH_REMATCH[1]}" == "${1}" ]] || return 1
+        _found=0 ;;
+    esac
+  done < <(printf '%s\n' "${2}")
+  return "${_found}"
+}
+
+# bootstrap::_hook_api <addon_name> <kubeconfig> <path> <list|group>
+# The Go twin: hookReader.get. Reads one path of discovery (KUBERC=off
+# kubectl --kubeconfig <kubeconfig> get --raw <path>), each path at most
+# once: the answer goes to _hk_api_state[<path>] (ok, or none when the
+# server answered NotFound) and _hk_api_doc[<path>] (the list of
+# _BOOTSTRAP_HOOK_LIST_JQ or _BOOTSTRAP_HOOK_GROUP_JQ, as JSON; [] for
+# none), two maps in the scope of bootstrap::_hooks_recreate. Returns 1
+# after an [error] line when the read fails or the answer has an unknown
+# shape.
+bootstrap::_hook_api() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *x* ]] || { local -; set +x; }
+  local _entry="${1}" _kc="${2}" _path="${3}" _out _err _emsg _doc _prog="${_BOOTSTRAP_HOOK_LIST_JQ}" _rc=0
+  [[ -z "${_hk_api_state[${_path}]+x}" ]] || return 0
+  [[ "${4}" != group ]] || _prog="${_BOOTSTRAP_HOOK_GROUP_JQ}"
+  _err="$(mktemp -p "${bootstrap_dry_boundary:-${TMPDIR:-/tmp}}")" || return 1
+  _out="$(KUBERC=off kubectl --kubeconfig "${_kc}" get --raw "${_path}" 2>"${_err}")" || _rc=$?
+  _emsg="$(cat "${_err}" 2>/dev/null || true)"
+  rm -f "${_err}"
+  if (( _rc == 0 )); then
+    if ! _doc="$(printf '%s' "${_out}" | jq -s -c "${_prog}" 2>/dev/null)" || [[ -z "${_doc}" ]]; then
+      error "bootstrap: ${_entry}: lo cannot read the API ${_path} (the answer has an unknown shape), so it does not apply the entry"
+      return 1
+    fi
+    _hk_api_state["${_path}"]=ok _hk_api_doc["${_path}"]="${_doc}"
+  elif bootstrap::_hook_status_only NotFound "${_emsg}"; then
+    _hk_api_state["${_path}"]=none _hk_api_doc["${_path}"]='[]'
+  else
+    error "bootstrap: ${_entry}: lo cannot read the API ${_path} (kubectl get --raw exited ${_rc}), so it does not apply the entry"
+    return 1
+  fi
+  return 0
+}
+
 # bootstrap::_hooks_recreate <addon_name> <kubeconfig> <manifest>
 # The Go twin: Engine.recreateHooks. Deletes the live copies of the hooks
 # that lo creates again (_hk_recreate of bootstrap::_hooks_plan), so that
-# the apply creates them. It reads the live copies (KUBERC=off kubectl
-# --kubeconfig <kubeconfig> get -f - --ignore-not-found -o
-# go-template=<template>, with these hooks on stdin), and deletes each copy
-# that has the annotation helm.sh/hook (KUBERC=off kubectl --kubeconfig
-# <kubeconfig> delete -f - --ignore-not-found --wait --timeout=120s). A live
-# object with the same name and without the annotation gets a [warn] line
-# and stays. A read that fails only for a missing CRD
-# (bootstrap::_csa_race_only) loses nothing: such an object cannot be live.
-# Returns 1 when the read or the delete fails: the entry then fails before
-# its apply. lo never prints the kubectl message: it can quote a value of
-# the manifest. Its stderr goes to a temp file that only the classification
-# reads.
+# the apply creates them. All kubectl calls run with KUBERC=off and
+# --kubeconfig <kubeconfig>:
+#   1. For each hook, it reads the API of its apiVersion (get --raw /api/v1
+#      or /apis/<group>/<version>) and finds its kind there. A kind that the
+#      server does not serve at any version (also the group, get --raw
+#      /apis/<group>) has no live copy. A kind that it serves at another
+#      version only makes the entry fail.
+#   2. It reads the live copies of the other hooks (get -f -
+#      --ignore-not-found -o go-template=<template>, these hooks on stdin).
+#      Each error of this read makes the entry fail.
+#   3. Each live copy must answer one hook. A copy without the annotation
+#      helm.sh/hook gets a [warn] line and stays. lo never deletes a copy of
+#      a kind that lo never deletes (the kind that the server gave). It
+#      checks all copies before the first delete.
+#   4. It deletes each copy with the annotation (delete --raw <path> -f -,
+#      the DeleteOptions on stdin): the preconditions uid and
+#      resourceVersion of the read make the API server refuse the delete
+#      (409 Conflict) of a copy that changed or that another object took
+#      the place of after the read.
+#   5. It waits until these copies are gone (wait --for=delete -f -
+#      --timeout=120s).
+# Returns 1 when a step fails: the entry then fails before its apply. lo
+# never prints the kubectl message: it can quote a value of the manifest.
+# Its stderr goes to a temp file that only the classification reads.
 bootstrap::_hooks_recreate() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
-  local _entry="${1}" _kc="${2}" _get _read _err _emsg _rc=0 _lines _t _o _j _del="" _nl=$'\n'
-  local -a _objs=()
+  local _entry="${1}" _kc="${2}" _get _lines _read _err _emsg _rc=0 _line _t _g _v _o _q _found _p _other _ver
+  local _reqs='' _res='' _labels='' _wait='' _nl=$'\n' _reqs_json _res_json _b _w _i
+  local -a _rq=() _versions=() _objs=() _paths=() _bodies=()
+  local -A _hk_api_state=() _hk_api_doc=()
   [[ "${_hk_recreate:-[]}" != '[]' ]] || return 0
-  if ! _get="$(bootstrap::_only_labels "${3}" "${_hk_recreate}")"; then
+  if ! _get="$(bootstrap::_only_labels "${3}" "${_hk_recreate}")" || ! _lines="$(bootstrap::_hook_requests "${_get}")"; then
+    error "bootstrap: ${_entry}: cannot take the Helm hooks out of the manifest"
+    return 1
+  fi
+  [[ -z "${_lines}" ]] || mapfile -t _rq <<< "${_lines}"
+  # 1. The API of each hook.
+  for _line in ${_rq[@]+"${_rq[@]}"}; do
+    IFS=$'\t' read -r _t _g _v _o _q <<< "${_line}"
+    if [[ "${_t}" != R ]]; then
+      error "bootstrap: ${_entry}: Helm hook ${_o}: lo cannot read the API of its apiVersion, so it does not apply the entry"
+      return 1
+    fi
+    [[ "${_g}" != - ]] || _g=""
+    if [[ -n "${_g}" ]]; then _p="/apis/${_g}/${_v}"; else _p="/api/${_v}"; fi
+    bootstrap::_hook_api "${_entry}" "${_kc}" "${_p}" list || return 1
+    _found="$(jq -c --argjson q "${_q}" 'first(.[] | select(.kind == $q.k or (.kind | ascii_downcase) == $q.k)) // empty' <<< "${_hk_api_doc[${_p}]}" 2>/dev/null)" || return 1
+    if [[ -n "${_found}" ]]; then
+      _reqs+="${_q}${_nl}" _res+="${_found}${_nl}"
+      _labels+="$(jq -c '.l' <<< "${_q}")${_nl}"
+      continue
+    fi
+    # The kind is not served at this version. Look at each other version
+    # of the group: the core group has only v1.
+    _versions=(v1)
+    if [[ -n "${_g}" ]]; then
+      bootstrap::_hook_api "${_entry}" "${_kc}" "/apis/${_g}" group || return 1
+      _versions=()
+      mapfile -t _versions < <(jq -r '.[]' <<< "${_hk_api_doc[/apis/${_g}]}")
+    fi
+    for _ver in ${_versions[@]+"${_versions[@]}"}; do
+      [[ "${_ver}" != "${_v}" ]] || continue
+      if [[ -n "${_g}" ]]; then _other="/apis/${_g}/${_ver}"; else _other="/api/${_ver}"; fi
+      bootstrap::_hook_api "${_entry}" "${_kc}" "${_other}" list || return 1
+      if [[ "${_hk_api_state[${_other}]}" != ok ]]; then
+        error "bootstrap: ${_entry}: lo cannot read the API ${_other} (the server does not serve it), so it does not apply the entry"
+        return 1
+      fi
+      if [[ -n "$(jq -c --argjson q "${_q}" 'first(.[] | select(.kind == $q.k or (.kind | ascii_downcase) == $q.k)) // empty' <<< "${_hk_api_doc[${_other}]}" 2>/dev/null)" ]]; then
+        error "bootstrap: ${_entry}: Helm hook ${_o}: the server serves its kind at another version only, so lo cannot tell if a live copy exists and does not apply the entry"
+        return 1
+      fi
+    done
+    debug "bootstrap: ${_entry}: Helm hook ${_o}: the server does not serve its kind, so no live copy exists"
+    _reqs+="${_q}${_nl}" _res+="null${_nl}"
+  done
+  [[ -n "${_labels}" ]] || return 0
+  # 2. The read of the live copies.
+  if ! _labels="$(printf '%s' "${_labels}" | jq -s -c . 2>/dev/null)" || ! _get="$(bootstrap::_only_labels "${3}" "${_labels}")"; then
     error "bootstrap: ${_entry}: cannot take the Helm hooks out of the manifest"
     return 1
   fi
   _err="$(mktemp -p "${bootstrap_dry_boundary:-${TMPDIR:-/tmp}}")" || return 1
+  _rc=0
   _read=$(printf '%s\n' "${_get}" \
     | KUBERC=off kubectl --kubeconfig "${_kc}" get -f - --ignore-not-found -o "go-template=${_BOOTSTRAP_HOOK_TEMPLATE}" 2>"${_err}") || _rc=$?
-  _emsg="$(cat "${_err}" 2>/dev/null || true)"
   rm -f "${_err}"
-  local _race='ensure CRDs are installed first|failed calling webhook|no matches for kind|resource mapping not found'
-  if (( _rc != 0 )) && ! bootstrap::_csa_race_only "${_race}" "${_emsg}"; then
+  if (( _rc != 0 )); then
     error "bootstrap: ${_entry}: lo cannot read the live copies of the Helm hooks (kubectl get exited ${_rc}), so it does not apply the entry"
     return 1
   fi
-  if ! _lines="$(printf '%s' "${_read}" | jq -R -s -r "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_LIVE_JQ}" 2>/dev/null)"; then
+  # 3. Each live copy answers one hook; the checks before the first delete.
+  if ! _reqs_json="$(printf '%s' "${_reqs}" | jq -s -c . 2>/dev/null)" || ! _res_json="$(printf '%s' "${_res}" | jq -s -c . 2>/dev/null)" \
+    || ! _lines="$(printf '%s' "${_read}" | jq -R -s -r --argjson reqs "${_reqs_json}" --argjson res "${_res_json}" \
+      "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}${_BOOTSTRAP_HOOK_LIVE_JQ}" 2>/dev/null)"; then
     error "bootstrap: ${_entry}: lo cannot read the live copies of the Helm hooks (jq failed), so it does not apply the entry"
     return 1
   fi
-  while IFS=$'\t' read -r _t _o _j; do
+  while IFS=$'\t' read -r _t _o _p _b _w; do
     case "${_t}" in
       W) warn "bootstrap: ${_entry}: ${_o}: the live object is not a Helm hook, so lo does not delete it before the apply" ;;
-      D) _objs+=("${_o}"); _del+="${_del:+---${_nl}}${_j}${_nl}" ;;
+      D) _objs+=("${_o}") _paths+=("${_p}") _bodies+=("${_b}"); _wait+="${_w}${_nl}" ;;
+      E)
+        case "${_o}" in
+          member) error "bootstrap: ${_entry}: the read gave ${_p}, which lo did not ask for, so it does not apply the entry" ;;
+          kept) error "bootstrap: ${_entry}: ${_p}: lo never deletes an object of this kind, so it does not apply the entry" ;;
+          build) error "bootstrap: ${_entry}: ${_p}: lo cannot build the delete of the live copy, so it does not apply the entry" ;;
+          *) error "bootstrap: ${_entry}: lo cannot read the live copies of the Helm hooks (the answer has an unknown shape), so it does not apply the entry" ;;
+        esac
+        return 1 ;;
     esac
   done < <(printf '%s\n' "${_lines}")
   (( ${#_objs[@]} > 0 )) || return 0
+  # 4. The deletes, with the preconditions of the read.
+  for _i in "${!_paths[@]}"; do
+    _err="$(mktemp -p "${bootstrap_dry_boundary:-${TMPDIR:-/tmp}}")" || return 1
+    _rc=0
+    KUBERC=off kubectl --kubeconfig "${_kc}" delete --raw "${_paths[_i]}" -f - < <(printf '%s\n' "${_bodies[_i]}") >/dev/null 2>"${_err}" || _rc=$?
+    _emsg="$(cat "${_err}" 2>/dev/null || true)"
+    rm -f "${_err}"
+    if (( _rc != 0 )); then
+      if bootstrap::_hook_status_only Conflict "${_emsg}"; then
+        error "bootstrap: ${_entry}: ${_objs[_i]}: the live copy changed after the read, so lo does not delete it and does not apply the entry"
+      else
+        error "bootstrap: ${_entry}: lo cannot delete the live copies of the Helm hooks (kubectl delete exited ${_rc}), so it does not apply the entry"
+      fi
+      return 1
+    fi
+  done
+  # 5. The wait until the copies are gone.
   _rc=0
-  KUBERC=off kubectl --kubeconfig "${_kc}" delete -f - --ignore-not-found --wait --timeout=120s < <(printf '%s' "${_del}") >/dev/null 2>&1 || _rc=$?
+  KUBERC=off kubectl --kubeconfig "${_kc}" wait --for=delete -f - --timeout=120s < <(printf '%s' "${_wait}") >/dev/null 2>&1 || _rc=$?
   if (( _rc != 0 )); then
-    error "bootstrap: ${_entry}: lo cannot delete the live copies of the Helm hooks (kubectl delete exited ${_rc}), so it does not apply the entry"
+    error "bootstrap: ${_entry}: lo cannot wait until the live copies of the Helm hooks are gone (kubectl wait exited ${_rc}), so it does not apply the entry"
     return 1
   fi
   for _o in "${_objs[@]}"; do
@@ -2216,8 +2521,8 @@ bootstrap::_dry_run_one() {
   fi
   # The Helm hooks (bootstrap::_hooks_plan): the real run creates some of
   # them again and leaves the others out, so the diff leaves both out. The
-  # dry run reads and deletes nothing. A hook that the real run creates
-  # again alone does not make the entry differ.
+  # dry run reads and deletes nothing for the hooks. An entry with a hook
+  # that the real run creates again is not "unchanged" (below).
   local _hk_manifest="" _hk_recreate='[]' _hk_drop='[]' _hk_run=0 _hk_left=0
   if ! bootstrap::_hooks_plan "${addon_name}" "${rendered}"; then
     echo "error${_tail}"
@@ -2259,6 +2564,12 @@ bootstrap::_dry_run_one() {
   fi
   if (( _csa_named > 0 )) && [[ "${_status}" == unchanged* ]]; then
     _status="differs${_status#unchanged}"
+  fi
+  # The real run creates Helm hooks again, and the dry run does not read
+  # their live copies: a live object without the annotation helm.sh/hook
+  # gets the apply in place, and the diff does not show it.
+  if (( _hk_run > 0 )) && [[ "${_status}" == unchanged* ]]; then
+    _status="inconclusive (Helm hooks not diffed)${_status#unchanged}"
   fi
   (( ${#_nd[@]} == 0 )) || _status+=" (non-deterministic: ${#_nd[@]})"
   if (( _csa_left_out > 0 )); then

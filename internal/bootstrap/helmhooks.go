@@ -13,27 +13,44 @@ package bootstrap
 // an install or an upgrade never runs: a test Pod, or a pre-delete Job that
 // then runs at each apply.
 //
-// lo reads the events of each hook: a list separated by commas, each event
-// trimmed and in lower case, as Helm reads it.
+// lo reads the events of each hook as Helm v3.22.1 reads them
+// (pkg/releaseutil/manifest_sorter.go): a list separated by commas, each
+// event trimmed and in lower case. A value with a character that is not
+// ASCII makes the entry fail: the bash twin cannot trim and lower such a
+// value as Helm does.
 //
+//   - An event that Helm does not know (crd-install of Helm 2, test-failure,
+//     a typo): Helm skips the whole hook, so lo leaves the hook out of the
+//     apply, with a [warn] line. This holds also next to known events.
 //   - An event of an install or an upgrade (pre-install, post-install,
 //     pre-upgrade, post-upgrade): lo creates the hook again at each apply,
-//     whatever its delete policy. Before the apply it reads the live copies
-//     and deletes each copy that has the annotation helm.sh/hook. A live
+//     whatever its delete policy. Before the apply it deletes each live
+//     copy that has the annotation helm.sh/hook (recreateHooks). A live
 //     object with the same name and without the annotation is not deleted:
 //     a [warn] line names it, and the apply takes it in place.
-//   - Only events of a test, a delete or a rollback: lo leaves the hook out
-//     of the apply. lo never runs these events.
-//   - An event that lo does not know (crd-install, an event of Helm 2): lo
-//     applies the object as an object without a hook, with a [warn] line.
+//   - Only events of a test, a delete or a rollback (test, test-success,
+//     pre-delete, post-delete, pre-rollback, post-rollback): lo leaves the
+//     hook out of the apply. lo never runs these events.
 //
 // lo never deletes an object of the kinds CustomResourceDefinition,
-// Namespace, PersistentVolumeClaim and PersistentVolume: a hook of such a
-// kind is applied in place, with a [warn] line. A dry run reads and deletes
-// nothing: it diffs the render without the hooks that the real run creates
-// again or leaves out, and counts them on the line of the entry. lo does
-// not keep the order of the hooks (their events and helm.sh/hook-weight).
-// An entry with no hook runs as before: no read, no line.
+// Namespace, PersistentVolumeClaim and PersistentVolume (in any case of
+// the letters): a hook of such a kind is applied in place, with a [warn]
+// line. The delete checks the kind again on the live copy.
+//
+// An entry with hooks fails before any read or delete when its manifest
+// holds a List (an object with the key items) with a hook on the List or
+// on an item, or holds two objects with the same group, kind, namespace
+// and name. A manifest that lo cannot read is applied as before, unless it
+// holds the text helm.sh/hook: then the entry fails.
+//
+// A dry run reads and deletes nothing for the hooks: it diffs the render
+// without the hooks that the real run creates again or leaves out, and
+// counts them on the line of the entry. It cannot see a live object
+// without the annotation, which the real run applies in place: so an entry
+// with a hook that the real run creates again is never "unchanged". lo
+// does not keep
+// the order of the hooks (their events and helm.sh/hook-weight). An entry
+// with no hook runs as before: no read, no line.
 
 import (
 	"bytes"
@@ -42,6 +59,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -57,20 +75,22 @@ var (
 	// hookRunEvents are the events of an install or an upgrade: lo creates
 	// a hook with one of them again at each apply.
 	hookRunEvents = map[string]bool{"pre-install": true, "post-install": true, "pre-upgrade": true, "post-upgrade": true}
-	// hookSkipEvents are the events of a test, a delete or a rollback: lo
+	// hookSkipEvents are the other events that Helm v3.22.1 knows: a test
+	// (test-success is the name of Helm 2), a delete or a rollback. lo
 	// never runs them, and leaves out a hook that has only these.
 	hookSkipEvents = map[string]bool{
-		"test": true, "test-success": true, "test-failure": true,
+		"test": true, "test-success": true,
 		"pre-delete": true, "post-delete": true, "pre-rollback": true, "post-rollback": true,
 	}
-	// hookKeptKinds are the kinds that lo never deletes. The delete of
-	// such an object deletes more than the object: the data of a volume,
-	// each object in a Namespace, each object of a CustomResourceDefinition.
-	hookKeptKinds = map[string]bool{"CustomResourceDefinition": true, "Namespace": true, "PersistentVolumeClaim": true, "PersistentVolume": true}
+	// hookKeptKinds are the kinds that lo never deletes, in lower case. The
+	// delete of such an object deletes more than the object: the data of a
+	// volume, each object in a Namespace, each object of a
+	// CustomResourceDefinition.
+	hookKeptKinds = map[string]bool{"customresourcedefinition": true, "namespace": true, "persistentvolumeclaim": true, "persistentvolume": true}
 )
 
-// hookSpace is the white space that lo trims from an event: ASCII only, as
-// the bash twin trims it.
+// hookSpace is the white space that lo trims from an event. For an ASCII
+// value it is the white space of strings.TrimSpace, which Helm uses.
 const hookSpace = "\t\n\v\f\r "
 
 // hookClass is what lo does with a hook. The bash twin prints the same
@@ -82,39 +102,54 @@ const (
 	hookRun hookClass = "run"
 	// hookSkip: lo leaves the hook out.
 	hookSkip hookClass = "skip"
-	// hookUnknown: an event that lo does not know. lo applies the object as
-	// an object without a hook.
+	// hookUnknown: an event that Helm does not know. lo leaves the hook out,
+	// with a [warn] line.
 	hookUnknown hookClass = "unknown"
 	// hookKept: a hook of a kind that lo never deletes. lo applies it in
 	// place.
 	hookKept hookClass = "kept"
+	// hookInvalid: the value holds a character that is not ASCII. The entry
+	// fails.
+	hookInvalid hookClass = "invalid"
 )
 
+// keptKind reports whether lo never deletes an object of the kind kind. It
+// compares the kind in lower case (ASCII): kubectl also maps the kind in
+// lower case.
+func keptKind(kind string) bool {
+	return hookKeptKinds[asciiLower(kind)]
+}
+
 // classifyHook reads the value of the annotation helm.sh/hook of an object
-// of the kind kind. An event of an install or an upgrade makes the hook a
-// hookRun (or a hookKept for a kind that lo never deletes), also next to
-// other events. Else an event that lo does not know makes it a
-// hookUnknown, and a hook with only the events of a test, a delete or a
-// rollback is a hookSkip. An empty value is one empty event: lo does not
-// know it.
+// of the kind kind. A value with a byte that is not ASCII is a
+// hookInvalid. An event that Helm does not know makes the hook a
+// hookUnknown, also next to other events: Helm skips such a hook. Else an
+// event of an install or an upgrade makes the hook a hookRun (or a
+// hookKept for a kind that lo never deletes), and a hook with only the
+// events of a test, a delete or a rollback is a hookSkip. An empty value
+// is one empty event, which Helm does not know.
 func classifyHook(value, kind string) hookClass {
-	run, unknown := false, false
+	for i := range len(value) {
+		if value[i] >= 0x80 {
+			return hookInvalid
+		}
+	}
+	run := false
 	for ev := range strings.SplitSeq(value, ",") {
 		ev = asciiLower(strings.Trim(ev, hookSpace))
 		switch {
 		case hookRunEvents[ev]:
 			run = true
-		case !hookSkipEvents[ev]:
-			unknown = true
+		case hookSkipEvents[ev]:
+		default:
+			return hookUnknown
 		}
 	}
 	switch {
-	case run && hookKeptKinds[kind]:
+	case run && keptKind(kind):
 		return hookKept
 	case run:
 		return hookRun
-	case unknown:
-		return hookUnknown
 	}
 	return hookSkip
 }
@@ -131,6 +166,58 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
+// mapField is the value of the key key in the map v. yaml.v3 decodes a map
+// with a key that is not a string (1: x) as a map[any]any; kubectl and the
+// bash twin read the key as a string, so the other keys count there too.
+func mapField(v any, key string) (any, bool) {
+	switch m := v.(type) {
+	case map[string]any:
+		f, ok := m[key]
+		return f, ok
+	case map[any]any:
+		f, ok := m[key]
+		return f, ok
+	}
+	return nil, false
+}
+
+// stringField is the value of the key key in the map v when it is a
+// string, else "".
+func stringField(v any, key string) string {
+	f, _ := mapField(v, key)
+	s, _ := f.(string)
+	return s
+}
+
+// hookValue is the value of the annotation helm.sh/hook in the annotations
+// of an object. isHook is false when the annotations are not a map, or the
+// value is not a string.
+func hookValue(annotations any) (value string, isHook bool) {
+	f, _ := mapField(annotations, hookAnnotation)
+	value, isHook = f.(string)
+	return value, isHook
+}
+
+// hookInList reports whether the object v, or an item of its list items
+// (also in a list inside an item), has the annotation helm.sh/hook, with
+// any value. kubectl reads an object with the key items as a List and
+// applies each item.
+func hookInList(v any) bool {
+	meta, _ := mapField(v, "metadata")
+	annotations, _ := mapField(meta, "annotations")
+	if _, ok := mapField(annotations, hookAnnotation); ok {
+		return true
+	}
+	items, _ := mapField(v, "items")
+	list, _ := items.([]any)
+	for _, item := range list {
+		if hookInList(item) {
+			return true
+		}
+	}
+	return false
+}
+
 // hookObject is one Helm hook of a manifest.
 type hookObject struct {
 	// label is the label of the object (objectLabel): what withoutObjects
@@ -142,59 +229,67 @@ type hookObject struct {
 	class  hookClass
 }
 
-// hookObjects finds the Helm hooks of a manifest, in order: each object
+// hookScan is what scanHooks finds in a manifest.
+type hookScan struct {
+	// hooks are the Helm hooks, in order.
+	hooks []hookObject
+	// list: an object with the key items has the annotation helm.sh/hook,
+	// or an item of it has it.
+	list bool
+	// dup names the first object with the group, the kind (in lower case),
+	// the namespace and the name of an earlier object. Empty: none.
+	dup string
+}
+
+// scanHooks reads the objects of a manifest, in order. A hook is an object
 // whose annotation helm.sh/hook is a string. A document that is not a map
 // with the plain map tag is not an object (decodeObject), as for
 // splitObjects. ok is false when the manifest does not parse, or when a map
 // does not decode.
-func hookObjects(stream string) (hooks []hookObject, ok bool) {
-	str := func(v any) string {
-		s, _ := v.(string)
-		return s
-	}
+func scanHooks(stream string) (s hookScan, ok bool) {
+	seen := map[[4]string]bool{}
 	dec := yaml.NewDecoder(strings.NewReader(stream))
 	for {
 		var node yaml.Node
 		if err := dec.Decode(&node); err != nil {
 			if errors.Is(err, io.EOF) {
-				return hooks, true
+				return s, true
 			}
-			return nil, false
+			return hookScan{}, false
 		}
 		m, isObject, err := decodeObject(&node)
 		if err != nil {
-			return nil, false
+			return hookScan{}, false
 		}
 		if !isObject {
 			continue
 		}
-		meta, _ := m["metadata"].(map[string]any)
-		value, isHook := hookValue(meta["annotations"])
+		meta := m["metadata"]
+		kind, ns, name := stringField(m, "kind"), stringField(meta, "namespace"), stringField(meta, "name")
+		group := ""
+		if g, _, named := strings.Cut(stringField(m, "apiVersion"), "/"); named {
+			group = g
+		}
+		id := [4]string{group, asciiLower(kind), ns, name}
+		if seen[id] && s.dup == "" {
+			s.dup = objectName(liveObject{kind: kind, namespace: ns, name: name})
+		}
+		seen[id] = true
+		if _, isList := m["items"]; isList {
+			s.list = s.list || hookInList(m)
+			continue
+		}
+		annotations, _ := mapField(meta, "annotations")
+		value, isHook := hookValue(annotations)
 		if !isHook {
 			continue
 		}
-		kind := str(m["kind"])
-		hooks = append(hooks, hookObject{
+		s.hooks = append(s.hooks, hookObject{
 			label:  objectLabel(m),
-			object: objectName(liveObject{kind: kind, namespace: str(meta["namespace"]), name: str(meta["name"])}),
+			object: objectName(liveObject{kind: kind, namespace: ns, name: name}),
 			class:  classifyHook(value, kind),
 		})
 	}
-}
-
-// hookValue is the value of the annotation helm.sh/hook in the annotations
-// of an object. isHook is false when the annotations are not a map, or the
-// value is not a string. yaml.v3 decodes a map with a key that is not a
-// string (1: x) as a map[any]any; kubectl and the bash twin read the key
-// as a string, so the annotation counts there too.
-func hookValue(annotations any) (value string, isHook bool) {
-	switch a := annotations.(type) {
-	case map[string]any:
-		value, isHook = a[hookAnnotation].(string)
-	case map[any]any:
-		value, isHook = a[hookAnnotation].(string)
-	}
-	return value, isHook
 }
 
 // hookPlan is what lo does with the Helm hooks of an entry.
@@ -210,18 +305,43 @@ type hookPlan struct {
 
 // planHooks finds the Helm hooks of the render of an entry, and prints a
 // line for each: a [debug] line for a hook that lo creates again or leaves
-// out, a [warn] line for a hook with an event that lo does not know or of a
-// kind that lo never deletes (lo applies both in place). A render that
-// does not parse gets a [debug] line only, and lo applies it as before. ok
-// is false when lo cannot take the hooks out of the manifest.
+// out for its events, a [warn] line for a hook with an event that Helm
+// does not know (lo leaves it out) or of a kind that lo never deletes (lo
+// applies it in place). ok is false when the entry must fail: a List with
+// a hook, a hook value with a character that is not ASCII, two objects
+// with one identity, a manifest that lo cannot read and that holds the
+// text helm.sh/hook, or a manifest that lo cannot take the hooks out of. A
+// manifest without that text that lo cannot read gets a [debug] line
+// only, and lo applies it as before.
 func planHooks(stderr io.Writer, entry, rendered string) (hookPlan, bool) {
 	p := hookPlan{manifest: rendered}
-	hooks, parsed := hookObjects(rendered)
+	s, parsed := scanHooks(rendered)
 	if !parsed {
+		if strings.Contains(rendered, hookAnnotation) {
+			ui.ErrorTo(stderr, "bootstrap: %s: lo cannot read the objects of the manifest, and the manifest holds the text %s, so lo does not apply the entry", entry, hookAnnotation)
+			return p, false
+		}
 		ui.DebugTo(stderr, "bootstrap: %s: lo cannot read the objects of the manifest, so it does not look for Helm hooks", entry)
 		return p, true
 	}
-	for _, h := range hooks {
+	if s.list {
+		ui.ErrorTo(stderr, "bootstrap: %s: the manifest holds a List with a Helm hook, so lo does not apply the entry", entry)
+		return p, false
+	}
+	if len(s.hooks) == 0 {
+		return p, true
+	}
+	for _, h := range s.hooks {
+		if h.class == hookInvalid {
+			ui.ErrorTo(stderr, "bootstrap: %s: Helm hook %s: the value of %s holds a character that is not ASCII, so lo does not apply the entry", entry, h.object, hookAnnotation)
+			return p, false
+		}
+	}
+	if s.dup != "" {
+		ui.ErrorTo(stderr, "bootstrap: %s: the manifest holds %s two times, so lo does not apply the entry", entry, s.dup)
+		return p, false
+	}
+	for _, h := range s.hooks {
 		switch h.class {
 		case hookRun:
 			ui.DebugTo(stderr, "bootstrap: %s: Helm hook %s: lo creates it again at each apply", entry, h.object)
@@ -230,7 +350,8 @@ func planHooks(stderr io.Writer, entry, rendered string) (hookPlan, bool) {
 			ui.DebugTo(stderr, "bootstrap: %s: Helm hook %s: left out (lo does not run test, delete and rollback hooks)", entry, h.object)
 			p.leftOut = append(p.leftOut, h.label)
 		case hookUnknown:
-			ui.WarnTo(stderr, "bootstrap: %s: Helm hook %s: lo does not know its event, so it applies the object as an object without a hook", entry, h.object)
+			ui.WarnTo(stderr, "bootstrap: %s: Helm hook %s: Helm does not know one of its events, so lo leaves the hook out, as Helm does", entry, h.object)
+			p.leftOut = append(p.leftOut, h.label)
 		case hookKept:
 			ui.WarnTo(stderr, "bootstrap: %s: Helm hook %s: lo never deletes an object of this kind, so it applies the object in place", entry, h.object)
 		}
@@ -256,47 +377,59 @@ func hookCountsText(entry string, p hookPlan) string {
 
 // hookTemplate is the go-template of the read of the live copies of the
 // hooks (bash: _BOOTSTRAP_HOOK_TEMPLATE). For each object a line
-// "H<TAB>apiVersion<TAB>kind<TAB>namespace<TAB>name<TAB>mark": the mark is
-// "hook" when the live copy has the annotation helm.sh/hook (with any
-// value), else empty. The read gets no value of the object. kubectl prints
-// a List for the objects of a stdin: the template reads its items, else the
-// one object. A List with no items gives a line with no name, which
-// parseHookCopies skips. Each field is read with `with`: kubectl prints a
-// missing key as "<no value>".
+// "H<TAB>apiVersion<TAB>kind<TAB>namespace<TAB>name<TAB>uid<TAB>
+// resourceVersion<TAB>mark": the mark is "hook" when the live copy has
+// the annotation helm.sh/hook (with any value), else empty. The read gets
+// no value of the object. kubectl prints a List for the objects of a
+// stdin: the template reads its items, else the one object. A List with
+// no items gives a line with no name. Each field is read with `with`:
+// kubectl prints a missing key as "<no value>".
 const hookTemplate = `{{define "o"}}H{{"\t"}}{{with .apiVersion}}{{.}}{{end}}{{"\t"}}{{with .kind}}{{.}}{{end}}{{"\t"}}` +
 	`{{with .metadata}}{{with .namespace}}{{.}}{{end}}{{"\t"}}{{with .name}}{{.}}{{end}}{{"\t"}}` +
+	`{{with .uid}}{{.}}{{end}}{{"\t"}}{{with .resourceVersion}}{{.}}{{end}}{{"\t"}}` +
 	`{{range $k, $v := .annotations}}{{if eq $k "helm.sh/hook"}}hook{{end}}{{end}}{{end}}{{"\n"}}{{end}}` +
 	`{{if .items}}{{range .items}}{{template "o" .}}{{end}}{{else}}{{template "o" .}}{{end}}`
 
 // hookCopy is the live copy of a hook.
 type hookCopy struct {
-	apiVersion, kind, namespace, name string
+	apiVersion, kind, namespace, name, uid, resourceVersion string
 	// hook: the live copy has the annotation helm.sh/hook.
 	hook bool
 }
 
-// parseHookCopies reads the output of hookTemplate. A line of another shape
-// is ignored, a line with no name too.
-func parseHookCopies(out string) []hookCopy {
-	var copies []hookCopy
+// parseHookCopies reads the output of hookTemplate. ok is false for a line
+// of another shape, and for a line with no name that is not the line of
+// an empty List: lo then does not know what is live.
+func parseHookCopies(out string) (copies []hookCopy, ok bool) {
 	for line := range strings.SplitSeq(out, "\n") {
-		f := strings.Split(line, "\t")
-		if len(f) != 6 || f[0] != "H" || f[4] == "" {
+		if line == "" {
 			continue
 		}
-		copies = append(copies, hookCopy{apiVersion: f[1], kind: f[2], namespace: f[3], name: f[4], hook: f[5] == "hook"})
+		f := strings.Split(line, "\t")
+		if len(f) != 8 || f[0] != "H" {
+			return nil, false
+		}
+		if f[4] == "" {
+			if f[2] == "List" && f[3]+f[5]+f[6]+f[7] == "" {
+				continue
+			}
+			return nil, false
+		}
+		copies = append(copies, hookCopy{apiVersion: f[1], kind: f[2], namespace: f[3], name: f[4], uid: f[5], resourceVersion: f[6], hook: f[7] == "hook"})
 	}
-	return copies
+	return copies, true
 }
 
 func (c hookCopy) object() string {
 	return objectName(liveObject{kind: c.kind, namespace: c.namespace, name: c.name})
 }
 
-// hookDeleteManifest is the stdin of the delete: one JSON document for each
-// live copy (its apiVersion, kind, name, and its namespace when it has one),
-// separated by "---" lines. The bash twin prints the same bytes with jq.
-func hookDeleteManifest(copies []hookCopy) string {
+// hookWaitManifest is the stdin of the wait for the deletes: one JSON
+// document on each line for each deleted copy (its apiVersion, kind, name,
+// and its namespace when it has one). No "---" line: kubectl reads a stdin
+// that starts with JSON as a JSON stream, and a "---" line there is an
+// error. The bash twin prints the same bytes with jq.
+func hookWaitManifest(copies []hookCopy) string {
 	type meta struct {
 		Name      string `json:"name"`
 		Namespace string `json:"namespace,omitempty"`
@@ -308,33 +441,411 @@ func hookDeleteManifest(copies []hookCopy) string {
 	}
 	docs := make([]string, 0, len(copies))
 	for _, c := range copies {
-		var b bytes.Buffer
-		enc := json.NewEncoder(&b)
-		enc.SetEscapeHTML(false)
-		// A struct of strings always encodes.
-		_ = enc.Encode(doc{APIVersion: c.apiVersion, Kind: c.kind, Metadata: meta{Name: c.name, Namespace: c.namespace}})
-		docs = append(docs, strings.TrimSuffix(b.String(), "\n"))
+		docs = append(docs, compactJSON(doc{APIVersion: c.apiVersion, Kind: c.kind, Metadata: meta{Name: c.name, Namespace: c.namespace}}))
 	}
-	return strings.Join(docs, "\n---\n") + "\n"
+	return strings.Join(docs, "\n") + "\n"
+}
+
+// compactJSON is v as JSON on one line, with no HTML escapes (the bytes of
+// tojson of jq for the values that lo sends).
+func compactJSON(v any) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	// A struct of strings always encodes.
+	_ = enc.Encode(v)
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+var (
+	// apiGroupRe, apiVersionRe and pathSegmentRe are the words that lo puts
+	// into a path of the API server: a group, a version, and a plural, a
+	// namespace, a name, a uid or a resourceVersion. Another word makes the
+	// entry fail: lo never sends a path that it did not check.
+	apiGroupRe    = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$`)
+	apiVersionRe  = regexp.MustCompile(`^[a-z0-9]+$`)
+	pathSegmentRe = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+	// apiStatusRe reads the reason of an error line of kubectl.
+	apiStatusRe = regexp.MustCompile(`^Error from server \(([A-Za-z]+)\): `)
+)
+
+// pathSegment reports whether lo puts s into a path.
+func pathSegment(s string) bool {
+	return pathSegmentRe.MatchString(s) && s != "." && s != ".."
+}
+
+// splitAPIVersion is the group and the version of an apiVersion ("v1" is
+// the core group, with the group ""). ok is false when a word does not
+// match apiGroupRe or apiVersionRe.
+func splitAPIVersion(apiVersion string) (group, version string, ok bool) {
+	group, version, named := strings.Cut(apiVersion, "/")
+	if !named {
+		group, version = "", apiVersion
+	}
+	if (named && !apiGroupRe.MatchString(group)) || !apiVersionRe.MatchString(version) {
+		return "", "", false
+	}
+	return group, version, true
+}
+
+// apiPath is the path of the resources of a group and a version:
+// /api/<version> for the core group, else /apis/<group>/<version>.
+func apiPath(group, version string) string {
+	if group == "" {
+		return "/api/" + version
+	}
+	return "/apis/" + group + "/" + version
+}
+
+// statusOnly reports whether each line of a kubectl stderr is a warning
+// ("Warning: …"), empty, or an error of the API server with the reason
+// reason, and one line is such an error.
+func statusOnly(stderr, reason string) bool {
+	found := false
+	for line := range strings.SplitSeq(stderr, "\n") {
+		switch m := apiStatusRe.FindStringSubmatch(line); {
+		case line == "", strings.HasPrefix(line, "Warning: "):
+		case m != nil && m[1] == reason:
+			found = true
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+// apiResource is one kind of an API: its plural (the word in the path)
+// and its scope.
+type apiResource struct {
+	kind, plural string
+	namespaced   bool
+}
+
+// apiDoc is the answer of the API server for one path of discovery.
+// served is false when the server answered NotFound.
+type apiDoc struct {
+	served    bool
+	resources []apiResource
+	versions  []string
+}
+
+// findKind is the resource of the kind kind: the kind itself, or the kind
+// in lower case, as kubectl maps it.
+func findKind(resources []apiResource, kind string) (apiResource, bool) {
+	for _, r := range resources {
+		if r.kind == kind || asciiLower(r.kind) == kind {
+			return r, true
+		}
+	}
+	return apiResource{}, false
+}
+
+// parseResourceList reads an APIResourceList (the answer for
+// /api/<version> or /apis/<group>/<version>). A subresource (a name with
+// a slash) is not a kind, and an item null is skipped. ok is false when
+// the answer is not a JSON object of this shape.
+func parseResourceList(raw string) ([]apiResource, bool) {
+	var doc *struct {
+		Resources []*struct {
+			Name       string `json:"name"`
+			Kind       string `json:"kind"`
+			Namespaced bool   `json:"namespaced"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc == nil {
+		return nil, false
+	}
+	var out []apiResource
+	for _, r := range doc.Resources {
+		if r == nil || r.Name == "" || r.Kind == "" || strings.Contains(r.Name, "/") {
+			continue
+		}
+		out = append(out, apiResource{kind: r.Kind, plural: r.Name, namespaced: r.Namespaced})
+	}
+	return out, true
+}
+
+// parseGroup reads an APIGroup (the answer for /apis/<group>): the
+// versions that the server serves, in its order. ok is false when the
+// answer is not a JSON object of this shape, or when a version is null or
+// does not match apiVersionRe.
+func parseGroup(raw string) ([]string, bool) {
+	var doc *struct {
+		Versions []*struct {
+			Version string `json:"version"`
+		} `json:"versions"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil || doc == nil {
+		return nil, false
+	}
+	var out []string
+	for _, v := range doc.Versions {
+		if v == nil || !apiVersionRe.MatchString(v.Version) {
+			return nil, false
+		}
+		out = append(out, v.Version)
+	}
+	return out, true
+}
+
+// hookRequest is a hook that lo creates again, as the render names it.
+type hookRequest struct {
+	apiVersion, kind, namespace, name, label, object string
+}
+
+// hookRequests reads the hooks of the stream of onlyObjects.
+func hookRequests(stream string) ([]hookRequest, bool) {
+	var reqs []hookRequest
+	dec := yaml.NewDecoder(strings.NewReader(stream))
+	for {
+		var node yaml.Node
+		if err := dec.Decode(&node); err != nil {
+			return reqs, errors.Is(err, io.EOF)
+		}
+		m, isObject, err := decodeObject(&node)
+		if err != nil {
+			return nil, false
+		}
+		if !isObject {
+			continue
+		}
+		meta := m["metadata"]
+		r := hookRequest{apiVersion: stringField(m, "apiVersion"), kind: stringField(m, "kind"),
+			namespace: stringField(meta, "namespace"), name: stringField(meta, "name"), label: objectLabel(m)}
+		r.object = objectName(liveObject{kind: r.kind, namespace: r.namespace, name: r.name})
+		reqs = append(reqs, r)
+	}
+}
+
+// hookReader reads the API of the server for recreateHooks: each path at
+// most once.
+type hookReader struct {
+	e                 *Engine
+	ctx               context.Context
+	stderr            io.Writer
+	entry, kubeconfig string
+	docs              map[string]apiDoc
+}
+
+// get reads one path of discovery (KUBERC=off kubectl --kubeconfig <kc>
+// get --raw <path>). An answer NotFound is a path that the server does not
+// serve. ok is false when the read fails, when the answer has an unknown
+// shape, or when a cancel stopped it; lo then printed the [error] line
+// (none for a cancel).
+func (r *hookReader) get(path string, group bool) (apiDoc, bool) {
+	if d, seen := r.docs[path]; seen {
+		return d, true
+	}
+	var out, errOut strings.Builder
+	err := r.e.Runner.Run(r.ctx, execx.Cmd{
+		Name:   "kubectl",
+		Args:   []string{"--kubeconfig", r.kubeconfig, "get", "--raw", path},
+		Env:    []string{execx.KubeRCOff},
+		Stdout: &out, Stderr: &errOut,
+	})
+	if r.ctx.Err() != nil {
+		return apiDoc{}, false
+	}
+	var d apiDoc
+	switch {
+	case err == nil:
+		d.served = true
+		var parsed bool
+		if group {
+			d.versions, parsed = parseGroup(out.String())
+		} else {
+			d.resources, parsed = parseResourceList(out.String())
+		}
+		if !parsed {
+			ui.ErrorTo(r.stderr, "bootstrap: %s: lo cannot read the API %s (the answer has an unknown shape), so it does not apply the entry", r.entry, path)
+			return apiDoc{}, false
+		}
+	case statusOnly(errOut.String(), "NotFound"):
+	default:
+		rc := execx.ExitCode(err)
+		if execx.LaunchFailed(err) {
+			rc = 127
+		}
+		ui.ErrorTo(r.stderr, "bootstrap: %s: lo cannot read the API %s (kubectl get --raw exited %d), so it does not apply the entry", r.entry, path, rc)
+		return apiDoc{}, false
+	}
+	r.docs[path] = d
+	return d, true
+}
+
+// resolve finds the resource of the kind of a hook. res is nil when the
+// server does not serve the kind at any version: no live copy can exist.
+// ok is false when the entry must fail: an apiVersion that lo does not
+// put into a path, a read of the API that fails, or a kind that the
+// server serves at another version only (kubectl cannot read such a live
+// copy at the version of the render, so lo cannot tell if it exists).
+func (r *hookReader) resolve(req hookRequest) (res *apiResource, ok bool) {
+	group, version, valid := splitAPIVersion(req.apiVersion)
+	if !valid {
+		ui.ErrorTo(r.stderr, "bootstrap: %s: Helm hook %s: lo cannot read the API of its apiVersion, so it does not apply the entry", r.entry, req.object)
+		return nil, false
+	}
+	path := apiPath(group, version)
+	d, ok := r.get(path, false)
+	if !ok {
+		return nil, false
+	}
+	if a, found := findKind(d.resources, req.kind); found {
+		return &a, true
+	}
+	// The kind is not served at this version. Look at each other version
+	// of the group: the core group has only v1.
+	versions := []string{"v1"}
+	if group != "" {
+		g, ok := r.get("/apis/"+group, true)
+		if !ok {
+			return nil, false
+		}
+		versions = g.versions
+	}
+	for _, v := range versions {
+		if v == version {
+			continue
+		}
+		other := apiPath(group, v)
+		d, ok := r.get(other, false)
+		if !ok {
+			return nil, false
+		}
+		if !d.served {
+			ui.ErrorTo(r.stderr, "bootstrap: %s: lo cannot read the API %s (the server does not serve it), so it does not apply the entry", r.entry, other)
+			return nil, false
+		}
+		if _, found := findKind(d.resources, req.kind); found {
+			ui.ErrorTo(r.stderr, "bootstrap: %s: Helm hook %s: the server serves its kind at another version only, so lo cannot tell if a live copy exists and does not apply the entry", r.entry, req.object)
+			return nil, false
+		}
+	}
+	ui.DebugTo(r.stderr, "bootstrap: %s: Helm hook %s: the server does not serve its kind, so no live copy exists", r.entry, req.object)
+	return nil, true
+}
+
+// matchCopy is the index of the request that the live copy c answers, or
+// -1. The copy has the apiVersion of the request, the kind that the API
+// server gave for it, and its name. For a namespaced kind it has a
+// namespace, the one of the request when the request has one (else the
+// namespace of the kubeconfig). For a kind with no namespace it has none.
+// Each request answers at most one copy.
+func matchCopy(reqs []hookRequest, res []*apiResource, used []bool, c hookCopy) int {
+	for i, req := range reqs {
+		a := res[i]
+		switch {
+		case used[i], a == nil, c.apiVersion != req.apiVersion, c.kind != a.kind, c.name != req.name:
+			continue
+		case a.namespaced && (c.namespace == "" || (req.namespace != "" && req.namespace != c.namespace)):
+			continue
+		case !a.namespaced && c.namespace != "":
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+// hookDelete is the delete of one live copy: the path of the copy, and the
+// DeleteOptions with the preconditions uid and resourceVersion of the read.
+type hookDelete struct {
+	copy       hookCopy
+	path, body string
+}
+
+// hookDeleteRequest builds the delete of the live copy c of the kind res.
+// ok is false when a word of the path, the uid or the resourceVersion does
+// not match pathSegmentRe (an empty one too).
+func hookDeleteRequest(c hookCopy, res apiResource) (hookDelete, bool) {
+	group, version, ok := splitAPIVersion(c.apiVersion)
+	if !ok {
+		return hookDelete{}, false
+	}
+	words := []string{res.plural, c.name, c.uid, c.resourceVersion}
+	path := apiPath(group, version)
+	if res.namespaced {
+		words = append(words, c.namespace)
+		path += "/namespaces/" + c.namespace
+	}
+	for _, w := range words {
+		if !pathSegment(w) {
+			return hookDelete{}, false
+		}
+	}
+	type preconditions struct {
+		UID             string `json:"uid"`
+		ResourceVersion string `json:"resourceVersion"`
+	}
+	type options struct {
+		Kind              string        `json:"kind"`
+		APIVersion        string        `json:"apiVersion"`
+		Preconditions     preconditions `json:"preconditions"`
+		PropagationPolicy string        `json:"propagationPolicy"`
+	}
+	body := compactJSON(options{Kind: "DeleteOptions", APIVersion: "v1",
+		Preconditions: preconditions{UID: c.uid, ResourceVersion: c.resourceVersion}, PropagationPolicy: "Background"})
+	return hookDelete{copy: c, path: path + "/" + res.plural + "/" + c.name, body: body + "\n"}, true
 }
 
 // recreateHooks deletes the live copies of the hooks that lo creates again,
-// so that the apply creates them (bash: bootstrap::_hooks_recreate). It
-// reads the live copies (KUBERC=off kubectl --kubeconfig <kc> get -f -
-// --ignore-not-found -o go-template=<hookTemplate>, with these hooks on
-// stdin), and deletes each copy that has the annotation helm.sh/hook
-// (KUBERC=off kubectl --kubeconfig <kc> delete -f - --ignore-not-found
-// --wait --timeout=120s). A live object with the same name and without the
-// annotation gets a [warn] line and stays. A read that fails only for a
-// missing CRD (raceOnly) loses nothing: such an object cannot be live. ok
-// is false when the read or the delete fails, or when a cancel stopped it:
-// the entry then fails before its apply. lo never prints the kubectl
-// message: it can quote a value of the manifest.
+// so that the apply creates them (bash: bootstrap::_hooks_recreate). All
+// kubectl calls run with KUBERC=off and --kubeconfig <kc>:
+//
+//  1. For each hook, it reads the API of its apiVersion (get --raw
+//     /api/v1 or /apis/<group>/<version>) and finds its kind there. A kind
+//     that the server does not serve at any version (also the group, get
+//     --raw /apis/<group>) has no live copy. A kind that it serves at
+//     another version only makes the entry fail.
+//  2. It reads the live copies of the other hooks (get -f -
+//     --ignore-not-found -o go-template=<hookTemplate>, these hooks on
+//     stdin). Each error of this read makes the entry fail.
+//  3. Each live copy must answer one hook (matchCopy). A copy without the
+//     annotation helm.sh/hook gets a [warn] line and stays. lo never
+//     deletes a copy of a kind of hookKeptKinds (the kind that the server
+//     gave). It checks all copies before the first delete.
+//  4. It deletes each copy with the annotation (delete --raw <path> -f -,
+//     the DeleteOptions on stdin): the preconditions uid and
+//     resourceVersion of the read make the API server refuse the delete
+//     (409 Conflict) of a copy that changed or that another object took
+//     the place of after the read.
+//  5. It waits until these copies are gone (wait --for=delete -f -
+//     --timeout=120s).
+//
+// ok is false when a step fails, or when a cancel stopped it: the entry
+// then fails before its apply. lo never prints the kubectl message: it can
+// quote a value of the manifest.
 func (e *Engine) recreateHooks(ctx context.Context, stderr io.Writer, entry, kubeconfig, rendered string, p hookPlan) bool {
 	if len(p.recreate) == 0 {
 		return true
 	}
-	hooks, err := onlyObjects(rendered, p.recreate)
+	stream, err := onlyObjects(rendered, p.recreate)
+	var reqs []hookRequest
+	ok := err == nil
+	if ok {
+		reqs, ok = hookRequests(stream)
+	}
+	if !ok {
+		ui.ErrorTo(stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", entry)
+		return false
+	}
+	r := &hookReader{e: e, ctx: ctx, stderr: stderr, entry: entry, kubeconfig: kubeconfig, docs: map[string]apiDoc{}}
+	res := make([]*apiResource, len(reqs))
+	var labels []string
+	for i, req := range reqs {
+		a, ok := r.resolve(req)
+		if !ok {
+			return false
+		}
+		res[i] = a
+		if a != nil {
+			labels = append(labels, req.label)
+		}
+	}
+	if len(labels) == 0 {
+		return true
+	}
+	read, err := onlyObjects(rendered, labels)
 	if err != nil {
 		ui.ErrorTo(stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", entry)
 		return false
@@ -344,7 +855,7 @@ func (e *Engine) recreateHooks(ctx context.Context, stderr io.Writer, entry, kub
 		Name:   "kubectl",
 		Args:   []string{"--kubeconfig", kubeconfig, "get", "-f", "-", "--ignore-not-found", "-o", "go-template=" + hookTemplate},
 		Env:    []string{execx.KubeRCOff},
-		Stdin:  strings.NewReader(hooks),
+		Stdin:  strings.NewReader(read),
 		Stdout: &out, Stderr: &errOut,
 	})
 	if ctx.Err() != nil {
@@ -352,35 +863,81 @@ func (e *Engine) recreateHooks(ctx context.Context, stderr io.Writer, entry, kub
 		// no twin: the shell stops on the signal.
 		return false
 	}
-	rc := 0
-	switch {
-	case err == nil:
-	case execx.LaunchFailed(err):
-		// bash: the shell's 127 of a command that is not found.
-		rc = 127
-	case !raceOnly(errOut.String()):
-		rc = execx.ExitCode(err)
-	}
-	if rc != 0 {
+	if err != nil {
+		rc := execx.ExitCode(err)
+		if execx.LaunchFailed(err) {
+			// bash: the shell's 127 of a command that is not found.
+			rc = 127
+		}
 		ui.ErrorTo(stderr, "bootstrap: %s: lo cannot read the live copies of the Helm hooks (kubectl get exited %d), so it does not apply the entry", entry, rc)
 		return false
 	}
-	var del []hookCopy
-	for _, c := range parseHookCopies(out.String()) {
+	copies, ok := parseHookCopies(out.String())
+	if !ok {
+		ui.ErrorTo(stderr, "bootstrap: %s: lo cannot read the live copies of the Helm hooks (the answer has an unknown shape), so it does not apply the entry", entry)
+		return false
+	}
+	used := make([]bool, len(reqs))
+	var dels []hookDelete
+	for _, c := range copies {
+		i := matchCopy(reqs, res, used, c)
+		if i < 0 {
+			ui.ErrorTo(stderr, "bootstrap: %s: the read gave %s, which lo did not ask for, so it does not apply the entry", entry, c.object())
+			return false
+		}
+		used[i] = true
 		if !c.hook {
 			ui.WarnTo(stderr, "bootstrap: %s: %s: the live object is not a Helm hook, so lo does not delete it before the apply", entry, c.object())
 			continue
 		}
-		del = append(del, c)
+		// The kind that the API server gave: a kind that the render wrote
+		// in another case, or as an alias, ends here.
+		if keptKind(c.kind) {
+			ui.ErrorTo(stderr, "bootstrap: %s: %s: lo never deletes an object of this kind, so it does not apply the entry", entry, c.object())
+			return false
+		}
+		d, ok := hookDeleteRequest(c, *res[i])
+		if !ok {
+			ui.ErrorTo(stderr, "bootstrap: %s: %s: lo cannot build the delete of the live copy, so it does not apply the entry", entry, c.object())
+			return false
+		}
+		dels = append(dels, d)
 	}
-	if len(del) == 0 {
+	if len(dels) == 0 {
 		return true
+	}
+	deleted := make([]hookCopy, 0, len(dels))
+	for _, d := range dels {
+		var errOut strings.Builder
+		err := e.Runner.Run(ctx, execx.Cmd{
+			Name:   "kubectl",
+			Args:   []string{"--kubeconfig", kubeconfig, "delete", "--raw", d.path, "-f", "-"},
+			Env:    []string{execx.KubeRCOff},
+			Stdin:  strings.NewReader(d.body),
+			Stdout: io.Discard, Stderr: &errOut,
+		})
+		if ctx.Err() != nil {
+			return false
+		}
+		if err != nil {
+			if statusOnly(errOut.String(), "Conflict") {
+				ui.ErrorTo(stderr, "bootstrap: %s: %s: the live copy changed after the read, so lo does not delete it and does not apply the entry", entry, d.copy.object())
+				return false
+			}
+			rc := execx.ExitCode(err)
+			if execx.LaunchFailed(err) {
+				rc = 127
+			}
+			ui.ErrorTo(stderr, "bootstrap: %s: lo cannot delete the live copies of the Helm hooks (kubectl delete exited %d), so it does not apply the entry", entry, rc)
+			return false
+		}
+		deleted = append(deleted, d.copy)
 	}
 	err = e.Runner.Run(ctx, execx.Cmd{
 		Name:   "kubectl",
-		Args:   []string{"--kubeconfig", kubeconfig, "delete", "-f", "-", "--ignore-not-found", "--wait", "--timeout=120s"},
+		Args:   []string{"--kubeconfig", kubeconfig, "wait", "--for=delete", "-f", "-", "--timeout=120s"},
 		Env:    []string{execx.KubeRCOff},
-		Stdin:  strings.NewReader(hookDeleteManifest(del)),
+		Stdin:  strings.NewReader(hookWaitManifest(deleted)),
 		Stdout: io.Discard, Stderr: io.Discard,
 	})
 	if ctx.Err() != nil {
@@ -391,10 +948,10 @@ func (e *Engine) recreateHooks(ctx context.Context, stderr io.Writer, entry, kub
 		if execx.LaunchFailed(err) {
 			rc = 127
 		}
-		ui.ErrorTo(stderr, "bootstrap: %s: lo cannot delete the live copies of the Helm hooks (kubectl delete exited %d), so it does not apply the entry", entry, rc)
+		ui.ErrorTo(stderr, "bootstrap: %s: lo cannot wait until the live copies of the Helm hooks are gone (kubectl wait exited %d), so it does not apply the entry", entry, rc)
 		return false
 	}
-	for _, c := range del {
+	for _, c := range deleted {
 		ui.DebugTo(stderr, "bootstrap: %s: Helm hook %s: deleted, the apply creates it again", entry, c.object())
 	}
 	return true

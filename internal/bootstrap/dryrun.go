@@ -102,7 +102,9 @@ const (
 	// landed in THIS read-only probe yet (a sequential dry run never
 	// establishes CRDs); "inconclusive (chart dependencies not vendored)" —
 	// the ChartRenderer gate refused a local chart whose dependencies khelm
-	// may build (internal/render/chartgate.go). It does NOT count as
+	// may build (internal/render/chartgate.go); "inconclusive (Helm hooks
+	// not diffed)" — the real run creates Helm hooks again, and the dry run
+	// does not read their live copies (helmhooks.go). It does NOT count as
 	// "differs": it is its own summary field, and it forces the run's exit
 	// to 2 (an assessment that could not be completed), like an error.
 	dryInconclusive dryRunStatus = "inconclusive"
@@ -151,6 +153,11 @@ type dryResult struct {
 const (
 	reasonNeedsCRD        = "needs-crd"
 	reasonChartDepsVendor = "chart dependencies not vendored"
+	// reasonHooksNotDiffed: the real run creates Helm hooks again, and the
+	// dry run does not read their live copies (helmhooks.go). A live
+	// object without the annotation helm.sh/hook gets the apply in place,
+	// and the diff does not show it.
+	reasonHooksNotDiffed = "Helm hooks not diffed"
 )
 
 // selectOnly keeps the entries named in only (bash: bootstrap::_select_only).
@@ -420,8 +427,12 @@ func (r dryResult) render(s ui.Style) string {
 // diffs without these objects, as the real run applies without them.
 //
 // The diff leaves out the Helm hooks that the real run creates again or
-// leaves out (helmhooks.go), and the line of the entry counts them. A hook
-// that the real run creates again alone does not make the entry differ.
+// leaves out (helmhooks.go), and the line of the entry counts them. The
+// dry run does not read the live copies of the hooks that the real run
+// creates again, so it cannot see a live object without the annotation
+// helm.sh/hook, which the real run applies in place: an entry with such
+// hooks is "inconclusive (Helm hooks not diffed)" when the diff finds no
+// other change.
 func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult {
 	stderr := e.stderr()
 	if reason, skip := e.skipReason(job); skip {
@@ -487,7 +498,7 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 	}
 	// The Helm hooks (helmhooks.go): the real run creates some of them
 	// again and leaves the others out, so the diff leaves both out. The dry
-	// run reads and deletes nothing.
+	// run reads and deletes nothing for the hooks.
 	plan, ok := planHooks(stderr, job.Name, rendered)
 	if !ok {
 		return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
@@ -521,6 +532,9 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 	}
 	if len(csa.objects) > 0 && res.status == dryUnchanged {
 		res.status = dryDiffers
+	}
+	if len(plan.recreate) > 0 && res.status == dryUnchanged {
+		res.status, res.reason = dryInconclusive, reasonHooksNotDiffed
 	}
 	res.clientSide, res.leftOut = len(csa.objects)+csa.leftOut, csa.leftOut > 0
 	res.hooksRecreated, res.hooksLeftOut = len(plan.recreate), len(plan.leftOut)

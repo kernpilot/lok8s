@@ -39,7 +39,8 @@ The dry run renders every entry in place, exactly as the real run does
 (the same project, `HOME`, credentials and CA), applies nothing, and prints
 one line per entry (`unchanged`, `differs changed=N new=M`,
 `inconclusive (needs-crd)`, `inconclusive (chart dependencies not
-vendored)`, `rendered`, `skipped`, `error`) plus a summary, with a
+vendored)`, `inconclusive (Helm hooks not diffed)`, `rendered`, `skipped`,
+`error`) plus a summary, with a
 `restore.d` line first. Marks after the status: `(non-deterministic: N)`
 when objects change on each render (they are listed, for example the CA and
 TLS Secrets of Cilium; `--ignore-nondeterministic` diffs the entry without
@@ -114,39 +115,73 @@ here also exists on `lo provision --bootstrap`.
 A chart can hold Helm hooks: objects with the annotation `helm.sh/hook`.
 khelm puts them into the render, next to the other objects of the chart.
 Helm creates a hook only at its events, but a server-side apply has no
-events. lo reads the events of each hook (a list separated by commas, each
-event trimmed and in lower case, as Helm reads it):
+events. lo reads the events of each hook as Helm v3.22.1 reads them: a list
+separated by commas, each event trimmed and in lower case.
 
+- An event that Helm does not know (for example `crd-install` of Helm 2,
+  `test-failure`, or a typo): Helm skips the whole hook, also next to
+  known events. lo leaves the hook out of the apply, with a `[warn]` line.
 - An event of an install or an upgrade (`pre-install`, `post-install`,
   `pre-upgrade`, `post-upgrade`): lo creates the hook again at each apply,
-  whatever its `helm.sh/hook-delete-policy`. Before the apply, lo reads the
-  live copies and deletes each copy that has the annotation
-  `helm.sh/hook`. Thus a hook Job runs again at each bootstrap, as at a
-  `helm upgrade`. A live object with the same name and without the
-  annotation stays, and a `[warn]` line names it.
+  whatever its `helm.sh/hook-delete-policy`. Thus a hook Job runs again at
+  each bootstrap, as at a `helm upgrade`.
 - Only events of a test, a delete or a rollback (`test`, `test-success`,
-  `test-failure`, `pre-delete`, `post-delete`, `pre-rollback`,
-  `post-rollback`): lo leaves the hook out of the apply. lo never runs these
-  events, so a `pre-delete` Job does not run at a bootstrap.
-- An event that lo does not know (for example `crd-install` of Helm 2): lo
-  applies the object as an object without a hook, with a `[warn]` line.
+  `pre-delete`, `post-delete`, `pre-rollback`, `post-rollback`): lo leaves
+  the hook out of the apply. lo never runs these events, so a `pre-delete`
+  Job does not run at a bootstrap.
+
+Before the apply of an entry with a hook to create again, lo does these
+steps. Each kubectl call runs with `KUBERC=off`.
+
+1. It reads the API of the hook (`kubectl get --raw /api/v1` or
+   `/apis/<group>/<version>`) and finds its kind there. If the server does
+   not serve the kind at any version, no live copy can exist. If the server
+   serves the kind at another version only, the entry fails: lo cannot
+   tell if a live copy exists.
+2. It reads the live copies: their names, `uid` and `resourceVersion`, and
+   if they have the annotation `helm.sh/hook`. lo reads no value.
+3. It checks each live copy. A copy that lo did not ask for makes the entry
+   fail. A live object with the same name and without the annotation stays,
+   and a `[warn]` line names it.
+4. It deletes each copy with the annotation
+   (`kubectl delete --raw <path> -f -`). The delete has the preconditions
+   `uid` and `resourceVersion` of the read. If the object changed after the
+   read, the API server refuses the delete (409 Conflict), and the entry
+   fails.
+5. It waits until the copies are gone (`kubectl wait --for=delete`, 120
+   seconds).
+
+If a step fails, the entry fails before its apply, and lo does not show
+the kubectl message. This includes a read that fails for a missing CRD or
+for a webhook.
 
 lo never deletes a CustomResourceDefinition, a Namespace, a
-PersistentVolumeClaim or a PersistentVolume. A hook of such a kind is
-applied in place, with a `[warn]` line. A hook ServiceAccount is deleted
-too: a pod that runs with it can get 401 answers from the API server until
-the kubelet renews its token. If the read or the delete of the live copies
-fails, the entry fails before its apply, and lo does not show the kubectl
-message. A read that fails only because a CRD is missing is not a failure:
-no object of that kind can be live yet.
+PersistentVolumeClaim or a PersistentVolume, in any case of the letters. A
+hook of such a kind is applied in place, with a `[warn]` line. The delete
+checks the kind again, as the API server gives it. A hook ServiceAccount
+is deleted too: a pod that runs with it can get 401 answers from the API
+server until the kubelet renews its token.
+
+lo does not apply an entry with hooks when its render holds one of these:
+
+- a List (an object with the key `items`) with a hook on the List or on an
+  item;
+- a value of `helm.sh/hook` with a character that is not ASCII;
+- two objects with the same group, kind, namespace and name.
+
+A render that lo cannot read is applied as before, unless it holds the
+text `helm.sh/hook`.
 
 lo does not keep the order of the hooks. It ignores
 `helm.sh/hook-weight` and applies the hooks together with the other
 objects of the entry. For an entry with such hooks, a real run prints
 `bootstrap: <entry>: Helm hooks: N re-created, M left out`. A dry run reads
-and deletes nothing: it diffs the entry without these hooks and adds the
-same counts to the line of the entry. For an entry without hooks, lo reads
-nothing more and prints no line.
+and deletes nothing for the hooks: it diffs the entry without these hooks
+and adds the same counts to the line of the entry. A dry run cannot see a
+live object without the annotation, which the real run applies in place.
+Thus an entry with a hook to create again is `inconclusive (Helm hooks not
+diffed)` when the diff finds no change. For an entry without hooks, lo
+reads nothing more and prints no line.
 
 ## Addon resolution
 
