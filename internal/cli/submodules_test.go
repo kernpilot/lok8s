@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,7 +74,7 @@ var (
 		"1 .M N... 100644 100644 100644 " + fakeOID + " " + fakeOID + " kustomization.yaml",
 		"1 .M SC.. 160000 160000 160000 " + fakeOID + " " + fakeOID + " lib",
 	}
-	libLink = "160000 " + fakeOID + " 0\tlib"
+	libLink = "H 160000 " + fakeOID + " 0\tlib"
 )
 
 // gitCheckout makes the project directory of p a git checkout (a .git
@@ -94,18 +95,24 @@ func gitCheckout(t *testing.T, p *config.Paths) string {
 	return base
 }
 
-// answerGit answers the two git calls of the check in each repository: the
-// fields of status and ls for the project base, none for each other
-// directory. It fails every call that is not git.
+// answerGit answers the two git calls of the check in each repository
+// (-C <dir> --git-dir=<x> --work-tree=<y> status|ls-files ...): the fields
+// of status and ls for the project base, none for each other directory. It
+// fails every call that is not one of the two.
 func answerGit(base string, status, ls []string) func(c execx.Cmd) error {
 	return func(c execx.Cmd) error {
-		if c.Name != "git" || len(c.Args) < 5 {
+		i := slices.Index(c.Args, "-C")
+		if c.Name != "git" || i < 0 || len(c.Args) < i+5 {
 			return errors.New("no exec under test")
 		}
+		command := c.Args[i+4]
+		if command != "status" && command != "ls-files" {
+			return fmt.Errorf("a git call that the check does not make: %q", c.Args)
+		}
 		var fields []string
-		if c.Args[3] == base {
+		if c.Args[i+1] == base {
 			fields = status
-			if c.Args[4] == "ls-files" {
+			if command == "ls-files" {
 				fields = ls
 			}
 		}

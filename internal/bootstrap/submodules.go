@@ -435,23 +435,11 @@ func (w *readWalker) checkYAML(file string, raw []byte) []*yaml.Node {
 func indirect(docs []*yaml.Node) bool {
 	var walk func(n *yaml.Node) bool
 	walk = func(n *yaml.Node) bool {
-		if n.Anchor != "" || n.Kind == yaml.AliasNode ||
-			(strings.HasPrefix(n.Tag, "!") && !strings.HasPrefix(n.Tag, "!!")) {
-			return true
-		}
-		for _, c := range n.Content {
-			if walk(c) {
-				return true
-			}
-		}
-		return false
+		return n.Anchor != "" || n.Kind == yaml.AliasNode ||
+			(strings.HasPrefix(n.Tag, "!") && !strings.HasPrefix(n.Tag, "!!")) ||
+			slices.ContainsFunc(n.Content, walk)
 	}
-	for _, d := range docs {
-		if walk(d) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(docs, walk)
 }
 
 // defaultChartHome reports whether a document of docs uses the default

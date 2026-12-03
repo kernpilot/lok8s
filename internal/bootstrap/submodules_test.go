@@ -834,18 +834,26 @@ func pinnedKustomizeBin(t *testing.T) string {
 	return bin
 }
 
-// kustomizeBuild renders dir with the kustomize bin: the default load
+// kustomizeRun runs kustomize build with args (the default load restrictor
+// when args do not set one, no plugin) and returns the render, the stderr
+// and the error.
+func kustomizeRun(bin string, args ...string) (out, stderr string, err error) {
+	cmd := exec.Command(bin, append([]string{"build"}, args...)...)
+	var errOut strings.Builder
+	cmd.Stderr = &errOut
+	b, err := cmd.Output()
+	return string(b), errOut.String(), err
+}
+
+// kustomizeBuild renders dir as the render of lo does: the default load
 // restrictor, no plugin.
 func kustomizeBuild(t *testing.T, bin, dir string) string {
 	t.Helper()
-	cmd := exec.Command(bin, "build", dir)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, stderr, err := kustomizeRun(bin, dir)
 	if err != nil {
-		t.Fatalf("kustomize build %s: %v\n%s", dir, err, stderr.String())
+		t.Fatalf("kustomize build %s: %v\n%s", dir, err, stderr)
 	}
-	return string(out)
+	return out
 }
 
 // The model against the render. In each case the real kustomize renders
@@ -894,10 +902,6 @@ func TestRenderReadsCountsWhatTheRealKustomizeReads(t *testing.T) {
 			map[string]string{"targets/app/kustomization.yaml": "resources:\n  - ./linked\n"},
 			map[string]string{"targets/app/linked": "../../vendor/lib/base"},
 			"vendor/lib/base/cm.yaml", cm("v2"), "a symbolic link in targets/app/linked"},
-		{"a kustomization file that is a symbolic link",
-			map[string]string{"targets/app/cm.yaml": cm("app"), "vendor/lib/k/kustomization.yaml": "namePrefix: a-\nresources:\n  - cm.yaml\n"},
-			map[string]string{"targets/app/kustomization.yaml": "../../vendor/lib/k/kustomization.yaml"},
-			"vendor/lib/k/kustomization.yaml", "namePrefix: b-\nresources:\n  - cm.yaml\n", "a symbolic link in targets/app/kustomization.yaml"},
 		{"a YAML anchor",
 			map[string]string{"targets/app/kustomization.yaml": "resources: &r\n  - ../../vendor/lib/base\n"}, nil,
 			"vendor/lib/base/cm.yaml", cm("v2"), "a YAML anchor, alias or custom tag in targets/app/kustomization.yaml"},
@@ -935,5 +939,32 @@ func TestRenderReadsCountsWhatTheRealKustomizeReads(t *testing.T) {
 				t.Errorf("in scope = %q, want vendor/lib only", got)
 			}
 		})
+	}
+}
+
+// kustomize reads a kustomization file through the load restrictor of its
+// folder, and the restrictor resolves symbolic links. Thus with the default
+// restrictor, which the render of lo uses, a kustomization file that is a
+// link to a file out of its folder is not read, and the render fails. The
+// same tree renders without the restrictor, so the fixture is sound. The
+// walk does not model the refusal: it widens on the link, and every
+// submodule counts.
+func TestTheRealKustomizeRefusesAKustomizationFileThatLinksOutOfItsFolder(t *testing.T) {
+	bin := pinnedKustomizeBin(t)
+	project, nodes := widenTree(t, map[string]string{
+		"targets/app/cm.yaml":             "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  k: app\n",
+		"vendor/lib/k/kustomization.yaml": "namePrefix: linked-\nresources:\n  - cm.yaml\n",
+	}, map[string]string{"targets/app/kustomization.yaml": "../../vendor/lib/k/kustomization.yaml"}, "targets/app", nil)
+	entry := filepath.Join(project, "targets", "app")
+	out, stderr, err := kustomizeRun(bin, entry)
+	if err == nil || !strings.Contains(stderr, "unable to find one of 'kustomization.yaml'") {
+		t.Fatalf("kustomize build: err=%v, want the refusal of the linked file\nstdout:\n%s\nstderr:\n%s", err, out, stderr)
+	}
+	out, stderr, err = kustomizeRun(bin, "--load-restrictor=LoadRestrictionsNone", entry)
+	if err != nil || !strings.Contains(out, "name: linked-a\n") {
+		t.Fatalf("kustomize build without the restrictor: err=%v, want the render of the linked file\nstdout:\n%s\nstderr:\n%s", err, out, stderr)
+	}
+	if _, why := renderReads(project, project, nodes); why != "a symbolic link in targets/app/kustomization.yaml" {
+		t.Errorf("why = %q, want the widening on the link", why)
 	}
 }
