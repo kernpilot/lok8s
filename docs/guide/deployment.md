@@ -980,17 +980,28 @@ lo reads each checkout once, and a submodule of two checkouts (one
 checkout inside the other) gets one line. The paths of the lines are
 relative to the project directory.
 
-lo checks the checkout of each path that a reader really opens, a file or
-a folder, not the checkout of the folder that names the path. A reader
-resolves a `..` after a link in one of two ways:
+A reader can read any file under some folders: the folder of the domain,
+the folder of each entry, each kustomization root, each local chart and
+each `file://` dependency of a chart. lo walks each of these root folders,
+at any depth, before the check. Each `.git` entry (a folder or a file) in a
+root folder adds its checkout: an independent repository in the root
+counts, also when no file of the entry names it. A link in a root folder
+adds its target, and lo walks the folder that a link leads to, once, so a
+link loop ends. A change in the own files of such a checkout does not stop
+the run: only its submodules count.
+
+Only a path that leaves its root (with `..`, as an absolute path, or
+through a link) is resolved as its reader opens it. A reader resolves a
+`..` after a link in one of two ways:
 
 - Cleaned first: the path is cleaned lexically, then its links are
-  resolved. kustomize, khelm and the helm generator of kustomize open
-  paths in this way.
+  resolved. kustomize and its helm generator open paths in this way, and
+  khelm joins a relative path in this way.
 - As the system opens it: a `..` after a link goes up from the target of
-  the link. lo opens the `valueFiles` of an entry in this way. The bash
-  render opens the files of an addon folder, and copies that folder, in
-  this way.
+  the link. lo opens the `valueFiles` of an entry in this way, and helm
+  opens the paths that khelm gives it in this way (khelm gives an absolute
+  path as it is). The bash render opens the files of an addon folder, and
+  copies that folder, in this way.
 
 So lo takes the `valueFiles` as the system opens them, and the folder of
 the domain, the folder of each entry and the files of a chart entry in both
@@ -1015,11 +1026,14 @@ a worktree.
 lo's kustomize build runs with the load restrictor
 `LoadRestrictionsRootOnly` (the default of kustomize, and the Go binary sets
 the same). Under it, kustomize loads a file only when the file is inside
-the root of the kustomization that names it, after its links resolve. But
-that root can hold another checkout (an independent repository in a folder
-of the root), so lo checks the checkout of each file, not of the root. A
-folder reference opens a new root, and that root can be anywhere. Helm
-reads its files with no such restriction.
+the root of the kustomization that names it, after its links resolve. The
+Secret generator of lok8s also reads its files from inside its root. A
+root can hold another checkout (an independent repository in a folder of
+the root): lo walks each root folder for such checkouts (see
+[Other checkouts](#submodules-other-checkouts)), so a checkout in the
+root counts also when no file of the entry names it. A folder reference
+opens a new root, and that root can be anywhere. Helm reads its files with
+no such restriction.
 
 So before the check, lo walks the kustomizations of each entry. It follows
 these references:
@@ -1029,9 +1043,12 @@ these references:
 - Each item of `generators`, `transformers` and `validators`: a folder, a
   file or an inline config. In a khelm `ChartRenderer` config, lo follows
   the local chart (one with no `repository`), its `valueFiles`, and the
-  `file://` dependencies of its `Chart.yaml` and `requirements.yaml`. The
-  builtin configs of kustomize count with their path fields (see the next
-  item).
+  `file://` dependencies of its `Chart.yaml` and `requirements.yaml`, as
+  khelm gives them to helm: an absolute path as it is, a relative path
+  joined to the folder that names it and cleaned. A `file://` dependency is
+  relative to the path that the chart was reached by, so two links to one
+  chart are two charts, each with its own dependencies. The builtin configs
+  of kustomize count with their path fields (see the next item).
 - Each file that kustomize loads with the loader of the root:
   `openapi.path`; each item of `crds`, `configurations` and
   `patchesStrategicMerge`; the `path` of each item of `patches`,
@@ -1046,10 +1063,12 @@ these references:
   config): the chart home (`helmGlobals.chartHome`, `charts` when it is not
   set), the folder of each chart in it (`<home>/<name>`, or
   `<home>/<name>-<version>/<name>` when the chart sets a version and a
-  repo), its `valuesFile` and its `additionalValuesFiles`.
-- Each link in the folder of a local chart, at any depth: the loader of
-  helm follows links, so lo checks the checkout of the target of each link,
-  and walks each folder that a link leads to, once.
+  repo), its `valuesFile` and its `additionalValuesFiles`. The chart home
+  can be outside the root.
+- Each root folder that these references reach (a kustomization root, a
+  local chart, a `file://` dependency), at any depth: the loader of helm
+  follows links, so lo checks the checkout of the target of each link, and
+  walks each folder that a link leads to, once.
 
 A relative reference is relative to the folder that names it. A path that
 is not on disk adds nothing: a remote base, a URL, a chart that helm pulls.
@@ -1062,6 +1081,13 @@ file and the field:
 
 ```
 [error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/kustomization.yaml', and lo cannot parse its field resources), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
+When lo cannot list a folder of the walk (for example, a folder with no
+read permission), it stops in the same way, and the line names the folder:
+
+```
+[error] bootstrap: lo cannot check the submodules (lo cannot list the folder '/work/project/clusters/prod.example.com/targets/app/locked'), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
 ```
 
 #### When lo checks

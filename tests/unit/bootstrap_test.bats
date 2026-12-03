@@ -4273,7 +4273,9 @@ _refuses_other_lib() {
 # a path lexically before it resolves links, so for it the entry ../app is
 # clusters/app, the folder next to the link. The bash render opens the
 # folder as the system does: q/domains/app, next to the target of the link.
-# The check reads the checkout of both. The Go twin is
+# The check reads the checkout of both. The walk of clusters/app also finds
+# its submodule vendor/lib: the way up from it gives clusters/app (two
+# calls). The Go twin is
 # TestAnEntryUpFromALinkedDomainFolderIsTheFolderNextToTheLink.
 @test "bootstrap::preflight: an entry up from a linked domain folder is the folder next to the link" {
   local q="${PATH_BASE}/q" app="${PATH_CLUSTERS}/app" top
@@ -4288,34 +4290,36 @@ _refuses_other_lib() {
   printf '%s\0' "H 160000 $(printf 'a%.0s' {1..40}) 0"$'\t'"vendor/lib" > "${GITOUT}/app.ls-files"
   printf '%s\n' "$(printf 'b%.0s' {1..40})" > "${GITOUT}/applib.rev-parse"
   top="$(cd -P "${app}" && pwd -P)"
+  printf '%s\n' "${top}" > "${GITOUT}/applib.superproject"
   run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
   assert_failure 1
   assert_line --index 0 "[error] bootstrap: submodule clusters/app/vendor/lib: not at the pinned commit"
   assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${top}' submodule update --init --recursive"
   run _git_calls
-  assert_output "$(( FULL_CHECK + 1 + 1 + 2 + 2 + 5 ))"
+  assert_output "$(( FULL_CHECK + 1 + 1 + 2 + 2 + 2 + 5 ))"
 }
 
 # lo opens a value file as the system does: a ".." after a link goes up
 # from the target of the link. So the check takes the checkout of the file
-# that lo reads, not of the path cleaned first. Here the folder of the
-# domain holds link, a link to the folder child of a submodule of another
-# checkout, and the entry reads link/../values.yaml: the values.yaml of that
-# submodule. The same entry passes when link leads to a folder of the
-# project. The Go twin is TestTheCheckTakesAValueFileAsTheSystemOpensIt.
+# that lo reads, not of the path cleaned first. Here the folder vals of the
+# project (no root folder: no walk reaches it) holds link, a link to the
+# folder child of a submodule of another checkout, and the entry reads
+# ../../vals/link/../values.yaml: the values.yaml of that submodule. The
+# same entry passes when link leads to a folder of the project. The Go twin
+# is TestTheCheckTakesAValueFileAsTheSystemOpensIt.
 @test "bootstrap::preflight: the check takes a value file as the system opens it" {
-  local domain="${PATH_CLUSTERS}/test.lok8s.dev"
-  _submodules_project KubeOne 'testcni: {valueFiles: ["link/../values.yaml"]}'
+  local vals="${PATH_BASE}/vals"
+  _submodules_project KubeOne 'testcni: {valueFiles: ["../../vals/link/../values.yaml"]}'
   _submodules_pinned
   _other_checkout
   printf 'a: 1\n' > "${OTHER}/vendor/lib/values.yaml"
-  mkdir -p "${OTHER}/vendor/lib/child"
-  ln -s "${OTHER}/vendor/lib/child" "${domain}/link"
+  mkdir -p "${OTHER}/vendor/lib/child" "${vals}"
+  ln -s "${OTHER}/vendor/lib/child" "${vals}/link"
   _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
-  rm -f "${domain}/link"
-  mkdir -p "${domain}/sub"
-  printf 'a: 1\n' > "${domain}/values.yaml"
-  ln -s "${domain}/sub" "${domain}/link"
+  rm -f "${vals}/link"
+  mkdir -p "${vals}/sub"
+  printf 'a: 1\n' > "${vals}/values.yaml"
+  ln -s "${vals}/sub" "${vals}/link"
   : > "${GIT_CALLS}"
   run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
   assert_success
@@ -4354,8 +4358,9 @@ _nested_q() {
 # that names it, but that root can hold another checkout: here Q, an
 # independent repository in the folder of the entry (not a submodule of the
 # project), whose submodule vendor/lib is not at its pinned commit. The
-# check takes the checkout of each file that kustomize loads, not of the
-# root. The same files in a folder of the project pass. Each case is a
+# walk of the root finds Q and vendor/lib (so the way up also starts at Q:
+# one more call), and the check also takes the checkout of each file that
+# kustomize loads. The same files in a folder of the project pass. Each case is a
 # kustomization (FILE stands for the path of the file) and the name of the
 # file. The Go twin is
 # TestTheCheckTakesTheCheckoutOfEachFileThatKustomizeLoads.
@@ -4382,7 +4387,7 @@ _nested_q() {
     assert_line --index 0 "[error] bootstrap: submodule clusters/test.lok8s.dev/targets/app/q/vendor/lib: not at the pinned commit"
     assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${Q}' submodule update --init --recursive"
     run _git_calls
-    assert_output "$(( FULL_CHECK + 2 + 2 + 5 ))"
+    assert_output "$(( FULL_CHECK + 3 + 2 + 5 ))"
     echo "case: ${k} (in a folder of the project)"
     _app_entry "${k//FILE/local/${file}}"
     mkdir -p "${APP}/local"
@@ -4433,53 +4438,56 @@ _nested_q() {
 # chart home (charts/<name>, or charts/<name>-<version>/<name> when the
 # chart sets a version and a repo), and the loader of helm follows each
 # link in a chart folder. The check takes the checkout of the chart folder
-# and of the target of each link. A link inside the checkout of the project
-# passes, and a link to a folder above it does not make the walk loop. The
-# bash render passes --enable-alpha-plugins, which turns the helm generator
-# on; this test runs the gate only. The Go twin is
+# and of the target of each link. Each chart here is outside the folder of
+# the entry and of the domain (the chart home is ../../../../charts, the
+# folder charts of the project), so only the walk of the chart reaches it.
+# A link inside the checkout of the project passes, and a link to a folder
+# above it does not make the walk loop. The bash render passes
+# --enable-alpha-plugins, which turns the helm generator on; this test runs
+# the gate only. The Go twin is
 # TestTheCheckFollowsTheChartsOfHelmChartsAndTheLinksInThem.
 @test "bootstrap::preflight: the check follows the charts of helmCharts and the links in them" {
-  local tc lib chart=$'apiVersion: v2\nname: app\nversion: 1.0.0\n'
-  for tc in link version home template renderer; do
+  local tc lib home=$'helmGlobals:\n  chartHome: ../../../../charts\n' chart=$'apiVersion: v2\nname: app\nversion: 1.0.0\n'
+  for tc in link version config template renderer; do
     echo "case: ${tc}"
-    rm -rf "${PATH_BASE}/other"
+    rm -rf "${PATH_BASE}/other" "${PATH_BASE}/charts" "${PATH_BASE}/vendored" "${PATH_BASE}/local"
     case "${tc}" in
-      link|template) _app_entry $'helmCharts:\n  - name: app\n' ;;
-      version) _app_entry $'helmCharts:\n  - name: app\n    version: 1.0.0\n    repo: https://charts.example.com\n' ;;
-      home) _app_entry $'helmGlobals:\n  chartHome: vendored\nhelmCharts:\n  - name: app\n' ;;
-      renderer) _app_entry $'generators:\n  - |\n    apiVersion: khelm.mgoltzsche.github.com/v2\n    kind: ChartRenderer\n    metadata:\n      name: app\n    chart: ./local\n' ;;
+      link|template) _app_entry "${home}"$'helmCharts:\n  - name: app\n' ;;
+      version) _app_entry "${home}"$'helmCharts:\n  - name: app\n    version: 1.0.0\n    repo: https://charts.example.com\n' ;;
+      config) _app_entry $'generators:\n  - |\n    apiVersion: builtin\n    kind: HelmChartInflationGenerator\n    metadata:\n      name: app\n    chartHome: ../../../../vendored\n    name: app\n' ;;
+      renderer) _app_entry $'generators:\n  - |\n    apiVersion: khelm.mgoltzsche.github.com/v2\n    kind: ChartRenderer\n    metadata:\n      name: app\n    chart: ../../../../local\n' ;;
     esac
     _other_checkout
     lib="${OTHER}/vendor/lib"
-    mkdir -p "${lib}/chart" "${APP}/charts/app-1.0.0" "${APP}/vendored" "${APP}/charts/app/templates" "${APP}/local/templates"
+    mkdir -p "${lib}/chart" "${PATH_BASE}/charts/app-1.0.0" "${PATH_BASE}/vendored" "${PATH_BASE}/charts/app/templates" "${PATH_BASE}/local/templates"
     printf '%s' "${chart}" > "${lib}/chart/Chart.yaml"
     printf 'kind: Deployment\n' > "${lib}/deployment.yaml"
     case "${tc}" in
       link)
-        rm -rf "${APP}/charts/app"
-        ln -s "${lib}/chart" "${APP}/charts/app"
+        rm -rf "${PATH_BASE}/charts/app"
+        ln -s "${lib}/chart" "${PATH_BASE}/charts/app"
         ;;
-      version) ln -s "${lib}/chart" "${APP}/charts/app-1.0.0/app" ;;
-      home) ln -s "${lib}/chart" "${APP}/vendored/app" ;;
+      version) ln -s "${lib}/chart" "${PATH_BASE}/charts/app-1.0.0/app" ;;
+      config) ln -s "${lib}/chart" "${PATH_BASE}/vendored/app" ;;
       template)
-        printf '%s' "${chart}" > "${APP}/charts/app/Chart.yaml"
-        ln -s "${lib}/deployment.yaml" "${APP}/charts/app/templates/deployment.yaml"
+        printf '%s' "${chart}" > "${PATH_BASE}/charts/app/Chart.yaml"
+        ln -s "${lib}/deployment.yaml" "${PATH_BASE}/charts/app/templates/deployment.yaml"
         ;;
       renderer)
-        printf '%s' "${chart}" > "${APP}/local/Chart.yaml"
-        ln -s "${lib}/deployment.yaml" "${APP}/local/templates/deployment.yaml"
+        printf '%s' "${chart}" > "${PATH_BASE}/local/Chart.yaml"
+        ln -s "${lib}/deployment.yaml" "${PATH_BASE}/local/templates/deployment.yaml"
         ;;
     esac
     _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
   done
   echo "case: a link in a chart folder into the project"
-  rm -rf "${PATH_BASE}/other"
-  _app_entry $'helmCharts:\n  - name: app\n'
-  mkdir -p "${APP}/charts/app/templates" "${PATH_BASE}/shared"
-  printf '%s' "${chart}" > "${APP}/charts/app/Chart.yaml"
+  rm -rf "${PATH_BASE}/other" "${PATH_BASE}/charts"
+  _app_entry "${home}"$'helmCharts:\n  - name: app\n'
+  mkdir -p "${PATH_BASE}/charts/app/templates" "${PATH_BASE}/shared"
+  printf '%s' "${chart}" > "${PATH_BASE}/charts/app/Chart.yaml"
   printf 'kind: Deployment\n' > "${PATH_BASE}/shared/deployment.yaml"
-  ln -s "${PATH_BASE}/shared/deployment.yaml" "${APP}/charts/app/templates/deployment.yaml"
-  ln -s "${APP}/charts" "${APP}/charts/app/loop"
+  ln -s "${PATH_BASE}/shared/deployment.yaml" "${PATH_BASE}/charts/app/templates/deployment.yaml"
+  ln -s "${PATH_BASE}/charts" "${PATH_BASE}/charts/app/loop"
   : > "${GIT_CALLS}"
   run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
   assert_success
@@ -4520,6 +4528,16 @@ _nested_q() {
   assert_failure 1
   assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
   [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+  # The flag in both, the same submodules off and the same inputs (the
+  # folder of other.lok8s.dev is a link to the folder of test.lok8s.dev),
+  # but another domain: the apply prints its [warn] lines again.
+  ln -s "${PATH_CLUSTERS}/test.lok8s.dev" "${PATH_CLUSTERS}/other.lok8s.dev"
+  bootstrap_allow_unpinned=1
+  bootstrap::preflight "other.lok8s.dev" "${PATH_CLUSTERS}/other.lok8s.dev/cluster.lok8s.yaml" > "${out}" 2>&1
+  grep -qxF "[warn] bootstrap: submodule lib: not at the pinned commit" "${out}"
+  _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1
+  run grep -c -xF "[warn] bootstrap: submodule lib: not at the pinned commit" "${out}"
+  assert_output 1
 }
 
 # _real_git: the real git with no user or system configuration, a fixed
@@ -4616,6 +4634,203 @@ _preflight_refuses_lib_of_other() {
   rm -rf "${PATH_CLUSTERS}/test.lok8s.dev"
   ln -s "${OTHER}/lib/domains/test.lok8s.dev" "${PATH_CLUSTERS}/test.lok8s.dev"
   _preflight_refuses_lib_of_other
+}
+
+# _real_app_entry <kustomization>: the spec (KubeOne) with the one entry
+# ../../apps/app, whose folder APP (outside the folder of the domain) holds
+# this kustomization. BASE is the physical path of the project.
+_real_app_entry() {
+  APP="${PATH_BASE}/apps/app"
+  mkdir -p "${APP}"
+  printf '%s' "${1}" > "${APP}/kustomization.yaml"
+  _spec_file "${CLUSTER_YAML}" ../../apps/app
+  BASE="$(cd -P "${PATH_BASE}" && pwd -P)"
+}
+
+# _pinned_checkout <dir> [<file> <text>]...: Q, a git checkout at <dir>
+# (not a submodule of the project) with the submodule vendor/lib at its
+# pin. The files go in the source of vendor/lib, a repository in the
+# project directory that no root folder holds.
+_pinned_checkout() {
+  local dir="${1}" src
+  shift
+  src="$(mktemp -d "${PATH_BASE}/w.src.XXXXXX")"
+  printf 'lib\n' > "${src}/README.md"
+  while (( $# >= 2 )); do
+    mkdir -p "$(dirname "${src}/${1}")"
+    printf '%s' "${2}" > "${src}/${1}"
+    shift 2
+  done
+  git -C "${src}" init -q -b main 2>> "${GIT_LOG}"
+  git -C "${src}" add . 2>> "${GIT_LOG}"
+  git -C "${src}" commit -q -m src 2>> "${GIT_LOG}"
+  mkdir -p "${dir}"
+  printf 'q\n' > "${dir}/README.md"
+  git -C "${dir}" init -q -b main 2>> "${GIT_LOG}"
+  git -C "${dir}" add . 2>> "${GIT_LOG}"
+  git -C "${dir}" commit -q -m q 2>> "${GIT_LOG}"
+  git -C "${dir}" -c protocol.file.allow=always submodule add -q "${src}" vendor/lib 2>> "${GIT_LOG}"
+  git -C "${dir}" commit -q -m lib 2>> "${GIT_LOG}"
+  Q="$(cd -P "${dir}" && pwd -P)"
+}
+
+# _move_lib: a new commit in vendor/lib of Q, which is then not at the
+# commit that Q pins.
+_move_lib() {
+  printf 'next\n' > "${Q}/vendor/lib/next.yaml"
+  git -C "${Q}/vendor/lib" add next.yaml 2>> "${GIT_LOG}"
+  git -C "${Q}/vendor/lib" commit -q -m next 2>> "${GIT_LOG}"
+}
+
+# _preflight_refuses_q <path>: the preflight stops on vendor/lib of Q,
+# whose path from the project directory is <path>, and names the top of Q.
+_preflight_refuses_q() {
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_failure 1
+  assert_line --index 0 "[error] bootstrap: submodule ${1}/vendor/lib: not at the pinned commit"
+  assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${Q}' submodule update --init --recursive"
+}
+
+# _preflight_passes: the preflight goes on with no line.
+_preflight_passes() {
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  assert_output ""
+}
+
+# _BS_TEST_RENDERER: the start of an inline ChartRenderer config in a list.
+_BS_TEST_RENDERER=$'  - |\n    apiVersion: khelm.mgoltzsche.github.com/v2\n    kind: ChartRenderer\n    metadata:\n      name: app\n'
+
+# Each root folder (the folder of the domain or of an entry, a local chart,
+# a file:// dependency of a chart) is walked for nested checkouts: a
+# checkout in such a folder counts, also when no reader names a file of it.
+# Only a path that leaves its root is resolved as its reader opens it. The
+# folder of the entry is outside the folder of the domain, and each other
+# folder (charts, shared, x, vals, w) is in no root folder, so only the walk
+# under test reaches it. The Go twin of these tests is
+# TestTheWalkOfTheRootFoldersFindsNestedCheckoutsWithTheRealGit.
+# bats test_tags=real-git
+@test "bootstrap::preflight: the walk finds a checkout in the folder of an entry that no file names, with the real git" {
+  _real_git
+  _real_app_entry $'resources: []\n'
+  _pinned_checkout "${APP}/q"
+  _move_lib
+  _preflight_refuses_q apps/app/q
+}
+
+# bats test_tags=real-git
+@test "bootstrap::preflight: the walk finds a checkout in the folder of the domain that no entry reads, with the real git" {
+  _real_git
+  _real_app_entry $'resources: []\n'
+  _pinned_checkout "${PATH_CLUSTERS}/test.lok8s.dev/q"
+  _move_lib
+  _preflight_refuses_q clusters/test.lok8s.dev/q
+}
+
+# bats test_tags=real-git
+@test "bootstrap::preflight: the walk finds a checkout in the templates of a chart, with the real git" {
+  _real_git
+  _real_app_entry $'helmGlobals:\n  chartHome: ../../charts\nhelmCharts:\n  - name: app\n'
+  mkdir -p "${PATH_BASE}/charts/app/templates"
+  printf 'apiVersion: v2\nname: app\nversion: 1.0.0\n' > "${PATH_BASE}/charts/app/Chart.yaml"
+  _pinned_checkout "${PATH_BASE}/charts/app/templates/q"
+  _move_lib
+  _preflight_refuses_q charts/app/templates/q
+}
+
+# khelm resolves a file:// dependency against the path that the chart was
+# reached by: x/a/chart and x/b/chart are links to one chart, and only
+# x/b/dep is in vendor/lib.
+# bats test_tags=real-git
+@test "bootstrap::preflight: the walk follows two links to one chart, each with its own file:// dependency, with the real git" {
+  local dep=$'apiVersion: v2\nname: dep\nversion: 1.0.0\n'
+  _real_git
+  _real_app_entry "generators:"$'\n'"${_BS_TEST_RENDERER}    chart: ../../x/a/chart"$'\n'"${_BS_TEST_RENDERER}    chart: ../../x/b/chart"$'\n'
+  mkdir -p "${PATH_BASE}/shared/chart" "${PATH_BASE}/x/a/dep" "${PATH_BASE}/x/b"
+  printf 'apiVersion: v2\nname: app\nversion: 1.0.0\ndependencies:\n  - name: dep\n    version: 1.0.0\n    repository: file://../dep\n' \
+    > "${PATH_BASE}/shared/chart/Chart.yaml"
+  ln -s "${PATH_BASE}/shared/chart" "${PATH_BASE}/x/a/chart"
+  ln -s "${PATH_BASE}/shared/chart" "${PATH_BASE}/x/b/chart"
+  printf '%s' "${dep}" > "${PATH_BASE}/x/a/dep/Chart.yaml"
+  _pinned_checkout "${PATH_BASE}/w/q" dep/Chart.yaml "${dep}"
+  ln -s "${Q}/vendor/lib/dep" "${PATH_BASE}/x/b/dep"
+  _move_lib
+  _preflight_refuses_q w/q
+}
+
+# The Secret plugin of lok8s reads its files from inside its root: the walk
+# of the root covers them.
+# bats test_tags=real-git
+@test "bootstrap::preflight: the walk finds a file of the Secret generator of lok8s in a nested checkout, with the real git" {
+  _real_git
+  _real_app_entry $'generators:\n  - secret.yaml\n'
+  printf 'apiVersion: secrets.lok8s.dev/v1\nkind: Secret\nmetadata: {name: s, namespace: default}\nfile:\n  KEY: {path: q/vendor/lib/key.txt}\n' \
+    > "${APP}/secret.yaml"
+  _pinned_checkout "${APP}/q" key.txt $'key\n'
+  _move_lib
+  _preflight_refuses_q apps/app/q
+}
+
+# khelm gives helm an absolute value file as it is, and helm opens it as the
+# system does: vals/link/.. is the folder above the target of link
+# (vendor/lib), not vals.
+# bats test_tags=real-git
+@test "bootstrap::preflight: the check takes an absolute value file of a ChartRenderer as the system opens it, with the real git" {
+  _real_git
+  _real_app_entry $'resources: []\n'
+  _pinned_checkout "${PATH_BASE}/w/q" values.yaml $'a: 1\n' child/keep.yaml $'b: 2\n'
+  mkdir -p "${PATH_BASE}/vals"
+  ln -s "${Q}/vendor/lib/child" "${PATH_BASE}/vals/link"
+  printf '%s' "generators:"$'\n'"${_BS_TEST_RENDERER}    repository: https://charts.example.com"$'\n'"    chart: app"$'\n'"    valueFiles:"$'\n'"      - ${BASE}/vals/link/../values.yaml"$'\n' \
+    > "${APP}/kustomization.yaml"
+  _move_lib
+  _preflight_refuses_q w/q
+}
+
+# A folder that the walk cannot list stops the check: lo does not pass what
+# it could not read.
+# bats test_tags=real-git
+@test "bootstrap::preflight: a folder that lo cannot list stops the check, with the real git" {
+  local locked
+  [[ "$(id -u)" -ne 0 ]] || skip "root can list every folder"
+  _real_git
+  _real_app_entry $'resources: []\n'
+  mkdir -p "${APP}/locked"
+  locked="$(cd -P "${APP}/locked" && pwd -P)"
+  chmod 000 "${locked}"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  chmod 755 "${locked}"
+  assert_failure 1
+  assert_output "[error] bootstrap: lo cannot check the submodules (lo cannot list the folder '${locked}'), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+}
+
+# The walk refuses nothing that is at its pin: a link loop in a chart, a
+# nested checkout at its pins, and one with changes of its own (the own
+# files of a checkout that the run reads never count).
+# bats test_tags=real-git
+@test "bootstrap::preflight: a link loop in a chart and a nested checkout at its pins pass, also with changes of its own, with the real git" {
+  _real_git
+  _real_app_entry $'helmGlobals:\n  chartHome: ../../charts\nhelmCharts:\n  - name: app\n'
+  mkdir -p "${PATH_BASE}/charts/app/templates"
+  printf 'apiVersion: v2\nname: app\nversion: 1.0.0\n' > "${PATH_BASE}/charts/app/Chart.yaml"
+  ln -s "${PATH_BASE}/charts" "${PATH_BASE}/charts/app/templates/loop"
+  _preflight_passes
+  _pinned_checkout "${APP}/q"
+  _preflight_passes
+  printf 'changed\n' > "${Q}/README.md"
+  printf 'new\n' > "${Q}/new.txt"
+  _preflight_passes
+}
+
+# A project with no .git entry: the check reads the nested checkout that
+# the walk finds, and only it.
+# bats test_tags=real-git
+@test "bootstrap::preflight: a project outside a git checkout reads the nested checkout that the walk finds, with the real git" {
+  _real_git
+  rm -rf "${PATH_BASE}/.git"
+  _real_app_entry $'resources: []\n'
+  _pinned_checkout "${APP}/q"
+  _preflight_passes
 }
 
 # A refusal of a dry run is the dry run's error rc 2: never 0 ("unchanged")

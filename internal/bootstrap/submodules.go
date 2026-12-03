@@ -145,14 +145,15 @@ func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind, do
 // directory (bash: the paths that bootstrap::_check_submodules collects):
 // the folder of the domain, where a ./ or ../ entry resolves (it is in
 // another checkout when PATH_CLUSTERS points there), cleaned first and as
-// the system opens it (inputs.go: lo joins the folder and an entry as text,
-// and opens the cluster spec in it), then the inputs of each entry
-// (entryInputs). An error is a file of an entry that the walk cannot parse.
+// the system opens it, with the paths that the walk of that folder finds
+// (domainInputs; inputs.go: lo joins the folder and an entry as text, and
+// opens the cluster spec in it), then the inputs of each entry
+// (entryInputs). An error is a file of an entry that the walk cannot
+// parse, or a folder that it cannot list.
 func (e *Engine) readPaths(domain string, nodes []*node) ([]string, error) {
-	dir := e.Paths.Clusters + "/" + domain
-	paths := []string{dir}
-	if raw, ok := physicalRaw(dir); ok {
-		paths = append(paths, raw)
+	paths, err := domainInputs(e.Paths.Clusters + "/" + domain)
+	if err != nil {
+		return nil, err
 	}
 	for _, n := range nodes {
 		in, err := entryInputs(n.entry)
@@ -170,10 +171,11 @@ func (e *Engine) readPaths(domain string, nodes []*node) ([]string, error) {
 // run stops before the render (an error: rc 1, and rc 2 in a dry run, never
 // the "differs" rc 1 of a dry run), unless --allow-unpinned-submodules is
 // given: then, and on a kind cluster, they are [warn] lines and the run
-// goes on. A file of an entry that the walk of its inputs cannot parse, and
-// a git that fails or is not found, stop the run in the same way, whatever
-// .gitmodules says. A project with no .git entry has no pins: on a cluster
-// that is not a kind cluster, one [warn] line says so, and the run goes on.
+// goes on. A file of an entry that the walk of its inputs cannot parse, a
+// folder that the walk cannot list, and a git that fails or is not found,
+// stop the run in the same way, whatever .gitmodules says. A project with
+// no .git entry has no pins: on a cluster that is not a kind cluster, one
+// [warn] line says so, and the run goes on.
 // quiet leaves out the [warn] lines, never an [error] line or the decision.
 func (e *Engine) reportSubmodules(stderr io.Writer, kind string, st checkState, quiet bool) error {
 	stop := kind != kindClusterDriver && !e.Options.AllowUnpinnedSubmodules

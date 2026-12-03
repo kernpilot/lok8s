@@ -1,33 +1,54 @@
 package bootstrap
 
-// inputs.go: the paths that the render of an entry reads, for the check of
-// the submodules (bash: bootstrap::_entry_inputs and the functions after
-// it).
+// inputs.go: the paths that a run reads, for the check of the submodules
+// (bash: bootstrap::_domain_inputs, bootstrap::_entry_inputs and the
+// functions after them). The check reads the checkout of each path of the
+// result, and the outermost checkout that holds it (internal/submodules).
 //
-// The check takes the checkout of each path that a reader really opens, a
-// file or a folder, not the checkout of the folder that names the path. So
-// the walk resolves each path as its reader does. A reader resolves a path
-// in one of two ways:
+// Root folders are walked for nested checkouts. Only a path that leaves its
+// root is resolved as its reader opens it.
+//
+// A root folder is a folder that a reader can read anything under: the
+// folder of the domain, the folder of each entry, each kustomization root
+// (a folder that holds a kustomization that the build loads, also a folder
+// in generators, transformers or validators), each local chart (of the
+// helm generator of kustomize and of a khelm ChartRenderer), and each
+// file:// dependency of such a chart. The walk lists each root folder on
+// disk, at any depth (inputWalk.tree). A .git entry (a folder, a file or a
+// link) makes its folder a path of the result: a checkout in the root
+// counts, also an independent repository that is not a submodule of the
+// project, and also when no reader opens a file of it. The walk does not
+// go into a .git folder. A link is a path that can leave the root: its
+// target, as the system resolves it, is a path of the result, and the walk
+// goes into a folder that a link leads to, once, so a link loop ends (the
+// loader of helm follows links, sympath.Walk). A folder that lo cannot list
+// stops the walk with an error.
+//
+// A path that a reader opens outside its root (with "..", as an absolute
+// path, or through a link) is resolved as that reader opens it. A reader
+// resolves a path in one of two ways:
 //
 //   - Cleaned first (physical): the path is cleaned lexically (a/link/.. is
 //     a), then its links are resolved. kustomize opens each path of a
 //     kustomization in this way: its file loader joins a relative path to
-//     the root with filepath.Join, then resolves the links (CleanedAbs). khelm
-//     and the helm generator of kustomize join the paths of a chart with
-//     filepath.Join too, and the system then opens the cleaned path.
+//     the root with filepath.Join, then resolves the links (CleanedAbs). The
+//     helm generator of kustomize joins the chart home and the name of a
+//     chart with filepath.Join (absChartHome), and the system then opens the
+//     cleaned path.
 //   - As the system opens it (physicalRaw): each link is resolved in the
 //     order of the parts, so a ".." after a link goes up from the target of
-//     the link. lo opens the valueFiles of an entry in this way (the folder
-//     of the domain and the path, joined as text). The bash render opens
-//     chart.yaml and the values files of an addon folder, and copies that
-//     folder, in this way.
+//     the link.
 //
 // The reader of each input class:
 //
-//   - The folder of the domain (Engine.readPaths) and the folder of an
-//     entry: two readers, so the walk takes both resolutions. kustomize
-//     builds the entry folder (cleaned first). The bash render opens the
-//     files of the folder and copies it as the system does.
+//   - The folder of the domain (domainInputs) and the folder of an entry:
+//     two readers, so the walk takes both resolutions and walks both
+//     folders. lo joins the folder of the domain and an entry as text;
+//     kustomize builds the entry folder (cleaned first), and the bash
+//     render opens the files of the folder and copies it as the system
+//     does. The cluster spec is cluster.lok8s.yaml in the folder of the
+//     domain, and a kustomization file is in its root: when such a file is
+//     a link, the walk of its folder takes its target.
 //   - The files of the entry folder that lo reads itself (chart.yaml,
 //     values.yaml, each values.<name>.yaml): the Go render joins them with
 //     filepath.Join (cleaned first), the bash render opens them as the
@@ -35,35 +56,31 @@ package bootstrap
 //   - The valueFiles of an entry: as the system opens them.
 //   - A reference of a kustomization (resources, bases, components,
 //     generators, transformers, validators): cleaned first, relative to the
-//     physical root that names it. A folder opens a new root, anywhere.
-//   - A file that kustomize loads with the loader of a root
-//     (kustomizationFields, and the paths of the builtin plugin configs):
-//     cleaned first. lo's kustomize build runs with the load restrictor
+//     physical root that names it. A folder is a new root, anywhere.
+//   - A file that kustomize loads with the loader of a root (the file fields
+//     of readKustomization, and of the builtin plugin configs): cleaned
+//     first. lo's kustomize build runs with the load restrictor
 //     LoadRestrictionsRootOnly, in-process and in the exec pipeline alike
 //     (internal/render; the bash render passes no --load-restrictor, and
-//     that is the default of kustomize). So the file is inside the root
-//     after its links resolve, but the root can hold another checkout (an
-//     independent repository in a folder of the root): the walk takes the
-//     checkout of the file, not of the root.
+//     that is the default of kustomize). So such a file is inside its root
+//     after its links resolve, and the walk of the root covers its
+//     checkout. The walk adds the file all the same. The Secret plugin of
+//     lok8s reads its file inputs from inside its root too
+//     (fileio.SafeRead): the walk of the root covers them.
 //   - A chart of the helm generator of kustomize (helmCharts, and a
 //     HelmChartInflationGenerator item or config): its folder under the
-//     chart home, cleaned first, then each link in it.
+//     chart home, cleaned first. The chart home can be outside the root.
 //   - The local chart of a khelm ChartRenderer config, its valueFiles and
-//     the file:// dependencies of the chart: cleaned first, then each link
-//     in the chart.
-//   - A link in the folder of a local chart: the loader of helm follows
-//     links (sympath.Walk), so the walk takes the target of each link, as
-//     the system resolves it, and walks each folder that a link leads to,
-//     once.
+//     the file:// dependencies of the chart: as khelm gives them to helm
+//     (khelmPath: an absolute path as it is, a relative one joined with
+//     filepath.Join), then as the system opens that path.
 //
 // A path that is not on disk (a remote base, a URL, a chart that helm
 // pulls, or a path that the render does not find) adds nothing. The walk
 // does not test the text of a path for a URL: a URL is not on disk, and a
-// path that is on disk counts, whatever its text. A file reference is a path
-// of the result, so the result also holds when nothing restricts the loads.
-// A kustomization or a config that the walk cannot parse, or a path field
-// with the wrong type, stops the walk with an error: lo does not pass what
-// it could not read.
+// path that is on disk counts, whatever its text. A kustomization or a
+// config that the walk cannot parse, or a path field with the wrong type,
+// stops the walk with an error: lo does not pass what it could not read.
 
 import (
 	"errors"
@@ -85,15 +102,42 @@ import (
 // config).
 var kustomizationLists = []string{"resources", "bases", "components", "generators", "transformers", "validators"}
 
+// domainInputs returns the paths that a run reads in the folder of the
+// domain dir (bash: bootstrap::_domain_inputs): dir as it is given (the
+// check resolves it cleaned first), the physical path of dir as the system
+// opens it, then the paths that the walk of each of the two folders finds
+// (inputWalk.tree). An error is a folder that the walk cannot list.
+func domainInputs(dir string) ([]string, error) {
+	w := &inputWalk{seen: map[string]bool{}}
+	w.paths = append(w.paths, dir)
+	var roots []string
+	if phys, ok := physical(dir); ok && isDir(phys) {
+		roots = append(roots, phys)
+	}
+	if raw, ok := physicalRaw(dir); ok {
+		w.paths = append(w.paths, raw)
+		if isDir(raw) {
+			roots = append(roots, raw)
+		}
+	}
+	for _, r := range roots {
+		if err := w.tree(r); err != nil {
+			return nil, err
+		}
+	}
+	return w.paths, nil
+}
+
 // entryInputs returns the paths that the render of entry reads, besides the
 // project directory and the folder of the domain (bash:
-// bootstrap::_entry_inputs): the folder of the entry and each folder and
-// file that its kustomizations reach (inputWalk.root), cleaned first and as
-// the system opens it, the files of the entry folder that lo reads itself
-// (chart.yaml, values.yaml and each values.<name>.yaml of a chart entry), in
-// the same two ways, then the valueFiles of the entry, as the system opens
-// them. An entry that lo serves from its temporary copy of the files of the
-// binary (Embedded) is in no checkout: only its valueFiles count.
+// bootstrap::_entry_inputs): the folder of the entry, the paths that its
+// walk finds and each folder and file that its kustomizations reach
+// (inputWalk.root), cleaned first and as the system opens it, the files of
+// the entry folder that lo reads itself (chart.yaml, values.yaml and each
+// values.<name>.yaml of a chart entry), in the same two ways, then the
+// valueFiles of the entry, as the system opens them. An entry that lo
+// serves from its temporary copy of the files of the binary (Embedded) is in
+// no checkout: only its valueFiles count.
 func entryInputs(entry *Entry) ([]string, error) {
 	w := &inputWalk{key: entry.Key, seen: map[string]bool{}}
 	if !entry.Embedded {
@@ -119,7 +163,8 @@ func entryInputs(entry *Entry) ([]string, error) {
 	return w.paths, nil
 }
 
-// inputWalk collects the inputs of one entry.
+// inputWalk collects the inputs of one entry (key), or of the folder of the
+// domain (no key).
 type inputWalk struct {
 	key   string
 	paths []string
@@ -143,13 +188,24 @@ func (w *inputWalk) fail(file, field string) error {
 	return &inputError{key: w.key, file: file, field: field}
 }
 
-// root walks the kustomization root dir: it adds the physical path of dir,
-// and follows the references of its kustomization file, then the files that
-// kustomize loads for it, then its helm charts. base is the root that the
-// plugin configs in the resources of dir resolve against: "" for a
-// kustomization, the root that names dir for a folder in generators,
-// transformers or validators (kustomize reads the configs of such a folder
-// with the loader of that root).
+// listError is a folder that the walk of a root folder cannot list (bash:
+// bootstrap::_in_tree, the same text).
+type listError struct {
+	dir string
+}
+
+func (e *listError) Error() string {
+	return "lo cannot list the folder " + shQuote(submodules.Printable(e.dir))
+}
+
+// root walks the kustomization root dir: it adds the physical path of dir
+// and the paths that the walk of the folder finds (tree), then follows the
+// references of its kustomization file, the files that kustomize loads for
+// it, and its helm charts. base is the root that the plugin configs in the
+// resources of dir resolve against: "" for a kustomization, the root that
+// names dir for a folder in generators, transformers or validators
+// (kustomize reads the configs of such a folder with the loader of that
+// root).
 func (w *inputWalk) root(dir, base string) error {
 	phys, ok := physical(dir)
 	if !ok || !isDir(phys) {
@@ -161,6 +217,9 @@ func (w *inputWalk) root(dir, base string) error {
 	}
 	w.seen[key] = true
 	w.paths = append(w.paths, phys)
+	if err := w.tree(phys); err != nil {
+		return err
+	}
 	file := kustomizationFile(phys)
 	if file == "" {
 		return nil
@@ -267,13 +326,15 @@ func (w *inputWalk) configFile(file, base string) error {
 	return w.configs(docs, base, file, "")
 }
 
-// configStep is one path of a plugin config: a file, the local chart of a
-// ChartRenderer (chart), or the chart home and the chart of a
+// configStep is one path of a plugin config: a file that the loader of the
+// root opens, the local chart of a ChartRenderer (chart, the path as khelm
+// gives it to helm), a value file of a ChartRenderer (value, as written in
+// the config), or the chart home and the chart of a
 // HelmChartInflationGenerator (helm).
 type configStep struct {
-	chart, helm bool
-	path        string
-	c           helmChart
+	chart, value, helm bool
+	path               string
+	c                  helmChart
 }
 
 // configs follows the plugin configs in docs, whose paths resolve against
@@ -281,7 +342,7 @@ type configStep struct {
 // checked before the walk goes on. The kinds and their path fields:
 //
 //   - ChartRenderer (khelm): the local chart (no repository, a chart path
-//     that is on disk) and each of its valueFiles.
+//     that is on disk) and each of its valueFiles (khelmPath).
 //   - The builtin plugins of kustomize that load files with the loader of
 //     the root (sigs.k8s.io/kustomize/api v0.21.1, internal/builtins):
 //     HelmChartInflationGenerator (chartHome, "charts" when none is set,
@@ -325,9 +386,13 @@ func (w *inputWalk) configs(docs []*yaml.Node, base, file, prefix string) error 
 				break
 			}
 			if repo == "" && chart != "" {
-				steps = append(steps, configStep{chart: true, path: join(base, chart)})
+				steps = append(steps, configStep{chart: true, path: khelmPath(base, chart)})
 			}
-			files(values...)
+			for _, v := range values {
+				if v != "" {
+					steps = append(steps, configStep{value: true, path: v})
+				}
+			}
 		case "HelmChartInflationGenerator":
 			home := r.text(d, "chartHome", prefix+"chartHome")
 			c := readHelmChart(&r, d, prefix)
@@ -361,6 +426,8 @@ func (w *inputWalk) configs(docs []*yaml.Node, base, file, prefix string) error 
 		switch {
 		case s.chart:
 			err = w.chart(s.path)
+		case s.value:
+			w.value(base, s.path)
 		case s.helm:
 			err = w.helm(base, s.path, []helmChart{s.c})
 		default:
@@ -380,6 +447,16 @@ func (w *inputWalk) file(phys, p string) {
 		return
 	}
 	if target, ok := physical(join(phys, p)); ok {
+		w.paths = append(w.paths, target)
+	}
+}
+
+// value adds the value file p of a ChartRenderer config whose paths resolve
+// against base: the path that khelm gives to helm (khelmPath), as the
+// system opens it (helm reads it with os.ReadFile). A file that is not on
+// disk adds nothing.
+func (w *inputWalk) value(base, p string) {
+	if target, ok := physicalRaw(khelmPath(base, p)); ok {
 		w.paths = append(w.paths, target)
 	}
 }
@@ -419,15 +496,19 @@ func (w *inputWalk) helm(phys, home string, charts []helmChart) error {
 }
 
 // chart follows the local chart at path (the path as khelm or kustomize
-// gives it to helm): the chart, the target of each link in it (links), then
-// its file:// dependencies of Chart.yaml and of requirements.yaml, which
-// helm resolves against path.
+// gives it to helm, which opens it as the system does): the chart, the
+// paths that the walk of its folder finds (tree), then its file://
+// dependencies of Chart.yaml and of requirements.yaml. khelm resolves a
+// dependency against path, the path that the chart was reached by
+// (khelmPath), not against the folder that the links of path lead to. So
+// two paths to one chart (two links) are two charts here: the key is the
+// physical folder and path.
 func (w *inputWalk) chart(path string) error {
-	phys, ok := physical(path)
+	phys, ok := physicalRaw(path)
 	if !ok {
 		return nil
 	}
-	key := "chart\x00" + phys
+	key := "chart\x00" + phys + "\x00" + path
 	if w.seen[key] {
 		return nil
 	}
@@ -436,7 +517,9 @@ func (w *inputWalk) chart(path string) error {
 	if !isDir(phys) {
 		return nil
 	}
-	w.links(phys)
+	if err := w.tree(phys); err != nil {
+		return err
+	}
 	var deps []string
 	for _, name := range []string{"Chart.yaml", "requirements.yaml"} {
 		file := filepath.Join(phys, name)
@@ -474,7 +557,7 @@ func (w *inputWalk) chart(path string) error {
 				return w.fail(file, "dependencies")
 			}
 			if rest, found := strings.CutPrefix(repo, "file://"); found {
-				deps = append(deps, join(filepath.Clean(path), rest))
+				deps = append(deps, khelmPath(path, rest))
 			}
 		}
 	}
@@ -486,38 +569,55 @@ func (w *inputWalk) chart(path string) error {
 	return nil
 }
 
-// links walks the tree of the physical folder dir of a local chart (bash:
-// bootstrap::_in_links), in the order of the names: it adds the target of
-// each link, resolved as the system resolves it, and walks each folder that
-// is not a link and each folder that a link leads to. Each folder is walked
-// once, so a link to a folder above it does not loop. A folder that lo
-// cannot list adds nothing: helm cannot read it either.
-func (w *inputWalk) links(dir string) {
-	key := "links\x00" + dir
+// tree walks the root folder dir, a physical path (bash:
+// bootstrap::_in_tree), in the order of the names of each folder. An entry
+// named .git (a folder, a file or a link) makes dir a path of the result
+// (a checkout), and the walk does not go into it. For each other entry the
+// walk reads its type with lstat, as bash's -L and -d tests do (an entry
+// that lstat cannot read adds nothing): a link adds its target, as the
+// system resolves it (a link that does not resolve adds nothing), and the
+// walk goes into the folder that it leads to; a folder that is not a link
+// is walked too. The walk lists each physical folder once, so a link loop
+// ends. A folder that lo cannot list stops the walk with an error.
+func (w *inputWalk) tree(dir string) error {
+	key := "tree\x00" + dir
 	if w.seen[key] {
-		return
+		return nil
 	}
 	w.seen[key] = true
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return &listError{dir: dir}
 	}
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
+		if e.Name() == ".git" {
+			w.paths = append(w.paths, dir)
+			continue
+		}
+		info, err := os.Lstat(p)
+		if err != nil {
+			continue
+		}
 		switch {
-		case e.Type()&fs.ModeSymlink != 0:
+		case info.Mode()&fs.ModeSymlink != 0:
 			target, ok := physical(p)
 			if !ok {
 				continue
 			}
 			w.paths = append(w.paths, target)
 			if isDir(target) {
-				w.links(target)
+				if err := w.tree(target); err != nil {
+					return err
+				}
 			}
-		case e.IsDir():
-			w.links(p)
+		case info.IsDir():
+			if err := w.tree(p); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 // ownFiles adds the files of the entry folder dir that lo reads itself when
@@ -882,11 +982,27 @@ func pathList(n *yaml.Node) ([]string, bool) {
 	return items, true
 }
 
-// join is path p of a reference, as kustomize, khelm and helm resolve it:
-// an absolute p cleaned, else p joined to base (filepath.Join cleans).
+// join is path p of a reference, as kustomize and its helm generator
+// resolve it: an absolute p cleaned, else p joined to base (filepath.Join
+// cleans).
 func join(base, p string) string {
 	if filepath.IsAbs(p) {
 		return filepath.Clean(p)
+	}
+	return filepath.Join(base, p)
+}
+
+// khelmPath is the path p of a ChartRenderer config (its chart, a value
+// file, or a file:// dependency of the chart, whose base is the path of
+// that chart) as khelm v2.9.0 gives it to helm (pkg/helm/paths.go,
+// absPath): an absolute p as it is, not cleaned, else p joined to base
+// with filepath.Join (which cleans). helm opens the result as the system
+// does. (khelm first splits a value file at "://" and gives helm a URL; lo
+// joins such a path to base as it is, where it is not on disk, or where the
+// walk of the root covers it.)
+func khelmPath(base, p string) string {
+	if filepath.IsAbs(p) {
+		return p
 	}
 	return filepath.Join(base, p)
 }

@@ -733,10 +733,11 @@ func TestAnEntryUpFromALinkedDomainFolderIsTheFolderNextToTheLink(t *testing.T) 
 	if want := "[error] bootstrap: submodule clusters/app/vendor/lib: not at the pinned commit\n" + refusal(1, appTop); !strings.HasSuffix(stderrOf(fx.e), want) {
 		t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
 	}
-	// The project; one call on the way up from q and one from the app
-	// checkout; two calls in q; two in the app checkout and five in its
-	// submodule.
-	assertNothingRendered(t, fx.g, fullCheck+1+1+2+2+5)
+	// The project; one call on the way up from q, one from the app
+	// checkout and two from its submodule vendor/lib (the walk of the entry
+	// folder finds it); two calls in q; two in the app checkout and five in
+	// its submodule.
+	assertNothingRendered(t, fx.g, fullCheck+1+1+2+2+2+5)
 }
 
 // mustRead returns the text of file.
