@@ -219,6 +219,7 @@ addons::_category() {
 # knobs users actually touch.
 addons::_config_hint() {
   case "${1}" in
+    alloy-events)                 echo "bootstrap AFTER loki (its push target); one replica reads the Events of all namespaces, RBAC events list/watch only";;
     autoscaler)                   echo "min/max nodes per MachineDeployment via cluster-autoscaler annotations";;
     ccm)                          echo "spec.bootstrap ccm.values.env: ROBOT_ENABLED / HCLOUD_NETWORK (hcloud CCM)";;
     cert-manager)                 echo "issue TLS via ClusterIssuer/Certificate CRs in a networking target";;

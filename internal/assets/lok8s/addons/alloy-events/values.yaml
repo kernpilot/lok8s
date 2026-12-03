@@ -1,0 +1,168 @@
+# alloy-events (chart alloy 1.16.0, Grafana Alloy v1.22.0): the Kubernetes
+# Events of all namespaces into the loki addon, and two counters of them for
+# Prometheus.
+#
+# The release name is alloy-events (chart.yaml), so each object of the chart
+# has the name alloy-events.
+namespaceOverride: monitoring
+
+# The chart would install the CRD PodLogs (monitoring.grafana.com) for
+# loki.source.podlogs. This addon does not use it.
+crds:
+  create: false
+
+# The ClusterRole of the chart grants get, list and watch on secrets and
+# configmaps in each namespace, and on many other resources. rbac.yaml of
+# this addon grants list and watch on the Events only, to the ServiceAccount
+# that the chart makes (serviceAccount.create, with no name: the fullname).
+rbac:
+  create: false
+serviceAccount:
+  create: true
+
+# One reader of the Events: two would send each Event twice. Recreate stops
+# the old pod before the new one starts.
+controller:
+  type: deployment
+  replicas: 1
+  updateStrategy:
+    type: Recreate
+  volumes:
+    extra:
+      - name: storage
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+
+alloy:
+  # Alloy sends anonymous usage data to Grafana Labs by default. Off: the
+  # pod needs no egress other than the apiserver and Loki.
+  enableReporting: false
+  # The position of the Events (the time of the last one sent) lives here.
+  # An emptyDir keeps it over a restart of the container, not of the pod.
+  storagePath: /var/lib/alloy
+  mounts:
+    extra:
+      - name: storage
+        mountPath: /var/lib/alloy
+      - name: tmp
+        mountPath: /tmp
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    capabilities:
+      drop: [ALL]
+    seccompProfile:
+      type: RuntimeDefault
+  resources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+    limits:
+      memory: 384Mi
+  # The pipeline. The chart templates this string (tpl): no double curly
+  # braces in it.
+  configMap:
+    content: |
+      // The Events of all namespaces. At its start the component lists the
+      // Events, then it watches them. It keeps the time of the last Event
+      // that it sent in the storage path. A new pod (an empty storage path)
+      // sends again each Event that the apiserver still holds (about the
+      // last hour). Loki keeps one copy of a line with the same stream, time
+      // and text.
+      loki.source.kubernetes_events "events" {
+        job_name   = "kubernetes-events"
+        log_format = "logfmt"
+        forward_to = [loki.process.events.receiver, loki.process.counters.receiver]
+      }
+
+      // The lines for Loki. The stream labels are job, namespace (of the
+      // object of the Event) and type (Normal or Warning). The component
+      // also sets instance (its own name), which tells nothing: it goes.
+      loki.process "events" {
+        stage.logfmt {
+          mapping = { "type" = "" }
+        }
+        stage.labels {
+          values = { "type" = "" }
+        }
+        stage.label_keep {
+          values = ["job", "namespace", "type"]
+        }
+        forward_to = [loki.write.loki.receiver]
+      }
+
+      // The counters for Prometheus (Alloy adds the prefix
+      // loki_process_custom_). An Event older than 5 minutes is not
+      // counted: a new pod sends the last hour again, and the old pod
+      // counted it. So a pod that moves to another node does not fire an
+      // alert again for an Event that the old pod counted. A counter has
+      // the labels of the entry: namespace and type, and on the Warning
+      // counter also reason and kind (of the object). job and instance go:
+      // the scrape sets its own. The scrape renames namespace to
+      // exported_namespace, and the ServiceMonitor below puts it back.
+      loki.process "counters" {
+        stage.drop {
+          older_than          = "5m"
+          drop_counter_reason = "kube_event_older_than_5m"
+        }
+        stage.logfmt {
+          mapping = { "type" = "", "reason" = "", "kind" = "" }
+        }
+        stage.labels {
+          values = { "type" = "" }
+        }
+        stage.label_drop {
+          values = ["job", "instance"]
+        }
+        stage.metrics {
+          metric.counter {
+            name              = "kube_events_read_total"
+            description       = "Kubernetes Events read, by the namespace of the object and the type."
+            match_all         = true
+            action            = "inc"
+            max_idle_duration = "2h"
+          }
+        }
+        stage.match {
+          selector = "{type=\"Warning\"}"
+          stage.labels {
+            values = { "reason" = "", "kind" = "" }
+          }
+          stage.metrics {
+            metric.counter {
+              name              = "kube_events_warning_total"
+              description       = "Kubernetes Events of type Warning, by the namespace and the kind of the object, and the reason."
+              match_all         = true
+              action            = "inc"
+              max_idle_duration = "2h"
+            }
+          }
+        }
+        forward_to = []
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://loki.monitoring:3100/loki/api/v1/push"
+        }
+      }
+
+# Scraped by the Prometheus Operator (monitoring addon). The counters carry
+# the namespace of the Event, and the scrape renames it to
+# exported_namespace (the target has its own namespace label). The first
+# rule puts the namespace of the Event back on the two counters. An Event of
+# an object with no namespace (a Node) gives no namespace label.
+serviceMonitor:
+  enabled: true
+  metricRelabelings:
+    - sourceLabels: [__name__, exported_namespace]
+      regex: loki_process_custom_kube_events_[a-z_]+;(.*)
+      targetLabel: namespace
+      replacement: $1
+      action: replace
+    - regex: exported_namespace
+      action: labeldrop
