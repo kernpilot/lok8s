@@ -7822,6 +7822,33 @@ _no_temp_left() {
   [ -z "$(ls -A "${b}/tmp")" ]
 }
 
+# The entry arrives as compact JSON. _parse_entry gives its values as block
+# YAML that quotes a string only where YAML needs it, in both schemas, so
+# the merged file is block YAML too: the bytes of the Go twin (yamlString in
+# internal/bootstrap/parse.go, then MergeLayers). A map that only the inline
+# values hold stays in block style, and a string that YAML reads as a bool
+# keeps its double quotes.
+@test "_parse_entry gives the inline values as block YAML, and addons::render merges them in block style" {
+  local dir="${PATH_LOK8S}/addons/app" p_name p_dir p_inline p_env p_wait p_deps want
+  mkdir -p "${dir}"
+  printf 'kind: ChartRenderer\nmetadata:\n  name: app\n' > "${dir}/chart.yaml"
+  printf 'all: own\nnested:\n  a: own\n' > "${dir}/values.yaml"
+  want="$(printf 'all: inline\nnested:\n  b: inline\nonly_inline:\n  deep:\n    k: v\nquoted: "true"\nnum: 3')"
+  bootstrap::_parse_entry "test.lok8s.dev" \
+    '{"app":{"values":{"all":"inline","nested":{"b":"inline"},"only_inline":{"deep":{"k":"v"}},"quoted":"true","num":3}}}' \
+    p_name p_dir p_inline p_env p_wait p_deps
+  [ "${p_inline}" = "${want}" ] || { printf '%s\n' "${p_inline}"; return 1; }
+  bootstrap::_parse_entry "test.lok8s.dev" \
+    '{"app":{"all":"inline","nested":{"b":"inline"},"only_inline":{"deep":{"k":"v"}},"quoted":"true","num":3}}' \
+    p_name p_dir p_inline p_env p_wait p_deps
+  [ "${p_inline}" = "${want}" ] || { printf '%s\n' "${p_inline}"; return 1; }
+  _stage_capture
+  run addons::render "${dir}" "lo" "" "${p_inline}"
+  assert_success
+  printf 'all: inline\nnested:\n  a: own\n  b: inline\nonly_inline:\n  deep:\n    k: v\nquoted: "true"\nnum: 3\n' > "${BATS_TEST_TMPDIR}/want.yaml"
+  cmp "${BATS_TEST_TMPDIR}/want.yaml" "${STAGED}/values.merged.yaml" || { cat "${STAGED}/values.merged.yaml"; return 1; }
+}
+
 # _name_case <file> <own 0|1> <link 0|1> <inline>: an addon folder with a
 # chart.yaml that holds file (a link to nothing when link is 1), and a
 # values.yaml when own is 1, rendered with the inline values.

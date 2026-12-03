@@ -458,7 +458,13 @@ bootstrap::_parse_entry() {
         error "bootstrap: '${_raw}' sets 'values:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'values:' is helm-only"
         return 1
       fi
-      _o_inline="$(yq -r '.values' <<<"${_valjson}")"
+      # The entry is compact JSON, so yq keeps its flow style and its quoted
+      # keys and strings, and the merge of addons::render then prints the
+      # merged file in that style. `... style = ""` prints the values as block
+      # YAML that quotes a string only where YAML needs it (a string such as
+      # "true" or "007" stays in double quotes): the YAML of the Go twin
+      # (yamlString in internal/bootstrap/parse.go).
+      _o_inline="$(yq -r '.values | ... style = ""' <<<"${_valjson}")"
     fi
     if [[ "$(yq -r 'has("valueFiles")' <<<"${_valjson}")" == "true" ]]; then
       # valueFiles: same helm-only rule as `values:` (a kustomize target has no
@@ -591,8 +597,9 @@ bootstrap::_parse_entry() {
       _o_deps="$(yq -r '.dependsOn[] | tostring' <<<"${_valjson}")"
     fi
   else
-    # LEGACY shim: the whole value map is the inline helm values.
-    _o_inline="$(yq -r '.' <<<"${_valjson}")"
+    # LEGACY shim: the whole value map is the inline helm values, as block
+    # YAML (see values: above).
+    _o_inline="$(yq -r '... style = ""' <<<"${_valjson}")"
   fi
   return 0
 }
