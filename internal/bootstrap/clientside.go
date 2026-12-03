@@ -42,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -132,18 +133,26 @@ func (e *Engine) readFieldManagers(ctx context.Context, kubeconfig, manifest str
 // can be live, and --skip-client-side-owned cannot find all the objects to
 // leave out.
 func raceOnly(stderr string) bool {
-	race := false
+	return onlyErrors(stderr, raceRe)
+}
+
+// onlyErrors reports whether each line of a kubectl stderr is empty, a
+// line of one of res, or a warning of the API server ("Warning: "), and
+// one line is a line of one of res (bash: bootstrap::_csa_race_only, with
+// the expressions joined by |).
+func onlyErrors(stderr string, res ...*regexp.Regexp) bool {
+	found := false
 	for line := range strings.SplitSeq(stderr, "\n") {
 		switch {
 		case line == "":
-		case raceRe.MatchString(line):
-			race = true
+		case slices.ContainsFunc(res, func(re *regexp.Regexp) bool { return re.MatchString(line) }):
+			found = true
 		case strings.HasPrefix(line, "Warning: "):
 		default:
 			return false
 		}
 	}
-	return race
+	return found
 }
 
 // parseFieldManagers reads the output of csaTemplate. A line of another
@@ -224,11 +233,21 @@ func manifestObjects(stream string) (objs []manifestObject, ok bool) {
 		s, _ := v.(string)
 		return s
 	}
+	// keys are the key names of a map. yaml.v3 decodes a map with a key
+	// that is not a string (1: x) as a map[any]any; yq writes each key as a
+	// string (1 as "1"), and the bash twin reads these: lo writes such a
+	// key with fmt.Sprint.
 	keys := func(v any) []string {
-		m, _ := v.(map[string]any)
 		var out []string
-		for k := range m {
-			out = append(out, k)
+		switch m := v.(type) {
+		case map[string]any:
+			for k := range m {
+				out = append(out, k)
+			}
+		case map[any]any:
+			for k := range m {
+				out = append(out, fmt.Sprint(k))
+			}
 		}
 		sort.Strings(out)
 		return out
@@ -252,11 +271,17 @@ func manifestObjects(stream string) (objs []manifestObject, ok bool) {
 		if !isObject {
 			continue
 		}
-		meta, _ := m["metadata"].(map[string]any)
+		// The metadata as objectLabel reads it (mapField): a map with a key
+		// that is not a string counts too. The namespace of a kind with no
+		// namespace does not count (objectNamespace): kubectl drops it.
+		meta, _ := mapField(m, "metadata")
+		labels, _ := mapField(meta, "labels")
+		annotations, _ := mapField(meta, "annotations")
+		group, kind := apiGroup(str(m["apiVersion"])), str(m["kind"])
 		objs = append(objs, manifestObject{
-			label: objectLabel(m), apiVersion: str(m["apiVersion"]), group: apiGroup(str(m["apiVersion"])), kind: str(m["kind"]),
-			name: str(meta["name"]), namespace: str(meta["namespace"]),
-			labels: keys(meta["labels"]), annotations: keys(meta["annotations"]),
+			label: objectLabel(m), apiVersion: str(m["apiVersion"]), group: group, kind: kind,
+			name: stringField(meta, "name"), namespace: objectNamespace(group, kind, stringField(meta, "namespace")),
+			labels: keys(labels), annotations: keys(annotations),
 		})
 	}
 }

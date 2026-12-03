@@ -35,9 +35,10 @@ var raceRe = regexp.MustCompile(`ensure CRDs are installed first|failed calling 
 // Helm hooks that it never runs (helmhooks.go), and the check of the field
 // managers (clientside.go) names each live object whose fields a
 // client-side writer owns, or leaves it out (--skip-client-side-owned).
-// Then lo deletes the live copies of the Helm hooks that it creates again
-// and that the check did not leave out. After an apply that worked, the
-// check names the labels and annotations that the apply dropped.
+// Then a server dry run checks what the apply sends, and lo deletes the
+// live copies of the Helm hooks that it creates again and that the check
+// did not leave out. After an apply that worked, the check names the
+// labels and annotations that the apply dropped.
 //
 // The bash MUST-run-in-a-subshell rule (KAPPLY_LAST_OUTPUT isolation across
 // concurrent jobs) maps to the Applier being function-local here: each
@@ -112,12 +113,15 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 		ui.WarnTo(stderr, "%s", csaReadFailedText(job.Name, csa.readFailed))
 	}
 	plan.recreate = slices.DeleteFunc(plan.recreate, func(l string) bool { return slices.Contains(csa.dropped, l) })
-	gone, ok := e.recreateHooks(ctx, stderr, job.Name, job.Kubeconfig, rendered, plan)
-	// fail ends an entry that fails after live copies of its hooks are
-	// gone: the [error] line names them.
+	target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: rendered, manifest: csa.manifest, stderr: stderr, live: job.Live}
+	loss, ok := e.recreateHooks(ctx, target, plan)
+	// fail ends an entry that fails after its first delete: the [error]
+	// line names the live copies of its hooks that are gone or can be
+	// gone, on the stderr of the run (Job.Live), as the line of each
+	// delete.
 	fail := func() int {
-		if len(gone) > 0 {
-			ui.ErrorTo(stderr, "%s", hookGoneText(job.Name, gone))
+		if !loss.empty() {
+			ui.ErrorTo(target.liveOut(), "%s", hookGoneText(job.Name, loss))
 		}
 		return 1
 	}

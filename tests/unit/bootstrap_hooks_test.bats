@@ -18,7 +18,7 @@ setup() {
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   type -P yq >/dev/null || fail "yq is not on PATH"
   type -P jq >/dev/null || fail "jq is not on PATH"
-  unset DEBUG _BS_SCHED_DIR
+  unset DEBUG _BS_SCHED_DIR _BS_LIVE_FD LO_SHOW_SENSITIVE_OUTPUT
 }
 
 teardown() {
@@ -26,7 +26,8 @@ teardown() {
 }
 
 # The render of an entry: a ConfigMap with no hook, then one hook of each
-# class, an empty hook value, and a value that is not a string.
+# class, an empty hook value, and a value that is not a string. Each object
+# is valid: the fake API server (_fake_refuse) takes it.
 FIXTURE='apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -47,6 +48,9 @@ spec:
   template:
     spec:
       restartPolicy: OnFailure
+      containers:
+      - name: patch
+        image: example.com/patch:1
 ---
 apiVersion: v1
 kind: Pod
@@ -55,6 +59,10 @@ metadata:
   namespace: mon
   annotations:
     helm.sh/hook: test
+spec:
+  containers:
+  - name: test
+    image: example.com/test:1
 ---
 apiVersion: batch/v1
 kind: Job
@@ -63,6 +71,13 @@ metadata:
   namespace: mon
   annotations:
     helm.sh/hook: pre-delete
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: cleanup
+        image: example.com/cleanup:1
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -78,6 +93,19 @@ metadata:
   name: things.example.com
   annotations:
     helm.sh/hook: pre-install
+spec:
+  group: example.com
+  names:
+    plural: things
+    kind: Thing
+  scope: Namespaced
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -103,14 +131,21 @@ metadata:
   annotations:
     helm.sh/hook: 1'
 
-# A Job hook of an install, for the refusal cases.
+# A valid Job hook of an install.
 JOB='apiVersion: batch/v1
 kind: Job
 metadata:
   name: patch
   namespace: mon
   annotations:
-    helm.sh/hook: pre-install'
+    helm.sh/hook: pre-install
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: patch
+        image: example.com/patch:1'
 
 # A Role hook at rbac v1beta1 (Kubernetes 1.22 does not serve it any more),
 # before the Job hook: its read of the API goes on to the group.
@@ -129,6 +164,39 @@ ${JOB}"
 READ='H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\nH\tv1\tServiceAccount\tmon\tpatch-sa\tu-2\t7\t\n'
 READ_TWO='H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\nH\tv1\tServiceAccount\tmon\tpatch-sa\tu-2\t7\thook\n'
 READ_JOB='H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\n'
+
+# A ClusterRoleBinding hook with the namespace a in the manifest (kubectl
+# drops it), its live copy and its path.
+CRB='apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: operator
+  namespace: a
+  annotations:
+    helm.sh/hook: pre-install
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: operator
+subjects:
+- kind: ServiceAccount
+  name: operator
+  namespace: a'
+CRB_READ='H\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\toperator\tu-4\t5\thook\n'
+CRB_PATH=/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/operator
+
+# The line of the delete of the Job of READ and of the ServiceAccount of
+# READ_TWO, and the lines of the copies that are gone or can be gone.
+DEL_JOB='bootstrap: mon: Helm hook Job mon/patch: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)'
+DEL_SA='bootstrap: mon: Helm hook ServiceAccount mon/patch-sa: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)'
+GONE_JOB='[error] bootstrap: mon: the live copies of the Helm hooks Job mon/patch are gone and lo did not create them again: run the entry again to create them'
+MAYBE_JOB='[error] bootstrap: mon: the live copies of the Helm hooks Job mon/patch can be gone (lo cannot tell from the result of the delete), and lo did not create them again: run the entry again to create them'
+
+# The end of the [error] line of a dry run that failed, with the opt-in
+# off, and the line of the dry run of the other objects.
+DRY_HIDDEN='. lo does not show the kubectl message: it can quote a value of the manifest. To see it, run again with LO_SHOW_SENSITIVE_OUTPUT=1'
+DRY_OTHER="[error] bootstrap: mon: the server dry run of the other objects of the entry failed (kubectl apply exited 1), so lo deletes no live copy of a Helm hook and does not apply the entry${DRY_HIDDEN}"
+DRY_WARN='[warn] bootstrap: mon: the server dry run of the other objects of the entry found a missing CRD or namespace that the entry creates, a webhook that is not ready, or an immutable or terminating object: the apply handles these, so lo goes on'
 
 # The messages of the failure cases.
 READ_FAIL='[error] bootstrap: mon: lo cannot read the live copies of the Helm hooks (kubectl get exited 1), so it does not apply the entry'
@@ -155,29 +223,92 @@ _api_err() {
 }
 
 # _std_api: the discovery of a cluster (the twin of hookStdAPI): the core
-# group, batch, apps, apiextensions and rbac.
+# group, batch, apps, apiextensions and rbac (with no Role: the cases of a
+# kind at another version use it).
 _std_api() {
   _api /api/v1 '{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"configmaps","kind":"ConfigMap","namespaced":true},{"name":"namespaces","kind":"Namespace","namespaced":false},{"name":"namespaces/status","kind":"Namespace","namespaced":false},{"name":"pods","kind":"Pod","namespaced":true},{"name":"persistentvolumeclaims","kind":"PersistentVolumeClaim","namespaced":true},{"name":"persistentvolumes","kind":"PersistentVolume","namespaced":false},{"name":"serviceaccounts","kind":"ServiceAccount","namespaced":true},{"name":"serviceaccounts/token","kind":"TokenRequest","namespaced":true}]}'
   _api /apis/batch/v1 '{"kind":"APIResourceList","groupVersion":"batch/v1","resources":[{"name":"jobs","singularName":"job","kind":"Job","namespaced":true,"verbs":["delete"]},{"name":"jobs/status","kind":"Job","namespaced":true}]}'
   _api /apis/apps/v1 '{"kind":"APIResourceList","groupVersion":"apps/v1","resources":[{"name":"statefulsets","kind":"StatefulSet","namespaced":true}]}'
   _api /apis/apiextensions.k8s.io/v1 '{"kind":"APIResourceList","groupVersion":"apiextensions.k8s.io/v1","resources":[{"name":"customresourcedefinitions","kind":"CustomResourceDefinition","namespaced":false}]}'
-  _api /apis/rbac.authorization.k8s.io/v1 '{"kind":"APIResourceList","groupVersion":"rbac.authorization.k8s.io/v1","resources":[{"name":"clusterroles","kind":"ClusterRole","namespaced":false}]}'
+  _api /apis/rbac.authorization.k8s.io/v1 '{"kind":"APIResourceList","groupVersion":"rbac.authorization.k8s.io/v1","resources":[{"name":"clusterroles","kind":"ClusterRole","namespaced":false},{"name":"clusterrolebindings","kind":"ClusterRoleBinding","namespaced":false},{"name":"rolebindings","kind":"RoleBinding","namespaced":true}]}'
+}
+
+# _fake_refuse <file>: the twin of hookHandler.refuse. Prints the error of
+# each object of the stream in <file> that an API server refuses, as
+# kubectl prints it, and returns 1 when it refuses one: an object of a kind
+# that the API of _api does not serve, and an invalid Job, Pod,
+# CustomResourceDefinition or (Cluster)RoleBinding (with the canary in the
+# message).
+_fake_refuse() {
+  local d="${BATS_TEST_TMPDIR}" obj av kind name ns path f why rc=0
+  while IFS= read -r obj; do
+    av="$(jq -r '.apiVersion // ""' <<< "${obj}")" kind="$(jq -r '.kind // ""' <<< "${obj}")"
+    name="$(jq -r '.metadata.name // ""' <<< "${obj}")" ns="$(jq -r '.metadata.namespace // ""' <<< "${obj}")"
+    if [[ "${av}" == */* ]]; then path="/apis/${av}"; else path="/api/${av}"; fi
+    f="${d}/api/${path//\//_}"
+    if [[ ! -e "${f}" ]] || ! jq -e --arg k "${kind}" 'any(.resources[]?; .kind == $k)' "${f}" >/dev/null 2>&1; then
+      printf 'error: resource mapping not found for name: "%s" namespace: "%s" from "STDIN": no matches for kind "%s" in version "%s"\nensure CRDs are installed first\n' \
+        "${name}" "${ns}" "${kind}" "${av}" >&2
+      rc=1
+      continue
+    fi
+    why="$(jq -r '(.apiVersion | split("/") | if length > 1 then .[0] else "" end) as $g | .kind as $k
+      | if $g == "batch" and $k == "Job" then
+          (.spec.template.spec // {}) as $s
+          | if ($s.restartPolicy != "Never" and $s.restartPolicy != "OnFailure") then "spec.template.spec.restartPolicy: Required value: valid values: \"OnFailure\", \"Never\""
+            elif (($s.containers // []) | length) == 0 then "spec.template.spec.containers: Required value" else "" end
+        elif $g == "" and $k == "Pod" then (if ((.spec.containers // []) | length) == 0 then "spec.containers: Required value" else "" end)
+        elif $g == "apiextensions.k8s.io" and $k == "CustomResourceDefinition" then
+          (if (.spec.group // "") == "" or (.spec.names.plural // "") == "" or ((.spec.versions // []) | length) == 0 then "spec: Required value" else "" end)
+        elif $g == "rbac.authorization.k8s.io" and ($k == "RoleBinding" or $k == "ClusterRoleBinding") then
+          (if (.roleRef.kind != "Role" and .roleRef.kind != "ClusterRole") or (.roleRef.name // "") == "" or .roleRef.apiGroup != "rbac.authorization.k8s.io"
+            then "roleRef.kind: Unsupported value" else "" end)
+        else "" end' <<< "${obj}")"
+    if [[ -n "${why}" ]]; then
+      printf 'The %s "%s" is invalid: %s (CANARY-HOOK-VALUE)\n' "${kind}" "${name}" "${why}" >&2
+      rc=1
+    fi
+  done < <(yq -o=json -I=0 'select(. != null and tag == "!!map")' < "${1}")
+  return "${rc}"
+}
+
+# _fake_apply <manifest>: the apply of <manifest> on the fake: each object
+# that it holds is live again (its path leaves deleted).
+_fake_apply() {
+  local d="${BATS_TEST_TMPDIR}" p
+  [[ -e "${d}/deleted" ]] || return 0
+  while IFS= read -r p; do
+    grep -vxF -- "${p}" "${d}/deleted" > "${d}/deleted.new" || true
+    mv "${d}/deleted.new" "${d}/deleted"
+  done < <(printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' \
+    | jq -r "${_BOOTSTRAP_HOOK_SCOPE_JQ}"'.kind as $k | (.apiVersion | if test("/") then split("/")[0] else "" end) as $g
+      | ((.metadata.namespace // "") | objns($g; $k)) as $ns
+      | (.apiVersion | if test("/") then "/apis/" + . else "/api/" + . end)
+        + (if $ns != "" then "/namespaces/" + $ns else "" end) + "/" + ($k | ascii_downcase) + "s/" + .metadata.name')
 }
 
 # _kubectl: a kubectl that records each call in calls ("api <path>",
-# "get", "delete <path>", "wait"), each argv (with the KUBERC that it got)
-# in argv, the stdin of the read in get.stdin, of each delete in
-# delete.stdin (one after the other) and of the wait in wait.stdin. get
-# --raw answers as _api set it. The read prints the lines of HOOK_READ
-# (printf %b) whose copy is not in deleted; with HOOK_READ_ERR it prints
-# that on stderr and exits 1. A delete must have the args "-f -" and a
-# DeleteOptions with the preconditions uid and resourceVersion and the
-# policy Background on stdin, else it touches bad_delete and exits 9. The
-# delete of the path HOOK_DELETE_ERR_PATH prints HOOK_DELETE_ERR on stderr
-# and exits 1; another delete works. A path that a delete deleted (also at
-# a NotFound) goes to deleted: the copy stays gone for the next read. The
-# wait exits HOOK_WAIT_RC (0). At the call HOOK_CANCEL_AT, kubectl removes
-# the dir _BS_SCHED_DIR (the cancel of the scheduler).
+# "get", "apply-dry", "create-dry", "delete <path>", "wait"), each argv
+# (with the KUBERC that it got) in argv, the stdin of the read in
+# get.stdin, of each dry run in apply-dry.stdin and create-dry.stdin, of
+# each delete in delete.stdin (one after the other) and of the wait in
+# wait.stdin. get --raw answers as _api set it. The read prints the lines
+# of HOOK_READ (printf %b) whose copy is not in deleted; with HOOK_READ_ERR
+# it prints that on stderr and exits 1. The dry run of the other objects
+# prints HOOK_DRYAPPLY_ERR and exits 1 when it is set; the dry run of a new
+# copy must get one object with a name that ends in -lodry, else it
+# touches bad_create and exits 9; both refuse what _fake_refuse refuses. A
+# delete must have the args "-f -" and a DeleteOptions with the
+# preconditions uid and resourceVersion and the policy Background on
+# stdin, else it touches bad_delete and exits 9. The delete of the path
+# HOOK_DELETE_ERR_PATH prints HOOK_DELETE_ERR on stderr and exits 1; the
+# delete of the path HOOK_DELETE_LOST_PATH deletes the copy and exits 1
+# with an EOF (the answer is lost); another delete works. A path that a
+# delete deleted (also at a NotFound) goes to deleted: the copy stays gone
+# for the next read. The wait exits HOOK_WAIT_RC (0). At the call
+# HOOK_CANCEL_AT, kubectl removes the dir _BS_SCHED_DIR (the cancel of the
+# scheduler). At the call HOOK_HANG_AT, it touches hang and then waits ten
+# seconds (a worker that the scheduler stops).
 _kubectl() {
   kubectl() {
     local d="${BATS_TEST_TMPDIR}" call
@@ -185,12 +316,19 @@ _kubectl() {
     case " $* " in
       *" get --raw "*) call="api ${5}" ;;
       *" get -f - "*) call=get ;;
+      *" apply --server-side --force-conflicts --dry-run=server -f - ") call=apply-dry ;;
+      *" create --dry-run=server -f - ") call=create-dry ;;
       *" delete --raw "*) call="delete ${5}" ;;
       *" wait --for=delete -f - "*) call=wait ;;
       *) return 9 ;;
     esac
     printf '%s\n' "${call}" >> "${d}/calls"
     [[ -z "${HOOK_CANCEL_AT:-}" || "${call}" != "${HOOK_CANCEL_AT}" ]] || rm -rf -- "${_BS_SCHED_DIR:?}"
+    if [[ -n "${HOOK_HANG_AT:-}" && "${call}" == "${HOOK_HANG_AT}" ]]; then
+      touch "${d}/hang"
+      for _ in {1..100}; do sleep 0.1; done
+      touch "${d}/hang.done"
+    fi
     case "${call}" in
       api*)
         local f="${d}/api/${5//\//_}"
@@ -218,6 +356,22 @@ _kubectl() {
           printf '%s\n' "${HOOK_READ_ERR}" >&2
           return 1
         fi ;;
+      apply-dry)
+        cat > "${d}/dry.one"
+        cat "${d}/dry.one" >> "${d}/apply-dry.stdin"
+        if [[ -n "${HOOK_DRYAPPLY_ERR:-}" ]]; then
+          printf '%s\n' "${HOOK_DRYAPPLY_ERR}" >&2
+          return 1
+        fi
+        _fake_refuse "${d}/dry.one" || return 1 ;;
+      create-dry)
+        cat > "${d}/dry.one"
+        cat "${d}/dry.one" >> "${d}/create-dry.stdin"
+        if [[ "$(yq -o=json -I=0 'select(. != null and tag == "!!map")' < "${d}/dry.one" | jq -s -r 'if length == 1 then .[0].metadata.name else "" end')" != *-lodry ]]; then
+          touch "${d}/bad_create"
+          return 9
+        fi
+        _fake_refuse "${d}/dry.one" || return 1 ;;
       delete*)
         cat > "${d}/delete.one"
         cat "${d}/delete.one" >> "${d}/delete.stdin"
@@ -228,6 +382,11 @@ _kubectl() {
           touch "${d}/bad_delete"
           echo 'the fake: no DeleteOptions with the preconditions on stdin' >&2
           return 9
+        fi
+        if [[ "${5}" == "${HOOK_DELETE_LOST_PATH:-}" ]]; then
+          printf '%s\n' "${5}" >> "${d}/deleted"
+          printf 'error: Delete "https://127.0.0.1:6443%s": EOF\n' "${5}" >&2
+          return 1
         fi
         echo '{"kind":"Job","data":"CANARY-HOOK-VALUE"}'
         if [[ "${5}" == "${HOOK_DELETE_ERR_PATH:-}" ]]; then
@@ -244,33 +403,38 @@ _kubectl() {
 }
 
 # _recreate <manifest>: the plan and then the recreate of <manifest> for
-# the entry mon with the kubeconfig /kc, with _kubectl. rc gets the rc of
-# the recreate; out and err its stdout and stderr; gone the copies that
-# are gone (_hk_gone), joined with commas.
+# the entry mon with the kubeconfig /kc, with _kubectl; what the entry
+# applies is the manifest of the plan. rc gets the rc of the recreate; out
+# and err its stdout and stderr; gone the copies that are gone (_hk_gone)
+# and maybe the copies that can be gone (_hk_maybe), joined with commas.
 _recreate() {
   local _hk_manifest _hk_recreate _hk_drop _hk_run _hk_left
-  local -a _hk_gone=()
+  local -a _hk_gone=() _hk_maybe=()
   bootstrap::_hooks_plan mon "${1}" 2>/dev/null || fail "_hooks_plan failed"
   _kubectl
   rc=0
-  bootstrap::_hooks_recreate mon /kc "${1}" > "${BATS_TEST_TMPDIR}/out" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
+  bootstrap::_hooks_recreate mon /kc "${1}" "${_hk_manifest}" > "${BATS_TEST_TMPDIR}/out" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
   ( IFS=,; printf '%s' "${_hk_gone[*]-}" ) > "${BATS_TEST_TMPDIR}/gone"
+  ( IFS=,; printf '%s' "${_hk_maybe[*]-}" ) > "${BATS_TEST_TMPDIR}/maybe"
 }
 
 # _again: a new run against the same fake: the calls, the argv and the
 # stdins go, the deleted copies stay deleted.
 _again() {
-  rm -f "${BATS_TEST_TMPDIR}"/{calls,argv,gone,get.stdin,delete.stdin,wait.stdin}
+  rm -f "${BATS_TEST_TMPDIR}"/{calls,argv,gone,maybe,get.stdin,apply-dry.stdin,create-dry.stdin,delete.stdin,wait.stdin}
 }
 
-# _expect <rc> <calls> <end of stderr> [<gone>]: the result of _recreate.
-# calls and gone are joined with commas; gone is empty when not given. lo
-# printed no kubectl output, and each delete had its DeleteOptions.
+# _expect <rc> <calls> <end of stderr> [<gone>] [<maybe>]: the result of
+# _recreate. calls, gone and maybe are joined with commas; gone and maybe
+# are empty when not given. lo printed no kubectl output, each delete had
+# its DeleteOptions, and each dry run of a new copy its temporary name. No
+# delete came before a dry run.
 _expect() {
-  local calls err gone
+  local calls err gone maybe
   calls="$(paste -sd, "${BATS_TEST_TMPDIR}/calls" 2>/dev/null || true)"
   err="$(cat "${BATS_TEST_TMPDIR}/err")"
   gone="$(cat "${BATS_TEST_TMPDIR}/gone" 2>/dev/null || true)"
+  maybe="$(cat "${BATS_TEST_TMPDIR}/maybe" 2>/dev/null || true)"
   [[ "${rc}" == "${1}" ]] || fail "rc ${rc}, not ${1}; stderr:
 ${err}"
   [[ "${calls}" == "${2}" ]] || fail "calls:
@@ -282,9 +446,12 @@ ${err}
 want the end:
 ${3}"
   [[ "${gone}" == "${4:-}" ]] || fail "gone: ${gone}, not ${4:-}"
+  [[ "${maybe}" == "${5:-}" ]] || fail "maybe: ${maybe}, not ${5:-}"
   [[ "${err}" != *CANARY* && "${err}" != *deleted* ]] || fail "lo printed the kubectl output: ${err}"
   [[ ! -s "${BATS_TEST_TMPDIR}/out" ]] || fail "stdout: $(cat "${BATS_TEST_TMPDIR}/out")"
   [[ ! -e "${BATS_TEST_TMPDIR}/bad_delete" ]] || fail "a delete came with no DeleteOptions on stdin"
+  [[ ! -e "${BATS_TEST_TMPDIR}/bad_create" ]] || fail "a dry run of a new copy came with no temporary name"
+  [[ "${calls}" != *delete*dry* ]] || fail "a delete before a dry run: ${calls}"
 }
 
 @test "Helm hooks: each hook gets its class, its name and its label, in the order of the render" {
@@ -419,6 +586,7 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   local job_other_group=$'apiVersion: example.com/v1\nkind: Job\nmetadata:\n  name: patch\n  namespace: mon\n'
   local test_pod=$'apiVersion: v1\nkind: Pod\nmetadata:\n  name: t\n  namespace: mon\n  annotations:\n    helm.sh/hook: test\n'
   local crole=$'apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: r\n  annotations:\n    helm.sh/hook: pre-install\n'
+  local crb_plain=$'apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: operator\n  namespace: b\n'
   _case() {
     name="${1}" want_rc="${2}" want_err="${3}" manifest="${4}" rc=0
     bootstrap::_hooks_plan mon "${manifest}" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
@@ -457,6 +625,12 @@ ${want_err}"
   _case "two cluster-scoped hooks with one name" 1 \
     '[error] bootstrap: mon: the manifest holds ClusterRole r two times, so lo does not apply the entry' \
     "${crole}---"$'\n'"${crole}"
+  _case "a cluster-scoped object and a hook with one name in two namespaces" 1 \
+    '[error] bootstrap: mon: the manifest holds ClusterRoleBinding operator two times, so lo does not apply the entry' \
+    "${crb_plain}---"$'\n'"${CRB}"
+  _case "a cluster-scoped hook and an object with one name in two namespaces" 1 \
+    '[error] bootstrap: mon: the manifest holds clusterrolebinding operator two times, so lo does not apply the entry' \
+    "${CRB}"$'\n---\n'"${crb_plain/kind: ClusterRoleBinding/kind: clusterrolebinding}"
   _case "one name in two namespaces" 0 "" "${JOB}"$'\n---\n'"${job_other_ns}"
   _case "one name and kind in two groups" 0 "" "${JOB}"$'\n---\n'"${job_other_group}"
   _case "two objects with one identity and no hook" 0 "" "${job2}---"$'\n'"${job2_other}"
@@ -478,6 +652,8 @@ ${want_err}"
   [[ "${argv}" == "KUBERC=off --kubeconfig /kc get --raw /apis/batch/v1
 KUBERC=off --kubeconfig /kc get --raw /api/v1
 KUBERC=off --kubeconfig /kc get -f - --ignore-not-found -o go-template=${_BOOTSTRAP_HOOK_TEMPLATE}
+KUBERC=off --kubeconfig /kc apply --server-side --force-conflicts --dry-run=server -f -
+KUBERC=off --kubeconfig /kc create --dry-run=server -f -
 KUBERC=off --kubeconfig /kc delete --raw ${JOB_PATH} -f -
 KUBERC=off --kubeconfig /kc wait --for=delete -f - --timeout=120s" ]] || fail "argv:
 ${argv}"
@@ -487,8 +663,13 @@ ${argv}"
 .' ]] || fail "the delete got: $(cat "${BATS_TEST_TMPDIR}/delete.stdin")"
   [[ "$(cat "${BATS_TEST_TMPDIR}/wait.stdin"; printf .)" == '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"patch","namespace":"mon"}}
 .' ]] || fail "the wait got: $(cat "${BATS_TEST_TMPDIR}/wait.stdin")"
-  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == '[warn] bootstrap: mon: ServiceAccount mon/patch-sa: the live object is not a Helm hook, so lo does not delete it before the apply
-[debug] bootstrap: mon: Helm hook Job mon/patch: gone, the apply creates it again' ]] || fail "stderr:
+  [[ "$(yq -r '.metadata.name' "${BATS_TEST_TMPDIR}/apply-dry.stdin" | grep -v '^---$' | paste -sd,)" == plain,things.example.com,patch-sa,number ]] \
+    || fail "the dry run of the other objects got: $(cat "${BATS_TEST_TMPDIR}/apply-dry.stdin")"
+  [[ "$(jq -c '{n: .metadata.name, s: .metadata.namespace, r: .spec.template.spec.restartPolicy}' "${BATS_TEST_TMPDIR}/create-dry.stdin")" == '{"n":"patch-lodry","s":"mon","r":"OnFailure"}' ]] \
+    || fail "the dry run of the new copy got: $(cat "${BATS_TEST_TMPDIR}/create-dry.stdin")"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == "[warn] bootstrap: mon: ServiceAccount mon/patch-sa: the live object is not a Helm hook, so lo does not delete it before the apply
+${DEL_JOB}
+[debug] bootstrap: mon: Helm hook Job mon/patch: gone, the apply creates it again" ]] || fail "stderr:
 $(cat "${BATS_TEST_TMPDIR}/err")"
   [[ "$(cat "${BATS_TEST_TMPDIR}/gone")" == 'Job mon/patch' ]] || fail "gone: $(cat "${BATS_TEST_TMPDIR}/gone")"
   [[ ! -s "${BATS_TEST_TMPDIR}/out" && ! -e "${BATS_TEST_TMPDIR}/bad_delete" ]] || fail "stdout: $(cat "${BATS_TEST_TMPDIR}/out")"
@@ -499,7 +680,7 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
 @test "Helm hooks: the delete of a live copy has its path and its preconditions, and the wait gets one document for each copy" {
   _std_api
   HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
-  _expect 0 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH},delete ${SA_PATH},wait" "" "Job mon/patch,ServiceAccount mon/patch-sa"
+  _expect 0 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,create-dry,delete ${JOB_PATH},delete ${SA_PATH},wait" "" "Job mon/patch,ServiceAccount mon/patch-sa"
   [[ "$(cat "${BATS_TEST_TMPDIR}/delete.stdin"; printf .)" == '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"u-1","resourceVersion":"42"},"propagationPolicy":"Background"}
 {"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"u-2","resourceVersion":"7"},"propagationPolicy":"Background"}
 .' ]] || fail "the deletes got: $(cat "${BATS_TEST_TMPDIR}/delete.stdin")"
@@ -512,7 +693,7 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   _std_api
   HOOK_READ='H\trbac.authorization.k8s.io/v1\tClusterRole\t\tsystem:patch\tu-3\t9\thook\n' \
     _recreate $'apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: system:patch\n  annotations:\n    helm.sh/hook: pre-install\n'
-  _expect 0 "api /apis/rbac.authorization.k8s.io/v1,get,delete /apis/rbac.authorization.k8s.io/v1/clusterroles/system:patch,wait" "" "ClusterRole system:patch"
+  _expect 0 "api /apis/rbac.authorization.k8s.io/v1,get,create-dry,delete /apis/rbac.authorization.k8s.io/v1/clusterroles/system:patch,wait" "" "ClusterRole system:patch"
   [[ "$(cat "${BATS_TEST_TMPDIR}/wait.stdin")" == '{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRole","metadata":{"name":"system:patch"}}' ]] \
     || fail "the wait got: $(cat "${BATS_TEST_TMPDIR}/wait.stdin")"
 }
@@ -556,9 +737,29 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
     _again
     _std_api
     HOOK_READ="${READ}" HOOK_DELETE_ERR_PATH="${JOB_PATH}" HOOK_DELETE_ERR="${c}" _recreate "${FIXTURE}"
-    _expect 1 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH}" \
-      '[error] bootstrap: mon: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry'
+    _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,delete ${JOB_PATH}" \
+      '[error] bootstrap: mon: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry' "" "Job mon/patch"
   done
+}
+
+# The twin of TestApplyOneLostDeleteAnswerAndARunAgain: the server deleted
+# the copy, and kubectl lost the answer (EOF).
+@test "Helm hooks: a lost answer of a delete names the copy as one that can be gone, and a new run creates it" {
+  _std_api
+  HOOK_READ="${READ}" HOOK_DELETE_LOST_PATH="${JOB_PATH}" _recreate "${FIXTURE}"
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,delete ${JOB_PATH}" \
+    "${DEL_JOB}
+[error] bootstrap: mon: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry" "" "Job mon/patch"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/deleted")" == "${JOB_PATH}" ]] || fail "deleted: $(cat "${BATS_TEST_TMPDIR}/deleted")"
+  local -a _hk_gone=() _hk_maybe=("Job mon/patch")
+  bootstrap::_hooks_gone mon 2> "${BATS_TEST_TMPDIR}/err"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == "${MAYBE_JOB}" ]] || fail "the line: $(cat "${BATS_TEST_TMPDIR}/err")"
+  # The run again: no live copy of the Job, so no delete; the apply creates it.
+  _again
+  HOOK_READ="${READ}" _recreate "${FIXTURE}"
+  _expect 0 "api /apis/batch/v1,api /api/v1,get" "[warn] bootstrap: mon: ServiceAccount mon/patch-sa: the live object is not a Helm hook, so lo does not delete it before the apply"
+  _fake_apply "${FIXTURE}"
+  [[ ! -s "${BATS_TEST_TMPDIR}/deleted" ]] || fail "deleted after the apply: $(cat "${BATS_TEST_TMPDIR}/deleted")"
 }
 
 # The twin of TestApplyOneDeleteNotFoundGoesOn.
@@ -566,7 +767,7 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   _std_api
   HOOK_READ="${READ_TWO}" HOOK_DELETE_ERR_PATH="${JOB_PATH}" HOOK_DELETE_ERR=$'Warning: x\nError from server (NotFound): jobs.batch "patch" not found' \
     DEBUG=1 _recreate "${FIXTURE}"
-  _expect 0 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH},delete ${SA_PATH},wait" \
+  _expect 0 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,create-dry,delete ${JOB_PATH},delete ${SA_PATH},wait" \
     '[debug] bootstrap: mon: Helm hook ServiceAccount mon/patch-sa: gone, the apply creates it again' "Job mon/patch,ServiceAccount mon/patch-sa"
   [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == *'[debug] bootstrap: mon: Helm hook Job mon/patch: the live copy was gone at the delete'* ]] \
     || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
@@ -581,47 +782,87 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   HOOK_READ="${READ}" HOOK_DELETE_ERR_PATH="${JOB_PATH}" \
     HOOK_DELETE_ERR='Error from server (Conflict): Operation cannot be fulfilled on jobs.batch "patch": Precondition failed: UID in precondition: u-1, UID in object meta: CANARY-HOOK-READ' \
     _recreate "${FIXTURE}"
-  _expect 1 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH}" \
-    '[error] bootstrap: mon: Job mon/patch: the live copy changed after the read, so lo does not delete it and does not apply the entry'
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,delete ${JOB_PATH}" \
+    "${DEL_JOB}
+[error] bootstrap: mon: Job mon/patch: the live copy changed after the read, so lo does not delete it and does not apply the entry"
 }
 
 # The twin of TestApplyOneTwoDeletesAndARunAgain: the fake keeps the first
-# copy gone.
+# copy gone, and the apply after the new run (_fake_apply) makes both live
+# again: a read gives both.
 @test "Helm hooks: lo checks all live copies before the first delete, a precondition that fails on the second copy stops the entry with no wait, and a new run deletes the rest" {
   _std_api
   HOOK_READ="${READ_TWO}" HOOK_DELETE_ERR_PATH="${SA_PATH}" HOOK_DELETE_ERR=$'Warning: x\nError from server (Conflict): Precondition failed' \
     _recreate "${FIXTURE}"
-  _expect 1 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH},delete ${SA_PATH}" \
-    '[error] bootstrap: mon: ServiceAccount mon/patch-sa: the live copy changed after the read, so lo does not delete it and does not apply the entry' \
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,create-dry,delete ${JOB_PATH},delete ${SA_PATH}" \
+    "${DEL_JOB}
+${DEL_SA}
+[error] bootstrap: mon: ServiceAccount mon/patch-sa: the live copy changed after the read, so lo does not delete it and does not apply the entry" \
     "Job mon/patch"
   [[ "$(cat "${BATS_TEST_TMPDIR}/deleted")" == "${JOB_PATH}" ]] || fail "deleted: $(cat "${BATS_TEST_TMPDIR}/deleted")"
-  local -a _hk_gone=("Job mon/patch")
+  local -a _hk_gone=("Job mon/patch") _hk_maybe=()
   bootstrap::_hooks_gone mon 2> "${BATS_TEST_TMPDIR}/err"
-  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == '[error] bootstrap: mon: the live copies of the Helm hooks Job mon/patch are gone and lo did not create them again: run the entry again to create them' ]] \
-    || fail "the gone line: $(cat "${BATS_TEST_TMPDIR}/err")"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == "${GONE_JOB}" ]] || fail "the gone line: $(cat "${BATS_TEST_TMPDIR}/err")"
   _again
   HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
-  _expect 0 "api /apis/batch/v1,api /api/v1,get,delete ${SA_PATH},wait" "" "ServiceAccount mon/patch-sa"
+  _expect 0 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,delete ${SA_PATH},wait" "${DEL_SA}" "ServiceAccount mon/patch-sa"
   [[ "$(cat "${BATS_TEST_TMPDIR}/wait.stdin")" == '{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"patch-sa","namespace":"mon"}}' ]] \
     || fail "the wait got: $(cat "${BATS_TEST_TMPDIR}/wait.stdin")"
+  # The apply creates both again: the read gives both live copies.
+  _fake_apply "${FIXTURE}"
+  [[ "$(cd "${BATS_TEST_TMPDIR}" && HOOK_READ="${READ_TWO}" kubectl --kubeconfig /kc get -f - </dev/null | cut -f5 | paste -sd,)" == patch,patch-sa ]] \
+    || fail "the read after the apply: deleted $(cat "${BATS_TEST_TMPDIR}/deleted")"
 }
 
 @test "Helm hooks: a wait that fails stops the entry" {
   _std_api
   HOOK_READ="${READ}" HOOK_WAIT_RC=1 _recreate "${FIXTURE}"
-  _expect 1 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH},wait" \
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,delete ${JOB_PATH},wait" \
     '[error] bootstrap: mon: lo cannot wait until the live copies of the Helm hooks are gone (kubectl wait exited 1), so it does not apply the entry' \
     "Job mon/patch"
 }
 
-@test "Helm hooks: the line of the copies that are gone names each copy, and no line when none is gone" {
-  local -a _hk_gone=()
+# The twin of TestHookGoneText.
+@test "Helm hooks: the line of the copies that are gone names each copy and each copy that can be gone, and no line when there is none" {
+  local -a _hk_gone=() _hk_maybe=()
   bootstrap::_hooks_gone mon 2> "${BATS_TEST_TMPDIR}/err"
   [[ ! -s "${BATS_TEST_TMPDIR}/err" ]] || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
-  _hk_gone=("Job mon/patch" "ServiceAccount mon/patch-sa")
+  _hk_gone=("Job mon/patch" "ClusterRole r")
   bootstrap::_hooks_gone mon 2> "${BATS_TEST_TMPDIR}/err"
-  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == '[error] bootstrap: mon: the live copies of the Helm hooks Job mon/patch, ServiceAccount mon/patch-sa are gone and lo did not create them again: run the entry again to create them' ]] \
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == '[error] bootstrap: mon: the live copies of the Helm hooks Job mon/patch, ClusterRole r are gone and lo did not create them again: run the entry again to create them' ]] \
     || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+  _hk_gone=() _hk_maybe=("Job mon/patch")
+  bootstrap::_hooks_gone mon 2> "${BATS_TEST_TMPDIR}/err"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == "${MAYBE_JOB}" ]] || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+  _hk_gone=("Job mon/patch" "ClusterRole r") _hk_maybe=("ServiceAccount mon/patch-sa")
+  bootstrap::_hooks_gone mon 2> "${BATS_TEST_TMPDIR}/err"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == '[error] bootstrap: mon: the live copies of the Helm hooks Job mon/patch, ClusterRole r are gone, the live copies of ServiceAccount mon/patch-sa can be gone (lo cannot tell from the result of the delete), and lo did not create them again: run the entry again to create them' ]] \
+    || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+}
+
+# The line of each delete and the line of the copies go to the stderr of
+# the run (_BS_LIVE_FD of the scheduler) when lo set it, else to stderr. A
+# value from the environment, or a descriptor that is not open, does not
+# count.
+@test "Helm hooks: the line of a delete and of the copies go to the stderr of the run" {
+  local -a _hk_gone=("Job mon/patch") _hk_maybe=()
+  local live="${BATS_TEST_TMPDIR}/live"
+  (
+    exec {_BS_LIVE_FD}> "${live}"
+    bootstrap::_hooks_live "${DEL_JOB}"
+    bootstrap::_hooks_gone mon
+  ) 2> "${BATS_TEST_TMPDIR}/err"
+  [[ "$(cat "${live}")" == "${DEL_JOB}"$'\n'"${GONE_JOB}" && ! -s "${BATS_TEST_TMPDIR}/err" ]] \
+    || fail "live: $(cat "${live}"); stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+  : > "${live}"
+  (
+    exec 7> "${live}"
+    export _BS_LIVE_FD=7
+    bootstrap::_hooks_live "${DEL_JOB}"
+  ) 2> "${BATS_TEST_TMPDIR}/err"
+  [[ ! -s "${live}" && "$(cat "${BATS_TEST_TMPDIR}/err")" == "${DEL_JOB}" ]] || fail "an exported value counts: $(cat "${live}")"
+  ( _BS_LIVE_FD=213; bootstrap::_hooks_gone mon ) 2> "${BATS_TEST_TMPDIR}/err"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == "${GONE_JOB}" ]] || fail "a closed descriptor: $(cat "${BATS_TEST_TMPDIR}/err")"
 }
 
 @test "Helm hooks: --skip-client-side-owned takes the objects that it leaves out out of the hooks that lo creates again" {
@@ -653,14 +894,89 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   _again
   mkdir "${dir}"
   _BS_SCHED_DIR="${dir}" HOOK_CANCEL_AT="delete ${JOB_PATH}" HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
-  _expect 1 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH}" "" "Job mon/patch"
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,create-dry,delete ${JOB_PATH}" "" "Job mon/patch"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == "${DEL_JOB}" ]] || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+  # A cancel in a dry run: no delete.
+  _again
+  mkdir "${dir}"
+  rm -f "${BATS_TEST_TMPDIR}/deleted"
+  _BS_SCHED_DIR="${dir}" HOOK_CANCEL_AT=create-dry HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry" ""
   [[ ! -s "${BATS_TEST_TMPDIR}/err" ]] || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
   # The dir is there: the deletes go on.
   rm -f "${BATS_TEST_TMPDIR}/deleted"
   _again
-  mkdir "${dir}"
+  mkdir -p "${dir}"
   _BS_SCHED_DIR="${dir}" HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
-  _expect 0 "api /apis/batch/v1,api /api/v1,get,delete ${JOB_PATH},delete ${SA_PATH},wait" "" "Job mon/patch,ServiceAccount mon/patch-sa"
+  _expect 0 "api /apis/batch/v1,api /api/v1,get,apply-dry,create-dry,create-dry,delete ${JOB_PATH},delete ${SA_PATH},wait" "" "Job mon/patch,ServiceAccount mon/patch-sa"
+}
+
+# The twin of TestApplyCancelKeepsTheLineOfTheDelete: a worker of the
+# scheduler (its output buffered into the private dir, as bootstrap::apply
+# starts it) hangs in its first delete; the cancel removes the dir with the
+# buffer and stops the worker, and the line of the delete is on the stderr
+# of the scheduler.
+@test "Helm hooks: a cancel of the scheduler after a delete keeps the line of the delete on its stderr" {
+  local dir="${BATS_TEST_TMPDIR}/sched" pidf="${BATS_TEST_TMPDIR}/worker.pid" rc=0 pid
+  mkdir "${dir}"
+  _std_api
+  _kubectl
+  (
+    bootstrap::_sched_trap "${dir}"
+    _BS_INFLIGHT=()
+    (
+      local _hk_manifest _hk_recreate _hk_drop _hk_run _hk_left
+      local -a _hk_gone=() _hk_maybe=()
+      bootstrap::_hooks_plan mon "${FIXTURE}"
+      HOOK_READ="${READ}" HOOK_HANG_AT="delete ${JOB_PATH}" bootstrap::_hooks_recreate mon /kc "${FIXTURE}" "${_hk_manifest}" || bootstrap::_hooks_gone mon
+    ) > "${dir}/1.out" 2>&1 &
+    _BS_INFLIGHT+=("$!")
+    echo "$!" > "${pidf}"
+    for _ in {1..100}; do [[ ! -e "${BATS_TEST_TMPDIR}/hang" ]] || break; sleep 0.1; done
+    [[ -e "${BATS_TEST_TMPDIR}/hang" ]] || { echo "the worker did not reach the delete" >&2; exit 3; }
+    bootstrap::_sched_signal TERM
+    echo "the signal did not stop the shell" >&2
+  ) 2> "${BATS_TEST_TMPDIR}/sched.err" || rc=$?
+  pid="$(cat "${pidf}")"
+  [[ "${rc}" == 143 ]] || fail "rc ${rc}, not 143: $(cat "${BATS_TEST_TMPDIR}/sched.err")"
+  [[ ! -e "${dir}" ]] || fail "the dir is still there"
+  ! kill -0 "${pid}" 2>/dev/null || { kill "${pid}"; fail "the worker still runs"; }
+  [[ ! -e "${BATS_TEST_TMPDIR}/hang.done" ]] || fail "the worker ran on after the cancel"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/sched.err")" == "${DEL_JOB}" ]] || fail "the stderr of the scheduler: $(cat "${BATS_TEST_TMPDIR}/sched.err")"
+}
+
+# The twin of the Go resolveParked: the re-apply of a parked entry is a
+# worker in _BS_INFLIGHT, so a cancel stops it at once. A foreground
+# subshell would run to its end (its deletes and its apply) before the
+# trap.
+@test "Helm hooks: a cancel stops the re-apply of a parked entry" {
+  local dir="${BATS_TEST_TMPDIR}/sched" pidf="${BATS_TEST_TMPDIR}/worker.pid" donef="${BATS_TEST_TMPDIR}/worker.done" rc=0 pid
+  mkdir "${dir}"
+  (
+    bootstrap::_sched_trap "${dir}"
+    _BS_INFLIGHT=()
+    bootstrap::_apply_one() {
+      [[ "${LOK8S_FORCE_RECREATE:-}" == 1 ]] || return 7
+      echo "${BASHPID}" > "${pidf}"
+      for _ in {1..100}; do sleep 0.1; done
+      touch "${donef}"
+    }
+    bootstrap::_skip_dependents() { :; }
+    local -a _names=(addonA) _dirs=(/x) _inlines=("") _envs=("") _waits=("false")
+    local -A _istarget=()
+    local kind=lo provider_name=hetzner kubeconfig=/kc me="${BASHPID}"
+    declare -gA _BS_COMPLETED=(); _BS_DONE=0; _BS_OVERALL_RC=0; _BS_PARKED=(0); _BS_PARKED_NS=()
+    LOK8S_FORCE_RECREATE=1
+    ( for _ in {1..100}; do [[ ! -s "${pidf}" ]] || break; sleep 0.1; done; kill -s TERM "${me}" ) >/dev/null 2>&1 &
+    bootstrap::_resolve_parked
+    echo "the signal did not stop the shell" >&2
+  ) 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
+  [[ -s "${pidf}" ]] || fail "the re-apply did not start: $(cat "${BATS_TEST_TMPDIR}/err")"
+  pid="$(cat "${pidf}")"
+  [[ "${rc}" == 143 ]] || fail "rc ${rc}, not 143: $(cat "${BATS_TEST_TMPDIR}/err")"
+  ! kill -0 "${pid}" 2>/dev/null || { kill "${pid}"; fail "the re-apply still runs"; }
+  [[ ! -e "${donef}" ]] || fail "the re-apply ran to its end after the cancel"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" != *recreated* ]] || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
 }
 
 @test "Helm hooks: the cancel of the scheduler removes its dir, stops each worker and sends the signal again" {
@@ -695,10 +1011,12 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   done
 }
 
-# The twin of TestRecreateHooksRefusesAKeptKindOfTheServer: the plan never
-# gives such a hook, so the test sets _hk_recreate by hand. Each case is
-# "<apiVersion>|<kind of the manifest>|<namespace>|<name>|<API path>|<kind
-# of the server>".
+# The twin of TestRecreateHooksRefusesAKeptKindOfTheServer. A backup test:
+# no render gives such a plan, so the test sets _hk_recreate by hand. The
+# guard of the render is the class test ("lo deletes only the kinds of its
+# list, in any case"): the plan applies a hook of these kinds in place.
+# Each case is "<apiVersion>|<kind of the manifest>|<namespace>|<name>|<API
+# path>|<kind of the server>".
 @test "Helm hooks: the delete refuses a kind that lo does not delete, as the server gave it" {
   local c av kind ns name api skind manifest label obj
   local -a f
@@ -716,11 +1034,11 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
     label="${av} ${kind} ${ns:+${ns}/}${name}" obj="${skind} ${ns:+${ns}/}${name}"
     local _hk_recreate
     _hk_recreate="$(jq -c -n --arg l "${label}" '[$l]')"
-    local -a _hk_gone=()
+    local -a _hk_gone=() _hk_maybe=()
     _kubectl
     rc=0
     HOOK_READ="H\\t${av}\\t${skind}\\t${ns}\\t${name}\\tu-5\\t3\\thook\\n" \
-      bootstrap::_hooks_recreate mon /kc "${manifest}" > "${BATS_TEST_TMPDIR}/out" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
+      bootstrap::_hooks_recreate mon /kc "${manifest}" "${manifest}" > "${BATS_TEST_TMPDIR}/out" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
     ( IFS=,; printf '%s' "${_hk_gone[*]-}" ) > "${BATS_TEST_TMPDIR}/gone"
     _expect 1 "api ${api},get" "[error] bootstrap: mon: ${obj}: lo does not delete an object of this kind, so it does not apply the entry"
   done
@@ -803,10 +1121,12 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   done
 }
 
+# The dry run of the other objects refuses the Role: the server does not
+# serve its kind, and the entry holds no CRD.
 @test "Helm hooks: a kind that the server does not serve at any version has no live copy" {
   _std_api
   HOOK_READ="${READ_JOB}" _recreate "${ROLE}"
-  _expect 0 "api /apis/${RBAC}/v1beta1,api /apis/${RBAC},api /apis/batch/v1,get,delete ${JOB_PATH},wait" "" "Job mon/patch"
+  _expect 1 "api /apis/${RBAC}/v1beta1,api /apis/${RBAC},api /apis/batch/v1,get,apply-dry" "${DRY_OTHER}"
   [[ "$(yq -r '.metadata.name' "${BATS_TEST_TMPDIR}/get.stdin" | grep -v '^---$' | paste -sd,)" == patch ]] \
     || fail "the read got: $(cat "${BATS_TEST_TMPDIR}/get.stdin")"
 }
@@ -840,7 +1160,7 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   _api "/apis/${RBAC}/v1beta1" '{"groupVersion":"rbac.authorization.k8s.io/v1beta1","resources":[]}'
   _api "/apis/${RBAC}" "${ROLE_GROUP2}"
   HOOK_READ="${READ_JOB}" _recreate "${ROLE}"
-  _expect 0 "api /apis/${RBAC}/v1beta1,api /apis/${RBAC},api /apis/${RBAC}/v1,api /apis/batch/v1,get,delete ${JOB_PATH},wait" "" "Job mon/patch"
+  _expect 1 "api /apis/${RBAC}/v1beta1,api /apis/${RBAC},api /apis/${RBAC}/v1,api /apis/batch/v1,get,apply-dry" "${DRY_OTHER}"
 }
 
 @test "Helm hooks: a version of the group that the server does not serve stops the entry" {
@@ -849,4 +1169,143 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   HOOK_READ="${READ_JOB}" _recreate "${ROLE}"
   _expect 1 "api /apis/${RBAC}/v1beta1,api /apis/${RBAC},api /apis/${RBAC}/v2" \
     "[error] bootstrap: mon: lo cannot read the API /apis/${RBAC}/v2 (the server does not serve it), so it does not apply the entry"
+}
+
+# The twin of TestManifestObjectsDropTheNamespaceOfAClusterScopedKind and
+# TestClusterScopedKindsMatchTheBashTwin: the check of the field managers
+# drops the namespace of a cluster-scoped kind, so the live
+# ClusterRoleBinding (no namespace) finds its object of the manifest (the
+# namespace a); the label keeps the namespace. A key of the metadata that
+# is not a string hides nothing.
+@test "Helm hooks: the check of the field managers drops the namespace of a cluster-scoped kind" {
+  local docs read got
+  docs="$(bootstrap::_csa_docs "${CRB}"$'\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  1: x\n  name: n\n  namespace: mon\n  labels:\n    2: y\n    app: z\n')" \
+    || fail "_csa_docs failed"
+  [[ "$(jq -c '{l, s, n, lk}' <<< "${docs}" | paste -sd' ')" == '{"l":"rbac.authorization.k8s.io/v1 ClusterRoleBinding a/operator","s":"","n":"operator","lk":[]} {"l":"v1 ConfigMap mon/n","s":"mon","n":"n","lk":["2","app"]}' ]] \
+    || fail "docs: ${docs}"
+  read=$'O\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\toperator\nM\tkubectl-client-side-apply\tUpdate\t\trbac.authorization.k8s.io/v1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\n'
+  got="$(bootstrap::_csa_objects "${CRB}" "${read}" | cut -f4)" || fail "_csa_objects failed"
+  [[ "${got}" == '"rbac.authorization.k8s.io/v1 ClusterRoleBinding a/operator"' ]] || fail "the label of the match: ${got}"
+  got="$(jq -n -r "${_BOOTSTRAP_HOOK_SCOPE_JQ}"'[("a" | objns("rbac.authorization.k8s.io"; "ClusterRoleBinding")), ("a" | objns("rbac.authorization.k8s.io"; "clusterrolebinding")),
+    ("x" | objns(""; "Namespace")), ("a" | objns("rbac.authorization.k8s.io"; "RoleBinding")), ("a" | objns("example.com"; "ClusterRoleBinding"))] | join(",")')"
+  [[ "${got}" == ',,,a,a' ]] || fail "objns: ${got}"
+}
+
+# The twin of the cluster-scoped cases of TestApplyOneHelmHookFailures: the
+# request of a ClusterRoleBinding hook has no namespace, so it finds its
+# live copy, and the delete has no namespace in its path.
+@test "Helm hooks: a hook ClusterRoleBinding with a namespace in the manifest finds its live copy" {
+  _std_api
+  HOOK_READ="${CRB_READ}" _recreate "${CRB}"
+  _expect 0 "api /apis/${RBAC}/v1,get,create-dry,delete ${CRB_PATH},wait" "" "ClusterRoleBinding operator"
+  [[ "$(jq -r '.metadata.name' "${BATS_TEST_TMPDIR}/create-dry.stdin")" == operator-lodry ]] || fail "the dry run got: $(cat "${BATS_TEST_TMPDIR}/create-dry.stdin")"
+}
+
+# The twin of the dry-run cases of TestApplyOneHelmHookFailures: a new copy
+# that the server refuses (a Job with restartPolicy Always, a
+# ClusterRoleBinding with a bad roleRef), or other objects that it
+# refuses, stop the entry before the first delete, and lo does not print
+# the kubectl message.
+@test "Helm hooks: a server dry run that fails stops the entry before the first delete" {
+  _std_api
+  HOOK_READ="${READ_JOB}" _recreate "${JOB/restartPolicy: Never/restartPolicy: Always}"
+  _expect 1 "api /apis/batch/v1,get,create-dry" \
+    "[error] bootstrap: mon: Helm hook Job mon/patch: the server dry run of a new copy failed (kubectl create exited 1), so lo deletes no live copy and does not apply the entry${DRY_HIDDEN}"
+  _again
+  HOOK_READ="${CRB_READ}" _recreate "${CRB/  kind: ClusterRole/  kind: Bad}"
+  _expect 1 "api /apis/${RBAC}/v1,get,create-dry" \
+    "[error] bootstrap: mon: Helm hook ClusterRoleBinding operator: the server dry run of a new copy failed (kubectl create exited 1), so lo deletes no live copy and does not apply the entry${DRY_HIDDEN}"
+  _again
+  HOOK_READ="${READ}" HOOK_DRYAPPLY_ERR='Error from server (Invalid): ConfigMap "plain" is invalid: CANARY-HOOK-READ' _recreate "${FIXTURE}"
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry" "${DRY_OTHER}"
+  _again
+  HOOK_READ="${READ}" HOOK_DRYAPPLY_ERR=$'Error from server (InternalError): failed calling webhook "x"\nError from server (Invalid): CANARY-HOOK-READ' _recreate "${FIXTURE}"
+  _expect 1 "api /apis/batch/v1,api /api/v1,get,apply-dry" "${DRY_OTHER}"
+  [[ ! -e "${BATS_TEST_TMPDIR}/deleted" ]] || fail "deleted: $(cat "${BATS_TEST_TMPDIR}/deleted")"
+}
+
+# The twin of TestHookDryRunExcuses. Each case is "<name>|<rc>|<manifest
+# variable>|<dry-run error>".
+@test "Helm hooks: the dry run of the other objects lets the apply handle a missing CRD or namespace of the entry, a webhook, an immutable or terminating object" {
+  local thing=$'apiVersion: example.com/v1\nkind: Thing\nmetadata:\n  name: one\n  namespace: mon\n'
+  local ns=$'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: new\n'
+  local crd
+  crd="$(yq 'select(.kind == "CustomResourceDefinition")' <<< "${FIXTURE}")"
+  local -A man=([fixture]="${FIXTURE}" [ns]="${ns}"$'---\n'"${FIXTURE}" [crd]="${crd}"$'\n---\n'"${JOB}"$'\n---\n'"${thing}" [nocrd]="${JOB}"$'\n---\n'"${thing}")
+  local c name want_rc m dry
+  for c in "a webhook that is not ready|0|fixture|Warning: x"$'\n''Error from server (InternalError): Internal error occurred: failed calling webhook "v.example.com": CANARY-HOOK-READ' \
+    "an immutable object|0|fixture|The StatefulSet \"db\" is invalid: spec: Forbidden: field is immutable CANARY-HOOK-READ" \
+    "a terminating object|0|fixture|Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated CANARY-HOOK-READ" \
+    "a missing namespace with a Namespace|0|ns|Error from server (NotFound): namespaces \"new\" not found" \
+    "a missing namespace with no Namespace|1|fixture|Error from server (NotFound): namespaces \"new\" not found" \
+    "a missing CRD with a CRD|0|crd|" \
+    "a missing CRD with no CRD|1|nocrd|"; do
+    IFS='|' read -r name want_rc m dry <<< "${c}"
+    [[ "${name}" != "a webhook that is not ready" ]] || dry="${c#*|*|*|}"
+    _again
+    rm -f "${BATS_TEST_TMPDIR}/deleted"
+    _std_api
+    HOOK_READ="${READ_JOB}" HOOK_DRYAPPLY_ERR="${dry}" _recreate "${man[${m}]}"
+    if [[ "${want_rc}" == 0 ]]; then
+      [[ "${rc}" == 0 && "$(cat "${BATS_TEST_TMPDIR}/err")" == *"${DRY_WARN}"* && "$(cat "${BATS_TEST_TMPDIR}/calls")" == *"delete ${JOB_PATH}"* ]] \
+        || fail "${name}: rc ${rc}, calls $(paste -sd, "${BATS_TEST_TMPDIR}/calls"), stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+    else
+      [[ "${rc}" == 1 && "$(cat "${BATS_TEST_TMPDIR}/err")" == *"${DRY_OTHER}" && "$(tail -n1 "${BATS_TEST_TMPDIR}/calls")" == apply-dry ]] \
+        || fail "${name}: rc ${rc}, calls $(paste -sd, "${BATS_TEST_TMPDIR}/calls"), stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+    fi
+    [[ "$(cat "${BATS_TEST_TMPDIR}/err")" != *CANARY* ]] || fail "${name}: lo printed the kubectl output"
+  done
+}
+
+# The twin of TestHookDryRunShowsTheMessageUnderTheOptIn.
+@test "Helm hooks: under LO_SHOW_SENSITIVE_OUTPUT=1 a dry run that failed shows the kubectl message" {
+  _std_api
+  HOOK_READ="${READ_JOB}" LO_SHOW_SENSITIVE_OUTPUT=1 _recreate "${JOB/restartPolicy: Never/restartPolicy: Always}"
+  [[ "${rc}" == 1 && "$(cat "${BATS_TEST_TMPDIR}/err")" == '[warn] bootstrap: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest
+The Job "patch-lodry" is invalid: spec.template.spec.restartPolicy: Required value: valid values: "OnFailure", "Never" (CANARY-HOOK-VALUE)
+[error] bootstrap: mon: Helm hook Job mon/patch: the server dry run of a new copy failed (kubectl create exited 1), so lo deletes no live copy and does not apply the entry' ]] \
+    || fail "rc ${rc}, stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+  [[ "$(paste -sd, "${BATS_TEST_TMPDIR}/calls")" != *delete* ]] || fail "a delete: $(paste -sd, "${BATS_TEST_TMPDIR}/calls")"
+}
+
+# The twin of TestHookDryName: the temporary name is the name cut to 57
+# characters with no - or . at the end of the cut, then -lodry.
+@test "Helm hooks: the dry run of a new copy has the temporary name" {
+  local c name want
+  for c in "$(printf 'a%.0s' {1..56})-bcccccccccc|$(printf 'a%.0s' {1..56})-lodry" \
+    "$(printf 'x%.0s' {1..63})|$(printf 'x%.0s' {1..57})-lodry" \
+    "$(printf 'y%.0s' {1..55}).-z|$(printf 'y%.0s' {1..55})-lodry"; do
+    name="${c%|*}" want="${c#*|}"
+    _again
+    rm -f "${BATS_TEST_TMPDIR}/deleted"
+    _std_api
+    HOOK_READ="H\\tbatch/v1\\tJob\\tmon\\t${name}\\tu-1\\t42\\thook\\n" _recreate "${JOB/name: patch/name: ${name}}"
+    [[ "${rc}" == 0 && "$(jq -r '.metadata.name' "${BATS_TEST_TMPDIR}/create-dry.stdin")" == "${want}" ]] \
+      || fail "${name}: rc ${rc}, the dry run got $(cat "${BATS_TEST_TMPDIR}/create-dry.stdin")"
+  done
+}
+
+# The Go twin reads the whole read first: a line of another shape after a
+# live object without the annotation gives no [warn] line before the
+# [error] line.
+@test "Helm hooks: a read with a line of another shape gives no line of an earlier copy" {
+  _std_api
+  HOOK_READ="${READ}"'<no value>\n' _recreate "${FIXTURE}"
+  _expect 1 "api /apis/batch/v1,api /api/v1,get" "${SHAPE_FAIL}"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/err")" == "${SHAPE_FAIL}" ]] || fail "stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+}
+
+# The twin of TestPlanHooksKeyTwoTimes: a key two times in a map keeps its
+# last value, as in Go and kubectl (yq, then jq).
+@test "Helm hooks: a key two times in a map keeps its last value" {
+  local _hk_manifest _hk_recreate _hk_drop _hk_run _hk_left manifest nl=$'\n'
+  manifest="${JOB/  name: patch/  name: old${nl}  name: patch}"
+  manifest="${manifest/    helm.sh\/hook: pre-install/    helm.sh\/hook: test${nl}    helm.sh\/hook: pre-install}"
+  bootstrap::_hooks_plan mon "${manifest}" 2>/dev/null || fail "_hooks_plan failed"
+  [[ "${_hk_recreate}" == '["batch/v1 Job mon/patch"]' && "${_hk_left}" == 0 ]] || fail "recreate ${_hk_recreate}, left ${_hk_left}"
+  _std_api
+  HOOK_READ="${READ_JOB}" _recreate "${manifest}"
+  _expect 0 "api /apis/batch/v1,get,create-dry,delete ${JOB_PATH},wait" "" "Job mon/patch"
+  [[ "$(jq -c '.metadata' "${BATS_TEST_TMPDIR}/create-dry.stdin")" == '{"name":"patch-lodry","namespace":"mon","annotations":{"helm.sh/hook":"pre-install"}}' ]] \
+    || fail "the dry run got: $(cat "${BATS_TEST_TMPDIR}/create-dry.stdin")"
 }

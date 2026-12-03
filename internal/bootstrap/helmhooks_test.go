@@ -18,8 +18,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"text/template"
+	"time"
 
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -30,7 +32,8 @@ import (
 
 // hookFixture is the render of an entry: a ConfigMap with no hook, then one
 // hook of each class, an empty hook value, and a value that is not a
-// string.
+// string. Each object is valid: the fake API server (hookHandler.refuse)
+// takes it.
 const hookFixture = `apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -51,6 +54,9 @@ spec:
   template:
     spec:
       restartPolicy: OnFailure
+      containers:
+      - name: patch
+        image: example.com/patch:1
 ---
 apiVersion: v1
 kind: Pod
@@ -59,6 +65,10 @@ metadata:
   namespace: mon
   annotations:
     helm.sh/hook: test
+spec:
+  containers:
+  - name: test
+    image: example.com/test:1
 ---
 apiVersion: batch/v1
 kind: Job
@@ -67,6 +77,13 @@ metadata:
   namespace: mon
   annotations:
     helm.sh/hook: pre-delete
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: cleanup
+        image: example.com/cleanup:1
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -82,6 +99,19 @@ metadata:
   name: things.example.com
   annotations:
     helm.sh/hook: pre-install
+spec:
+  group: example.com
+  names:
+    plural: things
+    kind: Thing
+  scope: Namespaced
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    schema:
+      openAPIV3Schema:
+        type: object
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -245,10 +275,32 @@ func TestDeletableKindsMatchTheBashTwin(t *testing.T) {
 	}
 }
 
-// The line of the copies that are gone names each copy.
+// The line of the copies that are gone names each copy, and each copy
+// that can be gone. The line of a delete names the copy. bats: "Helm
+// hooks: the line of the copies that are gone names each copy …".
 func TestHookGoneText(t *testing.T) {
-	gone := []hookCopy{{"batch/v1", "Job", "mon", "patch", "u-1", "42", true}, {"rbac.authorization.k8s.io/v1", "ClusterRole", "", "r", "u-3", "9", true}}
-	if got, want := hookGoneText("mon", gone), "bootstrap: mon: the live copies of the Helm hooks Job mon/patch, ClusterRole r are gone and lo did not create them again: run the entry again to create them"; got != want {
+	job := hookCopy{"batch/v1", "Job", "mon", "patch", "u-1", "42", true}
+	cr := hookCopy{"rbac.authorization.k8s.io/v1", "ClusterRole", "", "r", "u-3", "9", true}
+	sa := hookCopy{"v1", "ServiceAccount", "mon", "patch-sa", "u-2", "7", true}
+	for _, tc := range []struct {
+		loss hookLoss
+		want string
+	}{
+		{hookLoss{gone: []hookCopy{job, cr}},
+			"bootstrap: mon: the live copies of the Helm hooks Job mon/patch, ClusterRole r are gone and lo did not create them again: run the entry again to create them"},
+		{hookLoss{maybe: []hookCopy{job}},
+			"bootstrap: mon: the live copies of the Helm hooks Job mon/patch can be gone (lo cannot tell from the result of the delete), and lo did not create them again: run the entry again to create them"},
+		{hookLoss{gone: []hookCopy{job, cr}, maybe: []hookCopy{sa}},
+			"bootstrap: mon: the live copies of the Helm hooks Job mon/patch, ClusterRole r are gone, the live copies of ServiceAccount mon/patch-sa can be gone (lo cannot tell from the result of the delete), and lo did not create them again: run the entry again to create them"},
+	} {
+		if got := hookGoneText("mon", tc.loss); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+	if !(hookLoss{}).empty() || (hookLoss{maybe: []hookCopy{job}}).empty() {
+		t.Error("empty is wrong")
+	}
+	if got, want := hookDeleteText("mon", cr), "bootstrap: mon: Helm hook ClusterRole r: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -395,8 +447,9 @@ func TestPlanHooksOfTheFixture(t *testing.T) {
 	}
 }
 
-// hookJobDoc is a Job hook of an install, for the refusal cases.
-const hookJobDoc = "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: patch\n  namespace: mon\n  annotations:\n    helm.sh/hook: pre-install\n"
+// hookJobDoc is a valid Job hook of an install.
+const hookJobDoc = "apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: patch\n  namespace: mon\n  annotations:\n    helm.sh/hook: pre-install\n" +
+	"spec:\n  template:\n    spec:\n      restartPolicy: Never\n      containers:\n      - name: patch\n        image: example.com/patch:1\n"
 
 // The plan refuses an entry, before any read or delete, with a List next
 // to a hook or with a hook (on the List, on an item, in a List in an
@@ -421,6 +474,7 @@ func TestPlanHooksRefusals(t *testing.T) {
 	const testPod = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: t\n  namespace: mon\n  annotations:\n    helm.sh/hook: test\n"
 	const nbsp = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: mon\n  annotations:\n    helm.sh/hook: \"\u00a0pre-delete\u00a0\"\n"
 	const crole = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: r\n  annotations:\n    helm.sh/hook: pre-install\n"
+	const crbPlain = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: operator\n  namespace: b\n"
 	const listErr = "[error] bootstrap: mon: the manifest holds a List and a Helm hook, so lo does not apply the entry\n"
 	for _, tc := range []struct {
 		name, manifest, stderr string
@@ -446,6 +500,10 @@ func TestPlanHooksRefusals(t *testing.T) {
 			"[error] bootstrap: mon: the manifest holds Job mon/patch two times, so lo does not apply the entry\n", false},
 		{"two cluster-scoped hooks with one name", crole + "---\n" + crole,
 			"[error] bootstrap: mon: the manifest holds ClusterRole r two times, so lo does not apply the entry\n", false},
+		{"a cluster-scoped object and a hook with one name in two namespaces", crbPlain + "---\n" + hookCRB,
+			"[error] bootstrap: mon: the manifest holds ClusterRoleBinding operator two times, so lo does not apply the entry\n", false},
+		{"a cluster-scoped hook and an object with one name in two namespaces", hookCRB + "---\n" + strings.Replace(crbPlain, "kind: ClusterRoleBinding", "kind: clusterrolebinding", 1),
+			"[error] bootstrap: mon: the manifest holds clusterrolebinding operator two times, so lo does not apply the entry\n", false},
 		{"one name in two namespaces", hookJobDoc + "---\n" + jobOtherNS, "", true},
 		{"one name and kind in two groups", hookJobDoc + "---\n" + jobOtherGroup, "", true},
 		{"two objects with one identity and no hook", job2 + "---\n" + job2Other, "", true},
@@ -683,7 +741,8 @@ func TestParseDiscoveryShapes(t *testing.T) {
 type hookAPIAnswer struct{ out, err string }
 
 // hookStdAPI is the discovery of a cluster: the core group, batch, apps,
-// apiextensions and rbac. Another path answers NotFound.
+// apiextensions and rbac (with no Role: the cases of a kind at another
+// version use it). Another path answers NotFound.
 func hookStdAPI() map[string]hookAPIAnswer {
 	return map[string]hookAPIAnswer{
 		"/api/v1": {out: `{"kind":"APIResourceList","groupVersion":"v1","resources":[` +
@@ -697,7 +756,8 @@ func hookStdAPI() map[string]hookAPIAnswer {
 		"/apis/apiextensions.k8s.io/v1": {out: `{"kind":"APIResourceList","groupVersion":"apiextensions.k8s.io/v1","resources":[` +
 			`{"name":"customresourcedefinitions","kind":"CustomResourceDefinition","namespaced":false}]}`},
 		"/apis/rbac.authorization.k8s.io/v1": {out: `{"kind":"APIResourceList","groupVersion":"rbac.authorization.k8s.io/v1","resources":[` +
-			`{"name":"clusterroles","kind":"ClusterRole","namespaced":false}]}`},
+			`{"name":"clusterroles","kind":"ClusterRole","namespaced":false},{"name":"clusterrolebindings","kind":"ClusterRoleBinding","namespaced":false},` +
+			`{"name":"rolebindings","kind":"RoleBinding","namespaced":true}]}`},
 	}
 }
 
@@ -714,43 +774,202 @@ type hookDeleteOptions struct {
 	PropagationPolicy string `json:"propagationPolicy"`
 }
 
-// hookFakePath is the path of the delete of the copy of an H line, for the
-// kinds of the fixtures (the plural is the kind in lower case and an s).
-func hookFakePath(f []string) string {
-	group, version, _ := splitAPIVersion(f[1])
+// hookObjectPath is the path of the delete of an object, for the kinds of
+// the fixtures (the plural is the kind in lower case and an s).
+func hookObjectPath(apiVersion, kind, namespace, name string) string {
+	group, version, _ := splitAPIVersion(apiVersion)
 	path := apiPath(group, version)
-	if f[3] != "" {
-		path += "/namespaces/" + f[3]
+	if namespace != "" {
+		path += "/namespaces/" + namespace
 	}
-	return path + "/" + asciiLower(f[2]) + "s/" + f[4]
+	return path + "/" + asciiLower(kind) + "s/" + name
 }
 
-// hookHandler answers kubectl for the engine tests: get --raw <path>
-// answers api (a missing path answers NotFound), the read of the live
-// copies prints the lines of read whose copy is not deleted (with readErr
-// on stderr it exits 1). A delete must have the args "-f -" and a
-// DeleteOptions with the preconditions uid and resourceVersion and the
-// policy Background on stdin, else it exits 9. The delete of a path in
-// deleteErr prints it on stderr and exits 1; another delete works, and the
-// copy stays deleted (deleted), also for a NotFound. The wait exits waitRC.
+// hookFakePath is the path of the delete of the copy of an H line.
+func hookFakePath(f []string) string {
+	return hookObjectPath(f[1], f[2], f[3], f[4])
+}
+
+// hookHandler answers kubectl for the engine tests, as an API server with
+// a state: get --raw <path> answers api (a missing path answers NotFound),
+// the read of the live copies prints the lines of read whose copy is not
+// deleted (with readErr on stderr it exits 1). A delete must have the args
+// "-f -" and a DeleteOptions with the preconditions uid and
+// resourceVersion and the policy Background on stdin, else it exits 9. The
+// delete of a path in deleteErr prints it on stderr and exits 1; the delete
+// of a path in lost deletes the copy and then exits 1 with an EOF (the
+// answer is lost); another delete works. The copy stays deleted
+// (deleted), also for a NotFound. The wait exits waitRC.
+//
+// The server dry run of the other objects ("apply-dry") prints dryApplyErr
+// and exits 1 when it is set; the dry run of a new copy ("create-dry")
+// must get one object with a name that ends in hookDrySuffix, else it
+// exits 9. Both, and the apply, refuse what an API server refuses
+// (refuse): an object of a kind that the API (api, and the CRDs that an
+// apply created) does not serve, and an invalid Job, Pod,
+// CustomResourceDefinition or (Cluster)RoleBinding. They print the errors
+// and exit 1, with hookCanary in the message. The apply exits applyRC when
+// it is set; else it creates each object that it does not refuse: a
+// deleted copy is live again (live).
+//
 // The read of the field managers prints csaRead (with csaErr on stderr it
-// exits 1), the apply exits applyRC, and the diff works. calls gets each
-// call in order: "api <path>", "get" (the read of the live copies),
+// exits 1), and the diff works. calls gets each call in order: "api
+// <path>", "get" (the read of the live copies), "apply-dry", "create-dry",
 // "delete <path>", "wait", "read" (the read of the field managers),
-// "apply" or "diff". stdins gets the stdin of each verb, envs the Env of
-// each call of the hooks. on, when set, runs at each call with its name.
+// "apply" or "diff". stdins gets the stdin of each call (by the name
+// without the path), envs the Env of each call of the hooks. on, when
+// set, runs at each call with its name.
 type hookHandler struct {
 	api              map[string]hookAPIAnswer
 	read, readErr    string
 	deleteErr        map[string]string
+	lost             map[string]bool
 	waitRC, applyRC  int
+	dryApplyErr      string
 	csaRead, csaErr  string
 	calls            []string
 	stdins           map[string][]string
 	envs             [][]string
 	deleted          []string
+	crds             []string
 	on               func(call string)
 	badDeleteRequest bool
+	badCreate        bool
+}
+
+// served reports whether the fake API serves the kind kind at apiVersion:
+// its APIResourceList in api lists it, or an apply created its CRD.
+func (h *hookHandler) served(apiVersion, kind string) bool {
+	if slices.Contains(h.crds, apiVersion+" "+kind) {
+		return true
+	}
+	group, version, ok := splitAPIVersion(apiVersion)
+	if !ok {
+		return false
+	}
+	a, found := h.api[apiPath(group, version)]
+	if !found || a.err != "" {
+		return false
+	}
+	res, ok := parseResourceList(a.out, groupVersion(group, version))
+	if !ok {
+		return false
+	}
+	_, ok = findKind(res, kind)
+	return ok
+}
+
+// hookObjects are the objects of a stream, as maps.
+func hookObjects(stream string) []map[string]any {
+	var out []map[string]any
+	dec := yaml.NewDecoder(strings.NewReader(stream))
+	for {
+		var node yaml.Node
+		if dec.Decode(&node) != nil {
+			return out
+		}
+		if m, isObject, err := decodeObject(&node); err == nil && isObject {
+			out = append(out, m)
+		}
+	}
+}
+
+// hookPath reads the value at the keys path of v ("" when it is not there).
+func hookField(v any, path ...string) any {
+	for _, k := range path {
+		v, _ = mapField(v, k)
+	}
+	return v
+}
+
+// invalid is the reason why an API server refuses the object m, or "".
+func (h *hookHandler) invalid(m map[string]any) string {
+	apiVersion, kind := stringField(m, "apiVersion"), stringField(m, "kind")
+	if !h.served(apiVersion, kind) {
+		return "no matches for kind"
+	}
+	group := apiGroup(apiVersion)
+	containers := func(spec any) bool {
+		c, _ := hookField(spec, "containers").([]any)
+		return len(c) > 0
+	}
+	switch {
+	case group == "batch" && kind == "Job":
+		spec := hookField(m, "spec", "template", "spec")
+		if rp, _ := hookField(spec, "restartPolicy").(string); rp != "Never" && rp != "OnFailure" {
+			return `spec.template.spec.restartPolicy: Required value: valid values: "OnFailure", "Never"`
+		}
+		if !containers(spec) {
+			return "spec.template.spec.containers: Required value"
+		}
+	case group == "" && kind == "Pod":
+		if !containers(hookField(m, "spec")) {
+			return "spec.containers: Required value"
+		}
+	case group == "apiextensions.k8s.io" && kind == "CustomResourceDefinition":
+		v, _ := hookField(m, "spec", "versions").([]any)
+		if stringField(hookField(m, "spec"), "group") == "" || stringField(hookField(m, "spec", "names"), "plural") == "" || len(v) == 0 {
+			return "spec: Required value"
+		}
+	case group == "rbac.authorization.k8s.io" && (kind == "RoleBinding" || kind == "ClusterRoleBinding"):
+		ref := hookField(m, "roleRef")
+		if k := stringField(ref, "kind"); (k != "Role" && k != "ClusterRole") || stringField(ref, "name") == "" || stringField(ref, "apiGroup") != "rbac.authorization.k8s.io" {
+			return "roleRef.kind: Unsupported value"
+		}
+	}
+	return ""
+}
+
+// refuse prints the error of each object of the stream that an API server
+// refuses, as kubectl prints it, and returns the objects that it takes.
+// It reports whether it refused one.
+func (h *hookHandler) refuse(stderr io.Writer, stream string) (took []map[string]any, refused bool) {
+	for _, m := range hookObjects(stream) {
+		meta := hookField(m, "metadata")
+		name := stringField(meta, "name")
+		switch why := h.invalid(m); why {
+		case "":
+			took = append(took, m)
+		case "no matches for kind":
+			refused = true
+			fmt.Fprintf(stderr, "error: resource mapping not found for name: %q namespace: %q from \"STDIN\": no matches for kind %q in version %q\nensure CRDs are installed first\n",
+				name, stringField(meta, "namespace"), stringField(m, "kind"), stringField(m, "apiVersion"))
+		default:
+			refused = true
+			fmt.Fprintf(stderr, "The %s %q is invalid: %s (%s)\n", stringField(m, "kind"), name, why, hookCanary)
+		}
+	}
+	return took, refused
+}
+
+// create makes each object live: a deleted copy is live again, and a CRD
+// serves its kind.
+func (h *hookHandler) create(objs []map[string]any) {
+	for _, m := range objs {
+		apiVersion, kind := stringField(m, "apiVersion"), stringField(m, "kind")
+		meta := hookField(m, "metadata")
+		ns := objectNamespace(apiGroup(apiVersion), kind, stringField(meta, "namespace"))
+		path := hookObjectPath(apiVersion, kind, ns, stringField(meta, "name"))
+		h.deleted = slices.DeleteFunc(h.deleted, func(p string) bool { return p == path })
+		if apiGroup(apiVersion) == "apiextensions.k8s.io" && kind == "CustomResourceDefinition" {
+			spec := hookField(m, "spec")
+			vs, _ := hookField(spec, "versions").([]any)
+			for _, v := range vs {
+				h.crds = append(h.crds, stringField(spec, "group")+"/"+stringField(v, "name")+" "+stringField(hookField(spec, "names"), "kind"))
+			}
+		}
+	}
+}
+
+// live lists the copies of read that are live, as their paths.
+func (h *hookHandler) live() []string {
+	var out []string
+	for line := range strings.SplitSeq(h.read, "\n") {
+		if f := strings.Split(line, "\t"); len(f) == 8 && f[4] != "" && !slices.Contains(h.deleted, hookFakePath(f)) {
+			out = append(out, hookFakePath(f))
+		}
+	}
+	return out
 }
 
 func (h *hookHandler) handle(c execx.Cmd) error {
@@ -758,11 +977,16 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 	if len(c.Args) > 2 {
 		verb = c.Args[2]
 	}
-	call := verb
 	switch {
 	case isFieldManagerRead(c):
-		verb, call = "read", "read"
-	case (verb == "get" || verb == "delete") && len(c.Args) > 4 && c.Args[3] == "--raw":
+		verb = "read"
+	case verb == "apply" && slices.Contains(c.Args, "--dry-run=server"):
+		verb = "apply-dry"
+	case verb == "create":
+		verb = "create-dry"
+	}
+	call := verb
+	if (verb == "get" || verb == "delete") && len(c.Args) > 4 && c.Args[3] == "--raw" {
 		if verb == "get" {
 			verb = "api"
 		}
@@ -813,6 +1037,29 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 			fmt.Fprintln(c.Stderr, h.readErr)
 			return &rcError{1}
 		}
+	case "apply-dry":
+		h.envs = append(h.envs, c.Env)
+		if !slices.Equal(c.Args[2:], []string{"apply", "--server-side", "--force-conflicts", "--dry-run=server", "-f", "-"}) {
+			return &rcError{9}
+		}
+		if h.dryApplyErr != "" {
+			fmt.Fprintln(c.Stderr, h.dryApplyErr)
+			return &rcError{1}
+		}
+		if _, refused := h.refuse(c.Stderr, stdin); refused {
+			return &rcError{1}
+		}
+	case "create-dry":
+		h.envs = append(h.envs, c.Env)
+		objs := hookObjects(stdin)
+		if !slices.Equal(c.Args[2:], []string{"create", "--dry-run=server", "-f", "-"}) || len(objs) != 1 ||
+			!strings.HasSuffix(stringField(hookField(objs[0], "metadata"), "name"), hookDrySuffix) {
+			h.badCreate = true
+			return &rcError{9}
+		}
+		if _, refused := h.refuse(c.Stderr, stdin); refused {
+			return &rcError{1}
+		}
 	case "delete":
 		h.envs = append(h.envs, c.Env)
 		var o hookDeleteOptions
@@ -820,14 +1067,19 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 			o.Kind != "DeleteOptions" || o.APIVersion != "v1" || o.Preconditions.UID == "" || o.Preconditions.ResourceVersion == "" ||
 			o.PropagationPolicy != "Background" {
 			h.badDeleteRequest = true
-			fmt.Fprintln(c.Stderr, "the fake: no DeleteOptions with the preconditions on stdin")
+			fmt.Fprintln(c.Stderr, "the fake: no DeleteOptions on stdin")
 			return &rcError{9}
 		}
-		fmt.Fprintln(c.Stdout, `{"kind":"Job","data":"`+hookCanary+`"}`)
-		msg, found := h.deleteErr[c.Args[4]]
-		if !found || strings.Contains(msg, "(NotFound)") {
-			h.deleted = append(h.deleted, c.Args[4])
+		path := c.Args[4]
+		msg, found := h.deleteErr[path]
+		if !found || strings.Contains(msg, "(NotFound)") || h.lost[path] {
+			h.deleted = append(h.deleted, path)
 		}
+		if h.lost[path] {
+			fmt.Fprintln(c.Stderr, `error: Delete "https://127.0.0.1:6443`+path+`": EOF`)
+			return &rcError{1}
+		}
+		fmt.Fprintln(c.Stdout, `{"kind":"Job","data":"`+hookCanary+`"}`)
 		if found {
 			fmt.Fprintln(c.Stderr, msg)
 			return &rcError{1}
@@ -841,6 +1093,12 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 		if h.applyRC != 0 {
 			fmt.Fprintln(c.Stderr, "Error from server (Invalid): CANARY-HOOK-APPLY")
 			return &rcError{h.applyRC}
+		}
+		// kubectl goes on after an object that the server refuses.
+		took, refused := h.refuse(c.Stderr, stdin)
+		h.create(took)
+		if refused {
+			return &rcError{1}
 		}
 	}
 	return nil
@@ -875,6 +1133,13 @@ const (
 	hookSAPath  = "/api/v1/namespaces/mon/serviceaccounts/patch-sa"
 )
 
+// The line of the delete of the Job of hookRead, and of the
+// ServiceAccount of hookReadTwo.
+const (
+	hookDelJob = "bootstrap: testcni: Helm hook Job mon/patch: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)\n"
+	hookDelSA  = "bootstrap: testcni: Helm hook ServiceAccount mon/patch-sa: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)\n"
+)
+
 // The stderr of the entry of the fixture up to the reads, with DEBUG off.
 const hookPlanWarns = `[warn] bootstrap: testcni: Helm hook ConfigMap mon/old: Helm does not know one of its events, so lo leaves the hook out, as Helm does
 [warn] bootstrap: testcni: Helm hook CustomResourceDefinition things.example.com: lo does not delete an object of this kind, so it applies the hook in place
@@ -882,13 +1147,15 @@ const hookPlanWarns = `[warn] bootstrap: testcni: Helm hook ConfigMap mon/old: H
 `
 
 // A real run checks the field managers, reads the API of each hook that it
-// creates again, reads the live copies of these hooks, deletes each copy
-// with the annotation with the preconditions of the read, waits until it
-// is gone, then applies the render without the hooks that it leaves out,
-// and prints the counts after the apply. Each call of the hooks runs with
-// the kubectl user defaults off, and lo prints no kubectl output. bats:
-// "Helm hooks: lo deletes each live copy with the annotation, and names a
-// live object without it".
+// creates again, reads the live copies of these hooks, runs the server dry
+// run of the other objects and of a new copy of each hook to delete (under
+// the temporary name), deletes each copy with the annotation with the
+// preconditions of the read after a line that names it, waits until it is
+// gone, then applies the render without the hooks that it leaves out, and
+// prints the counts after the apply. The apply creates the copy again.
+// Each call of the hooks runs with the kubectl user defaults off, and lo
+// prints no kubectl output. bats: "Helm hooks: lo deletes each live copy
+// with the annotation, and names a live object without it".
 func TestApplyOneCreatesTheHelmHooksAgain(t *testing.T) {
 	e, f, job := hookJob(t, hookFixture)
 	h := &hookHandler{api: hookStdAPI(), read: hookRead}
@@ -897,12 +1164,24 @@ func TestApplyOneCreatesTheHelmHooksAgain(t *testing.T) {
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
 		t.Fatalf("rc = %d\n%s", rc, errOut.String())
 	}
-	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "delete " + hookJobPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
+	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", "delete " + hookJobPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
 		t.Fatalf("kubectl calls = %q, want %q", h.calls, want)
 	}
 	assertKubeRCOff(t, h.envs)
-	if len(h.envs) != 5 {
+	if len(h.envs) != 7 {
 		t.Errorf("%d calls of the hooks", len(h.envs))
+	}
+	other, _, _, err := splitObjects(h.stdins["apply-dry"][0])
+	if want := []string{"v1 ConfigMap mon/plain", "apiextensions.k8s.io/v1 CustomResourceDefinition things.example.com",
+		"v1 ServiceAccount mon/patch-sa", "v1 ConfigMap mon/number"}; err != nil || !slices.Equal(other, want) {
+		t.Errorf("the dry run of the other objects got %q (%v), want %q", other, err, want)
+	}
+	created, content, _, err := splitObjects(h.stdins["create-dry"][0])
+	if err != nil || !slices.Equal(created, []string{"batch/v1 Job mon/patch-lodry"}) || !strings.Contains(content[created[0]], "restartPolicy: OnFailure") {
+		t.Errorf("the dry run of the new copy got %q (%v)", h.stdins["create-dry"], err)
+	}
+	if !slices.Equal(h.live(), []string{hookJobPath, hookSAPath}) || h.badCreate {
+		t.Errorf("live after the apply: %q", h.live())
 	}
 	getLabels, _, _, err := splitObjects(h.stdins["get"][0])
 	if err != nil || !slices.Equal(getLabels, []string{"batch/v1 Job mon/patch", "v1 ServiceAccount mon/patch-sa"}) {
@@ -924,7 +1203,7 @@ func TestApplyOneCreatesTheHelmHooksAgain(t *testing.T) {
 	}
 	want := hookPlanWarns +
 		"[warn] bootstrap: testcni: ServiceAccount mon/patch-sa: the live object is not a Helm hook, so lo does not delete it before the apply\n" +
-		"bootstrap: testcni: Helm hooks: 2 re-created, 4 left out\n"
+		hookDelJob + "bootstrap: testcni: Helm hooks: 2 re-created, 4 left out\n"
 	if errOut.String() != want {
 		t.Errorf("stderr:\n%s\nwant:\n%s", errOut.String(), want)
 	}
@@ -936,7 +1215,7 @@ func TestApplyOneCreatesTheHelmHooksAgain(t *testing.T) {
 func TestApplyOneWithoutHelmHooksRunsAsBefore(t *testing.T) {
 	const manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: plain\n  namespace: mon\n# a comment\ndata:\n  k: \"yes\"\n"
 	e, f, job := hookJob(t, manifest)
-	h := &hookHandler{}
+	h := &hookHandler{api: hookStdAPI()}
 	f.handler = h.handle
 	var errOut bytes.Buffer
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 || errOut.Len() != 0 {
@@ -962,18 +1241,43 @@ func withAPI(more map[string]hookAPIAnswer) map[string]hookAPIAnswer {
 	return api
 }
 
-// The line of the copies that are gone, for the Job of hookRead.
-const hookGoneJob = "[error] bootstrap: testcni: the live copies of the Helm hooks Job mon/patch are gone and lo did not create them again: run the entry again to create them\n"
+// The line of the copies that are gone, for the Job of hookRead, and the
+// line of a Job that can be gone.
+const (
+	hookGoneJob  = "[error] bootstrap: testcni: the live copies of the Helm hooks Job mon/patch are gone and lo did not create them again: run the entry again to create them\n"
+	hookMaybeJob = "[error] bootstrap: testcni: the live copies of the Helm hooks Job mon/patch can be gone (lo cannot tell from the result of the delete), and lo did not create them again: run the entry again to create them\n"
+)
+
+// The end of the [error] line of a dry run that failed, with the opt-in
+// off.
+const hookDryHidden = ". lo does not show the kubectl message: it can quote a value of the manifest. To see it, run again with LO_SHOW_SENSITIVE_OUTPUT=1\n"
+
+// hookDryOther is the [error] line of a server dry run of the other
+// objects that failed.
+const hookDryOther = "[error] bootstrap: testcni: the server dry run of the other objects of the entry failed (kubectl apply exited 1), so lo deletes no live copy of a Helm hook and does not apply the entry" + hookDryHidden
+
+// hookCRB is a ClusterRoleBinding hook with the namespace a in the
+// manifest (kubectl drops it), and its live copy.
+const (
+	hookCRB     = "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: operator\n  namespace: a\n  annotations:\n    helm.sh/hook: pre-install\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: operator\nsubjects:\n- kind: ServiceAccount\n  name: operator\n  namespace: a\n"
+	hookCRBRead = "H\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\toperator\tu-4\t5\thook\n"
+	hookCRBPath = "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/operator"
+)
 
 // Each step of the hooks that fails stops the entry before its apply, and
 // lo does not print the kubectl message: a read of the API that fails or
 // that has an unknown shape, a kind that the server serves at another
 // version only, each error of the read of the live copies (also a webhook
 // error with a part of the output, and a missing CRD), a read of another
-// shape, a live copy that answers no hook, a precondition that fails, a
-// delete or a wait that fails. A step after a delete names the copies that
-// are gone, and no step prints the counts. A kind that the server does not
-// serve at any version has no live copy. bats: the cases of each step.
+// shape, a live copy that answers no hook, a server dry run that fails (an
+// invalid new copy of a hook Job or ClusterRoleBinding, an other object
+// that the server refuses: no delete), a precondition that fails, a delete
+// or a wait that fails. A step after a delete names the copies that are
+// gone, and a delete with another error, or with a lost answer, names the
+// copy as one that can be gone. No step prints the counts. A kind that the
+// server does not serve at any version has no live copy, and the dry run
+// of the other objects refuses it (the entry holds no CRD). bats: the
+// cases of each step.
 func TestApplyOneHelmHookFailures(t *testing.T) {
 	const (
 		roleRead    = "H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\n"
@@ -1005,23 +1309,43 @@ func TestApplyOneHelmHookFailures(t *testing.T) {
 			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get"}, shapeFail},
 		{"a line with no name", hookFixture, hookHandler{api: hookStdAPI(), read: "H\tbatch/v1\tJob\tmon\t\tu-1\t42\thook\n"}, 1,
 			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get"}, shapeFail},
+		{"the dry run of the other objects fails", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead,
+			dryApplyErr: "Error from server (Invalid): ConfigMap \"plain\" is invalid: CANARY-HOOK-READ"}, 1,
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry"}, hookDryOther},
+		{"a webhook error next to another error in the dry run", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead,
+			dryApplyErr: "Error from server (InternalError): failed calling webhook \"x\"\nError from server (Invalid): CANARY-HOOK-READ"}, 1,
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry"}, hookDryOther},
+		{"an invalid new copy of a hook Job", strings.Replace(hookJobDoc, "restartPolicy: Never", "restartPolicy: Always", 1),
+			hookHandler{api: hookStdAPI(), read: roleRead}, 1,
+			[]string{"read", "api /apis/batch/v1", "get", "create-dry"},
+			"[error] bootstrap: testcni: Helm hook Job mon/patch: the server dry run of a new copy failed (kubectl create exited 1), so lo deletes no live copy and does not apply the entry" + hookDryHidden},
+		{"an invalid new copy of a hook ClusterRoleBinding", strings.Replace(hookCRB, "kind: ClusterRole\n", "kind: Bad\n", 1),
+			hookHandler{api: hookStdAPI(), read: hookCRBRead}, 1,
+			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1", "get", "create-dry"},
+			"[error] bootstrap: testcni: Helm hook ClusterRoleBinding operator: the server dry run of a new copy failed (kubectl create exited 1), so lo deletes no live copy and does not apply the entry" + hookDryHidden},
+		{"a hook ClusterRoleBinding with a namespace", hookCRB, hookHandler{api: hookStdAPI(), read: hookCRBRead}, 0,
+			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1", "get", "create-dry", "delete " + hookCRBPath, "wait", "apply"},
+			"bootstrap: testcni: Helm hooks: 1 re-created, 0 left out\n"},
 		{"the delete fails", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead,
 			deleteErr: map[string]string{hookJobPath: "Error from server (Forbidden): CANARY-HOOK-READ"}}, 1,
-			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", jobDelete},
-			"[error] bootstrap: testcni: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry\n"},
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", jobDelete},
+			hookDelJob + "[error] bootstrap: testcni: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry\n" + hookMaybeJob},
+		{"the answer of the delete is lost", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead, lost: map[string]bool{hookJobPath: true}}, 1,
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", jobDelete},
+			hookDelJob + "[error] bootstrap: testcni: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry\n" + hookMaybeJob},
 		{"a NotFound next to another error", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead,
 			deleteErr: map[string]string{hookJobPath: hookNotFound + "\nerror: CANARY-HOOK-READ"}}, 1,
-			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", jobDelete},
-			"[error] bootstrap: testcni: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry\n"},
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", jobDelete},
+			"[error] bootstrap: testcni: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry\n" + hookMaybeJob},
 		{"a precondition fails", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead,
 			deleteErr: map[string]string{hookJobPath: `Error from server (Conflict): Operation cannot be fulfilled on jobs.batch "patch": Precondition failed: UID in precondition: u-1, UID in object meta: CANARY-HOOK-READ`}}, 1,
-			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", jobDelete},
-			"[error] bootstrap: testcni: Job mon/patch: the live copy changed after the read, so lo does not delete it and does not apply the entry\n"},
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", jobDelete},
+			hookDelJob + "[error] bootstrap: testcni: Job mon/patch: the live copy changed after the read, so lo does not delete it and does not apply the entry\n"},
 		{"the wait fails", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead, waitRC: 1}, 1,
-			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", jobDelete, "wait"},
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", jobDelete, "wait"},
 			"[error] bootstrap: testcni: lo cannot wait until the live copies of the Helm hooks are gone (kubectl wait exited 1), so it does not apply the entry\n" + hookGoneJob},
 		{"the apply fails", hookFixture, hookHandler{api: hookStdAPI(), read: hookRead, applyRC: 1}, 1,
-			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", jobDelete, "wait", "apply"},
+			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", jobDelete, "wait", "apply"},
 			"[error] bootstrap: testcni apply failed (rc=1) — see above\n" + hookGoneJob},
 		{"no live copy", hookFixture, hookHandler{api: hookStdAPI(), read: "H\tv1\tList\t\t\t\t\t\n"}, 0,
 			[]string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply"}, "bootstrap: testcni: Helm hooks: 2 re-created, 4 left out\n"},
@@ -1055,7 +1379,7 @@ func TestApplyOneHelmHookFailures(t *testing.T) {
 			"[error] bootstrap: testcni: Job mon/patch: lo cannot build the delete of the live copy, so it does not apply the entry\n"},
 		{"a cluster-scoped live copy", "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: system:patch\n  annotations:\n    helm.sh/hook: pre-install\n",
 			hookHandler{api: hookStdAPI(), read: "H\trbac.authorization.k8s.io/v1\tClusterRole\t\tsystem:patch\tu-3\t9\thook\n"}, 0,
-			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1", "get", "delete /apis/rbac.authorization.k8s.io/v1/clusterroles/system:patch", "wait", "apply"},
+			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1", "get", "create-dry", "delete /apis/rbac.authorization.k8s.io/v1/clusterroles/system:patch", "wait", "apply"},
 			"bootstrap: testcni: Helm hooks: 1 re-created, 0 left out\n"},
 		{"the read of the API fails", hookFixture,
 			hookHandler{api: withAPI(map[string]hookAPIAnswer{"/apis/batch/v1": {err: "Error from server (ServiceUnavailable): CANARY-HOOK-READ"}})}, 1,
@@ -1077,9 +1401,8 @@ func TestApplyOneHelmHookFailures(t *testing.T) {
 			hookHandler{api: withAPI(map[string]hookAPIAnswer{"/apis/rbac.authorization.k8s.io": {out: `{"resources":false}`}}), read: roleRead}, 1,
 			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1beta1", "api /apis/rbac.authorization.k8s.io"},
 			"[error] bootstrap: testcni: lo cannot read the API /apis/rbac.authorization.k8s.io (the answer has an unknown shape), so it does not apply the entry\n"},
-		{"a kind that the server does not serve", hookRole, hookHandler{api: hookStdAPI(), read: roleRead}, 0,
-			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1beta1", "api /apis/rbac.authorization.k8s.io", "api /apis/batch/v1", "get", jobDelete, "wait", "apply"},
-			"bootstrap: testcni: Helm hooks: 2 re-created, 0 left out\n"},
+		{"a kind that the server does not serve", hookRole, hookHandler{api: hookStdAPI(), read: roleRead}, 1,
+			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1beta1", "api /apis/rbac.authorization.k8s.io", "api /apis/batch/v1", "get", "apply-dry"}, hookDryOther},
 		{"a version that the server does not serve any more", hookRole,
 			hookHandler{api: withAPI(map[string]hookAPIAnswer{"/apis/rbac.authorization.k8s.io": {out: roleGroup}, "/apis/rbac.authorization.k8s.io/v1": {out: roleV1}}), read: roleRead}, 1,
 			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1beta1", "api /apis/rbac.authorization.k8s.io", "api /apis/rbac.authorization.k8s.io/v1"}, otherVer},
@@ -1092,9 +1415,8 @@ func TestApplyOneHelmHookFailures(t *testing.T) {
 		{"a kind at no version of a served group", hookRole,
 			hookHandler{api: withAPI(map[string]hookAPIAnswer{
 				"/apis/rbac.authorization.k8s.io/v1beta1": {out: `{"groupVersion":"rbac.authorization.k8s.io/v1beta1","resources":[]}`},
-				"/apis/rbac.authorization.k8s.io":         {out: roleGroup2}}), read: roleRead}, 0,
-			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1beta1", "api /apis/rbac.authorization.k8s.io", "api /apis/rbac.authorization.k8s.io/v1", "api /apis/batch/v1", "get", jobDelete, "wait", "apply"},
-			"bootstrap: testcni: Helm hooks: 2 re-created, 0 left out\n"},
+				"/apis/rbac.authorization.k8s.io":         {out: roleGroup2}}), read: roleRead}, 1,
+			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1beta1", "api /apis/rbac.authorization.k8s.io", "api /apis/rbac.authorization.k8s.io/v1", "api /apis/batch/v1", "get", "apply-dry"}, hookDryOther},
 		{"a version of the group that the server does not serve", hookRole,
 			hookHandler{api: withAPI(map[string]hookAPIAnswer{"/apis/rbac.authorization.k8s.io": {out: roleGroupV2}}), read: roleRead}, 1,
 			[]string{"read", "api /apis/rbac.authorization.k8s.io/v1beta1", "api /apis/rbac.authorization.k8s.io", "api /apis/rbac.authorization.k8s.io/v2"},
@@ -1122,8 +1444,14 @@ func TestApplyOneHelmHookFailures(t *testing.T) {
 					t.Errorf("lo printed the kubectl output %q:\n%s", leak, errOut.String())
 				}
 			}
-			if h.badDeleteRequest {
-				t.Error("a delete came with no DeleteOptions on stdin")
+			if h.badDeleteRequest || h.badCreate {
+				t.Error("a delete came with no DeleteOptions on stdin, or a dry run of a new copy with no temporary name")
+			}
+			if i := slices.Index(h.calls, "apply-dry"); i >= 0 && slices.ContainsFunc(h.calls[:i], func(c string) bool { return strings.HasPrefix(c, "delete ") }) {
+				t.Errorf("a delete before the dry run: %q", h.calls)
+			}
+			if i := slices.Index(h.calls, "create-dry"); i >= 0 && slices.ContainsFunc(h.calls[:i], func(c string) bool { return strings.HasPrefix(c, "delete ") }) {
+				t.Errorf("a delete before the dry run: %q", h.calls)
 			}
 		})
 	}
@@ -1144,7 +1472,7 @@ func TestApplyOneDeleteNotFoundGoesOn(t *testing.T) {
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
 		t.Fatalf("rc = %d\n%s", rc, errOut.String())
 	}
-	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "delete " + hookJobPath, "delete " + hookSAPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
+	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", "create-dry", "delete " + hookJobPath, "delete " + hookSAPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
 		t.Fatalf("kubectl calls = %q, want %q", h.calls, want)
 	}
 	if want := `{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"patch","namespace":"mon"}}` + "\n" +
@@ -1169,10 +1497,12 @@ func TestApplyOneDeleteNotFoundGoesOn(t *testing.T) {
 // The delete checks the kind on the live copy, as the API server gave it,
 // and its group: lo deletes no copy of a kind outside its list (a
 // Namespace, a PersistentVolumeClaim, a PersistentVolume, a
-// CustomResourceDefinition, a StatefulSet, a Job of another group). The
-// plan never gives such a hook (it compares the kinds in any case), so
-// this test gives the plan by hand. bats: "Helm hooks: the delete refuses
-// a kind that lo does not delete, as the server gave it".
+// CustomResourceDefinition, a StatefulSet, a Job of another group). This
+// is a backup test: no render gives such a plan, so the test gives the
+// plan by hand. The guard of the render is the class test
+// (TestClassifyHookDeletableKinds): the plan applies a hook of these kinds
+// in place. bats: "Helm hooks: the delete refuses a kind that lo does not
+// delete, as the server gave it".
 func TestRecreateHooksRefusesAKeptKindOfTheServer(t *testing.T) {
 	const thingJobs = `{"groupVersion":"example.com/v1","resources":[{"name":"jobs","kind":"Job","namespaced":true}]}`
 	for _, tc := range []struct {
@@ -1197,8 +1527,9 @@ func TestRecreateHooksRefusesAKeptKindOfTheServer(t *testing.T) {
 			f.handler = h.handle
 			label := tc.apiVersion + " " + tc.kind + " " + strings.TrimPrefix(tc.ns+"/"+tc.name, "/")
 			var errOut bytes.Buffer
-			if gone, ok := e.recreateHooks(t.Context(), &errOut, job.Name, job.Kubeconfig, manifest, hookPlan{recreate: []string{label}}); ok || len(gone) != 0 {
-				t.Fatalf("the hook went on (gone %v)", gone)
+			target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: manifest, manifest: manifest, stderr: &errOut}
+			if loss, ok := e.recreateHooks(t.Context(), target, hookPlan{recreate: []string{label}}); ok || !loss.empty() {
+				t.Fatalf("the hook went on (loss %+v)", loss)
 			}
 			if want := []string{"api " + tc.api, "get"}; !slices.Equal(h.calls, want) {
 				t.Errorf("kubectl calls = %q, want %q", h.calls, want)
@@ -1213,12 +1544,13 @@ func TestRecreateHooksRefusesAKeptKindOfTheServer(t *testing.T) {
 
 // A cancel stops the hooks with no [error] line of a step (the run
 // reports the cancel), and no call comes after it: no delete after a
-// cancel in the read of the API or of the live copies, no wait after a
-// cancel in a delete. The copies that are gone come back to the caller:
-// at a cancel in the delete, lo counts the copy of that delete as gone
-// (it cannot tell).
+// cancel in the read of the API or of the live copies or in a dry run, no
+// wait after a cancel in a delete. The copies that are gone come back to
+// the caller: at a cancel in the delete, the copy of that delete can be
+// gone (lo cannot tell).
 func TestRecreateHooksCancel(t *testing.T) {
-	for at, wantGone := range map[string]int{"api /apis/batch/v1": 0, "get": 0, "delete " + hookJobPath: 1, "wait": 1} {
+	for at, want := range map[string][2]int{"api /apis/batch/v1": {0, 0}, "get": {0, 0}, "apply-dry": {0, 0}, "create-dry": {0, 0},
+		"delete " + hookJobPath: {0, 1}, "wait": {1, 0}} {
 		t.Run(at, func(t *testing.T) {
 			e, f, job := hookJob(t, hookFixture)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -1231,12 +1563,12 @@ func TestRecreateHooksCancel(t *testing.T) {
 			f.handler = h.handle
 			p, _ := planHooks(io.Discard, job.Name, hookFixture)
 			var errOut bytes.Buffer
-			gone, ok := e.recreateHooks(ctx, &errOut, job.Name, job.Kubeconfig, hookFixture, p)
+			loss, ok := e.recreateHooks(ctx, hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: hookFixture, manifest: p.manifest, stderr: &errOut}, p)
 			if ok {
 				t.Fatal("a cancelled step went on")
 			}
-			if len(gone) != wantGone {
-				t.Errorf("gone %+v, want %d copies", gone, wantGone)
+			if len(loss.gone) != want[0] || len(loss.maybe) != want[1] {
+				t.Errorf("loss %+v, want %d gone and %d that can be gone", loss, want[0], want[1])
 			}
 			if strings.Contains(errOut.String(), "[error]") {
 				t.Errorf("stderr:\n%s", errOut.String())
@@ -1249,35 +1581,45 @@ func TestRecreateHooksCancel(t *testing.T) {
 }
 
 // A cancel after a delete: the entry fails, names the copies that are
-// gone, and prints no counts.
+// gone (a cancel at the wait) or that can be gone (a cancel at the
+// delete), and prints no counts. The line of each delete and the line of
+// the copies go to the stderr of the run (Job.Live), not to the stderr of
+// the entry.
 func TestApplyOneCancelNamesTheGoneCopies(t *testing.T) {
-	e, f, job := hookJob(t, hookFixture)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	h := &hookHandler{api: hookStdAPI(), read: hookRead, on: func(call string) {
-		if call == "wait" {
-			cancel()
-		}
-	}}
-	f.handler = h.handle
-	var errOut bytes.Buffer
-	if rc := e.applyOne(ctx, job, io.Discard, &errOut); rc != 1 {
-		t.Fatalf("rc = %d\n%s", rc, errOut.String())
-	}
-	if !strings.HasSuffix(errOut.String(), "[warn] bootstrap: testcni: ServiceAccount mon/patch-sa: the live object is not a Helm hook, so lo does not delete it before the apply\n"+hookGoneJob) {
-		t.Errorf("stderr:\n%s", errOut.String())
-	}
-	if slices.Contains(h.calls, "apply") {
-		t.Errorf("kubectl calls = %q", h.calls)
+	const notHook = "[warn] bootstrap: testcni: ServiceAccount mon/patch-sa: the live object is not a Helm hook, so lo does not delete it before the apply\n"
+	for at, want := range map[string]string{"wait": hookDelJob + hookGoneJob, "delete " + hookJobPath: hookDelJob + hookMaybeJob} {
+		t.Run(at, func(t *testing.T) {
+			e, f, job := hookJob(t, hookFixture)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			h := &hookHandler{api: hookStdAPI(), read: hookRead, on: func(call string) {
+				if call == at {
+					cancel()
+				}
+			}}
+			f.handler = h.handle
+			var errOut, live bytes.Buffer
+			job.Live = &live
+			if rc := e.applyOne(ctx, job, io.Discard, &errOut); rc != 1 {
+				t.Fatalf("rc = %d\n%s", rc, errOut.String())
+			}
+			if !strings.HasSuffix(errOut.String(), notHook) || live.String() != want {
+				t.Errorf("stderr:\n%s\nlive:\n%s\nwant live:\n%s", errOut.String(), live.String(), want)
+			}
+			if slices.Contains(h.calls, "apply") {
+				t.Errorf("kubectl calls = %q", h.calls)
+			}
+		})
 	}
 }
 
-// Two live copies to delete: lo checks both before the first delete, and
-// a precondition that fails on the second stops the entry with no wait;
-// the [error] line names the first copy, which is gone. The fake keeps it
-// gone: a new run reads the second copy only, deletes it, and the apply
-// creates both. bats: "Helm hooks: lo checks all live copies before the
-// first delete …".
+// Two live copies to delete: lo checks both, and runs the dry run of both
+// new copies, before the first delete, and a precondition that fails on
+// the second stops the entry with no wait; the [error] line names the
+// first copy, which is gone. The fake keeps it gone: a new run reads the
+// second copy only, deletes it, and the apply creates both. The fake then
+// holds both live copies again. bats: "Helm hooks: lo checks all live
+// copies before the first delete …".
 func TestApplyOneTwoDeletesAndARunAgain(t *testing.T) {
 	e, f, job := hookJob(t, hookFixture)
 	h := &hookHandler{api: hookStdAPI(), read: hookReadTwo,
@@ -1287,19 +1629,19 @@ func TestApplyOneTwoDeletesAndARunAgain(t *testing.T) {
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 1 {
 		t.Fatalf("rc = %d\n%s", rc, errOut.String())
 	}
-	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "delete " + hookJobPath, "delete " + hookSAPath}; !slices.Equal(h.calls, want) {
+	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", "create-dry", "delete " + hookJobPath, "delete " + hookSAPath}; !slices.Equal(h.calls, want) {
 		t.Errorf("kubectl calls = %q, want %q", h.calls, want)
 	}
 	if want := `{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"u-2","resourceVersion":"7"},"propagationPolicy":"Background"}` + "\n"; h.stdins["delete"][1] != want {
 		t.Errorf("the second delete got %q", h.stdins["delete"][1])
 	}
-	if want := hookPlanWarns +
+	if want := hookPlanWarns + hookDelJob + hookDelSA +
 		"[error] bootstrap: testcni: ServiceAccount mon/patch-sa: the live copy changed after the read, so lo does not delete it and does not apply the entry\n" +
 		hookGoneJob; errOut.String() != want {
 		t.Errorf("stderr:\n%s\nwant:\n%s", errOut.String(), want)
 	}
-	if !slices.Equal(h.deleted, []string{hookJobPath}) {
-		t.Errorf("deleted %q", h.deleted)
+	if !slices.Equal(h.deleted, []string{hookJobPath}) || !slices.Equal(h.live(), []string{hookSAPath}) {
+		t.Errorf("deleted %q, live %q", h.deleted, h.live())
 	}
 	// The run again: the Job copy stays gone.
 	h.deleteErr, h.calls, h.stdins = nil, nil, nil
@@ -1307,7 +1649,7 @@ func TestApplyOneTwoDeletesAndARunAgain(t *testing.T) {
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
 		t.Fatalf("the run again: rc = %d\n%s", rc, errOut.String())
 	}
-	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "delete " + hookSAPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
+	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", "delete " + hookSAPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
 		t.Errorf("the run again: kubectl calls = %q, want %q", h.calls, want)
 	}
 	if want := `{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"patch-sa","namespace":"mon"}}` + "\n"; h.stdins["wait"][0] != want {
@@ -1316,11 +1658,19 @@ func TestApplyOneTwoDeletesAndARunAgain(t *testing.T) {
 	if applied, _, _, err := splitObjects(h.stdins["apply"][0]); err != nil || !slices.Contains(applied, "batch/v1 Job mon/patch") || !slices.Contains(applied, "v1 ServiceAccount mon/patch-sa") {
 		t.Errorf("the run again: the apply got %q (%v)", applied, err)
 	}
-	if want := hookPlanWarns + "bootstrap: testcni: Helm hooks: 2 re-created, 4 left out\n"; errOut.String() != want {
+	if want := hookPlanWarns + hookDelSA + "bootstrap: testcni: Helm hooks: 2 re-created, 4 left out\n"; errOut.String() != want {
 		t.Errorf("the run again: stderr:\n%s\nwant:\n%s", errOut.String(), want)
 	}
-	if h.badDeleteRequest {
-		t.Error("a delete came with no DeleteOptions on stdin")
+	// Both objects are live again: a read of the live copies gives both.
+	if !slices.Equal(h.live(), []string{hookJobPath, hookSAPath}) || len(h.deleted) != 0 {
+		t.Errorf("the run again: live %q, deleted %q", h.live(), h.deleted)
+	}
+	h.calls = nil
+	if err := h.handle(execx.Cmd{Name: "kubectl", Args: []string{"--kubeconfig", job.Kubeconfig, "get", "-f", "-"}, Stdin: strings.NewReader(""), Stdout: &errOut, Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	if h.badDeleteRequest || h.badCreate {
+		t.Error("a delete came with no DeleteOptions on stdin, or a dry run of a new copy with no temporary name")
 	}
 }
 
@@ -1341,8 +1691,11 @@ func TestApplyOneSkipClientSideOwnedHook(t *testing.T) {
 		if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
 			t.Fatalf("rc = %d\n%s", rc, errOut.String())
 		}
-		if want := []string{"read", "api /api/v1", "get", "delete " + hookSAPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
+		if want := []string{"read", "api /api/v1", "get", "apply-dry", "create-dry", "delete " + hookSAPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
 			t.Errorf("kubectl calls = %q, want %q", h.calls, want)
+		}
+		if other, _, _, err := splitObjects(h.stdins["apply-dry"][0]); err != nil || slices.Contains(other, "batch/v1 Job mon/patch") || slices.Contains(other, "v1 ServiceAccount mon/patch-sa") {
+			t.Errorf("the dry run of the other objects got %q (%v)", other, err)
 		}
 		if labels, _, _, err := splitObjects(h.stdins["get"][0]); err != nil || !slices.Equal(labels, []string{"v1 ServiceAccount mon/patch-sa"}) {
 			t.Errorf("the read got %q (%v)", labels, err)
@@ -1352,7 +1705,7 @@ func TestApplyOneSkipClientSideOwnedHook(t *testing.T) {
 		}
 		want := hookPlanWarns +
 			"[warn] bootstrap: testcni: Job mon/patch: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\n" +
-			"bootstrap: testcni: Helm hooks: 1 re-created, 4 left out\n"
+			hookDelSA + "bootstrap: testcni: Helm hooks: 1 re-created, 4 left out\n"
 		if errOut.String() != want {
 			t.Errorf("stderr:\n%s\nwant:\n%s", errOut.String(), want)
 		}
@@ -1381,7 +1734,7 @@ func TestApplyOneSkipClientSideOwnedHook(t *testing.T) {
 		if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
 			t.Fatalf("rc = %d\n%s", rc, errOut.String())
 		}
-		if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "delete " + hookJobPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
+		if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "create-dry", "delete " + hookJobPath, "wait", "apply"}; !slices.Equal(h.calls, want) {
 			t.Errorf("kubectl calls = %q, want %q", h.calls, want)
 		}
 		if !strings.Contains(errOut.String(), "[warn] bootstrap: testcni: Job mon/patch: a client-side writer (kubectl-client-side-apply) owns fields") {
@@ -1396,7 +1749,7 @@ func TestApplyOneSkipClientSideOwnedHook(t *testing.T) {
 func TestApplyOneOnlyHooksThatLoLeavesOut(t *testing.T) {
 	e, f, job := hookJob(t, "apiVersion: v1\nkind: Pod\nmetadata:\n  name: test-conn\n  annotations:\n    helm.sh/hook: test\n---\n"+
 		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: keep\n---\napiVersion: batch/v1\nkind: Job\nmetadata:\n  name: odd\n  annotations:\n    helm.sh/hook: pre-install,typo\n")
-	h := &hookHandler{}
+	h := &hookHandler{api: hookStdAPI()}
 	f.handler = h.handle
 	var errOut bytes.Buffer
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
@@ -1419,7 +1772,7 @@ func TestApplyOneOnlyHooksThatLoLeavesOut(t *testing.T) {
 // call at all, and the line of the counts.
 func TestApplyOneNothingLeft(t *testing.T) {
 	e, f, job := hookJob(t, "apiVersion: v1\nkind: Pod\nmetadata:\n  name: test-conn\n  annotations:\n    helm.sh/hook: test\n")
-	h := &hookHandler{}
+	h := &hookHandler{api: hookStdAPI()}
 	f.handler = h.handle
 	var errOut bytes.Buffer
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 || len(h.calls) != 0 {
@@ -1474,7 +1827,7 @@ func TestDryRunLeavesTheHelmHooksOutOfTheDiff(t *testing.T) {
 			e, f, spec, kc := dryEngine(t, "testcni")
 			e.Options.NoDiff = tc.noDiff
 			f.manifest = tc.manifest
-			h := &hookHandler{}
+			h := &hookHandler{api: hookStdAPI()}
 			f.handler = h.handle
 			err := e.Apply(t.Context(), "test.lok8s.dev", spec, kc)
 			var ee *driver.ExitError
@@ -1533,5 +1886,304 @@ func TestObjectLabelWithAKeyThatIsNotAString(t *testing.T) {
 	doc := map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[any]any{1: "x", "name": "n", "namespace": "mon"}}
 	if got := objectLabel(doc); got != "v1 ConfigMap mon/n" {
 		t.Errorf("objectLabel = %q", got)
+	}
+}
+
+// The bash tree drops the namespace of the same kinds (the jq function
+// clusterscoped of _BOOTSTRAP_HOOK_SCOPE_JQ): the two lists have the same
+// pairs.
+func TestClusterScopedKindsMatchTheBashTwin(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".lok8s", "libs", "bootstrap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var def []string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if strings.HasPrefix(line, "def clusterscoped($g): ") {
+			def = append(def, line)
+		}
+	}
+	if len(def) != 1 {
+		t.Fatalf("%d lines def clusterscoped", len(def))
+	}
+	bash := map[[2]string]bool{}
+	for _, m := range regexp.MustCompile(`\["([^"]*)", "([^"]*)"\]`).FindAllStringSubmatch(def[0], -1) {
+		bash[[2]string{m[1], m[2]}] = true
+	}
+	if !maps.Equal(bash, clusterScopedKinds) {
+		t.Errorf("bash drops the namespace of %v, Go %v", bash, clusterScopedKinds)
+	}
+	for _, tc := range [][4]string{
+		{"rbac.authorization.k8s.io", "ClusterRoleBinding", "a", ""}, {"rbac.authorization.k8s.io", "clusterrolebinding", "a", ""},
+		{"", "Namespace", "x", ""}, {"rbac.authorization.k8s.io", "RoleBinding", "a", "a"}, {"example.com", "ClusterRoleBinding", "a", "a"},
+		{"", "ConfigMap", "", ""},
+	} {
+		if got := objectNamespace(tc[0], tc[1], tc[2]); got != tc[3] {
+			t.Errorf("objectNamespace(%q, %q, %q) = %q, want %q", tc[0], tc[1], tc[2], got, tc[3])
+		}
+	}
+}
+
+// The check of the field managers drops the namespace of a cluster-scoped
+// kind too: the live ClusterRoleBinding (no namespace) matches its object
+// of the manifest (the namespace a) exactly. A key of the metadata that is
+// not a string does not hide the name, the namespace, the labels or the
+// annotations (the bash twin reads them after yq writes the keys as
+// strings).
+func TestManifestObjectsDropTheNamespaceOfAClusterScopedKind(t *testing.T) {
+	docs, ok := manifestObjects(hookCRB + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  1: x\n  name: n\n  namespace: mon\n  labels:\n    2: y\n    app: z\n  annotations:\n    true: t\n")
+	if !ok || len(docs) != 2 {
+		t.Fatalf("docs %+v (%v)", docs, ok)
+	}
+	if docs[0].namespace != "" || docs[0].label != "rbac.authorization.k8s.io/v1 ClusterRoleBinding a/operator" {
+		t.Errorf("the ClusterRoleBinding: %+v", docs[0])
+	}
+	d, found := matchManifest(docs, liveObject{group: "rbac.authorization.k8s.io", kind: "ClusterRoleBinding", name: "operator"})
+	if !found || d.label != docs[0].label {
+		t.Errorf("match %+v (%v)", d, found)
+	}
+	if c := docs[1]; c.name != "n" || c.namespace != "mon" || !slices.Equal(c.labels, []string{"2", "app"}) || !slices.Equal(c.annotations, []string{"true"}) {
+		t.Errorf("the ConfigMap: %+v", c)
+	}
+}
+
+// --skip-client-side-owned and a ClusterRoleBinding with a namespace in
+// the manifest. Two ClusterRoleBindings with one name in the namespaces a
+// and b are one object, also when only the second is a hook: the entry
+// fails before any call, so lo deletes nothing. One hook
+// ClusterRoleBinding that a client-side writer owns: lo leaves it out and
+// deletes no live copy. bats and parity: the cluster-scoped cases.
+func TestApplyOneSkipClientSideOwnedClusterScoped(t *testing.T) {
+	const owned = "O\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\toperator\n" +
+		"M\tkubectl-client-side-apply\tUpdate\t\trbac.authorization.k8s.io/v1\t\t{\"f:kubectl.kubernetes.io/last-applied-configuration\":{}}\n"
+	t.Run("two objects in two namespaces", func(t *testing.T) {
+		e, f, job := hookJob(t, strings.Replace(hookCRB, "helm.sh/hook: pre-install", "x: y", 1)+"---\n"+strings.Replace(hookCRB, "namespace: a\n  annotations", "namespace: b\n  annotations", 1))
+		e.Options.SkipClientSideOwned = true
+		h := &hookHandler{api: hookStdAPI(), read: hookCRBRead, csaRead: owned}
+		f.handler = h.handle
+		var errOut bytes.Buffer
+		if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 1 || len(h.calls) != 0 {
+			t.Fatalf("rc = %d, calls %q\n%s", rc, h.calls, errOut.String())
+		}
+		if want := "[error] bootstrap: testcni: the manifest holds ClusterRoleBinding operator two times, so lo does not apply the entry\n"; errOut.String() != want {
+			t.Errorf("stderr:\n%s\nwant %q", errOut.String(), want)
+		}
+	})
+	t.Run("one owned hook", func(t *testing.T) {
+		e, f, job := hookJob(t, hookCRB)
+		e.Options.SkipClientSideOwned = true
+		h := &hookHandler{api: hookStdAPI(), read: hookCRBRead, csaRead: owned}
+		f.handler = h.handle
+		var errOut bytes.Buffer
+		if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
+			t.Fatalf("rc = %d\n%s", rc, errOut.String())
+		}
+		if !slices.Equal(h.calls, []string{"read"}) || len(h.deleted) != 0 {
+			t.Errorf("kubectl calls = %q, deleted %q", h.calls, h.deleted)
+		}
+		if want := "[warn] bootstrap: testcni: ClusterRoleBinding operator: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields\n"; !strings.HasPrefix(errOut.String(), want) {
+			t.Errorf("stderr:\n%s\nwant the start %q", errOut.String(), want)
+		}
+	})
+}
+
+// The dry run of the other objects can fail with errors that the apply
+// handles: a webhook that is not ready, an immutable or terminating object
+// (the heal), a missing CRD when the entry holds a CRD, a missing
+// namespace when the entry holds a Namespace. lo then prints a [warn] line
+// and goes on. A missing namespace in an entry with no Namespace, or one
+// of these errors next to another error, stops the entry. bats: "Helm
+// hooks: the dry run of the other objects …".
+func TestHookDryRunExcuses(t *testing.T) {
+	const warn = "[warn] bootstrap: testcni: the server dry run of the other objects of the entry found a missing CRD or namespace that the entry creates, a webhook that is not ready, or an immutable or terminating object: the apply handles these, so lo goes on\n"
+	const ns = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: new\n---\n"
+	crd := hookFixture[strings.Index(hookFixture, "apiVersion: apiextensions.k8s.io/v1"):]
+	crd = crd[:strings.Index(crd, "---\n")+4]
+	const thing = "apiVersion: example.com/v1\nkind: Thing\nmetadata:\n  name: one\n  namespace: mon\n"
+	for _, tc := range []struct {
+		name, manifest, dryErr string
+		rc                     int
+	}{
+		{"a webhook that is not ready", hookFixture, "Warning: x\nError from server (InternalError): Internal error occurred: failed calling webhook \"v.example.com\": " + hookCanary, 0},
+		{"an immutable object", hookFixture, `The StatefulSet "db" is invalid: spec: Forbidden: updates to statefulset spec for fields other than 'replicas' are forbidden; field is immutable ` + hookCanary, 0},
+		{"a terminating object", hookFixture, `Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated ` + hookCanary, 0},
+		{"a missing namespace with a Namespace", ns + hookFixture, `Error from server (NotFound): namespaces "new" not found`, 0},
+		{"a missing namespace with no Namespace", hookFixture, `Error from server (NotFound): namespaces "new" not found`, 1},
+		{"a missing CRD with a CRD", crd + hookJobDoc + "---\n" + thing, "", 0},
+		{"a missing CRD with no CRD", hookJobDoc + "---\n" + thing, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f, job := hookJob(t, tc.manifest)
+			h := &hookHandler{api: hookStdAPI(), read: "H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\n", dryApplyErr: tc.dryErr}
+			f.handler = h.handle
+			var errOut bytes.Buffer
+			if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != tc.rc {
+				t.Fatalf("rc = %d, want %d\n%s", rc, tc.rc, errOut.String())
+			}
+			deleted := slices.Contains(h.calls, "delete "+hookJobPath)
+			switch {
+			case tc.rc == 0 && (!strings.Contains(errOut.String(), warn) || !deleted || !slices.Contains(h.live(), hookJobPath)):
+				t.Errorf("kubectl calls %q, live %q, stderr:\n%s", h.calls, h.live(), errOut.String())
+			case tc.rc != 0 && (!strings.HasSuffix(errOut.String(), hookDryOther) || deleted || h.calls[len(h.calls)-1] != "apply-dry"):
+				t.Errorf("kubectl calls %q, stderr:\n%s", h.calls, errOut.String())
+			}
+			if strings.Contains(errOut.String(), "CANARY") {
+				t.Errorf("lo printed the kubectl output:\n%s", errOut.String())
+			}
+		})
+	}
+}
+
+// Under LO_SHOW_SENSITIVE_OUTPUT=1 the [error] line of a dry run that
+// failed comes after a [warn] line and the kubectl message.
+func TestHookDryRunShowsTheMessageUnderTheOptIn(t *testing.T) {
+	t.Setenv("LO_SHOW_SENSITIVE_OUTPUT", "1")
+	e, f, job := hookJob(t, strings.Replace(hookJobDoc, "restartPolicy: Never", "restartPolicy: Always", 1))
+	h := &hookHandler{api: hookStdAPI(), read: "H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\n"}
+	f.handler = h.handle
+	var errOut bytes.Buffer
+	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 1 {
+		t.Fatalf("rc = %d\n%s", rc, errOut.String())
+	}
+	want := "[warn] bootstrap: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest\n" +
+		`The Job "patch-lodry" is invalid: spec.template.spec.restartPolicy: Required value: valid values: "OnFailure", "Never" (` + hookCanary + ")\n" +
+		"[error] bootstrap: testcni: Helm hook Job mon/patch: the server dry run of a new copy failed (kubectl create exited 1), so lo deletes no live copy and does not apply the entry\n"
+	if !strings.HasSuffix(errOut.String(), want) || slices.ContainsFunc(h.calls, func(c string) bool { return strings.HasPrefix(c, "delete ") }) {
+		t.Errorf("kubectl calls %q, stderr:\n%s\nwant the end:\n%s", h.calls, errOut.String(), want)
+	}
+}
+
+// The temporary name of the dry run of a new copy: the name, cut to 57
+// characters with no - or . at the end of the cut, then -lodry. The copy
+// keeps its other keys; the last pair of a key that a map holds two times
+// wins, as kubectl reads it. bats: "Helm hooks: the dry run of a new copy
+// …".
+func TestHookDryName(t *testing.T) {
+	long := strings.Repeat("a", 56) + "-b" + strings.Repeat("c", 10)
+	for name, want := range map[string]string{
+		"patch": "patch-lodry", long: strings.Repeat("a", 56) + "-lodry", strings.Repeat("x", 63): strings.Repeat("x", 57) + "-lodry",
+		strings.Repeat("y", 55) + ".-z": strings.Repeat("y", 55) + "-lodry",
+	} {
+		if got := hookDryName(name); got != want || len(got) > 63 {
+			t.Errorf("hookDryName(%q) = %q, want %q", name, got, want)
+		}
+	}
+	got, ok := renamedObject("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  namespace: mon\n  name: b\ndata:\n  k: v\n  k: w\n", "x-lodry")
+	if want := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: mon\n  name: \"x-lodry\"\ndata:\n  k: w\n"; !ok || got != want {
+		t.Errorf("renamedObject = %q (%v), want %q", got, ok, want)
+	}
+	for _, doc := range []string{"apiVersion: v1\nkind: ConfigMap\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: [a]\n",
+		"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: 123\n",
+		hookJobDoc + "---\n" + hookJobDoc, "- a\n"} {
+		if got, ok := renamedObject(doc, "x-lodry"); ok {
+			t.Errorf("renamedObject(%q) = %q", doc, got)
+		}
+	}
+}
+
+// A key two times in a map: the last pair wins, in the plan as in the
+// bash twin (yq, then jq) and kubectl: the hook value pre-install after
+// test makes a hook that lo creates again, and the name patch after old
+// names it. bats: "Helm hooks: a key two times …".
+func TestPlanHooksKeyTwoTimes(t *testing.T) {
+	t.Setenv("DEBUG", "")
+	manifest := strings.Replace(hookJobDoc, "  name: patch\n", "  name: old\n  name: patch\n", 1)
+	manifest = strings.Replace(manifest, "    helm.sh/hook: pre-install\n", "    helm.sh/hook: test\n    helm.sh/hook: pre-install\n", 1)
+	p, ok := planHooks(io.Discard, "mon", manifest)
+	if !ok || !slices.Equal(p.recreate, []string{"batch/v1 Job mon/patch"}) || len(p.leftOut) != 0 {
+		t.Errorf("plan %+v (%v)", p, ok)
+	}
+}
+
+// A lost answer of a delete (EOF after the server deleted the copy): the
+// entry fails and names the copy as one that can be gone. The fake deleted
+// it: a new run finds no live copy, deletes nothing, and the apply creates
+// the copy again.
+func TestApplyOneLostDeleteAnswerAndARunAgain(t *testing.T) {
+	e, f, job := hookJob(t, hookFixture)
+	h := &hookHandler{api: hookStdAPI(), read: hookRead, lost: map[string]bool{hookJobPath: true}}
+	f.handler = h.handle
+	var errOut bytes.Buffer
+	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 1 {
+		t.Fatalf("rc = %d\n%s", rc, errOut.String())
+	}
+	if want := hookDelJob + "[error] bootstrap: testcni: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry\n" + hookMaybeJob; !strings.HasSuffix(errOut.String(), want) {
+		t.Errorf("stderr:\n%s\nwant the end:\n%s", errOut.String(), want)
+	}
+	if !slices.Equal(h.live(), []string{hookSAPath}) {
+		t.Errorf("live %q", h.live())
+	}
+	h.lost, h.calls = nil, nil
+	errOut.Reset()
+	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
+		t.Fatalf("the run again: rc = %d\n%s", rc, errOut.String())
+	}
+	if want := []string{"read", "api /apis/batch/v1", "api /api/v1", "get", "apply"}; !slices.Equal(h.calls, want) {
+		t.Errorf("the run again: kubectl calls = %q, want %q", h.calls, want)
+	}
+	if !slices.Equal(h.live(), []string{hookJobPath, hookSAPath}) {
+		t.Errorf("the run again: live %q", h.live())
+	}
+}
+
+// syncBuffer is a buffer that the jobs of the scheduler and the test
+// share.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// A cancel of the run after a delete, through the scheduler: the run
+// returns on the cancel and drops the buffer of the entry, but the line of
+// the delete is on the stderr of the run when Apply returns, and the line
+// of the copy that can be gone follows when the entry ends. bats: "Helm
+// hooks: a cancel of the scheduler after a delete …".
+func TestApplyCancelKeepsTheLineOfTheDelete(t *testing.T) {
+	t.Setenv("DEBUG", "")
+	e, f, _, _, p := testEngine(t)
+	writeStackAddon(t, p)
+	spec := writeClusterSpec(t, p, "testcni")
+	kc := writeKubeconfig(t, p)
+	f.manifest = hookFixture
+	var errOut syncBuffer
+	e.Stderr = &errOut
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	h := &hookHandler{api: hookStdAPI(), read: hookRead, on: func(call string) {
+		if call == "delete "+hookJobPath {
+			cancel()
+		}
+	}}
+	f.handler = h.handle
+	if err := e.Apply(ctx, "test.lok8s.dev", spec, kc); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Apply = %v, want context.Canceled", err)
+	}
+	if !strings.Contains(errOut.String(), hookDelJob) {
+		t.Errorf("stderr of the run:\n%s\nwant the line %q", errOut.String(), hookDelJob)
+	}
+	if strings.Contains(errOut.String(), "the live object is not a Helm hook") {
+		t.Errorf("the scheduler printed the buffer of the entry after the cancel:\n%s", errOut.String())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(errOut.String(), hookMaybeJob) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.HasSuffix(errOut.String(), hookDelJob+hookMaybeJob) {
+		t.Errorf("stderr of the run:\n%s\nwant the end %q", errOut.String(), hookDelJob+hookMaybeJob)
+	}
+	if slices.Contains(h.calls, "wait") || slices.Contains(h.calls, "apply") {
+		t.Errorf("kubectl calls = %q", h.calls)
 	}
 }

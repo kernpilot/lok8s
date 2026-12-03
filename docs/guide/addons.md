@@ -139,8 +139,11 @@ Namespace, a PersistentVolumeClaim, a PersistentVolume, a StatefulSet, or
 a `Job` of another group. A hook of such a kind is applied in place, with a
 `[warn]` line. The delete uses the propagation policy `Background`: the
 garbage collector deletes the dependents of the copy, for example the Pods
-of a Job. A hook ServiceAccount is deleted too: a pod that runs with it can
-get 401 answers from the API server until the kubelet renews its token.
+of a Job. The list of kinds applies only to the objects that lo deletes.
+The garbage collector also deletes each object of any kind that has an
+owner reference to a deleted copy. A hook ServiceAccount is deleted too: a
+pod that runs with it can get 401 answers from the API server until the
+kubelet renews its token.
 
 Before the apply of an entry with a hook to create again, lo does these
 steps. Each kubectl call runs with `KUBERC=off`.
@@ -150,6 +153,9 @@ steps. Each kubectl call runs with `KUBERC=off`.
    object that a client-side writer owns is left out of the apply, and lo
    does not delete its live copy. If this read fails with
    `--skip-client-side-owned`, the entry fails before the first delete.
+   Without `--skip-client-side-owned`, a failure of this read gives only
+   a `[warn]` line, and lo goes on to delete the copies. Use the flag to
+   stop the entry when lo cannot read the field managers.
 2. It reads the API of the hook (`kubectl get --raw /api/v1` or
    `/apis/<group>/<version>`) and finds its kind there. If the server does
    not serve the kind at any version, no live copy can exist. If the server
@@ -163,13 +169,45 @@ steps. Each kubectl call runs with `KUBERC=off`.
    and a `[warn]` line names it. lo checks the kind again, as the API server
    gives it: a copy of a kind that lo does not delete makes the entry fail.
    lo checks all copies before the first delete.
-5. It deletes each copy with the annotation
-   (`kubectl delete --raw <path> -f -`). The delete has the preconditions
-   `uid` and `resourceVersion` of the read. If the object changed after the
-   read, the API server refuses the delete (409 Conflict), and the entry
-   fails. If the copy is gone at the delete (404 NotFound, for example the
-   TTL of a Job deleted it), lo goes on.
-6. It waits until the copies are gone (`kubectl wait --for=delete`, 120
+5. If a live copy is to be deleted, it runs a server dry run of the
+   objects that the apply sends after the deletes:
+   - the other objects of the entry
+     (`kubectl apply --server-side --force-conflicts --dry-run=server -f -`);
+   - a new copy of each hook to delete, as a create
+     (`kubectl create --dry-run=server -f -`), under a temporary name in
+     the same namespace: the name of the hook, cut to 57 characters, then
+     `-lodry`.
+
+   If a dry run fails, lo deletes nothing and the entry fails. The
+   `[error]` line names the hook, or says that the dry run of the other
+   objects failed. lo does not show the kubectl message, unless
+   `LO_SHOW_SENSITIVE_OUTPUT=1`: the message can quote a value of the
+   manifest. The dry run of the other objects stops the entry only for an
+   error that the apply does not handle. For these errors lo prints a
+   `[warn]` line and goes on: a missing CRD or namespace that the entry
+   creates (a dry run creates nothing), a webhook that is not ready, a field
+   that is immutable, or an object that is being deleted.
+
+   The dry run cannot see all errors of the apply. It cannot see a check
+   that depends on the old copy being gone (for example a ResourceQuota
+   that counts the old copy), or a check that depends on the name (a policy
+   that matches the name of the hook). A live object with the temporary
+   name makes the dry run fail. The server can also change between the dry
+   run and the apply.
+6. It deletes each copy with the annotation
+   (`kubectl delete --raw <path> -f -`). Before each delete, lo prints a
+   line that names the copy:
+   `bootstrap: <entry>: Helm hook <object>: lo deletes the live copy, ...`.
+   This line goes to the output at once, also while lo runs entries in
+   parallel, so a cancel does not drop it. The delete has the
+   preconditions `uid` and `resourceVersion` of the read. If the object
+   changed after the read, the API server refuses the delete (409
+   Conflict), and the entry fails. If the copy is gone at the delete (404
+   NotFound, for example the TTL of a Job deleted it), lo goes on. If the
+   delete fails in another way (for example the connection closes after the
+   server deleted the object), lo cannot tell if the copy is gone, and the
+   entry fails.
+7. It waits until the copies are gone (`kubectl wait --for=delete`, 120
    seconds). The wait finds a copy by its name, not by its `uid`: if
    another client creates the object again after the delete, the wait runs
    to its timeout and the entry fails.
@@ -177,10 +215,12 @@ steps. Each kubectl call runs with `KUBERC=off`.
 If a step fails, the entry fails before its apply, and lo does not show
 the kubectl message. This includes a read that fails for a missing CRD or
 for a webhook. If the entry fails after a delete (at a later delete, the
-wait or the apply), an `[error]` line names each copy that is gone: run
-the entry again to create them. After a cancel (INT, TERM or HUP), lo
-sends no more deletes. A delete that started before the cancel can still
-end on the server.
+wait or the apply), an `[error]` line names each copy that is gone, and
+each copy that can be gone (lo sent its delete and did not get a success,
+a 404 or a 409): run the entry again to create them. After a cancel (INT,
+TERM or HUP), lo sends no more deletes. A delete that started before the
+cancel can still end on the server. The `[error]` line can be missing
+after a cancel: the line of each delete names the copies.
 
 lo does not apply an entry with hooks when its render holds one of these:
 
@@ -190,7 +230,11 @@ lo does not apply an entry with hooks when its render holds one of these:
 - two objects with the same group, kind (in any case of the letters) and
   name, in the same namespace, or with no namespace on one of the two. lo
   does not read the default namespace of the kubeconfig, so an object with
-  no namespace can be the same object as one with a namespace.
+  no namespace can be the same object as one with a namespace. kubectl
+  ignores the namespace of an object of a built-in kind with no namespace
+  (for example a ClusterRoleBinding, a ClusterRole or a Namespace). lo
+  ignores it too, so two ClusterRoleBindings with the same name in two
+  namespaces of the render are the same object.
 
 The check runs before any call to the cluster. A render that lo cannot read
 is applied as before, unless it holds the text `helm.sh/hook`.

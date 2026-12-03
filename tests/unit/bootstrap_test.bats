@@ -1167,8 +1167,9 @@ YAML
 
 @test "bootstrap::_resolve_parked: --force auto-recreates a parked entry (no prompt)" {
   # Directly exercise the ACCEPT branch: with LOK8S_FORCE_RECREATE set, _resolve_parked
-  # re-applies each parked entry FOREGROUND with force (kapply deletes+recreates) and
-  # marks it completed — no tty prompt, dependents NOT skipped. Relies on dynamic
+  # re-applies each parked entry with force, one at a time in a background worker that
+  # it waits for (kapply deletes+recreates; the worker is in _BS_INFLIGHT, so a cancel
+  # stops it), and marks it completed — no tty prompt, dependents NOT skipped. Relies on dynamic
   # scoping for the launch locals, so we set them in a wrapper that calls it.
   local applied="${BATS_TEST_TMPDIR}/reapplied.log"; : > "${applied}"
   bootstrap::_apply_one() { echo "$1" >> "${applied}"; return 0; }

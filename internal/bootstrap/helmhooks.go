@@ -47,22 +47,34 @@ package bootstrap
 // holds a List (an object with the key items), or two objects with the
 // same group, kind (in any case) and name in one namespace. lo does not
 // read the default namespace of the kubeconfig: an object with no
-// namespace is the same object as one with a namespace. A manifest that
-// lo cannot read is applied as before, unless it holds the text
-// helm.sh/hook: then the entry fails.
+// namespace is the same object as one with a namespace. kubectl drops the
+// namespace of an object of a kind with no namespace (clusterScopedKinds):
+// lo drops it too before it compares two objects, so two
+// ClusterRoleBindings with one name in two namespaces of the manifest are
+// one object. A manifest that lo cannot read is applied as before, unless
+// it holds the text helm.sh/hook: then the entry fails.
 //
 // The check of the field managers (clientside.go) runs before the first
 // delete. Under --skip-client-side-owned it takes each object of a
 // client-side writer out of the apply and out of the hooks that lo creates
-// again: lo deletes no live copy of such a hook. A delete that the API
-// server answers with NotFound found the copy gone: lo goes on, and the
-// wait checks that it is gone. The wait finds a copy by its name, not by
-// its uid: when another client creates the object again after the delete,
-// the wait runs to its timeout and the entry fails. When the entry fails
-// after a copy is gone (at a later delete, the wait, the apply or a
-// cancel), the [error] line hookGoneText names each copy that is gone: a
-// new run of the entry creates them again. lo prints the line of the
-// counts only after the apply worked.
+// again: lo deletes no live copy of such a hook. Before the first delete,
+// a server dry run checks what the apply sends after the deletes
+// (hookDryRun): the other objects of the entry, and a new copy of each
+// hook under a temporary name. When the dry run fails, lo deletes nothing
+// and the entry fails. A delete that the API server answers with NotFound
+// found the copy gone: lo goes on, and the wait checks that it is gone.
+// The wait finds a copy by its name, not by its uid: when another client
+// creates the object again after the delete, the wait runs to its timeout
+// and the entry fails.
+//
+// Before each delete, lo prints a line that names the copy on the stderr
+// of the run (Job.Live): the scheduler does not buffer it, so a cancel
+// does not drop it. When the entry fails after a delete (at a later
+// delete, the wait, the apply or a cancel), the [error] line hookGoneText
+// names each copy that is gone, and each copy that can be gone (lo sent
+// its delete and did not get a success, a NotFound or a Conflict): a new
+// run of the entry creates them again. lo prints the line of the counts
+// only after the apply worked.
 //
 // A dry run reads and deletes nothing for the hooks: it diffs the render
 // without the hooks that the real run creates again or leaves out, and
@@ -85,6 +97,7 @@ import (
 	"strings"
 
 	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/kapply"
 	"github.com/kernpilot/lok8s/internal/ui"
 	"gopkg.in/yaml.v3"
 )
@@ -116,7 +129,42 @@ var (
 		{"rbac.authorization.k8s.io", "role"}: true, {"rbac.authorization.k8s.io", "rolebinding"}: true,
 		{"rbac.authorization.k8s.io", "clusterrole"}: true, {"rbac.authorization.k8s.io", "clusterrolebinding"}: true,
 	}
+	// clusterScopedKinds are the built-in kinds with no namespace: the
+	// group and the kind in lower case (the bash twin: the jq function
+	// clusterscoped). kubectl drops the namespace of such an object, so lo
+	// drops it before it compares two objects (objectNamespace). A kind of
+	// a CRD is not in the list.
+	clusterScopedKinds = map[[2]string]bool{
+		{"", "namespace"}:        true,
+		{"", "node"}:             true,
+		{"", "persistentvolume"}: true,
+		{"rbac.authorization.k8s.io", "clusterrole"}:                         true,
+		{"rbac.authorization.k8s.io", "clusterrolebinding"}:                  true,
+		{"apiextensions.k8s.io", "customresourcedefinition"}:                 true,
+		{"storage.k8s.io", "storageclass"}:                                   true,
+		{"storage.k8s.io", "csidriver"}:                                      true,
+		{"storage.k8s.io", "csinode"}:                                        true,
+		{"storage.k8s.io", "volumeattachment"}:                               true,
+		{"scheduling.k8s.io", "priorityclass"}:                               true,
+		{"admissionregistration.k8s.io", "validatingwebhookconfiguration"}:   true,
+		{"admissionregistration.k8s.io", "mutatingwebhookconfiguration"}:     true,
+		{"admissionregistration.k8s.io", "validatingadmissionpolicy"}:        true,
+		{"admissionregistration.k8s.io", "validatingadmissionpolicybinding"}: true,
+		{"apiregistration.k8s.io", "apiservice"}:                             true,
+		{"networking.k8s.io", "ingressclass"}:                                true,
+		{"node.k8s.io", "runtimeclass"}:                                      true,
+	}
 )
+
+// objectNamespace is the namespace of an object of the group group and the
+// kind kind as kubectl sends it: "" for a kind of clusterScopedKinds (the
+// kind in any case), else namespace.
+func objectNamespace(group, kind, namespace string) string {
+	if clusterScopedKinds[[2]string{group, asciiLower(kind)}] {
+		return ""
+	}
+	return namespace
+}
 
 // hookSpace is the white space that lo trims from an event. For an ASCII
 // value it is the white space of strings.TrimSpace, which Helm uses.
@@ -274,7 +322,8 @@ type hookScan struct {
 // does not decode. An object with no namespace has the same identity as
 // one with a namespace: lo does not read the default namespace of the
 // kubeconfig, which kubectl gives to an object of a namespaced kind with
-// no namespace.
+// no namespace. The namespace of a kind with no namespace does not count
+// (objectNamespace): kubectl drops it.
 func scanHooks(stream string) (s hookScan, ok bool) {
 	// seen: the namespaces of each group, kind (in lower case) and name.
 	seen := map[[3]string][]string{}
@@ -300,6 +349,7 @@ func scanHooks(stream string) (s hookScan, ok bool) {
 		if g, _, named := strings.Cut(stringField(m, "apiVersion"), "/"); named {
 			group = g
 		}
+		ns = objectNamespace(group, kind, ns)
 		id := [3]string{group, asciiLower(kind), name}
 		if s.dup == "" && slices.ContainsFunc(seen[id], func(n string) bool { return n == ns || n == "" || ns == "" }) {
 			s.dup = objectName(liveObject{kind: kind, namespace: ns, name: name})
@@ -406,16 +456,55 @@ func hookCountsText(entry string, p hookPlan) string {
 	return fmt.Sprintf("bootstrap: %s: Helm hooks: %d re-created, %d left out", entry, len(p.recreate), len(p.leftOut))
 }
 
-// hookGoneText is the [error] line of an entry that fails after live
-// copies of its hooks are gone (lo deleted them, or a delete found them
-// gone): it names each copy, and a new run of the entry creates them
-// again.
-func hookGoneText(entry string, gone []hookCopy) string {
-	names := make([]string, 0, len(gone))
-	for _, c := range gone {
+// hookLoss names the live copies of the hooks of an entry that are gone,
+// or that can be gone, when the entry fails after its first delete.
+type hookLoss struct {
+	// gone: the delete worked, or the API server answered NotFound.
+	gone []hookCopy
+	// maybe: lo sent the delete and got another result (a cancel, an
+	// error that the API server did not give, such as a connection that
+	// closed, or an error of the server other than NotFound and
+	// Conflict). The server can have deleted the copy.
+	maybe []hookCopy
+}
+
+// empty reports whether no copy is gone and no copy can be gone.
+func (l hookLoss) empty() bool {
+	return len(l.gone)+len(l.maybe) == 0
+}
+
+// hookNames joins the names of the copies with ", ".
+func hookNames(copies []hookCopy) string {
+	names := make([]string, 0, len(copies))
+	for _, c := range copies {
 		names = append(names, c.object())
 	}
-	return fmt.Sprintf("bootstrap: %s: the live copies of the Helm hooks %s are gone and lo did not create them again: run the entry again to create them", entry, strings.Join(names, ", "))
+	return strings.Join(names, ", ")
+}
+
+// hookGoneText is the [error] line of an entry that fails after its first
+// delete (bash: bootstrap::_hooks_gone): it names each copy that is gone
+// and each copy that can be gone, and a new run of the entry creates them
+// again.
+func hookGoneText(entry string, l hookLoss) string {
+	const again = "lo did not create them again: run the entry again to create them"
+	const maybe = "can be gone (lo cannot tell from the result of the delete)"
+	switch {
+	case len(l.maybe) == 0:
+		return fmt.Sprintf("bootstrap: %s: the live copies of the Helm hooks %s are gone and %s", entry, hookNames(l.gone), again)
+	case len(l.gone) == 0:
+		return fmt.Sprintf("bootstrap: %s: the live copies of the Helm hooks %s %s, and %s", entry, hookNames(l.maybe), maybe, again)
+	}
+	return fmt.Sprintf("bootstrap: %s: the live copies of the Helm hooks %s are gone, the live copies of %s %s, and %s",
+		entry, hookNames(l.gone), hookNames(l.maybe), maybe, again)
+}
+
+// hookDeleteText is the line that lo prints before the delete of the live
+// copy c (bash: bootstrap::_hooks_live). It goes to the stderr of the run
+// at once (hookTarget.live), so that a cancel of the scheduler does not
+// drop it.
+func hookDeleteText(entry string, c hookCopy) string {
+	return fmt.Sprintf("bootstrap: %s: Helm hook %s: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)", entry, c.object())
 }
 
 // hookTemplate is the go-template of the read of the live copies of the
@@ -693,6 +782,7 @@ func hookRequests(stream string) ([]hookRequest, bool) {
 		meta := m["metadata"]
 		r := hookRequest{apiVersion: stringField(m, "apiVersion"), kind: stringField(m, "kind"),
 			namespace: stringField(meta, "namespace"), name: stringField(meta, "name"), label: objectLabel(m)}
+		r.namespace = objectNamespace(apiGroup(r.apiVersion), r.kind, r.namespace)
 		r.object = objectName(liveObject{kind: r.kind, namespace: r.namespace, name: r.name})
 		reqs = append(reqs, r)
 	}
@@ -831,9 +921,10 @@ func matchCopy(reqs []hookRequest, res []*apiResource, used []bool, c hookCopy) 
 
 // hookDelete is the delete of one live copy: the path of the copy, and the
 // DeleteOptions with the preconditions uid and resourceVersion of the read.
+// label is the label of the hook in the manifest (objectLabel).
 type hookDelete struct {
-	copy       hookCopy
-	path, body string
+	copy              hookCopy
+	path, body, label string
 }
 
 // hookDeleteRequest builds the delete of the live copy c of the kind res.
@@ -870,6 +961,28 @@ func hookDeleteRequest(c hookCopy, res apiResource) (hookDelete, bool) {
 	return hookDelete{copy: c, path: path + "/" + res.plural + "/" + c.name, body: body + "\n"}, true
 }
 
+// hookTarget is the entry whose hooks recreateHooks deletes.
+type hookTarget struct {
+	entry, kubeconfig string
+	// rendered is the render of the entry. manifest is what the entry
+	// applies: the render without the hooks that lo leaves out and the
+	// objects that --skip-client-side-owned leaves out.
+	rendered, manifest string
+	// stderr is the stderr of the entry. live is the stderr of the run
+	// (Job.Live), which the scheduler does not buffer: the line of each
+	// delete and the line of the copies that are gone go there. nil:
+	// stderr.
+	stderr, live io.Writer
+}
+
+// liveOut is the writer of the lines of the deletes.
+func (t hookTarget) liveOut() io.Writer {
+	if t.live != nil {
+		return t.live
+	}
+	return t.stderr
+}
+
 // recreateHooks deletes the live copies of the hooks that lo creates again,
 // so that the apply creates them (bash: bootstrap::_hooks_recreate). All
 // kubectl calls run with KUBERC=off and --kubeconfig <kc>:
@@ -887,41 +1000,47 @@ func hookDeleteRequest(c hookCopy, res apiResource) (hookDelete, bool) {
 //     copy of a kind that is not in hookDeletableKinds (the group of the
 //     copy and the kind that the server gave). It checks all copies before
 //     the first delete.
-//  4. It deletes each copy with the annotation (delete --raw <path> -f -,
-//     the DeleteOptions on stdin): the preconditions uid and
+//  4. The server dry run (hookDryRun) checks the other objects of the
+//     entry and a new copy of each hook to delete. A dry run that fails
+//     makes the entry fail before the first delete.
+//  5. It deletes each copy with the annotation (delete --raw <path> -f -,
+//     the DeleteOptions on stdin), after a line on the stderr of the run
+//     that names the copy (hookDeleteText): the preconditions uid and
 //     resourceVersion of the read make the API server refuse the delete
 //     (409 Conflict) of a copy that changed or that another object took
 //     the place of after the read. A delete that the server answers with
 //     NotFound found the copy gone: lo goes on.
-//  5. It waits until these copies are gone (wait --for=delete -f -
+//  6. It waits until these copies are gone (wait --for=delete -f -
 //     --timeout=120s).
 //
-// gone are the copies that are gone (deleted, or gone at the delete), also
-// when a later step fails. ok is false when a step fails, or when a cancel
-// stopped it: the entry then fails before its apply, and the caller names
-// the copies that are gone (hookGoneText). lo never prints the kubectl
-// message: it can quote a value of the manifest.
-func (e *Engine) recreateHooks(ctx context.Context, stderr io.Writer, entry, kubeconfig, rendered string, p hookPlan) (gone []hookCopy, ok bool) {
+// loss names the copies that are gone, and the copy that can be gone (a
+// delete with another result than a success, a NotFound or a Conflict, or
+// a cancel during the delete), also when a later step fails. ok is false
+// when a step fails, or when a cancel stopped it: the entry then fails
+// before its apply, and the caller names the copies of loss
+// (hookGoneText). lo never prints the kubectl message: it can quote a
+// value of the manifest.
+func (e *Engine) recreateHooks(ctx context.Context, t hookTarget, p hookPlan) (loss hookLoss, ok bool) {
 	if len(p.recreate) == 0 {
-		return nil, true
+		return loss, true
 	}
-	stream, err := onlyObjects(rendered, p.recreate)
+	stream, err := onlyObjects(t.rendered, p.recreate)
 	var reqs []hookRequest
 	ok = err == nil
 	if ok {
 		reqs, ok = hookRequests(stream)
 	}
 	if !ok {
-		ui.ErrorTo(stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", entry)
-		return nil, false
+		ui.ErrorTo(t.stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", t.entry)
+		return loss, false
 	}
-	r := &hookReader{e: e, ctx: ctx, stderr: stderr, entry: entry, kubeconfig: kubeconfig, docs: map[string]apiDoc{}}
+	r := &hookReader{e: e, ctx: ctx, stderr: t.stderr, entry: t.entry, kubeconfig: t.kubeconfig, docs: map[string]apiDoc{}}
 	res := make([]*apiResource, len(reqs))
 	var labels []string
 	for i, req := range reqs {
 		a, ok := r.resolve(req)
 		if !ok {
-			return nil, false
+			return loss, false
 		}
 		res[i] = a
 		if a != nil {
@@ -929,17 +1048,17 @@ func (e *Engine) recreateHooks(ctx context.Context, stderr io.Writer, entry, kub
 		}
 	}
 	if len(labels) == 0 {
-		return nil, true
+		return loss, true
 	}
-	read, err := onlyObjects(rendered, labels)
+	read, err := onlyObjects(t.rendered, labels)
 	if err != nil {
-		ui.ErrorTo(stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", entry)
-		return nil, false
+		ui.ErrorTo(t.stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", t.entry)
+		return loss, false
 	}
 	var out, errOut strings.Builder
 	err = e.Runner.Run(ctx, execx.Cmd{
 		Name:   "kubectl",
-		Args:   []string{"--kubeconfig", kubeconfig, "get", "-f", "-", "--ignore-not-found", "-o", "go-template=" + hookTemplate},
+		Args:   []string{"--kubeconfig", t.kubeconfig, "get", "-f", "-", "--ignore-not-found", "-o", "go-template=" + hookTemplate},
 		Env:    []string{execx.KubeRCOff},
 		Stdin:  strings.NewReader(read),
 		Stdout: &out, Stderr: &errOut,
@@ -947,95 +1066,321 @@ func (e *Engine) recreateHooks(ctx context.Context, stderr io.Writer, entry, kub
 	if ctx.Err() != nil {
 		// A cancel stopped the read: the run reports the cancel. bash has
 		// no twin: the shell stops on the signal.
-		return nil, false
+		return loss, false
 	}
 	if err != nil {
-		ui.ErrorTo(stderr, "bootstrap: %s: lo cannot read the live copies of the Helm hooks (kubectl get exited %d), so it does not apply the entry", entry, hookExitCode(err))
-		return nil, false
+		ui.ErrorTo(t.stderr, "bootstrap: %s: lo cannot read the live copies of the Helm hooks (kubectl get exited %d), so it does not apply the entry", t.entry, hookExitCode(err))
+		return loss, false
 	}
 	copies, ok := parseHookCopies(out.String())
 	if !ok {
-		ui.ErrorTo(stderr, "bootstrap: %s: lo cannot read the live copies of the Helm hooks (the answer has an unknown shape), so it does not apply the entry", entry)
-		return nil, false
+		ui.ErrorTo(t.stderr, "bootstrap: %s: lo cannot read the live copies of the Helm hooks (the answer has an unknown shape), so it does not apply the entry", t.entry)
+		return loss, false
 	}
 	used := make([]bool, len(reqs))
 	var dels []hookDelete
 	for _, c := range copies {
 		i := matchCopy(reqs, res, used, c)
 		if i < 0 {
-			ui.ErrorTo(stderr, "bootstrap: %s: the read gave %s, which lo did not ask for, so it does not apply the entry", entry, c.object())
-			return nil, false
+			ui.ErrorTo(t.stderr, "bootstrap: %s: the read gave %s, which lo did not ask for, so it does not apply the entry", t.entry, c.object())
+			return loss, false
 		}
 		used[i] = true
 		if !c.hook {
-			ui.WarnTo(stderr, "bootstrap: %s: %s: the live object is not a Helm hook, so lo does not delete it before the apply", entry, c.object())
+			ui.WarnTo(t.stderr, "bootstrap: %s: %s: the live object is not a Helm hook, so lo does not delete it before the apply", t.entry, c.object())
 			continue
 		}
 		// The kind that the API server gave: a kind that the render wrote
 		// in another case, or as an alias, ends here.
 		if !deletableKind(apiGroup(c.apiVersion), c.kind) {
-			ui.ErrorTo(stderr, "bootstrap: %s: %s: lo does not delete an object of this kind, so it does not apply the entry", entry, c.object())
-			return nil, false
+			ui.ErrorTo(t.stderr, "bootstrap: %s: %s: lo does not delete an object of this kind, so it does not apply the entry", t.entry, c.object())
+			return loss, false
 		}
 		d, ok := hookDeleteRequest(c, *res[i])
 		if !ok {
-			ui.ErrorTo(stderr, "bootstrap: %s: %s: lo cannot build the delete of the live copy, so it does not apply the entry", entry, c.object())
-			return nil, false
+			ui.ErrorTo(t.stderr, "bootstrap: %s: %s: lo cannot build the delete of the live copy, so it does not apply the entry", t.entry, c.object())
+			return loss, false
 		}
+		d.label = reqs[i].label
 		dels = append(dels, d)
 	}
 	if len(dels) == 0 {
-		return nil, true
+		return loss, true
 	}
-	gone = make([]hookCopy, 0, len(dels))
+	if !e.hookDryRun(ctx, t, dels) {
+		return loss, false
+	}
 	for _, d := range dels {
+		fmt.Fprintln(t.liveOut(), hookDeleteText(t.entry, d.copy))
 		var errOut strings.Builder
 		err := e.Runner.Run(ctx, execx.Cmd{
 			Name:   "kubectl",
-			Args:   []string{"--kubeconfig", kubeconfig, "delete", "--raw", d.path, "-f", "-"},
+			Args:   []string{"--kubeconfig", t.kubeconfig, "delete", "--raw", d.path, "-f", "-"},
 			Env:    []string{execx.KubeRCOff},
 			Stdin:  strings.NewReader(d.body),
 			Stdout: io.Discard, Stderr: &errOut,
 		})
 		if ctx.Err() != nil {
 			// The delete can have reached the API server before the
-			// cancel: lo names the copy with the copies that are gone, so
-			// that the line tells the operator to run the entry again.
-			return append(gone, d.copy), false
+			// cancel: lo names the copy as one that can be gone.
+			loss.maybe = append(loss.maybe, d.copy)
+			return loss, false
 		}
 		switch {
 		case err == nil:
 		case statusOnly(errOut.String(), "NotFound"):
 			// The copy is gone (a controller or the TTL of a Job deleted
 			// it after the read). The wait checks that it is gone.
-			ui.DebugTo(stderr, "bootstrap: %s: Helm hook %s: the live copy was gone at the delete", entry, d.copy.object())
+			ui.DebugTo(t.stderr, "bootstrap: %s: Helm hook %s: the live copy was gone at the delete", t.entry, d.copy.object())
 		case statusOnly(errOut.String(), "Conflict"):
-			ui.ErrorTo(stderr, "bootstrap: %s: %s: the live copy changed after the read, so lo does not delete it and does not apply the entry", entry, d.copy.object())
-			return gone, false
+			ui.ErrorTo(t.stderr, "bootstrap: %s: %s: the live copy changed after the read, so lo does not delete it and does not apply the entry", t.entry, d.copy.object())
+			return loss, false
 		default:
-			ui.ErrorTo(stderr, "bootstrap: %s: lo cannot delete the live copies of the Helm hooks (kubectl delete exited %d), so it does not apply the entry", entry, hookExitCode(err))
-			return gone, false
+			// The answer can be lost after the server deleted the copy
+			// (a connection that closed, a timeout).
+			loss.maybe = append(loss.maybe, d.copy)
+			ui.ErrorTo(t.stderr, "bootstrap: %s: lo cannot delete the live copies of the Helm hooks (kubectl delete exited %d), so it does not apply the entry", t.entry, hookExitCode(err))
+			return loss, false
 		}
-		gone = append(gone, d.copy)
+		loss.gone = append(loss.gone, d.copy)
 	}
 	err = e.Runner.Run(ctx, execx.Cmd{
 		Name:   "kubectl",
-		Args:   []string{"--kubeconfig", kubeconfig, "wait", "--for=delete", "-f", "-", "--timeout=120s"},
+		Args:   []string{"--kubeconfig", t.kubeconfig, "wait", "--for=delete", "-f", "-", "--timeout=120s"},
 		Env:    []string{execx.KubeRCOff},
-		Stdin:  strings.NewReader(hookWaitManifest(gone)),
+		Stdin:  strings.NewReader(hookWaitManifest(loss.gone)),
 		Stdout: io.Discard, Stderr: io.Discard,
 	})
 	if ctx.Err() != nil {
-		return gone, false
+		return loss, false
 	}
 	if err != nil {
-		ui.ErrorTo(stderr, "bootstrap: %s: lo cannot wait until the live copies of the Helm hooks are gone (kubectl wait exited %d), so it does not apply the entry", entry, hookExitCode(err))
-		return gone, false
+		ui.ErrorTo(t.stderr, "bootstrap: %s: lo cannot wait until the live copies of the Helm hooks are gone (kubectl wait exited %d), so it does not apply the entry", t.entry, hookExitCode(err))
+		return loss, false
 	}
-	for _, c := range gone {
-		ui.DebugTo(stderr, "bootstrap: %s: Helm hook %s: gone, the apply creates it again", entry, c.object())
+	for _, c := range loss.gone {
+		ui.DebugTo(t.stderr, "bootstrap: %s: Helm hook %s: gone, the apply creates it again", t.entry, c.object())
 	}
-	return gone, true
+	return loss, true
+}
+
+// hookDrySuffix ends the name of the dry run of a new copy of a hook
+// (hookDryName).
+const hookDrySuffix = "-lodry"
+
+// hookDryName is the name of the dry run of a new copy of the hook with
+// the name name (bash: the name in bootstrap::_hooks_dry_run): the name,
+// cut so that the result has at most 63 characters (the limit of a label
+// value: the name of a Job goes into a label of its Pods), with no - or .
+// at the end of the cut, then hookDrySuffix. lo deletes only a copy whose
+// name matches pathSegmentRe, so the name is ASCII.
+func hookDryName(name string) string {
+	if n := 63 - len(hookDrySuffix); len(name) > n {
+		name = name[:n]
+	}
+	return strings.TrimRight(name, "-.") + hookDrySuffix
+}
+
+// mappingValue is the value of the last pair of the map node n with the
+// key key, or nil.
+func mappingValue(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	var v *yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+			v = n.Content[i+1]
+		}
+	}
+	return v
+}
+
+// renamedObject is the object of the stream doc (one object, as
+// onlyObjects gives it) with the name name, as YAML: each map keeps the
+// last pair of a key that it holds more than once (lastKeyWins), as
+// kubectl reads it. ok is false when doc does not hold exactly one object,
+// or when the object has no metadata map with a name that is a string (the
+// bash twin reads the object as JSON: name: 123 is a number there).
+func renamedObject(doc, name string) (string, bool) {
+	dec := yaml.NewDecoder(strings.NewReader(doc))
+	var obj *yaml.Node
+	for {
+		var node yaml.Node
+		if err := dec.Decode(&node); err != nil {
+			if !errors.Is(err, io.EOF) {
+				return "", false
+			}
+			break
+		}
+		root := &node
+		if root.Kind == yaml.DocumentNode && len(root.Content) == 1 {
+			root = root.Content[0]
+		}
+		if root.Kind != yaml.MappingNode || root.ShortTag() != "!!map" {
+			continue
+		}
+		if obj != nil {
+			return "", false
+		}
+		obj = lastKeyWins(root)
+	}
+	n := mappingValue(mappingValue(obj, "metadata"), "name")
+	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
+		return "", false
+	}
+	n.Value, n.Tag, n.Style = name, "!!str", yaml.DoubleQuotedStyle
+	var b bytes.Buffer
+	enc := yaml.NewEncoder(&b)
+	enc.SetIndent(2)
+	if enc.Encode(obj) != nil || enc.Close() != nil {
+		return "", false
+	}
+	return b.String(), true
+}
+
+var (
+	// dryCRDRe and dryNamespaceRe are the errors of a dry run for an
+	// object whose CRD or namespace does not exist yet: the dry run creates
+	// nothing, so it cannot see a CRD or a Namespace that the apply
+	// creates. dryWebhookRe: a webhook that is not ready; the apply waits
+	// for it and tries again (raceRe).
+	dryCRDRe       = regexp.MustCompile(`ensure CRDs are installed first|no matches for kind|resource mapping not found`)
+	dryNamespaceRe = regexp.MustCompile(`namespaces "[^"]*" not found`)
+	dryWebhookRe   = regexp.MustCompile(`failed calling webhook`)
+)
+
+// manifestCreates reports whether the stream holds a
+// CustomResourceDefinition (crd) or a Namespace (ns), the kind in any
+// case (bash: bootstrap::_dry_kinds).
+func manifestCreates(stream string) (crd, ns bool) {
+	dec := yaml.NewDecoder(strings.NewReader(stream))
+	for {
+		var node yaml.Node
+		if dec.Decode(&node) != nil {
+			return crd, ns
+		}
+		m, isObject, err := decodeObject(&node)
+		if err != nil || !isObject {
+			continue
+		}
+		group, kind := apiGroup(stringField(m, "apiVersion")), asciiLower(stringField(m, "kind"))
+		crd = crd || (group == "apiextensions.k8s.io" && kind == "customresourcedefinition")
+		ns = ns || (group == "" && kind == "namespace")
+	}
+}
+
+// dryRunExcused reports whether the stderr of a server dry run of the
+// other objects of an entry (other) has only errors that the apply
+// handles: a webhook that is not ready, an immutable or a terminating
+// object (kapply.ImmutableRe, kapply.TerminatingRe: the heal), a missing
+// CRD when the entry holds a CRD, and a missing namespace when the entry
+// holds a Namespace. Each line is such an error, a warning or empty, and
+// one line is such an error (onlyErrors; bash: bootstrap::_csa_race_only).
+func dryRunExcused(other, stderr string) bool {
+	res := []*regexp.Regexp{dryWebhookRe, kapply.ImmutableRe, kapply.TerminatingRe}
+	crd, ns := manifestCreates(other)
+	if crd {
+		res = append(res, dryCRDRe)
+	}
+	if ns {
+		res = append(res, dryNamespaceRe)
+	}
+	return onlyErrors(stderr, res...)
+}
+
+// hookDryRunFailed prints the [error] line of a dry run that failed. lo
+// does not print the kubectl message (it can quote a value of the
+// manifest), unless LO_SHOW_SENSITIVE_OUTPUT=1 (kapply.ShowSensitive):
+// then a [warn] line and the message come before the line.
+func hookDryRunFailed(stderr io.Writer, line, msg string) {
+	if !kapply.ShowSensitive() {
+		ui.ErrorTo(stderr, "%s. lo does not show the kubectl message: it can quote a value of the manifest. To see it, run again with %s=1", line, kapply.ShowSensitiveEnv)
+		return
+	}
+	ui.WarnTo(stderr, "bootstrap: %s", kapply.ShowSensitiveText("the kubectl message of the dry run"))
+	if msg = strings.TrimRight(msg, "\n"); msg != "" {
+		fmt.Fprintln(stderr, msg)
+	}
+	ui.ErrorTo(stderr, "%s", line)
+}
+
+// hookDryRun is the server dry run before the first delete (bash:
+// bootstrap::_hooks_dry_run). The apply after the deletes creates each
+// deleted hook again and applies the other objects of the entry: the dry
+// run checks both before lo deletes a copy. All calls run with KUBERC=off
+// and --kubeconfig <kc>:
+//
+//  1. The other objects (t.manifest without the hooks of dels): apply
+//     --server-side --force-conflicts --dry-run=server -f -, as the apply
+//     sends them. When it fails with only errors that the apply handles
+//     (dryRunExcused), lo prints a [warn] line and goes on.
+//  2. Each hook of dels, under the name hookDryName (the same namespace):
+//     create --dry-run=server -f -. The real step is a create, not an
+//     update of the live copy, and the live copy has the name of the hook.
+//
+// ok is false when a dry run fails (a cancel too): lo printed the [error]
+// line (none for a cancel), and deletes nothing. The dry run cannot see a
+// check that depends on the old copy being gone (a quota that counts it),
+// or on the name (an object with the temporary name makes it fail).
+func (e *Engine) hookDryRun(ctx context.Context, t hookTarget, dels []hookDelete) bool {
+	labels := make([]string, 0, len(dels))
+	for _, d := range dels {
+		labels = append(labels, d.label)
+	}
+	other, err := withoutObjects(t.manifest, labels)
+	if err != nil {
+		ui.ErrorTo(t.stderr, "bootstrap: %s: cannot take the Helm hooks out of the manifest", t.entry)
+		return false
+	}
+	if strings.TrimSpace(other) != "" {
+		var errOut strings.Builder
+		err := e.Runner.Run(ctx, execx.Cmd{
+			Name:   "kubectl",
+			Args:   []string{"--kubeconfig", t.kubeconfig, "apply", "--server-side", "--force-conflicts", "--dry-run=server", "-f", "-"},
+			Env:    []string{execx.KubeRCOff},
+			Stdin:  strings.NewReader(other),
+			Stdout: io.Discard, Stderr: &errOut,
+		})
+		if ctx.Err() != nil {
+			return false
+		}
+		switch {
+		case err == nil:
+		case dryRunExcused(other, errOut.String()):
+			ui.WarnTo(t.stderr, "bootstrap: %s: the server dry run of the other objects of the entry found a missing CRD or namespace that the entry creates, a webhook that is not ready, or an immutable or terminating object: the apply handles these, so lo goes on", t.entry)
+		default:
+			hookDryRunFailed(t.stderr, fmt.Sprintf("bootstrap: %s: the server dry run of the other objects of the entry failed (kubectl apply exited %d), so lo deletes no live copy of a Helm hook and does not apply the entry", t.entry, hookExitCode(err)), errOut.String())
+			return false
+		}
+	}
+	for _, d := range dels {
+		doc, err := onlyObjects(t.manifest, []string{d.label})
+		obj, ok := "", err == nil
+		if ok {
+			obj, ok = renamedObject(doc, hookDryName(d.copy.name))
+		}
+		if !ok {
+			ui.ErrorTo(t.stderr, "bootstrap: %s: Helm hook %s: lo cannot build the dry run of a new copy, so it deletes no live copy and does not apply the entry", t.entry, d.copy.object())
+			return false
+		}
+		var errOut strings.Builder
+		err = e.Runner.Run(ctx, execx.Cmd{
+			Name:   "kubectl",
+			Args:   []string{"--kubeconfig", t.kubeconfig, "create", "--dry-run=server", "-f", "-"},
+			Env:    []string{execx.KubeRCOff},
+			Stdin:  strings.NewReader(obj),
+			Stdout: io.Discard, Stderr: &errOut,
+		})
+		if ctx.Err() != nil {
+			return false
+		}
+		if err != nil {
+			hookDryRunFailed(t.stderr, fmt.Sprintf("bootstrap: %s: Helm hook %s: the server dry run of a new copy failed (kubectl create exited %d), so lo deletes no live copy and does not apply the entry", t.entry, d.copy.object(), hookExitCode(err)), errOut.String())
+			return false
+		}
+	}
+	return true
 }
 
 // hookExitCode is the exit code of a kubectl call that failed: 127 when it
