@@ -23,7 +23,6 @@ import (
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/kapply"
-	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/ui"
 	"github.com/kernpilot/lok8s/internal/yqsem"
 	"gopkg.in/yaml.v3"
@@ -103,7 +102,7 @@ type Engine struct {
 	// submodulesSeen is the state of the submodules that Preflight found
 	// (nil when no Preflight ran, or it found no entry). apply checks them
 	// again, and prints no line again for the same state.
-	submodulesSeen *submodules.Result
+	submodulesSeen *checkState
 }
 
 func (e *Engine) stdout() io.Writer {
@@ -498,11 +497,12 @@ func (e *Engine) loadNodes(stderr io.Writer, domain, kind string, entries []stri
 			if e.Options.DryRun {
 				resolveAsset = assets.Peek
 			}
-			dir, _, err := resolveAsset(e.Paths, rel)
+			dir, origin, err := resolveAsset(e.Paths, rel)
 			if err != nil {
 				return nil, e.errorf("bootstrap: %v", err)
 			}
 			parsed.Dir = dir
+			parsed.Embedded = origin == assets.OriginEmbedded
 		}
 		if !fsutil.DirExists(parsed.Dir) {
 			return nil, e.errorf("bootstrap: addon not found: %s (resolved to %s)", entry, parsed.Dir)

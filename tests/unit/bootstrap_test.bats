@@ -4052,7 +4052,9 @@ _apply_at_the_boundary() {
 # two initialised submodules: lib (at another commit) and apps/lib2 (a
 # changed and an untracked file). A git first on PATH answers the calls of
 # the check (the HEAD of each submodule is its pin) and logs each call to
-# GIT_CALLS. The cluster spec has the driver kind <kind> and the entries.
+# GIT_CALLS. The command of a rev-parse --show-superproject-working-tree
+# call is "superproject": with no answer file, no checkout holds the
+# directory. The cluster spec has the driver kind <kind> and the entries.
 _submodules_project() {
   local kind="${1}" h d e entries=""
   shift
@@ -4071,12 +4073,14 @@ _submodules_project() {
   printf '%s\0' "1 .M N... 100644 100644 100644 ${h} ${h} values.yaml" > "${GITOUT}/lib2.status"
   printf '%s\0' "new.yaml" > "${GITOUT}/lib2.others"
   # The argv: -c core.fsmonitor=false -C <dir> --git-dir=<x> --work-tree=<y> <command> ...
-  # The checkout other and its submodule vendor/lib are for the test of
-  # another checkout.
+  # The checkout other and its submodule vendor/lib are for the tests of
+  # another checkout; the checkouts q, and clusters/app with its submodule
+  # vendor/lib, for the test of a linked domain folder.
   printf '%s\n' '#!/usr/bin/env bash' \
     'printf "%s\n" "$*" >> "${GIT_CALLS}"' \
-    'case "${4}" in */other/vendor/lib) f=otherlib ;; */other) f=other ;; */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
+    'case "${4}" in */other/vendor/lib) f=otherlib ;; */other) f=other ;; */clusters/app/vendor/lib) f=applib ;; */clusters/app) f=app ;; */q) f=q ;; */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
     'c="${7}"; [[ "${7} ${8:-}" != "ls-files --others" ]] || c=others' \
+    '[[ "${7} ${8:-}" != "rev-parse --show-superproject-working-tree" ]] || c=superproject' \
     '[[ ! -f "${GITOUT}/${f}.${c}" ]] || cat "${GITOUT}/${f}.${c}"' > "${BATS_TEST_TMPDIR}/stubbin/git"
   chmod +x "${BATS_TEST_TMPDIR}/stubbin/git"
   export PATH="${BATS_TEST_TMPDIR}/stubbin:${PATH}"
@@ -4119,7 +4123,8 @@ FULL_CHECK=12
 # there; here a repository in the project directory that is not a
 # submodule). A ./ or ../ entry resolves there, so the preflight and the
 # apply read that checkout too, and the command to check out the pinned
-# commits names its top. The Go twin is
+# commits names its top. The check first asks git once for the checkout
+# that holds the other checkout (none). The Go twin is
 # TestTheCheckReadsTheCheckoutOfTheFolderOfTheDomain.
 @test "bootstrap::preflight and bootstrap::apply: the check reads the checkout of the folder of the domain" {
   _submodules_project KubeOne testcni
@@ -4148,7 +4153,7 @@ FULL_CHECK=12
     assert_output "${want}"
     [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
     run _git_calls
-    assert_output "$(( FULL_CHECK + 2 + 5 ))"
+    assert_output "$(( FULL_CHECK + 1 + 2 + 5 ))"
   done
 }
 
@@ -4177,8 +4182,212 @@ FULL_CHECK=12
     assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '$(cd -P "${other}" && pwd -P)' submodule update --init --recursive"
     [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
     run _git_calls
-    assert_output "$(( FULL_CHECK + 2 + 5 ))"
+    assert_output "$(( FULL_CHECK + 1 + 2 + 5 ))"
   done
+}
+
+# _other_checkout: the checkout other in the project directory (a repository
+# that is not a submodule) with an initialised submodule vendor/lib at
+# another commit than the pin. The stub answers that other holds
+# vendor/lib, and that no checkout holds other.
+_other_checkout() {
+  OTHER="${PATH_BASE}/other"
+  mkdir -p "${OTHER}/.git" "${OTHER}/vendor/lib"
+  OTHER="$(cd -P "${OTHER}" && pwd -P)"
+  printf 'gitdir: x\n' > "${OTHER}/vendor/lib/.git"
+  printf '%s\0' "H 160000 $(printf 'a%.0s' {1..40}) 0"$'\t'"vendor/lib" > "${GITOUT}/other.ls-files"
+  printf '%s\n' "$(printf 'b%.0s' {1..40})" > "${GITOUT}/otherlib.rev-parse"
+  printf '%s\n' "${OTHER}" > "${GITOUT}/otherlib.superproject"
+}
+
+# _refuses_other_lib <calls>: the preflight stops on vendor/lib of other,
+# names the top of other, and runs <calls> git calls.
+_refuses_other_lib() {
+  : > "${GIT_CALLS}"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_failure 1
+  assert_line --index 0 "[error] bootstrap: submodule other/vendor/lib: not at the pinned commit"
+  assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${OTHER}' submodule update --init --recursive"
+  run _git_calls
+  assert_output "${1}"
+}
+
+# The render reads more than the folder of an entry: kustomize opens a new
+# root at each folder in resources (anywhere, also in a submodule of
+# another checkout), and helm reads valueFiles with no load restrictor. The
+# check reads the outermost checkout that holds each such path: the way up
+# from vendor/lib (a checkout of its own) gives other. The same references
+# into the checkout of the project add no read. The Go twin is
+# TestTheCheckReadsTheCheckoutOfEachPathThatAnEntryReads.
+@test "bootstrap::preflight: the check reads the checkout of each path that an entry reads" {
+  _submodules_project KubeOne ./app
+  _submodules_pinned
+  _other_checkout
+  mkdir -p "${PATH_CLUSTERS}/test.lok8s.dev/app"
+  printf 'resources:\n- ../../../other/vendor/lib\n' > "${PATH_CLUSTERS}/test.lok8s.dev/app/kustomization.yaml"
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  printf 'a: 1\n' > "${OTHER}/vendor/lib/values.yaml"
+  _submodules_project KubeOne "testcni: {valueFiles: [\"${OTHER}/vendor/lib/values.yaml\"]}"
+  _submodules_pinned
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  : > "${GIT_CALLS}"
+  run _apply_at_the_boundary "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_failure 1
+  assert_line --index 0 "[error] bootstrap: submodule other/vendor/lib: not at the pinned commit"
+  [ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]
+  # The submodule lib of the project is a checkout of its own: the way up
+  # from it stops at the checkout of the project (one call), which the
+  # check reads once.
+  mkdir -p "${PATH_BASE}/values"
+  printf 'a: 1\n' > "${PATH_BASE}/values/x.yaml"
+  printf 'resources:\n- ../../../lib\n' > "${PATH_CLUSTERS}/test.lok8s.dev/app/kustomization.yaml"
+  _submodules_project KubeOne ./app "testcni: {valueFiles: [\"${PATH_BASE}/values/x.yaml\"]}"
+  _submodules_pinned
+  printf '%s\n' "$(cd -P "${PATH_BASE}" && pwd -P)" > "${GITOUT}/lib.superproject"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  assert_output ""
+  run _git_calls
+  assert_output "$(( FULL_CHECK + 1 ))"
+}
+
+# A framework addon under PATH_LOK8S is a folder that the render reads: a
+# local addon that is a link into a submodule of another checkout counts.
+# The bash render has no temporary copy of an addon of the binary, so the
+# check reads each addon. The Go twin is
+# TestTheCheckSkipsOnlyTheTemporaryCopyOfAFrameworkAddon.
+@test "bootstrap::preflight: the check reads the checkout of a local addon that is a link" {
+  _submodules_project KubeOne myaddon
+  _submodules_pinned
+  _other_checkout
+  mkdir -p "${OTHER}/vendor/lib/addon"
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: myaddon\n' \
+    > "${OTHER}/vendor/lib/addon/chart.yaml"
+  ln -s "${OTHER}/vendor/lib/addon" "${PATH_LOK8S}/addons/myaddon"
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+}
+
+# The folder of the domain is a link (clusters/test.lok8s.dev to
+# q/domains/test.lok8s.dev). kustomize cleans a path lexically before it
+# resolves links, so the entry ../app is clusters/app, the folder next to
+# the link, not q/domains/app. The check reads the checkout of
+# clusters/app. The Go twin is
+# TestAnEntryUpFromALinkedDomainFolderIsTheFolderNextToTheLink.
+@test "bootstrap::preflight: an entry up from a linked domain folder is the folder next to the link" {
+  local q="${PATH_BASE}/q" app="${PATH_CLUSTERS}/app" top
+  rm -rf "${PATH_CLUSTERS}/test.lok8s.dev"
+  mkdir -p "${q}/.git" "${q}/domains/test.lok8s.dev" "${q}/domains/app" "${app}/.git" "${app}/vendor/lib"
+  ln -s "${q}/domains/test.lok8s.dev" "${PATH_CLUSTERS}/test.lok8s.dev"
+  printf 'resources: []\n' > "${q}/domains/app/kustomization.yaml"
+  printf 'resources: []\n' > "${app}/kustomization.yaml"
+  printf 'gitdir: x\n' > "${app}/vendor/lib/.git"
+  _submodules_project KubeOne ../app
+  _submodules_pinned
+  printf '%s\0' "H 160000 $(printf 'a%.0s' {1..40}) 0"$'\t'"vendor/lib" > "${GITOUT}/app.ls-files"
+  printf '%s\n' "$(printf 'b%.0s' {1..40})" > "${GITOUT}/applib.rev-parse"
+  top="$(cd -P "${app}" && pwd -P)"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_failure 1
+  assert_line --index 0 "[error] bootstrap: submodule clusters/app/vendor/lib: not at the pinned commit"
+  assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${top}' submodule update --init --recursive"
+  run _git_calls
+  assert_output "$(( FULL_CHECK + 1 + 1 + 2 + 2 + 5 ))"
+}
+
+# _real_git: the real git with no user or system configuration, a fixed
+# author, and none of the variables that point git at another repository.
+# The project directory becomes a git checkout with no commit (its own
+# files never count).
+_real_git() {
+  command -v git > /dev/null || skip "git is not installed"
+  _skip_in_checkout "${PATH_BASE}"
+  export HOME="${BATS_TEST_TMPDIR}/home" XDG_CONFIG_HOME="${BATS_TEST_TMPDIR}/home"
+  mkdir -p "${HOME}"
+  export GIT_CONFIG_GLOBAL="${HOME}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  : > "${GIT_CONFIG_GLOBAL}"
+  export GIT_AUTHOR_NAME="lo test" GIT_AUTHOR_EMAIL=test@example.com
+  export GIT_COMMITTER_NAME="lo test" GIT_COMMITTER_EMAIL=test@example.com
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+    GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS \
+    GIT_CEILING_DIRECTORIES "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
+  GIT_LOG="${BATS_TEST_TMPDIR}/git-setup.log"
+  git -C "${PATH_BASE}" init -q -b main 2>> "${GIT_LOG}"
+}
+
+# _spec_file <file> <entry>: a cluster spec of the driver kind KubeOne with
+# the one entry.
+_spec_file() {
+  mkdir -p "$(dirname "${1}")"
+  printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: e2e-test\nspec:\n  provider:\n    name: hetzner\n  bootstrap:\n  - %s\n' \
+    "${2}" > "${1}"
+}
+
+# _other_with_a_submodule: OTHER, a git checkout in the project directory
+# (not a submodule of the project) with one initialised submodule, lib, at
+# its pin. The source of lib holds the folder of an entry (app), a
+# PATH_LOK8S with the addon myaddon (lok8s), and the folder of a domain with
+# its spec (domains/test.lok8s.dev, the entry testcni).
+_other_with_a_submodule() {
+  local src
+  src="$(cd -P "${PATH_BASE}" && pwd -P)/w/src" OTHER="$(cd -P "${PATH_BASE}" && pwd -P)/w/other"
+  mkdir -p "${src}/app" "${src}/lok8s/addons/myaddon" "${OTHER}"
+  printf 'resources: []\n' > "${src}/app/kustomization.yaml"
+  printf 'resources: []\n' > "${src}/lok8s/addons/myaddon/kustomization.yaml"
+  _spec_file "${src}/domains/test.lok8s.dev/cluster.lok8s.yaml" testcni
+  git -C "${src}" init -q -b main 2>> "${GIT_LOG}"
+  git -C "${src}" add . 2>> "${GIT_LOG}"
+  git -C "${src}" commit -q -m src 2>> "${GIT_LOG}"
+  git -C "${OTHER}" init -q -b main 2>> "${GIT_LOG}"
+  git -C "${OTHER}" -c protocol.file.allow=always submodule add -q "${src}" lib 2>> "${GIT_LOG}"
+  git -C "${OTHER}" commit -q -m other 2>> "${GIT_LOG}"
+}
+
+# _preflight_refuses_lib_of_other: the preflight passes while lib is at
+# its pin, and stops after a new commit in lib, with the command for the
+# top of OTHER: the pin of lib is in the index of OTHER, so the check goes
+# up from the checkout of lib to OTHER.
+_preflight_refuses_lib_of_other() {
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  assert_output ""
+  printf 'new\n' > "${OTHER}/lib/next.yaml"
+  git -C "${OTHER}/lib" add next.yaml
+  git -C "${OTHER}/lib" commit -q -m next
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_failure 1
+  assert_line --index 0 "[error] bootstrap: submodule w/other/lib: not at the pinned commit"
+  assert_line --index 1 "[error] bootstrap: to check out the pinned commits, run: git -C '${OTHER}' submodule update --init --recursive"
+}
+
+# A path in an initialised submodule of another checkout: the folder of an
+# entry, an addon under PATH_LOK8S, and the folder of the domain (a link).
+# The Go twin is
+# TestThePreflightReadsTheCheckoutThatHoldsASubmoduleWithTheRealGit.
+# bats test_tags=real-git
+@test "bootstrap::preflight reads the checkout that holds the folder of an entry in a submodule, with the real git" {
+  _real_git
+  _other_with_a_submodule
+  _spec_file "${CLUSTER_YAML}" ../../w/other/lib/app
+  _preflight_refuses_lib_of_other
+}
+
+# bats test_tags=real-git
+@test "bootstrap::preflight reads the checkout that holds an addon under PATH_LOK8S in a submodule, with the real git" {
+  _real_git
+  _other_with_a_submodule
+  PATH_LOK8S="${OTHER}/lib/lok8s"
+  _spec_file "${CLUSTER_YAML}" myaddon
+  _preflight_refuses_lib_of_other
+}
+
+# bats test_tags=real-git
+@test "bootstrap::preflight reads the checkout that holds a linked domain folder in a submodule, with the real git" {
+  _real_git
+  _other_with_a_submodule
+  rm -rf "${PATH_CLUSTERS}/test.lok8s.dev"
+  ln -s "${OTHER}/lib/domains/test.lok8s.dev" "${PATH_CLUSTERS}/test.lok8s.dev"
+  _preflight_refuses_lib_of_other
 }
 
 # A refusal of a dry run is the dry run's error rc 2: never 0 ("unchanged")

@@ -91,8 +91,10 @@ text_is() {
 # four GIT_*_PATHSPECS variables, after "pathspecs="), then prints the
 # fields that git_answer set for its directory and command, or fails as
 # git_fail set. The command of an ls-files --others call is "others", or
-# "gitignores" with the pathspec of the .gitignore files. A rev-parse call
-# with no answer prints STUB_HEAD (H, the pin of link).
+# "gitignores" with the pathspec of the .gitignore files. The command of a
+# rev-parse --show-superproject-working-tree call is "superproject": with no
+# answer it prints nothing (no checkout holds the directory). A rev-parse
+# call with no answer prints STUB_HEAD (H, the pin of link).
 stub_git() {
   mkdir -p "${STUB_BIN}" "${STUB_OUT}"
   export STUB_HEAD="${H}"
@@ -113,6 +115,7 @@ while (( $# > 0 )); do
 done
 [[ "${sub}" != ls-files || " $* " != *" --others "* ]] || sub=others
 [[ "${sub}" != others || "${@: -1}" != ':(glob)**/.gitignore' ]] || sub=gitignores
+[[ "${sub}" != rev-parse || " $* " != *" --show-superproject-working-tree "* ]] || sub=superproject
 key="${dir//\//_}.${sub}"
 for f in "${STUB_OUT}/${key}" "${STUB_OUT}/all"; do
   if [[ -f "${f}.rc" ]]; then
@@ -146,6 +149,13 @@ git_answer() {
 git_head() {
   mkdir -p "${STUB_OUT}"
   printf '%s\n' "${2}" > "${STUB_OUT}/${1//\//_}.rev-parse"
+}
+
+# git_super <dir> <super>: what the stub prints for rev-parse
+# --show-superproject-working-tree in <dir>: <super> and a line feed.
+git_super() {
+  mkdir -p "${STUB_OUT}"
+  printf '%s\n' "${2}" > "${STUB_OUT}/${1//\//_}.superproject"
 }
 
 # git_fail <rc> <stderr> [<dir> <command>]: the stub exits <rc> after it
@@ -299,7 +309,7 @@ off_is() {
   git_fail 128 $'fatal: not a git repository\n' "${p}" status
   submodules::check "${proj}"
   [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: not a git repository" ]]
-  [[ "${_SUBMODULES_DIR}" == "${p}" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+  [[ "${_SUBMODULES_DIR}" == "${p}" && "${_SUBMODULES_GIT_DIR}" == "${p}" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
   run cat "${GIT_CALLS}"
   assert_line --index 0 --partial "-c core.fsmonitor=false -C ${p} --git-dir=${p}/.git --work-tree=${p} status "
   [[ "${#lines[@]}" -eq 1 ]]
@@ -332,8 +342,9 @@ no_git() {
   for d in "${nomod}" "${moddir}" "${withmod}"; do
     PATH="${NOGIT}" submodules::check "${d}"
     [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" \
-       && "${_SUBMODULES_DIR}" == "$(cd -P "${d}" && pwd -P)" && ${#_SUBMODULES_OFF[@]} -eq 0 ]] || {
-      echo "${d} and no git: checked=${_SUBMODULES_CHECKED} rc=${_SUBMODULES_GIT_RC} dir=${_SUBMODULES_DIR} off=${_SUBMODULES_OFF[*]}"
+       && "${_SUBMODULES_DIR}" == "$(cd -P "${d}" && pwd -P)" && "${_SUBMODULES_GIT_DIR}" == "${_SUBMODULES_DIR}" \
+       && ${#_SUBMODULES_OFF[@]} -eq 0 ]] || {
+      echo "${d} and no git: checked=${_SUBMODULES_CHECKED} rc=${_SUBMODULES_GIT_RC} dir=${_SUBMODULES_DIR} git dir=${_SUBMODULES_GIT_DIR} off=${_SUBMODULES_OFF[*]}"
       return 1
     }
   done
@@ -412,7 +423,8 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
 # checkout of each such directory once, after the checkout of the project,
 # with each path relative to the project directory. A directory in a
 # checkout that the check read already and a directory that is gone add no
-# read.
+# read. Before the reads, the check asks git once for the checkout that
+# holds each other checkout (none here).
 @test "submodules::check reads the checkout of each other directory once" {
   local proj="${BATS_TEST_TMPDIR}/proj" other="${BATS_TEST_TMPDIR}/other" p o
   checkout_dir "${proj}"
@@ -430,11 +442,14 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   off_is "lib|not at the pinned commit" "../other/vendor/lib|untracked files"
   [[ "${_SUBMODULES_OFF_PATHS[*]}" == "lib ../other/vendor/lib" && "${_SUBMODULES_TOPS[*]}" == "${p} ${o}" ]]
   run wc -l < "${GIT_CALLS}"
-  assert_output 14
+  assert_output 15
+  run grep -c -F -e "-C ${o} --git-dir=${o}/.git --work-tree=${o} rev-parse --show-superproject-working-tree " "${GIT_CALLS}"
+  assert_output 1
   git_fail 128 $'fatal: x\n' "${o}" status
   submodules::check "${proj}" "${other}"
   [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: x" ]]
-  [[ "${_SUBMODULES_DIR}" == "${p}" && ${#_SUBMODULES_OFF[@]} -eq 0 && ${#_SUBMODULES_OFF_PATHS[@]} -eq 0 && ${#_SUBMODULES_TOPS[@]} -eq 0 ]]
+  [[ "${_SUBMODULES_DIR}" == "${p}" && "${_SUBMODULES_GIT_DIR}" == "${o}" ]]
+  [[ ${#_SUBMODULES_OFF[@]} -eq 0 && ${#_SUBMODULES_OFF_PATHS[@]} -eq 0 && ${#_SUBMODULES_TOPS[@]} -eq 0 ]]
 }
 
 # A directory in no checkout adds no read, and a project in no checkout
@@ -465,7 +480,9 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
 # domain is in a submodule of the checkout of the project, or the project
 # is in a submodule of the checkout of the domain. Each submodule gets one
 # line, and the state of a submodule as a submodule of its parent counts
-# (its own untracked files): the read of the parent gives it.
+# (its own untracked files): the read of the parent gives it. The way up
+# from the submodule stops at the checkout of the project, which the check
+# reads once.
 @test "submodules::check lists a submodule of two checkouts once" {
   local proj="${BATS_TEST_TMPDIR}/proj" p
   checkout_dir "${proj}"
@@ -477,12 +494,56 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   git_answer "${p}/lib" status "$(moved nested)"
   git_answer "${p}/lib" ls-files "$(link nested)"
   git_answer "${p}/lib" others new.yaml
+  git_super "${p}/lib" "${p}"
   submodules::check "${proj}" "${proj}/lib"
   off_is "lib|untracked files" "lib/nested|not at the pinned commit"
   [[ "${_SUBMODULES_TOPS[*]}" == "${p}" ]]
+  run wc -l < "${GIT_CALLS}"
+  assert_output 13
   submodules::check "${proj}/lib" "${proj}"
   off_is "nested|not at the pinned commit" ".|untracked files"
   [[ "${_SUBMODULES_DIR}" == "${p}/lib" && "${_SUBMODULES_TOPS[*]}" == "${p}/lib ${p}" ]]
+}
+
+# A checkout that is a submodule of another checkout gets its pin from that
+# other checkout. The check goes up from the checkout of a path (git
+# rev-parse --show-superproject-working-tree, once for each level) to the
+# outermost checkout that holds it, and reads that one. An answer that is
+# not a folder above stops the way up, and a failed call on the way up is a
+# failed check.
+@test "submodules::check goes up to the outermost checkout that holds a path" {
+  local proj="${BATS_TEST_TMPDIR}/proj" outer="${BATS_TEST_TMPDIR}/outer" p o
+  checkout_dir "${proj}"
+  checkout_dir "${outer}"
+  initialised "${outer}" lib
+  initialised "${outer}" lib/nested
+  mkdir -p "${outer}/lib/nested/app" "${outer}/lib/app"
+  p="$(cd -P "${proj}" && pwd -P)" o="$(cd -P "${outer}" && pwd -P)"
+  stub_git
+  git_super "${o}/lib/nested" "${o}/lib"
+  git_super "${o}/lib" "${o}"
+  git_answer "${o}" status "$(moved lib)"
+  git_answer "${o}" ls-files "$(link lib)"
+  git_answer "${o}/lib" ls-files "$(link nested)"
+  submodules::check "${proj}" "${outer}/lib/nested/app"
+  off_is "../outer/lib|not at the pinned commit"
+  [[ "${_SUBMODULES_DIR}" == "${p}" && "${_SUBMODULES_TOPS[*]}" == "${o}" ]]
+  run wc -l < "${GIT_CALLS}"
+  assert_output 17
+  run head -n 3 "${GIT_CALLS}"
+  assert_line --index 0 --partial "-C ${o}/lib/nested --git-dir=${o}/lib/nested/.git --work-tree=${o}/lib/nested rev-parse --show-superproject-working-tree "
+  assert_line --index 1 --partial "-C ${o}/lib --git-dir=${o}/lib/.git --work-tree=${o}/lib rev-parse --show-superproject-working-tree "
+  assert_line --index 2 --partial "-C ${o} --git-dir=${o}/.git --work-tree=${o} rev-parse --show-superproject-working-tree "
+  # ${o}/li is not a folder above ${o}/lib: the check reads lib itself.
+  git_super "${o}/lib" "${o}/li"
+  git_answer "${o}/lib" status "$(moved nested)"
+  submodules::check "${proj}" "${outer}/lib/app"
+  off_is "../outer/lib/nested|not at the pinned commit"
+  [[ "${_SUBMODULES_TOPS[*]}" == "${o}/lib" ]]
+  git_fail 128 $'fatal: x\n' "${o}/lib" superproject
+  submodules::check "${proj}" "${outer}/lib/app"
+  [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: x" ]]
+  [[ "${_SUBMODULES_GIT_DIR}" == "${o}/lib" && ${#_SUBMODULES_OFF[@]} -eq 0 && ${#_SUBMODULES_TOPS[@]} -eq 0 ]]
 }
 
 @test "submodules::_from_project gives the path relative to the project directory" {
@@ -617,23 +678,41 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   [[ "${_SUBMODULES_OFF_PATHS[0]}" == $'a\nb' ]]
 }
 
-@test "submodules::check gives the exit code and the first stderr line of a failed git" {
-  local proj="${BATS_TEST_TMPDIR}/proj"
+@test "submodules::check gives the exit code, the first stderr line and the directory of a failed git" {
+  local proj="${BATS_TEST_TMPDIR}/proj" p
   checkout_dir "${proj}"
+  p="$(cd -P "${proj}" && pwd -P)"
   stub_git
   git_fail 128 $'fatal: not a git repository\e]0;x\a\nhint: more\n'
   submodules::check "${proj}"
   [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 128 && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
-  [[ "${_SUBMODULES_GIT_ERR}" == "fatal: not a git repository]0;x" ]]
+  [[ "${_SUBMODULES_GIT_ERR}" == "fatal: not a git repository]0;x" && "${_SUBMODULES_GIT_DIR}" == "${p}" ]]
   git_fail 1 ""
   submodules::check "${proj}"
-  [[ "${_SUBMODULES_GIT_RC}" == 1 && -z "${_SUBMODULES_GIT_ERR}" ]]
+  [[ "${_SUBMODULES_GIT_RC}" == 1 && -z "${_SUBMODULES_GIT_ERR}" && "${_SUBMODULES_GIT_DIR}" == "${p}" ]]
   git_fail 126 "env: 'git': Permission denied"
   submodules::check "${proj}"
-  [[ "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" ]]
+  [[ "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" && "${_SUBMODULES_GIT_DIR}" == "${p}" ]]
   git_fail 127 "env: 'git': No such file or directory"
   submodules::check "${proj}"
-  [[ "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" ]]
+  [[ "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" && "${_SUBMODULES_GIT_DIR}" == "${p}" ]]
+  rm -f "${STUB_OUT}/all.rc"
+  submodules::check "${proj}"
+  [[ "${_SUBMODULES_GIT_RC}" == 0 && -z "${_SUBMODULES_GIT_DIR}" ]]
+}
+
+# The text of a failed git call names the directory where it ran, with each
+# control character as ? and each ' as '\'' (the quote of the shell).
+@test "submodules::git_failure names the exit code, the directory and the stderr line" {
+  _SUBMODULES_GIT_RC=128 _SUBMODULES_GIT_DIR=/p _SUBMODULES_GIT_ERR="fatal: x"
+  run submodules::git_failure
+  assert_output "git exited 128 in '/p': fatal: x"
+  _SUBMODULES_GIT_RC=127 _SUBMODULES_GIT_DIR=$'/a\'b\nc' _SUBMODULES_GIT_ERR=""
+  run submodules::git_failure
+  assert_output "git exited 127 in '/a'\\''b?c'"
+  _SUBMODULES_GIT_RC=1 _SUBMODULES_GIT_DIR="" _SUBMODULES_GIT_ERR="lo cannot make a temporary directory"
+  run submodules::git_failure
+  assert_output "git exited 1: lo cannot make a temporary directory"
 }
 
 @test "submodules::check gives 127 when git is not found" {
@@ -645,6 +724,7 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   done
   PATH="${nogit}" submodules::check "${proj}"
   [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+  [[ "${_SUBMODULES_GIT_DIR}" == "$(cd -P "${proj}" && pwd -P)" ]]
 }
 
 @test "submodules::check gives no submodule when a git call in a submodule fails" {
@@ -658,7 +738,7 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   git_answer "${p}" ls-files "$(link lib)" "$(link other)"
   git_fail 128 $'fatal: bad index\n' "${p}/lib" ls-files
   submodules::check "${proj}"
-  [[ "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: bad index" ]]
+  [[ "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: bad index" && "${_SUBMODULES_GIT_DIR}" == "${p}/lib" ]]
   [[ ${#_SUBMODULES_OFF[@]} -eq 0 && ${#_SUBMODULES_OFF_PATHS[@]} -eq 0 ]]
   run wc -l < "${GIT_CALLS}"
   assert_output 5
@@ -704,7 +784,7 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   git_fail 128 $'fatal: ambiguous argument \'HEAD\'\n' "${p}/lib" rev-parse
   submodules::check "${proj}"
   [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: ambiguous argument 'HEAD'" ]]
-  [[ ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+  [[ "${_SUBMODULES_GIT_DIR}" == "${p}/lib" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
 }
 
 # The untracked files of a submodule come from the two ls-files --others
@@ -730,6 +810,7 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
     git_fail 128 $'fatal: x\n' "${p}/lib" "${call}"
     submodules::check "${proj}"
     [[ "${_SUBMODULES_GIT_RC}" == 128 && "${_SUBMODULES_GIT_ERR}" == "fatal: x" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+    [[ "${_SUBMODULES_GIT_DIR}" == "${p}/lib" ]]
   done
 }
 
@@ -1286,6 +1367,46 @@ conflict_fixture() {
   [[ "${_SUBMODULES_TOPS[*]}" == "${other}" ]]
 }
 
+# A path in an initialised submodule of another checkout: the pin of the
+# submodule is in the index of that other checkout. The check reads the
+# outermost checkout that holds the path, also for a path in a submodule of
+# a submodule: a read of the submodule alone finds nothing.
+# bats test_tags=real-git
+@test "the check reads the outermost checkout that holds a path in a submodule, with the real git" {
+  hermetic_git
+  local other
+  mkdir -p "${BATS_TEST_TMPDIR}/b"
+  make_fixture "${BATS_TEST_TMPDIR}/b"
+  other="${PROJ}"
+  make_fixture
+  mkdir -p "${other}/lib/app"
+  submodules::check "${PROJ}" "${other}/lib/app"
+  off_is
+  commit_in "${other}/lib" next.yaml
+  submodules::check "${PROJ}" "${other}/lib/app"
+  off_is "../b/proj/lib|not at the pinned commit"
+  [[ "${_SUBMODULES_TOPS[*]}" == "${other}" ]]
+  submodules::check "${PROJ}" "${other}/lib/lib.yaml"
+  off_is "../b/proj/lib|not at the pinned commit"
+  [[ "${_SUBMODULES_TOPS[*]}" == "${other}" ]]
+}
+
+# bats test_tags=real-git
+@test "the check reads the outermost checkout that holds a path in a nested submodule, with the real git" {
+  hermetic_git
+  local other
+  make_nested_fixture
+  other="${PROJ}"
+  mkdir -p "${BATS_TEST_TMPDIR}/m" "${other}/lib/nested/app"
+  make_fixture "${BATS_TEST_TMPDIR}/m"
+  submodules::check "${PROJ}" "${other}/lib/nested/app"
+  off_is
+  commit_in "${other}/lib/nested" next.yaml
+  submodules::check "${PROJ}" "${other}/lib/nested/app"
+  off_is "../../proj/lib/nested|not at the pinned commit"
+  [[ "${_SUBMODULES_TOPS[*]}" == "${other}" ]]
+}
+
 # A project in an initialised submodule: the first .git entry up from the
 # project is the one of that submodule. When the run also reads the
 # checkout that holds it (the folder of the domain is there), the check
@@ -1445,9 +1566,9 @@ replace_head() {
 
 # stub_check <checked> <git-rc> <git-err> <item>...: a submodules::check that
 # sets these results ("<path><TAB><states>" items, the project _STUB_DIR or
-# /p, and the tops of the checkouts: the array _STUB_TOPS, or /p when there
-# are items) and runs nothing. It writes its arguments to CHECK_ARGS, one
-# on each line.
+# /p, the directory of the failed git call _STUB_GIT_DIR or none, and the
+# tops of the checkouts: the array _STUB_TOPS, or /p when there are items)
+# and runs nothing. It writes its arguments to CHECK_ARGS, one on each line.
 stub_check() {
   _STUB_CHECKED="${1}" _STUB_RC="${2}" _STUB_ERR="${3}"
   shift 3
@@ -1457,6 +1578,7 @@ stub_check() {
     local _o
     printf '%s\n' "$@" > "${CHECK_ARGS}"
     _SUBMODULES_CHECKED="${_STUB_CHECKED}" _SUBMODULES_GIT_RC="${_STUB_RC}" _SUBMODULES_GIT_ERR="${_STUB_ERR}"
+    _SUBMODULES_GIT_DIR="${_STUB_GIT_DIR-}"
     _SUBMODULES_DIR="${_STUB_DIR:-/p}" _SUBMODULES_OFF=("${_STUB_OFF[@]+"${_STUB_OFF[@]}"}") _SUBMODULES_OFF_PATHS=()
     _SUBMODULES_TOPS=()
     (( ${#_STUB_OFF[@]} == 0 )) || _SUBMODULES_TOPS=("${_STUB_TOPS[@]-/p}")
@@ -1470,7 +1592,7 @@ stub_check() {
 # step for a staged gitlink.
 @test "bootstrap::_check_submodules stops a cluster that is not a kind cluster" {
   stub_check 1 0 "" "lib"$'\t'"not at the pinned commit" "apps/lib2"$'\t'"uncommitted changes, untracked files"
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_failure 1
   assert_output "[error] bootstrap: submodule lib: not at the pinned commit
 [error] bootstrap: submodule apps/lib2: uncommitted changes, untracked files
@@ -1485,7 +1607,7 @@ stub_check() {
 @test "bootstrap::_check_submodules prints one command for the top of each checkout" {
   local -a _STUB_TOPS=(/p "/o/it's"$'\n'"x")
   stub_check 1 0 "" "lib"$'\t'"not at the pinned commit" "../o/lib"$'\t'"untracked files"
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_failure 1
   assert_line --index 2 "[error] bootstrap: to check out the pinned commits, run: git -C '/p' submodule update --init --recursive"
   assert_line --index 3 "[error] bootstrap: to check out the pinned commits, run: git -C '/o/it'\\''s?x' submodule update --init --recursive"
@@ -1494,25 +1616,99 @@ stub_check() {
 }
 
 # The check reads the checkout of the project directory (PATH_BASE) and the
-# checkout of each directory that the caller gives: the folder of the
-# domain, then the folder of each entry.
-@test "bootstrap::_check_submodules checks the project directory and each directory that it gets" {
-  local PATH_BASE=/base
+# checkout of each path that the caller gives: the folder of the domain,
+# then the inputs of each entry (its folder, then its valueFiles).
+@test "bootstrap::_check_submodules checks the project directory, the folder of the domain and the inputs of each entry" {
+  local PATH_BASE=/base d="${BATS_TEST_TMPDIR}/d" e
+  mkdir -p "${d}/one" "${d}/two"
+  e="$(cd -P "${d}" && pwd -P)"
   stub_check 1 0 ""
-  bootstrap::_check_submodules kubeone "" "/c/a b" /e/one
+  bootstrap::_check_submodules kubeone "" "/c/a b" ./one "${d}/one" "" ./two "${d}/two" $'/v/a.yaml\n/v/b.yaml'
   run cat "${CHECK_ARGS}"
   assert_output "/base
 /c/a b
-/e/one"
-  bootstrap::_check_submodules kubeone ""
+${e}/one
+${e}/two
+/v/a.yaml
+/v/b.yaml"
+  bootstrap::_check_submodules kubeone "" /c/d
   run cat "${CHECK_ARGS}"
-  assert_output "/base"
+  assert_output "/base
+/c/d"
+}
+
+# The walk follows the references of the kustomizations of an entry (the
+# folders of resources open new roots, anywhere), its plugin configs (a
+# ChartRenderer with a local chart, its valueFiles and the file://
+# dependencies of the chart), the chart home of helmCharts, and the files of
+# the entry folder that lo reads itself. A URL and a path that is not on
+# disk add nothing.
+@test "bootstrap::_check_submodules checks each path that the kustomizations of an entry reach" {
+  local PATH_BASE=/base d="${BATS_TEST_TMPDIR}/w" r
+  mkdir -p "${d}/p/app" "${d}/p/base" "${d}/q/vendor/lib" "${d}/q/chart" "${d}/q/dep"
+  r="$(cd -P "${d}" && pwd -P)"
+  printf 'resources:\n- ../base\n- svc.yaml\n- https://example.com/remote\n- gone\ngenerators:\n- chart.yaml\nhelmGlobals:\n  chartHome: ../charts\nhelmCharts:\n- name: x\n' \
+    > "${d}/p/app/kustomization.yaml"
+  printf 'resources:\n- ../../q/vendor/lib\n' > "${d}/p/base/kustomization.yaml"
+  printf 'kind: ConfigMap\n' > "${d}/p/app/svc.yaml"
+  printf 'kind: ChartRenderer\nchart: ../../q/chart\nvalueFiles:\n- values.extra.yaml\n- /abs/v.yaml\n- https://example.com/v.yaml\n' \
+    > "${d}/p/app/chart.yaml"
+  printf 'a: 1\n' > "${d}/p/app/values.extra.yaml"
+  printf 'dependencies:\n- name: dep\n  repository: file://../dep\n- name: remote\n  repository: https://example.com/charts\n' \
+    > "${d}/q/chart/Chart.yaml"
+  stub_check 1 0 ""
+  bootstrap::_check_submodules kubeone "" /c/d ./app "${r}/p/app" /v/a.yaml
+  run cat "${CHECK_ARGS}"
+  assert_output "/base
+/c/d
+${r}/p/app
+${r}/p/base
+${r}/q/vendor/lib
+${r}/p/app/svc.yaml
+${r}/p/app/chart.yaml
+${r}/q/chart
+${r}/q/dep
+${r}/p/app/values.extra.yaml
+/abs/v.yaml
+${r}/p/charts
+${r}/p/app/chart.yaml
+${r}/p/app/values.yaml
+${r}/p/app/values.extra.yaml
+/v/a.yaml"
+}
+
+# A file of an entry that the walk cannot parse stops the run as a failed
+# git does: lo does not pass what it could not read. The check does not run.
+@test "bootstrap::_check_submodules stops when the walk cannot parse a file of an entry, and a kind cluster or the flag only warns" {
+  local d="${BATS_TEST_TMPDIR}/d" e why
+  mkdir -p "${d}/app"
+  e="$(cd -P "${d}" && pwd -P)"
+  stub_check 1 0 ""
+  printf 'resources:\n  a: b\n' > "${d}/app/kustomization.yaml"
+  why="the entry './app' reads '${e}/app/kustomization.yaml', and lo cannot parse its field resources"
+  run bootstrap::_check_submodules kubeone "" /c/d ./app "${d}/app" ""
+  assert_failure 1
+  assert_output "[error] bootstrap: lo cannot check the submodules (${why}), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+  [[ ! -e "${CHECK_ARGS}" ]]
+  run bootstrap::_check_submodules lo "" /c/d ./app "${d}/app" ""
+  assert_success
+  assert_output "[warn] bootstrap: lo cannot check the submodules (${why})"
+  local bootstrap_allow_unpinned=1
+  run bootstrap::_check_submodules kubeone "" /c/d ./app "${d}/app" ""
+  assert_success
+  assert_output "[warn] bootstrap: lo cannot check the submodules (${why})"
+  bootstrap_allow_unpinned=0
+  printf 'resources: [\n' > "${d}/app/kustomization.yaml"
+  run bootstrap::_check_submodules kubeone "" /c/d ./app "${d}/app" ""
+  assert_failure 1
+  assert_output --partial "(the entry './app' reads '${e}/app/kustomization.yaml', and lo cannot parse it), so it stops"
+  [[ ! -e "${CHECK_ARGS}" ]]
 }
 
 @test "bootstrap::_check_submodules warns with --allow-unpinned-submodules" {
   stub_check 1 0 "" "lib"$'\t'"not at the pinned commit"
   local bootstrap_allow_unpinned=1
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_success
   assert_output "[warn] bootstrap: submodule lib: not at the pinned commit
 [warn] bootstrap: lo renders these submodules as they are on disk (--allow-unpinned-submodules)"
@@ -1522,37 +1718,41 @@ stub_check() {
   stub_check 1 0 "" "lib"$'\t'"untracked files"
   local want="[warn] bootstrap: submodule lib: untracked files
 [warn] bootstrap: lo renders these submodules as they are on disk (a kind cluster)"
-  run bootstrap::_check_submodules lo ""
+  run bootstrap::_check_submodules lo "" /c/d
   assert_success
   assert_output "${want}"
   local bootstrap_allow_unpinned=1
-  run bootstrap::_check_submodules lo ""
+  run bootstrap::_check_submodules lo "" /c/d
   assert_success
   assert_output "${want}"
 }
 
+# The text names the directory where the git call ran: the top of a
+# checkout or of a submodule.
 @test "bootstrap::_check_submodules stops on a failed git, and a kind cluster or the flag only warns" {
+  local _STUB_GIT_DIR=/o/lib
+  local why="git exited 128 in '/o/lib': fatal: bad config line 1 in file .git/config"
   stub_check 1 128 "fatal: bad config line 1 in file .git/config"
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_failure 1
-  assert_output "[error] bootstrap: lo cannot check the submodules (git exited 128: fatal: bad config line 1 in file .git/config), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
-  run bootstrap::_check_submodules lo ""
+  assert_output "[error] bootstrap: lo cannot check the submodules (${why}), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+  run bootstrap::_check_submodules lo "" /c/d
   assert_success
-  assert_output "[warn] bootstrap: lo cannot check the submodules (git exited 128: fatal: bad config line 1 in file .git/config)"
+  assert_output "[warn] bootstrap: lo cannot check the submodules (${why})"
   local bootstrap_allow_unpinned=1
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_success
-  assert_output "[warn] bootstrap: lo cannot check the submodules (git exited 128: fatal: bad config line 1 in file .git/config)"
+  assert_output "[warn] bootstrap: lo cannot check the submodules (${why})"
   stub_check 1 127 ""
   bootstrap_allow_unpinned=0
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_failure 1
-  assert_output --partial "(git exited 127), so it stops"
+  assert_output --partial "(git exited 127 in '/o/lib'), so it stops"
 }
 
 @test "bootstrap::_check_submodules prints nothing when nothing is off" {
   stub_check 1 0 ""
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_success
   assert_output ""
 }
@@ -1561,10 +1761,10 @@ stub_check() {
 # that is not a kind cluster, and none on a kind cluster.
 @test "bootstrap::_check_submodules warns once for a project outside a git checkout" {
   stub_check 0 0 ""
-  run bootstrap::_check_submodules kubeone ""
+  run bootstrap::_check_submodules kubeone "" /c/d
   assert_success
   assert_output "[warn] bootstrap: the project is not in a git checkout, so lo has no submodule pins to check"
-  run bootstrap::_check_submodules lo ""
+  run bootstrap::_check_submodules lo "" /c/d
   assert_success
   assert_output ""
 }
@@ -1575,18 +1775,18 @@ stub_check() {
 @test "bootstrap::_check_submodules prints no line again for the state that the preflight found" {
   local seen bootstrap_allow_unpinned=1
   stub_check 1 0 "" "lib"$'\t'"not at the pinned commit"
-  bootstrap::_check_submodules kubeone "" > /dev/null 2>&1
+  bootstrap::_check_submodules kubeone "" /c/d > /dev/null 2>&1
   seen="${_BS_SUBMODULES_STATE}"
   [[ -n "${seen}" ]]
-  run bootstrap::_check_submodules kubeone "${seen}"
+  run bootstrap::_check_submodules kubeone "${seen}" /c/d
   assert_success
   assert_output ""
   stub_check 1 0 "" "lib"$'\t'"not at the pinned commit, uncommitted changes"
-  run bootstrap::_check_submodules kubeone "${seen}"
+  run bootstrap::_check_submodules kubeone "${seen}" /c/d
   assert_success
   assert_line --index 0 "[warn] bootstrap: submodule lib: not at the pinned commit, uncommitted changes"
   bootstrap_allow_unpinned=0
-  run bootstrap::_check_submodules kubeone "${seen}"
+  run bootstrap::_check_submodules kubeone "${seen}" /c/d
   assert_failure 1
   assert_line --index 0 "[error] bootstrap: submodule lib: not at the pinned commit, uncommitted changes"
 }
@@ -1595,7 +1795,7 @@ stub_check() {
 # bootstrap::_check_submodules gives for these results to STATES.
 state_of() {
   stub_check "$@"
-  bootstrap::_check_submodules lo "" > /dev/null 2>&1
+  bootstrap::_check_submodules lo "" /c/d > /dev/null 2>&1
   STATES+=("${_BS_SUBMODULES_STATE}")
 }
 
@@ -1607,6 +1807,7 @@ state_of() {
   state_of 1 1 ""
   state_of 1 1 "x"
   _STUB_DIR=/q state_of 1 0 ""
+  _STUB_GIT_DIR=/q state_of 1 1 "x"
   state_of 1 0 "" "lib"$'\t'"not at the pinned commit"
   state_of 1 0 "" "lib"$'\t'"untracked files"
   state_of 1 0 "" "lib2"$'\t'"not at the pinned commit"
@@ -1616,6 +1817,14 @@ state_of() {
   state_of 1 0 "" "lib"$'\t'"not at the pinned commit"
   _STUB_TOPS=(/p /q)
   state_of 1 0 "" "lib"$'\t'"not at the pinned commit"
+  # A walk that cannot parse a file of an entry: the state names the
+  # reason, and the check does not run.
+  mkdir -p "${BATS_TEST_TMPDIR}/bad"
+  printf 'resources:\n  a: b\n' > "${BATS_TEST_TMPDIR}/bad/kustomization.yaml"
+  stub_check 1 0 ""
+  bootstrap::_check_submodules lo "" /c/d ./bad "${BATS_TEST_TMPDIR}/bad" "" > /dev/null 2>&1
+  [[ "${_BS_SUBMODULES_STATE}" == "unread "* ]]
+  STATES+=("${_BS_SUBMODULES_STATE}")
   for (( i = 0; i < ${#STATES[@]}; i++ )); do
     [[ -n "${STATES[i]}" ]] || { echo "state ${i} is empty"; return 1; }
     for (( j = i + 1; j < ${#STATES[@]}; j++ )); do
@@ -1638,10 +1847,14 @@ state_of() {
   run build::_warn_submodules
   assert_success
   assert_output "[warn] lo build: lo cannot check the submodules (git exited 128: fatal: not a git repository)"
+  local _STUB_GIT_DIR=/p
+  run build::_warn_submodules
+  assert_success
+  assert_output "[warn] lo build: lo cannot check the submodules (git exited 128 in '/p': fatal: not a git repository)"
   stub_check 1 128 ""
   run build::_warn_submodules
   assert_success
-  assert_output "[warn] lo build: lo cannot check the submodules (git exited 128)"
+  assert_output "[warn] lo build: lo cannot check the submodules (git exited 128 in '/p')"
   stub_check 1 0 ""
   run build::_warn_submodules
   assert_success

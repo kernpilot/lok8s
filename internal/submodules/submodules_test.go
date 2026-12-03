@@ -208,6 +208,7 @@ func TestResultEqualComparesEachField(t *testing.T) {
 		"Dir":      {Checked: true, Dir: "/q", Off: base.Off, Tops: tops},
 		"GitRC":    {Checked: true, Dir: "/p", GitRC: 128, Off: base.Off, Tops: tops},
 		"GitErr":   {Checked: true, Dir: "/p", GitErr: "x", Off: base.Off, Tops: tops},
+		"GitDir":   {Checked: true, Dir: "/p", GitDir: "/p", Off: base.Off, Tops: tops},
 		"a state":  {Checked: true, Dir: "/p", Off: []Off{{Path: "lib", Moved: true, Untracked: true}}, Tops: tops},
 		"a path":   {Checked: true, Dir: "/p", Off: []Off{{Path: "lib2", Moved: true}}, Tops: tops},
 		"Off":      {Checked: true, Dir: "/p", Tops: tops},
@@ -217,6 +218,23 @@ func TestResultEqualComparesEachField(t *testing.T) {
 	} {
 		if base.Equal(other) || other.Equal(base) {
 			t.Errorf("a result with another %s is Equal", name)
+		}
+	}
+}
+
+func TestGitFailureNamesTheExitCodeTheDirectoryAndTheLineThatAreSet(t *testing.T) {
+	for _, tc := range []struct {
+		res  Result
+		want string
+	}{
+		{Result{GitRC: 127}, "git exited 127"},
+		{Result{GitRC: 128, GitErr: "fatal: x"}, "git exited 128: fatal: x"},
+		{Result{GitRC: 127, GitDir: "/q/lib"}, "git exited 127 in '/q/lib'"},
+		{Result{GitRC: 128, GitErr: "fatal: x", GitDir: "/q/lib"}, "git exited 128 in '/q/lib': fatal: x"},
+		{Result{GitRC: 1, GitDir: "/q/it's\nhere"}, `git exited 1 in '/q/it'\''s?here'`},
+	} {
+		if got := tc.res.GitFailure(); got != tc.want {
+			t.Errorf("GitFailure(%+v) = %q, want %q", tc.res, got, tc.want)
 		}
 	}
 }
@@ -231,15 +249,17 @@ func (e exitErr) ExitCode() int { return int(e) }
 type fakeRepo struct {
 	status, ls, others, gitignores []string // the fields of each call
 	head                           string   // the HEAD that rev-parse prints ("" gives h, the pin of link)
-	fail                           string   // "status", "ls-files", "others", "gitignores" or "rev-parse": that call fails
+	super                          string   // the checkout that holds the repository ("" when none holds it)
+	fail                           string   // "status", "ls-files", "others", "gitignores", "rev-parse" or "superproject": that call fails
 	err                            error    // the error of the failed call
 	stderr                         string   // the stderr of the failed call
 }
 
 // fakeGit answers the git calls of each repository from repos (the key is
 // the directory after -C) and records each call. An ls-files --others call
-// is "others", or "gitignores" with the pathspec of the .gitignore files.
-// With missing set, each call fails as a git that is not found.
+// is "others", or "gitignores" with the pathspec of the .gitignore files. A
+// rev-parse --show-superproject-working-tree call is "superproject". With
+// missing set, each call fails as a git that is not found.
 type fakeGit struct {
 	repos   map[string]fakeRepo
 	calls   []execx.Cmd
@@ -261,6 +281,9 @@ func (g *fakeGit) Run(_ context.Context, c execx.Cmd) error {
 			sub = "gitignores"
 		}
 	}
+	if sub == "rev-parse" && len(c.Args) > 7 && c.Args[7] == "--show-superproject-working-tree" {
+		sub = "superproject"
+	}
 	if repo.fail == sub {
 		if c.Stderr != nil {
 			_, _ = io.WriteString(c.Stderr, repo.stderr)
@@ -279,6 +302,10 @@ func (g *fakeGit) Run(_ context.Context, c execx.Cmd) error {
 		out = nul(repo.gitignores...)
 	case "rev-parse":
 		out = cmp.Or(repo.head, h) + "\n"
+	case "superproject":
+		if repo.super != "" {
+			out = repo.super + "\n"
+		}
 	default:
 		return errors.New("unexpected git call")
 	}
@@ -380,7 +407,7 @@ func TestCheckRunsGitAtADotGitLinkWhoseTargetIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &fakeGit{repos: map[string]fakeRepo{dir: {fail: "status", err: exitErr(128), stderr: "fatal: not a git repository\n"}}}
-	if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: not a git repository"}); !reflect.DeepEqual(got, want) {
+	if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: not a git repository", GitDir: dir}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
 	if len(g.calls) != 1 || !slices.Equal(g.calls[0].Args[:6], bound(dir, dir)) {
@@ -420,7 +447,7 @@ func TestCheckRunsGitWithoutAGitmodulesFile(t *testing.T) {
 	} {
 		t.Run(name+" and no git give a failed check", func(t *testing.T) {
 			g := &fakeGit{missing: true}
-			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 127}); !reflect.DeepEqual(got, want) || len(g.calls) != 1 {
+			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 127, GitDir: dir}); !reflect.DeepEqual(got, want) || len(g.calls) != 1 {
 				t.Errorf("Check = %+v with %d git calls, want %+v after one call", got, len(g.calls), want)
 			}
 		})
@@ -570,8 +597,8 @@ func TestCheckReadsTheCheckoutOfEachOtherDirectoryOnce(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
-	if len(g.calls) != 2+5+2+5 {
-		t.Errorf("got %d git calls, want 14 (each checkout and each submodule once): %+v", len(g.calls), g.calls)
+	if len(g.calls) != 2+5+1+2+5 {
+		t.Errorf("got %d git calls, want 15 (each checkout and each submodule once, and one call for the checkout that holds the other one): %+v", len(g.calls), g.calls)
 	}
 	t.Run("a project in no checkout", func(t *testing.T) {
 		g := &fakeGit{repos: g.repos}
@@ -586,7 +613,7 @@ func TestCheckReadsTheCheckoutOfEachOtherDirectoryOnce(t *testing.T) {
 	})
 	t.Run("a failed git in the second checkout gives no submodule", func(t *testing.T) {
 		repos := map[string]fakeRepo{proj: g.repos[proj], other: {fail: "status", err: exitErr(128), stderr: "fatal: x\n"}}
-		want := Result{Checked: true, Dir: proj, GitRC: 128, GitErr: "fatal: x"}
+		want := Result{Checked: true, Dir: proj, GitRC: 128, GitErr: "fatal: x", GitDir: other}
 		if got := Check(t.Context(), &fakeGit{repos: repos}, proj, other); !reflect.DeepEqual(got, want) {
 			t.Errorf("Check = %+v, want %+v", got, want)
 		}
@@ -605,8 +632,8 @@ func TestCheckListsASubmoduleOfTwoCheckoutsOnce(t *testing.T) {
 	lib := filepath.Join(proj, "lib")
 	g := &fakeGit{repos: map[string]fakeRepo{
 		proj:                         {ls: []string{link("lib")}},
-		lib:                          {status: []string{moved("nested")}, ls: []string{link("nested")}, others: []string{"new.yaml"}},
-		filepath.Join(lib, "nested"): {},
+		lib:                          {super: proj, status: []string{moved("nested")}, ls: []string{link("nested")}, others: []string{"new.yaml"}},
+		filepath.Join(lib, "nested"): {super: lib},
 	}}
 	t.Run("the folder of the domain in a submodule", func(t *testing.T) {
 		want := Result{Checked: true, Dir: proj, Off: []Off{{Path: "lib", Untracked: true}, {Path: "lib/nested", Moved: true}}, Tops: []string{proj}}
@@ -617,6 +644,89 @@ func TestCheckListsASubmoduleOfTwoCheckoutsOnce(t *testing.T) {
 	t.Run("the project in a submodule", func(t *testing.T) {
 		want := Result{Checked: true, Dir: lib, Off: []Off{{Path: "nested", Moved: true}, {Path: ".", Untracked: true}}, Tops: []string{lib, proj}}
 		if got := Check(t.Context(), g, lib, proj); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
+}
+
+// A path in a submodule of another checkout gets the pin of the submodule
+// from the checkout that holds it: the check asks git for the checkout that
+// holds the submodule, once for each level, and reads the outermost one. The
+// way up stops at the checkout of the project, and at an answer that is not
+// a folder above the checkout.
+func TestCheckGoesUpToTheOutermostCheckoutThatHoldsAPath(t *testing.T) {
+	proj := checkout(t)
+	outer := checkout(t)
+	initialised(t, outer, "vendor/lib")
+	initialised(t, outer, "vendor/lib/nested")
+	lib := filepath.Join(outer, "vendor", "lib")
+	nested := filepath.Join(lib, "nested")
+	app := filepath.Join(nested, "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repos := func(change func(map[string]fakeRepo)) map[string]fakeRepo {
+		r := map[string]fakeRepo{
+			outer:  {ls: []string{link("vendor/lib")}},
+			lib:    {super: outer, ls: []string{link("nested")}},
+			nested: {super: lib, head: strings.Repeat("b", 40)},
+		}
+		if change != nil {
+			change(r)
+		}
+		return r
+	}
+	rel, err := filepath.Rel(proj, nested)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := func(dir string) []string {
+		return append(bound(dir, dir), "rev-parse", "--show-superproject-working-tree")
+	}
+	t.Run("the outermost checkout", func(t *testing.T) {
+		g := &fakeGit{repos: repos(nil)}
+		want := Result{Checked: true, Dir: proj, Off: []Off{{Path: rel, Moved: true}}, Tops: []string{outer}}
+		if got := Check(t.Context(), g, proj, app); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+		if len(g.calls) != 3+2+2+5+5 {
+			t.Fatalf("got %d git calls, want 17: %+v", len(g.calls), g.calls)
+		}
+		for i, dir := range []string{nested, lib, outer} {
+			if !slices.Equal(g.calls[i].Args, up(dir)) {
+				t.Errorf("call %d = %q, want %q", i, g.calls[i].Args, up(dir))
+			}
+		}
+	})
+	t.Run("the way up stops at the checkout of the project", func(t *testing.T) {
+		g := &fakeGit{repos: repos(func(r map[string]fakeRepo) {
+			r[outer] = fakeRepo{super: filepath.Dir(outer), ls: []string{link("vendor/lib")}}
+		})}
+		want := Result{Checked: true, Dir: outer, Off: []Off{{Path: "vendor/lib/nested", Moved: true}}, Tops: []string{outer}}
+		if got := Check(t.Context(), g, outer, app); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+		for _, c := range g.calls {
+			if slices.Equal(c.Args, up(outer)) {
+				t.Errorf("the check asked for the checkout that holds the project: %q", c.Args)
+			}
+		}
+	})
+	t.Run("an answer that is not a folder above stops the way up", func(t *testing.T) {
+		g := &fakeGit{repos: repos(func(r map[string]fakeRepo) {
+			r[lib] = fakeRepo{super: proj, ls: []string{link("nested")}}
+		})}
+		want := Result{Checked: true, Dir: proj, Off: []Off{{Path: rel, Moved: true}}, Tops: []string{lib}}
+		if got := Check(t.Context(), g, proj, app); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
+	t.Run("a failed call on the way up is a failed check", func(t *testing.T) {
+		g := &fakeGit{repos: repos(func(r map[string]fakeRepo) {
+			r[lib] = fakeRepo{fail: "superproject", err: exitErr(128), stderr: "fatal: x\n"}
+		})}
+		want := Result{Checked: true, Dir: proj, GitRC: 128, GitErr: "fatal: x", GitDir: lib}
+		if got := Check(t.Context(), g, proj, app); !reflect.DeepEqual(got, want) {
 			t.Errorf("Check = %+v, want %+v", got, want)
 		}
 	})
@@ -755,7 +865,7 @@ func TestCheckGivesTheExitCodeAndTheFirstStderrLineOfAFailedGit(t *testing.T) {
 			g := &fakeGit{repos: map[string]fakeRepo{
 				dir: {status: []string{moved("lib")}, fail: "status", err: tc.err, stderr: tc.stderr},
 			}}
-			want := Result{Checked: true, Dir: dir, GitRC: tc.rc, GitErr: tc.errLine}
+			want := Result{Checked: true, Dir: dir, GitRC: tc.rc, GitErr: tc.errLine, GitDir: dir}
 			if got := Check(t.Context(), g, dir); !reflect.DeepEqual(got, want) {
 				t.Errorf("Check = %+v, want %+v (no submodule read from a failed git)", got, want)
 			}
@@ -771,7 +881,7 @@ func TestCheckGivesNoSubmoduleWhenAGitCallInASubmoduleFails(t *testing.T) {
 		dir:                       {status: []string{moved("lib")}, ls: []string{link("lib"), link("other")}},
 		filepath.Join(dir, "lib"): {fail: "ls-files", err: exitErr(128), stderr: "fatal: bad index\n"},
 	}}
-	want := Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: bad index"}
+	want := Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: bad index", GitDir: filepath.Join(dir, "lib")}
 	if got := Check(t.Context(), g, dir); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
@@ -825,7 +935,7 @@ func TestCheckComparesTheHeadOfEachSubmoduleWithThePinOfTheIndex(t *testing.T) {
 			dir:                       {ls: []string{link("lib")}},
 			filepath.Join(dir, "lib"): {fail: "rev-parse", err: exitErr(128), stderr: "fatal: ambiguous argument 'HEAD'\n"},
 		}}
-		if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: ambiguous argument 'HEAD'"}); !reflect.DeepEqual(got, want) {
+		if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: ambiguous argument 'HEAD'", GitDir: filepath.Join(dir, "lib")}); !reflect.DeepEqual(got, want) {
 			t.Errorf("Check = %+v, want %+v", got, want)
 		}
 	})
@@ -868,7 +978,7 @@ func TestCheckReadsTheUntrackedFilesOfASubmoduleFromLsFiles(t *testing.T) {
 				dir:                       {ls: []string{link("lib")}},
 				filepath.Join(dir, "lib"): {fail: call, err: exitErr(128), stderr: "fatal: x\n"},
 			}}
-			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: x"}); !reflect.DeepEqual(got, want) {
+			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 128, GitErr: "fatal: x", GitDir: filepath.Join(dir, "lib")}); !reflect.DeepEqual(got, want) {
 				t.Errorf("Check = %+v, want %+v", got, want)
 			}
 		})
@@ -1705,7 +1815,55 @@ func TestCheckFailsWhenGitIsNotFoundInACheckoutWithNoGitmodulesFile(t *testing.T
 	empty := t.TempDir()
 	t.Setenv("PATH", empty)
 	got := Check(t.Context(), execx.NewRunner(&config.Paths{Base: f.proj, Bin: filepath.Join(empty, "bin")}), f.proj)
-	if want := (Result{Checked: true, Dir: f.proj, GitRC: 127}); !reflect.DeepEqual(got, want) {
+	if want := (Result{Checked: true, Dir: f.proj, GitRC: 127, GitDir: f.proj}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+}
+
+// A path that the run reads can be in an initialised submodule of another
+// checkout. The pin of that submodule is in the checkout that holds it, so
+// the check goes up to the outermost checkout and reads that one: a
+// submodule that is not at its pinned commit counts, also one nested in
+// another submodule. Each case first shows that the check of the checkout of
+// the path alone finds nothing.
+func TestCheckReadsTheOutermostCheckoutOfAPathInASubmoduleWithTheRealGit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		nested bool
+	}{
+		{"a submodule of another checkout", false},
+		{"a submodule nested in a submodule of another checkout", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hermeticGit(t)
+			main := newFixture(t)
+			var other fixture
+			if tc.nested {
+				other = newNestedFixture(t)
+			} else {
+				other = newFixture(t)
+			}
+			sub := filepath.Join(other.proj, "lib")
+			file := filepath.Join(sub, "lib.yaml")
+			if tc.nested {
+				sub = filepath.Join(sub, "nested")
+				file = filepath.Join(sub, "nested.yaml")
+			}
+			commitIn(t, sub, "next.yaml")
+			r := execx.NewRunner(&config.Paths{Base: main.proj, Bin: filepath.Join(t.TempDir(), "bin")})
+			if got, want := Check(t.Context(), r, sub), checked(t, sub); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the submodule alone: Check = %+v, want %+v", got, want)
+			}
+			rel, err := filepath.Rel(main.proj, sub)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{sub, file} {
+				got := Check(t.Context(), r, main.proj, path)
+				if want := checkedIn(t, main.proj, other.proj, Off{Path: rel, Moved: true}); !reflect.DeepEqual(got, want) {
+					t.Errorf("Check(%s) = %+v, want %+v", path, got, want)
+				}
+			}
+		})
 	}
 }

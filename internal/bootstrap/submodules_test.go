@@ -6,11 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
+	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -31,11 +32,13 @@ type gitStub struct {
 
 // stubRepo is the output of the git calls in one repository: the fields of
 // the status call, of the ls-files --stage call and of the two ls-files
-// --others calls (the same fields for both), and the HEAD that rev-parse
-// prints ("" gives fakeOID, the pin of gitlink).
+// --others calls (the same fields for both), the HEAD that rev-parse prints
+// ("" gives fakeOID, the pin of gitlink), and the checkout that holds the
+// repository as a submodule (rev-parse --show-superproject-working-tree;
+// "" when none holds it).
 type stubRepo struct {
 	status, ls, others []string
-	head               string
+	head, super        string
 }
 
 func (g *gitStub) Run(ctx context.Context, c execx.Cmd) error {
@@ -56,6 +59,11 @@ func (g *gitStub) Run(ctx context.Context, c execx.Cmd) error {
 	repo := g.repos[c.Args[3]]
 	var fields []string
 	switch {
+	case c.Args[6] == "rev-parse" && len(c.Args) > 7 && c.Args[7] == "--show-superproject-working-tree":
+		if repo.super != "" {
+			fmt.Fprintln(c.Stdout, repo.super)
+		}
+		return nil
 	case c.Args[6] == "rev-parse":
 		head := repo.head
 		if head == "" {
@@ -245,12 +253,13 @@ func TestSubmodulesOffStopADryRunWithItsErrorCode(t *testing.T) {
 }
 
 // A git that fails stops the run in the same way: it cannot show that the
-// submodules are at their pins. The line names the first line of the
-// stderr of git.
+// submodules are at their pins. The line names the checkout where git
+// failed and the first line of the stderr of git.
 func TestAFailedGitStopsTheRunUnlessItMayRenderAsOnDisk(t *testing.T) {
 	gitErr := "fatal: bad config line 1 in file .git/config\nmore\n"
-	stopText := "[error] bootstrap: lo cannot check the submodules (git exited 128: fatal: bad config line 1 in file .git/config), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
-	warnText := "[warn] bootstrap: lo cannot check the submodules (git exited 128: fatal: bad config line 1 in file .git/config)\n"
+	why := func(base string) string {
+		return "git exited 128 in '" + base + "': fatal: bad config line 1 in file .git/config"
+	}
 	for _, tc := range []struct {
 		name   string
 		dryRun bool
@@ -264,6 +273,7 @@ func TestAFailedGitStopsTheRunUnlessItMayRenderAsOnDisk(t *testing.T) {
 			if err == nil || errors.Is(err, ErrDryRunDiffers) || driver.ExitCode(err) != tc.rc {
 				t.Fatalf("err = %v (rc %d), want rc %d", err, driver.ExitCode(err), tc.rc)
 			}
+			stopText := "[error] bootstrap: lo cannot check the submodules (" + why(fx.base) + "), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
 			if !strings.HasSuffix(stderrOf(fx.e), stopText) || strings.Contains(stderrOf(fx.e), "submodule lib") {
 				t.Errorf("stderr:\n%s\nwant it to end with:\n%s(and no line from the output of a failed git)", stderrOf(fx.e), stopText)
 			}
@@ -284,6 +294,7 @@ func TestAFailedGitStopsTheRunUnlessItMayRenderAsOnDisk(t *testing.T) {
 			if err := fx.e.Apply(t.Context(), "test.lok8s.dev", fx.spec, fx.kc); err != nil {
 				t.Fatalf("Apply: %v", err)
 			}
+			warnText := "[warn] bootstrap: lo cannot check the submodules (" + why(fx.base) + ")\n"
 			if !strings.Contains(stderrOf(fx.e), warnText) || strings.Contains(stderrOf(fx.e), "[error]") {
 				t.Errorf("stderr:\n%s\nwant the line %q and no [error]", stderrOf(fx.e), warnText)
 			}
@@ -306,7 +317,7 @@ func TestAGitThatIsNotFoundStopsTheRunAlsoWithNoGitmodulesFile(t *testing.T) {
 	if err == nil || driver.ExitCode(err) != 1 {
 		t.Fatalf("err = %v (rc %d), want rc 1", err, driver.ExitCode(err))
 	}
-	want := "[error] bootstrap: lo cannot check the submodules (git exited 127), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
+	want := "[error] bootstrap: lo cannot check the submodules (git exited 127 in '" + fx.base + "'), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
 	if !strings.HasSuffix(stderrOf(fx.e), want) {
 		t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
 	}
@@ -429,9 +440,10 @@ func TestTheCheckReadsTheCheckoutOfTheFolderOfTheDomain(t *testing.T) {
 			if want := "[error] bootstrap: submodule " + rel + ": not at the pinned commit\n" + refusal(1, other); !strings.HasSuffix(stderrOf(fx.e), want) {
 				t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
 			}
-			// The check of the project, then two calls in the other checkout
-			// and five in vendor/lib.
-			assertNothingRendered(t, fx.g, fullCheck+2+5)
+			// The check of the project, then one call that asks for the
+			// checkout that holds the other checkout, two calls in the other
+			// checkout and five in vendor/lib.
+			assertNothingRendered(t, fx.g, fullCheck+1+2+5)
 		})
 	}
 }
@@ -483,28 +495,383 @@ func TestTheCheckReadsTheCheckoutOfTheFolderOfAnEntry(t *testing.T) {
 			if want := "[error] bootstrap: submodule " + rel + ": not at the pinned commit\n" + refusal(1, other); !strings.HasSuffix(stderrOf(fx.e), want) {
 				t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
 			}
-			assertNothingRendered(t, fx.g, fullCheck+2+5)
+			assertNothingRendered(t, fx.g, fullCheck+1+2+5)
 		})
 	}
 }
 
-// The directories that the check reads besides the project: the folder of
-// the domain, then the folder of each entry. A framework addon that lo
-// serves from its own temporary copy of the files of the binary is left
-// out: that copy is in no checkout of the project, but the temporary
-// directory can be. A framework addon under PATH_LOK8S counts, and a folder
-// whose name only starts with the path of PATH_LOK8S does not.
-func TestReadDirsLeavesOutTheTemporaryCopyOfAFrameworkAddon(t *testing.T) {
-	e := &Engine{Paths: &config.Paths{Clusters: "/p/clusters", Lok8s: "/p/.lok8s/"}}
-	nodes := []*node{
-		{entry: &Entry{Builtin: true, Dir: "/p/.lok8s/addons/cilium"}},
-		{entry: &Entry{Builtin: true, Dir: "/tmp/lo-assets/addons/cilium"}},
-		{entry: &Entry{Builtin: true, Dir: "/p/.lok8s-old/addons/cilium"}},
-		{entry: &Entry{Dir: "/p/clusters/d/targets/app"}},
+// otherCheckout makes a checkout outside the project with an initialised
+// submodule, vendor/lib, that is not at its pinned commit, and gives g the
+// state of both. It returns the physical path of the checkout.
+func otherCheckout(t *testing.T, g *gitStub) string {
+	t.Helper()
+	other, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := []string{"/p/clusters/d", "/p/.lok8s/addons/cilium", "/p/clusters/d/targets/app"}
-	if got := e.readDirs("d", nodes); !slices.Equal(got, want) {
-		t.Errorf("readDirs = %q, want %q", got, want)
+	if err := os.Mkdir(filepath.Join(other, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(other, "vendor", "lib")
+	testutil.WriteFile(t, filepath.Join(lib, ".git"), "gitdir: x\n")
+	g.repos[other] = stubRepo{ls: []string{gitlink("vendor/lib")}}
+	g.repos[lib] = stubRepo{head: strings.Repeat("b", 40), super: other}
+	return other
+}
+
+// libOff is the end of the stderr of a refusal for the submodule vendor/lib
+// of the checkout other (otherCheckout), for the project base.
+func libOff(t *testing.T, base, other string) string {
+	t.Helper()
+	rel, err := filepath.Rel(base, filepath.Join(other, "vendor", "lib"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "[error] bootstrap: submodule " + rel + ": not at the pinned commit\n" + refusal(1, other)
+}
+
+// A framework addon is in no checkout only when lo serves it from its
+// temporary copy of the files of the binary: lo asks where it found the
+// addon, not where the folder is. A copy of the project is checked, also
+// when PATH_LOK8S is the project directory and the copy is a link into
+// another checkout. The temporary copy is not checked, also when TMPDIR is
+// in another checkout.
+func TestTheCheckSkipsOnlyTheTemporaryCopyOfAFrameworkAddon(t *testing.T) {
+	t.Run("a copy of the project that links into another checkout", func(t *testing.T) {
+		fx := submoduleEngine(t, "KubeOne", "cilium")
+		fx.g.repos = pinnedRepos(fx.base)
+		other := otherCheckout(t, fx.g)
+		testutil.WriteFile(t, filepath.Join(other, "addons", "cilium", "kustomization.yaml"), "resources: []\n")
+		fx.e.Paths.Lok8s = fx.base
+		if err := os.MkdirAll(filepath.Join(fx.base, "addons"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(other, "addons", "cilium"), filepath.Join(fx.base, "addons", "cilium")); err != nil {
+			t.Fatal(err)
+		}
+		err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+		if err == nil || driver.ExitCode(err) != 1 {
+			t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
+		}
+		if want := libOff(t, fx.base, other); !strings.HasSuffix(stderrOf(fx.e), want) {
+			t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
+		}
+		assertNothingRendered(t, fx.g, fullCheck+1+2+5)
+	})
+	t.Run("the temporary copy of the binary", func(t *testing.T) {
+		fx := submoduleEngine(t, "KubeOne", "cilium")
+		fx.g.repos = pinnedRepos(fx.base)
+		other := otherCheckout(t, fx.g)
+		fx.e.Paths.Lok8s = filepath.Join(other, "lok8s")
+		tmp := filepath.Join(other, "tmp")
+		if err := os.MkdirAll(tmp, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TMPDIR", tmp)
+		assets.Cleanup()
+		t.Cleanup(assets.Cleanup)
+		if err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec); err != nil {
+			t.Fatalf("Preflight: %v\n%s", err, stderrOf(fx.e))
+		}
+		if strings.Contains(stderrOf(fx.e), "submodule") {
+			t.Errorf("stderr names a submodule:\n%s", stderrOf(fx.e))
+		}
+		assertNothingRendered(t, fx.g, fullCheck)
+		dir, origin, err := assets.Peek(fx.e.Paths, "addons/cilium")
+		if err != nil || origin != assets.OriginEmbedded || !strings.HasPrefix(dir, tmp+"/") {
+			t.Errorf("the addon is at %s (%s, %v), want the temporary copy in %s", dir, origin, err, tmp)
+		}
+	})
+}
+
+// With LoadRestrictionsRootOnly a kustomization loads its files from inside
+// its own root, but a folder that it names in resources is a root of its
+// own, anywhere. The check walks the kustomizations of each entry and reads
+// the checkout of each folder that they reach, and of each value file of
+// the entry: here a submodule of another checkout that is not at its pinned
+// commit. The same references inside the checkout of the project pass.
+func TestTheCheckReadsTheCheckoutOfEachPathThatAnEntryReads(t *testing.T) {
+	// target writes the entry ./targets/app with a kustomization that names
+	// the folder dir in resources.
+	target := func(t *testing.T, fx submoduleFixture, dir string) string {
+		t.Helper()
+		app := filepath.Join(fx.base, "clusters", "test.lok8s.dev", "targets", "app")
+		rel, err := filepath.Rel(app, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, filepath.Join(app, "kustomization.yaml"), "resources:\n  - "+rel+"\n")
+		return "./targets/app"
+	}
+	valueFiles := func(file string) string { return `testcni: {valueFiles: ["` + file + `"]}` }
+	t.Run("a folder in resources", func(t *testing.T) {
+		fx := submoduleEngine(t, "KubeOne")
+		fx.g.repos = pinnedRepos(fx.base)
+		other := otherCheckout(t, fx.g)
+		testutil.WriteFile(t, fx.spec, strings.Replace(mustRead(t, fx.spec), "    - testcni\n", "    - "+target(t, fx, filepath.Join(other, "vendor", "lib"))+"\n", 1))
+		err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+		if err == nil || driver.ExitCode(err) != 1 {
+			t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
+		}
+		if want := libOff(t, fx.base, other); !strings.HasSuffix(stderrOf(fx.e), want) {
+			t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
+		}
+		// Two calls on the way up from vendor/lib, two in the other
+		// checkout and five in vendor/lib.
+		assertNothingRendered(t, fx.g, fullCheck+2+2+5)
+	})
+	t.Run("an absolute value file", func(t *testing.T) {
+		fx := submoduleEngine(t, "KubeOne")
+		fx.g.repos = pinnedRepos(fx.base)
+		other := otherCheckout(t, fx.g)
+		file := filepath.Join(other, "vendor", "lib", "values.yaml")
+		testutil.WriteFile(t, file, "a: 1\n")
+		testutil.WriteFile(t, fx.spec, strings.Replace(mustRead(t, fx.spec), "    - testcni\n", "    - "+valueFiles(file)+"\n", 1))
+		err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+		if err == nil || driver.ExitCode(err) != 1 {
+			t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)\n%s", err, driver.ExitCode(err), stderrOf(fx.e))
+		}
+		if want := libOff(t, fx.base, other); !strings.HasSuffix(stderrOf(fx.e), want) {
+			t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
+		}
+		assertNothingRendered(t, fx.g, fullCheck+2+2+5)
+	})
+	t.Run("the same references in the checkout of the project", func(t *testing.T) {
+		fx := submoduleEngine(t, "KubeOne")
+		fx.g.repos = pinnedRepos(fx.base)
+		lib := filepath.Join(fx.base, "vendor", "lib")
+		testutil.WriteFile(t, filepath.Join(lib, ".git"), "gitdir: x\n")
+		file := filepath.Join(lib, "values.yaml")
+		testutil.WriteFile(t, file, "a: 1\n")
+		r := fx.g.repos[fx.base]
+		r.ls = append(r.ls, gitlink("vendor/lib"))
+		fx.g.repos[fx.base] = r
+		fx.g.repos[lib] = stubRepo{super: fx.base}
+		testutil.WriteFile(t, fx.spec, strings.Replace(mustRead(t, fx.spec), "    - testcni\n", "    - "+target(t, fx, lib)+"\n    - "+valueFiles(file)+"\n", 1))
+		if err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec); err != nil {
+			t.Fatalf("Preflight: %v\n%s", err, stderrOf(fx.e))
+		}
+		if stderrOf(fx.e) != "" {
+			t.Errorf("stderr:\n%s\nwant no line", stderrOf(fx.e))
+		}
+		// One call on the way up from vendor/lib, which stops at the
+		// project, then the project with three submodules.
+		assertNothingRendered(t, fx.g, 1+fullCheck+5)
+	})
+	t.Run("a kustomization that the walk cannot parse", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			allow bool
+		}{{"stops the run", false}, {"warns with the flag", true}} {
+			t.Run(tc.name, func(t *testing.T) {
+				fx := submoduleEngine(t, "KubeOne")
+				fx.g.repos = pinnedRepos(fx.base)
+				fx.e.Options.AllowUnpinnedSubmodules = tc.allow
+				file := filepath.Join(fx.base, "clusters", "test.lok8s.dev", "targets", "app", "kustomization.yaml")
+				testutil.WriteFile(t, file, "resources:\n  a: b\n")
+				testutil.WriteFile(t, fx.spec, strings.Replace(mustRead(t, fx.spec), "    - testcni\n", "    - ./targets/app\n", 1))
+				err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+				why := "the entry './targets/app' reads '" + file + "', and lo cannot parse its field resources"
+				want := "[error] bootstrap: lo cannot check the submodules (" + why + "), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
+				if tc.allow {
+					want = "[warn] bootstrap: lo cannot check the submodules (" + why + ")\n"
+					if err != nil {
+						t.Fatalf("Preflight: %v", err)
+					}
+				} else if err == nil || driver.ExitCode(err) != 1 {
+					t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
+				}
+				if stderrOf(fx.e) != want {
+					t.Errorf("stderr:\n%s\nwant:\n%s", stderrOf(fx.e), want)
+				}
+				assertNothingRendered(t, fx.g, 0)
+			})
+		}
+	})
+}
+
+// A ../ entry resolves as kustomize reads it: the path is cleaned lexically
+// first, then its links are resolved. With the folder of the domain a link
+// into another directory, the entry ../app is the app folder next to the
+// link, not the one next to the target of the link.
+func TestAnEntryUpFromALinkedDomainFolderIsTheFolderNextToTheLink(t *testing.T) {
+	fx := submoduleEngine(t, "KubeOne")
+	fx.g.repos = pinnedRepos(fx.base)
+	q, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(q, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fx.g.repos[q] = stubRepo{}
+	testutil.WriteFile(t, filepath.Join(q, "domains", "app", "kustomization.yaml"), "resources: []\n")
+	spec := strings.Replace(mustRead(t, fx.spec), "    - testcni\n", "    - ../app\n", 1)
+	testutil.WriteFile(t, filepath.Join(q, "domains", "test.lok8s.dev", "cluster.lok8s.yaml"), spec)
+	domain := filepath.Join(fx.e.Paths.Clusters, "test.lok8s.dev")
+	if err := os.RemoveAll(domain); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(q, "domains", "test.lok8s.dev"), domain); err != nil {
+		t.Fatal(err)
+	}
+	appTop := filepath.Join(fx.base, "clusters", "app")
+	if err := os.MkdirAll(filepath.Join(appTop, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(appTop, "kustomization.yaml"), "resources: []\n")
+	testutil.WriteFile(t, filepath.Join(appTop, "vendor", "lib", ".git"), "gitdir: x\n")
+	fx.g.repos[appTop] = stubRepo{ls: []string{gitlink("vendor/lib")}}
+	fx.g.repos[filepath.Join(appTop, "vendor", "lib")] = stubRepo{head: strings.Repeat("b", 40), super: appTop}
+	err = fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+	if err == nil || driver.ExitCode(err) != 1 {
+		t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)\n%s", err, driver.ExitCode(err), stderrOf(fx.e))
+	}
+	if want := "[error] bootstrap: submodule clusters/app/vendor/lib: not at the pinned commit\n" + refusal(1, appTop); !strings.HasSuffix(stderrOf(fx.e), want) {
+		t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
+	}
+	// The project; one call on the way up from q and one from the app
+	// checkout; two calls in q; two in the app checkout and five in its
+	// submodule.
+	assertNothingRendered(t, fx.g, fullCheck+1+1+2+2+5)
+}
+
+// mustRead returns the text of file.
+func mustRead(t *testing.T, file string) string {
+	t.Helper()
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// realGitEnv makes the real git of a test independent of the host: an
+// empty global configuration, no system configuration, a fixed author, and
+// none of the variables that point git at another repository or add git
+// configuration. Without git the test is skipped, but not in CI (CI is
+// set): there a skip would hide that the test did not run.
+func realGitEnv(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("git is not installed, and CI must run the tests with the real git")
+		}
+		t.Skip("git is not installed")
+	}
+	home := t.TempDir()
+	global := filepath.Join(home, "gitconfig")
+	testutil.WriteFile(t, global, "")
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CEILING_DIRECTORIES"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	for k, v := range map[string]string{
+		"HOME": home, "XDG_CONFIG_HOME": home, "GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "lo test", "GIT_AUTHOR_EMAIL": "test@example.com",
+		"GIT_COMMITTER_NAME": "lo test", "GIT_COMMITTER_EMAIL": "test@example.com",
+	} {
+		t.Setenv(k, v)
+	}
+}
+
+// runGit runs the real git in dir.
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+}
+
+// gitRepo makes a git repository at dir with one commit of files (a path
+// and its text each).
+func gitRepo(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
+		testutil.WriteFile(t, filepath.Join(dir, name), text)
+	}
+	runGit(t, dir, "init", "-q", "-b", "main")
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-q", "-m", "init")
+}
+
+// A path that the run reads can be in an initialised submodule of another
+// checkout: the folder of an entry, an addon under PATH_LOK8S, or the folder
+// of the domain through a link. The pin of that submodule is in the
+// checkout that holds it, so a submodule that is not at its pinned commit
+// stops the run. The test runs the real git.
+func TestThePreflightReadsTheCheckoutThatHoldsASubmoduleWithTheRealGit(t *testing.T) {
+	const spec = "apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: e2e-test\nspec:\n  provider:\n    name: hetzner\n  bootstrap:\n    - %s\n"
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, p *config.Paths, lib string)
+	}{
+		{"the folder of an entry", func(t *testing.T, p *config.Paths, lib string) {
+			domain := filepath.Join(p.Clusters, "test.lok8s.dev")
+			entry, err := filepath.Rel(domain, filepath.Join(lib, "app"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, filepath.Join(domain, "cluster.lok8s.yaml"), fmt.Sprintf(spec, entry))
+		}},
+		{"an addon under PATH_LOK8S", func(t *testing.T, p *config.Paths, lib string) {
+			p.Lok8s = filepath.Join(lib, "lok8s")
+			testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml"), fmt.Sprintf(spec, "myaddon"))
+		}},
+		{"the folder of the domain", func(t *testing.T, p *config.Paths, lib string) {
+			testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons", "myaddon", "kustomization.yaml"), "resources: []\n")
+			domain := filepath.Join(p.Clusters, "test.lok8s.dev")
+			if err := os.RemoveAll(domain); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(lib, "domains", "test.lok8s.dev"), domain); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			realGitEnv(t)
+			e, _, _, _, p := testEngine(t)
+			base, err := filepath.EvalSymlinks(p.Base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gitRepo(t, base, map[string]string{"README.md": "project\n"})
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := filepath.Join(root, "src")
+			gitRepo(t, src, map[string]string{
+				"app/kustomization.yaml":                    "resources: []\n",
+				"lok8s/addons/myaddon/kustomization.yaml":   "resources: []\n",
+				"domains/test.lok8s.dev/cluster.lok8s.yaml": fmt.Sprintf(spec, "myaddon"),
+			})
+			other := filepath.Join(root, "other")
+			gitRepo(t, other, map[string]string{"README.md": "other\n"})
+			runGit(t, other, "-c", "protocol.file.allow=always", "submodule", "add", "-q", src, "lib")
+			runGit(t, other, "commit", "-q", "-m", "lib")
+			lib := filepath.Join(other, "lib")
+			tc.setup(t, p, lib)
+			testutil.WriteFile(t, filepath.Join(lib, "next.yaml"), "next\n")
+			runGit(t, lib, "add", "next.yaml")
+			runGit(t, lib, "commit", "-q", "-m", "next")
+			e.Runner = execx.NewRunner(&config.Paths{Base: base, Bin: filepath.Join(t.TempDir(), "bin")})
+			err = e.Preflight(t.Context(), "test.lok8s.dev", filepath.Join(p.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml"))
+			if err == nil || driver.ExitCode(err) != 1 {
+				t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)\n%s", err, driver.ExitCode(err), stderrOf(e))
+			}
+			rel, err := filepath.Rel(base, lib)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "[error] bootstrap: submodule " + rel + ": not at the pinned commit\n" + refusal(1, other); !strings.HasSuffix(stderrOf(e), want) {
+				t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(e), want)
+			}
+		})
 	}
 }
 

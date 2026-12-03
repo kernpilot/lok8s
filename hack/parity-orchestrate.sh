@@ -2268,6 +2268,31 @@ sub_check bootstrap --domain sub.cloud --dry-run --no-diff
 sub_absent "a file of the project names no submodule" err "submodule"
 sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
 
+# A linked domain folder: clusters/link.cloud is a link to a folder outside
+# the project (SUBQ/domains/link.cloud), and the entry is ../app. kustomize
+# cleans a path lexically before it resolves links, so the entry is
+# clusters/app (the folder next to the link), not SUBQ/domains/app (the
+# folder next to the target). Both folders exist. clusters/app is a checkout
+# of its own (not tracked by the project) with a moved submodule: both
+# implementations stop and name its top.
+SUBQ="${WORK}/sub-q"
+mkdir -p "${SUBQ}/domains/link.cloud" "${SUBQ}/domains/app" "${SUBP}/clusters/app"
+printf 'resources: []\n' > "${SUBQ}/domains/app/kustomization.yaml"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ../app\n' \
+  > "${SUBQ}/domains/link.cloud/cluster.lok8s.yaml"
+ln -s "${SUBQ}/domains/link.cloud" "${SUBP}/clusters/link.cloud"
+printf 'resources: []\n' > "${SUBP}/clusters/app/kustomization.yaml"
+sub_git -C "${SUBP}/clusters/app" init -q -b main
+sub_git -C "${SUBP}/clusters/app" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}/clusters/app" add kustomization.yaml .gitmodules vendor/lib
+sub_git -C "${SUBP}/clusters/app" commit -q -m app
+sub_git -C "${SUBP}/clusters/app/vendor/lib" commit -q --allow-empty -m moved
+sub_check bootstrap --domain link.cloud
+sub_pin "an entry up from a linked domain folder names the submodule next to the link" err '^\[error\] bootstrap: submodule clusters/app/vendor/lib: not at the pinned commit$'
+sub_pin "an entry up from a linked domain folder names the top next to the link" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ/clusters/app'\'' submodule update --init --recursive$'
+sub_rc 1 bootstrap --domain link.cloud
+rm -rf "${SUBP}/clusters/app" "${SUBP}/clusters/link.cloud" "${SUBQ}"
+
 # A gitlink marked assume-unchanged or skip-worktree: git status skips the
 # submodule, so it is off also at its pin.
 for flag in assume-unchanged skip-worktree; do
@@ -2309,7 +2334,7 @@ mv "${WORK}/subp-git" "${SUBP}/.git"
 sub_git -C "${SUBP}/vendor/lib" commit -q --allow-empty -m moved
 sub_check bootstrap --domain sub.cloud
 sub_pin "the real run names the submodule" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
-sub_pin "the real run names the command for the top of the checkout" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''/.*'\'' submodule update --init --recursive$'
+sub_pin "the real run names the command for the top of the checkout" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ'\'' submodule update --init --recursive$'
 sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) of the project are not at the commit that the project pins, or have changes, so lo stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
 sub_rc 1 bootstrap --domain sub.cloud
 sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only other
@@ -2350,23 +2375,27 @@ sub_check bootstrap --domain sub.cloud
 sub_pin "each state is named" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes, untracked files$'
 sub_rc 1 bootstrap --domain sub.cloud
 
-# A git that fails: a stub first in the project's .bin.
+# A git that fails: a stub first in the project's .bin. The text names the
+# directory of the first call that failed. For lo bootstrap, that is the
+# way up from vendor/lib (a checkout of its own that the kustomization of
+# ./targets/app reads), before the reads; lo build reads the project and
+# the folder of the domain only.
 parity::stub "${SUBP}" git <<'SH'
 #!/usr/bin/env bash
 # Parity stub: a git that fails.
 exit 128
 SH
 sub_check bootstrap --domain sub.cloud
-sub_pin "a failed git stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_pin "a failed git stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
 sub_rc 1 bootstrap --domain sub.cloud
 sub_check bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
-sub_pin "the flag only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128\)$'
+sub_pin "the flag only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\)$'
 sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
 sub_check bootstrap --domain sub.dev --dry-run --no-diff
-sub_pin "a kind cluster only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128\)$'
+sub_pin "a kind cluster only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\)$'
 sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
 sub_build_check build --domain sub.dev
-sub_pin "lo build warns on a failed git" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 128\)$'
+sub_pin "lo build warns on a failed git" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 128 in '\''PROJ'\''\)$'
 
 # A git that is not found (rc 127) in a checkout with no .gitmodules file:
 # the index, not .gitmodules, lists the submodules, so the run stops.
@@ -2377,7 +2406,7 @@ exit 127
 SH
 mv "${SUBP}/.gitmodules" "${WORK}/subp-gitmodules"
 sub_check bootstrap --domain sub.cloud
-sub_pin "a git that is not found stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 127\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_pin "a git that is not found stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 127 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
 sub_rc 1 bootstrap --domain sub.cloud
 mv "${WORK}/subp-gitmodules" "${SUBP}/.gitmodules"
 rm -f "${SUBP}/.bin/git"
@@ -2404,6 +2433,6 @@ sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
 sub_pin "the worktree names its own submodule state" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
 sub_wt_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
-  SUBP SUBSRC SUBWT
+  SUBP SUBSRC SUBWT SUBQ
 
 report

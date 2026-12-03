@@ -49,6 +49,13 @@ type Entry struct {
 	// the copy embedded in the binary) as opposed to a cluster-local target
 	// or an absolute path.
 	Builtin bool
+	// Embedded reports a framework addon that lo serves from its temporary
+	// copy of the files of the binary (assets.OriginEmbedded): no checkout
+	// holds it. A copy of the project (local or ejected) is not Embedded.
+	Embedded bool
+	// ValueFiles are the `valueFiles:` paths of the entry, resolved against
+	// the cluster dir (the check of the submodules reads their checkouts).
+	ValueFiles []string
 }
 
 // parseError prints the bash error() line and returns the same text as an
@@ -145,6 +152,7 @@ func ParseEntry(p *config.Paths, stderr io.Writer, domain, entry string) (*Entry
 	e := &Entry{
 		Raw: spec.Raw, Key: spec.Key, Name: spec.Name, Dir: spec.Dir,
 		Wait: spec.Wait, Deps: spec.Deps, Explicit: spec.Explicit, Builtin: spec.Builtin,
+		Embedded: spec.Embedded, ValueFiles: spec.ValueFiles,
 	}
 	switch {
 	case spec.Legacy:

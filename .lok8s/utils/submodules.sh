@@ -43,14 +43,23 @@
 # (../../vendor/lib). Each path of the result is relative to the project
 # directory, with a ../ for each folder up.
 #
-# A run can also read directories outside the checkout of the project: the
-# folder of the domain (PATH_CLUSTERS can point at another checkout) and
-# the folder of an entry. submodules::check finds the checkout of each such
-# directory (its <also> arguments) in the same way, and reads each checkout
-# once. The paths of another checkout are relative to the project directory
-# too (../main/vendor/lib). A checkout can hold another one (the checkout
-# of the domain is a submodule of the checkout of the project): a submodule
-# that an earlier checkout listed is not listed again.
+# A run can also read directories and files outside the checkout of the
+# project: the folder of the domain (PATH_CLUSTERS can point at another
+# checkout), the folder of an entry, a folder that a kustomization of an
+# entry reads, a values file. submodules::check finds the checkout of each
+# such path (its <also> arguments) in the same way (for a file, from the
+# folder of the file that its links lead to). A checkout that is itself a
+# submodule of another checkout gets its pin from that other checkout: the
+# check goes up from it to the outermost checkout that holds it (git
+# rev-parse --show-superproject-working-tree, once for each level) and reads
+# that one, which reads the submodule with its pin. The way up stops at the
+# checkout of the project, so a path in a submodule of the project does not
+# make the check read a checkout that holds the project. The check reads
+# each checkout once. The paths of another checkout are relative
+# to the project directory too (../main/vendor/lib). A checkout can hold
+# another one (the checkout of the domain is a submodule of the checkout of
+# the project): a submodule that an earlier checkout listed is not listed
+# again.
 #
 # The ls-files --stage call gives the gitlinks (mode 160000) and the commit
 # that the index pins for each one: the index tells whether there is a
@@ -104,19 +113,23 @@
 
 # submodules::check <dir> [<also>...]
 # Reads the state of the submodules of the git checkout of the project
-# directory <dir>, and of the checkout of each <also> directory (a
-# directory that the run reads besides the project: the folder of the
-# domain, the folder of an entry), each checkout once: the checkout of the
-# project first, then in the order of the <also> arguments. A directory
-# that does not resolve, or that is in no checkout, adds nothing. A
-# submodule that an earlier checkout listed is not listed again (a checkout
-# can hold another one).
+# directory <dir>, and of the checkout of each <also> path (a directory or
+# a file that the run reads besides the project: the folder of the domain,
+# the folder of an entry, a folder that a kustomization reads, a values
+# file), each checkout once: the checkout of the project first, then in the
+# order of the <also> arguments. The checkout of an <also> path is the
+# outermost checkout that holds the checkout of the path as a submodule (up
+# to the checkout of the project). A path that does not resolve, or that is
+# in no checkout, adds nothing. A submodule that an earlier checkout listed
+# is not listed again (a checkout can hold another one).
 # Sets _SUBMODULES_CHECKED (1 when one of the directories is in a git
 # checkout, so git ran; 0 when there is no .git entry: the project has no
 # pins), _SUBMODULES_DIR (the physical path of <dir>), _SUBMODULES_GIT_RC
 # (the exit code of the first git call that failed, 127 when git is not
 # found or does not start; else 0), _SUBMODULES_GIT_ERR (the first line of
-# the stderr of that call, without control characters; none for rc 127) and
+# the stderr of that call, without control characters; none for rc 127),
+# _SUBMODULES_GIT_DIR (the physical path of the directory where that call
+# ran: the top of a checkout or of a submodule; else "") and
 # two arrays, one item for each submodule that is not at its pinned commit
 # or has changes, nested ones included (each one after the submodule that
 # holds it, in the order of the paths of each repository):
@@ -126,24 +139,23 @@
 # to the physical path of the top of each checkout whose read found an item
 # of the two arrays, each once, in the order of the reads. Returns 0.
 submodules::check() {
-  _SUBMODULES_CHECKED=0 _SUBMODULES_GIT_RC=0 _SUBMODULES_GIT_ERR="" _SUBMODULES_DIR=""
+  _SUBMODULES_CHECKED=0 _SUBMODULES_GIT_RC=0 _SUBMODULES_GIT_ERR="" _SUBMODULES_GIT_DIR="" _SUBMODULES_DIR=""
   _SUBMODULES_OFF=() _SUBMODULES_OFF_PATHS=() _SUBMODULES_TOPS=()
-  local _project _d _t _n _new _rc=0 _SUBMODULES_FT_DIR _SUBMODULES_FT_TOP
-  local -a _tops=()
+  local _project _ptop="" _hasp=0 _d _t _n _rc=0 _SUBMODULES_FT_DIR _SUBMODULES_FT_TOP _SUBMODULES_OUTER
+  local -a _found=() _tops=()
   submodules::_find_top "${1}" || _rc=$?
   (( _rc != 1 )) || return 0
   _project="${_SUBMODULES_FT_DIR}"
-  (( _rc != 0 )) || _tops+=("${_SUBMODULES_FT_TOP}")
+  if (( _rc == 0 )); then
+    _ptop="${_SUBMODULES_FT_TOP}" _hasp=1
+    _tops+=("${_ptop}")
+  fi
   shift
   for _d in "$@"; do
     submodules::_find_top "${_d}" || continue
-    _new=1
-    for _t in "${_tops[@]+"${_tops[@]}"}"; do
-      [[ "${_t}" != "${_SUBMODULES_FT_TOP}" ]] || _new=0
-    done
-    (( ! _new )) || _tops+=("${_SUBMODULES_FT_TOP}")
+    submodules::_has "${_SUBMODULES_FT_TOP}" "${_found[@]+"${_found[@]}"}" || _found+=("${_SUBMODULES_FT_TOP}")
   done
-  (( ${#_tops[@]} > 0 )) || return 0
+  (( _hasp || ${#_found[@]} > 0 )) || return 0
   _SUBMODULES_CHECKED=1 _SUBMODULES_DIR="${_project}"
   local _SUBMODULES_TMP _SUBMODULES_IN="${_project#/}"
   local -A _SUBMODULES_LISTED=()
@@ -151,6 +163,15 @@ submodules::check() {
     _SUBMODULES_GIT_RC=1 _SUBMODULES_GIT_ERR="lo cannot make a temporary directory"
     return 0
   fi
+  for _t in "${_found[@]+"${_found[@]}"}"; do
+    # The project has no checkout: no way up stops at it.
+    (( _hasp )) || _ptop=$'\n'
+    if ! submodules::_outermost "${_t}" "${_ptop}"; then
+      rm -rf -- "${_SUBMODULES_TMP}"
+      return 0
+    fi
+    submodules::_has "${_SUBMODULES_OUTER}" "${_tops[@]+"${_tops[@]}"}" || _tops+=("${_SUBMODULES_OUTER}")
+  done
   for _t in "${_tops[@]}"; do
     _n=${#_SUBMODULES_OFF[@]}
     # Each path of the walk is relative to the root directory, so that the
@@ -166,20 +187,133 @@ submodules::check() {
   return 0
 }
 
-# submodules::_find_top <dir>
-# Sets _SUBMODULES_FT_DIR to the physical path of <dir>, and
-# _SUBMODULES_FT_TOP to the first directory at or above it that has a .git
-# entry ("" stands for the root directory) (the Go twin: findTop). The entry
-# itself counts, not its target: a symbolic link whose target is gone is an
-# entry, and git fails on it. Returns 1 when <dir> does not resolve, and 2
-# when no directory has a .git entry.
+# submodules::git_failure
+# Prints the text of the git call that failed in the last submodules::check
+# (the Go twin: Result.GitFailure): "git exited <rc>", then " in '<dir>'"
+# with the directory where the call ran (_SUBMODULES_GIT_DIR, each control
+# character replaced by "?"), then ": <line>" with the first line of its
+# stderr (_SUBMODULES_GIT_ERR), each part only when it is set.
+submodules::git_failure() {
+  local _sq="'" _esc="'\\''" _d
+  printf 'git exited %s' "${_SUBMODULES_GIT_RC}"
+  if [[ -n "${_SUBMODULES_GIT_DIR}" ]]; then
+    _d="$(submodules::printable "${_SUBMODULES_GIT_DIR}")"
+    printf " in '%s'" "${_d//"${_sq}"/"${_esc}"}"
+  fi
+  if [[ -n "${_SUBMODULES_GIT_ERR}" ]]; then
+    printf ': %s' "${_SUBMODULES_GIT_ERR}"
+  fi
+  return 0
+}
+
+# submodules::_has <item> [<list>...]
+# Returns 0 when <item> is one of <list>.
+submodules::_has() {
+  local _x="${1}" _y
+  shift
+  for _y in "$@"; do
+    [[ "${_y}" != "${_x}" ]] || return 0
+  done
+  return 1
+}
+
+# submodules::_outermost <top> <project-top>
+# Sets _SUBMODULES_OUTER to the top of the outermost checkout that holds the
+# checkout at <top> as a submodule, nested or not (<top> when none holds it)
+# (the Go twin: checker.outermost). It asks git for the checkout that holds
+# <top> (git rev-parse --show-superproject-working-tree, which prints
+# nothing when no checkout pins <top>), then for the one that holds that
+# one, and so on. It stops at the checkout of the project (<project-top>),
+# and at an answer that is not a folder above the last top. Returns 1 when
+# a git call failed (submodules::_git).
+submodules::_outermost() {
+  local _top="${1}" _super
+  while [[ "${_top}" != "${2}" ]]; do
+    submodules::_git "${_top:-/}" rev-parse --show-superproject-working-tree || return 1
+    _super="$(cat -- "${_SUBMODULES_TMP}/out" && printf x)" || _super="x"
+    _super="${_super%x}"
+    _super="${_super%$'\n'}"
+    [[ -n "${_super}" && "${_top}" == "${_super%/}/"?* ]] || break
+    _top="${_super%/}"
+  done
+  _SUBMODULES_OUTER="${_top}"
+  return 0
+}
+
+# submodules::_clean <path>
+# Sets _SUBMODULES_CLEAN to the absolute path <path>, cleaned lexically (the
+# Go twin: filepath.Clean): no empty part and no ".", and each ".." removes
+# the part before it (".." of the root directory is the root directory).
+submodules::_clean() {
+  local _rest="${1}" _c
+  local -a _st=()
+  while [[ -n "${_rest}" ]]; do
+    _c="${_rest%%/*}"
+    if [[ "${_rest}" == */* ]]; then _rest="${_rest#*/}"; else _rest=""; fi
+    case "${_c}" in
+      ''|.) ;;
+      ..) (( ${#_st[@]} == 0 )) || _st=("${_st[@]:0:${#_st[@]}-1}") ;;
+      *) _st+=("${_c}") ;;
+    esac
+  done
+  local IFS=/
+  _SUBMODULES_CLEAN="/${_st[*]}"
+}
+
+# submodules::_resolve <path>
+# Sets _SUBMODULES_RS to the physical path of <path>, a directory or a file
+# (the Go twin: filepath.Abs, then filepath.EvalSymlinks, in findTop). A
+# relative path gets the working directory in front. The path is cleaned
+# lexically first (submodules::_clean), as kustomize reads it (a/link/.. is
+# a), then each symbolic link is resolved: cd -P for a directory, readlink
+# for a file that is a link (at most 40 links in a row). Returns 1 when
+# <path> does not resolve.
+submodules::_resolve() {
+  local _p="${1}" _d _b _l _n=0 _SUBMODULES_CLEAN
+  [[ "${_p}" == /* ]] || _p="${PWD%/}/${_p}"
+  submodules::_clean "${_p}"
+  _p="${_SUBMODULES_CLEAN}"
+  while :; do
+    if [[ -d "${_p}" ]]; then
+      # The x keeps a line feed at the end of the path (a command
+      # substitution drops each one).
+      _d="$(cd -P -- "${_p}" 2>/dev/null && pwd -P && printf x)" || return 1
+      _SUBMODULES_RS="${_d%?x}"
+      return 0
+    fi
+    [[ -e "${_p}" ]] || return 1
+    _b="${_p##*/}"
+    _d="$(cd -P -- "${_p%/*}/" 2>/dev/null && pwd -P && printf x)" || return 1
+    _d="${_d%?x}"
+    _d="${_d%/}"
+    if [[ ! -L "${_d}/${_b}" ]]; then
+      _SUBMODULES_RS="${_d}/${_b}"
+      return 0
+    fi
+    _n=$(( _n + 1 ))
+    (( _n <= 40 )) || return 1
+    _l="$(readlink -- "${_d}/${_b}" && printf x)" || return 1
+    _l="${_l%?x}"
+    [[ "${_l}" == /* ]] || _l="${_d}/${_l}"
+    _p="${_l}"
+  done
+}
+
+# submodules::_find_top <path>
+# Sets _SUBMODULES_FT_DIR to the physical path of <path>
+# (submodules::_resolve: cleaned lexically first, then its links resolved),
+# and _SUBMODULES_FT_TOP to the first directory at or above it that has a
+# .git entry ("" stands for the root directory) (the Go twin: findTop).
+# <path> can be a file: the search starts at the folder of the file that
+# its links lead to. The entry itself counts, not its target: a symbolic
+# link whose target is gone is an entry, and git fails on it. Returns 1
+# when <path> does not resolve, and 2 when no directory has a .git entry.
 submodules::_find_top() {
-  local _ft
-  # The x keeps a line feed at the end of the path (a command
-  # substitution drops each one).
-  _ft="$(cd -P -- "${1}" 2>/dev/null && pwd -P && printf x)" || return 1
-  _SUBMODULES_FT_DIR="${_ft%?x}"
+  local _ft _SUBMODULES_RS
+  submodules::_resolve "${1}" || return 1
+  _SUBMODULES_FT_DIR="${_SUBMODULES_RS}"
   _ft="${_SUBMODULES_FT_DIR%/}"
+  [[ -d "${_SUBMODULES_FT_DIR}" ]] || _ft="${_ft%/*}"
   while [[ ! -L "${_ft}/.git" && ! -e "${_ft}/.git" ]]; do
     [[ -n "${_ft}" ]] || return 2
     _ft="${_ft%/*}"
@@ -214,7 +348,8 @@ submodules::_from_project() {
 # submodules::_git <top> <arg...>
 # One git call at <top>, bound to the repository whose work tree is <top>.
 # Its stdout goes to the file out of _SUBMODULES_TMP. Returns 0; or, when
-# git fails, sets _SUBMODULES_GIT_RC and _SUBMODULES_GIT_ERR and returns 1.
+# git fails, sets _SUBMODULES_GIT_RC, _SUBMODULES_GIT_ERR and
+# _SUBMODULES_GIT_DIR (<top>) and returns 1.
 # An exit code of 126 or 127 is a git that is not found or does not start:
 # 127, and no stderr line (it is the line of env, not of git). The call
 # runs without the variables that make git read another repository, an
@@ -238,6 +373,7 @@ submodules::_git() {
   _err="$(env "${_unset[@]}" GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 git -c core.fsmonitor=false -C "${_top}" \
     --git-dir="${_top%/}/.git" --work-tree="${_top}" "$@" 2>&1 >"${_SUBMODULES_TMP}/out")" || _rc=$?
   (( _rc != 0 )) || return 0
+  _SUBMODULES_GIT_DIR="${_top}"
   if (( _rc == 126 || _rc == 127 )); then
     _SUBMODULES_GIT_RC=127 _SUBMODULES_GIT_ERR=""
   else

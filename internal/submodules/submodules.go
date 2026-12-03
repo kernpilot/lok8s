@@ -42,14 +42,23 @@
 // (../../vendor/lib). Each path of a Result is relative to the project
 // directory, with a ../ for each folder up.
 //
-// A run can also read directories outside the checkout of the project: the
-// folder of the domain (PATH_CLUSTERS can point at another checkout) and
-// the folder of an entry. Check finds the checkout of each such directory
-// (the also arguments) in the same way, and reads each checkout once. The
-// paths of another checkout are relative to the project directory too
-// (../main/vendor/lib). A checkout can hold another one (the checkout of
-// the domain is a submodule of the checkout of the project): a submodule
-// that an earlier checkout listed is not listed again.
+// A run can also read directories and files outside the checkout of the
+// project: the folder of the domain (PATH_CLUSTERS can point at another
+// checkout), the folder of an entry, a folder that a kustomization of an
+// entry reads, a values file. Check finds the checkout of each such path
+// (the also arguments) in the same way (for a file, from the folder of the
+// file that its links lead to). A checkout that is itself a submodule of
+// another checkout gets its pin from that other checkout: Check goes up
+// from it to the outermost checkout that holds it (git rev-parse
+// --show-superproject-working-tree, once for each level) and reads that
+// one, which reads the submodule with its pin. The way up stops at the
+// checkout of the project, so a path in a submodule of the project does not
+// make Check read a checkout that holds the project. Check reads each
+// checkout once. The paths of another checkout are
+// relative to the project directory too (../main/vendor/lib). A checkout
+// can hold another one (the checkout of the domain is a submodule of the
+// checkout of the project): a submodule that an earlier checkout listed is
+// not listed again.
 //
 // The ls-files --stage call gives the gitlinks (mode 160000) and the commit
 // that the index pins for each one: the index tells whether there is a
@@ -106,6 +115,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -224,6 +234,10 @@ type Result struct {
 	// without control characters ("" when it printed nothing, and for
 	// GitRC 127).
 	GitErr string
+	// GitDir is the physical path of the directory where the git call that
+	// failed ran: the top of a checkout or of a submodule ("" when GitRC is
+	// 0).
+	GitDir string
 	// Off are the submodules of the checkouts that are not at their pinned
 	// commit or have changes, nested ones included: each one after the
 	// submodule that holds it, in the order of the paths of each
@@ -238,34 +252,68 @@ type Result struct {
 // Equal reports whether r and o found the same state.
 func (r Result) Equal(o Result) bool {
 	return r.Checked == o.Checked && r.Dir == o.Dir && r.GitRC == o.GitRC && r.GitErr == o.GitErr &&
-		slices.Equal(r.Off, o.Off) && slices.Equal(r.Tops, o.Tops)
+		r.GitDir == o.GitDir && slices.Equal(r.Off, o.Off) && slices.Equal(r.Tops, o.Tops)
+}
+
+// GitFailure is the text of the git call that failed (bash:
+// submodules::git_failure): "git exited <rc>", then " in '<dir>'" with the
+// directory where the call ran (GitDir, its control characters replaced by
+// "?"), then ": <line>" with the first line of its stderr (GitErr), each
+// part only when it is set.
+func (r Result) GitFailure() string {
+	s := "git exited " + strconv.Itoa(r.GitRC)
+	if r.GitDir != "" {
+		s += " in '" + strings.ReplaceAll(Printable(r.GitDir), "'", `'\''`) + "'"
+	}
+	if r.GitErr != "" {
+		s += ": " + r.GitErr
+	}
+	return s
 }
 
 // Check reads the state of the submodules of the git checkout of the
-// project directory dir, and of the checkout of each directory of also (a
-// directory that the run reads besides the project), each checkout once:
-// the checkout of the project first, then in the order of also. A directory
-// that does not resolve, or that is in no checkout, adds nothing. A cancel
-// of ctx gives a Result with a GitRC: the caller checks ctx.Err() first.
+// project directory dir, and of the checkout of each path of also (a
+// directory or a file that the run reads besides the project), each
+// checkout once: the checkout of the project first, then in the order of
+// also. The checkout of a path of also is the outermost checkout that holds
+// the checkout of the path as a submodule (up to the checkout of the
+// project). A path that does not resolve, or that is in no checkout, adds
+// nothing. A cancel of ctx gives a Result with a GitRC: the caller checks
+// ctx.Err() first.
 func Check(ctx context.Context, r execx.Runner, dir string, also ...string) Result {
 	project, top := findTop(dir)
 	if project == "" {
 		return Result{}
 	}
-	var tops []string
-	if top != "" {
-		tops = append(tops, top)
-	}
+	var found []string
 	for _, d := range also {
-		if _, t := findTop(d); t != "" && !slices.Contains(tops, t) {
-			tops = append(tops, t)
+		if _, t := findTop(d); t != "" && !slices.Contains(found, t) {
+			found = append(found, t)
 		}
 	}
-	if len(tops) == 0 {
+	if top == "" && len(found) == 0 {
 		return Result{}
 	}
 	res := Result{Checked: true, Dir: project}
 	c := checker{ctx: ctx, r: r, unset: unsetEnv()}
+	fail := func(err *gitError) Result {
+		res.GitRC, res.GitErr, res.GitDir = err.rc, err.line, err.dir
+		res.Off, res.Tops = nil, nil
+		return res
+	}
+	var tops []string
+	if top != "" {
+		tops = append(tops, top)
+	}
+	for _, t := range found {
+		outer, err := c.outermost(t, top)
+		if err != nil {
+			return fail(err)
+		}
+		if !slices.Contains(tops, outer) {
+			tops = append(tops, outer)
+		}
+	}
 	in := fromRoot(project)
 	listed := map[string]bool{}
 	for _, t := range tops {
@@ -277,9 +325,7 @@ func Check(ctx context.Context, r execx.Runner, dir string, also ...string) Resu
 		}
 		_, offs, err := c.walk(t, prefix, false)
 		if err != nil {
-			res.GitRC, res.GitErr = err.rc, err.line
-			res.Off, res.Tops = nil, nil
-			return res
+			return fail(err)
 		}
 		found := false
 		for _, o := range offs {
@@ -333,10 +379,11 @@ func fromProject(in, p string) string {
 	}
 }
 
-// gitError is a git call that failed.
+// gitError is a git call that failed, in the directory dir.
 type gitError struct {
 	rc   int
 	line string
+	dir  string
 }
 
 type checker struct {
@@ -363,7 +410,7 @@ func (c checker) git(top string, args ...string) (string, *gitError) {
 	if err == nil {
 		return out.String(), nil
 	}
-	ge := &gitError{line: FirstLine(errOut.String())}
+	ge := &gitError{line: FirstLine(errOut.String()), dir: top}
 	switch {
 	case execx.LaunchFailed(err):
 		ge.rc = 127
@@ -381,6 +428,28 @@ func (c checker) git(top string, args ...string) (string, *gitError) {
 		ge.rc, ge.line = 127, ""
 	}
 	return "", ge
+}
+
+// outermost returns the top of the outermost checkout that holds the
+// checkout at top as a submodule, nested or not (top when none holds it).
+// It asks git for the checkout that holds top (git rev-parse
+// --show-superproject-working-tree, which prints nothing when no checkout
+// pins top), then for the one that holds that one, and so on. It stops at
+// the checkout of the project (project), and at an answer that is not a
+// folder above the last top.
+func (c checker) outermost(top, project string) (string, *gitError) {
+	for top != project {
+		out, gerr := c.git(top, "rev-parse", "--show-superproject-working-tree")
+		if gerr != nil {
+			return "", gerr
+		}
+		super := strings.TrimSuffix(out, "\n")
+		if super == "" || !strings.HasPrefix(top, strings.TrimSuffix(super, "/")+"/") {
+			return top, nil
+		}
+		top = super
+	}
+	return top, nil
 }
 
 // walk reads the repository whose work tree is top: its own changed,
@@ -491,8 +560,11 @@ func gitlinkState(path string) int {
 }
 
 // findTop returns the physical path of dir and the first directory at or
-// above it that has a .git entry ("" when none has one). A dir that does
-// not resolve has no checkout. The entry itself counts, not its target: a
+// above it that has a .git entry ("" when none has one). The path is made
+// absolute and cleaned lexically first, as kustomize reads it (a/link/..
+// is a), then its links are resolved. dir can be a file: the search starts
+// at the folder of the file that its links lead to. A dir that does not
+// resolve has no checkout. The entry itself counts, not its target: a
 // symbolic link whose target is gone is an entry, and git fails on it. A
 // lookup that fails for another reason than a missing entry counts as an
 // entry too, so that git runs there and fails.
@@ -504,7 +576,11 @@ func findTop(dir string) (project, top string) {
 	if project, err = filepath.EvalSymlinks(abs); err != nil {
 		return "", ""
 	}
-	for d := project; ; {
+	start := project
+	if info, err := os.Stat(project); err == nil && !info.IsDir() {
+		start = filepath.Dir(project)
+	}
+	for d := start; ; {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); !errors.Is(err, fs.ErrNotExist) {
 			return project, d
 		}

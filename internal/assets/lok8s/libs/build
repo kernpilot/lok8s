@@ -112,7 +112,7 @@ build::_warn_submodules() {
   submodules::check "${PATH_BASE}" "$@"
   (( _SUBMODULES_CHECKED )) || return 0
   if (( _SUBMODULES_GIT_RC != 0 )); then
-    warn "lo build: lo cannot check the submodules (git exited ${_SUBMODULES_GIT_RC}${_SUBMODULES_GIT_ERR:+: ${_SUBMODULES_GIT_ERR}})"
+    warn "lo build: lo cannot check the submodules ($(submodules::git_failure))"
     return 0
   fi
   (( ${#_SUBMODULES_OFF[@]} > 0 )) || return 0

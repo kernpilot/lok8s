@@ -8,9 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
 
 	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/ui"
@@ -92,64 +89,88 @@ func (e *Engine) plan(w io.Writer, domain, kind, clusterYAML string) ([]*node, e
 	return nodes, nil
 }
 
+// checkState is what a check of the submodules found (bash:
+// _BS_SUBMODULES_STATE): the result of internal/submodules, or why lo
+// cannot list the paths that the run reads (unread; then no check ran).
+type checkState struct {
+	res    submodules.Result
+	unread string
+}
+
+func (s checkState) equal(o checkState) bool {
+	return s.unread == o.unread && s.res.Equal(o.res)
+}
+
 // checkSubmodules runs the check of internal/submodules for every
 // submodule of the checkout of the project, and of the checkout of each
-// other directory that the run reads (readDirs), before anything renders
-// or writes, and returns the state that it found. It does not ask which
+// other path that the run reads (readPaths), before anything renders or
+// writes, and returns the state that it found. It does not ask which
 // submodules the entries read: a render can read any file of a checkout.
 // seen is the state that a Preflight found (nil when none ran): when the
 // state is the same, the Preflight printed its lines and did not stop, so
 // there is no line again.
-func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind, domain string, nodes []*node, seen *submodules.Result) (*submodules.Result, error) {
-	res := submodules.Check(ctx, e.Runner, e.Paths.Base, e.readDirs(domain, nodes)...)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if seen != nil && res.Equal(*seen) {
-		return &res, nil
-	}
-	return &res, e.reportSubmodules(stderr, kind, res)
-}
-
-// readDirs are the directories that a run of nodes reads besides the
-// project directory (bash: the arguments of bootstrap::_check_submodules
-// after <seen>): the folder of the domain, where a ./ or ../ entry
-// resolves, then the folder of each entry. The folder of the domain is in
-// another checkout when PATH_CLUSTERS points there. A framework addon that
-// lo serves from its own temporary copy of the files of the binary is in no
-// checkout, and is left out.
-func (e *Engine) readDirs(domain string, nodes []*node) []string {
-	dirs := []string{e.Paths.Clusters + "/" + domain}
-	lok8s := filepath.Clean(e.Paths.Lok8s) + string(filepath.Separator)
-	for _, n := range nodes {
-		if n.entry.Builtin && !strings.HasPrefix(n.entry.Dir, lok8s) {
-			continue
+func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind, domain string, nodes []*node, seen *checkState) (*checkState, error) {
+	var st checkState
+	if paths, err := e.readPaths(domain, nodes); err != nil {
+		st.unread = err.Error()
+	} else {
+		st.res = submodules.Check(ctx, e.Runner, e.Paths.Base, paths...)
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		dirs = append(dirs, n.entry.Dir)
 	}
-	return dirs
+	if seen != nil && st.equal(*seen) {
+		return &st, nil
+	}
+	return &st, e.reportSubmodules(stderr, kind, st)
 }
 
-// reportSubmodules prints the lines of res. A submodule that is not at the
+// readPaths are the paths that a run of nodes reads besides the project
+// directory (bash: the paths that bootstrap::_check_submodules collects):
+// the folder of the domain, where a ./ or ../ entry resolves (it is in
+// another checkout when PATH_CLUSTERS points there), then the inputs of
+// each entry (entryInputs, inputs.go). An error is a file of an entry that
+// the walk cannot parse.
+func (e *Engine) readPaths(domain string, nodes []*node) ([]string, error) {
+	paths := []string{e.Paths.Clusters + "/" + domain}
+	for _, n := range nodes {
+		in, err := entryInputs(n.entry)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, in...)
+	}
+	return paths, nil
+}
+
+// reportSubmodules prints the lines of st. A submodule that is not at the
 // commit that the project pins, or that has changes, gets one line. On a
 // cluster that is not a kind cluster the lines are [error] lines and the
 // run stops before the render (an error: rc 1, and rc 2 in a dry run, never
 // the "differs" rc 1 of a dry run), unless --allow-unpinned-submodules is
 // given: then, and on a kind cluster, they are [warn] lines and the run
-// goes on. A git that fails or is not found stops the run in the same way,
-// whatever .gitmodules says. A project with no .git entry has no pins: on a
-// cluster that is not a kind cluster, one [warn] line says so, and the run
-// goes on.
-func (e *Engine) reportSubmodules(stderr io.Writer, kind string, res submodules.Result) error {
+// goes on. A file of an entry that the walk of its inputs cannot parse, and
+// a git that fails or is not found, stop the run in the same way, whatever
+// .gitmodules says. A project with no .git entry has no pins: on a cluster
+// that is not a kind cluster, one [warn] line says so, and the run goes on.
+func (e *Engine) reportSubmodules(stderr io.Writer, kind string, st checkState) error {
+	stop := kind != kindClusterDriver && !e.Options.AllowUnpinnedSubmodules
+	if st.unread != "" {
+		if stop {
+			return e.errorf("bootstrap: lo cannot check the submodules (%s), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules", st.unread)
+		}
+		ui.WarnTo(stderr, "bootstrap: lo cannot check the submodules (%s)", st.unread)
+		return nil
+	}
+	res := st.res
 	if !res.Checked {
 		if kind != kindClusterDriver {
 			ui.WarnTo(stderr, "bootstrap: the project is not in a git checkout, so lo has no submodule pins to check")
 		}
 		return nil
 	}
-	stop := kind != kindClusterDriver && !e.Options.AllowUnpinnedSubmodules
 	if res.GitRC != 0 {
-		why := gitFailure(res)
+		why := res.GitFailure()
 		if stop {
 			return e.errorf("bootstrap: lo cannot check the submodules (%s), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules", why)
 		}
@@ -196,13 +217,4 @@ func recoveryLines(tops []string) []string {
 		"bootstrap: this command also resets each submodule that you moved on purpose. To keep such a move, run lo from a new worktree of the project instead: git worktree add <dir>, then git -C <dir> submodule update --init --recursive",
 		"bootstrap: for a staged gitlink, first run git restore --staged <path> in the repository that holds the gitlink",
 	)
-}
-
-// gitFailure is the text of a failed git call: "git exited <rc>", and the
-// first line of its stderr when it printed one.
-func gitFailure(res submodules.Result) string {
-	if res.GitErr == "" {
-		return "git exited " + strconv.Itoa(res.GitRC)
-	}
-	return "git exited " + strconv.Itoa(res.GitRC) + ": " + res.GitErr
 }

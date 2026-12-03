@@ -935,7 +935,8 @@ The check does not ask which submodules an entry reads. A render can read
 any file of the checkout: the resources and components of a kustomization,
 the files of generators and transformers, local charts and their
 dependencies, and the programs that a plugin starts. lo does not try to
-model kustomize, so every submodule of the checkout counts. That includes a
+find out which files of a checkout a render reads, so every submodule of
+the checkout counts. That includes a
 submodule outside the project directory: a kustomization can read a folder
 next to the project (`../../vendor/lib`). Its line gives the path from the
 project directory, with a `../` for each folder up.
@@ -955,19 +956,78 @@ ways on:
 
 #### Other checkouts {#submodules-other-checkouts}
 
-A run also reads directories outside the project directory: the folder of
-the domain (`<PATH_CLUSTERS>/<domain>`), where a `./` or `../` entry
-resolves, and the folder of each entry. When such a directory is in another
-checkout (for example, `PATH_CLUSTERS` points at another checkout), lo
-checks the submodules of that checkout too. lo reads each checkout once,
-and a submodule of two checkouts (one checkout inside the other) gets one
-line. The paths of the lines are relative to the project directory.
+A run also reads paths outside the project directory, and lo checks the
+checkout of each one:
+
+- the folder of the domain (`<PATH_CLUSTERS>/<domain>`), where a `./` or
+  `../` entry resolves
+- the folder of each entry, and each path that its kustomizations reach
+  (see [The paths that an entry reads](#submodules-entry-inputs))
+- the `valueFiles` of each entry, also an absolute path
+- for a chart entry, its `chart.yaml`, its `values.yaml` and each
+  `values.<name>.yaml`
+
+When such a path is in another checkout (for example, `PATH_CLUSTERS`
+points at another checkout), lo checks the submodules of that checkout too.
+
+That checkout can itself be an initialised submodule of a third checkout.
+Then its pin is in the index of the third checkout, so lo goes up (with
+`git rev-parse --show-superproject-working-tree`, once for each level) to
+the outermost checkout that holds it, and checks that one. The way up stops
+at the checkout of the project.
+
+lo reads each checkout once, and a submodule of two checkouts (one
+checkout inside the other) gets one line. The paths of the lines are
+relative to the project directory.
+
+lo cleans a path lexically before it resolves its links, as kustomize does.
+For example, when `clusters/prod.example.com` is a link to
+`/q/domains/prod.example.com`, the entry `../app` is `clusters/app` (the
+folder next to the link), not `/q/domains/app`.
+
+The Go binary serves a framework addon that is not in `PATH_LOK8S` from a
+temporary copy of its own files. That copy is in no checkout, so lo checks
+only the `valueFiles` of such an entry. A local addon under `PATH_LOK8S`
+counts, also when it is a link into another checkout.
 
 `PATH_BASE`, `PATH_CLUSTERS` and `PATH_LOK8S` override the directories that
 lo finds (`lo doctor` shows the paths in effect). When your shell exports
 them, a run from a new worktree still reads the directories that they name,
 and lo checks the checkouts of those directories. Unset them for a run from
 a worktree.
+
+#### The paths that an entry reads {#submodules-entry-inputs}
+
+lo's kustomize build runs with the load restrictor
+`LoadRestrictionsRootOnly` (the default of kustomize, and the Go binary sets
+the same). Under it, kustomize loads a file only when the file is inside
+the root of the kustomization that names it, after its links resolve. A
+folder reference opens a new root, and that root can be anywhere. Helm
+reads its files with no such restriction.
+
+So before the check, lo walks the kustomizations of each entry. It follows
+these references:
+
+- Each folder in `resources`, `bases` and `components`, and each file
+  there. A folder is a new root, and lo walks its kustomization too.
+- Each item of `generators`, `transformers` and `validators`: a folder, a
+  file or an inline config. In a khelm `ChartRenderer` config, lo follows
+  the local chart (one with no `repository`), its `valueFiles`, and the
+  `file://` dependencies of its `Chart.yaml` and `requirements.yaml`. In a
+  `HelmChartInflationGenerator` config, lo follows the chart home.
+- The chart home of `helmCharts` (`helmGlobals.chartHome`, `charts` when it
+  is not set).
+
+A relative reference is relative to the folder that names it. A URL, and a
+path that is not on disk, add nothing. When lo cannot parse a kustomization
+or a config of the walk, it does not pass what it could not read. It stops
+the run as a failed git does (a kind cluster and
+`--allow-unpinned-submodules` only warn), and the line names the entry, the
+file and the field:
+
+```
+[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/kustomization.yaml', and lo cannot parse its field resources), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
 
 #### When lo checks
 
@@ -1039,11 +1099,12 @@ When the project is in a git checkout and git fails or is not installed, lo
 cannot show that the submodules are at their pins. It stops in the same way
 (a kind cluster warns), also when the checkout has no `.gitmodules` file:
 the index, not `.gitmodules`, lists the submodules.
-`--allow-unpinned-submodules` continues. The line gives the exit code of git
+`--allow-unpinned-submodules` continues. The line gives the exit code of git,
+the directory where the call ran (the top of a checkout or of a submodule)
 and the first line of its error output:
 
 ```
-[error] bootstrap: lo cannot check the submodules (git exited 128: fatal: not a git repository), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+[error] bootstrap: lo cannot check the submodules (git exited 128 in '/work/project': fatal: not a git repository), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
 ```
 
 A project that is not in a git checkout (no `.git` entry in its directory or
@@ -1075,6 +1136,14 @@ It reads each initialised submodule with the same two calls, and three more:
 git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
 git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others --exclude-per-directory=.gitignore -z
 git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others -z -- ':(glob)**/.gitignore'
+```
+
+Before it reads the checkout of a path outside the checkout of the
+project, lo asks git which checkout holds it, once for each level up (see
+[Other checkouts](#submodules-other-checkouts)):
+
+```
+git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> rev-parse --show-superproject-working-tree
 ```
 
 - The index tells which paths are submodules (gitlinks), not
@@ -1140,11 +1209,18 @@ Limits:
   entry is ready reads the submodules later still.
 - When the project is itself inside an initialised submodule, the first
   `.git` entry up from the project is the one of that submodule: lo checks
-  the submodules of that checkout. It does not check the pin of that
+  the submodules of that checkout. lo goes up from the checkout of another
+  path (see [Other checkouts](#submodules-other-checkouts)), but not from
+  the checkout of the project. So it does not check the pin of that
   submodule in its parent, or the other submodules of the parent, unless
-  the run also reads a directory of the parent checkout (for example, the
+  the run also reads a path of the parent checkout (for example, the
   folder of the domain is there). Then lo checks the parent checkout too,
   and the line of the submodule that holds the project has the path `.`.
+- The walk of the paths that an entry reads does not follow a link inside
+  a chart folder: helm reads the chart folder as it is on disk.
+- When lo stacks the values of a chart addon, it renders the addon from a
+  temporary copy of its folder. A relative path in it that leaves the
+  folder then resolves from the copy, not from the folder that lo checks.
 - In a linked worktree (`git worktree add`), lo reads the submodules of
   that worktree.
 - When lok8s applies the bootstrap through another path (the operator), the

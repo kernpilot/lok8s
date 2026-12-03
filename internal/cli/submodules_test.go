@@ -103,8 +103,9 @@ func gitCheckout(t *testing.T, p *config.Paths) string {
 // answerGit answers the git calls of the check in each repository (-C
 // <dir> --git-dir=<x> --work-tree=<y> <command> ...): the fields of status
 // and of ls-files --stage for the project base, the pin of libLink for
-// rev-parse, and nothing for the other calls. It fails every call that the
-// check does not make.
+// rev-parse HEAD, no checkout that holds the repository for rev-parse
+// --show-superproject-working-tree, and nothing for the other calls. It
+// fails every call that the check does not make.
 func answerGit(base string, status, ls []string) func(c execx.Cmd) error {
 	return func(c execx.Cmd) error {
 		i := slices.Index(c.Args, "-C")
@@ -113,6 +114,8 @@ func answerGit(base string, status, ls []string) func(c execx.Cmd) error {
 		}
 		var fields []string
 		switch command, top := c.Args[i+4], c.Args[i+1] == base; {
+		case command == "rev-parse" && slices.Contains(c.Args, "--show-superproject-working-tree"):
+			return nil
 		case command == "rev-parse":
 			fmt.Fprintln(c.Stdout, fakeOID)
 			return nil
@@ -211,9 +214,9 @@ func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
 		{"a failed git", func(c execx.Cmd) error {
 			fmt.Fprint(c.Stderr, "fatal: not a git repository\n")
 			return exitCodeErr(128)
-		}, "[warn] lo build: lo cannot check the submodules (git exited 128: fatal: not a git repository)\n", 1},
+		}, "[warn] lo build: lo cannot check the submodules (git exited 128 in '" + base + "': fatal: not a git repository)\n", 1},
 		{"a failed git with no stderr", func(execx.Cmd) error { return exitCodeErr(128) },
-			"[warn] lo build: lo cannot check the submodules (git exited 128)\n", 1},
+			"[warn] lo build: lo cannot check the submodules (git exited 128 in '" + base + "')\n", 1},
 		{"all submodules at their pins", answerGit(base, []string{"? clusters/"}, links), "", checkCalls(len(links))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,8 +259,10 @@ func TestBuildWarnsOnceForTheSubmodulesThatAreOff(t *testing.T) {
 		var stderr bytes.Buffer
 		warnSubmodules(t.Context(), r, p.Base, &stderr, domain)
 		want := "[warn] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: " + rel + " (not at the pinned commit)\n"
-		if stderr.String() != want || len(r.calls) != 2*checkCalls(1) {
-			t.Errorf("stderr = %q after %d git calls, want %q after %d", stderr.String(), len(r.calls), want, 2*checkCalls(1))
+		// The check of each checkout, and one call that asks for the
+		// checkout that holds the other checkout.
+		if calls := 2*checkCalls(1) + 1; stderr.String() != want || len(r.calls) != calls {
+			t.Errorf("stderr = %q after %d git calls, want %q after %d", stderr.String(), len(r.calls), want, calls)
 		}
 	})
 	t.Run("a cancelled build", func(t *testing.T) {
