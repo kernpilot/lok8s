@@ -222,10 +222,10 @@ MISSING_JOB="[error] bootstrap: mon: lo deleted the live copies of the Helm hook
 
 # The objects of the tests of the verdicts of the dry run (the Go twins:
 # hookCRD, hookThing, hookNSNew, hookSvc, hookCM, hookSecret): a CRD of the
-# kind Thing (example.com), an object of that kind, a Namespace, a Service,
-# a ConfigMap and a Secret (TLS, with its keys; SECRET_NO_KEY: with no
-# key). WEBHOOK_ERR: the server cannot call the webhook of the Service
-# mon/hook-svc.
+# kind Thing (example.com, served at v1, not at v1beta1), an object of that
+# kind, a Namespace, a Service, a ConfigMap and a Secret (TLS, with its
+# keys; SECRET_NO_KEY: with no key). WEBHOOK_ERR: the server cannot call
+# the webhook of the Service mon/hook-svc.
 CRD='apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -242,7 +242,10 @@ spec:
     storage: true
     schema:
       openAPIV3Schema:
-        type: object'
+        type: object
+  - name: v1beta1
+    served: false
+    storage: false'
 THING='apiVersion: example.com/v1
 kind: Thing
 metadata:
@@ -277,6 +280,9 @@ data:
   tls.key: eA=='
 WEBHOOK_ERR='Error from server (InternalError): Internal error occurred: failed calling webhook "v.example.com": failed to call webhook: Post "https://hook-svc.mon.svc:443/validate?timeout=10s": dial tcp 10.0.0.1:443: connect: connection refused'
 IMMUTABLE_ERR='The Secret "c" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable'
+# SEALED_ERR: the error of a change of the data of a Secret c with
+# immutable: true (the Go twin: hookSealedErr).
+SEALED_ERR='The Secret "c" is invalid: data: Forbidden: field is immutable when `immutable` is set'
 
 # _docs <doc>...: the documents of a manifest, joined with ---.
 _docs() {
@@ -296,12 +302,20 @@ _dry_error() {
   printf '[error] bootstrap: mon: %s: %s%s%s' "${1}" "${2}" "${DRY_FAIL}" "${DRY_HIDDEN}"
 }
 
-# _dry_err <name> <message>: the dry run of the object with the name
-# <name> (alone or with others, not a new copy) prints <message> on stderr
-# and exits 1.
+# _dry_err <key> <message>: the dry run of the object with the key <key>
+# (<namespace>/<name>, or the name alone for each namespace; alone or with
+# others, not a new copy) prints <message> on stderr and exits 1.
 _dry_err() {
   mkdir -p "${BATS_TEST_TMPDIR}/dryerr"
-  printf '%s\n' "${2}" > "${BATS_TEST_TMPDIR}/dryerr/${1}"
+  printf '%s\n' "${2}" > "${BATS_TEST_TMPDIR}/dryerr/${1//\//_}"
+}
+
+# _immutable <namespace>/<name> <message>: the apply (not a dry run) of the
+# object with this key prints <message> on stderr and exits 1 while the old
+# copy is live (a field that is immutable).
+_immutable() {
+  mkdir -p "${BATS_TEST_TMPDIR}/immutable"
+  printf '%s\n' "${2}" > "${BATS_TEST_TMPDIR}/immutable/${1//\//_}"
 }
 
 # _api <path> <answer>: kubectl get --raw <path> prints <answer>.
@@ -408,7 +422,15 @@ _fake_apply() {
 # apply-dry.names, prints HOOK_BATCH_ERR and exits 1 when that is set and
 # it gets more than one object, and prints the message of _dry_err of the
 # first of its objects that has one and exits 1. Each dry run refuses what
-# _fake_refuse refuses. A delete must have the args "-f -" and a
+# _fake_refuse refuses. The apply (apply --server-side --force-conflicts
+# -f -, the pass of the real kapply::apply) makes each object live again
+# (_fake_apply); for an object with a message of _immutable that replace
+# did not create again, it prints that message, and for an object whose
+# create replace refused, HOOK_CREATE_ERR; then it exits 1. replace
+# --force -f - writes the key <namespace>/<name> of each object of its
+# stdin to replaced (the delete), then creates them: with HOOK_CREATE_ERR
+# the server refuses the create (it prints HOOK_CREATE_ERR, the keys go to
+# refused_create, exit 1), else the keys go to recreated. A delete must have the args "-f -" and a
 # DeleteOptions with the preconditions uid and resourceVersion and the
 # policy Background on stdin, else it touches bad_delete and exits 9. The
 # delete of the path HOOK_DELETE_ERR_PATH prints HOOK_DELETE_ERR on stderr
@@ -431,6 +453,8 @@ _kubectl() {
       *" apply --server-side --force-conflicts --dry-run=server -f - ") call=apply-dry ;;
       *" delete --raw "*) call="delete ${5}" ;;
       *" wait --for=delete -f - "*) call=wait ;;
+      *" apply --server-side --force-conflicts -f - ") call=apply ;;
+      *" replace --force -f - ") call=replace ;;
       *) return 9 ;;
     esac
     : > "${d}/in"
@@ -501,13 +525,38 @@ _kubectl() {
           printf '%s\n' "${HOOK_BATCH_ERR}" >&2
           return 1
         fi
-        while IFS= read -r n; do
-          if [[ -n "${n}" && -e "${d}/dryerr/${n}" ]]; then
-            cat "${d}/dryerr/${n}" >&2
-            return 1
-          fi
-        done < <(yq -o=json -I=0 'select(. != null and tag == "!!map")' < "${d}/in" | jq -r '.metadata.name // ""')
+        local k f
+        while IFS= read -r k; do
+          n="${k#*/}"
+          for f in "${d}/dryerr/${k%%/*}_${n}" "${d}/dryerr/${n}"; do
+            if [[ -n "${n}" && -e "${f}" ]]; then
+              cat "${f}" >&2
+              return 1
+            fi
+          done
+        done < <(_fake_keys "${d}/in")
         _fake_refuse "${d}/in" || return 1 ;;
+      apply)
+        local k rc=0
+        _fake_apply "$(cat "${d}/in")"
+        while IFS= read -r k; do
+          if grep -qxF -- "${k}" "${d}/refused_create" 2>/dev/null; then
+            printf '%s\n' "${HOOK_CREATE_ERR}" >&2
+            rc=1
+          elif [[ -e "${d}/immutable/${k//\//_}" ]] && ! grep -qxF -- "${k}" "${d}/recreated" 2>/dev/null; then
+            cat "${d}/immutable/${k//\//_}" >&2
+            rc=1
+          fi
+        done < <(_fake_keys "${d}/in")
+        return "${rc}" ;;
+      replace)
+        _fake_keys "${d}/in" >> "${d}/replaced"
+        if [[ -n "${HOOK_CREATE_ERR:-}" ]]; then
+          _fake_keys "${d}/in" >> "${d}/refused_create"
+          printf '%s\n' "${HOOK_CREATE_ERR}" >&2
+          return 1
+        fi
+        _fake_keys "${d}/in" >> "${d}/recreated" ;;
       delete*)
         if [[ $# != 7 || "${6}" != -f || "${7}" != - ]] || ! jq -e '.kind == "DeleteOptions" and .apiVersion == "v1"
             and (.preconditions.uid | type == "string" and length > 0)
@@ -535,6 +584,12 @@ _kubectl() {
   }
 }
 
+# _fake_keys <file>: the key <namespace>/<name> of each object of the
+# stream in <file>, one on each line.
+_fake_keys() {
+  yq -o=json -I=0 'select(. != null and tag == "!!map")' < "${1}" | jq -r '(.metadata.namespace // "") + "/" + (.metadata.name // "")'
+}
+
 # _recreate <manifest>: the plan and then the recreate of <manifest> for
 # the entry mon with the kubeconfig /kc, with _kubectl; what the entry
 # applies is the manifest of the plan. rc gets the rc of the recreate; out
@@ -555,9 +610,9 @@ _recreate() {
 # stdins, the errors of _dry_err and the race go, the deleted copies stay
 # deleted.
 _again() {
-  rm -f "${BATS_TEST_TMPDIR}"/{calls,argv,gone,maybe,in,tmp.last,tmp-names,raced,apply-dry.names}
-  rm -f "${BATS_TEST_TMPDIR}"/{read,get,tmp-get,apply-dry,copy-dry,delete,wait,apply}.stdin
-  rm -rf "${BATS_TEST_TMPDIR}/dryerr"
+  rm -f "${BATS_TEST_TMPDIR}"/{calls,argv,gone,maybe,in,tmp.last,tmp-names,raced,apply-dry.names,replaced,recreated,refused_create}
+  rm -f "${BATS_TEST_TMPDIR}"/{read,get,tmp-get,apply-dry,copy-dry,delete,wait,apply,replace}.stdin
+  rm -rf "${BATS_TEST_TMPDIR}/dryerr" "${BATS_TEST_TMPDIR}/immutable"
 }
 
 # _expect <rc> <calls> <end of stderr> [<gone>] [<maybe>]: the result of
@@ -1461,6 +1516,20 @@ _entry() {
   bootstrap::_apply_one mon /addons/mon lo hetzner /kc "" "" "" > "${BATS_TEST_TMPDIR}/out" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
 }
 
+# _entry_real <manifest>: _entry with the real kapply::apply: its apply
+# passes and its replace --force go to _kubectl.
+_entry_real() {
+  export HOOK_RENDER="${1}"
+  addons::render() { printf '%s' "${HOOK_RENDER}"; }
+  keysonly::refuse_stream() { cat >/dev/null; }
+  bootstrap::_skip_reason() { return 1; }
+  bootstrap::_reserved_env_name() { return 1; }
+  bootstrap::_wait_asked() { :; }
+  _kubectl
+  rc=0
+  bootstrap::_apply_one mon /addons/mon lo hetzner /kc "" "" "" > "${BATS_TEST_TMPDIR}/out" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
+}
+
 # _verdict <name> <force> <manifest> <name of the object with a dry-run
 # error> <the error> <the end of the [error] line> <a line of stderr> <the
 # temporary names>: a case of the twin of TestHookDryRunVerdicts, through
@@ -1538,39 +1607,142 @@ ${line}"
     '[warn] bootstrap: mon: Secret mon/c: a field cannot change in place, and the apply recreates the object (--force-recreate): lo dry-runs a new copy under a temporary name' patch-lodry,c-lodry
   _verdict "a field that is immutable, with force, and a new copy that the server refuses" 1 "$(_docs "${JOB}" "${SECRET_NO_KEY}")" c "${IMMUTABLE_ERR}" \
     "$(_dry_error 'Secret mon/c' 'the server dry run of a new copy failed (kubectl apply exited 1), so ')"
+  _verdict "a field that is immutable, with force, in an error of another object" 1 "$(_docs "${JOB}" "${SECRET}")" c "${IMMUTABLE_ERR/\"c\"/\"other\"}" \
+    "$(_dry_error 'Secret mon/c' "${failed}")"
+  _verdict "a sealed Secret, with no force" 0 "$(_docs "${JOB}" "${SECRET}"$'\nimmutable: true')" c "${SEALED_ERR}" \
+    "$(_dry_error 'Secret mon/c' 'a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ')"
+  _verdict "a sealed Secret, with force" 1 "$(_docs "${JOB}" "${SECRET}"$'\nimmutable: true')" c "${SEALED_ERR}" "" \
+    '[warn] bootstrap: mon: Secret mon/c: a field cannot change in place, and the apply recreates the object (--force-recreate): lo dry-runs a new copy under a temporary name' patch-lodry,c-lodry
+  _verdict "a CRD version that the CRD does not serve" 0 "$(_docs "${JOB}" "${CRD}" "${THING/example.com\/v1/example.com/v1beta1}")" "" "" \
+    "$(_dry_error 'Thing mon/one' "${failed}")"
   _verdict "a Secret from Opaque to TLS with no key, with force" 1 "$(_docs "${JOB}" "${SECRET_NO_KEY}")" c \
     $'The Secret "c" is invalid: \n* type: Invalid value: "kubernetes.io/tls": field is immutable\n* data[tls.crt]: Required value\n* data[tls.key]: Required value' \
     "$(_dry_error 'Secret mon/c' "${failed}")"
 }
 
+# TWO_CM: the ConfigMap c (sealed) in the namespaces mon and other (the Go
+# twin: hookTwoCM). SEALED_CM_ERR: the error of a change of the data of a
+# sealed ConfigMap c; kubectl names the object with no namespace.
+TWO_CM='apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: c
+  namespace: mon
+immutable: true
+data:
+  k: new
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: c
+  namespace: other
+immutable: true
+data:
+  k: new'
+SEALED_CM_ERR='The ConfigMap "c" is invalid: data: Forbidden: field is immutable when `immutable` is set'
+
+# _heal <name> <read> <key with a dry-run error> <create error> <replaced>
+# <rc> <end of stderr> <unchecked>: a case of the twin of
+# TestHookHealScope, through bootstrap::_apply_one with the real
+# kapply::apply and force. mon/c is immutable in the apply. <replaced>:
+# the keys of the objects that replace --force deleted, joined with
+# commas. <unchecked> 1: the fixed line of kapply for an error that names
+# no object of the scope.
+_heal() {
+  local name="${1}" err replaced line='[warn] kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it'
+  _again
+  rm -rf "${BATS_TEST_TMPDIR}/deleted" "${BATS_TEST_TMPDIR}/api"
+  _std_api
+  [[ -z "${3}" ]] || _dry_err "${3}" "${SEALED_CM_ERR}"
+  _immutable mon/c "${SEALED_CM_ERR}"
+  HOOK_READ="${2}" HOOK_CREATE_ERR="${4}" LOK8S_FORCE_RECREATE=1 _entry_real "$(_docs "${JOB}" "${TWO_CM}")"
+  err="$(cat "${BATS_TEST_TMPDIR}/err")"
+  replaced="$(paste -sd, "${BATS_TEST_TMPDIR}/replaced" 2>/dev/null || true)"
+  [[ "${rc}" == "${6}" && "${err}" == *"${7}" ]] || fail "${name}: rc ${rc}, calls $(paste -sd, "${BATS_TEST_TMPDIR}/calls"), stderr:
+${err}
+want rc ${6} and the end:
+${7}"
+  [[ "${replaced}" == "${5}" ]] || fail "${name}: replace --force deleted ${replaced}, not ${5}"
+  if [[ "${8}" == 1 ]]; then
+    [[ "${err}" == *"${line}"* ]] || fail "${name}: no fixed line: ${err}"
+  else
+    [[ "${err}" != *"${line}"* ]] || fail "${name}: the fixed line: ${err}"
+  fi
+  [[ "${err}" != *CANARY* && ! -e "${BATS_TEST_TMPDIR}/bad_copy" ]] || fail "${name}: lo printed the kubectl output, or a bad dry run of a new copy: ${err}"
+}
+
+# The twin of TestHookHealScope: the heal of the apply recreates only the
+# objects that the hook path gave the verdict replace and whose new copy
+# passed the server dry run (the identity: apiVersion, kind, namespace,
+# name), not each object with the kind and the name of the error. The fake
+# goes through the immutable failure of the apply, the delete of replace
+# --force and the create. A refused create fails the entry with the line
+# of the failed apply and names the deleted hooks. An apply that is
+# immutable after a dry run that passed recreates nothing. An entry that
+# deletes no hook (no dry run) recreates each object with the kind and the
+# name, as before.
+@test "Helm hooks: the heal recreates only the objects that the dry run checked" {
+  local created='Error from server (Forbidden): admission webhook "deny.example.com" denied the request: CANARY-HOOK-VALUE'
+  _heal "one of two namespaces" "${READ_JOB}" mon/c "" mon/c 0 'bootstrap: mon: Helm hooks: 1 re-created, 0 left out' 0
+  _heal "a refused create" "${READ_JOB}" mon/c "${created}" mon/c 1 "[error] bootstrap: mon apply failed (rc=1) — see above"$'\n'"${MISSING_JOB}" 0
+  _heal "no verdict replace" "${READ_JOB}" "" "" "" 1 \
+    "[error] bootstrap: mon has objects blocked by an immutable/terminating conflict — see above (try: lo up --force-recreate)"$'\n'"${MISSING_JOB}" 1
+  _heal "no hook to delete" 'H\tv1\tList\t\t\t\t\t\n' "" "" mon/c,other/c 0 'bootstrap: mon: Helm hooks: 1 re-created, 0 left out' 0
+}
+
+# The twin of TestHookDryCopyGetsTheBytesOfTheApply: the hook ConfigMap
+# keep of tests/fixtures/helm-hook-copy-docs.yaml ends with a block with
+# the indicator |+ and three line breaks before the next document. The
+# copy of the dry run is the copy of the fixture, and it equals the
+# document of the apply byte for byte, apart from the name. The read of the
+# live copies gets the document too.
+@test "Helm hooks: the dry run of a new copy gets the bytes of the apply" {
+  local fx="${_PROJECT_ROOT}/tests/fixtures/helm-hook-copy-docs.yaml" i doc copy
+  i="$(yq '[.[].tmp] | to_entries | map(select(.value == "keep-lodry")) | .[0].key' "${fx}")"
+  doc="$(I="${i}" yq '.[env(I)].doc' "${fx}"; printf .)" doc="${doc%$'\n.'}"
+  copy="$(I="${i}" yq '.[env(I)].copy' "${fx}"; printf .)" copy="${copy%$'\n.'}"
+  [[ "${doc}" == *$'a\n\n\n' && "${copy/\"keep-lodry\"/keep}" == "${doc}" ]] || fail "the case keep of the fixture: ${doc@Q} ${copy@Q}"
+  _std_api
+  HOOK_READ='H\tv1\tConfigMap\tmon\tkeep\tu-5\t3\thook\n' _entry_real "${doc}---"$'\n'"${CM}"
+  [[ "${rc}" == 0 ]] || fail "rc ${rc}, calls $(paste -sd, "${BATS_TEST_TMPDIR}/calls"), stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
+  printf '%s' "${copy}" | cmp -s - "${BATS_TEST_TMPDIR}/copy-dry.stdin" \
+    || fail "the dry run of the new copy got: $(cat -A "${BATS_TEST_TMPDIR}/copy-dry.stdin")"
+  printf '%s' "${doc}" | cmp -s - "${BATS_TEST_TMPDIR}/get.stdin" \
+    || fail "the read of the live copies got: $(cat -A "${BATS_TEST_TMPDIR}/get.stdin")"
+  [[ "$(cat "${BATS_TEST_TMPDIR}/apply.stdin"; printf .)" == *"${doc}---"$'\n'* ]] \
+    || fail "the apply got: $(cat -A "${BATS_TEST_TMPDIR}/apply.stdin")"
+}
+
 # The twin of TestDryClassifyCases: the verdict of each case of
 # tests/fixtures/helm-hook-dry-errors.txt, with the context of the entry
-# that holds the CRD of Thing (example.com), the Namespace new and the
-# Service mon/hook-svc. The stderr of a case is a YAML string in double
-# quotes: yq reads it.
+# that holds the CRD of Thing (example.com, served at v1 only), the
+# Namespace new and the Service mon/hook-svc. The stderr of a case is a
+# YAML string in double quotes: yq reads it.
 @test "Helm hooks: the verdict of each case of the dry run" {
   local ctx line force want raw stderr got n=0
   ctx="$(bootstrap::_dry_context "$(_docs "${CRD}" "${NS_NEW}" "${SVC}" "${CM}")")"
-  [[ "${ctx}" == '{"crds":[["example.com","Thing"]],"ns":["new"],"svcs":[["mon","hook-svc"]]}' ]] || fail "context ${ctx}"
+  [[ "${ctx}" == '{"crds":[["example.com","Thing","v1"]],"ns":["new"],"svcs":[["mon","hook-svc"]]}' ]] || fail "context ${ctx}"
   while IFS= read -r line; do
     [[ "${line}" != '#'* ]] || continue
     force="${line%%|*}" raw="${line#*|}"
     want="${raw%%|*}" raw="${raw#*|}"
     [[ "${force}" == 0 || "${force}" == 1 ]] || fail "a case of another shape: ${line}"
-    stderr="$(printf 's: "%s"\n' "${raw}" | yq '.s')" || fail "yq cannot read ${line}"
+    stderr="$(printf 's: "%s"\n' "${raw}" | yq '.s'; printf .)" || fail "yq cannot read ${line}"
+    stderr="${stderr%$'\n.'}"
     got="$(bootstrap::_dry_classify "${stderr}" "${ctx}" "${force}")"
     got="${got/$'\t'/:}"
     [[ "${got}" == "${want}" ]] || fail "force ${force}, ${raw}: ${got}, not ${want}"
     n=$(( n + 1 ))
   done < "${_PROJECT_ROOT}/tests/fixtures/helm-hook-dry-errors.txt"
-  [[ "${n}" == 38 ]] || fail "${n} cases of the dry run"
+  [[ "${n}" == 53 ]] || fail "${n} cases of the dry run"
 }
 
 # The twin of TestHookDryRunShowsTheMessageUnderTheOptIn.
 @test "Helm hooks: under LO_SHOW_SENSITIVE_OUTPUT=1 a dry run that failed shows the kubectl message" {
   _std_api
   HOOK_READ="${READ_JOB}" LO_SHOW_SENSITIVE_OUTPUT=1 _recreate "${JOB/restartPolicy: Never/restartPolicy: Always}"
-  [[ "${rc}" == 1 && "$(cat "${BATS_TEST_TMPDIR}/err")" == '[warn] bootstrap: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest
+  [[ "${rc}" == 1 && "$(cat "${BATS_TEST_TMPDIR}/err")" == '[warn] bootstrap: mon: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest
 The Job "patch-lodry" is invalid: spec.template.spec.restartPolicy: Required value: valid values: "OnFailure", "Never" (CANARY-HOOK-VALUE)
 [error] bootstrap: mon: Helm hook Job mon/patch: the server dry run of a new copy failed (kubectl apply exited 1), so lo deletes no live copy of a Helm hook and does not apply the entry' ]] \
     || fail "rc ${rc}, stderr: $(cat "${BATS_TEST_TMPDIR}/err")"
@@ -1591,56 +1763,38 @@ The Job "patch-lodry" is invalid: spec.template.spec.restartPolicy: Required val
   done
 }
 
-# The twin of TestDryCopyDoc (the same documents and bytes): the dry run of
-# a new copy changes only metadata.name (to the temporary name, in double
-# quotes): each value keeps its text and its style (an octal 0755 and a
-# YAML 1.1 bool yes stay as they are), a comment stays. The read of the
-# temporary name and the dry run get the same bytes. lo refuses a name
-# that it cannot change alone (an alias, an anchor, a tag, a merge key, a
-# key two times, a block, a name that is not an ASCII string, a document
-# that is not one object) before any call of kubectl. Each case is
-# "<document>|<its copy>" (the last |), with no copy for a refusal.
+# The twin of TestDryCopyDoc: the cases of
+# tests/fixtures/helm-hook-copy-docs.yaml (the same documents and bytes).
+# The dry run of a new copy changes only metadata.name (to the temporary
+# name, in double quotes): each value keeps its text and its style (an
+# octal 0755 and a YAML 1.1 bool yes stay as they are), a comment stays,
+# and a last value in a block with |+ keeps its final line breaks. The
+# read of the temporary name and the dry run get the same bytes. lo
+# refuses a name that it cannot change alone (an alias, an anchor, a tag,
+# also on a flow map, a merge key, a key two times, a block, a name that
+# is not an ASCII string, a document that is not one object) before any
+# call of kubectl.
 @test "Helm hooks: the dry run of a new copy keeps the YAML, and refuses a name that lo cannot change alone" {
-  local c doc want calls
+  local i n doc want tmp calls
   local refused="[error] bootstrap: mon: x: lo cannot build the dry run of a new copy (metadata.name must be one plain string, with no anchor, alias, tag or merge key), so ${DRY_FAIL}"
-  local -a cases=(
-    $'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: patch # the name\n  namespace: mon\nspec:\n  template:\n    spec:\n      volumes:\n      - name: v\n        secret:\n          defaultMode: 0755\n      containers:\n      - name: c\n        env:\n        - name: E\n          value: yes\n|apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: "patch-lodry" # the name\n  namespace: mon\nspec:\n  template:\n    spec:\n      volumes:\n        - name: v\n          secret:\n            defaultMode: 0755\n      containers:\n        - name: c\n          env:\n            - name: E\n              value: yes\n'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  \'name\': \'cilium-config\'\n|apiVersion: v1\nkind: ConfigMap\nmetadata:\n  \'name\': "ciliumx-lodry"\n'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: mon}\n|apiVersion: v1\nkind: ConfigMap\nmetadata: {name: "a-lodry", namespace: mon}\n'
-    $'# a comment\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n|# a comment\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: "a-lodry"\n'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels:\n    app: &n a\n  name: *n\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: &n a\n  labels:\n    app: *n\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: !!str a\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: 123\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: [a]\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: |\n    a\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: >\n    a\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: "a\\u00e9"\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  name: b\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: mon\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata: &m\n  name: a\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nm: &m\n  name: a\nmetadata: *m\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata: !!map\n  name: a\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  <<: {namespace: mon}\n  name: a\n|'
-    $'base: &b\n  apiVersion: v1\n<<: *b\nkind: ConfigMap\nmetadata:\n  name: a\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\nmetadata:\n  name: b\n|'
-    $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n|'
-    $'- a\n|'
-    '|'
-  )
-  [[ "${#cases[@]}" == 23 ]] || fail "${#cases[@]} cases"
+  local cases="${_PROJECT_ROOT}/tests/fixtures/helm-hook-copy-docs.yaml"
+  n="$(yq 'length' "${cases}")"
+  [[ "${n}" == 25 ]] || fail "${n} cases"
   _std_api
   _kubectl
   # The bytes are the point here, not what the fake server takes.
   _fake_refuse() { return 0; }
-  for c in "${cases[@]}"; do
-    doc="${c%|*}" want="${c##*|}"
+  for (( i = 0; i < n; i++ )); do
+    doc="$(I="${i}" yq '.[env(I)].doc' "${cases}"; printf .)" doc="${doc%$'\n.'}"
+    want="$(I="${i}" yq '.[env(I)].copy' "${cases}"; printf .)" want="${want%$'\n.'}"
+    tmp="$(I="${i}" yq '.[env(I)].tmp' "${cases}")"
     _again
     rc=0
     bootstrap::_hooks_dry_copy mon /kc x "${doc}" > "${BATS_TEST_TMPDIR}/out" 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
     calls="$(paste -sd, "${BATS_TEST_TMPDIR}/calls" 2>/dev/null || true)"
     if [[ -n "${want}" ]]; then
-      [[ "${rc}" == 0 && "${calls}" == tmp-get,copy-dry && "$(cat "${BATS_TEST_TMPDIR}/copy-dry.stdin"; printf .)" == "${want}." ]] \
+      [[ "${rc}" == 0 && "${calls}" == tmp-get,copy-dry && "$(cat "${BATS_TEST_TMPDIR}/copy-dry.stdin"; printf .)" == "${want}." \
+        && "$(cat "${BATS_TEST_TMPDIR}/tmp-names")" == "${tmp}" ]] \
         && cmp -s "${BATS_TEST_TMPDIR}/tmp-get.stdin" "${BATS_TEST_TMPDIR}/copy-dry.stdin" \
         || fail "${doc}: rc ${rc}, calls ${calls}, the copy:
 $(cat "${BATS_TEST_TMPDIR}/copy-dry.stdin" 2>/dev/null)

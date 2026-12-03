@@ -21,8 +21,8 @@ setup() {
 
   # Stub kubectl: log every call; drive `apply` via APPLY_OUT (stdout),
   # APPLY_ERR (stderr) and APPLY_RC, and `get` via GET_OUT; replace/patch
-  # just succeed. Exported so kapply's command-substitution / pipeline
-  # subshells see it.
+  # just succeed (replace --force appends its stdin to replace.stdin).
+  # Exported so kapply's command-substitution / pipeline subshells see it.
   kubectl() {
     echo "kubectl $*" >> "${KLOG}"
     # The verb is the first argument after the global flags of the caller
@@ -45,6 +45,9 @@ setup() {
         [[ -z "${APPLY_ERR:-}" ]] || echo "${APPLY_ERR}" >&2
         return "${APPLY_RC:-0}" ;;
       get)   echo "${GET_OUT:-}"; return 0 ;;
+      replace)
+        [[ "${rest[1]-}" != --force ]] || cat >> "${BATS_TEST_TMPDIR}/replace.stdin"
+        return 0 ;;
       *)     return 0 ;;
     esac
   }
@@ -135,6 +138,41 @@ Error from server (Invalid): Deployment.apps \"web\" is invalid: spec.selector: 
   assert_output --partial 'recreating immutable Deployment/web'
   run grep -c 'replace --force' "${KLOG}"
   assert_output 1
+}
+
+# With --heal-only <scope> the heal recreates only the objects of the scope (the
+# identities whose new copy passed a server dry run), not each object with
+# the kind and the name of the error. When the scope holds no object with
+# the kind and the name, a fixed line says so. With no --heal-only, each
+# object with the kind and the name, as before. The Go twins:
+# TestImmutableHealScopeRecreatesOnlyTheScope, TestNewHealScopeKeys.
+@test "kapply: --heal-only recreates only the objects of the scope" {
+  local m=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\nimmutable: true\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\nimmutable: true\n'
+  local line='[warn] kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it'
+  local scope_a c scope want got unchecked
+  scope_a="$(kapply::heal_scope $'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n')"
+  [[ "${scope_a}" == '["[\"v1\",\"ConfigMap\",\"a\",\"c\"]"]' ]] || fail "heal_scope: ${scope_a}"
+  # A value that is not a string is "" (the Go twin: TestNewHealScopeKeys).
+  got="$(kapply::heal_scope $'kind: Secret\nmetadata:\n  name: 7\n')"
+  [[ "${got}" == '["[\"\",\"Secret\",\"\",\"\"]"]' ]] || fail "heal_scope of a name 7: ${got}"
+  export APPLY_RC=1 LOK8S_FORCE_RECREATE=1
+  export APPLY_OUT='Error from server (Invalid): ConfigMap "c" is invalid: data: Forbidden: field is immutable when `immutable` is set'
+  for c in "a:${scope_a}:0" 'none:[]:1' 'nil::0'; do
+    want="${c%%:*}" scope="${c#*:}" unchecked="${scope##*:}" scope="${scope%:*}"
+    : > "${KLOG}"; rm -f "${BATS_TEST_TMPDIR}/replace.stdin"
+    if [[ "${want}" == nil ]]; then
+      run _kapply "${m}"
+    else
+      run _kapply_flags "${m}" --heal-only "${scope}"
+    fi
+    got="$(yq -N '.metadata.namespace' "${BATS_TEST_TMPDIR}/replace.stdin" 2>/dev/null | paste -sd, -)"
+    case "${want}" in
+      a)    [[ "${got}" == a && "$(grep -c 'replace --force' "${KLOG}")" == 1 ]] || fail "scope a: replaced ${got}" ;;
+      none) [[ ! -e "${BATS_TEST_TMPDIR}/replace.stdin" ]] || fail "scope []: replaced ${got}" ;;
+      nil)  [[ "${got}" == a,b && "$(grep -c 'replace --force' "${KLOG}")" == 1 ]] || fail "no scope: replaced ${got}" ;;
+    esac
+    if [[ "${unchecked}" == 1 ]]; then assert_line "${line}"; else refute_line "${line}"; fi
+  done
 }
 
 @test "heal: the object line comes from the manifest, with its control bytes escaped" {

@@ -749,8 +749,8 @@ bootstrap::_apply_one() {
   # hook gets no read and no line, and applies the render as before. From
   # here on, the entry applies and waits for _hk_manifest: the render
   # without the hooks that lo leaves out.
-  local _hk_manifest="" _hk_recreate='[]' _hk_drop='[]' _hk_run=0 _hk_left=0 _hk_applied=0
-  local -a _hk_gone=() _hk_maybe=() _hk_gone_paths=() _hk_maybe_paths=()
+  local _hk_manifest="" _hk_recreate='[]' _hk_drop='[]' _hk_run=0 _hk_left=0 _hk_applied=0 _hk_heal=""
+  local -a _hk_gone=() _hk_maybe=() _hk_gone_paths=() _hk_maybe_paths=() _hk_heal_args=()
   bootstrap::_hooks_plan "${addon_name}" "${rendered}" || return 1
   if (( _hk_left > 0 )) && [[ -z "${_hk_manifest//[[:space:]]/}" ]]; then
     bootstrap::_hooks_counts "${addon_name}"
@@ -778,6 +778,11 @@ bootstrap::_apply_one() {
     bootstrap::_hooks_gone "${addon_name}"
     return 1
   fi
+  # With a dry run (lo deletes a copy of a hook, _hk_heal is set), the heal
+  # of the apply recreates only the objects whose new copy the dry run
+  # checked (kapply::apply --heal-only); with no dry run, the heal keeps
+  # each object with the kind and the name of an immutable-field error.
+  [[ -z "${_hk_heal}" ]] || _hk_heal_args=(--heal-only "${_hk_heal}")
   if [[ -z "${_csa_manifest//[[:space:]]/}" ]]; then
     bootstrap::_hooks_counts "${addon_name}"
     debug "bootstrap: ${addon_name}: nothing is left to apply"
@@ -794,7 +799,7 @@ bootstrap::_apply_one() {
   # which can put the render in a file (utils/keysonly.sh).
   local fp_rc=0
   _hk_applied=1
-  kapply::apply --label "${addon_name}" --kubeconfig "${kubeconfig}" < <(printf '%s' "${_csa_manifest}") || fp_rc=$?
+  kapply::apply --label "${addon_name}" ${_hk_heal_args[@]+"${_hk_heal_args[@]}"} --kubeconfig "${kubeconfig}" < <(printf '%s' "${_csa_manifest}") || fp_rc=$?
 
   # Unrecoverable conflict that wasn't healed (declined the prompt, or
   # non-interactive without --force-recreate) — fail fast rather than
@@ -836,7 +841,7 @@ bootstrap::_apply_one() {
     local _attempt _rc=1 _max=6 _delay=3
     for (( _attempt = 1; _attempt <= _max; _attempt++ )); do
       _rc=0
-      kapply::apply --label "${addon_name} (retry ${_attempt}/${_max})" \
+      kapply::apply --label "${addon_name} (retry ${_attempt}/${_max})" ${_hk_heal_args[@]+"${_hk_heal_args[@]}"} \
         --kubeconfig "${kubeconfig}" < <(printf '%s' "${_csa_manifest}") || _rc=$?
       if (( _rc == 0 )) && ! kapply::output_matches "${_race}" "${KAPPLY_LAST_OUTPUT}"; then
         break
@@ -1713,7 +1718,7 @@ bootstrap::_hooks_recreate() {
   local -a _rq=() _versions=() _objs=() _paths=() _bodies=() _waits=() _dlabels=()
   local -A _hk_api_state=() _hk_api_doc=()
   [[ "${_hk_recreate:-[]}" != '[]' ]] || return 0
-  if ! _get="$(bootstrap::_only_labels "${3}" "${_hk_recreate}")" || ! _lines="$(bootstrap::_hook_requests "${_get}")"; then
+  if ! _get="$(bootstrap::_only_labels "${3}" "${_hk_recreate}" && printf .)" || ! _lines="$(bootstrap::_hook_requests "${_get%.}")"; then
     error "bootstrap: ${_entry}: cannot take the Helm hooks out of the manifest"
     return 1
   fi
@@ -1760,13 +1765,16 @@ bootstrap::_hooks_recreate() {
   done
   [[ -n "${_labels}" ]] || return 0
   # 2. The read of the live copies.
-  if ! _labels="$(printf '%s' "${_labels}" | jq -s -c . 2>/dev/null)" || ! _get="$(bootstrap::_only_labels "${3}" "${_labels}")"; then
+  # The sentinel keeps the final line breaks of each document (a last
+  # value in a block with |+), as the apply gets them.
+  if ! _labels="$(printf '%s' "${_labels}" | jq -s -c . 2>/dev/null)" || ! _get="$(bootstrap::_only_labels "${3}" "${_labels}" && printf .)"; then
     error "bootstrap: ${_entry}: cannot take the Helm hooks out of the manifest"
     return 1
   fi
+  _get="${_get%.}"
   _err="$(mktemp -p "${bootstrap_dry_boundary:-${TMPDIR:-/tmp}}")" || return 1
   _rc=0
-  _read=$(printf '%s\n' "${_get}" \
+  _read=$(printf '%s' "${_get}" \
     | KUBERC=off kubectl --kubeconfig "${_kc}" get -f - --ignore-not-found -o "go-template=${_BOOTSTRAP_HOOK_TEMPLATE}" 2>"${_err}") || _rc=$?
   rm -f "${_err}"
   if (( _rc != 0 )); then
@@ -1923,22 +1931,29 @@ bootstrap::_hooks_live() {
 # dryHintRe, dryNamespaceRe, dryWebhookRe, dryTerminatingRe, dryInvalidRe,
 # dryCauseRe, dryImmutableRe, dryHeaderRe and dryBulletRe, the same text: a
 # Go test compares them). jq (Oniguruma) and Go read each of them the same
-# way. The hint is the second line of a missing CRD. kubectl prints an
-# Invalid error of one object as 'The <Kind> "<name>" is invalid: <cause>',
-# or, with more than one cause, as that line with no cause (the header) and
-# a line "* <cause>" for each cause (the bullet); an error of more than one
-# object as 'Error from server (Invalid): <Kind> "<name>" is invalid:
-# [<cause>, <cause>]' (the invalid expression reads both, the cause
-# expression splits the list).
+# way: no class such as \s, whose characters differ. The hint is the second
+# line of a missing CRD. kubectl prints an Invalid error of one object as
+# 'The <Kind> "<name>" is invalid: <cause>', or, with more than one cause,
+# as that line with no cause (the header) and a line "* <cause>" for each
+# cause (the bullet); an error of more than one object as 'Error from
+# server (Invalid): <Kind> "<name>" is invalid: [<cause>, <cause>]' (the
+# invalid expression reads both, the cause expression splits the list).
+# The object of the invalid and the header expressions is
+# _KAPPLY_HEAL_OBJECT_RE (utils/kapply.sh), the expression of the heal of
+# the apply: an error that names its object in another form (a resource in
+# lower case, as a ValidatingAdmissionPolicy writes it) is no Invalid error
+# here. The immutable expression reads a field that is immutable, also the
+# data of a sealed Secret or ConfigMap ("field is immutable when
+# `immutable` is set", \x60 is the backquote).
 _BOOTSTRAP_DRY_CRD_RE='\Aerror: (?:resource mapping not found for name: "[^"]*" namespace: "[^"]*" from "[^"]*"|unable to recognize "[^"]*"): no matches for kind "([^"]+)" in version "([^"]+)"\z'
 _BOOTSTRAP_DRY_HINT_RE='\Aensure CRDs are installed first\z'
 _BOOTSTRAP_DRY_NAMESPACE_RE='\AError from server \(NotFound\): namespaces "([^"]+)" not found\z'
 _BOOTSTRAP_DRY_WEBHOOK_RE='\AError from server \(InternalError\): Internal error occurred: failed calling webhook "([^"]+)": failed to call webhook: Post "https://([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)\.([a-z0-9](?:[-a-z0-9]*[a-z0-9])?)\.svc(?:\.cluster\.local)?(?::[0-9]+)?(?:/[^"]*)?": '
 _BOOTSTRAP_DRY_TERMINATING_RE='object is being deleted|being deleted:|because it is being terminated'
-_BOOTSTRAP_DRY_INVALID_RE='\A(?:Error from server \(Invalid\): |The )[A-Za-z0-9]+(?:\.[a-z0-9.-]+)? "[^"]+" is invalid: (.+)\z'
-_BOOTSTRAP_DRY_CAUSE_RE=', (?<c>[^\s,:"]+: (?:Not found|Required value|Duplicate value|Invalid value|Unsupported value|Forbidden|Too long|Too many|Internal error|Type error))'
-_BOOTSTRAP_DRY_IMMUTABLE_RE=': field is immutable\z'
-_BOOTSTRAP_DRY_HEADER_RE='\AThe [A-Za-z0-9]+(?:\.[a-z0-9.-]+)? "[^"]+" is invalid: ?\z'
+_BOOTSTRAP_DRY_INVALID_RE='\A(?:Error from server \(Invalid\): |The )'"${_KAPPLY_HEAL_OBJECT_RE}"': (?<causes>.+)\z'
+_BOOTSTRAP_DRY_CAUSE_RE=', (?<c>[^\t\n\f\r ,:"]+: (?:Not found|Required value|Duplicate value|Invalid value|Unsupported value|Forbidden|Too long|Too many|Internal error|Type error))'
+_BOOTSTRAP_DRY_IMMUTABLE_RE=': field is immutable(?: when \x60immutable\x60 is set)?\z'
+_BOOTSTRAP_DRY_HEADER_RE='\AThe '"${_KAPPLY_HEAL_OBJECT_RE}"': ?\z'
 _BOOTSTRAP_DRY_BULLET_RE='\A\* (.+)\z'
 
 # The program of bootstrap::_dry_classify (the Go twins: dryClassify and
@@ -1948,7 +1963,8 @@ _BOOTSTRAP_DRY_BULLET_RE='\A\* (.+)\z'
 # $terminating, $invalid, $cause, $immutable, $header, $bullet). Each line
 # that is not empty, a warning of the API server, the hint or the header
 # is a cause. A cause is excused: a missing kind when $c has the CRD of
-# its group and kind, a missing namespace when $c has the Namespace, a
+# its group and kind that serves its version, a missing namespace when $c
+# has the Namespace, a
 # webhook that the server cannot call when $c has its Service (the host of
 # its URL). A line of an Invalid error (or a bullet) whose causes are each
 # a field that is immutable is replace with $force, else immutable. A
@@ -1959,16 +1975,17 @@ _BOOTSTRAP_DRY_BULLET_RE='\A\* (.+)\z'
 # failed.
 _BOOTSTRAP_DRY_CLASSIFY_JQ='
 def rank: {"excused": 1, "replace": 2, "immutable": 3, "webhook": 4, "terminating": 5, "failed": 6}[split("\t")[0]];
+def version: split("/") | if length > 1 then .[1:] | join("/") else .[0] end;
 def dryline:
   if test($crd) then [match($crd).captures[].string] as $m
-    | (if any($c.crds[]; . == [($m[1] | group), $m[0]]) then "excused" else "failed" end)
+    | (if any($c.crds[]; . == [($m[1] | group), $m[0], ($m[1] | version)]) then "excused" else "failed" end)
   elif test($nsre) then match($nsre).captures[0].string as $n
     | (if any($c.ns[]; . == $n) then "excused" else "failed" end)
   elif test($webhook) then [match($webhook).captures[].string] as $m
     | (if any($c.svcs[]; . == [$m[2], $m[1]]) then "excused" else "webhook\t" + ($m[0] | esc) end)
   elif test($terminating) then "terminating"
   elif test($invalid) or test($bullet) then
-    (if test($invalid) then match($invalid).captures[0].string
+    (if test($invalid) then [match($invalid).captures[] | select(.name == "causes") | .string][0]
         | (if startswith("[") and endswith("]") then .[1:-1] else . end)
         | gsub($cause; "\n\(.c)") | split("\n")
       else [match($bullet).captures[0].string] end) as $causes
@@ -1982,14 +1999,16 @@ def dryline:
 # dryCopyDoc), over one document: prints metadata.name, or fails (error)
 # when lo cannot change the name alone: the object or its metadata holds a
 # merge key (<<) or a key that is an alias; metadata or metadata.name is not
-# there once; metadata is not a plain map (an alias, an anchor, a tag);
-# metadata.name is not a plain string (an alias, an anchor, a tag, a literal
-# or folded block) of ASCII letters, digits and ._:-.
+# there once; metadata is not a plain map (an alias, an anchor, a tag; a
+# block or a flow map, with no other style); metadata.name is not a plain
+# string (an alias, an anchor, a tag, a literal or folded block: a plain,
+# single-quoted or double-quoted scalar only) of ASCII letters, digits and
+# ._:-.
 _BOOTSTRAP_DRY_NAME_YQ='
 select(. != null and tag == "!!map")
 | (if ([keys[] | select(tag == "!!merge" or kind == "alias")] | length) == 0 and ([keys[] | select(. == "metadata")] | length) == 1 then . else error("shape") end)
 | .metadata
-| (if kind == "map" and anchor == "" and tag == "!!map" and style != "tagged" then . else error("shape") end)
+| (if kind == "map" and anchor == "" and tag == "!!map" and (style == "" or style == "flow") then . else error("shape") end)
 | (if ([keys[] | select(tag == "!!merge" or kind == "alias")] | length) == 0 and ([keys[] | select(. == "name")] | length) == 1 then . else error("shape") end)
 | .name
 | (if kind == "scalar" and anchor == "" and tag == "!!str" and (style == "" or style == "single" or style == "double") and test("^[A-Za-z0-9._:-]+$") then . else error("shape") end)
@@ -1998,10 +2017,12 @@ select(. != null and tag == "!!map")
 # bootstrap::_dry_context <stream>
 # The Go twin: newDryContext. Prints what <stream> (what the entry applies)
 # creates that a server dry run cannot see, as the JSON {crds, ns, svcs}:
-# [group, kind] of each CustomResourceDefinition (spec.group,
-# spec.names.kind), the name of each Namespace, [namespace, name] of each
-# Service (the kinds in this case of the letters). Prints the empty lists
-# when the stream does not parse. No message of yq or jq.
+# [group, kind, version] of each served version of each
+# CustomResourceDefinition (spec.group, spec.names.kind, the name of each
+# item of spec.versions with served: true), the name of each Namespace,
+# [namespace, name] of each Service (the kinds in this case of the
+# letters). Prints the empty lists when the stream does not parse. No
+# message of yq or jq.
 bootstrap::_dry_context() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
@@ -2010,7 +2031,9 @@ bootstrap::_dry_context() {
     | jq -s -c "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}"'
       def f($k): if type == "object" then .[$k] else null end;
       map({g: (.apiVersion | str | group), k: (.kind | str), m: .metadata, s: .spec})
-      | {crds: [.[] | select(.g == "apiextensions.k8s.io" and .k == "CustomResourceDefinition") | [(.s | f("group") | str), (.s | f("names") | f("kind") | str)]],
+      | {crds: [.[] | select(.g == "apiextensions.k8s.io" and .k == "CustomResourceDefinition") | .s as $s
+           | ($s | f("versions") | if type == "array" then .[] else empty end | select(f("served") == true) | f("name") | str) as $v
+           | [($s | f("group") | str), ($s | f("names") | f("kind") | str), $v]],
          ns: [.[] | select(.g == "" and .k == "Namespace") | .m | f("name") | str],
          svcs: [.[] | select(.g == "" and .k == "Service") | [(.m | f("namespace") | str), (.m | f("name") | str)]]}' 2>/dev/null)" || _ctx=""
   [[ -n "${_ctx}" ]] || _ctx='{"crds":[],"ns":[],"svcs":[]}'
@@ -2059,20 +2082,27 @@ bootstrap::_dry_name() {
   printf '%s' "${_t}"
 }
 
-# bootstrap::_hooks_dry_failed <line> <message>
-# The Go twin: hookDryRunFailed. The [error] line of a dry run that failed.
-# lo does not print the kubectl message (it can quote a value of the
-# manifest), unless LO_SHOW_SENSITIVE_OUTPUT=1 (kapply::show_sensitive):
-# then a [warn] line and the message come before the line.
+# bootstrap::_hooks_dry_failed <addon_name> <line> <message>
+# The Go twin: hookDryRunFailed. The [error] line of a dry run that failed,
+# on the stderr of the entry. lo does not print the kubectl message (it can
+# quote a value of the manifest), unless LO_SHOW_SENSITIVE_OUTPUT=1
+# (kapply::show_sensitive): then a [warn] line that names the entry and the
+# message come first, on the stderr of the run (bootstrap::_hooks_live_fd).
+# The scheduler parks an entry on the text of its stderr
+# (bootstrap::_reap_one): the message stays out of it, so the opt-in does
+# not change the park. The verdict and the park come from the [error] line
+# only.
 bootstrap::_hooks_dry_failed() {
   [[ $- != *x* ]] || { local -; set +x; }
+  local _fd
   if ! kapply::show_sensitive; then
-    error "${1}. lo does not show the kubectl message: it can quote a value of the manifest. To see it, run again with LO_SHOW_SENSITIVE_OUTPUT=1"
+    error "${2}. lo does not show the kubectl message: it can quote a value of the manifest. To see it, run again with LO_SHOW_SENSITIVE_OUTPUT=1"
     return 0
   fi
-  warn "bootstrap: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest"
-  [[ -z "${2}" ]] || printf '%s\n' "${2}" >&2
-  error "${1}"
+  _fd="$(bootstrap::_hooks_live_fd)" || _fd=2
+  warn "bootstrap: ${1}: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest" 2>&"${_fd}"
+  [[ -z "${3}" ]] || printf '%s\n' "${3}" >&"${_fd}"
+  error "${2}"
 }
 
 # bootstrap::_hooks_dry_run <addon_name> <kubeconfig> <apply>
@@ -2091,6 +2121,12 @@ bootstrap::_hooks_dry_failed() {
 #      of the apply recreates (a field that is immutable, with
 #      LOK8S_FORCE_RECREATE), under a temporary name
 #      (bootstrap::_hooks_dry_copy).
+# _hk_heal (in the scope of the caller) gets the scope of the heal of the
+# apply (kapply::heal_scope, for kapply::apply --heal-only): the objects of
+# step 2 that the heal recreates, the only objects whose new copy the dry
+# run checked. Each document of the hook path keeps its final line breaks
+# (a sentinel): a last value in a block with the indicator |+ keeps its
+# value in the dry run as in the apply.
 # Returns 1 when a dry run fails: lo printed the [error] line and deletes
 # nothing. In a worker of the scheduler, a private dir of the scheduler
 # (_BS_SCHED_DIR) that is gone is a cancel: it returns 1 with no line and
@@ -2109,15 +2145,20 @@ bootstrap::_hooks_dry_run() {
   _other="${_other%.}"
   bootstrap::_hooks_dry_other "${_entry}" "${_kc}" "${_other}" "${3}" || return 1
   for _i in "${!_dlabels[@]}"; do
-    if ! _doc="$(bootstrap::_only_labels "${3}" "[${_dlabels[_i]}]")"; then
+    if ! _doc="$(bootstrap::_only_labels "${3}" "[${_dlabels[_i]}]" && printf .)"; then
       error "bootstrap: ${_entry}: cannot take the Helm hooks out of the manifest"
       return 1
     fi
+    _doc="${_doc%.}"
     bootstrap::_hooks_dry_copy "${_entry}" "${_kc}" "Helm hook ${_objs[_i]}" "${_doc}" || return 1
   done
   for _i in "${!_dry_replace_objs[@]}"; do
     bootstrap::_hooks_dry_copy "${_entry}" "${_kc}" "${_dry_replace_objs[_i]}" "${_dry_replace_docs[_i]}" || return 1
   done
+  if ! _hk_heal="$(kapply::heal_scope ${_dry_replace_docs[@]+"${_dry_replace_docs[@]}"})"; then
+    error "bootstrap: ${_entry}: cannot read the objects that the apply recreates"
+    return 1
+  fi
   return 0
 }
 
@@ -2129,17 +2170,20 @@ bootstrap::_hooks_dry_run() {
 # bootstrap::_dry_classify (the context of <apply>, and
 # LOK8S_FORCE_RECREATE): excused gives a [warn] line and lo goes on;
 # replace a [warn] line, and the object goes into _dry_replace_objs and
-# _dry_replace_docs (in the scope of the caller) for a new copy. Each other
-# verdict makes the entry fail with an [error] line that names the object
-# (and the webhook), before any delete; the line of immutable holds the
-# text "field is immutable", so the scheduler parks the entry, and the
-# prompt or --force-recreate re-applies it with force. When each object
-# alone works, the entry fails too: lo cannot tell what failed. Returns 1
-# when the entry must fail, or at a cancel (no line).
+# _dry_replace_docs (in the scope of the caller) for a new copy. replace
+# and immutable stay only when the error names the object as the heal of
+# the apply reads it (kapply::heals: its kind and its name): else the heal
+# does not act on it, and the verdict is failed. Each other verdict makes
+# the entry fail with an [error] line that names the object (and the
+# webhook), before any delete; the line of immutable holds the text "field
+# is immutable", so the scheduler parks the entry, and the prompt or
+# --force-recreate re-applies it with force. When each object alone works,
+# the entry fails too: lo cannot tell what failed. Returns 1 when the
+# entry must fail, or at a cancel (no line).
 bootstrap::_hooks_dry_other() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
-  local _entry="${1}" _kc="${2}" _other="${3}" _rc=0 _one _emsg _docs _ctx _l _o _doc _v _w _failed=0 _force=0
+  local _entry="${1}" _kc="${2}" _other="${3}" _rc=0 _one _emsg _docs _ctx _l _o _k _n _doc _v _w _failed=0 _force=0
   local _fail="lo deletes no live copy of a Helm hook and does not apply the entry"
   [[ -n "${_other//[[:space:]]/}" ]] || return 0
   [[ -z "${_BS_SCHED_DIR:-}" || -d "${_BS_SCHED_DIR}" ]] || return 1
@@ -2147,25 +2191,30 @@ bootstrap::_hooks_dry_other() {
   (( _rc != 0 )) || return 0
   if ! _docs="$(bootstrap::_csa_docs "${_other}")" \
     || ! _docs="$(printf '%s\n' "${_docs}" | jq -s -r "${_BOOTSTRAP_CSA_JQ_DEFS}"'
-        reduce .[] as $d ([]; if any(.[]; .l == $d.l) then . else . + [$d] end) | .[] | [(.l | tojson), obj] | join("\t")' 2>/dev/null)"; then
+        reduce .[] as $d ([]; if any(.[]; .l == $d.l) then . else . + [$d] end) | .[] | [(.l | tojson), obj, (.k | tojson), (.n | tojson)] | join("\t")' 2>/dev/null)"; then
     error "bootstrap: ${_entry}: the server dry run of the other objects of the entry failed (kubectl apply exited ${_rc}), and lo cannot read its objects, so ${_fail}"
     return 1
   fi
   _ctx="$(bootstrap::_dry_context "${4}")"
   [[ -z "${LOK8S_FORCE_RECREATE:-}" ]] || _force=1
-  while IFS=$'\t' read -r _l _o; do
+  while IFS=$'\t' read -r _l _o _k _n; do
     [[ -n "${_l}" ]] || continue
     [[ -z "${_BS_SCHED_DIR:-}" || -d "${_BS_SCHED_DIR}" ]] || return 1
-    if ! _doc="$(bootstrap::_only_labels "${_other}" "[${_l}]")"; then
+    if ! _doc="$(bootstrap::_only_labels "${_other}" "[${_l}]" && printf .)" \
+      || ! _k="$(jq -r . <<< "${_k}" 2>/dev/null)" || ! _n="$(jq -r . <<< "${_n}" 2>/dev/null)"; then
       error "bootstrap: ${_entry}: cannot take the Helm hooks out of the manifest"
       return 1
     fi
+    _doc="${_doc%.}"
     _one=0
-    _emsg="$(printf '%s\n' "${_doc}" | KUBERC=off kubectl --kubeconfig "${_kc}" apply --server-side --force-conflicts --dry-run=server -f - 2>&1 >/dev/null)" || _one=$?
+    _emsg="$(printf '%s' "${_doc}" | KUBERC=off kubectl --kubeconfig "${_kc}" apply --server-side --force-conflicts --dry-run=server -f - 2>&1 >/dev/null)" || _one=$?
     (( _one != 0 )) || continue
     _failed=1
     _v="$(bootstrap::_dry_classify "${_emsg}" "${_ctx}" "${_force}")"
     _w="${_v#*$'\t'}" _v="${_v%%$'\t'*}"
+    if [[ "${_v}" == replace || "${_v}" == immutable ]] && ! kapply::heals "${_emsg}" "${_k}" "${_n}"; then
+      _v=failed
+    fi
     case "${_v}" in
       excused)
         warn "bootstrap: ${_entry}: ${_o}: the server dry run found a missing CRD or namespace that the entry creates, or a webhook whose Service the entry creates: the apply waits for these, so lo goes on" ;;
@@ -2173,16 +2222,16 @@ bootstrap::_hooks_dry_other() {
         warn "bootstrap: ${_entry}: ${_o}: a field cannot change in place, and the apply recreates the object (--force-recreate): lo dry-runs a new copy under a temporary name"
         _dry_replace_objs+=("${_o}") _dry_replace_docs+=("${_doc}") ;;
       terminating)
-        bootstrap::_hooks_dry_failed "bootstrap: ${_entry}: ${_o}: the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${_fail}" "${_emsg}"
+        bootstrap::_hooks_dry_failed "${_entry}" "bootstrap: ${_entry}: ${_o}: the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${_fail}" "${_emsg}"
         return 1 ;;
       webhook)
-        bootstrap::_hooks_dry_failed "bootstrap: ${_entry}: ${_o}: the server dry run cannot call the webhook ${_w}, and the entry does not create its Service: wait until the webhook serves, then run the entry again; ${_fail}" "${_emsg}"
+        bootstrap::_hooks_dry_failed "${_entry}" "bootstrap: ${_entry}: ${_o}: the server dry run cannot call the webhook ${_w}, and the entry does not create its Service: wait until the webhook serves, then run the entry again; ${_fail}" "${_emsg}"
         return 1 ;;
       immutable)
-        bootstrap::_hooks_dry_failed "bootstrap: ${_entry}: ${_o}: a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${_fail}" "${_emsg}"
+        bootstrap::_hooks_dry_failed "${_entry}" "bootstrap: ${_entry}: ${_o}: a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${_fail}" "${_emsg}"
         return 1 ;;
       *)
-        bootstrap::_hooks_dry_failed "bootstrap: ${_entry}: ${_o}: the server dry run failed (kubectl apply exited ${_one}), so ${_fail}" "${_emsg}"
+        bootstrap::_hooks_dry_failed "${_entry}" "bootstrap: ${_entry}: ${_o}: the server dry run failed (kubectl apply exited ${_one}), so ${_fail}" "${_emsg}"
         return 1 ;;
     esac
   done < <(printf '%s\n' "${_docs}")
@@ -2201,28 +2250,31 @@ bootstrap::_hooks_dry_other() {
 # document stays YAML, and each other value keeps its text and its style
 # (an octal 0755 and a YAML 1.1 bool yes stay as they are, as kubectl
 # reads them in the apply), and a comment stays; yq indents the items of
-# a list again, as the Go twin (dryCopyDoc). First a
-# read of the temporary name (get -f - --ignore-not-found -o name): a live
-# object with that name would make the dry run an update, so it makes the
-# entry fail. <what> names the object in the lines. Returns 1 when the
-# entry must fail (lo printed the [error] line), or at a cancel (no line).
+# a list again, as the Go twin (dryCopyDoc). The copy keeps the final line
+# breaks of <doc> (a sentinel): a last value in a block with the indicator
+# |+ keeps its value. First a read of the temporary name (get -f -
+# --ignore-not-found -o name): a live object with that name would make the
+# dry run an update, so it makes the entry fail. <what> names the object
+# in the lines. Returns 1 when the entry must fail (lo printed the [error]
+# line), or at a cancel (no line).
 bootstrap::_hooks_dry_copy() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _what="${3}" _name _tmp="" _obj="" _out _emsg _rc=0
   local _fail="lo deletes no live copy of a Helm hook and does not apply the entry"
   [[ -z "${_BS_SCHED_DIR:-}" || -d "${_BS_SCHED_DIR}" ]] || return 1
-  if _name="$(printf '%s\n' "${4}" | yq --header-preprocess=false "${_BOOTSTRAP_DRY_NAME_YQ}" 2>/dev/null)" \
+  if _name="$(printf '%s' "${4}" | yq --header-preprocess=false "${_BOOTSTRAP_DRY_NAME_YQ}" 2>/dev/null)" \
     && [[ "${_name}" =~ ^[A-Za-z0-9._:-]+$ ]]; then
     _tmp="$(bootstrap::_dry_name "${_name}")"
-    _obj="$(printf '%s\n' "${4}" | BOOTSTRAP_DRY_NAME="${_tmp}" yq --header-preprocess=false \
-      'select(. != null and tag == "!!map") | .metadata.name = strenv(BOOTSTRAP_DRY_NAME) | .metadata.name style="double"' 2>/dev/null)" || _obj=""
+    _obj="$(printf '%s' "${4}" | BOOTSTRAP_DRY_NAME="${_tmp}" yq --header-preprocess=false \
+      'select(. != null and tag == "!!map") | .metadata.name = strenv(BOOTSTRAP_DRY_NAME) | .metadata.name style="double"' 2>/dev/null && printf .)" || _obj=""
+    _obj="${_obj%.}"
   fi
   if [[ -z "${_obj}" ]]; then
     error "bootstrap: ${_entry}: ${_what}: lo cannot build the dry run of a new copy (metadata.name must be one plain string, with no anchor, alias, tag or merge key), so ${_fail}"
     return 1
   fi
-  _out="$(printf '%s\n' "${_obj}" | KUBERC=off kubectl --kubeconfig "${_kc}" get -f - --ignore-not-found -o name 2>/dev/null)" || _rc=$?
+  _out="$(printf '%s' "${_obj}" | KUBERC=off kubectl --kubeconfig "${_kc}" get -f - --ignore-not-found -o name 2>/dev/null)" || _rc=$?
   if (( _rc != 0 )); then
     error "bootstrap: ${_entry}: ${_what}: lo cannot read the temporary name ${_tmp} of the dry run (kubectl get exited ${_rc}), so ${_fail}"
     return 1
@@ -2232,9 +2284,9 @@ bootstrap::_hooks_dry_copy() {
     return 1
   fi
   [[ -z "${_BS_SCHED_DIR:-}" || -d "${_BS_SCHED_DIR}" ]] || return 1
-  _emsg="$(printf '%s\n' "${_obj}" | KUBERC=off kubectl --kubeconfig "${_kc}" apply --server-side --force-conflicts --dry-run=server -f - 2>&1 >/dev/null)" || _rc=$?
+  _emsg="$(printf '%s' "${_obj}" | KUBERC=off kubectl --kubeconfig "${_kc}" apply --server-side --force-conflicts --dry-run=server -f - 2>&1 >/dev/null)" || _rc=$?
   if (( _rc != 0 )); then
-    bootstrap::_hooks_dry_failed "bootstrap: ${_entry}: ${_what}: the server dry run of a new copy failed (kubectl apply exited ${_rc}), so ${_fail}" "${_emsg}"
+    bootstrap::_hooks_dry_failed "${_entry}" "bootstrap: ${_entry}: ${_what}: the server dry run of a new copy failed (kubectl apply exited ${_rc}), so ${_fail}" "${_emsg}"
     return 1
   fi
   return 0
@@ -3330,7 +3382,7 @@ bootstrap::_without_objects() {
 bootstrap::_without_labels() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
-  printf '%s\n' "${1}" | BOOTSTRAP_DROP_LABELS="${2}" yq --header-preprocess=false '
+  printf '%s' "${1}" | BOOTSTRAP_DROP_LABELS="${2}" yq --header-preprocess=false '
     select(. != null and tag == "!!map")
     | select(
         (([.] | to_json(0) | from_json | .[0]) as $j
@@ -3348,7 +3400,7 @@ bootstrap::_without_labels() {
 bootstrap::_only_labels() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
-  printf '%s\n' "${1}" | BOOTSTRAP_KEEP_LABELS="${2}" yq --header-preprocess=false '
+  printf '%s' "${1}" | BOOTSTRAP_KEEP_LABELS="${2}" yq --header-preprocess=false '
     select(. != null and tag == "!!map")
     | select(
         (([.] | to_json(0) | from_json | .[0]) as $j

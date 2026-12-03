@@ -2981,6 +2981,46 @@ PRIVATE_REFUSED='[warn] kapply: the private output file is not safe to write (lo
   [ "$(cat "${out}" "${p}" | grep -c "${CANARY_VALUE}" || true)" -eq 0 ]
 }
 
+# The twin of TestHookDryRunOptInKeepsThePark: LO_SHOW_SENSITIVE_OUTPUT=1
+# does not change the park decision of the scheduler for an entry whose
+# dry run of the Helm hooks failed: the kubectl message goes to the stderr
+# of the run (_BS_LIVE_FD), and the scheduler parks an entry on its own
+# output. A terminating object and a failed dry run whose message names an
+# immutable field do not park; the [error] line of a field that is
+# immutable (no force) parks, as the prompt of the line says.
+@test "Helm hooks: LO_SHOW_SENSITIVE_OUTPUT=1 does not change the park" {
+  local head='bootstrap: a: Secret mon/c: ' end='lo deletes no live copy of a Helm hook and does not apply the entry'
+  local c opt out rc park got shown
+  write_cluster_spec "a"
+  mkdir -p "${PATH_LOK8S}/addons/a"
+  unset LOK8S_FORCE_RECREATE
+  bootstrap::_apply_one() { bootstrap::_hooks_dry_failed "${1}" "${DRY_LINE}" "${DRY_MSG}"; return 1; }
+  for c in terminating failed immutable; do
+    case "${c}" in
+      terminating)
+        export DRY_LINE="${head}the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${end}"
+        export DRY_MSG='Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated' park=0 ;;
+      failed)
+        export DRY_LINE="${head}the server dry run failed (kubectl apply exited 1), so ${end}"
+        export DRY_MSG=$'The Secret "c" is invalid: \n* type: Invalid value: "kubernetes.io/tls": field is immutable\n* data[tls.crt]: Required value' park=0 ;;
+      immutable)
+        export DRY_LINE="${head}a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${end}"
+        export DRY_MSG='The Secret "c" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable' park=1 ;;
+    esac
+    for opt in 0 1; do
+      if (( opt )); then export LO_SHOW_SENSITIVE_OUTPUT=1; else unset LO_SHOW_SENSITIVE_OUTPUT; fi
+      out="${BATS_TEST_TMPDIR}/park-${c}-${opt}.out" rc=0
+      bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1 </dev/null || rc=$?
+      [[ "${rc}" != 0 ]] || fail "${c} (opt-in ${opt}): the entry did not fail"
+      got=0; grep -q 'will confirm at the end' "${out}" && got=1
+      [[ "${got}" == "${park}" ]] || fail "${c} (opt-in ${opt}): parked ${got}, not ${park}: $(cat "${out}")"
+      shown=0; grep -qF -- "${DRY_MSG%%$'\n'*}" "${out}" && shown=1
+      [[ "${shown}" == "${opt}" ]] || fail "${c} (opt-in ${opt}): the message shown ${shown}: $(cat "${out}")"
+    done
+  done
+  unset LO_SHOW_SENSITIVE_OUTPUT DRY_LINE DRY_MSG
+}
+
 @test "bootstrap::apply: a background job's private file sits in the 0700 scheduler dir and is removed at the reap" {
   export LOK8S_BOOTSTRAP_PARALLEL=8
   export SEEN="${BATS_TEST_TMPDIR}/seen"; : > "${SEEN}"

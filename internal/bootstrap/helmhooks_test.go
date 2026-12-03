@@ -25,6 +25,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/kapply"
 	"github.com/kernpilot/lok8s/internal/ui"
 	"gopkg.in/yaml.v3"
 	"helm.sh/helm/v3/pkg/releaseutil"
@@ -825,8 +826,9 @@ func hookFakePath(f []string) string {
 // else it exits 9 (badCopy); it prints copyErr and exits 1 when it is
 // set. Another dry run ("apply-dry": the other objects, or one of them)
 // prints batchErr and exits 1 when it is set and it holds more than one
-// object, and prints dryErr[name] and exits 1 for the first object with a
-// name in dryErr. The dry runs and the apply refuse what an API server
+// object, and prints dryErr["<namespace>/<name>"] (else dryErr[name]) and
+// exits 1 for the first object with a key in dryErr. The dry runs and the
+// apply refuse what an API server
 // refuses (refuse): an object of a kind that the API (api, and the CRDs
 // that an apply created) does not serve, an annotation that is not a
 // string, and an invalid Job, Pod, CustomResourceDefinition or
@@ -834,6 +836,12 @@ func hookFakePath(f []string) string {
 // in the message. The apply creates each object that it does not refuse
 // (a deleted copy is live again, live), as kubectl goes on after an
 // object that the server refuses; then it exits applyRC when it is set.
+// The apply of an object whose key "<namespace>/<name>" is in immutable
+// prints its value and exits 1 while the old copy is live, as a field
+// that is immutable. replace --force -f - deletes each object of its stdin
+// (replaced gets its key), then creates it: with createErr set, the server refuses the create (it
+// prints createErr and exits 1), the object stays gone (refusedCreate),
+// and the apply of it prints createErr and exits 1 too.
 //
 // The read of the field managers prints csaRead (with csaErr on stderr it
 // exits 1), and the diff works. calls gets each call in order: "api
@@ -862,6 +870,17 @@ type hookHandler struct {
 	on               func(call string)
 	badDeleteRequest bool
 	badCopy          bool
+	immutable        map[string]string
+	createErr        string
+	replaced         []string
+	recreated        []string
+	refusedCreate    []string
+}
+
+// hookKey is the key "<namespace>/<name>" of the object m.
+func hookKey(m map[string]any) string {
+	meta := hookField(m, "metadata")
+	return stringField(meta, "namespace") + "/" + stringField(meta, "name")
 }
 
 // served reports whether the fake API serves the kind kind at apiVersion:
@@ -1100,7 +1119,11 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 			return &rcError{1}
 		}
 		for _, m := range objs {
-			if msg, found := h.dryErr[stringField(hookField(m, "metadata"), "name")]; found {
+			msg, found := h.dryErr[hookKey(m)]
+			if !found {
+				msg, found = h.dryErr[stringField(hookField(m, "metadata"), "name")]
+			}
+			if found {
 				fmt.Fprintln(c.Stderr, msg)
 				return &rcError{1}
 			}
@@ -1159,6 +1182,19 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 	case "apply":
 		// kubectl goes on after an object that the server refuses.
 		took, refused := h.refuse(c.Stderr, stdin)
+		took = slices.DeleteFunc(took, func(m map[string]any) bool {
+			k := hookKey(m)
+			msg, old := h.immutable[k]
+			switch {
+			case slices.Contains(h.refusedCreate, k):
+				msg = h.createErr
+			case !old || slices.Contains(h.recreated, k):
+				return false
+			}
+			refused = true
+			fmt.Fprintln(c.Stderr, msg)
+			return true
+		})
 		h.create(took)
 		if h.applyRC != 0 {
 			fmt.Fprintln(c.Stderr, "Error from server (Invalid): CANARY-HOOK-APPLY")
@@ -1167,6 +1203,25 @@ func (h *hookHandler) handle(c execx.Cmd) error {
 		if refused {
 			return &rcError{1}
 		}
+	case "replace":
+		objs := hookObjects(stdin)
+		if !slices.Equal(c.Args[2:], []string{"replace", "--force", "-f", "-"}) || len(objs) == 0 {
+			return &rcError{9}
+		}
+		for _, m := range objs {
+			h.replaced = append(h.replaced, hookKey(m))
+		}
+		if h.createErr != "" {
+			for _, m := range objs {
+				h.refusedCreate = append(h.refusedCreate, hookKey(m))
+			}
+			fmt.Fprintln(c.Stderr, h.createErr)
+			return &rcError{1}
+		}
+		for _, m := range objs {
+			h.recreated = append(h.recreated, hookKey(m))
+		}
+		h.create(objs)
 	}
 	return nil
 }
@@ -1186,6 +1241,9 @@ func hookJob(t *testing.T, manifest string) (*Engine, *fakeRunner, Job) {
 // The live read of the fixture: the Job is a hook, the ServiceAccount of
 // the same name is not.
 const hookRead = "H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\nH\tv1\tServiceAccount\tmon\tpatch-sa\tu-2\t7\t\n"
+
+// hookJobRead: only the Job of hookRead.
+const hookJobRead = "H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\n"
 
 // hookReadTwo: both live copies are hooks.
 const hookReadTwo = "H\tbatch/v1\tJob\tmon\tpatch\tu-1\t42\thook\nH\tv1\tServiceAccount\tmon\tpatch-sa\tu-2\t7\thook\n"
@@ -1640,7 +1698,7 @@ func TestRecreateHooksRefusesAKeptKindOfTheServer(t *testing.T) {
 			label := tc.apiVersion + " " + tc.kind + " " + strings.TrimPrefix(tc.ns+"/"+tc.name, "/")
 			var errOut bytes.Buffer
 			target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: manifest, manifest: manifest, stderr: &errOut}
-			if loss, ok := e.recreateHooks(t.Context(), target, hookPlan{recreate: []string{label}}); ok || !loss.empty() {
+			if loss, _, ok := e.recreateHooks(t.Context(), target, hookPlan{recreate: []string{label}}); ok || !loss.empty() {
 				t.Fatalf("the hook went on (loss %+v)", loss)
 			}
 			if want := []string{"api " + tc.api, "get"}; !slices.Equal(h.calls, want) {
@@ -1675,7 +1733,7 @@ func TestRecreateHooksCancel(t *testing.T) {
 			f.handler = h.handle
 			p, _ := planHooks(io.Discard, job.Name, hookFixture)
 			var errOut bytes.Buffer
-			loss, ok := e.recreateHooks(ctx, hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: hookFixture, manifest: p.manifest, stderr: &errOut}, p)
+			loss, _, ok := e.recreateHooks(ctx, hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: hookFixture, manifest: p.manifest, stderr: &errOut}, p)
 			if ok {
 				t.Fatal("a cancelled step went on")
 			}
@@ -2193,12 +2251,14 @@ func TestApplyOneSkipClientSideOwnedEachDocument(t *testing.T) {
 }
 
 // The objects of the tests of the verdicts of the dry run: a CRD of the
-// kind Thing (example.com), an object of that kind, a Namespace, a
-// Service, a ConfigMap and a Secret (TLS, with its keys).
+// kind Thing (example.com, served at v1, not at v1beta1), an object of
+// that kind, a Namespace, a Service, a ConfigMap and a Secret (TLS, with
+// its keys).
 const (
 	hookCRD = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: things.example.com\n" +
 		"spec:\n  group: example.com\n  names:\n    plural: things\n    kind: Thing\n  scope: Namespaced\n" +
-		"  versions:\n  - name: v1\n    served: true\n    storage: true\n    schema:\n      openAPIV3Schema:\n        type: object\n"
+		"  versions:\n  - name: v1\n    served: true\n    storage: true\n    schema:\n      openAPIV3Schema:\n        type: object\n" +
+		"  - name: v1beta1\n    served: false\n    storage: false\n"
 	hookThing  = "apiVersion: example.com/v1\nkind: Thing\nmetadata:\n  name: one\n  namespace: mon\n"
 	hookNSNew  = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: new\n"
 	hookSvc    = "apiVersion: v1\nkind: Service\nmetadata:\n  name: hook-svc\n  namespace: mon\nspec:\n  ports:\n  - port: 443\n"
@@ -2209,6 +2269,10 @@ const (
 	hookWebhookErr = `Error from server (InternalError): Internal error occurred: failed calling webhook "v.example.com": failed to call webhook: ` +
 		`Post "https://hook-svc.mon.svc:443/validate?timeout=10s": dial tcp 10.0.0.1:443: connect: connection refused`
 	hookImmutableErr = `The Secret "c" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable`
+	// hookSealedSecret is hookSecret with immutable: true; hookSealedErr is
+	// the error of a change of its data.
+	hookSealedSecret = hookSecret + "immutable: true\n"
+	hookSealedErr    = "The Secret \"c\" is invalid: data: Forbidden: field is immutable when `immutable` is set"
 )
 
 // hookDocs joins the documents of a manifest.
@@ -2299,6 +2363,20 @@ func TestHookDryRunVerdicts(t *testing.T) {
 		{name: "a field that is immutable, with force, and a new copy that the server refuses", manifest: hookDocs(hookJobDoc, strings.TrimSuffix(hookSecret, "data:\n  tls.crt: eA==\n  tls.key: eA==\n")), force: true,
 			dryErr: map[string]string{"c": hookImmutableErr},
 			err:    hookDryError("Secret mon/c", "the server dry run of a new copy failed (kubectl apply exited 1), so ")},
+		{name: "a field that is immutable, with force, in an error of another object", manifest: hookDocs(hookJobDoc, hookSecret), force: true,
+			dryErr: map[string]string{"c": strings.Replace(hookImmutableErr, `"c"`, `"other"`, 1)},
+			err:    hookDryError("Secret mon/c", "the server dry run failed (kubectl apply exited 1), so ")},
+		{name: "a sealed Secret, with no force", manifest: hookDocs(hookJobDoc, hookSealedSecret),
+			dryErr: map[string]string{"c": hookSealedErr},
+			err: hookDryError("Secret mon/c", "a field is immutable (the server dry run), so only a recreate can change the object: "+
+				"run again with --force-recreate, or answer yes at the prompt; ")},
+		{name: "a sealed Secret, with force", manifest: hookDocs(hookJobDoc, hookSealedSecret), force: true,
+			dryErr: map[string]string{"c": hookSealedErr},
+			lines: []string{"[warn] bootstrap: testcni: Secret mon/c: a field cannot change in place, and the apply recreates the object (--force-recreate): " +
+				"lo dry-runs a new copy under a temporary name\n"},
+			copies: []string{"patch-lodry", "c-lodry"}},
+		{name: "a CRD version that the CRD does not serve", manifest: hookDocs(hookJobDoc, hookCRD, strings.Replace(hookThing, "example.com/v1", "example.com/v1beta1", 1)),
+			err: hookDryError("Thing mon/one", "the server dry run failed (kubectl apply exited 1), so ")},
 		{name: "a Secret from Opaque to TLS with no key, with force", manifest: hookDocs(hookJobDoc, strings.TrimSuffix(hookSecret, "data:\n  tls.crt: eA==\n  tls.key: eA==\n")), force: true,
 			dryErr: map[string]string{"c": `The Secret "c" is invalid: ` + "\n" + `* type: Invalid value: "kubernetes.io/tls": field is immutable` + "\n* data[tls.crt]: Required value\n* data[tls.key]: Required value"},
 			err:    hookDryError("Secret mon/c", "the server dry run failed (kubectl apply exited 1), so ")},
@@ -2359,6 +2437,80 @@ func TestHookDryRunVerdicts(t *testing.T) {
 	}
 }
 
+// hookTwoCM holds the ConfigMap c (sealed) in the namespaces mon and
+// other; hookSealedCMErr is the error of a change of the data of a sealed
+// ConfigMap c. kubectl names the object with no namespace.
+const (
+	hookTwoCM = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: mon\nimmutable: true\ndata:\n  k: new\n" +
+		"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: other\nimmutable: true\ndata:\n  k: new\n"
+	hookSealedCMErr = "The ConfigMap \"c\" is invalid: data: Forbidden: field is immutable when `immutable` is set"
+)
+
+// The heal of the apply recreates only the objects that the hook path
+// gave the verdict replace and whose new copy passed the server dry run:
+// the scope is the identity (apiVersion, kind, namespace, name), not the
+// kind and the name of the error. The fake goes through the real
+// immutable failure of the apply, the delete of replace --force and the
+// create. Cases:
+//   - mon/c is immutable, other/c is not: replace --force deletes mon/c
+//     only, and the entry works.
+//   - the server refuses the create after the delete: the entry fails
+//     with the line of the failed apply and names the deleted hooks.
+//   - the dry run passed (no verdict replace) but the apply is
+//     immutable: the heal recreates nothing (the fixed line of kapply),
+//     and the entry fails as blocked.
+//   - an entry that deletes no hook (no dry run): the heal recreates each
+//     object with the kind and the name of the error, as before.
+//
+// bats: "Helm hooks: the heal recreates only the objects that the dry run
+// checked".
+func TestHookHealScope(t *testing.T) {
+	const created = "Error from server (Forbidden): admission webhook \"deny.example.com\" denied the request: " + hookCanary
+	const blocked = "[error] bootstrap: testcni has objects blocked by an immutable/terminating conflict — see above (try: lo up --force-recreate)\n"
+	for _, tc := range []struct {
+		name      string
+		read      string
+		dryErr    map[string]string
+		createErr string
+		replaced  []string
+		rc        int
+		end       string
+		unchecked bool
+	}{
+		{name: "one of two namespaces", read: hookJobRead, dryErr: map[string]string{"mon/c": hookSealedCMErr},
+			replaced: []string{"mon/c"}, end: "bootstrap: testcni: Helm hooks: 1 re-created, 0 left out\n"},
+		{name: "a refused create", read: hookJobRead, dryErr: map[string]string{"mon/c": hookSealedCMErr}, createErr: created,
+			replaced: []string{"mon/c"}, rc: 1, end: "[error] bootstrap: testcni apply failed (rc=1) — see above\n" + hookMissingJob},
+		{name: "no verdict replace", read: hookJobRead,
+			rc: 1, end: blocked + hookMissingJob, unchecked: true},
+		{name: "no hook to delete", read: "H\tv1\tList\t\t\t\t\t\n",
+			replaced: []string{"mon/c", "other/c"}, end: "bootstrap: testcni: Helm hooks: 1 re-created, 0 left out\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, f, job := hookJob(t, hookDocs(hookJobDoc, hookTwoCM))
+			job.Force = true
+			h := &hookHandler{api: hookStdAPI(), read: tc.read, dryErr: tc.dryErr, createErr: tc.createErr,
+				immutable: map[string]string{"mon/c": hookSealedCMErr}}
+			f.handler = h.handle
+			var errOut bytes.Buffer
+			rc := e.applyOne(t.Context(), job, io.Discard, &errOut)
+			if rc != tc.rc || !strings.HasSuffix(errOut.String(), tc.end) {
+				t.Errorf("rc = %d, kubectl calls %q, stderr:\n%s\nwant rc %d and the end %q", rc, h.calls, errOut.String(), tc.rc, tc.end)
+			}
+			// The delete scope: the objects of the stdin of replace --force.
+			if !slices.Equal(h.replaced, tc.replaced) {
+				t.Errorf("replace --force deleted %q, want %q", h.replaced, tc.replaced)
+			}
+			if got := strings.Contains(errOut.String(), kapply.UncheckedImmutableText); got != tc.unchecked {
+				t.Errorf("the line %q: %v, want %v:\n%s", kapply.UncheckedImmutableText, got, tc.unchecked, errOut.String())
+			}
+			if strings.Contains(errOut.String(), "CANARY") || h.badCopy {
+				t.Errorf("lo printed the kubectl output, or a bad dry run of a new copy:\n%s", errOut.String())
+			}
+		})
+	}
+}
+
 // The dry run of the other objects runs once for all of them, and only
 // when it fails once for each object: an object that fails alone is named;
 // when each object works alone, the entry fails too (lo cannot tell what
@@ -2403,12 +2555,12 @@ func TestHookDryRunEachObjectAlone(t *testing.T) {
 }
 
 // The verdicts of the cases of tests/fixtures/helm-hook-dry-errors.txt,
-// with the context of the entry that holds the CRD of Thing
-// (example.com), the Namespace new and the Service mon/hook-svc. bats:
-// "Helm hooks: the verdict of each case of the dry run".
+// with the context of the entry that holds the CRD of Thing (example.com,
+// served at v1 only), the Namespace new and the Service mon/hook-svc.
+// bats: "Helm hooks: the verdict of each case of the dry run".
 func TestDryClassifyCases(t *testing.T) {
 	c := newDryContext(hookDocs(hookCRD, hookNSNew, hookSvc, hookCM))
-	if want := (dryContext{crds: map[[2]string]bool{{"example.com", "Thing"}: true}, namespaces: map[string]bool{"new": true},
+	if want := (dryContext{crds: map[[3]string]bool{{"example.com", "Thing", "v1"}: true}, namespaces: map[string]bool{"new": true},
 		services: map[[2]string]bool{{"mon", "hook-svc"}: true}}); !maps.Equal(c.crds, want.crds) || !maps.Equal(c.namespaces, want.namespaces) || !maps.Equal(c.services, want.services) {
 		t.Fatalf("context %+v, want %+v", c, want)
 	}
@@ -2455,7 +2607,7 @@ func hookDryCases(t *testing.T) []hookDryCase {
 		cases = append(cases, hookDryCase{force: f[0] == "1", want: f[1], stderr: stderr})
 	}
 	// The count of the file: a file that lost its cases fails here.
-	if len(cases) != 38 {
+	if len(cases) != 53 {
 		t.Fatalf("%d cases of the dry run", len(cases))
 	}
 	return cases
@@ -2463,15 +2615,44 @@ func hookDryCases(t *testing.T) []hookDryCase {
 
 // The expressions of dryClassify are the expressions of the bash twin
 // (_BOOTSTRAP_DRY_*_RE), the same text, and the context reads the same
-// kinds (bootstrap::_dry_context).
+// kinds (bootstrap::_dry_context). A bash expression is single-quoted
+// text, and the expression of the heal (_KAPPLY_HEAL_OBJECT_RE of
+// utils/kapply.sh, the text of kapply.HealObjectExpr) where it holds
+// "${_KAPPLY_HEAL_OBJECT_RE}". The text is the same; the behavior is the
+// same too: the cases of helm-hook-dry-errors.txt (a no-break space and a
+// vertical tab in a cause) run in both implementations (TestDryClassifyCases
+// and its bats twin).
 func TestDryExpressionsMatchTheBashTwin(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", ".lok8s", "libs", "bootstrap"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	kraw, err := os.ReadFile(filepath.Join("..", "..", ".lok8s", "utils", "kapply.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^_KAPPLY_HEAL_OBJECT_RE='([^']*)'$`).FindStringSubmatch(string(kraw))
+	if m == nil || m[1] != kapply.HealObjectExpr {
+		t.Fatalf("_KAPPLY_HEAL_OBJECT_RE %q, want the text of kapply.HealObjectExpr %q", m, kapply.HealObjectExpr)
+	}
+	part := regexp.MustCompile(`'([^']*)'|"\$\{_KAPPLY_HEAL_OBJECT_RE\}"`)
 	bash := map[string]string{}
-	for _, m := range regexp.MustCompile(`(?m)^_BOOTSTRAP_DRY_([A-Z]+)_RE='([^']*)'$`).FindAllStringSubmatch(string(raw), -1) {
-		bash[m[1]] = m[2]
+	for _, line := range regexp.MustCompile(`(?m)^_BOOTSTRAP_DRY_([A-Z]+)_RE=(.*)$`).FindAllStringSubmatch(string(raw), -1) {
+		var text strings.Builder
+		rest := line[2]
+		for rest != "" {
+			loc := part.FindStringSubmatchIndex(rest)
+			if loc == nil || loc[0] != 0 {
+				t.Fatalf("_BOOTSTRAP_DRY_%s_RE: a part of another shape: %q", line[1], rest)
+			}
+			if loc[2] >= 0 {
+				text.WriteString(rest[loc[2]:loc[3]])
+			} else {
+				text.WriteString(m[1])
+			}
+			rest = rest[loc[1]:]
+		}
+		bash[line[1]] = text.String()
 	}
 	goRe := map[string]string{
 		"CRD": dryCRDRe.String(), "HINT": dryHintRe.String(), "NAMESPACE": dryNamespaceRe.String(), "WEBHOOK": dryWebhookRe.String(),
@@ -2482,7 +2663,7 @@ func TestDryExpressionsMatchTheBashTwin(t *testing.T) {
 		t.Errorf("bash:\n%q\nGo:\n%q", bash, goRe)
 	}
 	for _, want := range []string{`select(.g == "apiextensions.k8s.io" and .k == "CustomResourceDefinition")`,
-		`select(.g == "" and .k == "Namespace")`, `select(.g == "" and .k == "Service")`} {
+		`select(f("served") == true)`, `select(.g == "" and .k == "Namespace")`, `select(.g == "" and .k == "Service")`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("bootstrap::_dry_context does not read %s", want)
 		}
@@ -2500,11 +2681,59 @@ func TestHookDryRunShowsTheMessageUnderTheOptIn(t *testing.T) {
 	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 1 {
 		t.Fatalf("rc = %d\n%s", rc, errOut.String())
 	}
-	want := "[warn] bootstrap: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest\n" +
+	want := "[warn] bootstrap: testcni: LO_SHOW_SENSITIVE_OUTPUT=1: lo shows the kubectl message of the dry run, which can quote a value of the manifest\n" +
 		`The Job "patch-lodry" is invalid: spec.template.spec.restartPolicy: Required value: valid values: "OnFailure", "Never" (` + hookCanary + ")\n" +
 		"[error] bootstrap: testcni: Helm hook Job mon/patch: the server dry run of a new copy failed (kubectl apply exited 1), so lo deletes no live copy of a Helm hook and does not apply the entry\n"
 	if !strings.HasSuffix(errOut.String(), want) || slices.ContainsFunc(h.calls, func(c string) bool { return strings.HasPrefix(c, "delete ") }) {
 		t.Errorf("kubectl calls %q, stderr:\n%s\nwant the end:\n%s", h.calls, errOut.String(), want)
+	}
+}
+
+// LO_SHOW_SENSITIVE_OUTPUT=1 does not change the verdict of a dry run or
+// the park decision of the scheduler: the kubectl message goes to the
+// stderr of the run (Job.Live), and the scheduler parks an entry on its
+// own stderr. A terminating object and a failed dry run whose message
+// names an immutable field do not park; the [error] line of a field that
+// is immutable (no force) parks, as the prompt of the line says. bats:
+// "Helm hooks: LO_SHOW_SENSITIVE_OUTPUT=1 does not change the park".
+func TestHookDryRunOptInKeepsThePark(t *testing.T) {
+	const head = "bootstrap: a: Secret mon/c: "
+	for _, tc := range []struct {
+		name, line, msg string
+		park            bool
+	}{
+		{"terminating", head + "the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; " + dryNoDelete,
+			"Error from server (Forbidden): unable to create new content in namespace mon because it is being terminated", false},
+		{"failed", head + "the server dry run failed (kubectl apply exited 1), so " + dryNoDelete,
+			`The Secret "c" is invalid: ` + "\n" + `* type: Invalid value: "kubernetes.io/tls": field is immutable` + "\n* data[tls.crt]: Required value", false},
+		{"immutable", head + "a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; " + dryNoDelete,
+			hookImmutableErr, true},
+	} {
+		for _, optIn := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s (opt-in: %v)", tc.name, optIn), func(t *testing.T) {
+				setDebug(t, false)
+				if optIn {
+					t.Setenv(kapply.ShowSensitiveEnv, "1")
+				} else {
+					t.Setenv(kapply.ShowSensitiveEnv, "")
+				}
+				e, _, spec, kc, _ := schedEngine(t, "a")
+				e.ApplyOne = func(ctx context.Context, job Job, stdout, stderr io.Writer) int {
+					hookDryRunFailed(hookTarget{entry: job.Name, stderr: stderr, live: job.Live}, tc.line, tc.msg)
+					return 1
+				}
+				if err := e.Apply(t.Context(), "test.lok8s.dev", spec, kc); err == nil {
+					t.Fatal("the entry did not fail")
+				}
+				out := outputOf(e)
+				if parked := strings.Contains(out, "will confirm at the end"); parked != tc.park {
+					t.Errorf("parked = %v, want %v:\n%s", parked, tc.park, out)
+				}
+				if shown := strings.Contains(out, tc.msg); shown != optIn {
+					t.Errorf("the message shown = %v, want %v:\n%s", shown, optIn, out)
+				}
+			})
+		}
 	}
 }
 
@@ -2526,48 +2755,89 @@ func TestHookDryName(t *testing.T) {
 
 // dryCopyDoc changes only metadata.name (to the temporary name, in double
 // quotes): each value keeps its text and its style (an octal 0755 and a
-// YAML 1.1 bool yes stay as they are), a comment stays. It refuses a name
-// that it cannot change alone: an alias, an anchor, a tag, a merge key, a
-// key two times, a block, a name that is not an ASCII string, a document
-// that is not one object. bats: "Helm hooks: the dry run of a new copy
-// keeps the YAML …" (the same documents and bytes).
+// YAML 1.1 bool yes stay as they are), a comment stays, a last value in a
+// block with |+ keeps its final line breaks. It refuses a name that it
+// cannot change alone: an alias, an anchor, a tag (also on a flow map), a
+// merge key, a key two times, a block, a name that is not an ASCII string,
+// a document that is not one object. The cases are those of
+// tests/fixtures/helm-hook-copy-docs.yaml. bats: "Helm hooks: the dry run
+// of a new copy keeps the YAML …" (the same file).
 func TestDryCopyDoc(t *testing.T) {
-	for _, tc := range hookCopyDocs {
-		obj, tmp, ok := dryCopyDoc(tc.doc)
-		if ok != (tc.want != "") || obj != tc.want || (ok && tmp != tc.tmp) {
-			t.Errorf("dryCopyDoc(%q) = %q, %q, %v, want %q, %q", tc.doc, obj, tmp, ok, tc.want, tc.tmp)
+	for _, tc := range hookCopyDocs(t) {
+		obj, tmp, ok := dryCopyDoc(tc.Doc)
+		if ok != (tc.Copy != "") || obj != tc.Copy || (ok && tmp != tc.Tmp) {
+			t.Errorf("dryCopyDoc(%q) = %q, %q, %v, want %q, %q", tc.Doc, obj, tmp, ok, tc.Copy, tc.Tmp)
 		}
 	}
 }
 
-// hookCopyDocs are the cases of dryCopyDoc: the document, its copy (""
-// when lo refuses it) and the temporary name. bats: the same cases.
-var hookCopyDocs = []struct{ doc, want, tmp string }{
-	{"apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: patch # the name\n  namespace: mon\nspec:\n  template:\n    spec:\n      volumes:\n      - name: v\n        secret:\n          defaultMode: 0755\n      containers:\n      - name: c\n        env:\n        - name: E\n          value: yes\n",
-		"apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: \"patch-lodry\" # the name\n  namespace: mon\nspec:\n  template:\n    spec:\n      volumes:\n        - name: v\n          secret:\n            defaultMode: 0755\n      containers:\n        - name: c\n          env:\n            - name: E\n              value: yes\n",
-		"patch-lodry"},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  'name': 'cilium-config'\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  'name': \"ciliumx-lodry\"\n", "ciliumx-lodry"},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a, namespace: mon}\n", "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: \"a-lodry\", namespace: mon}\n", "a-lodry"},
-	{"# a comment\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n", "# a comment\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: \"a-lodry\"\n", "a-lodry"},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels:\n    app: &n a\n  name: *n\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: &n a\n  labels:\n    app: *n\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: !!str a\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: 123\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: [a]\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: |\n    a\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: >\n    a\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: \"a\\u00e9\"\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  name: b\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: mon\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata: &m\n  name: a\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nm: &m\n  name: a\nmetadata: *m\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata: !!map\n  name: a\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  <<: {namespace: mon}\n  name: a\n", "", ""},
-	{"base: &b\n  apiVersion: v1\n<<: *b\nkind: ConfigMap\nmetadata:\n  name: a\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\nmetadata:\n  name: b\n", "", ""},
-	{"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: b\n", "", ""},
-	{"- a\n", "", ""},
-	{"", "", ""},
+// hookCopyDoc is one case of tests/fixtures/helm-hook-copy-docs.yaml: the
+// document, its copy ("" when lo refuses it) and the temporary name.
+type hookCopyDoc struct {
+	Doc  string `yaml:"doc"`
+	Copy string `yaml:"copy"`
+	Tmp  string `yaml:"tmp"`
+}
+
+// hookCopyDocs reads the cases of the dry run of a new copy that the Go
+// and the bats tests share.
+func hookCopyDocs(t *testing.T) []hookCopyDoc {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "tests", "fixtures", "helm-hook-copy-docs.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []hookCopyDoc
+	if err := yaml.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	// The count of the file: a file that lost its cases fails here.
+	if len(cases) != 25 {
+		t.Fatalf("%d cases of the copy", len(cases))
+	}
+	return cases
+}
+
+// hookCopyCase is the case of hookCopyDocs whose temporary name is tmp.
+func hookCopyCase(t *testing.T, tmp string) hookCopyDoc {
+	t.Helper()
+	for _, c := range hookCopyDocs(t) {
+		if c.Tmp == tmp {
+			return c
+		}
+	}
+	t.Fatalf("no case %s", tmp)
+	return hookCopyDoc{}
+}
+
+// The dry run of a new copy gets the bytes of the apply: the hook
+// ConfigMap keep of the fixture ends with a block with the indicator |+
+// and three line breaks before the next document. The copy of the dry run
+// is the copy of the fixture, and it equals the document of the apply
+// byte for byte, apart from the name. The read of the live copies gets the
+// document too. bats: "Helm hooks: the dry run of a new copy gets the
+// bytes of the apply".
+func TestHookDryCopyGetsTheBytesOfTheApply(t *testing.T) {
+	keep := hookCopyCase(t, "keep-lodry")
+	e, f, job := hookJob(t, hookDocs(keep.Doc, hookCM))
+	h := &hookHandler{api: hookStdAPI(), read: "H\tv1\tConfigMap\tmon\tkeep\tu-5\t3\thook\n"}
+	f.handler = h.handle
+	var errOut bytes.Buffer
+	if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
+		t.Fatalf("rc = %d, kubectl calls %q, stderr:\n%s", rc, h.calls, errOut.String())
+	}
+	if got := h.stdins["copy-dry"]; !slices.Equal(got, []string{keep.Copy}) {
+		t.Errorf("the dry run of the new copy got %q, want %q", got, keep.Copy)
+	}
+	if got := h.stdins["get"]; !slices.Equal(got, []string{keep.Doc}) {
+		t.Errorf("the read of the live copies got %q, want %q", got, keep.Doc)
+	}
+	if strings.Replace(keep.Copy, `"keep-lodry"`, "keep", 1) != keep.Doc {
+		t.Errorf("the copy of the fixture is not the document apart from the name")
+	}
+	if got := h.stdins["apply"]; len(got) != 1 || !strings.Contains(got[0], keep.Doc+"---\n") {
+		t.Errorf("the apply got %q, want the bytes %q before the next document", got, keep.Doc)
+	}
 }
 
 // A key two times in a map: the last pair wins, in the plan as in the

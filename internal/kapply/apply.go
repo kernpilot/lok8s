@@ -37,6 +37,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,14 +50,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// immutableObjRe extracts the objects kubectl reported as having an
-// immutable-field conflict. kubectl phrases this two ways, both handled:
+// HealObjectExpr is the expression of the object that an immutable-field
+// error of kubectl names. kubectl phrases this two ways, both handled:
 //
 //	client-side : `The <Kind> "<name>" is invalid: <field>: ... immutable`
 //	server-side : `Error from server (Invalid): <Kind>.<group> "<name>" is invalid: ...`
 //
-// (core resources have no `.<group>`).
-var immutableObjRe = regexp.MustCompile(`[A-Z][A-Za-z]+(\.[a-z0-9.-]+)? "[^"]+" is invalid`)
+// (core resources have no `.<group>`). The heal (healImmutable) reads the
+// kind and the name of each object with it. The server dry run of the
+// bootstrap builds its expressions of an Invalid error from it, so the dry
+// run says "the apply recreates the object" only for an error that the
+// heal acts on. It is one expression for Go (RE2), grep -E and jq
+// (Oniguruma); the bash twin is _KAPPLY_HEAL_OBJECT_RE, the same text (a
+// test compares them).
+const HealObjectExpr = `[A-Z][A-Za-z]+(\.[a-z0-9.-]+)? "[^"]+" is invalid`
+
+// immutableObjRe extracts the objects of HealObjectExpr.
+var immutableObjRe = regexp.MustCompile(HealObjectExpr)
 
 // Applier is the configured apply/heal pipeline. The zero value is not
 // usable — construct with NewApplier (which reads the same env the bash
@@ -84,6 +94,17 @@ type Applier struct {
 
 	// ForceRecreate is LOK8S_FORCE_RECREATE: heal without prompting.
 	ForceRecreate bool
+	// HealScope, when not nil, holds the only manifest objects that the
+	// immutable heal can recreate (also when it is empty): the bootstrap
+	// sets it to the objects whose new copy passed a server dry run before
+	// the delete of a Helm hook. The heal leaves each other object with the
+	// kind and the name of the error alone. When the scope holds no object
+	// with that kind and name, one fixed line (UncheckedImmutableText) says
+	// so. nil: the heal recreates each manifest object
+	// with the kind and the name of the error, in any namespace (lo deploy,
+	// the lifecycle hooks, and an entry of the bootstrap that deletes no
+	// Helm hook). bash: the --heal-only argument of kapply::apply.
+	HealScope HealScope
 	// NonInteractive is LOK8S_NONINTERACTIVE/CI: never prompt, never draw.
 	NonInteractive bool
 
@@ -411,6 +432,7 @@ type manifestDoc struct {
 	kind      string
 	name      string
 	namespace string
+	key       HealKey
 }
 
 func parseManifestDocs(manifest string) []manifestDoc {
@@ -425,9 +447,41 @@ func parseManifestDocs(manifest string) []manifestDoc {
 		d.kind = yqsem.Scalar(yqsem.Lookup(&n, "kind"))
 		d.name = yqsem.Scalar(yqsem.Lookup(&n, "metadata", "name"))
 		d.namespace = yqsem.Scalar(yqsem.Lookup(&n, "metadata", "namespace"))
+		d.key = HealKey{APIVersion: healString(yqsem.Lookup(&n, "apiVersion")), Kind: healString(yqsem.Lookup(&n, "kind")),
+			Namespace: healString(yqsem.Lookup(&n, "metadata", "namespace")), Name: healString(yqsem.Lookup(&n, "metadata", "name"))}
 		docs = append(docs, d)
 	}
 	return docs
+}
+
+// HealKey is the identity of a manifest object for HealScope: its
+// apiVersion, kind, metadata.namespace and metadata.name, as the manifest
+// writes them. A value that is not a string is "" (bash: the yq
+// expression _KAPPLY_HEAL_KEY_YQ).
+type HealKey struct{ APIVersion, Kind, Namespace, Name string }
+
+// HealScope is a set of HealKey (Applier.HealScope).
+type HealScope map[HealKey]bool
+
+// NewHealScope is the HealScope of the objects of the manifests (each
+// document of each). It is not nil, also with no object.
+func NewHealScope(manifests ...string) HealScope {
+	s := HealScope{}
+	for _, m := range manifests {
+		for _, d := range parseManifestDocs(m) {
+			s[d.key] = true
+		}
+	}
+	return s
+}
+
+// healString is the value of a string scalar, else "".
+func healString(n *yaml.Node) string {
+	n = yqsem.Deref(n)
+	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
+		return ""
+	}
+	return n.Value
 }
 
 func marshalDoc(d manifestDoc) string {
@@ -446,6 +500,12 @@ func marshalDoc(d manifestDoc) string {
 // text only (an admission webhook can write it), so lo prints no part of
 // it and heals nothing for it (bash: kapply::_heal_immutable).
 const UnmatchedImmutableText = "kapply: an immutable-field error named no object of this manifest"
+
+// UncheckedImmutableText is the fixed line for an immutable-field error
+// whose kind and name match no object of Applier.HealScope: no server dry
+// run checked a new copy of such an object, so lo does not recreate it
+// (bash: kapply::_heal_immutable).
+const UncheckedImmutableText = "kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it"
 
 // immutableObject is a kind and a name that an immutable-field error of
 // kubectl names.
@@ -480,6 +540,15 @@ func immutableObjects(out string) []immutableObject {
 	return objs
 }
 
+// Heals reports whether an immutable-field error of the kubectl output
+// out names an object with the kind kind and the name name, as the heal
+// reads it (HealObjectExpr): only then can the heal recreate that object
+// (with a HealScope, only when the scope holds it too). bash:
+// kapply::heals.
+func Heals(out, kind, name string) bool {
+	return slices.Contains(immutableObjects(out), immutableObject{kind, name})
+}
+
 // manifestObjects returns the documents of the manifest with the kind and
 // the name of o, in any namespace.
 func manifestObjects(docs []manifestDoc, o immutableObject) []manifestDoc {
@@ -498,20 +567,33 @@ func manifestObjects(docs []manifestDoc, o immutableObject) []manifestDoc {
 // name come from the error text, which a webhook can write: the heal acts
 // only on the manifest objects with that kind and name. A name that
 // matches none is not healed and not printed; one fixed line
-// (UnmatchedImmutableText) says so.
+// (UnmatchedImmutableText) says so. With a HealScope, the heal acts only
+// on the objects of the scope; when the scope holds no object with the
+// kind and the name of an error, one fixed line (UncheckedImmutableText)
+// says so.
 func (a *Applier) healImmutable(ctx context.Context, manifest, out string, kubectlFlags []string) {
 	docs := parseManifestDocs(manifest)
-	unmatched := false
+	unmatched, unchecked := false, false
 	for _, o := range immutableObjects(out) {
 		sel := manifestObjects(docs, o)
 		if len(sel) == 0 {
 			unmatched = true
 			continue
 		}
+		if a.HealScope != nil {
+			sel = slices.DeleteFunc(sel, func(d manifestDoc) bool { return !a.HealScope[d.key] })
+			if len(sel) == 0 {
+				unchecked = true
+				continue
+			}
+		}
 		a.recreate(ctx, sel, kubectlFlags)
 	}
 	if unmatched {
 		ui.WarnTo(a.Stderr, "%s", UnmatchedImmutableText)
+	}
+	if unchecked {
+		ui.WarnTo(a.Stderr, "%s", UncheckedImmutableText)
 	}
 }
 

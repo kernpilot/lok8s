@@ -115,7 +115,12 @@ func (e *Engine) applyOne(ctx context.Context, job Job, stdout, stderr io.Writer
 	plan.recreate = slices.DeleteFunc(plan.recreate, func(l string) bool { return slices.Contains(csa.dropped, l) })
 	target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: rendered, manifest: csa.manifest, stderr: stderr, live: job.Live,
 		checked: e.Options.SkipClientSideOwned, snapshot: csa.live, force: applier.ForceRecreate}
-	loss, ok := e.recreateHooks(ctx, target, plan)
+	// heal: with a dry run (lo deletes a copy of a hook), the heal of the
+	// apply recreates only the objects whose new copy the dry run checked
+	// (kapply.Applier.HealScope); with no dry run, nil keeps each object
+	// with the kind and the name of an immutable-field error.
+	loss, heal, ok := e.recreateHooks(ctx, target, plan)
+	applier.HealScope = heal
 	// fail ends an entry that fails after its first delete: the [error]
 	// line names the live copies of its hooks that are gone or can be
 	// gone, on the stderr of the run (Job.Live), as the line of each

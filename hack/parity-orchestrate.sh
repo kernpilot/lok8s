@@ -1134,7 +1134,8 @@ fi
 # and a hook ClusterRoleBinding cilium-crb in the namespace b (one object:
 # kubectl drops the namespace of a kind with no namespace). crb adds one
 # hook ClusterRoleBinding cilium-crb with the namespace a. For the server
-# dry run: dry adds the CRD of the kind Thing of example.com, a Thing
+# dry run: dry adds the CRD of the kind Thing of example.com (served at
+# v1, not at v2), a Thing
 # cilium-thing, a Service cilium-hook-svc and a TLS Secret cilium-tls (no
 # hooks); anchor and alias add a hook ConfigMap cilium-alias whose name has
 # an anchor, or is an alias; bytes adds a hook Job cilium-bytes with an
@@ -1161,6 +1162,13 @@ spec:
     kind: Thing
     plural: things
   scope: Namespaced
+  versions:
+  - name: v1
+    served: true
+    storage: true
+  - name: v2
+    served: false
+    storage: false
 ---
 apiVersion: example.com/v1
 kind: Thing
@@ -2093,6 +2101,9 @@ hook_err_webhook_other='Error from server (InternalError): Internal error occurr
 hook_err_term='Error from server (Forbidden): unable to create new content in namespace kube-system because it is being terminated'
 hook_err_immutable='The Secret "cilium-tls" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable'
 hook_err_tls='The Secret "cilium-tls" is invalid: \n* type: Invalid value: "kubernetes.io/tls": field is immutable\n* data[tls.crt]: Required value\n* data[tls.key]: Required value'
+hook_err_crd_v2='error: resource mapping not found for name: "cilium-thing" namespace: "kube-system" from "STDIN": no matches for kind "Thing" in version "example.com/v2"\nensure CRDs are installed first'
+hook_err_sealed="The Secret \"cilium-tls\" is invalid: data: Forbidden: field is immutable when \`immutable\` is set"
+hook_err_vap="The secrets \"cilium-tls\" is invalid: : ValidatingAdmissionPolicy 'p' with binding 'b' denied request: field is immutable"
 hook_kmsg='HOOK-STD(ERR|OUT)-CANARY|resource mapping|namespaces "|failed calling webhook|being terminated|Invalid value|Required value'
 hook_dry_env=(PARITY_HOOKS_EXTRA=dry PARITY_CSA_APPLY=1 "PARITY_HOOK_READ=${WORK}/hook.read" PARITY_HOOK_DELETE=1)
 # hook_dry_case <rc> <case> [NAME=value...]: runs the entry with the dry
@@ -2148,6 +2159,14 @@ hook_dry_fail() {  # <case> <line> [NAME=value...]: hook_dry_case 1, the line, n
 }
 hook_dry_errs crd Thing/cilium-thing "${hook_err_crd_other}"
 hook_dry_fail crd "[error] bootstrap: cilium: Thing kube-system/cilium-thing: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}"
+# A version that the CRD in the entry does not serve.
+hook_dry_errs crdv2 Thing/cilium-thing "${hook_err_crd_v2}"
+hook_dry_fail crdv2 "[error] bootstrap: cilium: Thing kube-system/cilium-thing: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}"
+# An error in a form that the heal of the apply does not read (a resource
+# in lower case, as a ValidatingAdmissionPolicy writes it): failed, also
+# with force.
+hook_dry_errs vap Secret/cilium-tls "${hook_err_vap}"
+hook_dry_fail vap "[error] bootstrap: cilium: Secret kube-system/cilium-tls: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}" LOK8S_FORCE_RECREATE=1
 hook_dry_errs ns ConfigMap/cilium "${hook_err_ns_other}"
 hook_dry_fail ns "[error] bootstrap: cilium: ConfigMap kube-system/cilium: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}"
 hook_dry_errs webhook ConfigMap/cilium "${hook_err_ns}" Secret/cilium-tls "${hook_err_webhook_other}"
@@ -2177,6 +2196,18 @@ for side in bash go; do
 done
 hook_dry_fail immutable "[error] bootstrap: cilium: Secret kube-system/cilium-tls: the server dry run of a new copy failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}" \
   LOK8S_FORCE_RECREATE=1 PARITY_HOOK_COPY_FAIL=Secret/cili-lodry
+# The data of a sealed Secret (immutable: true): with no force, the line of
+# a field that is immutable; with force, a dry run of a new copy, as for
+# another immutable field.
+hook_dry_errs sealed Secret/cilium-tls "${hook_err_sealed}"
+hook_dry_fail sealed "[error] bootstrap: cilium: Secret kube-system/cilium-tls: a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${hook_dry_no}${hook_no_msg}"
+hook_dry_case 0 sealed LOK8S_FORCE_RECREATE=1
+for side in bash go; do
+  csa_pin    "${side}: a sealed Secret with force: a [warn] line" "${WORK}/${side}.both" "[warn] bootstrap: cilium: Secret kube-system/cilium-tls: ${hook_dry_replace}"
+  if [[ "$(grep -c -- "${hook_tmp_get}" "${WORK}/kubectl.${side}.log")" == 2 ]]; then echo "ok: ${side}: a sealed Secret with force: two reads of a temporary name"; else
+    fail "${side}: a sealed Secret with force: not two reads of a temporary name"
+  fi
+done
 # A name with an anchor, or a name that is an alias: lo cannot change the
 # name alone (another value can read it), so both refuse the entry with the
 # same line, before any delete.

@@ -701,7 +701,10 @@ func onlyObjects(stream string, keep []string) (string, error) {
 }
 
 // filterObjects keeps the objects of the stream whose label is in labels
-// (keep), or the other objects (!keep), in the order of the stream.
+// (keep), or the other objects (!keep), in the order of the stream. Each
+// object keeps the final line breaks of its YAML: a last value in a block
+// with the indicator |+ keeps its value (bash: the yq output, with the
+// sentinel of the caller).
 func filterObjects(stream string, labels []string, keep bool) (string, error) {
 	named := map[string]bool{}
 	for _, l := range labels {
@@ -720,12 +723,12 @@ func filterObjects(stream string, labels []string, keep bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		parts = append(parts, strings.TrimRight(raw, "\n"))
+		if !strings.HasSuffix(raw, "\n") {
+			raw += "\n"
+		}
+		parts = append(parts, raw)
 	}
-	if len(parts) == 0 {
-		return "", nil
-	}
-	return strings.Join(parts, "\n---\n") + "\n", nil
+	return strings.Join(parts, "---\n"), nil
 }
 
 func marshalYAML(n *yaml.Node) (string, error) {

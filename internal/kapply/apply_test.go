@@ -9,6 +9,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +33,7 @@ func (e *rcError) ExitCode() int { return e.code }
 type fakeKubectl struct {
 	calls    []string
 	envs     [][]string // the Env of each call, in call order
+	stdins   []string   // the stdin of each call, in call order
 	applyOut string
 	applyErr string
 	applyRC  int
@@ -40,6 +44,12 @@ func (f *fakeKubectl) Run(ctx context.Context, c execx.Cmd) error {
 	line := c.Name + " " + strings.Join(c.Args, " ")
 	f.calls = append(f.calls, line)
 	f.envs = append(f.envs, c.Env)
+	in := ""
+	if c.Stdin != nil {
+		b, _ := io.ReadAll(c.Stdin)
+		in = string(b)
+	}
+	f.stdins = append(f.stdins, in)
 	args := verbArgs(c.Args)
 	if len(args) == 0 {
 		return nil
@@ -267,6 +277,82 @@ func TestImmutableHealSkipsANameThatIsInNoManifestObject(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "recreating immutable Deployment/web") {
 		t.Errorf("the manifest object was not healed:\n%s", errOut.String())
+	}
+}
+
+// healScopeManifest holds two ConfigMaps with one kind and name in two
+// namespaces. The immutable-field error names "c" without a namespace.
+const healScopeManifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\nimmutable: true\n" +
+	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\nimmutable: true\n"
+
+// With a HealScope the heal recreates only the objects of the scope (the
+// identities whose new copy passed a server dry run), not each object with
+// the kind and the name of the error. When the scope holds no object with
+// the kind and the name, the fixed line UncheckedImmutableText says so.
+// nil keeps the old behavior: each object with the kind and the name. The bats twin is "kapply: --heal-only
+// recreates only the objects of the scope".
+func TestImmutableHealScopeRecreatesOnlyTheScope(t *testing.T) {
+	const fail = "Error from server (Invalid): ConfigMap \"c\" is invalid: data: Forbidden: field is immutable when `immutable` is set"
+	for _, tc := range []struct {
+		name      string
+		scope     HealScope
+		replaced  []string // the namespaces in the replace stdin
+		unchecked bool
+	}{
+		{"scope a/c", NewHealScope("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n"), []string{"a"}, false},
+		{"empty scope", NewHealScope(), nil, true},
+		{"nil scope", nil, []string{"a", "b"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeKubectl{applyRC: 1, applyOut: fail}
+			a, _, errOut := testApplier(f)
+			a.ForceRecreate = true
+			a.HealScope = tc.scope
+			a.Apply(t.Context(), "resources", healScopeManifest)
+			var rep []string
+			for i, c := range f.calls {
+				if strings.Contains(c, " replace --force -f -") {
+					rep = append(rep, f.stdins[i])
+				}
+			}
+			if len(tc.replaced) == 0 {
+				if len(rep) != 0 {
+					t.Fatalf("replace ran out of the scope:\n%s", f.log())
+				}
+			} else {
+				if len(rep) != 1 {
+					t.Fatalf("replace calls = %d, want 1:\n%s", len(rep), f.log())
+				}
+				for _, ns := range []string{"a", "b"} {
+					if want := slices.Contains(tc.replaced, ns); strings.Contains(rep[0], "namespace: "+ns+"\n") != want {
+						t.Errorf("namespace %s in the replace stdin = %v, want %v:\n%s", ns, !want, want, rep[0])
+					}
+				}
+			}
+			if got := strings.Contains(errOut.String(), UncheckedImmutableText); got != tc.unchecked {
+				t.Errorf("unchecked line = %v, want %v:\n%s", got, tc.unchecked, errOut.String())
+			}
+		})
+	}
+}
+
+// NewHealScope keys an object by apiVersion, kind, namespace and name as
+// the manifest writes them; a value that is not a string is "". bats:
+// "kapply: --heal-only recreates only the objects of the scope".
+func TestNewHealScopeKeys(t *testing.T) {
+	t.Parallel()
+	s := NewHealScope("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n---\nkind: Secret\nmetadata:\n  name: 7\n",
+		"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\n")
+	want := HealScope{
+		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "a", Name: "c"}: true,
+		{Kind: "Secret"}: true,
+		{APIVersion: "apps/v1", Kind: "Deployment", Name: "d"}: true,
+	}
+	if !maps.Equal(s, want) {
+		t.Errorf("NewHealScope = %v, want %v", s, want)
+	}
+	if NewHealScope() == nil {
+		t.Error("NewHealScope() is nil, want an empty scope")
 	}
 }
 

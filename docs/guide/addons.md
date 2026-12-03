@@ -193,7 +193,8 @@ steps. Each kubectl call runs with `KUBERC=off`.
    lo excuses an object of the other objects only when it excuses each
    cause of its error:
    - a kind that the server does not know, when the entry holds the CRD of
-     that group and kind;
+     that group and kind, and that CRD serves the version of the object
+     (`served: true` in `spec.versions`);
    - a namespace that is not there, when the entry holds that Namespace;
    - a webhook that the server cannot call, when the entry holds the
      Service of the webhook (the host of its URL,
@@ -205,7 +206,21 @@ steps. Each kubectl call runs with `KUBERC=off`.
      recreates the object, and lo also runs the dry run of a new copy of
      it under a temporary name. Without force, the entry fails before the
      first delete, and the `[error]` line says that a field is immutable:
-     run again with `--force-recreate`, or answer yes at the prompt.
+     run again with `--force-recreate`, or answer yes at the prompt. A
+     change of the data of a Secret or ConfigMap with `immutable: true` is
+     an immutable field too, so `--force-recreate` is the rotation path
+     also in an entry with hooks. The heal of the apply then recreates only
+     the objects whose new copy passed this dry run (the same `apiVersion`,
+     kind, namespace and name). An object with the same kind and name in
+     another namespace stays. When an error of the apply names no such
+     object, the heal recreates nothing for it, a `[warn]` line says so,
+     and the entry fails.
+
+   An error that names its object in a form that the heal of the apply
+   does not read is never excused, also with force: the heal reads
+   `<Kind>[.<group>] "<name>" is invalid`, with a kind of letters only.
+   For example, a ValidatingAdmissionPolicy writes the resource in lower
+   case (`secrets "c"`), and a kind such as `S3Bucket` has a digit.
 
    An object that is being deleted (or whose namespace is) is never
    excused. An error with more than one cause is excused only when each
@@ -240,7 +255,19 @@ steps. Each kubectl call runs with `KUBERC=off`.
      itself installs that webhook, apply it first in an entry of its own;
    - the heal of the apply: with force, kubectl recreates an object with
      `replace --force`, a delete and a create. The dry run sends a
-     server-side apply of a new copy, not this request.
+     server-side apply of a new copy, not this request;
+   - a finalizer on the object: `replace --force` deletes the object, and
+     the create fails while the finalizer holds the old copy. The object
+     can then be missing, and the entry fails;
+   - a webhook with a bad TLS certificate: lo cannot tell it from a
+     webhook that does not serve yet. When the entry holds the Service of
+     the webhook, lo excuses both, and the apply fails if the certificate
+     stays bad.
+
+   `replace --force` sends no `uid` or `resourceVersion` precondition.
+   With `--skip-client-side-owned`, a client-side write to the object
+   after the read of the field managers (step 1) is lost when the heal
+   recreates the object.
 
    The server can also change between the dry run and the apply.
 6. It deletes each copy with the annotation
