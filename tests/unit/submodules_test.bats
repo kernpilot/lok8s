@@ -3,9 +3,10 @@
 # two callers bootstrap::_check_submodules (with bootstrap::_render_reads) and
 # build::_warn_submodules (the Go twins: internal/submodules,
 # internal/bootstrap/submodules_test.go and internal/cli/submodules_test.go).
-# The tables of submodules::parse_status, submodules::parse_gitlinks,
+# The tables of submodules::parse_status, submodules::parse_index,
 # submodules::printable and submodules::first_line are the tables of the Go
-# test, line for line, and so is the tree of bootstrap::_render_reads.
+# test, line for line, and so are the tree and the table of the forms of
+# bootstrap::_render_reads.
 
 setup() {
   load "../test_helper"
@@ -28,9 +29,9 @@ teardown() {
 # --- Helpers ------------------------------------------------------------------
 
 # moved <path>: the status entry of a submodule with a new commit; link
-# <path>: the ls-files record of a gitlink.
+# <path>: the ls-files -v record of a gitlink.
 moved() { printf '1 .M SC.. 160000 160000 160000 %s %s %s' "${H}" "${H}" "${1}"; }
-link() { printf '160000 %s 0\t%s' "${H}" "${1}"; }
+link() { printf 'H 160000 %s 0\t%s' "${H}" "${1}"; }
 
 # status_gives <want> <field>...: submodules::parse_status reads the fields
 # as <want>: "<modified> <untracked>|<moved>,<moved>,...".
@@ -46,13 +47,17 @@ status_gives() {
   fi
 }
 
-# links_give <want> <record>...: submodules::parse_gitlinks reads the records
-# as <want>: "<path>,<path>,...".
-links_give() {
+# index_gives <want> <record>...: submodules::parse_index reads the records
+# as <want>: "<links>|<assumed>|<skipped>", each list "<path>,<path>,...".
+index_gives() {
   local _want="${1}" _got="" _p
   shift
-  submodules::parse_gitlinks "$@"
-  for _p in "${_SUBMODULES_PG_LINKS[@]+"${_SUBMODULES_PG_LINKS[@]}"}"; do _got+="${_p},"; done
+  submodules::parse_index "$@"
+  for _p in "${_SUBMODULES_PI_LINKS[@]+"${_SUBMODULES_PI_LINKS[@]}"}"; do _got+="${_p},"; done
+  _got+="|"
+  for _p in "${_SUBMODULES_PI_ASSUMED[@]+"${_SUBMODULES_PI_ASSUMED[@]}"}"; do _got+="${_p},"; done
+  _got+="|"
+  for _p in "${_SUBMODULES_PI_SKIPPED[@]+"${_SUBMODULES_PI_SKIPPED[@]}"}"; do _got+="${_p},"; done
   if [[ "${_got}" != "${_want}" ]]; then
     printf 'records:'; printf ' %q' "$@"; printf '\ngot:  %q\nwant: %q\n' "${_got}" "${_want}"
     return 1
@@ -70,19 +75,24 @@ text_is() {
   fi
 }
 
-# stub_git: a git first on PATH that records its arguments and three
-# variables of its environment, then prints the fields that git_answer set
-# for its directory and command, or fails as git_fail set.
+# stub_git: a git first on PATH that records its arguments and some
+# variables of its environment (the names of the GIT_CONFIG_KEY_<n> and
+# GIT_CONFIG_VALUE_<n> that are set, after "config="), then prints the
+# fields that git_answer set for its directory and command, or fails as
+# git_fail set.
 stub_git() {
   mkdir -p "${STUB_BIN}" "${STUB_OUT}"
   cat > "${STUB_BIN}/git" <<'STUB'
 #!/usr/bin/env bash
-printf '%s GIT_DIR=%s GIT_INDEX_FILE=%s GIT_OPTIONAL_LOCKS=%s\n' "$*" "${GIT_DIR-unset}" "${GIT_INDEX_FILE-unset}" "${GIT_OPTIONAL_LOCKS-unset}" >> "${GIT_CALLS}"
+printf '%s GIT_DIR=%s GIT_INDEX_FILE=%s GIT_OPTIONAL_LOCKS=%s GIT_CONFIG_COUNT=%s GIT_CONFIG_PARAMETERS=%s config=%s\n' "$*" \
+  "${GIT_DIR-unset}" "${GIT_INDEX_FILE-unset}" "${GIT_OPTIONAL_LOCKS-unset}" "${GIT_CONFIG_COUNT-unset}" \
+  "${GIT_CONFIG_PARAMETERS-unset}" "${!GIT_CONFIG_KEY_*}${!GIT_CONFIG_VALUE_*}" >> "${GIT_CALLS}"
 dir="" sub=""
 while (( $# > 0 )); do
   case "${1}" in
     -c) shift 2 ;;
     -C) dir="${2}"; shift 2 ;;
+    --git-dir=* | --work-tree=*) shift ;;
     *) sub="${1}"; break ;;
   esac
 done
@@ -189,14 +199,22 @@ off_is() {
   status_gives "1 1|b,a," "1 .M N... 100644 100644 100644 ${H} ${H} a.txt" "$(moved b)" "? x" "1 M. S... 160000 160000 160000 ${H} ${H} a"
 }
 
-@test "submodules::parse_gitlinks reads each gitlink once" {
-  links_give ""
-  links_give "" "100644 ${H} 0"$'\t'"kustomization.yaml"
-  links_give "lib," "100644 ${H} 0"$'\t'"a.yaml" "$(link lib)"
-  links_give "lib," "160000 ${H} 1"$'\t'"lib" "160000 ${H} 2"$'\t'"lib" "160000 ${H} 3"$'\t'"lib"
-  links_give $'a\tb,c\nd,' "$(link $'a\tb')" "$(link $'c\nd')"
-  links_give "" "160000 ${H} 0 lib" "160000 ${H} 0"$'\t'
-  links_give "z,apps/lib," "$(link z)" "$(link apps/lib)"
+@test "submodules::parse_index reads the gitlinks and the tags of one repository" {
+  local t=$'\t'
+  index_gives "||"
+  index_gives "||" "H 100644 ${H} 0${t}kustomization.yaml"
+  index_gives "lib,||" "H 100644 ${H} 0${t}a.yaml" "$(link lib)"
+  index_gives "lib,||" "160000 ${H} 0${t}lib"
+  index_gives "lib,||" "M 160000 ${H} 1${t}lib" "M 160000 ${H} 2${t}lib" "M 160000 ${H} 3${t}lib"
+  index_gives $'a\tb,c\nd,||' "$(link $'a\tb')" "$(link $'c\nd')"
+  index_gives "||" "H 160000 ${H} 0 lib" "H 160000 ${H} 0${t}"
+  index_gives "||" "H  160000 ${H} 0${t}lib" "H 160000 ${H} 0 x${t}lib2" "160000 ${H}${t}lib3"
+  index_gives "z,apps/lib,||" "$(link z)" "$(link apps/lib)"
+  index_gives "|a.yaml,b.yaml,|" "h 100644 ${H} 0${t}a.yaml" "s 100644 ${H} 0${t}b.yaml"
+  index_gives "||c.yaml," "S 100644 ${H} 0${t}c.yaml"
+  index_gives "||" "H 100644 ${H} 0${t}a" "M 100644 ${H} 1${t}b" "R 100644 ${H} 0${t}c" "C 100644 ${H} 0${t}d" \
+    "K 100644 ${H} 0${t}e" "? 100644 ${H} 0${t}f" "hh 100644 ${H} 0${t}g"
+  index_gives "lib,lib2,||" "h 160000 ${H} 0${t}lib" "S 160000 ${H} 0${t}lib2"
 }
 
 @test "submodules::printable and submodules::first_line take out control characters" {
@@ -210,9 +228,11 @@ off_is() {
 }
 
 @test "submodules::states names each state in a fixed order" {
-  run submodules::states 1 1 1 1
-  assert_output "not at the pinned commit, uncommitted changes, untracked files, not checked out, but not empty"
-  run submodules::states 0 0 0 0
+  run submodules::states 1 1 1 1 1
+  assert_output "not at the pinned commit, uncommitted changes, untracked files, files that git status skips (assume-unchanged or skip-worktree), not checked out, but not empty"
+  run submodules::states 0 0 0 1 0
+  assert_output "files that git status skips (assume-unchanged or skip-worktree)"
+  run submodules::states 0 0 0 0 0
   assert_output ""
 }
 
@@ -248,12 +268,12 @@ in_scope_gives() {
 
 # --- submodules::check: the calls --------------------------------------------
 
-@test "submodules::check runs no git without a .git entry or a .gitmodules file" {
+@test "submodules::check runs no git without a .git entry" {
   stub_git
-  local plain="${BATS_TEST_TMPDIR}/plain" nomod="${BATS_TEST_TMPDIR}/nomod" moddir="${BATS_TEST_TMPDIR}/moddir" d
-  mkdir -p "${plain}" "${nomod}/.git" "${moddir}/.git" "${moddir}/.gitmodules"
+  local plain="${BATS_TEST_TMPDIR}/plain" d
+  mkdir -p "${plain}"
   skip_in_checkout "${plain}"
-  for d in "${plain}" "${nomod}" "${moddir}" "${plain}/gone"; do
+  for d in "${plain}" "${plain}/gone"; do
     submodules::check "${d}"
     [[ "${_SUBMODULES_CHECKED}" == 0 && "${_SUBMODULES_GIT_RC}" == 0 && ${#_SUBMODULES_OFF[@]} -eq 0 ]] || {
       echo "${d}: checked=${_SUBMODULES_CHECKED} rc=${_SUBMODULES_GIT_RC} off=${_SUBMODULES_OFF[*]}"
@@ -261,6 +281,41 @@ in_scope_gives() {
     }
   done
   [[ ! -e "${GIT_CALLS}" ]]
+}
+
+# no_git: NOGIT, a PATH with the tools of the check but no git.
+no_git() {
+  local _tool
+  NOGIT="${BATS_TEST_TMPDIR}/nogit"
+  mkdir -p "${NOGIT}"
+  for _tool in env mktemp rm find; do
+    ln -s "$(command -v "${_tool}")" "${NOGIT}/${_tool}"
+  done
+}
+
+# The index tells whether there is a submodule, not .gitmodules: without a
+# .gitmodules file git runs, and a gitlink is checked by its path. Only a
+# git that is not found there gives no check.
+@test "submodules::check runs git without a .gitmodules file" {
+  local nomod="${BATS_TEST_TMPDIR}/nomod" moddir="${BATS_TEST_TMPDIR}/moddir" withmod="${BATS_TEST_TMPDIR}/withmod" p d
+  mkdir -p "${nomod}/.git" "${moddir}/.git" "${moddir}/.gitmodules"
+  checkout_dir "${withmod}"
+  p="$(cd -P "${nomod}" && pwd -P)"
+  stub_git
+  git_answer "${p}" status "$(moved lib)"
+  git_answer "${p}" ls-files "$(link lib)"
+  submodules::check "${nomod}"
+  off_is "lib|not at the pinned commit"
+  no_git
+  for d in "${nomod}" "${moddir}"; do
+    PATH="${NOGIT}" submodules::check "${d}"
+    [[ "${_SUBMODULES_CHECKED}" == 0 && "${_SUBMODULES_GIT_RC}" == 0 && -z "${_SUBMODULES_DIR}" && ${#_SUBMODULES_OFF[@]} -eq 0 ]] || {
+      echo "${d} and no git: checked=${_SUBMODULES_CHECKED} rc=${_SUBMODULES_GIT_RC} off=${_SUBMODULES_OFF[*]}"
+      return 1
+    }
+  done
+  PATH="${NOGIT}" submodules::check "${withmod}"
+  [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 127 && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
 }
 
 @test "submodules::check runs two git calls in each repository without the repository variables" {
@@ -273,29 +328,34 @@ in_scope_gives() {
   git_answer "${physical}" status "$(moved lib)"
   git_answer "${physical}" ls-files "$(link lib)"
   export GIT_DIR=/nowhere GIT_WORK_TREE=/nowhere GIT_INDEX_FILE=/nowhere GIT_OPTIONAL_LOCKS=1
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0=/dev/null GIT_CONFIG_KEY_7=x.y
+  export GIT_CONFIG_PARAMETERS="'x.y=1'"
   submodules::check "${link}"
   off_is "lib|not at the pinned commit"
   [[ "${_SUBMODULES_DIR}" == "${physical}" && "${_SUBMODULES_OFF_PATHS[*]}" == lib ]]
-  local env="GIT_DIR=unset GIT_INDEX_FILE=unset GIT_OPTIONAL_LOCKS=0"
+  local env="GIT_DIR=unset GIT_INDEX_FILE=unset GIT_OPTIONAL_LOCKS=0 GIT_CONFIG_COUNT=unset GIT_CONFIG_PARAMETERS=unset config="
+  local top="-c core.fsmonitor=false -C ${physical} --git-dir=${physical}/.git --work-tree=${physical}"
+  local lib="-c core.fsmonitor=false -C ${physical}/lib --git-dir=${physical}/lib/.git --work-tree=${physical}/lib"
   run cat "${GIT_CALLS}"
-  assert_output "-c core.fsmonitor=false -C ${physical} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- . ${env}
--c core.fsmonitor=false -C ${physical} ls-files --stage -z -- . ${env}
--c core.fsmonitor=false -C ${physical}/lib status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- . ${env}
--c core.fsmonitor=false -C ${physical}/lib ls-files --stage -z -- . ${env}"
+  assert_output "${top} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- . ${env}
+${top} ls-files --stage -v -z -- . ${env}
+${lib} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- . ${env}
+${lib} ls-files --stage -v -z -- . ${env}"
 }
 
 @test "submodules::check finds the checkout above a subdirectory of the project" {
-  local proj="${BATS_TEST_TMPDIR}/proj" physical
+  local proj="${BATS_TEST_TMPDIR}/proj" physical top
   checkout_dir "${proj}"
   mkdir -p "${proj}/clusters/a"
   physical="$(cd -P "${proj}/clusters/a" && pwd -P)"
+  top="$(cd -P "${proj}" && pwd -P)"
   stub_git
   submodules::check "${proj}/clusters/a"
   off_is
   [[ "${_SUBMODULES_DIR}" == "${physical}" ]]
   run cat "${GIT_CALLS}"
-  assert_line --index 0 --partial "-C ${physical} status "
-  assert_line --index 1 --partial "-C ${physical} ls-files "
+  assert_line --index 0 --partial "-C ${physical} --git-dir=${top}/.git --work-tree=${top} status "
+  assert_line --index 1 --partial "-C ${physical} --git-dir=${top}/.git --work-tree=${top} ls-files "
 }
 
 # git status -z prints each path relative to the top of the work tree, and
@@ -370,6 +430,34 @@ in_scope_gives() {
   git_answer "${p}" status "1 D. S... 160000 000000 000000 ${H} ${Z} lib"
   submodules::check "${proj}"
   off_is "lib|not at the pinned commit"
+}
+
+# git status does not compare a file marked assume-unchanged or
+# skip-worktree. Such a file of a submodule counts: an assume-unchanged file
+# always, a skip-worktree file when it is on disk. The files of the project
+# itself never count.
+@test "submodules::check counts the files that git status skips" {
+  local hidden="lib|files that git status skips (assume-unchanged or skip-worktree)" record want i=0 proj p
+  local -a cases=(
+    "h 100644 ${H} 0"$'\t'"lib.yaml" "${hidden}"
+    "S 100644 ${H} 0"$'\t'"lib.yaml" "${hidden}"
+    "S 100644 ${H} 0"$'\t'"gone.yaml" ""
+    "H 100644 ${H} 0"$'\t'"lib.yaml" ""
+  )
+  stub_git
+  while (( i < ${#cases[@]} )); do
+    record="${cases[i]}" want="${cases[i + 1]}" i=$(( i + 2 ))
+    proj="${BATS_TEST_TMPDIR}/proj${i}"
+    checkout_dir "${proj}"
+    initialised "${proj}" lib
+    printf 'a: 1\n' > "${proj}/lib/lib.yaml"
+    printf 'a: 1\n' > "${proj}/own.yaml"
+    p="$(cd -P "${proj}" && pwd -P)"
+    git_answer "${p}" ls-files "$(link lib)" "h 100644 ${H} 0"$'\t'"own.yaml"
+    git_answer "${p}/lib" ls-files "${record}"
+    submodules::check "${proj}"
+    if [[ -n "${want}" ]]; then off_is "${want}"; else off_is; fi
+  done
 }
 
 @test "submodules::check prints a path with control characters as ? and keeps it on disk" {
@@ -448,7 +536,7 @@ hermetic_git() {
   export GIT_COMMITTER_NAME="lo test" GIT_COMMITTER_EMAIL=test@example.com
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
     GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
-    GIT_CEILING_DIRECTORIES
+    GIT_CEILING_DIRECTORIES "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
 }
 
 # make_repo <dir> <file>: a git repository at <dir> with one commit of <file>.
@@ -702,6 +790,106 @@ commit_in() {
   off_is "lib|not at the pinned commit"
 }
 
+# git configuration from the environment of the caller (GIT_CONFIG_COUNT
+# with GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, and
+# GIT_CONFIG_PARAMETERS, the -c settings of a calling git) must not hide a
+# change. Here it sets core.excludesFile to a file that ignores each file.
+# Each case first shows that the setting is in force.
+# bats test_tags=real-git
+@test "the check ignores the git configuration of the environment" {
+  hermetic_git
+  make_fixture
+  local excludes="${BATS_TEST_TMPDIR}/excludes"
+  printf '*\n' > "${excludes}"
+  printf 'c: 3\n' > "${PROJ}/lib/new.yaml"
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0="${excludes}"
+  run git -C "${PROJ}/lib" status --porcelain=v2
+  assert_success
+  refute_output --partial "? "
+  submodules::check "${PROJ}"
+  off_is "lib|untracked files"
+  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+  export GIT_CONFIG_PARAMETERS="'core.excludesFile=${excludes}'"
+  run git -C "${PROJ}/lib" status --porcelain=v2
+  assert_success
+  refute_output --partial "? "
+  submodules::check "${PROJ}"
+  off_is "lib|untracked files"
+}
+
+# A core.worktree setting of a submodule points git at another tree. The
+# check binds each call to the tree that the render reads.
+# bats test_tags=real-git
+@test "the check reads the tree of the submodule, not its core.worktree" {
+  hermetic_git
+  make_fixture
+  local copy="${BATS_TEST_TMPDIR}/copy"
+  git clone -q "${SRC}" "${copy}" 2>> "${GIT_LOG}"
+  git -C "${PROJ}/lib" config core.worktree "${copy}"
+  printf 'a: 2\n' > "${PROJ}/lib/lib.yaml"
+  run git -C "${PROJ}/lib" status --porcelain=v2
+  assert_success
+  assert_output ""
+  submodules::check "${PROJ}"
+  off_is "lib|uncommitted changes"
+}
+
+# git status does not compare a file marked assume-unchanged or
+# skip-worktree. Each case first shows that a plain status of lib prints no
+# line for the changed file.
+# bats test_tags=real-git
+@test "the check counts the files that git status skips, with the real git" {
+  hermetic_git
+  local flag remove want
+  local -a cases=(
+    --assume-unchanged 0 "lib|files that git status skips (assume-unchanged or skip-worktree)"
+    --skip-worktree 0 "lib|files that git status skips (assume-unchanged or skip-worktree)"
+    --skip-worktree 1 ""
+  )
+  local i=0
+  while (( i < ${#cases[@]} )); do
+    flag="${cases[i]}" remove="${cases[i + 1]}" want="${cases[i + 2]}" i=$(( i + 3 ))
+    rm -rf "${BATS_TEST_TMPDIR}/src" "${BATS_TEST_TMPDIR}/proj"
+    make_fixture
+    git -C "${PROJ}/lib" update-index "${flag}" lib.yaml
+    if (( remove )); then rm "${PROJ}/lib/lib.yaml"; else printf 'a: 2\n' > "${PROJ}/lib/lib.yaml"; fi
+    run git -C "${PROJ}/lib" status --porcelain=v2
+    assert_success
+    assert_output ""
+    submodules::check "${PROJ}"
+    if [[ -n "${want}" ]]; then off_is "${want}"; else off_is; fi
+  done
+}
+
+# A gitlink with no .gitmodules entry is checked by its path: the index
+# tells whether there is a submodule.
+# bats test_tags=real-git
+@test "the check reads a gitlink with no .gitmodules file" {
+  hermetic_git
+  make_fixture
+  git -C "${PROJ}" rm -q .gitmodules
+  git -C "${PROJ}" commit -q -m "no gitmodules"
+  submodules::check "${PROJ}"
+  off_is
+  commit_in "${PROJ}/lib" next.yaml
+  submodules::check "${PROJ}"
+  off_is "lib|not at the pinned commit"
+}
+
+# A staged removal of a submodule leaves no gitlink in the index: the status
+# line alone names it.
+# bats test_tags=real-git
+@test "the check counts a staged removal of a submodule, with the real git" {
+  hermetic_git
+  make_fixture
+  git -C "${PROJ}" rm -q --cached lib
+  run git -C "${PROJ}" ls-files --stage -- lib
+  assert_success
+  assert_output ""
+  submodules::check "${PROJ}"
+  off_is "lib|not at the pinned commit"
+}
+
 # --- bootstrap::_check_submodules ---------------------------------------------
 
 # stub_check <checked> <git-rc> <git-err> <item>...: a submodules::check that
@@ -795,17 +983,34 @@ stub_check() {
   assert_output ""
 }
 
+# A form that the walk does not read fully makes every submodule count: the
+# [warn] line names the form and the file, and a submodule that the narrow
+# scope leaves out stops the run.
+@test "bootstrap::_check_submodules checks every submodule when the walk cannot read the scope fully" {
+  stub_check 1 0 "" "lib"$'\t'"not at the pinned commit"
+  bootstrap::_render_reads() {
+    _SUBMODULES_READ_PATHS=(/p/other) _SUBMODULES_READ_DIRS=(/p/addons/x)
+    _SUBMODULES_READ_WHY="a file:// reference in addons/x/charts/dep/Chart.yaml"
+  }
+  local -a dirs=() vfs=()
+  run bootstrap::_check_submodules kubeone dirs vfs
+  assert_failure 1
+  assert_line --index 0 "[warn] bootstrap: lo cannot tell which submodules the render reads (a file:// reference in addons/x/charts/dep/Chart.yaml), so it checks every submodule"
+  assert_line --index 1 "[error] bootstrap: submodule lib: not at the pinned commit"
+  assert_line --index 2 --partial "[error] bootstrap: 1 submodule(s) that the render reads"
+}
+
 # --- bootstrap::_render_reads -------------------------------------------------
 
 # render_tree: PROJ, the project of the Go test of renderReads (the same
-# tree): its entry targets/app reads parts of vendor/ in each way that
-# bootstrap::_render_reads follows.
+# tree): its entry targets/app reads parts of vendor/ in each plain form
+# that bootstrap::_render_reads reads fully.
 render_tree() {
   local _root
   _root="$(cd -P "${BATS_TEST_TMPDIR}" && pwd -P)"
   PROJ="${_root}/proj"
   mkdir -p "${PROJ}/targets/app/charts" "${PROJ}/vendor/lib/base" "${PROJ}/vendor/plain/sub" \
-    "${PROJ}/vendor/comp/inner" "${PROJ}/vendor/files" "${PROJ}/vendor/chart" "${PROJ}/vendor/sym" \
+    "${PROJ}/vendor/comp/inner" "${PROJ}/vendor/files" "${PROJ}/vendor/chart" \
     "${PROJ}/vendor/vals" "${PROJ}/vendor/unread" "${_root}/outside"
   printf '%s\n' 'resources:' \
     '  - ../../vendor/lib/base' \
@@ -815,10 +1020,9 @@ render_tree() {
     '  - git@github.com:example/repo.git' \
     '  - github.com/example/repo/deploy' \
     '  - ../../../outside' \
-    '  - ./linked' \
+    '  - ../../vendor/files' \
     'components:' '  - ../../vendor/comp' \
-    'configMapGenerator:' '  - name: cfg' '    files:' '      - app.conf=../../vendor/files/app.conf' \
-    'generators:' '  - gen.yaml' > "${PROJ}/targets/app/kustomization.yaml"
+    'generators:' '  - gen.yaml' '  - ""' '  - ~' > "${PROJ}/targets/app/kustomization.yaml"
   printf 'a: 1\n' > "${PROJ}/targets/app/local.yaml"
   printf 'apiVersion: example.com/v1\nkind: ChartRenderer\nmetadata:\n  name: gen\nvalueFiles:\n  - ../../vendor/chart/values.yaml\n' > "${PROJ}/targets/app/gen.yaml"
   printf 'name: c\n' > "${PROJ}/targets/app/charts/Chart.yaml"
@@ -827,26 +1031,29 @@ render_tree() {
   printf 'a: 1\n' > "${PROJ}/vendor/plain/sub/x.yaml"
   printf 'kind: Component\n' > "${PROJ}/vendor/comp/Kustomization"
   printf 'a: 1\n' > "${PROJ}/vendor/comp/inner/x.yaml"
+  printf 'configMapGenerator:\n  - name: cfg\n    files:\n      - app.conf\n' > "${PROJ}/vendor/files/kustomization.yaml"
   printf 'a=1\n' > "${PROJ}/vendor/files/app.conf"
   printf 'a: 1\n' > "${PROJ}/vendor/chart/values.yaml"
-  printf 'a: 1\n' > "${PROJ}/vendor/sym/x.yaml"
   printf 'a: 1\n' > "${PROJ}/vendor/vals/values.yaml"
   printf 'a: 1\n' > "${PROJ}/vendor/unread/x.yaml"
   printf 'a: 1\n' > "${_root}/outside/x.yaml"
-  ln -s ../../vendor/sym "${PROJ}/targets/app/linked"
 }
 
 @test "bootstrap::_render_reads follows what the render reads" {
   command -v yq > /dev/null || skip "yq is not installed"
   render_tree
   local -a dirs=("${PROJ}/targets/app") vfs=("${PROJ}/vendor/vals/values.yaml")
-  bootstrap::_render_reads "${PROJ}" dirs vfs
+  bootstrap::_render_reads "${PROJ}" "${PROJ}" dirs vfs
+  [[ -z "${_SUBMODULES_READ_WHY}" ]] || {
+    printf 'the walk widens (%s), want the narrow scope of the plain forms\n' "${_SUBMODULES_READ_WHY}"
+    return 1
+  }
   _SUBMODULES_DIR="${PROJ}"
   _SUBMODULES_OFF_PATHS=(targets/app/charts vendor/lib vendor/plain/sub vendor/comp vendor/comp/inner
-    vendor/files vendor/chart vendor/sym vendor/vals vendor/unread)
+    vendor/files vendor/chart vendor/vals vendor/unread)
   _SUBMODULES_OFF=("${_SUBMODULES_OFF_PATHS[@]}")
   submodules::in_scope
-  [[ "${_SUBMODULES_OFF_PATHS[*]}" == "targets/app/charts vendor/lib vendor/plain/sub vendor/comp vendor/files vendor/chart vendor/sym vendor/vals" ]] || {
+  [[ "${_SUBMODULES_OFF_PATHS[*]}" == "targets/app/charts vendor/lib vendor/plain/sub vendor/comp vendor/files vendor/chart vendor/vals" ]] || {
     printf 'in scope: %s\nreads: %s\nwhole: %s\n' "${_SUBMODULES_OFF_PATHS[*]}" "${_SUBMODULES_READ_PATHS[*]}" "${_SUBMODULES_READ_DIRS[*]}"
     return 1
   }
@@ -857,8 +1064,107 @@ render_tree() {
   local outside
   outside="$(dirname "${PROJ}")/outside"
   local -a dirs=("${outside}") vfs=("${outside}/x.yaml")
-  bootstrap::_render_reads "${PROJ}" dirs vfs
-  [[ ${#_SUBMODULES_READ_PATHS[@]} -eq 0 && ${#_SUBMODULES_READ_DIRS[@]} -eq 0 ]]
+  bootstrap::_render_reads "${PROJ}" "${PROJ}" dirs vfs
+  [[ ${#_SUBMODULES_READ_PATHS[@]} -eq 0 && ${#_SUBMODULES_READ_DIRS[@]} -eq 0 && -z "${_SUBMODULES_READ_WHY}" ]]
+}
+
+# The paths of the entries are paths under the project directory as lo got
+# it (base), and base can be a symbolic link to the project: that link is
+# not a reason.
+@test "bootstrap::_render_reads maps the base of the entries to the project" {
+  command -v yq > /dev/null || skip "yq is not installed"
+  render_tree
+  local base="${BATS_TEST_TMPDIR}/base"
+  ln -s "${PROJ}" "${base}"
+  local -a dirs=("${base}/targets/app") vfs=("${base}/vendor/vals/values.yaml")
+  bootstrap::_render_reads "${PROJ}" "${base}" dirs vfs
+  local d p found_d=0 found_p=0
+  for d in "${_SUBMODULES_READ_DIRS[@]+"${_SUBMODULES_READ_DIRS[@]}"}"; do
+    [[ "${d}" != "${PROJ}/targets/app" ]] || found_d=1
+  done
+  for p in "${_SUBMODULES_READ_PATHS[@]+"${_SUBMODULES_READ_PATHS[@]}"}"; do
+    [[ "${p}" != "${PROJ}/vendor/vals/values.yaml" ]] || found_p=1
+  done
+  [[ -z "${_SUBMODULES_READ_WHY}" && "${found_d}" == 1 && "${found_p}" == 1 ]] || {
+    printf 'why %q\nreads: %s\nwhole: %s\n' "${_SUBMODULES_READ_WHY}" "${_SUBMODULES_READ_PATHS[*]}" "${_SUBMODULES_READ_DIRS[*]}"
+    return 1
+  }
+}
+
+# widen_is <why> <entry> <valuefile> <spec> <text>...: lays down a new
+# project with each file (spec f:<rel>, text: its content) and symbolic link
+# (spec l:<rel>, text: its target), then bootstrap::_render_reads reads the
+# entry <entry> with the valueFiles file <valuefile> (both relative to the
+# project; "" is none). The reason must be <why> ("" is the narrow scope).
+widen_is() {
+  local _why="${1}" _entry="${2}" _vf="${3}" _root _proj
+  shift 3
+  WIDEN_N=$(( ${WIDEN_N:-0} + 1 ))
+  _root="$(cd -P "${BATS_TEST_TMPDIR}" && pwd -P)"
+  _proj="${_root}/widen${WIDEN_N}"
+  mkdir -p "${_proj}"
+  while (( $# > 1 )); do
+    mkdir -p "$(dirname "${_proj}/${1:2}")"
+    case "${1}" in
+      f:*) printf '%s' "${2}" > "${_proj}/${1:2}" ;;
+      l:*) ln -s "${2}" "${_proj}/${1:2}" ;;
+    esac
+    shift 2
+  done
+  local -a _wi_dirs=("${_proj}/${_entry}") _wi_vfs=()
+  [[ -z "${_vf}" ]] || _wi_vfs=("${_proj}/${_vf}")
+  bootstrap::_render_reads "${_proj}" "${_proj}" _wi_dirs _wi_vfs
+  if [[ "${_SUBMODULES_READ_WHY}" != "${_why}" ]]; then
+    printf 'entry %s: why %q\nwant         %q\n' "${_entry}" "${_SUBMODULES_READ_WHY}" "${_why}"
+    return 1
+  fi
+}
+
+# The table of the Go test (widenCases), case for case.
+@test "bootstrap::_render_reads widens on each form that it does not read fully" {
+  command -v yq > /dev/null || skip "yq is not installed"
+  local k=targets/app/kustomization.yaml
+  widen_is "a symbolic link in targets/app/linked" targets/app "" \
+    "f:${k}" $'resources:\n  - ./linked\n' f:vendor/lib/x.yaml $'a: 1\n' l:targets/app/linked ../../vendor/lib
+  widen_is "a symbolic link in targets/app/kustomization.yaml" targets/app "" \
+    f:vendor/lib/kustomization.yaml $'resources: []\n' "l:${k}" ../../vendor/lib/kustomization.yaml
+  widen_is "a symbolic link in targets/link" targets/link "" \
+    f:vendor/lib/kustomization.yaml $'resources: []\n' l:targets/link ../vendor/lib
+  widen_is "a symbolic link in targets/app/values.yaml" targets/app targets/app/values.yaml \
+    "f:${k}" $'resources: []\n' f:vendor/lib/values.yaml $'a: 1\n' l:targets/app/values.yaml ../../vendor/lib/values.yaml
+  widen_is "a YAML anchor, alias or custom tag in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'resources: &r\n  - ../../vendor/lib\n'
+  widen_is "a YAML anchor, alias or custom tag in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'&k resources:\n  - ../../vendor/lib\n'
+  widen_is "a YAML anchor, alias or custom tag in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'resources:\n  - !path ../../vendor/lib\n'
+  widen_is "a YAML anchor, alias or custom tag in targets/app/gen.yaml" targets/app "" \
+    "f:${k}" $'generators:\n  - gen.yaml\n' f:targets/app/gen.yaml $'kind: X\na: &v ../../vendor/lib\nb: *v\n'
+  widen_is "a file:// reference in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'resources:\n  - file:///srv/x\n'
+  widen_is "a file:// reference in vendor/chart/Chart.yaml" targets/app "" \
+    "f:${k}" $'generators:\n  - chart.yaml\n' \
+    f:targets/app/chart.yaml $'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: c\nchart: ../../vendor/chart\n' \
+    f:vendor/chart/Chart.yaml $'apiVersion: v2\nname: c\nversion: 0.1.0\ndependencies:\n  - name: dep\n    version: 0.1.0\n    repository: file://../dep\n'
+  widen_is "an inline generator, transformer or validator in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'generators:\n  - |-\n    apiVersion: builtin\n    kind: ConfigMapGenerator\n    metadata:\n      name: x\n'
+  widen_is "an inline generator, transformer or validator in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'transformers:\n  - apiVersion: builtin\n    kind: LabelTransformer\n'
+  widen_is "a generator, transformer or validator folder in vendor/gens" targets/app "" \
+    "f:${k}" $'generators:\n  - ../../vendor/gens\n' f:vendor/gens/kustomization.yaml $'resources:\n  - cfg.yaml\n'
+  widen_is "a Helm chart in the default charts folder in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'helmCharts:\n  - name: c\n    releaseName: c\n'
+  widen_is "a Helm chart in the default charts folder in targets/app/helm.yaml" targets/app "" \
+    "f:${k}" $'generators:\n  - helm.yaml\n' \
+    f:targets/app/helm.yaml $'apiVersion: builtin\nkind: HelmChartInflationGenerator\nmetadata:\n  name: c\nname: c\n'
+  widen_is "a YAML file that lo cannot parse in targets/app/kustomization.yaml" targets/app "" \
+    "f:${k}" $'resources: [\n'
+  widen_is "a symbolic link in targets/app/a-link" targets/app "" \
+    "f:${k}" $'resources: &r\n  - ./a-link\n' f:vendor/lib/x.yaml $'a: 1\n' l:targets/app/a-link ../../vendor/lib
+  widen_is "" targets/app "" \
+    "f:${k}" $'helmGlobals:\n  chartHome: ../../vendor/charts\nhelmCharts:\n  - name: c\n' f:vendor/charts/c/Chart.yaml $'name: c\n'
+  widen_is "" targets/app "" \
+    "f:${k}" $'generators:\n  - ""\n  - ~\n  - gen.yaml\n' f:targets/app/gen.yaml $'kind: X\n'
 }
 
 # --- build::_warn_submodules --------------------------------------------------

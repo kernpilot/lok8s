@@ -3341,7 +3341,8 @@ YAML
   # Regression guard: the gate flag must be set on the bootstrap::dispatch path
   # too, not only provision::dispatch — else `lo bootstrap` silently skips cilium.
   local dom="kotest"
-  mkdir -p "${PATH_CLUSTERS}/${dom}" "${PATH_LOK8S}/drivers/kubeone"
+  # The addon folder: the preflight plans the entries before the driver step.
+  mkdir -p "${PATH_CLUSTERS}/${dom}" "${PATH_LOK8S}/drivers/kubeone" "${PATH_LOK8S}/addons/cilium"
   : > "${PATH_LOK8S}/drivers/kubeone/main"   # sourceable no-op driver
   cat > "${PATH_CLUSTERS}/${dom}/cluster.lok8s.yaml" <<'YAML'
 apiVersion: cluster.lok8s.dev/v1beta1
@@ -4071,12 +4072,13 @@ _submodules_project() {
     printf 'from_%s: true\n' "${d##*/}" > "${PATH_BASE}/${d}/values.yaml"
   done
   printf '%s\0' "1 .M SC.. 160000 160000 160000 ${h} ${h} lib" > "${GITOUT}/project.status"
-  printf '%s\0' "160000 ${h} 0"$'\t'"apps/lib2" "160000 ${h} 0"$'\t'"lib" > "${GITOUT}/project.ls-files"
+  printf '%s\0' "H 160000 ${h} 0"$'\t'"apps/lib2" "H 160000 ${h} 0"$'\t'"lib" > "${GITOUT}/project.ls-files"
   printf '%s\0' "1 .M N... 100644 100644 100644 ${h} ${h} values.yaml" "? new.yaml" > "${GITOUT}/lib2.status"
+  # The argv: -c core.fsmonitor=false -C <dir> --git-dir=<x> --work-tree=<y> <command> ...
   printf '%s\n' '#!/usr/bin/env bash' \
     'printf "%s\n" "$*" >> "${GIT_CALLS}"' \
     'case "${4}" in */apps/lib2) f=lib2 ;; */lib) f=lib ;; *) f=project ;; esac' \
-    '[[ ! -f "${GITOUT}/${f}.${5}" ]] || cat "${GITOUT}/${f}.${5}"' > "${BATS_TEST_TMPDIR}/stubbin/git"
+    '[[ ! -f "${GITOUT}/${f}.${7}" ]] || cat "${GITOUT}/${f}.${7}"' > "${BATS_TEST_TMPDIR}/stubbin/git"
   chmod +x "${BATS_TEST_TMPDIR}/stubbin/git"
   export PATH="${BATS_TEST_TMPDIR}/stubbin:${PATH}"
   for e in "$@"; do entries+="  - ${e}"$'\n'; done
@@ -4157,9 +4159,8 @@ _git_calls() { awk 'END { print NR }' "${GIT_CALLS}"; }
 }
 
 # --only: the preflight reads only the selected entries. A value that names
-# no entry is a planning error: the preflight leaves it to bootstrap::apply
-# and runs no git. The Go twin is
-# TestPreflightChecksOnlyTheEntriesThatOnlySelects.
+# no entry is a planning error: the preflight prints it and stops, and runs
+# no git. The Go twin is TestPreflightChecksOnlyTheEntriesThatOnlySelects.
 @test "bootstrap::preflight checks only the entries that --only selects" {
   mkdir -p "${PATH_LOK8S}/addons/other"
   printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: other\n' \
@@ -4176,8 +4177,12 @@ _git_calls() { awk 'END { print NR }' "${GIT_CALLS}"; }
   : > "${GIT_CALLS}"
   bootstrap_select=nosuch
   _BS_SUBMODULES_CHECKED=1
-  bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  local rc=0 out="${BATS_TEST_TMPDIR}/preflight.out"
+  bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}" > "${out}" 2>&1 || rc=$?
+  [ "${rc}" -eq 1 ]
   [ "${_BS_SUBMODULES_CHECKED}" -eq 0 ]
+  run cat "${out}"
+  assert_output "[error] bootstrap: --only: unknown entry 'nosuch' (valid: testcni, other)"
   run _git_calls
   assert_output 0
 }
@@ -4220,6 +4225,63 @@ _git_calls() { awk 'END { print NR }' "${GIT_CALLS}"; }
   assert_success
   assert_line --index 0 "preflight"
   assert_line "apply"
+}
+
+# _dispatch_at_the_boundary: bootstrap::dispatch, then the exit code of the
+# command boundary (main::bootstrap: bootstrap::_dry_run_exit).
+_dispatch_at_the_boundary() {
+  _BOOTSTRAP_DRY_DIFFERS=0 _BOOTSTRAP_DRY_INTERRUPTED=0
+  local _rc=0
+  bootstrap::dispatch "$@" || _rc=$?
+  bootstrap::_dry_run_exit "${_rc}"
+}
+
+# A planning error (an entry that does not parse, an addon that is not
+# there) stops the run in the preflight, before the driver step: rc 1, rc 2
+# in a dry run, and --allow-unpinned-submodules does not change that. The
+# first entry reads a submodule that is off, but no git runs. The Go twin
+# is TestAPlanningErrorStopsThePreflightBeforeTheDriver.
+@test "bootstrap::dispatch: a planning error stops the preflight before the driver step" {
+  local driver="${PATH_LOK8S}/drivers/kubeone" log="${BATS_TEST_TMPDIR}/driver.log" second line mode
+  mkdir -p "${driver}"
+  printf '%s\n' 'echo SOURCED >> "${BATS_TEST_TMPDIR}/driver.log"' \
+    'driver::export() { echo EXPORT >> "${BATS_TEST_TMPDIR}/driver.log"; }' > "${driver}/main"
+  bootstrap::apply() { echo APPLY >> "${BATS_TEST_TMPDIR}/driver.log"; }
+  for second in "other: {wait: maybe}" nosuchaddon; do
+    line="[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)"
+    [[ "${second}" != nosuchaddon ]] || line='[error] bootstrap: addon not found: "nosuchaddon" (resolved to '
+    for mode in real dry flag; do
+      _submodules_project KubeOne "${READS_BOTH}" "${second}"
+      : > "${log}"
+      local bootstrap_dry_run=0 bootstrap_allow_unpinned=0 want=1
+      [[ "${mode}" != dry ]] || bootstrap_dry_run=1 want=2
+      [[ "${mode}" != flag ]] || bootstrap_allow_unpinned=1
+      run _dispatch_at_the_boundary "test.lok8s.dev"
+      assert_failure "${want}"
+      assert_line --index 0 --partial "${line}"
+      refute_output --partial "submodule"
+      run cat "${log}"
+      assert_output ""
+      run _git_calls
+      assert_output 0
+    done
+  done
+}
+
+# The valueFiles paths go to the check one item for each path: a project
+# folder whose name holds a line feed keeps its paths whole.
+@test "bootstrap::preflight reads valueFiles paths whose project folder holds a line feed" {
+  local base="${BATS_TEST_TMPDIR}/pro"$'\n'"ject"
+  mkdir -p "${base}/.lok8s/addons" "${base}/clusters/test.lok8s.dev"
+  cp -R "${ADDON_DIR}" "${base}/.lok8s/addons/testcni"
+  export PATH_BASE="${base}" PATH_LOK8S="${base}/.lok8s" PATH_SCRIPTS="${base}/.lok8s" PATH_CLUSTERS="${base}/clusters"
+  CLUSTER_YAML="${base}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _submodules_project KubeOne "${READS_BOTH}"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_failure 1
+  assert_line "[error] bootstrap: submodule apps/lib2: uncommitted changes, untracked files"
+  assert_line "[error] bootstrap: submodule lib: not at the pinned commit"
+  assert_line --partial "[error] bootstrap: 2 submodule(s) that the render reads"
 }
 
 # kubectl diff's rc 1 means "differences found" by convention, but a

@@ -106,38 +106,49 @@ func TestParseStatusReadsALastEntryWithNoNulByte(t *testing.T) {
 	}
 }
 
-// gitlinkCases is the table of the records of git ls-files --stage -z. The
-// bats test of submodules::parse_gitlinks holds the same table.
-var gitlinkCases = []struct {
+// indexCases is the table of the records of git ls-files --stage -v -z. The
+// bats test of submodules::parse_index holds the same table.
+var indexCases = []struct {
 	name    string
 	records []string
-	want    []string
+	want    Index
 }{
-	{"empty output gives no gitlink", nil, nil},
-	{"a file is not a gitlink", []string{"100644 " + h + " 0\tkustomization.yaml"}, nil},
-	{"a gitlink gives its path", []string{"100644 " + h + " 0\ta.yaml", "160000 " + h + " 0\tlib"}, []string{"lib"}},
+	{"empty output gives nothing", nil, Index{}},
+	{"a file is not a gitlink", []string{"H 100644 " + h + " 0\tkustomization.yaml"}, Index{}},
+	{"a gitlink gives its path", []string{"H 100644 " + h + " 0\ta.yaml", "H 160000 " + h + " 0\tlib"}, Index{Links: []string{"lib"}}},
+	{"a record without the tag is read too", []string{"160000 " + h + " 0\tlib"}, Index{Links: []string{"lib"}}},
 	{"a merge conflict gives the path once",
-		[]string{"160000 " + h + " 1\tlib", "160000 " + h + " 2\tlib", "160000 " + h + " 3\tlib"}, []string{"lib"}},
+		[]string{"M 160000 " + h + " 1\tlib", "M 160000 " + h + " 2\tlib", "M 160000 " + h + " 3\tlib"}, Index{Links: []string{"lib"}}},
 	{"a path with a tab or a line feed is kept whole",
-		[]string{"160000 " + h + " 0\ta\tb", "160000 " + h + " 0\tc\nd"}, []string{"a\tb", "c\nd"}},
-	{"a record with no tab or no path does not count", []string{"160000 " + h + " 0 lib", "160000 " + h + " 0\t"}, nil},
-	{"the order of the output is kept", []string{"160000 " + h + " 0\tz", "160000 " + h + " 0\tapps/lib"}, []string{"z", "apps/lib"}},
+		[]string{"H 160000 " + h + " 0\ta\tb", "H 160000 " + h + " 0\tc\nd"}, Index{Links: []string{"a\tb", "c\nd"}}},
+	{"a record with no tab or no path does not count", []string{"H 160000 " + h + " 0 lib", "H 160000 " + h + " 0\t"}, Index{}},
+	{"a record with another number of fields does not count",
+		[]string{"H  160000 " + h + " 0\tlib", "H 160000 " + h + " 0 x\tlib2", "160000 " + h + "\tlib3"}, Index{}},
+	{"the order of the output is kept", []string{"H 160000 " + h + " 0\tz", "H 160000 " + h + " 0\tapps/lib"}, Index{Links: []string{"z", "apps/lib"}}},
+	{"a lowercase tag is an assume-unchanged file",
+		[]string{"h 100644 " + h + " 0\ta.yaml", "s 100644 " + h + " 0\tb.yaml"}, Index{Assumed: []string{"a.yaml", "b.yaml"}}},
+	{"the tag S is a skip-worktree file", []string{"S 100644 " + h + " 0\tc.yaml"}, Index{Skipped: []string{"c.yaml"}}},
+	{"the other tags do not count",
+		[]string{"H 100644 " + h + " 0\ta", "M 100644 " + h + " 1\tb", "R 100644 " + h + " 0\tc", "C 100644 " + h + " 0\td", "K 100644 " + h + " 0\te", "? 100644 " + h + " 0\tf", "hh 100644 " + h + " 0\tg"},
+		Index{}},
+	{"a gitlink with a lowercase tag is a gitlink only", []string{"h 160000 " + h + " 0\tlib", "S 160000 " + h + " 0\tlib2"},
+		Index{Links: []string{"lib", "lib2"}}},
 }
 
-func TestParseGitlinksReadsEachGitlinkOnce(t *testing.T) {
-	for _, tc := range gitlinkCases {
+func TestParseIndexReadsTheGitlinksAndTheTagsOfOneRepository(t *testing.T) {
+	for _, tc := range indexCases {
 		t.Run(tc.name, func(t *testing.T) {
 			out := nul(tc.records...)
-			if got := ParseGitlinks(out); !slices.Equal(got, tc.want) {
-				t.Errorf("ParseGitlinks(%q) = %q, want %q", out, got, tc.want)
+			if got := ParseIndex(out); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ParseIndex(%q) = %+v, want %+v", out, got, tc.want)
 			}
 		})
 	}
 }
 
 func TestStatesAndSummaryNameEachStateInAFixedOrder(t *testing.T) {
-	all := Off{Path: "a", Moved: true, Modified: true, Untracked: true, NotCheckedOut: true}
-	if got, want := all.States(), "not at the pinned commit, uncommitted changes, untracked files, not checked out, but not empty"; got != want {
+	all := Off{Path: "a", Moved: true, Modified: true, Untracked: true, Hidden: true, NotCheckedOut: true}
+	if got, want := all.States(), "not at the pinned commit, uncommitted changes, untracked files, files that git status skips (assume-unchanged or skip-worktree), not checked out, but not empty"; got != want {
 		t.Errorf("States = %q, want %q", got, want)
 	}
 	offs := []Off{
@@ -225,18 +236,23 @@ type fakeRepo struct {
 }
 
 // fakeGit answers the two git calls of each repository from repos (the key
-// is the directory after -C) and records each call.
+// is the directory after -C) and records each call. With missing set, each
+// call fails as a git that is not found.
 type fakeGit struct {
-	repos map[string]fakeRepo
-	calls []execx.Cmd
+	repos   map[string]fakeRepo
+	calls   []execx.Cmd
+	missing bool
 }
 
 func (g *fakeGit) Run(_ context.Context, c execx.Cmd) error {
 	g.calls = append(g.calls, c)
-	if len(c.Args) < 5 || c.Args[2] != "-C" {
+	if g.missing {
+		return exitErr(127)
+	}
+	if len(c.Args) < 7 || c.Args[2] != "-C" {
 		return errors.New("unexpected git call")
 	}
-	repo, sub := g.repos[c.Args[3]], c.Args[4]
+	repo, sub := g.repos[c.Args[3]], c.Args[6]
 	if repo.fail == sub {
 		if c.Stderr != nil {
 			_, _ = io.WriteString(c.Stderr, repo.stderr)
@@ -258,8 +274,14 @@ func (g *fakeGit) Run(_ context.Context, c execx.Cmd) error {
 
 // link is a gitlink record of ls-files, moved a status entry of a submodule
 // with a new commit.
-func link(path string) string  { return "160000 " + h + " 0\t" + path }
+func link(path string) string  { return "H 160000 " + h + " 0\t" + path }
 func moved(path string) string { return "1 .M SC.. 160000 160000 160000 " + h + " " + h + " " + path }
+
+// bound is the start of the argv of a git call in dir, bound to the
+// repository whose work tree is top.
+func bound(dir, top string) []string {
+	return []string{"-c", "core.fsmonitor=false", "-C", dir, "--git-dir=" + filepath.Join(top, ".git"), "--work-tree=" + top}
+}
 
 // skipInCheckout skips a test that needs a directory with no .git entry at
 // or above it (a TMPDIR inside a git checkout has one).
@@ -296,23 +318,11 @@ func initialised(t *testing.T, dir, rel string) {
 	testutil.WriteFile(t, filepath.Join(dir, rel, ".git"), "gitdir: ../.git/modules/"+rel+"\n")
 }
 
-func TestCheckRunsNoGitWithoutACheckoutOrAGitmodulesFile(t *testing.T) {
+func TestCheckRunsNoGitWithoutACheckout(t *testing.T) {
 	plain := t.TempDir()
 	skipInCheckout(t, plain)
-	noModules := t.TempDir()
-	if err := os.Mkdir(filepath.Join(noModules, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	modulesDir := t.TempDir()
-	for _, d := range []string{".git", ".gitmodules"} {
-		if err := os.Mkdir(filepath.Join(modulesDir, d), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for name, dir := range map[string]string{
 		"no .git entry":            plain,
-		"no .gitmodules file":      noModules,
-		"a .gitmodules directory":  modulesDir,
 		"a directory that is gone": filepath.Join(plain, "gone"),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -324,6 +334,45 @@ func TestCheckRunsNoGitWithoutACheckoutOrAGitmodulesFile(t *testing.T) {
 	}
 }
 
+// The index tells whether there is a submodule, not .gitmodules: without a
+// .gitmodules file git runs, and a gitlink is checked by its path. Only a
+// git that is not found there gives no check.
+func TestCheckRunsGitWithoutAGitmodulesFile(t *testing.T) {
+	noModules := t.TempDir()
+	if err := os.Mkdir(filepath.Join(noModules, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noModules, err := filepath.EvalSymlinks(noModules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &fakeGit{repos: map[string]fakeRepo{noModules: {status: []string{moved("lib")}, ls: []string{link("lib")}}}}
+	if got, want := Check(t.Context(), g, noModules), (Result{Checked: true, Dir: noModules, Off: []Off{{Path: "lib", Moved: true}}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+	modulesDir := t.TempDir()
+	for _, d := range []string{".git", ".gitmodules"} {
+		if err := os.Mkdir(filepath.Join(modulesDir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, dir := range map[string]string{"no .gitmodules file": noModules, "a .gitmodules directory": modulesDir} {
+		t.Run(name+" and no git give no check", func(t *testing.T) {
+			g := &fakeGit{missing: true}
+			if got := Check(t.Context(), g, dir); !reflect.DeepEqual(got, Result{}) || len(g.calls) != 1 {
+				t.Errorf("Check = %+v with %d git calls, want no check after one call", got, len(g.calls))
+			}
+		})
+	}
+	t.Run("a .gitmodules file and no git give a failed check", func(t *testing.T) {
+		dir := checkout(t)
+		g := &fakeGit{missing: true}
+		if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, GitRC: 127}); !reflect.DeepEqual(got, want) {
+			t.Errorf("Check = %+v, want %+v", got, want)
+		}
+	})
+}
+
 func TestCheckRunsTwoGitCallsInEachRepositoryWithoutTheRepositoryVariables(t *testing.T) {
 	dir := checkout(t)
 	initialised(t, dir, "lib")
@@ -331,6 +380,9 @@ func TestCheckRunsTwoGitCallsInEachRepositoryWithoutTheRepositoryVariables(t *te
 	if err := os.Symlink(dir, symlink); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+	t.Setenv("GIT_CONFIG_VALUE_0", "/dev/null")
+	t.Setenv("GIT_CONFIG_KEY_7", "x.y")
 	lib := filepath.Join(dir, "lib")
 	g := &fakeGit{repos: map[string]fakeRepo{
 		dir: {status: []string{moved("lib")}, ls: []string{link("lib")}},
@@ -341,12 +393,12 @@ func TestCheckRunsTwoGitCallsInEachRepositoryWithoutTheRepositoryVariables(t *te
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}
 	status := []string{"status", "--porcelain=v2", "-z", "--ignore-submodules=dirty", "--untracked-files=normal", "--", "."}
-	ls := []string{"ls-files", "--stage", "-z", "--", "."}
+	ls := []string{"ls-files", "--stage", "-v", "-z", "--", "."}
 	want := [][]string{
-		append([]string{"-c", "core.fsmonitor=false", "-C", dir}, status...),
-		append([]string{"-c", "core.fsmonitor=false", "-C", dir}, ls...),
-		append([]string{"-c", "core.fsmonitor=false", "-C", lib}, status...),
-		append([]string{"-c", "core.fsmonitor=false", "-C", lib}, ls...),
+		append(bound(dir, dir), status...),
+		append(bound(dir, dir), ls...),
+		append(bound(lib, lib), status...),
+		append(bound(lib, lib), ls...),
 	}
 	if len(g.calls) != len(want) {
 		t.Fatalf("got %d git calls, want %d: %+v", len(g.calls), len(want), g.calls)
@@ -355,7 +407,9 @@ func TestCheckRunsTwoGitCallsInEachRepositoryWithoutTheRepositoryVariables(t *te
 		if c.Name != "git" || !slices.Equal(c.Args, want[i]) {
 			t.Errorf("call %d = %s %q, want git %q", i, c.Name, c.Args, want[i])
 		}
-		for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"} {
+		for _, v := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+			"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+			"GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_7"} {
 			if !slices.Contains(c.Unset, v) {
 				t.Errorf("call %d: Unset %q does not hold %s", i, c.Unset, v)
 			}
@@ -471,6 +525,37 @@ func TestCheckCountsAStagedRemovalOfASubmodule(t *testing.T) {
 	}
 }
 
+// git status does not compare a file marked assume-unchanged or
+// skip-worktree. Such a file of a submodule counts: an assume-unchanged file
+// always, a skip-worktree file when it is on disk. The files of the project
+// itself never count.
+func TestCheckCountsTheFilesThatGitStatusSkips(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ls   []string
+		want []Off
+	}{
+		{"an assume-unchanged file counts", []string{"h 100644 " + h + " 0\tlib.yaml"}, []Off{{Path: "lib", Hidden: true}}},
+		{"a skip-worktree file on disk counts", []string{"S 100644 " + h + " 0\tlib.yaml"}, []Off{{Path: "lib", Hidden: true}}},
+		{"a skip-worktree file that is not on disk does not count", []string{"S 100644 " + h + " 0\tgone.yaml"}, nil},
+		{"a file with the tag H does not count", []string{"H 100644 " + h + " 0\tlib.yaml"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := checkout(t)
+			initialised(t, dir, "lib")
+			testutil.WriteFile(t, filepath.Join(dir, "lib", "lib.yaml"), "a: 1\n")
+			testutil.WriteFile(t, filepath.Join(dir, "own.yaml"), "a: 1\n")
+			g := &fakeGit{repos: map[string]fakeRepo{
+				dir:                       {ls: []string{link("lib"), "h 100644 " + h + " 0\town.yaml"}},
+				filepath.Join(dir, "lib"): {ls: tc.ls},
+			}}
+			if got, want := Check(t.Context(), g, dir), (Result{Checked: true, Dir: dir, Off: tc.want}); !reflect.DeepEqual(got, want) {
+				t.Errorf("Check = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestCheckGivesTheExitCodeAndTheFirstStderrLineOfAFailedGit(t *testing.T) {
 	dir := checkout(t)
 	for _, tc := range []struct {
@@ -521,16 +606,21 @@ func TestCheckGivesNoSubmoduleWhenAGitCallInASubmoduleFails(t *testing.T) {
 // hermeticGit makes the real git of a test independent of the host: an empty
 // global configuration that the test can write to, no system
 // configuration, a fixed author, and none of the variables that point git
-// at another repository. It returns the path of the global configuration.
+// at another repository or add git configuration. It returns the path of
+// the global configuration. Without git the test is skipped, but not in CI
+// (CI is set): there a skip would hide that the real-git tests did not run.
 func hermeticGit(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatal("git is not installed, and CI must run the tests with the real git")
+		}
 		t.Skip("git is not installed")
 	}
 	home := t.TempDir()
 	global := filepath.Join(home, "gitconfig")
 	testutil.WriteFile(t, global, "")
-	for _, k := range append(slices.Clone(gitEnvUnset), "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CEILING_DIRECTORIES") {
+	for _, k := range append(unsetEnv(), "GIT_CEILING_DIRECTORIES") {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -888,6 +978,126 @@ func TestCheckIgnoresTheGitVariablesOfTheCaller(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(other.proj, ".git"))
 	t.Setenv("GIT_WORK_TREE", other.proj)
 	t.Setenv("GIT_INDEX_FILE", filepath.Join(other.proj, ".git", "index"))
+	if got, want := realCheck(t, f.proj), checked(t, f.proj, Off{Path: "lib", Moved: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+}
+
+// git configuration from the environment of the caller (GIT_CONFIG_COUNT
+// with GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>, and
+// GIT_CONFIG_PARAMETERS, the -c settings of a calling git) must not hide a
+// change. Here it sets core.excludesFile to a file that ignores each file.
+// Each case first shows that the setting is in force.
+func TestCheckIgnoresTheGitConfigurationOfTheEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(t *testing.T, excludes string)
+	}{
+		{"GIT_CONFIG_COUNT", func(t *testing.T, excludes string) {
+			t.Setenv("GIT_CONFIG_COUNT", "1")
+			t.Setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+			t.Setenv("GIT_CONFIG_VALUE_0", excludes)
+		}},
+		{"GIT_CONFIG_PARAMETERS", func(t *testing.T, excludes string) {
+			t.Setenv("GIT_CONFIG_PARAMETERS", "'core.excludesFile="+excludes+"'")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hermeticGit(t)
+			f := newFixture(t)
+			excludes := filepath.Join(f.root, "excludes")
+			testutil.WriteFile(t, excludes, "*\n")
+			testutil.WriteFile(t, filepath.Join(f.proj, "lib", "new.yaml"), "c: 3\n")
+			tc.set(t, excludes)
+			if out := git(t, filepath.Join(f.proj, "lib"), "status", "--porcelain=v2"); strings.Contains(out, "? ") {
+				t.Fatalf("the setting is not in force, a plain status of lib prints the file:\n%s", out)
+			}
+			if got, want := realCheck(t, f.proj), checked(t, f.proj, Off{Path: "lib", Untracked: true}); !reflect.DeepEqual(got, want) {
+				t.Errorf("Check = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A core.worktree setting of a submodule points git at another tree. The
+// check binds each call to the tree that the render reads.
+func TestCheckReadsTheTreeOfTheSubmoduleNotItsCoreWorktree(t *testing.T) {
+	hermeticGit(t)
+	f := newFixture(t)
+	copyDir := filepath.Join(f.root, "copy")
+	git(t, f.root, "clone", "-q", f.src, copyDir)
+	lib := filepath.Join(f.proj, "lib")
+	git(t, lib, "config", "core.worktree", copyDir)
+	testutil.WriteFile(t, filepath.Join(lib, "lib.yaml"), "a: 2\n")
+	if out := git(t, lib, "status", "--porcelain=v2"); out != "" {
+		t.Fatalf("the setting is not in force, a plain status of lib prints:\n%s", out)
+	}
+	if got, want := realCheck(t, f.proj), checked(t, f.proj, Off{Path: "lib", Modified: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+}
+
+// git status does not compare a file marked assume-unchanged or
+// skip-worktree. Each case first shows that a plain status of lib prints no
+// line for the changed file.
+func TestCheckCountsTheFilesThatGitStatusSkipsWithTheRealGit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		flag   string
+		remove bool
+		want   []Off
+	}{
+		{"an assume-unchanged file counts", "--assume-unchanged", false, []Off{{Path: "lib", Hidden: true}}},
+		{"a skip-worktree file on disk counts", "--skip-worktree", false, []Off{{Path: "lib", Hidden: true}}},
+		{"a skip-worktree file that is not on disk does not count", "--skip-worktree", true, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hermeticGit(t)
+			f := newFixture(t)
+			lib := filepath.Join(f.proj, "lib")
+			git(t, lib, "update-index", tc.flag, "lib.yaml")
+			if tc.remove {
+				if err := os.Remove(filepath.Join(lib, "lib.yaml")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				testutil.WriteFile(t, filepath.Join(lib, "lib.yaml"), "a: 2\n")
+			}
+			if out := git(t, lib, "status", "--porcelain=v2"); out != "" {
+				t.Fatalf("the flag is not in force, a plain status of lib prints:\n%s", out)
+			}
+			if got, want := realCheck(t, f.proj), checked(t, f.proj, tc.want...); !reflect.DeepEqual(got, want) {
+				t.Errorf("Check = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// A gitlink with no .gitmodules entry is checked by its path: the index
+// tells whether there is a submodule.
+func TestCheckReadsAGitlinkWithNoGitmodulesFile(t *testing.T) {
+	hermeticGit(t)
+	f := newFixture(t)
+	git(t, f.proj, "rm", "-q", ".gitmodules")
+	git(t, f.proj, "commit", "-q", "-m", "no gitmodules")
+	if got, want := realCheck(t, f.proj), checked(t, f.proj); !reflect.DeepEqual(got, want) {
+		t.Fatalf("at the pin: Check = %+v, want %+v", got, want)
+	}
+	commitIn(t, filepath.Join(f.proj, "lib"), "next.yaml")
+	if got, want := realCheck(t, f.proj), checked(t, f.proj, Off{Path: "lib", Moved: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("Check = %+v, want %+v", got, want)
+	}
+}
+
+// A staged removal of a submodule leaves no gitlink in the index: the
+// status line alone names it.
+func TestCheckCountsAStagedRemovalOfASubmoduleWithTheRealGit(t *testing.T) {
+	hermeticGit(t)
+	f := newFixture(t)
+	git(t, f.proj, "rm", "-q", "--cached", "lib")
+	if out := git(t, f.proj, "ls-files", "--stage", "--", "lib"); out != "" {
+		t.Fatalf("the index still holds lib:\n%s", out)
+	}
 	if got, want := realCheck(t, f.proj), checked(t, f.proj, Off{Path: "lib", Moved: true}); !reflect.DeepEqual(got, want) {
 		t.Errorf("Check = %+v, want %+v", got, want)
 	}

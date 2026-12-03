@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,12 +46,13 @@ func (g *gitStub) Run(ctx context.Context, c execx.Cmd) error {
 		}
 		return g.err
 	}
-	if len(c.Args) < 5 || c.Stdout == nil {
+	// -c core.fsmonitor=false -C <dir> --git-dir=<x> --work-tree=<y> <command>
+	if len(c.Args) < 7 || c.Stdout == nil {
 		return nil
 	}
 	repo := g.repos[c.Args[3]]
 	fields := repo.status
-	if c.Args[4] == "ls-files" {
+	if c.Args[6] == "ls-files" {
 		fields = repo.ls
 	}
 	for _, f := range fields {
@@ -73,7 +76,7 @@ var (
 	fullCheck = 6
 )
 
-func gitlink(path string) string { return "160000 " + fakeOID + " 0\t" + path }
+func gitlink(path string) string { return "H 160000 " + fakeOID + " 0\t" + path }
 
 // tagLines puts tag before each line of lines.
 func tagLines(tag, lines string) string {
@@ -163,7 +166,11 @@ func gitCalls(g *gitStub) int {
 func assertNothingRendered(t *testing.T, g *gitStub, want int) {
 	t.Helper()
 	log := g.log()
-	if len(g.buildDirs) != 0 || gitCalls(g) != want || strings.Count(log, "\n")+1 != want {
+	calls := 0
+	if log != "" {
+		calls = strings.Count(log, "\n") + 1
+	}
+	if len(g.buildDirs) != 0 || gitCalls(g) != want || calls != want {
 		t.Errorf("want the %d git calls of the check only, got:\n%s", want, log)
 	}
 }
@@ -370,18 +377,19 @@ func TestACancelledCheckReturnsTheCancelAndNoLine(t *testing.T) {
 
 // --only narrows the scope to the selected entries, in the Preflight as in
 // the apply. A --only value that names no entry is a planning error: the
-// Preflight leaves it to the apply, which reports it.
+// Preflight stops with the error of the apply, and runs no git.
 func TestPreflightChecksOnlyTheEntriesThatOnlySelects(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		only    []string
 		refuses bool
 		checked bool
+		stderr  string
 	}{
-		{"an entry that reads no submodule", []string{"other"}, false, true},
-		{"an entry that reads an off submodule", []string{"testcni"}, true, true},
-		{"both entries", []string{"other", "testcni"}, true, true},
-		{"a name of no entry", []string{"nosuch"}, false, false},
+		{"an entry that reads no submodule", []string{"other"}, false, true, ""},
+		{"an entry that reads an off submodule", []string{"testcni"}, true, true, tagLines("[error]", offLines) + refusal},
+		{"both entries", []string{"other", "testcni"}, true, true, tagLines("[error]", offLines) + refusal},
+		{"a name of no entry", []string{"nosuch"}, true, false, "[error] bootstrap: --only: unknown entry 'nosuch' (valid: testcni, other)\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := submoduleEngine(t, "KubeOne", readsBoth, "other")
@@ -390,11 +398,11 @@ func TestPreflightChecksOnlyTheEntriesThatOnlySelects(t *testing.T) {
 			if tc.refuses != (err != nil) {
 				t.Fatalf("Preflight = %v, want a refusal: %v", err, tc.refuses)
 			}
-			if tc.refuses && !strings.HasSuffix(stderrOf(fx.e), tagLines("[error]", offLines)+refusal) {
-				t.Errorf("stderr:\n%s", stderrOf(fx.e))
+			if tc.refuses && driver.ExitCode(err) != 1 {
+				t.Errorf("rc = %d, want 1", driver.ExitCode(err))
 			}
-			if !tc.refuses && stderrOf(fx.e) != "" {
-				t.Errorf("stderr = %q, want empty", stderrOf(fx.e))
+			if !strings.HasSuffix(stderrOf(fx.e), tc.stderr) || (tc.stderr == "") != (stderrOf(fx.e) == "") {
+				t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), tc.stderr)
 			}
 			if fx.e.submodulesChecked != tc.checked {
 				t.Errorf("submodulesChecked = %v, want %v", fx.e.submodulesChecked, tc.checked)
@@ -403,6 +411,66 @@ func TestPreflightChecksOnlyTheEntriesThatOnlySelects(t *testing.T) {
 				t.Errorf("want %d git calls and no render, got:\n%s", want, fx.g.log())
 			}
 		})
+	}
+}
+
+// A planning error stops the Preflight before the driver step, also with
+// --allow-unpinned-submodules: an entry before it that reads an off
+// submodule is not checked, nothing renders, and the driver is not made.
+// The error is printed once, as the apply prints it (rc 1, and rc 2 in a
+// dry run).
+func TestAPlanningErrorStopsThePreflightBeforeTheDriver(t *testing.T) {
+	for _, tc := range []struct {
+		name, entry, line string
+	}{
+		{"a wait that is not a boolean", "other: {wait: maybe}", "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"},
+		{"an addon that is not there", "nosuchaddon", "[error] bootstrap: addon not found: \"nosuchaddon\" (resolved to "},
+	} {
+		for _, mode := range []struct {
+			name          string
+			dryRun, allow bool
+			rc            int
+		}{{"a real run", false, false, 1}, {"a dry run", true, false, 2}, {"with the flag", false, true, 1}} {
+			t.Run(tc.name+", "+mode.name, func(t *testing.T) {
+				t.Setenv("LOK8S_SPEC_CLUSTER_DOMAIN", "")
+				fx := submoduleEngine(t, "KubeOne", readsBoth, tc.entry)
+				fx.e.Options.DryRun, fx.e.Options.AllowUnpinnedSubmodules = mode.dryRun, mode.allow
+				made := false
+				d := &Dispatcher{Engine: fx.e, Drivers: func(name string) (driver.Factory, bool) {
+					return func(*driver.Deps) (driver.Driver, error) {
+						made = true
+						return &fakeExportingDriver{}, nil
+					}, true
+				}}
+				err := d.Dispatch(t.Context(), "test.lok8s.dev")
+				if err == nil || driver.ExitCode(err) != mode.rc {
+					t.Fatalf("Dispatch = %v (rc %d), want the planning error (rc %d)", err, driver.ExitCode(err), mode.rc)
+				}
+				if made || fx.e.submodulesChecked {
+					t.Errorf("the driver was made (%v), or the check counts as done (%v)", made, fx.e.submodulesChecked)
+				}
+				if got := stderrOf(fx.e); strings.Count(got, tc.line) != 1 || strings.Contains(got, "submodule") {
+					t.Errorf("stderr:\n%s\nwant the line %q once, and no line of a submodule", got, tc.line)
+				}
+				assertNothingRendered(t, fx.g, 0)
+			})
+		}
+	}
+}
+
+// The hook of `lo provision` and `lo up` stops on a planning error too.
+func TestAPlanningErrorStopsTheProvisionPreflight(t *testing.T) {
+	fx := submoduleEngine(t, "KubeOne", readsBoth, "other: {wait: maybe}")
+	var errBuf bytes.Buffer
+	preflight, _ := ProvisionHooks(fx.e.Paths, fx.g, &bytes.Buffer{}, &errBuf, Options{AllowUnpinnedSubmodules: true})
+	if err := preflight(t.Context(), "test.lok8s.dev", fx.spec); err == nil || driver.ExitCode(err) != 1 {
+		t.Fatalf("preflight = %v, want the planning error (rc 1)", err)
+	}
+	if want := "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"; errBuf.String() != want {
+		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+	if gitCalls(fx.g) != 0 {
+		t.Errorf("git ran: %s", fx.g.log())
 	}
 }
 
@@ -504,8 +572,11 @@ func TestDispatchChecksTheSubmodulesBeforeTheDriverExport(t *testing.T) {
 }
 
 // renderTree lays down a project whose entry targets/app reads parts of
-// vendor/ in each way that renderReads follows. The bats test of
-// bootstrap::_render_reads lays down the same tree.
+// vendor/ in each plain form that renderReads reads fully. The bats test of
+// bootstrap::_render_reads lays down the same tree. It is a test of the
+// model: kustomize does not render it as a whole (it holds remote
+// references, a khelm generator and a path outside the project). The tests
+// with the real kustomize below render their own trees.
 func renderTree(t *testing.T) (project string) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -522,10 +593,9 @@ func renderTree(t *testing.T) (project string) {
 			"  - git@github.com:example/repo.git\n" +
 			"  - github.com/example/repo/deploy\n" +
 			"  - ../../../outside\n" +
-			"  - ./linked\n" +
+			"  - ../../vendor/files\n" +
 			"components:\n  - ../../vendor/comp\n" +
-			"configMapGenerator:\n  - name: cfg\n    files:\n      - app.conf=../../vendor/files/app.conf\n" +
-			"generators:\n  - gen.yaml\n",
+			"generators:\n  - gen.yaml\n  - \"\"\n  - ~\n",
 		"targets/app/local.yaml":             "a: 1\n",
 		"targets/app/gen.yaml":               "apiVersion: example.com/v1\nkind: ChartRenderer\nmetadata:\n  name: gen\nvalueFiles:\n  - ../../vendor/chart/values.yaml\n",
 		"targets/app/charts/Chart.yaml":      "name: c\n",
@@ -534,18 +604,15 @@ func renderTree(t *testing.T) (project string) {
 		"vendor/plain/sub/x.yaml":            "a: 1\n",
 		"vendor/comp/Kustomization":          "kind: Component\n",
 		"vendor/comp/inner/x.yaml":           "a: 1\n",
+		"vendor/files/kustomization.yaml":    "configMapGenerator:\n  - name: cfg\n    files:\n      - app.conf\n",
 		"vendor/files/app.conf":              "a=1\n",
 		"vendor/chart/values.yaml":           "a: 1\n",
-		"vendor/sym/x.yaml":                  "a: 1\n",
 		"vendor/vals/values.yaml":            "a: 1\n",
 		"vendor/unread/x.yaml":               "a: 1\n",
 	} {
 		testutil.WriteFile(t, filepath.Join(project, rel), content)
 	}
 	testutil.WriteFile(t, filepath.Join(root, "outside", "x.yaml"), "a: 1\n")
-	if err := os.Symlink("../../vendor/sym", filepath.Join(project, "targets", "app", "linked")); err != nil {
-		t.Fatal(err)
-	}
 	return project
 }
 
@@ -553,7 +620,7 @@ func renderTree(t *testing.T) (project string) {
 // vendor/comp/inner and vendor/unread is in the scope.
 var renderTreeOffs = []string{
 	"targets/app/charts", "vendor/lib", "vendor/plain/sub", "vendor/comp", "vendor/comp/inner",
-	"vendor/files", "vendor/chart", "vendor/sym", "vendor/vals", "vendor/unread",
+	"vendor/files", "vendor/chart", "vendor/vals", "vendor/unread",
 }
 
 func TestRenderReadsFollowsWhatTheRenderReads(t *testing.T) {
@@ -566,13 +633,17 @@ func TestRenderReadsFollowsWhatTheRenderReads(t *testing.T) {
 	for _, p := range renderTreeOffs {
 		offs = append(offs, submodules.Off{Path: p, Moved: true})
 	}
+	reads, why := renderReads(project, project, nodes)
+	if why != "" {
+		t.Fatalf("renderReads widens (%s), want the narrow scope of the plain forms", why)
+	}
 	var got []string
-	for _, o := range submodules.InScope(offs, project, renderReads(project, nodes)) {
+	for _, o := range submodules.InScope(offs, project, reads) {
 		got = append(got, o.Path)
 	}
 	want := []string{
 		"targets/app/charts", "vendor/lib", "vendor/plain/sub", "vendor/comp",
-		"vendor/files", "vendor/chart", "vendor/sym", "vendor/vals",
+		"vendor/files", "vendor/chart", "vendor/vals",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("in scope = %q\nwant       %q", got, want)
@@ -582,8 +653,287 @@ func TestRenderReadsFollowsWhatTheRenderReads(t *testing.T) {
 func TestRenderReadsLeavesOutAnEntryOutsideTheProject(t *testing.T) {
 	project := renderTree(t)
 	outside := filepath.Join(filepath.Dir(project), "outside")
-	r := renderReads(project, []*node{{entry: &Entry{Dir: outside, ValueFiles: []string{filepath.Join(outside, "x.yaml")}}}})
-	if len(r.Paths) != 0 || len(r.Dirs) != 0 {
-		t.Errorf("reads = %+v, want none", r)
+	r, why := renderReads(project, project, []*node{{entry: &Entry{Dir: outside, ValueFiles: []string{filepath.Join(outside, "x.yaml")}}}})
+	if len(r.Paths) != 0 || len(r.Dirs) != 0 || why != "" {
+		t.Errorf("reads = %+v (%q), want none", r, why)
+	}
+}
+
+// The paths of the entries are paths under the project directory as lo got
+// it (base), and base can be a symbolic link to the project: that link is
+// not a reason.
+func TestRenderReadsMapsTheBaseOfTheEntriesToTheProject(t *testing.T) {
+	project := renderTree(t)
+	base := filepath.Join(t.TempDir(), "base")
+	if err := os.Symlink(project, base); err != nil {
+		t.Fatal(err)
+	}
+	r, why := renderReads(project, base, []*node{{entry: &Entry{
+		Dir:        filepath.Join(base, "targets", "app"),
+		ValueFiles: []string{filepath.Join(base, "vendor", "vals", "values.yaml")},
+	}}})
+	if why != "" || !slices.Contains(r.Dirs, filepath.Join(project, "targets", "app")) ||
+		!slices.Contains(r.Paths, filepath.Join(project, "vendor", "vals", "values.yaml")) {
+		t.Errorf("reads = %+v (%q), want the entry and its valueFiles, and no reason", r, why)
+	}
+}
+
+// widenCases is the table of the forms that renderReads does not read
+// fully: each one gives the reason why (renderReads widens the scope to
+// every submodule). A case lays down files and links (relative to the
+// project; a link holds its target) and reads the entry targets/app, with
+// the valueFiles vfs. The bats test of bootstrap::_render_reads holds the
+// same table.
+var widenCases = []struct {
+	name  string
+	files map[string]string
+	links map[string]string
+	entry string
+	vfs   []string
+	why   string
+}{
+	{"a resource through a symbolic link",
+		map[string]string{"targets/app/kustomization.yaml": "resources:\n  - ./linked\n", "vendor/lib/x.yaml": "a: 1\n"},
+		map[string]string{"targets/app/linked": "../../vendor/lib"}, "targets/app", nil,
+		"a symbolic link in targets/app/linked"},
+	{"a kustomization file that is a symbolic link",
+		map[string]string{"vendor/lib/kustomization.yaml": "resources: []\n"},
+		map[string]string{"targets/app/kustomization.yaml": "../../vendor/lib/kustomization.yaml"}, "targets/app", nil,
+		"a symbolic link in targets/app/kustomization.yaml"},
+	{"an entry directory through a symbolic link",
+		map[string]string{"vendor/lib/kustomization.yaml": "resources: []\n"},
+		map[string]string{"targets/link": "../vendor/lib"}, "targets/link", nil,
+		"a symbolic link in targets/link"},
+	{"a valueFiles file through a symbolic link",
+		map[string]string{"targets/app/kustomization.yaml": "resources: []\n", "vendor/lib/values.yaml": "a: 1\n"},
+		map[string]string{"targets/app/values.yaml": "../../vendor/lib/values.yaml"}, "targets/app", []string{"targets/app/values.yaml"},
+		"a symbolic link in targets/app/values.yaml"},
+	{"a YAML anchor in a kustomization",
+		map[string]string{"targets/app/kustomization.yaml": "resources: &r\n  - ../../vendor/lib\n"}, nil, "targets/app", nil,
+		"a YAML anchor, alias or custom tag in targets/app/kustomization.yaml"},
+	{"an anchor on a key of a kustomization",
+		map[string]string{"targets/app/kustomization.yaml": "&k resources:\n  - ../../vendor/lib\n"}, nil, "targets/app", nil,
+		"a YAML anchor, alias or custom tag in targets/app/kustomization.yaml"},
+	{"a custom tag in a kustomization",
+		map[string]string{"targets/app/kustomization.yaml": "resources:\n  - !path ../../vendor/lib\n"}, nil, "targets/app", nil,
+		"a YAML anchor, alias or custom tag in targets/app/kustomization.yaml"},
+	{"an alias in a generator configuration",
+		map[string]string{"targets/app/kustomization.yaml": "generators:\n  - gen.yaml\n", "targets/app/gen.yaml": "kind: X\na: &v ../../vendor/lib\nb: *v\n"}, nil, "targets/app", nil,
+		"a YAML anchor, alias or custom tag in targets/app/gen.yaml"},
+	{"a file:// reference in a kustomization",
+		map[string]string{"targets/app/kustomization.yaml": "resources:\n  - file:///srv/x\n"}, nil, "targets/app", nil,
+		"a file:// reference in targets/app/kustomization.yaml"},
+	{"a local chart dependency of a chart that the render reads whole",
+		map[string]string{
+			"targets/app/kustomization.yaml": "generators:\n  - chart.yaml\n",
+			"targets/app/chart.yaml":         "apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: c\nchart: ../../vendor/chart\n",
+			"vendor/chart/Chart.yaml":        "apiVersion: v2\nname: c\nversion: 0.1.0\ndependencies:\n  - name: dep\n    version: 0.1.0\n    repository: file://../dep\n",
+		}, nil, "targets/app", nil,
+		"a file:// reference in vendor/chart/Chart.yaml"},
+	{"an inline generator",
+		map[string]string{"targets/app/kustomization.yaml": "generators:\n  - |-\n    apiVersion: builtin\n    kind: ConfigMapGenerator\n    metadata:\n      name: x\n"}, nil, "targets/app", nil,
+		"an inline generator, transformer or validator in targets/app/kustomization.yaml"},
+	{"a transformer given as a map",
+		map[string]string{"targets/app/kustomization.yaml": "transformers:\n  - apiVersion: builtin\n    kind: LabelTransformer\n"}, nil, "targets/app", nil,
+		"an inline generator, transformer or validator in targets/app/kustomization.yaml"},
+	{"a generators folder",
+		map[string]string{"targets/app/kustomization.yaml": "generators:\n  - ../../vendor/gens\n", "vendor/gens/kustomization.yaml": "resources:\n  - cfg.yaml\n"}, nil, "targets/app", nil,
+		"a generator, transformer or validator folder in vendor/gens"},
+	{"helmCharts with no chartHome",
+		map[string]string{"targets/app/kustomization.yaml": "helmCharts:\n  - name: c\n    releaseName: c\n"}, nil, "targets/app", nil,
+		"a Helm chart in the default charts folder in targets/app/kustomization.yaml"},
+	{"a HelmChartInflationGenerator with no chartHome",
+		map[string]string{"targets/app/kustomization.yaml": "generators:\n  - helm.yaml\n", "targets/app/helm.yaml": "apiVersion: builtin\nkind: HelmChartInflationGenerator\nmetadata:\n  name: c\nname: c\n"}, nil, "targets/app", nil,
+		"a Helm chart in the default charts folder in targets/app/helm.yaml"},
+	{"a kustomization that does not parse",
+		map[string]string{"targets/app/kustomization.yaml": "resources: [\n"}, nil, "targets/app", nil,
+		"a YAML file that lo cannot parse in targets/app/kustomization.yaml"},
+	{"the first reason in byte order of the file",
+		map[string]string{"targets/app/kustomization.yaml": "resources: &r\n  - ./a-link\n", "vendor/lib/x.yaml": "a: 1\n"},
+		map[string]string{"targets/app/a-link": "../../vendor/lib"}, "targets/app", nil,
+		"a symbolic link in targets/app/a-link"},
+	{"helmCharts with a chartHome keep the narrow scope",
+		map[string]string{"targets/app/kustomization.yaml": "helmGlobals:\n  chartHome: ../../vendor/charts\nhelmCharts:\n  - name: c\n", "vendor/charts/c/Chart.yaml": "name: c\n"}, nil, "targets/app", nil,
+		""},
+	{"empty and null generator items keep the narrow scope",
+		map[string]string{"targets/app/kustomization.yaml": "generators:\n  - \"\"\n  - ~\n  - gen.yaml\n", "targets/app/gen.yaml": "kind: X\n"}, nil, "targets/app", nil,
+		""},
+}
+
+// widenTree lays down the files and links of a widenCases case, and returns
+// the project and the nodes of its entry.
+func widenTree(t *testing.T, files, links map[string]string, entry string, vfs []string) (string, []*node) {
+	t.Helper()
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel, content := range files {
+		testutil.WriteFile(t, filepath.Join(project, rel), content)
+	}
+	for rel, target := range links {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(project, rel)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(project, rel)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := &Entry{Dir: filepath.Join(project, entry)}
+	for _, v := range vfs {
+		e.ValueFiles = append(e.ValueFiles, filepath.Join(project, v))
+	}
+	return project, []*node{{entry: e}}
+}
+
+func TestRenderReadsWidensOnEachFormThatItDoesNotReadFully(t *testing.T) {
+	for _, tc := range widenCases {
+		t.Run(tc.name, func(t *testing.T) {
+			project, nodes := widenTree(t, tc.files, tc.links, tc.entry, tc.vfs)
+			if _, why := renderReads(project, project, nodes); why != tc.why {
+				t.Errorf("why = %q, want %q", why, tc.why)
+			}
+		})
+	}
+}
+
+// A form that the walk does not read fully makes every submodule count: the
+// [warn] line names the form and the file, and the submodules that the
+// narrow scope leaves out stop the run.
+func TestAFormThatTheWalkDoesNotReadChecksEverySubmodule(t *testing.T) {
+	fx := submoduleEngine(t, "KubeOne", "testcni")
+	testutil.WriteFile(t, filepath.Join(fx.e.Paths.Lok8s, "addons", "testcni", "charts", "dep", "Chart.yaml"),
+		"apiVersion: v2\nname: dep\nversion: 0.1.0\ndependencies:\n  - name: x\n    version: 0.1.0\n    repository: file://../x\n")
+	err := fx.e.Apply(t.Context(), "test.lok8s.dev", fx.spec, fx.kc)
+	if err == nil || driver.ExitCode(err) != 1 {
+		t.Fatalf("err = %v (rc %d), want the refusal", err, driver.ExitCode(err))
+	}
+	want := "[warn] bootstrap: lo cannot tell which submodules the render reads (a file:// reference in .lok8s/addons/testcni/charts/dep/Chart.yaml), so it checks every submodule\n" +
+		tagLines("[error]", offLines) + refusal
+	if !strings.HasSuffix(stderrOf(fx.e), want) {
+		t.Errorf("stderr:\n%s\nwant it to end with:\n%s", stderrOf(fx.e), want)
+	}
+	assertNothingRendered(t, fx.g, fullCheck)
+}
+
+// --- the real kustomize -------------------------------------------------------
+
+// pinnedKustomizeBin returns the kustomize of the repository (b install).
+// Without it the test is skipped, but not in CI (CI is set): CI installs
+// the toolchain before the Go tests, and a skip would hide that the render
+// was not compared.
+func pinnedKustomizeBin(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(testutil.RepoRoot(t), ".bin", "kustomize")
+	if info, err := os.Stat(bin); err != nil || info.Mode()&0o111 == 0 {
+		if os.Getenv("CI") != "" {
+			t.Fatal("the pinned kustomize is not installed under .bin (b install), and CI must compare the render")
+		}
+		t.Skip("the pinned kustomize is not installed under .bin (b install)")
+	}
+	return bin
+}
+
+// kustomizeBuild renders dir with the kustomize bin: the default load
+// restrictor, no plugin.
+func kustomizeBuild(t *testing.T, bin, dir string) string {
+	t.Helper()
+	cmd := exec.Command(bin, "build", dir)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("kustomize build %s: %v\n%s", dir, err, stderr.String())
+	}
+	return string(out)
+}
+
+// The model against the render. In each case the real kustomize renders
+// the entry targets/app, and a change of one byte in the submodule
+// vendor/lib changes that render: the render reads the submodule. Then the
+// check must count vendor/lib: in the narrow scope of a plain form (and
+// not vendor/other, which the render does not read), or with every
+// submodule when the walk widens (why).
+func TestRenderReadsCountsWhatTheRealKustomizeReads(t *testing.T) {
+	bin := pinnedKustomizeBin(t)
+	cm := func(v string) string {
+		return "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  k: " + v + "\n"
+	}
+	base := map[string]string{
+		"vendor/lib/base/kustomization.yaml": "resources:\n  - cm.yaml\n",
+		"vendor/lib/base/cm.yaml":            cm("v1"),
+		"vendor/other/x.yaml":                cm("other"),
+	}
+	for _, tc := range []struct {
+		name   string
+		files  map[string]string
+		links  map[string]string
+		change string // a file of vendor/lib, and its new text
+		text   string
+		why    string
+	}{
+		{"a resource folder of the submodule",
+			map[string]string{"targets/app/kustomization.yaml": "resources:\n  - ../../vendor/lib/base\n"}, nil,
+			"vendor/lib/base/cm.yaml", cm("v2"), ""},
+		{"a component of the submodule",
+			map[string]string{
+				"targets/app/kustomization.yaml":     "resources:\n  - cm.yaml\ncomponents:\n  - ../../vendor/lib/comp\n",
+				"targets/app/cm.yaml":                cm("app"),
+				"vendor/lib/comp/kustomization.yaml": "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\nresources:\n  - extra.yaml\n",
+				"vendor/lib/comp/extra.yaml":         strings.Replace(cm("v1"), "name: a", "name: b", 1),
+			}, nil,
+			"vendor/lib/comp/extra.yaml", strings.Replace(cm("v2"), "name: a", "name: b", 1), ""},
+		{"a generator file inside the submodule",
+			map[string]string{
+				"targets/app/kustomization.yaml":    "resources:\n  - ../../vendor/lib/gen\n",
+				"vendor/lib/gen/kustomization.yaml": "configMapGenerator:\n  - name: cfg\n    files:\n      - app.conf\n",
+				"vendor/lib/gen/app.conf":           "a=1\n",
+			}, nil,
+			"vendor/lib/gen/app.conf", "a=2\n", ""},
+		{"a resource through a symbolic link",
+			map[string]string{"targets/app/kustomization.yaml": "resources:\n  - ./linked\n"},
+			map[string]string{"targets/app/linked": "../../vendor/lib/base"},
+			"vendor/lib/base/cm.yaml", cm("v2"), "a symbolic link in targets/app/linked"},
+		{"a kustomization file that is a symbolic link",
+			map[string]string{"targets/app/cm.yaml": cm("app"), "vendor/lib/k/kustomization.yaml": "namePrefix: a-\nresources:\n  - cm.yaml\n"},
+			map[string]string{"targets/app/kustomization.yaml": "../../vendor/lib/k/kustomization.yaml"},
+			"vendor/lib/k/kustomization.yaml", "namePrefix: b-\nresources:\n  - cm.yaml\n", "a symbolic link in targets/app/kustomization.yaml"},
+		{"a YAML anchor",
+			map[string]string{"targets/app/kustomization.yaml": "resources: &r\n  - ../../vendor/lib/base\n"}, nil,
+			"vendor/lib/base/cm.yaml", cm("v2"), "a YAML anchor, alias or custom tag in targets/app/kustomization.yaml"},
+		{"an inline generator in the submodule",
+			map[string]string{
+				"targets/app/kustomization.yaml":       "resources:\n  - ../../vendor/lib/inline\n",
+				"vendor/lib/inline/kustomization.yaml": "generators:\n  - |-\n    apiVersion: builtin\n    kind: ConfigMapGenerator\n    metadata:\n      name: inl\n    literals:\n      - k=v1\n",
+			}, nil,
+			"vendor/lib/inline/kustomization.yaml", "generators:\n  - |-\n    apiVersion: builtin\n    kind: ConfigMapGenerator\n    metadata:\n      name: inl\n    literals:\n      - k=v2\n",
+			"an inline generator, transformer or validator in vendor/lib/inline/kustomization.yaml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := maps.Clone(base)
+			maps.Copy(files, tc.files)
+			project, nodes := widenTree(t, files, tc.links, "targets/app", nil)
+			entry := filepath.Join(project, "targets", "app")
+			before := kustomizeBuild(t, bin, entry)
+			testutil.WriteFile(t, filepath.Join(project, tc.change), tc.text)
+			if after := kustomizeBuild(t, bin, entry); after == before {
+				t.Fatalf("a change of %s does not change the render: the case does not read the submodule\n%s", tc.change, after)
+			}
+			reads, why := renderReads(project, project, nodes)
+			if why != tc.why {
+				t.Fatalf("why = %q, want %q", why, tc.why)
+			}
+			if why != "" {
+				return
+			}
+			offs := []submodules.Off{{Path: "vendor/lib", Moved: true}, {Path: "vendor/other", Moved: true}}
+			var got []string
+			for _, o := range submodules.InScope(offs, project, reads) {
+				got = append(got, o.Path)
+			}
+			if !slices.Equal(got, []string{"vendor/lib"}) {
+				t.Errorf("in scope = %q, want vendor/lib only", got)
+			}
+		})
 	}
 }

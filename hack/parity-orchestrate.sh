@@ -2182,9 +2182,13 @@ unset PARITY_HCLOUD_LOG PARITY_HCLOUD_MARK HCLOUD_CONFIG
 # in a git checkout, so they get no check and no line. The git of the host
 # runs with an empty global configuration. kubectl is never reached: a
 # refusal stops before it, and the other cases are dry runs with --no-diff.
+# The stub kustomize below ignores its inputs: this section compares the two
+# implementations, not the scope of the check with what kustomize reads.
+# The tests with the real pinned kustomize in internal/bootstrap do that.
 parity::require_tools git
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
-  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
 SUBP="${WORK}/subp" SUBSRC="${WORK}/sub-src" SUBWT="${WORK}/sub-wt"
 export GIT_CONFIG_GLOBAL="${WORK}/gitconfig" GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME="lo parity" GIT_AUTHOR_EMAIL=parity@example.com

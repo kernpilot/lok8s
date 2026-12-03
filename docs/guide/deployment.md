@@ -910,6 +910,9 @@ check the submodules that the bootstrap reads. A submodule is off when:
 - It has changes to tracked files, staged or not.
 - It has untracked files. Files that its `.gitignore` leaves out do not
   count.
+- It has files that git status skips: a file marked `assume-unchanged`, or
+  a file marked `skip-worktree` that is on disk. git does not compare such
+  a file, so lo cannot show that it is unchanged.
 - It is not initialised (its directory has no `.git` entry), but its
   directory holds files: the render reads them. An empty directory does not
   count.
@@ -925,9 +928,11 @@ exports the cluster settings. So a refusal changes no infrastructure and
 writes no file. One check covers the run: the bootstrap step does not check
 again.
 
-When lo cannot plan the entries (for example, an `--only` value that names
-no entry), it does not check first. The bootstrap step then reports that
-error, after the driver step.
+Before the check, lo plans the entries. When the plan fails (an entry that
+does not parse, an addon folder that is not there, or an `--only` value that
+names no entry), lo prints that error and stops before the driver step. The
+exit code is 1, and 2 in a dry run. `--allow-unpinned-submodules` does not
+change that.
 
 #### Which submodules count
 
@@ -950,6 +955,36 @@ exist and a path outside the project do not count. A value that only looks
 like a path (a name that is also a directory) counts too: the scope errs on
 the side of the check. lo does not find a path that a program computes when
 it runs (an exec plugin, a KRM function or a script).
+
+This is a model of what kustomize and its chart plugin read. For each form
+that the model does not read fully, lo checks every initialised submodule
+instead, and prints one line that names the form and the file:
+
+```
+[warn] bootstrap: lo cannot tell which submodules the render reads (a file:// reference in charts/app/Chart.yaml), so it checks every submodule
+```
+
+The forms:
+
+- A symbolic link inside the project on the way of a read: an entry
+  directory, a `valueFiles` file, a kustomization file, a generator
+  configuration, or a path that a value names.
+- A YAML anchor, an alias or a custom tag (`!name`) in a kustomization or a
+  generator configuration.
+- A kustomization or a generator configuration that is not valid YAML.
+- The text `file://` in a kustomization or a generator configuration, or in
+  a `Chart.yaml` or `requirements.yaml` in a directory that the render reads
+  whole (a local chart dependency).
+- An item of `generators`, `transformers` or `validators` that is not a
+  one-line string (an inline configuration), or that names a directory.
+- `helmCharts` with no `helmGlobals.chartHome`, or a
+  `HelmChartInflationGenerator` configuration with no `chartHome`: the chart
+  is in the default charts folder.
+
+When there is more than one, the line names the first in the order of the
+file paths. To keep the scope narrow, write the reads in plain form: paths
+without links, without anchors and aliases, and generator configurations in
+files of their own.
 
 #### What lo prints
 
@@ -990,23 +1025,33 @@ and the first line of its error output:
 
 #### How lo reads the state
 
-lo reads each repository (the project, then each initialised submodule)
-with two calls:
+lo finds the checkout without git: the first directory at or above the
+project directory with a `.git` entry. That directory is the top of the
+work tree. lo reads each repository (the project, then each initialised
+submodule) with two calls, where `<top>` is the top of the work tree of that
+repository:
 
 ```
-git -c core.fsmonitor=false -C <dir> status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- .
-git -c core.fsmonitor=false -C <dir> ls-files --stage -z -- .
+git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=normal -- .
+git -c core.fsmonitor=false -C <dir> --git-dir=<top>/.git --work-tree=<top> ls-files --stage -v -z -- .
 ```
 
+- The index tells which paths are submodules (gitlinks), not
+  `.gitmodules`: a gitlink with no `.gitmodules` entry is checked too.
 - An ignore setting does not hide a submodule: not in your git
   configuration, not in `.gitmodules`, and not in the `.gitmodules` of a
   submodule for its nested submodules.
 - `status.showUntrackedFiles` does not hide an untracked file.
+- `--git-dir` and `--work-tree` bind each call to the tree that the render
+  reads: a `core.worktree` setting does not move it.
 - lo starts no file system monitor hook (`core.fsmonitor`), and git does not
   write the index (`GIT_OPTIONAL_LOCKS=0`).
 - The variables that point git at another repository (`GIT_DIR`,
   `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the others) do not apply: a git hook
   that runs lo does not change the result.
+- git configuration from the environment (`GIT_CONFIG_COUNT` with each
+  `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, and
+  `GIT_CONFIG_PARAMETERS`) does not apply.
 
 Limits:
 
@@ -1014,18 +1059,14 @@ Limits:
   submodules do.
 - git can run the clean filters of a repository (for example Git LFS) when
   it compares the files.
-- A file that is marked `assume-unchanged` or `skip-worktree` does not
-  count: git does not compare it.
-- lo finds the checkout without git: the first directory at or above the
-  project directory with a `.git` entry. That directory is the top of the
-  work tree. A `core.worktree` setting that puts the work tree in another
-  place is not supported.
 - When the project is itself inside a submodule, lo checks the submodules
   inside the project, not the pin of the submodule that holds it.
 - In a linked worktree (`git worktree add`), lo reads the submodules of
   that worktree.
-- A project that is not in a git checkout, or that has no `.gitmodules`
-  file, gets no check, and git does not run.
+- A project that is not in a git checkout gets no check, and git does not
+  run. A checkout with no `.gitmodules` file on a host without git gets no
+  check either. With a `.gitmodules` file, a git that is not installed
+  stops the run as a failed git does.
 - When lok8s applies the bootstrap through another path (the operator), the
   check runs in the bootstrap step itself: after the plan of the entries,
   before the render.
