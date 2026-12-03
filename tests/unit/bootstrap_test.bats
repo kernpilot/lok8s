@@ -6771,6 +6771,38 @@ SH
   done
 }
 
+# The twin of TestApplyAndDryRunSendTheBytesAtTheEndOfTheRender: the real
+# apply sends the exact bytes of the render, with the block with the
+# indicator |+ at its end, and the dry run diffs the same bytes.
+@test "bootstrap::apply: the apply and the dry run send the exact bytes at the end of the render" {
+  write_cluster_spec "testcni"
+  export RENDERS="${BATS_TEST_TMPDIR}/renders" DIFFIN="${BATS_TEST_TMPDIR}/diff.in" APPLYIN="${BATS_TEST_TMPDIR}/apply.in"
+  export STABLE=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'
+  local render=$'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et1\n---\n'"${STABLE}"
+  kustomize() {
+    echo x >> "${RENDERS}"
+    printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cilium-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%d\n---\n%s' "$(wc -l < "${RENDERS}")" "${STABLE}"
+  }
+  # The stdin of the real apply goes to APPLYIN (one apply: a second one
+  # appends), the stdin of the diff to DIFFIN.
+  kubectl() {
+    if [[ " $* " == *" apply "* && " $* " == *" --server-side "* && " $* " != *" --dry-run"* ]]; then cat >> "${APPLYIN}"; return 0; fi
+    [[ " $* " == *" diff "* ]] || { [[ " $* " != *" -f - "* ]] || cat >/dev/null; return 0; }
+    cat > "${DIFFIN}"
+  }
+  export -f kustomize kubectl
+  : > "${RENDERS}"; : > "${APPLYIN}"
+  local bootstrap_dry_run=0 bootstrap_render_dir=""
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  printf '%s' "${render}" | cmp -s - "${APPLYIN}" || fail "kubectl apply got: $(cat -A "${APPLYIN}")"
+  : > "${RENDERS}"
+  bootstrap_dry_run=1
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" </dev/null
+  assert_success
+  cmp -s "${APPLYIN}" "${DIFFIN}" || fail "kubectl diff got: $(cat -A "${DIFFIN}")"
+}
+
 # A deterministic render lists nothing; when --ignore-nondeterministic leaves
 # nothing to diff, the entry is unchanged and kubectl is never asked.
 @test "bootstrap::apply --dry-run --ignore-nondeterministic: nothing left to diff is unchanged" {

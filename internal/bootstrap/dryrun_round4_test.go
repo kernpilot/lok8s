@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,10 +25,12 @@ import (
 // render (a chart that mints TLS material per render) next to a stable
 // ConfigMap (stable, when set, is its document; last puts it after the
 // Secret, at the end of the render); kubectl diff answers via diffRC from
-// what it is given.
+// what it is given. diffIn holds the stdin of each kubectl call with a
+// stdin (but the read of the field managers), and args its argv.
 type alternatingRunner struct {
 	renders int
 	diffIn  []string
+	args    [][]string
 	diffRC  func(stdin string) int
 	stable  string
 	last    bool
@@ -53,11 +56,12 @@ func (r *alternatingRunner) Run(_ context.Context, c execx.Cmd) error {
 		fmt.Fprintf(c.Stdout, "%s---\n%s", stable, alternatingSecret(r.renders))
 		return nil
 	case "kubectl":
-		if isFieldManagerRead(c) {
+		if isFieldManagerRead(c) || c.Stdin == nil {
 			return nil
 		}
 		raw, _ := io.ReadAll(c.Stdin)
 		r.diffIn = append(r.diffIn, string(raw))
+		r.args = append(r.args, c.Args)
 		if rc := r.diffRC(string(raw)); rc != 0 {
 			fmt.Fprint(c.Stdout, "--- a\n+++ b\n")
 			return &rcError{rc}
@@ -161,6 +165,40 @@ func TestDryRunKeepsTheBytesAtTheEndOfTheRender(t *testing.T) {
 				t.Errorf("kubectl diff got %q, want %q", r.diffIn, tc.want)
 			}
 		})
+	}
+}
+
+// The real apply sends the exact bytes of the render, with the block with
+// the indicator |+ at its end, and the dry run diffs the same bytes. bats:
+// "bootstrap::apply: the apply and the dry run send the exact bytes at the
+// end of the render".
+func TestApplyAndDryRunSendTheBytesAtTheEndOfTheRender(t *testing.T) {
+	const stable = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: stable\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n"
+	render := alternatingSecret(1) + "---\n" + stable
+	e, _, spec, kc := dryEngine(t, "testcni")
+	e.Options.DryRun = false
+	r := &alternatingRunner{diffRC: func(string) int { return 0 }, stable: stable, last: true}
+	e.Runner = r
+	if err := e.Apply(t.Context(), "test.lok8s.dev", spec, kc); err != nil {
+		t.Fatalf("Apply: %v\n%s", err, stderrOf(e))
+	}
+	var applied []string
+	for i, a := range r.args {
+		if slices.Contains(a, "apply") && slices.Contains(a, "--server-side") && !slices.Contains(a, "--dry-run=server") {
+			applied = append(applied, r.diffIn[i])
+		}
+	}
+	if len(applied) != 1 || applied[0] != render {
+		t.Fatalf("kubectl apply got %q, want the render %q", applied, render)
+	}
+	d, _, dspec, dkc := dryEngine(t, "testcni")
+	dr := &alternatingRunner{diffRC: func(string) int { return 0 }, stable: stable, last: true}
+	d.Runner = dr
+	if err := d.Apply(t.Context(), "test.lok8s.dev", dspec, dkc); err != nil {
+		t.Fatalf("dry run: %v\n%s", err, stdoutOf(d))
+	}
+	if len(dr.diffIn) != 1 || dr.diffIn[0] != applied[0] {
+		t.Errorf("kubectl diff got %q, want the bytes of the apply %q", dr.diffIn, applied[0])
 	}
 }
 
