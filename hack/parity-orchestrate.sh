@@ -2316,9 +2316,16 @@ rm -f "${SUBP}/vendor/lib/hidden.yaml"
 : > "${GIT_CONFIG_GLOBAL}"
 
 # A project with no .git entry (the .git of SUBP moved away for the case)
-# has no pins: no git runs, and a cluster that is not a kind cluster gets
+# has no pins. First, the gitfile of vendor/lib still points into the moved
+# .git. The check reads the checkout of each path that an entry reads, git
+# cannot read this one, and lo stops before the render. When that gitfile is
+# moved away too, no git runs, and a cluster that is not a kind cluster gets
 # one [warn] line, also with the second check before the apply.
 mv "${SUBP}/.git" "${WORK}/subp-git"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "a submodule whose gitfile points to no repository stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\'': .*\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+mv "${SUBP}/vendor/lib/.git" "${WORK}/subp-lib-git"
 sub_check bootstrap --domain sub.cloud --dry-run --no-diff
 sub_pin "a project outside a git checkout warns" err '^\[warn\] bootstrap: the project is not in a git checkout, so lo has no submodule pins to check$'
 for side in bash go; do
@@ -2328,6 +2335,7 @@ done
 sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
 sub_check bootstrap --domain sub.dev --dry-run --no-diff
 sub_absent "a kind cluster outside a git checkout gets no line" err 'git checkout'
+mv "${WORK}/subp-lib-git" "${SUBP}/vendor/lib/.git"
 mv "${WORK}/subp-git" "${SUBP}/.git"
 
 # A commit in the submodule.
