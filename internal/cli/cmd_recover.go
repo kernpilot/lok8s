@@ -5,6 +5,7 @@ package cli
 // in internal/recover.
 
 import (
+	"context"
 	"errors"
 
 	"github.com/spf13/cobra"
@@ -15,6 +16,12 @@ import (
 )
 
 func init() { registerPorted("recover", newRecoverCommand) }
+
+// runRecover runs the phases of r for one domain (Runner.Run). A test
+// replaces it to read the Runner that the command builds.
+var runRecover = func(ctx context.Context, r *recover.Runner, domain string, skipRebuild, dryRun bool) error {
+	return r.Run(ctx, domain, skipRebuild, dryRun)
+}
 
 func newRecoverCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	var skipRebuild, dryRun, allowUnpinned bool
@@ -51,7 +58,7 @@ func newRecoverCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 
 				AllowUnpinnedSubmodules: allowUnpinned,
 			}
-			if err := r.Run(cmd.Context(), d, skipRebuild, dryRun); err != nil {
+			if err := runRecover(cmd.Context(), r, d, skipRebuild, dryRun); err != nil {
 				if errors.Is(err, recover.ErrHandled) {
 					return ErrHandled
 				}

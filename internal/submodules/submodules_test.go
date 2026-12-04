@@ -1171,6 +1171,26 @@ func TestCheckWithTheRealGit(t *testing.T) {
 		{"a new file is an untracked file", func(t *testing.T, f fixture) {
 			testutil.WriteFile(t, filepath.Join(f.proj, "lib", "new.yaml"), "c: 3\n")
 		}, []Off{{Path: "lib", Untracked: true}}},
+		// git lists an untracked folder as one record (--directory); a file
+		// two folders down still counts.
+		{"a new file in a new folder is an untracked file", func(t *testing.T, f fixture) {
+			testutil.WriteFile(t, filepath.Join(f.proj, "lib", "new", "inner", "c.yaml"), "c: 3\n")
+		}, []Off{{Path: "lib", Untracked: true}}},
+		// --no-empty-directory: a folder with no file, or with ignored files
+		// only, is not listed. lib tracks the .gitignore that ignores *.log,
+		// and the project pins that commit.
+		{"an empty folder and a folder of ignored files give no line", func(t *testing.T, f fixture) {
+			lib := filepath.Join(f.proj, "lib")
+			testutil.WriteFile(t, filepath.Join(lib, ".gitignore"), "*.log\n")
+			git(t, lib, "add", ".gitignore")
+			git(t, lib, "commit", "-q", "-m", "ignore")
+			git(t, f.proj, "add", "lib")
+			git(t, f.proj, "commit", "-q", "-m", "pin")
+			if err := os.MkdirAll(filepath.Join(lib, "empty", "deeper"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, filepath.Join(lib, "cache", "a.log"), "x\n")
+		}, nil},
 		{"a staged change of the gitlink is not at the pinned commit", func(t *testing.T, f fixture) {
 			commitIn(t, filepath.Join(f.proj, "lib"), "next.yaml")
 			git(t, f.proj, "add", "lib")

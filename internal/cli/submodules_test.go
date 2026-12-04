@@ -1,8 +1,8 @@
 package cli
 
 // submodules_test.go: the --allow-unpinned-submodules flag of `lo bootstrap`,
-// `lo provision` and `lo up`, and the [warn] line of `lo build` (the check
-// itself: internal/submodules and internal/bootstrap).
+// `lo provision`, `lo up` and `lo recover`, and the [warn] line of `lo
+// build` (the check itself: internal/submodules and internal/bootstrap).
 
 import (
 	"bytes"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/recover"
 	"github.com/kernpilot/lok8s/internal/testutil"
 )
 
@@ -49,6 +50,42 @@ func TestAllowUnpinnedSubmodulesReachesTheEngineOptions(t *testing.T) {
 				t.Errorf("options: err=%v AllowUnpinnedSubmodules=%v, want %v (stderr %q)", err, opts.AllowUnpinnedSubmodules, tc.want, stderr.String())
 			}
 		})
+	}
+}
+
+// lo recover gives --allow-unpinned-submodules to the Runner, which runs
+// the check before the rebuild and passes the flag to the provision. It is
+// off without the flag. runRecover stands in for Runner.Run: nothing runs.
+func TestRecoverGivesTheFlagToTheRunner(t *testing.T) {
+	p := synthProject(t)
+	t.Setenv("DOMAIN_NAME", "")
+	old := runRecover
+	t.Cleanup(func() { runRecover = old })
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"recover", "--allow-unpinned-submodules", "sub.cloud"}, true},
+		{[]string{"recover", "--dry-run", "sub.cloud", "--allow-unpinned-submodules"}, true},
+		{[]string{"recover", "sub.cloud"}, false},
+	} {
+		var got *recover.Runner
+		var domain string
+		runRecover = func(_ context.Context, r *recover.Runner, d string, _, _ bool) error {
+			got, domain = r, d
+			return nil
+		}
+		root := NewRoot(p)
+		var out, errOut bytes.Buffer
+		root.SetOut(&out)
+		root.SetErr(&errOut)
+		root.SetArgs(tc.argv)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("lo %s: %v\n%s", strings.Join(tc.argv, " "), err, errOut.String())
+		}
+		if got == nil || domain != "sub.cloud" || got.AllowUnpinnedSubmodules != tc.want {
+			t.Errorf("lo %s: Runner %+v for %q, want AllowUnpinnedSubmodules %t for sub.cloud", strings.Join(tc.argv, " "), got, domain, tc.want)
+		}
 	}
 }
 

@@ -983,6 +983,30 @@ commit_in() {
   git -C "${1}" commit -q -m "${2}"
 }
 
+# git lists an untracked folder as one record (--directory): a file two
+# folders down still counts. --no-empty-directory: a folder with no file,
+# or with ignored files only, is not listed. lib tracks the .gitignore that
+# ignores *.log, and the project pins that commit. The Go twin: the two
+# folder cases of TestCheckWithTheRealGit.
+# bats test_tags=real-git
+@test "a new file in a new folder counts, and an empty folder or a folder of ignored files does not" {
+  hermetic_git
+  make_fixture
+  printf '*.log\n' > "${PROJ}/lib/.gitignore"
+  git -C "${PROJ}/lib" add .gitignore 2>> "${GIT_LOG}"
+  git -C "${PROJ}/lib" commit -q -m ignore 2>> "${GIT_LOG}"
+  git -C "${PROJ}" add lib 2>> "${GIT_LOG}"
+  git -C "${PROJ}" commit -q -m pin 2>> "${GIT_LOG}"
+  mkdir -p "${PROJ}/lib/empty/deeper" "${PROJ}/lib/cache"
+  printf 'x\n' > "${PROJ}/lib/cache/a.log"
+  submodules::check "${PROJ}"
+  off_is
+  mkdir -p "${PROJ}/lib/new/inner"
+  printf 'c: 3\n' > "${PROJ}/lib/new/inner/c.yaml"
+  submodules::check "${PROJ}"
+  off_is "lib|untracked files"
+}
+
 # bats test_tags=real-git
 @test "a changed, staged or untracked file of the project gives no line" {
   hermetic_git
