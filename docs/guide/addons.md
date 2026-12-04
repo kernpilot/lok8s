@@ -262,7 +262,7 @@ steps. Each kubectl call runs with `KUBERC=off`.
 
    1. Read the finalizers of the object that the `[error]` line names, or
       of its namespace
-      (`kubectl get <kind> <name> -o jsonpath='{.metadata.finalizers}'`).
+      (`kubectl get <kind> <name> -n <namespace> -o jsonpath='{.metadata.finalizers}'`).
    2. Let the controller of the finalizer finish. If that controller is
       gone, remove the finalizer by hand. A finalizer guards data: read
       what it does before you remove it.
