@@ -1104,6 +1104,76 @@ parity::state_same "${WORK}/stack.want" "${WORK}/staged.go/values.merged.yaml" "
 printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: stack\nvalueFiles:\n  - values.merged.yaml\n' > "${WORK}/stack-chart.want"
 parity::state_same "${WORK}/stack-chart.want" "${WORK}/staged.go/chart.yaml" "the staged chart.yaml lists only values.merged.yaml and has no values: map" \
   || failures=$((failures + 1))
+# The bytes and the meaning of the staged values, and the refusals of a
+# chart.yaml that lo cannot stack. Each domain has one entry,
+# ./targets/app, a chart; the same stub kustomize keeps the staged files.
+# chart_spec <domain> <cidr octet> [entry body]: the Lo spec of the domain,
+# with the entry body (the YAML under `- ./targets/app:`) when given.
+chart_spec() {
+  local d="${1}" n="${1%.dev}"
+  mkdir -p "${PROJ}/clusters/${d}/targets/app"
+  {
+    printf 'kind: Lo\nmetadata:\n  name: %sc\nspec:\n  runtime: kind\n  network:\n    name: %snet\n    cidr: 10.99.%s.0/24\n' "${n}" "${n}" "${2}"
+    printf '  registries:\n    tls: false\n  bootstrap:\n'
+    if [[ -n "${3:-}" ]]; then printf '    - ./targets/app:\n%s' "${3}"; else printf '    - ./targets/app\n'; fi
+  } > "${PROJ}/clusters/${d}/cluster.lok8s.yaml"
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n' \
+    > "${PROJ}/clusters/${d}/targets/app/chart.yaml"
+  : > "${PROJ}/.kubeconfig/${n}c.yaml"
+}
+chart_pre() { reset_fixtures; rm -rf "${PROJ}/clusters/${CHART_DOMAIN}/.registries.json" "${PARITY_STAGED}"; mkdir -p "${PARITY_STAGED}"; }
+chart_check() { CHART_DOMAIN="${1}" PARITY_PRE_EACH=chart_pre PARITY_POST_EACH=kept_post check - bootstrap --domain "${1}"; }
+# The inline values keep the trailing newlines of a multi-line last value.
+# Without a space before the line breaks, both sides write a literal block
+# and the bytes are the same. With a space, yq writes a literal block and
+# yaml.v3 a double-quoted string: the same value, compared as JSON.
+chart_spec chartnl.dev 30 $'        values:\n          a: 1\n          text: "alpha\\n\\n\\n"\n'
+chart_check chartnl.dev
+parity::state_same "${WORK}/staged.bash/values.merged.yaml" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml of inline values that end in newlines" \
+  || failures=$((failures + 1))
+printf 'a: 1\ntext: |+\n  alpha\n\n\n' > "${WORK}/chartnl.want"
+parity::state_same "${WORK}/chartnl.want" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml keeps the trailing newlines of the inline values" \
+  || failures=$((failures + 1))
+chart_spec chartnl.dev 30 $'        values:\n          a: 1\n          text: "alpha \\n\\n\\n"\n'
+chart_check chartnl.dev
+for side in bash go; do
+  "${ROOT}/.bin/yq" -o=json -I=0 '.' "${WORK}/staged.${side}/values.merged.yaml" > "${WORK}/chartnl.${side}.json" 2>&1
+done
+printf '%s\n' '{"a":1,"text":"alpha \n\n\n"}' > "${WORK}/chartnl.want"
+parity::state_same "${WORK}/chartnl.bash.json" "${WORK}/chartnl.go.json" "the staged inline value with a space before its trailing newlines" \
+  || failures=$((failures + 1))
+parity::state_same "${WORK}/chartnl.want" "${WORK}/chartnl.go.json" "the staged inline value keeps the space and the trailing newlines" \
+  || failures=$((failures + 1))
+# A value that a later layer sets gets the style and the tag of that layer:
+# a quoted base under a plain layer (a, d, e), a plain base under a quoted
+# layer (b), a literal block under a plain layer (c). Helm reads YAML 1.1,
+# where a plain `on` or `yes` is true.
+chart_spec chartstyle.dev 31
+printf 'a: "off"\nb: on\nc: |\n  yes\nd: '"'"'x'"'"'\ne: "x"\nkeep: "on"\n' > "${PROJ}/clusters/chartstyle.dev/targets/app/values.yaml"
+printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: !!str on\n' > "${PROJ}/clusters/chartstyle.dev/targets/app/values.lo.yaml"
+chart_check chartstyle.dev
+parity::state_same "${WORK}/staged.bash/values.merged.yaml" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml of values with other styles in each layer" \
+  || failures=$((failures + 1))
+printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: !!str on\nkeep: "on"\n' > "${WORK}/chartstyle.want"
+parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.yaml" "a replaced value of the staged values.merged.yaml has the style and the tag of its layer" \
+  || failures=$((failures + 1))
+# A chart.yaml that lo cannot stack: a valueFiles element with a line break,
+# and a YAML anchor. Both sides refuse it before kustomize with the same
+# streams, and stage nothing.
+chart_spec chartbad.dev 32
+printf 'a: 1\n' > "${PROJ}/clusters/chartbad.dev/targets/app/values.yaml"
+for bad in 'valueFiles:\n  - "a\\nb"\n|an element holds a line break or another control character' \
+  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor, alias or merge key'; do
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n%b' "${bad%%|*}" \
+    > "${PROJ}/clusters/chartbad.dev/targets/app/chart.yaml"
+  chart_check chartbad.dev
+  for side in bash go; do
+    if grep -qF "/clusters/chartbad.dev/./targets/app/chart.yaml" "${WORK}/${side}.err" \
+       && grep -qF "${bad#*|}" "${WORK}/${side}.err" && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
+      echo "ok: ${side}: chartbad.dev is refused (${bad#*|}) and stages nothing"
+    else fail "${side}: chartbad.dev not refused with '${bad#*|}' (see ${WORK}/${side}.err)"; fi
+  done
+done
 unset PARITY_STAGED
 
 # ── lo bootstrap --dry-run / --only ──────────────────────────────────────────
