@@ -105,7 +105,7 @@ func runBuild(ctx context.Context, paths *config.Paths, o buildOpts, stdout, std
 	// names each one that is not at the commit that the project pins, or
 	// has changes. The build never stops on it (the dev loop builds from
 	// the submodules as they are on purpose); `lo bootstrap` does.
-	warnSubmodules(ctx, newRunner(paths), paths.Base, stderr, paths.Clusters+"/"+d)
+	warnSubmodules(ctx, newRunner(paths), paths.Base, stderr, filepath.Join(paths.Clusters, d))
 
 	// Ambient KUBECONFIG default, exactly what the argsh entrypoint
 	// exported before dispatching (lo main): spec metadata.name > --cluster

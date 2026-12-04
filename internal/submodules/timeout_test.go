@@ -66,7 +66,7 @@ func TestEachGitCallHasItsOwnLimit(t *testing.T) {
 		dl, ok := ctx.Deadline()
 		if !ok {
 			t.Errorf("call %q has no deadline", c.Args)
-		} else if left := time.Until(dl); left > gitTimeout || left < gitTimeout-30*time.Second {
+		} else if left := time.Until(dl); left > gitTimeout || left < gitTimeout/2 {
 			t.Errorf("call %q has %s left, want about %s", c.Args, left, gitTimeout)
 		}
 		if prev != nil && prev.Err() != context.Canceled {
