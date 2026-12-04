@@ -172,3 +172,59 @@ func TestParseMergeFailureMessage(t *testing.T) {
 		t.Errorf("report = %q, want %q", got, want)
 	}
 }
+
+// A valueFiles file with a form that lo does not stack (yqsem.Forms.Problem)
+// fails the entry before the merge, with the text of the render. The failed
+// entry keeps its dir and its valueFiles: lo audit reads them. A file that
+// does not parse is the merge's to report. The bats twin is
+// "bootstrap::_parse_entry refuses a valueFiles file with a form that lo
+// does not stack" in tests/unit/bootstrap_test.bats.
+func TestParseRefusesAFormInAValueFilesFileBeforeTheMerge(t *testing.T) {
+	p := testPaths(t)
+	chart := filepath.Join(p.Clusters, "d.dev", "targets", "app")
+	testutil.WriteFile(t, filepath.Join(chart, "chart.yaml"), "name: app\n")
+	for _, tc := range []struct{ name, file, want string }{
+		{"a tag", "a: ! 12\n", "a YAML tag"},
+		{"a core tag", "a: !!str 12\n", "a YAML tag"},
+		{"a key twice", "a: 1\na: 2\n", "a key twice in one mapping"},
+		{"an alias as a key", "a: &k b\n*k : 1\n", "an alias or an anchor on a mapping key"},
+		{"a list key", "? [a]\n: 1\n", "a mapping key that is not a scalar"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "vf.yaml"), "x: 1\n")
+			testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "bad.yaml"), tc.file)
+			item := Item{Raw: `{"./targets/app":{"valueFiles":["./vf.yaml","./bad.yaml"]}}`,
+				Node: parseDoc(t, "./targets/app: {valueFiles: [./vf.yaml, ./bad.yaml]}\n")}
+			var got string
+			merged := false
+			parser := &Parser{
+				Paths:           p,
+				Report:          func(format string, a ...any) { got = fmt.Sprintf(format, a...) },
+				MergeValueFiles: func([]string, *yaml.Node) error { merged = true; return nil },
+			}
+			e, ok := parser.Parse("d.dev", item)
+			if ok || merged {
+				t.Fatalf("ok=%v merged=%v, want a refusal before the merge", ok, merged)
+			}
+			bad := p.Clusters + "/d.dev/./bad.yaml"
+			want := "bootstrap: './targets/app' valueFiles: " + bad + " holds " + tc.want + " (lo stacks a values file without them)"
+			if got != want {
+				t.Errorf("report = %q, want %q", got, want)
+			}
+			if e == nil || e.Dir != p.Clusters+"/d.dev/./targets/app" || len(e.ValueFiles) != 2 || e.ValueFiles[1] != bad {
+				t.Errorf("the failed entry = %+v, want its dir and its two valueFiles", e)
+			}
+		})
+	}
+	// An anchor, an alias and a merge key on a value stack as before, and
+	// a file that does not parse goes to the merge.
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "ok.yaml"), "x: &x {a: 1}\ny:\n  <<: *x\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "broken.yaml"), "a: [\n")
+	item := Item{Raw: `{"./targets/app":{"valueFiles":["./ok.yaml","./broken.yaml"]}}`,
+		Node: parseDoc(t, "./targets/app: {valueFiles: [./ok.yaml, ./broken.yaml]}\n")}
+	var files []string
+	parser := &Parser{Paths: p, MergeValueFiles: func(f []string, _ *yaml.Node) error { files = f; return nil }}
+	if _, ok := parser.Parse("d.dev", item); !ok || len(files) != 2 {
+		t.Errorf("ok=%v, merged files %v: want the merge of both files", ok, files)
+	}
+}

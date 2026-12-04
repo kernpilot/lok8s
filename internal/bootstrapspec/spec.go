@@ -164,7 +164,10 @@ func (p *Parser) report(format string, a ...any) {
 
 // Parse parses ONE entry (bash: bootstrap::_parse_entry). ok=false after
 // reporting the failure. Pure apart from the filesystem touches bash made
-// (the chart.yaml check, the valueFiles stat, the addon peek).
+// (the chart.yaml check, the valueFiles stat, the addon peek). When a step
+// of the NEW schema fails, e is not nil: it holds what the parse read
+// before the failure (Key, Dir, and ValueFiles when the valueFiles step
+// resolved them), as the bash out-params do. lo audit reads it.
 func (p *Parser) Parse(domain string, item Item) (e *Entry, ok bool) {
 	e = &Entry{Raw: item.Raw, domain: domain}
 	n := yqsem.Deref(item.Node)
@@ -208,7 +211,7 @@ func (p *Parser) Parse(domain string, item Item) (e *Entry, ok bool) {
 	// NEW schema, in the bash order.
 	for _, step := range []func(*Entry) bool{p.parseName, p.parseWait, p.parseValues, p.parseValueFiles, p.parseEnv, p.parseDeps} {
 		if !step(e) {
-			return nil, false
+			return e, false
 		}
 	}
 	return e, true
@@ -361,6 +364,21 @@ func (p *Parser) parseValueFiles(e *Entry) bool {
 		files = append(files, v)
 	}
 	e.ValueFiles = files
+	// Each file is a values file that lo stacks: a form that lo does not
+	// stack (yqsem.Forms.Problem) fails the entry before the merge, with
+	// the text of the render (bash: the same check in
+	// bootstrap::_parse_entry). A file that does not parse is no error
+	// here: the merge reports it.
+	for _, f := range files {
+		forms, err := yqsem.FileForms(f)
+		if err != nil {
+			continue
+		}
+		if prob := forms.Problem(); prob != "" {
+			p.report("bootstrap: '%s' valueFiles: %s holds %s (lo stacks a values file without them)", e.Key, f, prob)
+			return false
+		}
+	}
 	if len(files) > 0 && p.MergeValueFiles != nil {
 		if err := p.MergeValueFiles(files, e.Values); err != nil {
 			p.report("bootstrap: '%s' valueFiles: failed to merge (%s)", e.Key, strings.Join(files, " "))

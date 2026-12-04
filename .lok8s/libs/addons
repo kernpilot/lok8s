@@ -990,40 +990,58 @@ addons::_own_value_files() {
   return 0
 }
 
-# addons::_tag_problem <file>
-# Prints what the YAML file holds that lo does not stack and returns 0, or
-# returns 1 when it holds none of it, or when yq cannot read the file (the
-# merge reports such a file). The Go twin is addons.TagProblem:
-#   - a mapping key with an explicit YAML tag (`!!str a: 1`);
-#   - else an explicit tag that is not a core tag (!!str, !!int, !!bool,
-#     !!float, !!null, !!map, !!seq), such as !!binary, !!merge, !!set,
-#     !!timestamp, a local tag (!x) or a URI tag.
-# Helm reads such a key or value in another way than lo's merge and lo
-# audit: it decodes a !!binary key or value, and it applies a key with the
-# tag !!merge. An explicit tag is a tag that the file gives: yq gives such
-# a node the style "tagged", or "<unknown>" when the node has a quote,
-# block or flow style too. A tag that YAML resolves is not one: a plain 1
-# is !!int, a plain 2001-12-14 is !!timestamp, a plain << is !!merge (lo
-# stacks such a merge key as before). The walk is yq's `..`: it does not
-# follow an alias, and of the entries of a mapping with the same key text,
-# it walks the value of the last one only (yq, Helm and lo's merge keep
-# that one). It looks at each key of each mapping that it walks.
-addons::_tag_problem() {
-  local _n
-  _n="$(yq ea '([.. | select(kind == "map") | keys[] | select(style | test("^(double|single|literal|folded|flow)?$") | not)] | length),
-    ([.. | select((style | test("^(double|single|literal|folded|flow)?$") | not) and (tag | test("^!!(str|int|bool|float|null|map|seq)$") | not))] | length)' "${1}" 2>/dev/null)" \
-    || return 1
-  [[ "${_n}" =~ ^([0-9]+)$'\n'([0-9]+)$ ]] || return 1
-  if [[ "${BASH_REMATCH[1]}" != 0 ]]; then
-    printf '%s\n' "a mapping key with a YAML tag"
+# addons::_form_problem <file> [strict] [root]
+# Prints the first form of the YAML file that lo does not stack and returns
+# 0, or returns 1 when the file holds none, or when yq cannot read the file
+# (the merge reports such a file). The Go twin is yqsem.Forms.Problem, or
+# yqsem.Forms.StrictProblem when strict is not empty. The forms, in this
+# order, each with its text:
+#   - with strict only: a YAML anchor, an alias or a merge key (<<) on any
+#     node ("a YAML anchor, alias or merge key"). A values file can hold
+#     them, a chart.yaml cannot;
+#   - an explicit YAML tag on a key or a value, the core tags (!!str) and
+#     the non-specific tag (!) included ("a YAML tag"). yq gives such a
+#     node the tag "!", or the style "tagged", or "<unknown>" when the node
+#     has a quote, block or flow style too. A tag that YAML resolves is not
+#     one: a plain 1 is !!int, a plain << is !!merge;
+#   - an alias used as a key, or an anchor on a key ("an alias or an anchor
+#     on a mapping key");
+#   - a key that is not a scalar, ? [a] or ? {a: 1}, or an alias ("a mapping
+#     key that is not a scalar");
+#   - two scalar keys of the same text in one mapping ("a key twice in one
+#     mapping").
+# Helm reads such a file in another way than lo's merge and lo audit: it
+# decodes a !!binary value, it reads ! 12 as a string, and it keeps the
+# last of two equal keys. The walk is yq's `...` from root (default: each
+# document): it looks at each key and each value, also inside a key, and
+# it does not follow an alias. Of the entries of a mapping whose keys have
+# the same text, it walks the last one only. The key forms look at each
+# key of each mapping that the walk reaches (yq's `keys`).
+addons::_form_problem() {
+  local _n _q='([ROOT | ... | select(tag == "!" or (style | test("^(double|single|literal|folded|flow)?$") | not))] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "alias" or anchor != "")] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind != "scalar")] | length),
+    ([ROOT | ... | select(kind == "map") | select(([keys[] | select(kind == "scalar")] | length) != ([keys[] | select(kind == "scalar")] | unique | length))] | length),
+    ([ROOT | ... | select(kind == "alias" or anchor != "" or tag == "!!merge")] | length)'
+  _q="${_q//ROOT/"${3:-.}"}"
+  _n="$(yq ea "${_q}" "${1}" 2>/dev/null)" || return 1
+  [[ "${_n}" =~ ^([0-9]+)$'\n'([0-9]+)$'\n'([0-9]+)$'\n'([0-9]+)$'\n'([0-9]+)$ ]] || return 1
+  if [[ -n "${2:-}" && "${BASH_REMATCH[5]}" != 0 ]]; then
+    printf '%s\n' "a YAML anchor, alias or merge key"
+  elif [[ "${BASH_REMATCH[1]}" != 0 ]]; then
+    printf '%s\n' "a YAML tag"
   elif [[ "${BASH_REMATCH[2]}" != 0 ]]; then
-    printf '%s\n' "a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
+    printf '%s\n' "an alias or an anchor on a mapping key"
+  elif [[ "${BASH_REMATCH[3]}" != 0 ]]; then
+    printf '%s\n' "a mapping key that is not a scalar"
+  elif [[ "${BASH_REMATCH[4]}" != 0 ]]; then
+    printf '%s\n' "a key twice in one mapping"
   else
     return 1
   fi
 }
 
-# addons::_value_stack <addon_dir> <values_file> [own_file...]
+# addons::_value_stack <addon_dir> <values_name> [own_file...]
 # Sets _ADDONS_STACK to the value stack of the chart addon in addon_dir under
 # the inline values of the entry, lowest layer first (the Go twin:
 # addons.ValueStack):
@@ -1031,8 +1049,10 @@ addons::_tag_problem() {
 #      resolves against addon_dir (the folder of chart.yaml, before any
 #      copy), as khelm resolves it when it renders in place. An absolute
 #      path stays as it is;
-#   2. values_file, with the values: map of chart.yaml written into it (khelm
-#      merges values: after the listed files), when chart.yaml has one;
+#   2. values_name, which stands for the values: map of chart.yaml (khelm
+#      merges values: after the listed files), when chart.yaml has one. This
+#      function writes no file: the caller writes the map (yq '.values'
+#      chart.yaml) to a file in place of values_name, after its checks;
 #   3. the own files (addons::_own_value_files) that chart.yaml does not
 #      list. A file that it lists is merged once, at its listed place. The
 #      check is for the same file (-ef), so another spelling of the path or a
@@ -1040,18 +1060,19 @@ addons::_tag_problem() {
 # With no chart.yaml, the stack is the own files. Prints the error and
 # returns 1 when chart.yaml holds what lo cannot stack: more than one YAML
 # document, a YAML anchor, alias or merge key (<<) anywhere in the document,
-# a YAML tag that lo does not stack (addons::_tag_problem), a key twice in
-# one mapping, a valueFiles that is not a list, an element that is not a
-# string, that holds a control character or that is empty, a URL
-# (<scheme>://; a path with a colon and no :// in it is a plain path), a
-# file that is not there or that is not a regular file, a values: that is
-# not a map. lo does not model what khelm makes of a second document, of a
-# merge key or of such a tag: it refuses them. With a key twice, the two
-# implementations of lo and khelm can each read another values: or
-# valueFiles: key. The loop below reads one line for each element, so a
-# line break in a path would make two paths: lo refuses each control
-# character first. The values files of the stack are not checked here:
-# addons::render checks them after this function.
+# a YAML tag, an alias or an anchor on a key, a key that is not a scalar, a
+# key twice in one mapping (addons::_form_problem with strict), a
+# valueFiles that is not a list, an element that is not a string, that
+# holds a control character or that is empty, a URL (<scheme>://; a path
+# with a colon and no :// in it is a plain path), a file that is not there
+# or that is not a regular file, a values: that is not a map. lo does not
+# model what khelm makes of a second document, of a merge key or of a tag:
+# it refuses them. With a key twice, the two implementations of lo and
+# khelm can each read another values: or valueFiles: key. The loop below
+# reads one line for each element, so a line break in a path would make two
+# paths: lo refuses each control character first. The values files of the
+# stack are not checked here: addons::render checks them after this
+# function.
 addons::_value_stack() {
   local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen _n
   shift 2
@@ -1071,26 +1092,8 @@ addons::_value_stack() {
     error "addons::render: ${_chart} holds more than one YAML document (lo stacks a chart.yaml with one document only)"
     return 1
   fi
-  if ! _n="$(yq '[... | select(kind == "alias" or anchor != "" or tag == "!!merge")] | length' "${_chart}" 2>/dev/null)"; then
-    error "addons::render: failed to read ${_chart}"
-    return 1
-  fi
-  if [[ "${_n}" != 0 ]]; then
-    error "addons::render: ${_chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
-    return 1
-  fi
-  if _bad="$(addons::_tag_problem "${_chart}")"; then
+  if _bad="$(addons::_form_problem "${_chart}" strict)"; then
     error "addons::render: ${_chart} holds ${_bad} (lo stacks a chart.yaml without them)"
-    return 1
-  fi
-  # Scalar keys only, as in Go: yq's unique compares a map or a list key by
-  # its content, and Go would compare it by its empty text.
-  if ! _n="$(yq ea '[.. | select(kind == "map") | select(([keys[] | select(kind == "scalar")] | length) != ([keys[] | select(kind == "scalar")] | unique | length))] | length' "${_chart}" 2>/dev/null)"; then
-    error "addons::render: failed to read ${_chart}"
-    return 1
-  fi
-  if [[ "${_n}" != 0 ]]; then
-    error "addons::render: ${_chart} holds a key twice in one mapping (lo stacks a chart.yaml with each key once)"
     return 1
   fi
   if ! _tag="$(yq -r '.valueFiles | tag' "${_chart}" 2>/dev/null)"; then
@@ -1139,9 +1142,7 @@ addons::_value_stack() {
   _tag="$(yq -r '.values | tag' "${_chart}")" || { error "addons::render: failed to read ${_chart}"; return 1; }
   case "${_tag}" in
     '!!null') ;;
-    '!!map')
-      yq '.values' "${_chart}" > "${_vals}" || { error "addons::render: failed to read ${_chart}"; return 1; }
-      _ADDONS_STACK+=("${_vals}") ;;
+    '!!map') _ADDONS_STACK+=("${_vals}") ;;
     *)
       error "addons::render: ${_chart} values: must be a map (got ${_tag#!!})"
       return 1 ;;
@@ -1232,36 +1233,29 @@ addons::render() {
       # When lo stacks, the chart's own values (its valueFiles, then its
       # values: map) go under lo's files (addons::_value_stack): the copy
       # below breaks the relative paths of the valueFiles, and the
-      # chart.yaml of the copy names the merged file only. The values: map
-      # goes to a temp file outside the copy, so the stack adds no file to
-      # the copy (whose names are the addon's).
-      local _chart_values
-      _chart_values=$(mktemp -p "${_tmp_root}" lok8s-chart-values-XXXXXXXX) \
-        || { error "addons::render: failed to create a temp file for ${addon_dir}"; return 1; }
-      if ! addons::_value_stack "${addon_dir}" "${_chart_values}" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}"; then
-        rm -f "${_chart_values}"
+      # chart.yaml of the copy names the merged file only. The empty name
+      # stands for the values: map in the stack.
+      if ! addons::_value_stack "${addon_dir}" "" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}"; then
         return 1
       fi
-      # A values file of the stack, or the inline values, with a YAML tag
-      # that lo does not stack (addons::_tag_problem) stops the render too
-      # (the Go twin: StackTagError, then inlineTagError). Each check comes
-      # before the copy, so a refusal writes nothing into it. The temp file
-      # of the values: map is outside the copy, and lo removes it.
+      # A values file of the stack, or the inline values, with a form that
+      # lo does not stack (addons::_form_problem: a YAML tag, an alias or an
+      # anchor on a key, a key that is not a scalar, a key twice in one
+      # mapping) stops the render too (the Go twin: StackFormError, then
+      # inlineFormError). Each check comes before the first mktemp and the
+      # first write, so a refusal writes no file at any time.
       local _sf _tp
       for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
-        [[ "${_sf}" != "${_chart_values}" ]] || continue
-        if _tp="$(addons::_tag_problem "${_sf}")"; then
+        [[ -n "${_sf}" ]] || continue
+        if _tp="$(addons::_form_problem "${_sf}")"; then
           error "addons::render: ${_sf} holds ${_tp} (lo stacks a values file without them)"
-          rm -f "${_chart_values}"
           return 1
         fi
       done
-      if [[ -n "${inline_values}" ]] && _tp="$(addons::_tag_problem <(printf '%s\n' "${inline_values}"))"; then
+      if [[ -n "${inline_values}" ]] && _tp="$(addons::_form_problem <(printf '%s\n' "${inline_values}"))"; then
         error "addons::render: the inline values for ${addon_dir} hold ${_tp} (lo stacks values without them)"
-        rm -f "${_chart_values}"
         return 1
       fi
-      value_files=("${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}")
       # Copy to a mktemp build dir. A dry run copies the same way: khelm's
       # dependency builds are refused at the ChartRenderer gate, so nothing
       # writes into the copy. The copy keeps symlinks, so every file the
@@ -1269,15 +1263,28 @@ addons::render() {
       # chart.yaml) is written as a new private file (addons::_write_staged),
       # never through a link to the addon's file or a file it shares.
       build_dir=$(mktemp -d -p "${_tmp_root}" lok8s-addon-XXXXXXXX) \
-        || { error "addons::render: failed to create temp dir for ${addon_dir}"; rm -f "${_chart_values}"; return 1; }
+        || { error "addons::render: failed to create temp dir for ${addon_dir}"; return 1; }
       _cleanup="${build_dir}"
       # `/.` (not `/*`) so dotfiles (.helmignore, kustomize overlays, …) come too —
       # a glob drops them and a chart referencing a dotfile would fail to render.
       cp -r "${addon_dir}/." "${build_dir}/" \
-        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${build_dir}" "${_chart_values}"; return 1; }
+        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${build_dir}"; return 1; }
+      # The values: map goes to a temp file outside the copy, so the stack
+      # adds no file to the copy (whose names are the addon's).
+      local _chart_values=""
+      for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
+        if [[ -z "${_sf}" ]]; then
+          _chart_values=$(mktemp -p "${_tmp_root}" lok8s-chart-values-XXXXXXXX) \
+            || { error "addons::render: failed to create a temp file for ${addon_dir}"; rm -rf "${build_dir}"; return 1; }
+          yq '.values' "${addon_dir}/chart.yaml" > "${_chart_values}" \
+            || { error "addons::render: failed to read ${addon_dir}/chart.yaml"; rm -rf "${build_dir}" "${_chart_values}"; return 1; }
+          _sf="${_chart_values}"
+        fi
+        value_files+=("${_sf}")
+      done
       if [[ -n "${inline_values}" ]]; then
         printf '%s\n' "${inline_values}" | addons::_write_staged "${build_dir}/values.inline.yaml" \
-          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${build_dir}" "${_chart_values}"; return 1; }
+          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${build_dir}" ${_chart_values:+"${_chart_values}"}; return 1; }
         value_files+=("${build_dir}/values.inline.yaml")
       fi
       # yq's output is kept byte for byte: the `x` sentinel stops the command
@@ -1289,9 +1296,9 @@ addons::render() {
       if ! _staged="$(addons::_merge_values "${value_files[@]}" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/values.merged.yaml"; then
         error "addons::render: failed to merge values for ${addon_dir}"
-        rm -rf "${build_dir}" "${_chart_values}"; return 1
+        rm -rf "${build_dir}" ${_chart_values:+"${_chart_values}"}; return 1
       fi
-      rm -f "${_chart_values}"
+      [[ -z "${_chart_values}" ]] || rm -f "${_chart_values}"
       # The values: map is in the merged file now. khelm merges values:
       # after the value files, so a values: key left in the copy would beat
       # the inline values.

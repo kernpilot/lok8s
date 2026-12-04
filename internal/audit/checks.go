@@ -6,6 +6,7 @@ package audit
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -125,24 +126,41 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	// Is cilium deployed? Resolve spec.bootstrap through the SAME parser the
 	// apply path uses, then find the entry whose resolved dir basename is
 	// 'cilium'. A malformed entry is skipped silently, like the bash
-	// `parse_entry … 2>/dev/null || continue`.
+	// `parse_entry … 2>/dev/null || continue`. A cilium entry that fails
+	// the parse is found all the same when one of its valueFiles holds
+	// what the audit does not model (the parse refuses a form that lo does
+	// not stack): it is the unknown below, not a pass.
 	var cil bootstrapEntry
 	found := false
 	for _, entry := range resolveBootstrapEntries(specFile, kind) {
 		e, ok := a.parseBootstrapEntry(domainName, entry)
-		if !ok {
+		if e.dir == "" || filepath.Base(e.dir) != "cilium" {
 			continue
 		}
-		if filepath.Base(e.dir) == "cilium" {
-			cil = e
-			found = true
-			break
+		if !ok {
+			if file, _ := filesReadProblem(e.valueFiles); file == "" {
+				continue
+			}
 		}
+		cil = e
+		found = true
+		break
 	}
 	if !found {
 		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "pass",
 			Detail:      "Cilium is not in spec.bootstrap — network-policy enforcement is provided by another CNI (not audited here).",
 			Remediation: "If this cluster uses a different CNI, ensure its NetworkPolicy support is enabled and enforcing."})
+		return
+	}
+
+	// A file that the audit reads and that holds what the audit does not
+	// model is unknown, with the file named, before the merge (bash: the
+	// same order in audit::check_cilium): the cilium entry as the spec
+	// file writes it (the render gets the inline values as compact JSON,
+	// which keeps no tag, so the audit reads the entry as YAML), the
+	// valueFiles of the entry, then chart.yaml.
+	if file, cause := entryReadProblem(specFile, cil); file != "" {
+		emitReadProblem(r, id, title, file, cause)
 		return
 	}
 
@@ -163,9 +181,7 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	// both branches: lo merges the file, or khelm reads it in place.
 	if stackErr == nil {
 		if file, cause := layerReadProblem(layers); file != "" {
-			r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
-				Detail:      "Could not read the effective Cilium values: " + file + " holds " + cause + ", which the audit does not model, so the enforcement state cannot be proven.",
-				Remediation: "Remove the YAML tag or the merge key from " + file + ", then re-run 'lo audit'."})
+			emitReadProblem(r, id, title, file, cause)
 			return
 		}
 	}
@@ -250,32 +266,145 @@ func renderBranchError(dir string, stacks, inline bool, layers []addons.ValueLay
 	return nil
 }
 
+// emitReadProblem emits the unknown for a file that the cilium check reads
+// and that holds cause, a form that the audit does not model.
+func emitReadProblem(r *run, id, title, file, cause string) {
+	r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
+		Detail:      "Could not read the effective Cilium values: " + file + " holds " + cause + ", which the audit does not model, so the enforcement state cannot be proven.",
+		Remediation: "Remove this form from " + file + ", then re-run 'lo audit'."})
+}
+
+// entryReadProblem returns the first file of the cilium entry cil that
+// holds what the audit does not model, and what it holds, or "" (bash: the
+// same order in audit::check_cilium):
+//
+//  1. the spec file, when the entry as it writes it holds a form that lo
+//     stacks in no chart.yaml (yqsem.Forms.StrictProblem): a YAML anchor,
+//     alias or merge key, a YAML tag, an alias or an anchor on a key, a
+//     key that is not a scalar, a key twice in one mapping. The render
+//     gets the inline values as compact JSON, which keeps no tag, and the
+//     two implementations expand a merge key there in other ways;
+//  2. a valueFiles file of the entry (readProblem);
+//  3. chart.yaml of the entry's folder, with a form that lo stacks in no
+//     chart.yaml (yqsem.Forms.StrictProblem).
+//
+// A file that does not parse is no problem here: the parse or the merge
+// reports it.
+func entryReadProblem(specFile string, cil bootstrapEntry) (file, cause string) {
+	if cil.node != nil {
+		if raw, err := os.ReadFile(specFile); err == nil {
+			if p := yqsem.FormsOf(raw, []*yaml.Node{cil.node}).StrictProblem(); p != "" {
+				return specFile, p + " in the cilium entry of spec.bootstrap"
+			}
+		}
+	}
+	if file, cause := filesReadProblem(cil.valueFiles); file != "" {
+		return file, cause
+	}
+	chart := cil.dir + "/chart.yaml"
+	if forms, err := yqsem.FileForms(chart); err == nil {
+		if p := forms.StrictProblem(); p != "" {
+			return chart, p
+		}
+	}
+	return "", ""
+}
+
+// filesReadProblem returns the first of files that holds what the audit
+// does not model (readProblem), and what it holds, or "".
+func filesReadProblem(files []string) (file, cause string) {
+	for _, f := range files {
+		if p := readProblem(f); p != "" {
+			return f, p
+		}
+	}
+	return "", ""
+}
+
 // layerReadProblem returns the first values file of the value stack layers
-// that holds what the audit does not model, and what it holds, or "" (bash:
-// the same loop in audit::check_cilium): a YAML tag that lo does not stack
-// (addons.TagProblem), else a merge key (<<) in the top-level mapping of a
-// document, where the audit reads its two keys. Helm decodes a !!binary
-// value, which the audit reads as its text, and Helm applies a merge key,
-// which the audit does not follow. A file that does not parse is no
-// problem here: the merge below reports it. The values: map of chart.yaml
-// is not a file: addons.ValueStack checks it.
+// that holds what the audit does not model (readProblem), and what it
+// holds, or "" (bash: the same loop in audit::check_cilium). The values:
+// map of chart.yaml is not a file: entryReadProblem and addons.ValueStack
+// check it.
 func layerReadProblem(layers []addons.ValueLayer) (file, cause string) {
 	for _, l := range layers {
 		if l.File == "" {
 			continue
 		}
-		docs, err := yqsem.LoadDocs(l.File)
-		if err != nil {
-			continue
-		}
-		if p := addons.TagProblem(docs); p != "" {
+		if p := readProblem(l.File); p != "" {
 			return l.File, p
-		}
-		if topMergeKey(docs) {
-			return l.File, "a merge key (<<) in the top-level mapping"
 		}
 	}
 	return "", ""
+}
+
+// readProblem returns what the values file at path holds that the audit
+// does not model, or "" (bash: audit::_read_problem):
+//
+//  1. a form that lo does not stack (yqsem.Forms.Problem): a YAML tag, an
+//     alias or an anchor on a key, a key that is not a scalar, a key twice
+//     in one mapping. Helm decodes a !!binary value, which the audit reads
+//     as its text, and Helm reads ! 12 as a string;
+//  2. a merge key (<<) in the top-level mapping of a document, where the
+//     audit reads its two keys. Helm applies it, and the audit does not
+//     follow it;
+//  3. an anchor or an alias on the path of the two values that the audit
+//     reads (readPathAnchor). An anchor or an alias elsewhere in the file
+//     is no problem: lo stacks it.
+//
+// A file that does not parse is no problem here: the merge reports it.
+func readProblem(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil {
+		return ""
+	}
+	if p := yqsem.FormsOf(raw, docs).Problem(); p != "" {
+		return p
+	}
+	if topMergeKey(docs) {
+		return "a merge key (<<) in the top-level mapping"
+	}
+	if readPathAnchor(docs) {
+		return "a YAML anchor or alias where the audit reads policyAuditMode or policyEnforcementMode"
+	}
+	return ""
+}
+
+// readPathAnchor reports an anchor or an alias on the path of a value that
+// the audit reads (bash: the same yq query in audit::_read_problem): the
+// top-level node of a document is an alias or has an anchor, or the value
+// of its key policyAuditMode or policyEnforcementMode is an alias or has
+// an anchor. A key on the path is an alias or has an anchor only when
+// yqsem.Forms.Problem finds it first.
+func readPathAnchor(docs []*yaml.Node) bool {
+	for _, d := range docs {
+		n := d
+		if n.Kind == yaml.DocumentNode {
+			if len(n.Content) == 0 {
+				continue
+			}
+			n = n.Content[0]
+		}
+		if n.Kind == yaml.AliasNode || n.Anchor != "" {
+			return true
+		}
+		if n.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if k := n.Content[i].Value; k != "policyAuditMode" && k != "policyEnforcementMode" {
+				continue
+			}
+			if v := n.Content[i+1]; v.Kind == yaml.AliasNode || v.Anchor != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // topMergeKey reports a merge key (a key with the tag !!merge, so a plain

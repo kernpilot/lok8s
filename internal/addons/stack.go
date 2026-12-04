@@ -8,12 +8,10 @@ package addons
 import (
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -94,42 +92,39 @@ var controlChar = regexp.MustCompile(`[\x00-\x1f\x7f-\x9f]`)
 //
 // With no chart.yaml, the stack is own. The error names chart.yaml and what
 // lo cannot stack: more than one YAML document, a YAML anchor, alias or
-// merge key (<<) anywhere in the document, a YAML tag that lo does not
-// stack (TagProblem), a key twice in one mapping, a valueFiles that is not
-// a list, an element that is not a string, that holds a control character
-// or that is empty, a URL, a file that is not there or that is not a
-// regular file, a values: that is not a map. lo does not model what khelm
-// makes of a second document, of a merge key or of such a tag: it refuses
-// them. With a key twice, the two implementations of lo and khelm can each
-// read another values: or valueFiles: key. The render prints the error
-// after "addons::render: ".
-// The values files of the stack are not checked here: StackTagError does
+// merge key (<<) anywhere in the document, a YAML tag, an alias or an
+// anchor on a key, a key that is not a scalar, a key twice in one mapping
+// (yqsem.Forms.StrictProblem), a valueFiles that is not a list, an element
+// that is not a string, that holds a control character or that is empty, a
+// URL, a file that is not there or that is not a regular file, a values:
+// that is not a map. lo does not model what khelm makes of a second
+// document, of a merge key or of a tag: it refuses them. With a key twice,
+// the two implementations of lo and khelm can each read another values: or
+// valueFiles: key. The render prints the error after "addons::render: ".
+// The values files of the stack are not checked here: StackFormError does
 // that.
 func ValueStack(addonDir string, own []string) ([]ValueLayer, error) {
 	chart := addonDir + "/chart.yaml"
-	docs, err := yqsem.LoadDocs(chart)
+	raw, err := os.ReadFile(chart)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fileLayers(own), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to read %s", chart)
 	}
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s", chart)
+	}
 	if len(docs) > 1 {
 		return nil, fmt.Errorf("%s holds more than one YAML document (lo stacks a chart.yaml with one document only)", chart)
+	}
+	if p := yqsem.FormsOf(raw, docs).StrictProblem(); p != "" {
+		return nil, fmt.Errorf("%s holds %s (lo stacks a chart.yaml without them)", chart, p)
 	}
 	var root *yaml.Node
 	if len(docs) == 1 {
 		root = docs[0]
-	}
-	if usesAnchors(root) {
-		return nil, fmt.Errorf("%s holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)", chart)
-	}
-	forms := yamlFormsOf(docs)
-	if p := forms.tagProblem(); p != "" {
-		return nil, fmt.Errorf("%s holds %s (lo stacks a chart.yaml without them)", chart, p)
-	}
-	if forms.repeatedKey {
-		return nil, fmt.Errorf("%s holds a key twice in one mapping (lo stacks a chart.yaml with each key once)", chart)
 	}
 	listed, err := listedValueFiles(chart, addonDir, yqsem.MapGet(root, "valueFiles"))
 	if err != nil {
@@ -199,20 +194,6 @@ func listedValueFiles(chart, addonDir string, vf *yaml.Node) ([]string, error) {
 	return files, nil
 }
 
-// usesAnchors reports whether n, or a node under it, has an anchor (&a), is
-// an alias (*a) or is a merge key (<<, tag !!merge). It follows no alias.
-// bash: yq '[... | select(kind == "alias" or anchor != "" or tag ==
-// "!!merge")] | length'.
-func usesAnchors(n *yaml.Node) bool {
-	if n == nil {
-		return false
-	}
-	if n.Kind == yaml.AliasNode || n.Anchor != "" || n.Tag == "!!merge" {
-		return true
-	}
-	return slices.ContainsFunc(n.Content, usesAnchors)
-}
-
 // tagOf is the tag that yq's `tag` prints for n: !!null for an absent key.
 // It is the tag of the node as the file gives it: an explicit tag when the
 // file has one (`!!str {a: 1}` is !!str), else the tag that YAML resolves.
@@ -232,137 +213,42 @@ func tagOf(n *yaml.Node) string {
 	return "!!str"
 }
 
-// coreTags are the explicit YAML tags that lo stacks: the tags of the YAML
-// core schema. lo's merge keeps a value with such a tag as it is, in both
-// implementations, and Helm reads the value as the tag says.
-var coreTags = map[string]bool{
-	"!!str": true, "!!int": true, "!!bool": true, "!!float": true,
-	"!!null": true, "!!map": true, "!!seq": true,
-}
-
-// yamlForms is what yamlFormsOf finds in YAML documents.
-type yamlForms struct {
-	taggedKey   bool // a mapping key with an explicit tag
-	otherTag    bool // an explicit tag that is not a core tag, on a node that is not a key
-	repeatedKey bool // a mapping with two scalar keys of the same text
-}
-
-// yamlFormsOf walks docs as yq's `..` walks them (bash: the yq queries of
-// addons::_tag_problem and addons::_value_stack). The walk does not follow
-// an alias. Of the entries of a mapping with the same key text, it walks
-// the value of the last one only: yq, Helm and lo's merge keep that one.
-// It looks at each key of each mapping that it walks, but it does not walk
-// into a key. An explicit tag is a tag that the file gives
-// (yaml.TaggedStyle). A tag that YAML resolves is not one: a plain 1 is
-// !!int, a plain 2001-12-14 is !!timestamp, a plain << is !!merge.
-func yamlFormsOf(docs []*yaml.Node) yamlForms {
-	var f yamlForms
-	var walk func(n *yaml.Node)
-	walk = func(n *yaml.Node) {
-		if n == nil || n.Kind == yaml.AliasNode {
-			return
-		}
-		if n.Style&yaml.TaggedStyle != 0 && !coreTags[n.Tag] {
-			f.otherTag = true
-		}
-		if n.Kind != yaml.MappingNode {
-			for _, c := range n.Content {
-				walk(c)
-			}
-			return
-		}
-		last := map[string]int{}
-		scalars := map[string]bool{}
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			key := n.Content[i]
-			last[key.Value] = i
-			if key.Kind == yaml.ScalarNode {
-				if scalars[key.Value] {
-					f.repeatedKey = true
-				}
-				scalars[key.Value] = true
-			}
-		}
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Style&yaml.TaggedStyle != 0 {
-				f.taggedKey = true
-			}
-			if last[n.Content[i].Value] == i {
-				walk(n.Content[i+1])
-			}
-		}
-	}
-	for _, d := range docs {
-		walk(d)
-	}
-	return f
-}
-
-// tagProblem is TagProblem over the forms that yamlFormsOf found.
-func (f yamlForms) tagProblem() string {
-	switch {
-	case f.taggedKey:
-		return "a mapping key with a YAML tag"
-	case f.otherTag:
-		return "a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
-	}
-	return ""
-}
-
-// TagProblem returns what docs hold that lo does not stack, or "" (bash:
-// addons::_tag_problem): a mapping key with an explicit YAML tag, else an
-// explicit tag that is not a core tag (coreTags), such as !!binary,
-// !!merge, !!set, !!timestamp, a local tag (!x) or a URI tag. Helm reads
-// such a key or value in another way than lo's merge and lo audit: it
-// decodes a !!binary key or value, and it applies a key with the tag
-// !!merge. The walk is the one of yamlFormsOf. A merge key written as a
-// plain << has no explicit tag: lo stacks it as today.
-func TagProblem(docs []*yaml.Node) string {
-	return yamlFormsOf(docs).tagProblem()
-}
-
-// StackTagError returns the error for the first values file of layers that
-// holds a YAML tag that lo does not stack (TagProblem), or nil (bash: the
-// loop after addons::_value_stack in addons::render). A file that does not
-// parse is no error here: the merge reports it.
-func StackTagError(layers []ValueLayer) error {
+// StackFormError returns the error for the first values file of layers
+// that holds a form that lo does not stack (yqsem.Forms.Problem: a YAML
+// tag, an alias or an anchor on a key, a key that is not a scalar, a key
+// twice in one mapping), or nil (bash: the loop after addons::_value_stack
+// in addons::render). A file that does not parse is no error here: the
+// merge reports it.
+func StackFormError(layers []ValueLayer) error {
 	for _, l := range layers {
 		if l.File == "" {
 			continue
 		}
-		docs, err := yqsem.LoadDocs(l.File)
+		forms, err := yqsem.FileForms(l.File)
 		if err != nil {
 			continue
 		}
-		if p := TagProblem(docs); p != "" {
+		if p := forms.Problem(); p != "" {
 			return fmt.Errorf("%s holds %s (lo stacks a values file without them)", l.File, p)
 		}
 	}
 	return nil
 }
 
-// inlineTagError returns the error when the inline values of the render of
-// addonDir hold a YAML tag that lo does not stack (TagProblem), or nil
+// inlineFormError returns the error when the inline values of the render of
+// addonDir hold a form that lo does not stack (yqsem.Forms.Problem), or nil
 // (bash: the same check in addons::render). Inline values that do not
 // parse are no error here: the merge reports them.
-func inlineTagError(addonDir, inline string) error {
+func inlineFormError(addonDir, inline string) error {
 	if inline == "" {
 		return nil
 	}
-	dec := yaml.NewDecoder(strings.NewReader(inline + "\n"))
-	var docs []*yaml.Node
-	for {
-		doc := new(yaml.Node)
-		err := dec.Decode(doc)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil
-		}
-		docs = append(docs, doc)
+	src := []byte(inline + "\n")
+	docs, err := yqsem.ParseDocs(src)
+	if err != nil {
+		return nil
 	}
-	if p := TagProblem(docs); p != "" {
+	if p := yqsem.FormsOf(src, docs).Problem(); p != "" {
 		return fmt.Errorf("the inline values for %s hold %s (lo stacks values without them)", addonDir, p)
 	}
 	return nil

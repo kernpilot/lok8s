@@ -324,34 +324,60 @@ YAML
   assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
 }
 
-# A values file of the stack with a YAML tag that lo does not stack, or with
-# a merge key (<<) in its top-level mapping, is unknown, with the file named,
-# in place (no own file) and stacked (an own values.yaml). Helm decodes a
-# !!binary value (bmV2ZXI= is never), which the audit would read as its
-# text, and Helm applies a merge key in the top-level mapping. A tagged key
-# is the same case for a key. The core tags and a merge key below the top
-# level pass. The cilium entry is a path (./targets/cilium), so the files
-# are named with the ./ of the entry. The Go twin is
-# TestCheckCiliumTagOrMergeKeyInAValuesFileIsUnknown.
-@test "cilium: a tag or a merge key that the audit does not model is unknown, with the file named" {
-  local dir="${PATH_CLUSTERS}/d.dev/./targets/cilium" i line id t s st d r file
+# _read_problem_is <file> <cause>: the cilium finding is the unknown for
+# file, which holds cause, with its detail and its remediation.
+_read_problem_is() {
+  local line id t s st d r=""
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Could not read the effective Cilium values: ${1} holds ${2}, which the audit does not model, so the enforcement state cannot be proven."
+  for line in "${_AUDIT_FINDINGS[@]}"; do
+    IFS=$'\t' read -r id t s st d r <<< "${line}"
+    [[ "${id}" != cilium-policy-enforcement ]] || break
+  done
+  assert_equal "${r}" "Remove this form from ${1}, then re-run 'lo audit'."
+}
+
+# A values file of the stack that holds what the audit does not model is
+# unknown, with the file named, in place (no own file) and stacked (an own
+# values.yaml): a YAML tag (the core tags and ! too), a key twice, an alias
+# or an anchor on a key, a key that is not a scalar, a merge key (<<) in the
+# top-level mapping, an anchor or an alias where the audit reads its two
+# values. Helm decodes a !!binary value (bmV2ZXI= is never), which the audit
+# would read as its text, Helm reads ! false as a string, and Helm applies a
+# merge key in the top-level mapping. A merge key below the top level and an
+# alias elsewhere pass. The cilium entry is a path (./targets/cilium), so
+# the files are named with the ./ of the entry. The Go twin is
+# TestCheckCiliumAFormThatTheAuditDoesNotModelIsUnknown.
+@test "cilium: a form that the audit does not model is unknown, with the file named" {
+  local dir="${PATH_CLUSTERS}/d.dev/./targets/cilium" i
   local binary='policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n'
   local merge='policyAuditMode: false\n<<: {policyAuditMode: true}\n'
-  local key="a mapping key with a YAML tag"
-  local other="a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
-  local mkey="a merge key (<<) in the top-level mapping"
+  local twice='policyAuditMode: true\npolicyAuditMode: false\n'
+  local tag="a YAML tag" mkey="a merge key (<<) in the top-level mapping"
+  local path="a YAML anchor or alias where the audit reads policyAuditMode or policyEnforcementMode"
   # Each case: listed.yaml, values.yaml (empty: no file), the file named,
   # the cause (empty: the check passes).
   local -a listed=(
-    "${binary}" "${binary}" "${merge}" "${merge}"
+    "${binary}" "${binary}" 'policyAuditMode: ! false\n' 'policyAuditMode: !!bool false\n' "${merge}" "${merge}"
     'policyAuditMode: false\n---\n<<: {policyAuditMode: true}\n'
     'policyAuditMode: false\n!!binary cG9saWN5QXVkaXRNb2Rl: true\n'
     'policyAuditMode: false\n'
-    'policyAuditMode: !!bool false\npolicyEnforcementMode: !!str default\nx: &x {a: 1}\ny:\n  <<: *x\n'
+    "${twice}" 'policyAuditMode: false\n'
+    'a: &k policyAuditMode\n*k : true\n' '&k policyAuditMode: false\n' 'policyAuditMode: false\n? [a]\n: 1\n'
+    'x: &f true\npolicyAuditMode: *f\n' 'policyAuditMode: false\n' 'policyAuditMode: &f false\ny: *f\n'
+    '&r {policyAuditMode: false}\n'
+    'policyAuditMode: false\nx: &x {a: 1}\ny:\n  <<: *x\nz: *x\n'
   )
-  local -a own=('' 'other: 1\n' '' 'other: 1\n' 'other: 1\n' '' 'policyEnforcementMode: !!binary bmV2ZXI=\n' '')
-  local -a files=(listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml values.yaml '')
-  local -a causes=("${other}" "${other}" "${mkey}" "${mkey}" "${mkey}" "${key}" "${other}" '')
+  local -a own=('' 'other: 1\n' '' '' '' 'other: 1\n' 'other: 1\n' '' 'policyEnforcementMode: !!binary bmV2ZXI=\n'
+    '' "${twice}" '' '' '' '' 'x: &e never\npolicyEnforcementMode: *e\n' '' 'other: 1\n' '')
+  local -a files=(listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml values.yaml
+    listed.yaml values.yaml listed.yaml listed.yaml listed.yaml listed.yaml values.yaml listed.yaml listed.yaml '')
+  local -a causes=("${tag}" "${tag}" "${tag}" "${tag}" "${mkey}" "${mkey}" "${mkey}" "${tag}" "${tag}"
+    "a key twice in one mapping" "a key twice in one mapping" "an alias or an anchor on a mapping key"
+    "an alias or an anchor on a mapping key" "a mapping key that is not a scalar" "${path}" "${path}" "${path}" "${path}" '')
+  [[ "${#listed[@]}" == "${#own[@]}" && "${#own[@]}" == "${#files[@]}" && "${#files[@]}" == "${#causes[@]}" ]] \
+    || { echo "${#listed[@]} ${#own[@]} ${#files[@]} ${#causes[@]}"; return 1; }
   _spec d.dev <<'YAML'
 kind: Lo
 spec:
@@ -371,17 +397,65 @@ YAML
         "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
       continue
     fi
-    file="${dir}/${files[i]}"
-    assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
-    assert_equal "$(_detail_of cilium-policy-enforcement)" \
-      "Could not read the effective Cilium values: ${file} holds ${causes[i]}, which the audit does not model, so the enforcement state cannot be proven."
-    r=""
-    for line in "${_AUDIT_FINDINGS[@]}"; do
-      IFS=$'\t' read -r id t s st d r <<< "${line}"
-      [[ "${id}" != cilium-policy-enforcement ]] || break
-    done
-    assert_equal "${r}" "Remove the YAML tag or the merge key from ${file}, then re-run 'lo audit'."
+    _read_problem_is "${dir}/${files[i]}" "${causes[i]}" || { echo "case ${i}"; return 1; }
   done
+}
+
+# The audit reads each file that it merges for the cilium entry, before the
+# merge: the entry as the spec file writes it, the valueFiles of the entry,
+# and chart.yaml. The render gets the inline values as compact JSON, which
+# keeps no tag (yq's JSON gives `! false` as true), so the audit reads the
+# entry as YAML and gives unknown for each form that lo stacks in no
+# chart.yaml, with the spec file named. A valueFiles file with a form that
+# lo does not stack fails the parse of the entry: the audit gives unknown
+# for it, not "not in spec.bootstrap". The Go twin is
+# TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML.
+@test "cilium: the spec entry, its valueFiles and chart.yaml are read before the merge" {
+  local dom="${PATH_CLUSTERS}/d.dev" i spec_file
+  local dir="${dom}/targets/cilium" in=" in the cilium entry of spec.bootstrap"
+  local path="a YAML anchor or alias where the audit reads policyAuditMode or policyEnforcementMode"
+  local vfe='{valueFiles: [./vf.yaml]}'
+  spec_file="${dom}/cluster.lok8s.yaml"
+  local -a entries=(
+    '{values: {policyEnforcementMode: !!binary bmV2ZXI=}}' '{values: {policyAuditMode: ! false}}'
+    '{values: &v {policyAuditMode: false}}' '{values: {<<: {policyAuditMode: true}, other: 1}}'
+    '{values: {policyAuditMode: true, policyAuditMode: false}}'
+    "${vfe}" "${vfe}" "${vfe}" "${vfe}" '{}' '{}'
+    '{values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}'
+  )
+  local -a vfs=('' '' '' '' '' 'policyAuditMode: ! false\n' 'policyAuditMode: true\npolicyAuditMode: false\n'
+    '<<: {policyAuditMode: true}\n' 'x: &f true\npolicyAuditMode: *f\n' '' '' 'x: &v 1\ny: *v\n')
+  local -a charts=('' '' '' '' '' '' '' '' '' 'name: cilium\nmetadata: &m {a: 1}\n' 'name: ! cilium\n' '')
+  local -a files=("${spec_file}" "${spec_file}" "${spec_file}" "${spec_file}" "${spec_file}"
+    "${dom}/./vf.yaml" "${dom}/./vf.yaml" "${dom}/./vf.yaml" "${dom}/./vf.yaml"
+    "${dom}/./targets/cilium/chart.yaml" "${dom}/./targets/cilium/chart.yaml" '')
+  local -a causes=("a YAML tag${in}" "a YAML tag${in}" "a YAML anchor, alias or merge key${in}"
+    "a YAML anchor, alias or merge key${in}" "a key twice in one mapping${in}"
+    "a YAML tag" "a key twice in one mapping" "a merge key (<<) in the top-level mapping" "${path}"
+    "a YAML anchor, alias or merge key" "a YAML tag" '')
+  [[ "${#entries[@]}" == "${#vfs[@]}" && "${#vfs[@]}" == "${#charts[@]}" && "${#charts[@]}" == "${#files[@]}" && "${#files[@]}" == "${#causes[@]}" ]] \
+    || { echo "${#entries[@]} ${#vfs[@]} ${#charts[@]} ${#files[@]} ${#causes[@]}"; return 1; }
+  mkdir -p "${dir}"
+  printf 'policyAuditMode: false\n' > "${dir}/values.yaml"
+  for i in "${!entries[@]}"; do
+    printf 'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: %s\n' "${entries[i]}" | _spec d.dev
+    printf '%b' "${charts[i]:-name: cilium\n}" > "${dir}/chart.yaml"
+    rm -f "${dom}/vf.yaml"
+    [[ -z "${vfs[i]}" ]] || printf '%b' "${vfs[i]}" > "${dom}/vf.yaml"
+    audit::run_domain d.dev
+    if [[ -z "${causes[i]}" ]]; then
+      assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
+      continue
+    fi
+    _read_problem_is "${files[i]}" "${causes[i]}" || { echo "case ${i}"; return 1; }
+  done
+  # A cilium entry that fails the parse for another reason stays skipped:
+  # "not in spec.bootstrap" (the `|| continue` quirk).
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./missing.yaml]}\n' | _spec d.dev
+  printf 'name: cilium\n' > "${dir}/chart.yaml"
+  audit::run_domain d.dev
+  assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
+  [[ "$(_detail_of cilium-policy-enforcement)" == *"not in spec.bootstrap"* ]]
 }
 
 @test "cilium: a listed file of chart.yaml that is not there is unknown, never a pass" {

@@ -304,7 +304,7 @@ bootstrap::_resolve_entries() {
   return 0
 }
 
-# bootstrap::_parse_entry <domain> <entry-json> <name> <dir> <inline> <env> <wait> <deps> [explicit] [key]
+# bootstrap::_parse_entry <domain> <entry-json> <name> <dir> <inline> <env> <wait> <deps> [explicit] [key] [value-files]
 # Parse ONE spec.bootstrap entry (the compact JSON from _resolve_entries) into the
 # fields the apply path needs — passed back through namerefs (the trailing args
 # are caller variable NAMES). The 9th (explicit) is OPTIONAL: set to "true" iff
@@ -313,6 +313,10 @@ bootstrap::_resolve_entries() {
 # throwaway local is used instead (so existing six-out-param callers still work).
 # The 10th (key) is OPTIONAL too: the <name-or-path> as written in spec.bootstrap
 # (`cilium`, `./targets/flux`), which --only accepts.
+# The 11th (value-files) is OPTIONAL too: the resolved valueFiles of the entry,
+# one for each line. On a failure, the out-params keep what the parse read
+# before it (the key, the dir, and the valueFiles when the parse resolved
+# them): lo audit reads them (the Go twin: bootstrapspec.Parser.Parse).
 # Returns 1 (after printing an error) on a malformed entry or on `values:` set
 # against a non-chart target. Pure apart from that one filesystem touch (the
 # chart.yaml check).
@@ -359,9 +363,9 @@ bootstrap::_resolve_entries() {
 bootstrap::_parse_entry() {
   local _domain="${1}" _entry="${2}"
   local -n _o_name="${3}" _o_dir="${4}" _o_inline="${5}" _o_env="${6}" _o_wait="${7}" _o_deps="${8}"
-  local _bs_discard_explicit="" _bs_discard_key=""
-  local -n _o_explicit="${9:-_bs_discard_explicit}" _o_key="${10:-_bs_discard_key}"
-  _o_name=""; _o_dir=""; _o_inline=""; _o_env=""; _o_wait="false"; _o_deps=""; _o_explicit="false"; _o_key=""
+  local _bs_discard_explicit="" _bs_discard_key="" _bs_discard_vfiles=""
+  local -n _o_explicit="${9:-_bs_discard_explicit}" _o_key="${10:-_bs_discard_key}" _o_vfiles="${11:-_bs_discard_vfiles}"
+  _o_name=""; _o_dir=""; _o_inline=""; _o_env=""; _o_wait="false"; _o_deps=""; _o_explicit="false"; _o_key=""; _o_vfiles=""
 
   local _raw _valjson=""
   if [[ "${_entry}" == \{* ]]; then
@@ -512,6 +516,21 @@ bootstrap::_parse_entry() {
         fi
         _vf_files+=("${_vf}")
       done < <(yq -r '.valueFiles[]' <<<"${_valjson}")
+      local _vf_lines=""
+      (( ${#_vf_files[@]} == 0 )) || printf -v _vf_lines '%s\n' "${_vf_files[@]}"
+      _o_vfiles="${_vf_lines%$'\n'}"
+      # Each file is a values file that lo stacks: a form that lo does not
+      # stack (addons::_form_problem) fails the entry before the merge, with
+      # the text of the render (the Go twin: the same check in
+      # bootstrapspec). A file that yq cannot read is no error here: the
+      # merge reports it.
+      local _vf_form
+      for _vf in "${_vf_files[@]+"${_vf_files[@]}"}"; do
+        if _vf_form="$(addons::_form_problem "${_vf}")"; then
+          error "bootstrap: '${_raw}' valueFiles: ${_vf} holds ${_vf_form} (lo stacks a values file without them)"
+          return 1
+        fi
+      done
       if (( ${#_vf_files[@]} > 0 )); then
         # Pre-merge (files in list order, inline `values:` on top) with the SAME
         # deep merge addons::render stacks values with (addons::_merge_values:

@@ -20,6 +20,8 @@ type bootstrapEntry struct {
 	dir           string     // resolved addon directory
 	inline        *yaml.Node // inline helm values (values:/valueFiles:/legacy), nil when none
 	inlineInclude bool       // bash: [[ -n inline && inline != "null" ]]
+	node          *yaml.Node // the entry as the spec file writes it
+	valueFiles    []string   // the resolved valueFiles of the entry
 }
 
 // resolveBootstrapEntries is bootstrapspec.Resolve over the spec file's
@@ -29,7 +31,10 @@ func resolveBootstrapEntries(specFile, kind string) []bootstrapspec.Item {
 }
 
 // parseBootstrapEntry parses one entry for the audit (name/dir/inline).
-// ok=false stands in for the bash `return 1` — the caller skips the entry.
+// ok=false stands in for the bash `return 1` — the caller skips the entry,
+// except a cilium entry that a valueFiles file fails (checkCilium). With
+// ok=false, e holds the dir and the valueFiles that the parse read before
+// the failure (bootstrapspec.Parser.Parse), as the bash out-params do.
 // The full validation set runs even for fields the audit ignores
 // (env/wait/dependsOn/name), because a violation in ANY of them skips the
 // entry in bash too. valueFiles pre-merge (files in list order, inline
@@ -51,11 +56,14 @@ func (a *Auditor) parseBootstrapEntry(domainName string, item bootstrapspec.Item
 			return nil
 		},
 	}
+	e.node = item.Node
 	spec, ok := parser.Parse(domainName, item)
+	if spec != nil {
+		e.dir, e.valueFiles = spec.Dir, spec.ValueFiles
+	}
 	if !ok {
 		return e, false
 	}
-	e.dir = spec.Dir
 	switch {
 	case spec.Legacy:
 		e.inline = spec.Value

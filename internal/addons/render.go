@@ -257,15 +257,17 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 	// paths of the valueFiles, and the chart.yaml of the copy names the
 	// merged file only. The values: map is merged from memory, so the
 	// stack adds no file to the copy (whose names are the addon's).
-	// A values file of the stack, or the inline values, with a YAML tag
-	// that lo does not stack (TagProblem) stops the render too. Each check
-	// comes before the copy, so a refusal writes nothing.
+	// A values file of the stack, or the inline values, with a form that
+	// lo does not stack (yqsem.Forms.Problem: a YAML tag, an alias or an
+	// anchor on a key, a key that is not a scalar, a key twice in one
+	// mapping) stops the render too. Each check comes before the first
+	// temp folder and the first write, so a refusal writes nothing.
 	layers, err := ValueStack(addonDir, own)
 	if err == nil {
-		err = StackTagError(layers)
+		err = StackFormError(layers)
 	}
 	if err == nil {
-		err = inlineTagError(addonDir, inlineValues)
+		err = inlineFormError(addonDir, inlineValues)
 	}
 	if err != nil {
 		ui.ErrorTo(stderr, "addons::render: %s", err)

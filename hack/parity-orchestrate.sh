@@ -1144,31 +1144,36 @@ parity::state_same "${WORK}/chartnl.bash.json" "${WORK}/chartnl.go.json" "the st
   || failures=$((failures + 1))
 parity::state_same "${WORK}/chartnl.want" "${WORK}/chartnl.go.json" "the staged inline value keeps the space and the trailing newlines" \
   || failures=$((failures + 1))
-# A value that a later layer sets gets the style and the tag of that layer:
-# a quoted base under a plain layer (a, d, e), a plain base under a quoted
-# layer (b), a literal block under a plain layer (c). Helm reads YAML 1.1,
-# where a plain `on` or `yes` is true.
+# A value that a later layer sets gets the style of that layer: a quoted
+# base under a plain layer (a), a plain base under a quoted layer (b), a
+# literal block under a plain layer (c), a single-quoted base under a
+# double-quoted layer (d), a double-quoted base under a single-quoted layer
+# (e). Helm reads YAML 1.1, where a plain `on` or `yes` is true. (lo
+# refuses an explicit tag in a values file, see chartvals.dev below.)
 chart_spec chartstyle.dev 31
 printf 'a: "off"\nb: on\nc: |\n  yes\nd: '"'"'x'"'"'\ne: "x"\nkeep: "on"\n' > "${PROJ}/clusters/chartstyle.dev/targets/app/values.yaml"
-printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: !!str on\n' > "${PROJ}/clusters/chartstyle.dev/targets/app/values.lo.yaml"
+printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: '"'"'on'"'"'\n' > "${PROJ}/clusters/chartstyle.dev/targets/app/values.lo.yaml"
 chart_check chartstyle.dev
 parity::state_same "${WORK}/staged.bash/values.merged.yaml" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml of values with other styles in each layer" \
   || failures=$((failures + 1))
-printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: !!str on\nkeep: "on"\n' > "${WORK}/chartstyle.want"
-parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.yaml" "a replaced value of the staged values.merged.yaml has the style and the tag of its layer" \
+printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: '"'"'on'"'"'\nkeep: "on"\n' > "${WORK}/chartstyle.want"
+parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.yaml" "a replaced value of the staged values.merged.yaml has the style of its layer" \
   || failures=$((failures + 1))
 # A chart.yaml that lo cannot stack: a valueFiles element with a line break,
-# a YAML anchor, a tagged key, a tag other than the core tags, and a key
-# twice. Both sides refuse it before kustomize with the same streams (the
-# refusal is a line of the step output on stdout, exit 1), and stage
-# nothing.
+# a YAML anchor, an explicit tag (on a key, a local tag, the non-specific !,
+# a core tag), a key twice, and a key that is not a scalar. Both sides
+# refuse it before kustomize with the same streams (the refusal is a line of
+# the step output on stdout, exit 1), and stage nothing.
 chart_spec chartbad.dev 32
 printf 'a: 1\n' > "${PROJ}/clusters/chartbad.dev/targets/app/values.yaml"
 for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break or another control character' \
-  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor, alias or merge key' \
-  '!!binary dmFsdWVz: {x: 1}\n|holds a mapping key with a YAML tag (lo stacks a chart.yaml without them)' \
-  'values: !custom {x: 1}\n|holds a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq (lo stacks a chart.yaml without them)' \
-  'values: {x: 1}\nvalues: {x: 2}\n|holds a key twice in one mapping (lo stacks a chart.yaml with each key once)'; do
+  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)' \
+  '!!binary dmFsdWVz: {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
+  'values: !custom {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
+  'values: ! {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
+  'values: !!map {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
+  'values: {x: 1}\nvalues: {x: 2}\n|holds a key twice in one mapping (lo stacks a chart.yaml without them)' \
+  '? [values]\n: {x: 1}\n|holds a mapping key that is not a scalar (lo stacks a chart.yaml without them)'; do
   printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n%b' "${bad%%|*}" \
     > "${PROJ}/clusters/chartbad.dev/targets/app/chart.yaml"
   chart_check chartbad.dev
@@ -1181,22 +1186,36 @@ for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break
     else fail "${side}: chartbad.dev not refused with '${bad#*|}' (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
   done
 done
-# A values file of the stack with a tag that lo does not stack: values.yaml
+# A values file of the stack with a form that lo does not stack: values.yaml
 # holds a !!binary key, and values.lo.yaml the same key text without the
-# tag. Go matched the two keys by their text, bash did not. Both sides now
-# refuse values.yaml before kustomize, with the ./ of the entry in the name,
-# and stage nothing.
+# tag. Both sides refuse values.yaml before kustomize, with the ./ of the
+# entry in the name, and stage nothing. The refusal must come before the
+# copy of the addon folder: the folder also holds a file that its owner
+# cannot read (mode 000), so a copy fails with another error ("failed to
+# copy"), and an order that copies, writes, checks and then removes the
+# copy fails this case. The stub kustomize keeps the staged files only when
+# a render gets to kustomize, so the check of the staged files alone does
+# not see such an order. As root, the file stays readable and the case
+# does not prove the order: the line below says so.
 chart_spec chartvals.dev 33
 printf '!!binary eA==: base\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.yaml"
 printf 'eA==: layer\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.lo.yaml"
+chartvals_locked="${PROJ}/clusters/chartvals.dev/targets/app/locked.txt"
+printf 'x\n' > "${chartvals_locked}"
+chmod 000 "${chartvals_locked}"
+[[ ! -r "${chartvals_locked}" ]] \
+  || echo "note: chartvals.dev: ${chartvals_locked#"${PROJ}/"} stays readable (root), so the case does not prove that the refusal comes before the copy"
 chart_check chartvals.dev
 for side in bash go; do
   side_rc="${side}_rc"
-  if grep -qF "[error] addons::render: PROJ/clusters/chartvals.dev/./targets/app/values.yaml holds a mapping key with a YAML tag (lo stacks a values file without them)" "${WORK}/${side}.out" \
+  if grep -qF "[error] addons::render: PROJ/clusters/chartvals.dev/./targets/app/values.yaml holds a YAML tag (lo stacks a values file without them)" "${WORK}/${side}.out" \
+     && ! grep -qF "failed to copy" "${WORK}/${side}.out" "${WORK}/${side}.err" \
      && [[ "${!side_rc}" == 1 ]] && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
-    echo "ok: ${side}: chartvals.dev is refused (a tagged key in values.yaml) and stages nothing"
-  else fail "${side}: chartvals.dev not refused for the tagged key of values.yaml (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
+    echo "ok: ${side}: chartvals.dev is refused (a tagged key in values.yaml) before the copy, and stages nothing"
+  else fail "${side}: chartvals.dev not refused before the copy for the tagged key of values.yaml (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
 done
+chmod 600 "${chartvals_locked}"
+rm -f "${chartvals_locked}"
 unset PARITY_STAGED
 
 # ── lo bootstrap --dry-run / --only ──────────────────────────────────────────
