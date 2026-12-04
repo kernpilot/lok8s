@@ -106,7 +106,7 @@ func alloyForwardProblems(text string) []string {
 			continue
 		}
 		var got []string
-		for _, s := range strings.Split(lists[0][1], ",") {
+		for s := range strings.SplitSeq(lists[0][1], ",") {
 			if s = strings.TrimSpace(s); s != "" {
 				got = append(got, s)
 			}
