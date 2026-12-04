@@ -1159,19 +1159,22 @@ parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.ya
   || failures=$((failures + 1))
 # A chart.yaml that lo cannot stack: a valueFiles element with a line break,
 # and a YAML anchor. Both sides refuse it before kustomize with the same
-# streams, and stage nothing.
+# streams (the refusal is a line of the step output on stdout, exit 1), and
+# stage nothing.
 chart_spec chartbad.dev 32
 printf 'a: 1\n' > "${PROJ}/clusters/chartbad.dev/targets/app/values.yaml"
-for bad in 'valueFiles:\n  - "a\\nb"\n|an element holds a line break or another control character' \
+for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break or another control character' \
   'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor, alias or merge key'; do
   printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n%b' "${bad%%|*}" \
     > "${PROJ}/clusters/chartbad.dev/targets/app/chart.yaml"
   chart_check chartbad.dev
   for side in bash go; do
-    if grep -qF "/clusters/chartbad.dev/./targets/app/chart.yaml" "${WORK}/${side}.err" \
-       && grep -qF "${bad#*|}" "${WORK}/${side}.err" && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
+    # The step output (stdout) carries the refusal; the run exits 1.
+    side_rc="${side}_rc"
+    if grep -qF "[error] addons::render: PROJ/clusters/chartbad.dev/./targets/app/chart.yaml ${bad#*|}" "${WORK}/${side}.out" \
+       && [[ "${!side_rc}" == 1 ]] && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
       echo "ok: ${side}: chartbad.dev is refused (${bad#*|}) and stages nothing"
-    else fail "${side}: chartbad.dev not refused with '${bad#*|}' (see ${WORK}/${side}.err)"; fi
+    else fail "${side}: chartbad.dev not refused with '${bad#*|}' (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
   done
 done
 unset PARITY_STAGED
