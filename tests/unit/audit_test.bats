@@ -253,6 +253,76 @@ YAML
   assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
 }
 
+@test "cilium: a value that only the listed file of chart.yaml sets survives the own files" {
+  # The Go twin is TestCheckCiliumChartListedValueSurvivesTheOwnFiles.
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'policyEnforcementMode: never\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"
+  printf 'name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Cilium policyEnforcementMode: never — NetworkPolicy enforcement is disabled cluster-wide."
+}
+
+# _branch_case <inline 0|1> <status> <detail-prefix> [name=content...]: a
+# cilium chart addon whose chart.yaml lists listed.yaml, with the files next
+# to it (content goes through printf %b), audited with a spec whose cilium
+# entry has inline values when inline is 1. Checks the status and the start
+# of the detail.
+_branch_case() {
+  local dir="${PATH_LOK8S}/addons/cilium" kv
+  rm -rf "${dir}"
+  mkdir -p "${dir}"
+  printf 'name: cilium\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
+  if (( ${1} )); then
+    _spec chart-cilium <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: c }
+spec:
+  kubernetes: { version: "v1.35.5" }
+  bootstrap:
+    - cilium:
+        values:
+          other: 1
+YAML
+  else
+    _chart_cilium_spec
+  fi
+  local status="${2}" detail="${3}"
+  shift 3
+  for kv in "$@"; do
+    printf '%b' "${kv#*=}" > "${dir}/${kv%%=*}"
+  done
+  audit::run_domain chart-cilium
+  [[ "$(_status_of cilium-policy-enforcement)" == "${status}" && "$(_detail_of cilium-policy-enforcement)" == "${detail}"* ]] \
+    || { echo "files: $*"; echo "got: $(_status_of cilium-policy-enforcement) $(_detail_of cilium-policy-enforcement)"; return 1; }
+}
+
+@test "cilium: the audit follows the branch of the render" {
+  # The Go twin is TestCheckCiliumFollowsTheBranchOfTheRender. When nothing
+  # stacks, khelm renders chart.yaml in place and Helm reads the first
+  # document of a listed file only: a listed file with more than one
+  # document is unknown. When lo stacks, the render merges each document,
+  # and it refuses a folder that holds a name of its copy.
+  local two='policyAuditMode: true\n---\npolicyAuditMode: false\n' off='policyAuditMode: false\n'
+  local pass="Cilium enforces NetworkPolicies (policyAuditMode: false" unknown="Could not parse/merge"
+  _branch_case 0 unknown "${unknown}" "listed.yaml=${two}"
+  _branch_case 0 pass "${pass}" "listed.yaml=${two}" 'values.yaml=other: 1\n'
+  _branch_case 0 unknown "${unknown}" "listed.yaml=${off}" 'values.yaml=other: 1\n' 'values.merged.yaml=other: 2\n'
+  _branch_case 1 unknown "${unknown}" "listed.yaml=${off}" 'values.inline.yaml=other: 2\n'
+  _branch_case 0 pass "${pass}" "listed.yaml=${off}" 'values.yaml=other: 1\n' 'values.inline.yaml=other: 2\n'
+  _branch_case 0 pass "${pass}" "listed.yaml=${off}" 'values.merged.yaml=other: 2\n'
+  # A link of such a name counts, also when its target is gone.
+  _branch_case 0 pass "${pass}" "listed.yaml=${off}" 'values.yaml=other: 1\n'
+  ln -s gone.yaml "${PATH_LOK8S}/addons/cilium/values.merged.yaml"
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+}
+
 @test "cilium: a listed file of chart.yaml that is not there is unknown, never a pass" {
   _cilium_values kubeone <<'YAML'
 policyAuditMode: false

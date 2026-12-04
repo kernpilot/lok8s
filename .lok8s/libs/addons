@@ -957,6 +957,26 @@ addons::_merge_values() {
     | ((.. | select(kind == "scalar" and (tag | test("^!!lok8s-kept-")))) tag |= (tag | sub("^!!lok8s-kept-", ""))))' "$@"
 }
 
+# addons::_staged_name_in_use <addon_dir> [inline]
+# Prints the first name that addons::render writes into its copy of the
+# addon folder when it stacks and that the folder holds already, and
+# returns 0; returns 1 when the folder holds none (the Go twin:
+# addons.StagedNameInUse). The names are values.merged.yaml, then
+# values.inline.yaml when inline is not empty (the render has inline
+# values). A link counts, also when its target is gone.
+addons::_staged_name_in_use() {
+  local _name
+  local -a _names=(values.merged.yaml)
+  [[ -z "${2:-}" ]] || _names+=(values.inline.yaml)
+  for _name in "${_names[@]}"; do
+    if [[ -e "${1}/${_name}" || -L "${1}/${_name}" ]]; then
+      printf '%s\n' "${_name}"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # addons::_own_value_files <addon_dir> <kind> <provider>
 # Sets _ADDONS_OWN to lo's own value files of the addon that exist, in stack
 # order (the Go twin: addons.OwnValueFiles): values.yaml (the base) <
@@ -1149,20 +1169,14 @@ addons::render() {
     local -a _ADDONS_OWN=() _ADDONS_STACK=() value_files=()
     addons::_own_value_files "${addon_dir}" "${kind}" "${provider_name}"
     if [[ -n "${inline_values}" ]] || (( ${#_ADDONS_OWN[@]} > 0 )); then
-      # The copy below gets values.merged.yaml, and values.inline.yaml when
-      # there are inline values. A file of that name in the addon folder
-      # would be replaced in the copy without a word, so lo stops (the Go
-      # twin: addons.StagedNameInUse). A link counts, also when its target
-      # is gone.
-      local -a _staged_names=(values.merged.yaml)
-      [[ -z "${inline_values}" ]] || _staged_names+=(values.inline.yaml)
+      # A file in the addon folder with a name that the copy below gets
+      # would be replaced in the copy without a word, so lo stops
+      # (addons::_staged_name_in_use).
       local _staged_name
-      for _staged_name in "${_staged_names[@]}"; do
-        if [[ -e "${addon_dir}/${_staged_name}" || -L "${addon_dir}/${_staged_name}" ]]; then
-          error "addons::render: ${addon_dir} holds ${_staged_name}, and lo writes a file with this name in its copy of the folder. Rename the file"
-          return 1
-        fi
-      done
+      if _staged_name="$(addons::_staged_name_in_use "${addon_dir}" "${inline_values:+1}")"; then
+        error "addons::render: ${addon_dir} holds ${_staged_name}, and lo writes a file with this name in its copy of the folder. Rename the file"
+        return 1
+      fi
       # When lo stacks, the chart's own values (its valueFiles, then its
       # values: map) go under lo's files (addons::_value_stack): the copy
       # below breaks the relative paths of the valueFiles, and the

@@ -147,10 +147,15 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	// Effective values: the chart's own values < base < driver(kind) <
 	// provider < inline (later wins), the stack of addons.ValueStack that
 	// addons::render uses, but a pure deep merge (no kustomize/network). A
-	// stack that lo cannot read (a valueFiles entry that is not there) is
-	// the unknown below.
-	layers, stackErr := addons.ValueStack(cil.dir, addons.OwnValueFiles(cil.dir, kind, provider))
+	// stack that lo cannot read (a valueFiles entry that is not there), or
+	// that the render does not give khelm as the audit reads it
+	// (renderBranchError), is the unknown below.
+	own := addons.OwnValueFiles(cil.dir, kind, provider)
+	layers, stackErr := addons.ValueStack(cil.dir, own)
 	hasInline := cil.inlineInclude
+	if stackErr == nil {
+		stackErr = renderBranchError(cil.dir, len(own) > 0 || hasInline, hasInline, layers)
+	}
 	if stackErr == nil && len(layers) == 0 && !hasInline {
 		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
 			Detail:      "Could not read Cilium values under " + cil.dir + ".",
@@ -196,6 +201,40 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "pass",
 		Detail:      "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: " + enforceMode + ").",
 		Remediation: "No action — keep policyAuditMode off; add NetworkPolicies to restrict east-west traffic."})
+}
+
+// renderBranchError returns why the audit cannot read the values of the
+// chart addon in dir as its render gives them to khelm, or nil (bash: the
+// same checks in audit::check_cilium). layers is the value stack of dir
+// (addons.ValueStack). When lo stacks (stacks: own files or inline values),
+// the render refuses a folder that holds a name that it writes into its
+// copy (addons.StagedNameInUse). When nothing stacks, khelm renders
+// chart.yaml in place, and Helm reads the first document of each listed
+// file only, while the audit merges each document: a listed file with more
+// than one document is a form that the audit does not model.
+func renderBranchError(dir string, stacks, inline bool, layers []addons.ValueLayer) error {
+	if !fsutil.FileExists(filepath.Join(dir, "chart.yaml")) {
+		return nil
+	}
+	if stacks {
+		if name := addons.StagedNameInUse(dir, inline); name != "" {
+			return fmt.Errorf("%s holds %s, a name of the copy of the render", dir, name)
+		}
+		return nil
+	}
+	for _, l := range layers {
+		if l.File == "" {
+			continue
+		}
+		docs, err := yqsem.LoadDocs(l.File)
+		if err != nil {
+			return err
+		}
+		if len(docs) > 1 {
+			return fmt.Errorf("%s holds more than one YAML document", l.File)
+		}
+	}
+	return nil
 }
 
 // checkExposed — NodePort Services (reachable on every node), LoadBalancer

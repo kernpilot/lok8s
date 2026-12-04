@@ -323,11 +323,30 @@ audit::check_cilium() {
   # that lo cannot read (a valueFiles entry that is not there) is the unknown
   # below.
   local -a vfiles=() _ADDONS_OWN=() _ADDONS_STACK=()
-  local tmp_chart="" stack_ok=0
+  local tmp_chart="" stack_ok=0 vf ndocs
   addons::_own_value_files "${cil_dir}" "${kind}" "${provider}"
   if tmp_chart=$(mktemp) && addons::_value_stack "${cil_dir}" "${tmp_chart}" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}" 2>/dev/null; then
     stack_ok=1
     vfiles=("${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}")
+  fi
+  # A stack that the render does not give khelm as the audit reads it is the
+  # unknown below too (the Go twin: renderBranchError). When lo stacks (own
+  # files or inline values), the render refuses a folder that holds a name
+  # that it writes into its copy. When nothing stacks, khelm renders
+  # chart.yaml in place, and Helm reads the first document of each listed
+  # file only, while the audit merges each document: a listed file with more
+  # than one document is a form that the audit does not model.
+  local inline_flag=""
+  [[ -z "${cil_inline}" || "${cil_inline}" == "null" ]] || inline_flag=1
+  if (( stack_ok )) && [[ -f "${cil_dir}/chart.yaml" ]]; then
+    if [[ -n "${inline_flag}" ]] || (( ${#_ADDONS_OWN[@]} > 0 )); then
+      ! addons::_staged_name_in_use "${cil_dir}" "${inline_flag}" >/dev/null || stack_ok=0
+    else
+      for vf in "${vfiles[@]+"${vfiles[@]}"}"; do
+        ndocs="$(yq eval-all '[.] | length' "${vf}" 2>/dev/null)" || ndocs=""
+        [[ "${ndocs}" == 0 || "${ndocs}" == 1 ]] || { stack_ok=0; break; }
+      done
+    fi
   fi
   local tmp_inline=""
   if [[ -n "${cil_inline}" && "${cil_inline}" != "null" ]]; then

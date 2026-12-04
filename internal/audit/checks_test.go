@@ -303,6 +303,72 @@ func TestCheckCiliumChartListedFileMissingIsUnknown(t *testing.T) {
 	}
 }
 
+// A value that only the listed file of chart.yaml sets survives the own
+// files: a stack that drops the listed files when there are own files
+// passes here. The bats twin is "cilium: a value that only the listed file
+// of chart.yaml sets survives the own files" in tests/unit/audit_test.bats.
+func TestCheckCiliumChartListedValueSurvivesTheOwnFiles(t *testing.T) {
+	a := newFixtureAuditor(t)
+	ciliumAddon(t, a, map[string]string{"values.yaml": "policyAuditMode: false\n"})
+	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium-base.yaml"), "policyEnforcementMode: never\n")
+	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium", "chart.yaml"),
+		"name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\n")
+	setupDomain(t, a, "d.dev", "kind: Lo\n")
+	f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+	if f.Status != "fail" || !strings.Contains(f.Detail, "policyEnforcementMode: never") {
+		t.Errorf("%+v", f)
+	}
+}
+
+// The audit follows the branch of the render. When nothing stacks, khelm
+// renders chart.yaml in place and Helm reads the first document of a listed
+// file only: a listed file with more than one document is unknown. When lo
+// stacks (own files or inline values), the render merges each document,
+// and it refuses a folder that holds a name of its copy: values.merged.yaml,
+// and values.inline.yaml with inline values. The bats twin is "cilium: the
+// audit follows the branch of the render" in tests/unit/audit_test.bats.
+func TestCheckCiliumFollowsTheBranchOfTheRender(t *testing.T) {
+	const (
+		twoDocs    = "policyAuditMode: true\n---\npolicyAuditMode: false\n"
+		off        = "policyAuditMode: false\n"
+		plain      = "kind: Lo\n"
+		withInline = "kind: Lo\nspec:\n  bootstrap:\n    - cilium:\n        values:\n          other: 1\n"
+		pass       = "Cilium enforces NetworkPolicies (policyAuditMode: false"
+		unknown    = "Could not parse/merge"
+	)
+	for _, tc := range []struct {
+		name, spec, status, detail string
+		files                      map[string]string
+	}{
+		{"in place, a listed file with two documents", plain, "unknown", unknown,
+			map[string]string{"listed.yaml": twoDocs}},
+		{"stacked, a listed file with two documents", plain, "pass", pass,
+			map[string]string{"listed.yaml": twoDocs, "values.yaml": "other: 1\n"}},
+		{"own files and values.merged.yaml", plain, "unknown", unknown,
+			map[string]string{"listed.yaml": off, "values.yaml": "other: 1\n", "values.merged.yaml": "other: 2\n"}},
+		{"inline values and values.inline.yaml", withInline, "unknown", unknown,
+			map[string]string{"listed.yaml": off, "values.inline.yaml": "other: 2\n"}},
+		{"own files and values.inline.yaml without inline values", plain, "pass", pass,
+			map[string]string{"listed.yaml": off, "values.yaml": "other: 1\n", "values.inline.yaml": "other: 2\n"}},
+		{"in place and values.merged.yaml", plain, "pass", pass,
+			map[string]string{"listed.yaml": off, "values.merged.yaml": "other: 2\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newFixtureAuditor(t)
+			dir := filepath.Join(a.Paths.Lok8s, "addons", "cilium")
+			writeFileT(t, filepath.Join(dir, "chart.yaml"), "name: cilium\nvalueFiles:\n  - listed.yaml\n")
+			for name, content := range tc.files {
+				writeFileT(t, filepath.Join(dir, name), content)
+			}
+			setupDomain(t, a, "d.dev", tc.spec)
+			f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+			if f.Status != tc.status || !strings.HasPrefix(f.Detail, tc.detail) {
+				t.Errorf("%+v", f)
+			}
+		})
+	}
+}
+
 func TestCheckCiliumNoValuesAtAll(t *testing.T) {
 	a := newFixtureAuditor(t)
 	writeFileT(t, filepath.Join(a.Paths.Lok8s, "addons", "cilium", "chart.yaml"), "name: cilium\n")
