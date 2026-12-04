@@ -193,23 +193,32 @@ alloy:
         //
         // An Event gets the label probe_reason only when two conditions are
         // true: the reason that stage.logfmt decoded is exactly Unhealthy or
-        // ProbeWarning (a selector matches the whole value), and the line
-        // holds that reason as the kubelet writes it: " reason=Unhealthy "
-        // with no quote before it, and one space and a character that is
-        // not a space after it. A reason in quotes ("Unhealthy"), or with a
-        // space, a backslash or a control character, or in another case,
-        // gets no label. The two stage.match blocks after this one read
-        // only the label probe_reason, so they are exact opposites: each
-        // Event with the reason other gets the stage of the probe Events or
-        // the gate, and both drop all of the text of the message. The text
-        // " reason=Unhealthy " in a field before the reason (a name that a
-        // client wrote) can give the label to an Event whose decoded reason
-        // is a probe reason too: then its message goes as the message of a
-        // probe Event.
+        // ProbeWarning (a selector matches the whole value), and the line is
+        // the line that Alloy writes for an Event of the kubelet with that
+        // reason. Alloy writes each field before msg as key=value and one
+        // space, with no quotes and no escapes, and skips an empty field
+        // (internal/component/loki/source/kubernetes_events/
+        // event_controller.go of Alloy v1.22.0, lines 250 to 288). So the
+        // stage.regex reads all of the line: from its start, the fields
+        // before the reason in their order, each value with no space and no
+        // control character; then " reason=Unhealthy type=Warning" (or
+        // ProbeWarning), the count, and the msg in quotes up to the end of
+        // the line. Each other reason gets no label: a reason in quotes
+        // ("Unhealthy"), with a space, a backslash or a control character
+        // (Unhealthy x, or Unhealthy reason="Unhealthy"), or in another
+        // case. A probe reason with another type, or after a field with a
+        // space in its value, gets no label too. The one exception is a
+        // reason that holds the next fields of the writer (Unhealthy
+        // type=Warning) on an Event that has no type: Alloy writes the same
+        // line as for the exact reason. The two stage.match blocks after
+        // this one read only the label probe_reason, so they are exact
+        // opposites: each Event with the reason other gets the stage of the
+        // probe Events or the gate, and both drop all of the text of the
+        // message.
         stage.match {
           selector = "{reason=\"other\", event_reason=~\"Unhealthy|ProbeWarning\"}"
           stage.regex {
-            expression = `\A[^"]*? reason=(?P<probe_reason>Unhealthy|ProbeWarning) \S`
+            expression = `\Aname=[^\x00-\x20]+(?: kind=[^\x00-\x20]+)?(?: action=[^\x00-\x20]+)?(?: objectAPIversion=[^\x00-\x20]+)?(?: objectRV=[^\x00-\x20]+)?(?: eventRV=[^\x00-\x20]+)?(?: reportinginstance=[^\x00-\x20]+)?(?: reportingcontroller=[^\x00-\x20]+)?(?: sourcecomponent=[^\x00-\x20]+)?(?: sourcehost=[^\x00-\x20]+)? reason=(?P<probe_reason>Unhealthy|ProbeWarning) type=Warning(?: count=[0-9]+)? msg="(?:[^"\\]|\\.)*"\s*\z`
           }
           stage.labels {
             values = { "probe_reason" = "" }
@@ -245,25 +254,33 @@ alloy:
         // and any characters around the word: in a longer word
         // (db-password, client_secret, PGPASSWORD, sessionid, oauth2), in
         // escaped quotes (\"token\"), after a tab or a newline. A PEM
-        // private key thus goes too.
+        // private key thus goes too. The escapes \t, \n and \r can also
+        // stand between any two letters of a word: to<tab>ken and
+        // pass<newline>word go. Such an escape alone does not drop a
+        // message: the output of a mount of many lines keeps its text.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:password|passwd|passphrase|pwd|secret|token|bearer|authorization|credential|cookie|session|signature|oauth|api(?:[\W_]|\\[tnr])*key|access(?:[\W_]|\\[tnr])*key|private(?:[\W_]|\\[tnr])*key).*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?(?:p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*w(?:\\[tnr])*o(?:\\[tnr])*r(?:\\[tnr])*d|p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*w(?:\\[tnr])*d|p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*p(?:\\[tnr])*h(?:\\[tnr])*r(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*e|p(?:\\[tnr])*w(?:\\[tnr])*d|s(?:\\[tnr])*e(?:\\[tnr])*c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*t|t(?:\\[tnr])*o(?:\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*n|b(?:\\[tnr])*e(?:\\[tnr])*a(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*r|a(?:\\[tnr])*u(?:\\[tnr])*t(?:\\[tnr])*h(?:\\[tnr])*o(?:\\[tnr])*r(?:\\[tnr])*i(?:\\[tnr])*z(?:\\[tnr])*a(?:\\[tnr])*t(?:\\[tnr])*i(?:\\[tnr])*o(?:\\[tnr])*n|c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*d(?:\\[tnr])*e(?:\\[tnr])*n(?:\\[tnr])*t(?:\\[tnr])*i(?:\\[tnr])*a(?:\\[tnr])*l|c(?:\\[tnr])*o(?:\\[tnr])*o(?:\\[tnr])*k(?:\\[tnr])*i(?:\\[tnr])*e|s(?:\\[tnr])*e(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*i(?:\\[tnr])*o(?:\\[tnr])*n|s(?:\\[tnr])*i(?:\\[tnr])*g(?:\\[tnr])*n(?:\\[tnr])*a(?:\\[tnr])*t(?:\\[tnr])*u(?:\\[tnr])*r(?:\\[tnr])*e|o(?:\\[tnr])*a(?:\\[tnr])*u(?:\\[tnr])*t(?:\\[tnr])*h|a(?:\\[tnr])*p(?:\\[tnr])*i(?:[\W_]|\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*y|a(?:\\[tnr])*c(?:\\[tnr])*c(?:\\[tnr])*e(?:\\[tnr])*s(?:\\[tnr])*s(?:[\W_]|\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*y|p(?:\\[tnr])*r(?:\\[tnr])*i(?:\\[tnr])*v(?:\\[tnr])*a(?:\\[tnr])*t(?:\\[tnr])*e(?:[\W_]|\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*y).*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
         // All of a message with a key that holds a word of a credential,
         // and then "=" or ":": auth, token, secret, passw, pwd, cred,
         // apikey, api_key, bearer, session or sig (sig also finds
-        // signature). Any case. The key is a run of letters, digits, "_",
-        // "." and "-" (X-Auth-Token, db.auth), also in quotes as in JSON
-        // (\"auth\": or 'auth':). Spaces, or the escapes \t, \n and \r of
-        // the line, can stand before the "=" or the ":". So auth=<value>
-        // and "creds": <value> (JSON) go, also with a value that no other
-        // stage finds (a UUID). A word with no "=" or ":" after its key
-        // stays: "authentication failed for volume" keeps its text. The
-        // cost: a key such as Unauthorized:, signal:, or a host name with
-        // such a word before a port drops all of its message too.
+        // signature). Any case. The escapes \t, \n and \r can stand between
+        // any two letters of the word (au<tab>th=). After the word, the key
+        // goes on up to a space, a "=", a ":", a quote or a backslash: any
+        // other character can be in it (X-Auth-Token, db.auth,
+        // auth[primary], auth+value, auth-id). The key can be in quotes as
+        // in JSON (\"auth\": or 'auth':). Spaces, or the escapes \t, \n and
+        // \r of the line, can stand before the "=" or the ":". So
+        // auth=<value> and "creds": <value> (JSON) go, also with a value
+        // that no other stage finds (a UUID). A word with no "=" or ":"
+        // after its key stays: "authentication failed for volume" keeps its
+        // text. The cost: a key such as Unauthorized:, signal:, a URL with
+        // such a word in its host before the port (https://auth.example:443),
+        // or a path with such a word before a ":" (an image
+        // registry.example/sig-storage/app:v1) drops all of its message too.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:auth|token|secret|passw|pwd|cred|api_?key|bearer|session|sig)[A-Za-z0-9_.-]*(?:\\?["'])?(?:\s|\\[tnr])*[=:].*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?(?:a(?:\\[tnr])*u(?:\\[tnr])*t(?:\\[tnr])*h|t(?:\\[tnr])*o(?:\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*n|s(?:\\[tnr])*e(?:\\[tnr])*c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*t|p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*w|p(?:\\[tnr])*w(?:\\[tnr])*d|c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*d|a(?:\\[tnr])*p(?:\\[tnr])*i(?:\\[tnr])*(?:_(?:\\[tnr])*)?k(?:\\[tnr])*e(?:\\[tnr])*y|b(?:\\[tnr])*e(?:\\[tnr])*a(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*r|s(?:\\[tnr])*e(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*i(?:\\[tnr])*o(?:\\[tnr])*n|s(?:\\[tnr])*i(?:\\[tnr])*g)[^\s=:"'\\]*(?:\\?["'])?(?:\s|\\[tnr])*[=:].*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
         // All of a message that holds a character that is not printable

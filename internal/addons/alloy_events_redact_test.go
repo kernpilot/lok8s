@@ -20,17 +20,23 @@ package addons
 // of Alloy does: stage.replace, stage.regex, stage.logfmt, stage.labels,
 // stage.static_labels, stage.label_drop, stage.label_keep, and stage.match
 // with the stages in it. It refuses each other kind of stage: a stage that
-// the test does not run can change what Loki gets. An expression is a Go
-// regexp. A selector is a LogQL stream selector: a label that is not there
-// has the value "", and a regexp matches the whole value. stage.logfmt
-// decodes the line as the decoder of Alloy does (logfmtFields). A case is a
-// line in the logfmt form of loki.source.kubernetes_events: the fields
-// before msg have no quotes and no escapes (Alloy writes them with %s), and
-// the message is quoted (Go's %q): a quote, a backslash, a tab, a newline
-// and a character that does not print are escapes in it.
+// the test does not run can change what Loki gets. It also refuses each
+// attribute of a stage that it does not read (alloyStageAttributes: a
+// source makes a stage read an extracted value, not the line). It finds the
+// attributes with the comments and the strings masked, and reads each from
+// its own text, so the text of a comment does not count. An expression is
+// a Go regexp. A selector is a LogQL stream selector: a label that is not
+// there has the value "", and a regexp matches the whole value.
+// stage.logfmt decodes the line as the decoder of Alloy does
+// (logfmtFields). A case is a line in the logfmt form of
+// loki.source.kubernetes_events: the fields before msg have no quotes and
+// no escapes (Alloy writes them with %s), and the message is quoted (Go's
+// %q): a quote, a backslash, a tab, a newline and a character that does not
+// print are escapes in it.
 //
 // TestAlloyEventsStageOrder pins the list of the stages of each
 // loki.process block: a new, removed or moved stage fails it.
+// TestAlloyEventsStageAttributes adds a source and comments to a stage.
 
 import (
 	"fmt"
@@ -76,23 +82,49 @@ type labelMatcher struct {
 }
 
 var (
-	// stageExpression reads an expression that is a raw string (backticks).
-	stageExpression = regexp.MustCompile("expression\\s*=\\s*`([^`]*)`")
-	stageReplace    = regexp.MustCompile(`replace\s*=\s*"([^"]*)"`)
-	// stageSourceOrAction finds an attribute that the test does not run:
-	// the source of a stage (the test runs each stage on the line) and the
-	// action of a stage.match (the test runs the stages of a match).
-	stageSourceOrAction = regexp.MustCompile(`\b(?:source|action)\s*=`)
+	// Each of these reads one attribute from its own text (alloyBody), from
+	// its name to its end: an expression in a raw string (backticks), a
+	// replace text with no escape, a selector in quotes, a list of strings
+	// (the labels of a stage.label_drop or a stage.label_keep), and an
+	// object of pairs of strings (the mapping of a stage.logfmt, the values
+	// of a stage.labels or a stage.static_labels).
+	attrExpression = regexp.MustCompile(`\Aexpression\s*=\s*` + "`([^`]*)`" + `\s*\z`)
+	attrReplace    = regexp.MustCompile(`\Areplace\s*=\s*"([^"\\]*)"\s*\z`)
+	attrSelector   = regexp.MustCompile(`\Aselector\s*=\s*("(?:[^"\\]|\\.)*")\s*\z`)
+	attrList       = regexp.MustCompile(`\Avalues\s*=\s*\[((?:\s*"[^"\\]*"\s*,?)*)\s*\]\s*\z`)
+	attrObject     = regexp.MustCompile(`\A(?:mapping|values)\s*=\s*\{((?:\s*"[^"\\]*"\s*=\s*"[^"\\]*"\s*,?)*)\s*\}\s*\z`)
 	// alloyPair reads a pair "key" = "value" of an object of the config.
 	alloyPair = regexp.MustCompile(`"([^"]*)"\s*=\s*"([^"]*)"`)
 	// selectorMatcher reads the first matcher of a selector, and the comma
 	// after it.
 	selectorMatcher = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*")\s*(?:,|$)`)
-	// labelList reads the list of a stage.label_drop or a
-	// stage.label_keep, and labelName each name in it.
-	labelList = regexp.MustCompile(`\bvalues\s*=\s*\[([^\]]*)\]`)
+	// labelName reads each name of a list of labels.
 	labelName = regexp.MustCompile(`"([^"]*)"`)
+	// alloyAttrHead reads the name of an attribute and its "=" at the
+	// start of masked text. The "=" of "==" does not count.
+	alloyAttrHead = regexp.MustCompile(`\A([A-Za-z_][A-Za-z0-9_]*)\s*=(?:[^=]|\z)`)
+	// alloyBlockHead reads the head of a block at the start of masked
+	// text: a name of words with dots, a label in quotes or none, and the
+	// opening brace.
+	alloyBlockHead = regexp.MustCompile(`\A([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*(?:"[^"\n]*"\s*)?\{`)
 )
+
+// alloyStageAttributes are the attributes that the run of the stages
+// reads, for each kind of stage that it runs. Alloy knows more attributes
+// (source, action, drop_counter_reason, pipeline_name). A stage with an
+// attribute that is not on this list fails the run, because the run cannot
+// tell what Alloy does with it: a source makes a stage read an extracted
+// value, not the line.
+var alloyStageAttributes = map[string][]string{
+	"replace":       {"expression", "replace"},
+	"regex":         {"expression"},
+	"logfmt":        {"mapping"},
+	"labels":        {"values"},
+	"static_labels": {"values"},
+	"match":         {"selector"},
+	"label_drop":    {"values"},
+	"label_keep":    {"values"},
+}
 
 // alloyStages returns the stages of the block of the Alloy config text that
 // starts with head, in their order.
@@ -124,12 +156,13 @@ func stagesIn(t *testing.T, text string, heads []alloyHead, p int) []alloyStage 
 			t.Fatalf("a block %s among the stages of a loki.process: the test runs stages only", h.kind)
 		}
 		s := alloyStage{kind: kind, text: text[h.start : h.end+1]}
-		if stageSourceOrAction.MatchString(alloyOwnAttributes(s.text)) {
-			t.Fatalf("stage.%s has a source or an action: the test does not run it\n%s", kind, s.text)
+		attrs, problems := alloyStageAttrs(kind, s.text)
+		if len(problems) != 0 {
+			t.Fatalf("the test cannot run this stage.%s:\n%s\n%s", kind, strings.Join(problems, "\n"), s.text)
 		}
 		switch kind {
 		case "replace", "regex":
-			e := stageExpression.FindStringSubmatch(s.text)
+			e := attrExpression.FindStringSubmatch(attrs["expression"])
 			if e == nil {
 				t.Fatalf("a stage.%s with no raw-string expression:\n%s", kind, s.text)
 			}
@@ -139,47 +172,172 @@ func stagesIn(t *testing.T, text string, heads []alloyHead, p int) []alloyStage 
 			}
 			s.expr = re
 			if kind == "replace" {
-				r := stageReplace.FindStringSubmatch(s.text)
+				r := attrReplace.FindStringSubmatch(attrs["replace"])
 				if r == nil {
-					t.Fatalf("a stage.replace with no replace:\n%s", s.text)
+					t.Fatalf("a stage.replace with no replace text:\n%s", s.text)
 				}
 				s.repl = r[1]
 			}
 		case "logfmt", "labels", "static_labels":
-			for _, m := range alloyPair.FindAllStringSubmatch(s.text, -1) {
+			name := "values"
+			if kind == "logfmt" {
+				name = "mapping"
+			}
+			o := attrObject.FindStringSubmatch(attrs[name])
+			if o == nil {
+				t.Fatalf("a stage.%s with no %s of pairs of strings:\n%s", kind, name, s.text)
+			}
+			for _, m := range alloyPair.FindAllStringSubmatch(o[1], -1) {
 				s.pairs = append(s.pairs, [2]string{m[1], m[2]})
 			}
 		case "match":
-			ms, err := parseSelector(matchSelector(s.text))
+			q := attrSelector.FindStringSubmatch(attrs["selector"])
+			if q == nil {
+				t.Fatalf("a stage.match with no selector in quotes:\n%s", s.text)
+			}
+			sel, err := strconv.Unquote(q[1])
+			if err != nil {
+				t.Fatalf("the selector %s: %v", q[1], err)
+			}
+			ms, err := parseSelector(sel)
 			if err != nil {
 				t.Fatal(err)
 			}
 			s.matchers, s.stages = ms, stagesIn(t, text, heads, i)
 		case "label_drop", "label_keep":
-			l := labelList.FindStringSubmatch(s.text)
+			l := attrList.FindStringSubmatch(attrs["values"])
 			if l == nil {
 				t.Fatalf("a stage.%s with no list of labels:\n%s", kind, s.text)
 			}
 			for _, m := range labelName.FindAllStringSubmatch(l[1], -1) {
 				s.names = append(s.names, m[1])
 			}
-		default:
-			t.Fatalf("stage.%s: the test does not run this kind of stage, so it cannot tell what Loki gets", kind)
 		}
 		out = append(out, s)
 	}
 	return out
 }
 
-// alloyOwnAttributes returns the text of a stage block after its head and
-// up to the first stage in it (a stage.match holds stages): the attributes
-// of the block itself.
-func alloyOwnAttributes(block string) string {
-	body := block[strings.Index(block, "{")+1:]
-	if before, _, ok := strings.Cut(body, "stage."); ok {
-		return before
+// alloyItem is an attribute or a block in the body of an Alloy block. name
+// is the name of the attribute, or the kind of the block. text is the text
+// of the item with each comment masked (alloyCode), from its name up to
+// the next item or the closing brace of the body.
+type alloyItem struct {
+	name, text string
+	block      bool
+}
+
+// alloyBody returns the attributes and the blocks in the body of the Alloy
+// block (from its head to its closing brace), in their order, and the
+// problems of the body. It finds them in the mask of the block
+// (alloyMask), so a name, an "=" or a brace in a comment or in a string
+// does not count. A problem is text that is not in an item (before the
+// first item, or after a block), and a bracket that closes nothing.
+func alloyBody(block string) ([]alloyItem, []string) {
+	m, code := alloyMask(block), alloyCode(block)
+	open, end := strings.IndexByte(m, '{'), strings.LastIndexByte(m, '}')
+	if open < 0 || end < open {
+		return nil, []string{"the block has no body in braces"}
 	}
-	return body
+	var (
+		items    []alloyItem
+		starts   []int
+		problems []string
+		depth    int
+		// inBlock is true while the body of a block of the body is open.
+		inBlock bool
+		// free is true at depth 0 out of the value of an attribute: there,
+		// only a new item can start.
+		free = true
+	)
+	word := func(c byte) bool {
+		return c == '_' || c == '.' || '0' <= c && c <= '9' || 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z'
+	}
+	for i := open + 1; i < end; i++ {
+		c := m[i]
+		if depth == 0 && !word(m[i-1]) {
+			if a := alloyAttrHead.FindStringSubmatchIndex(m[i:end]); a != nil {
+				items, starts, free = append(items, alloyItem{name: m[i : i+a[3]]}), append(starts, i), false
+				i += a[3] - 1
+				continue
+			}
+			if b := alloyBlockHead.FindStringSubmatchIndex(m[i:end]); b != nil {
+				items, starts = append(items, alloyItem{name: m[i : i+b[3]], block: true}), append(starts, i)
+				depth, inBlock, free = 1, true, false
+				i += b[1] - 1
+				continue
+			}
+		}
+		switch c {
+		case '{', '[', '(':
+			depth++
+		case '}', ']', ')':
+			if depth == 0 {
+				problems = append(problems, fmt.Sprintf("a %q at offset %d closes nothing", c, i))
+				continue
+			}
+			depth--
+			if depth == 0 && inBlock {
+				inBlock, free = false, true
+				continue
+			}
+		}
+		if free && c > ' ' {
+			problems = append(problems, fmt.Sprintf("text that is not an attribute or a block at offset %d: %q", i, strings.TrimSpace(m[i:min(i+20, end)])))
+			free = false
+		}
+	}
+	for k := range items {
+		next := end
+		if k+1 < len(starts) {
+			next = starts[k+1]
+		}
+		items[k].text = code[starts[k]:next]
+	}
+	return items, problems
+}
+
+// alloyStageAttrs returns the text of each attribute of the stage block of
+// the kind (the name after "stage."), and the problems of the stage: a kind
+// that the run does not run, an attribute that the run does not read, an
+// attribute twice, a block in a stage that is not a stage.match, and the
+// problems of alloyBody.
+func alloyStageAttrs(kind, block string) (map[string]string, []string) {
+	allowed, ok := alloyStageAttributes[kind]
+	if !ok {
+		return nil, []string{fmt.Sprintf("stage.%s: the test does not run this kind of stage, so it cannot tell what Loki gets", kind)}
+	}
+	items, problems := alloyBody(block)
+	attrs := map[string]string{}
+	for _, it := range items {
+		_, twice := attrs[it.name]
+		switch {
+		case it.block && kind != "match":
+			problems = append(problems, fmt.Sprintf("stage.%s holds a block %s", kind, it.name))
+		case it.block:
+		case !slices.Contains(allowed, it.name):
+			problems = append(problems, fmt.Sprintf("stage.%s has the attribute %s: the test does not run it", kind, it.name))
+		case twice:
+			problems = append(problems, fmt.Sprintf("stage.%s has the attribute %s twice", kind, it.name))
+		default:
+			attrs[it.name] = it.text
+		}
+	}
+	return attrs, problems
+}
+
+// alloyAttrTexts returns the text of each attribute of the block (the
+// first one of each name), with no check: the list of the stages reads the
+// selector and the mark with it.
+func alloyAttrTexts(block string) map[string]string {
+	items, _ := alloyBody(block)
+	attrs := map[string]string{}
+	for _, it := range items {
+		if _, seen := attrs[it.name]; !it.block && !seen {
+			attrs[it.name] = it.text
+		}
+	}
+	return attrs
 }
 
 // parseSelector reads a LogQL stream selector: matchers in braces, with no
@@ -599,6 +757,16 @@ const (
 // kind of the probe, and the allow-list keeps that text.
 var probeReasons = []string{"Unhealthy", "ProbeWarning"}
 
+// credentialKeyWords are the words of the stage of the credential key words
+// (api key, access key and private key with no character between the two
+// words), and credentialKeyParts the words of the stage of the keys with a
+// word of a credential. The comments of the two stages in values.yaml name
+// the same words.
+var (
+	credentialKeyWords = []string{"password", "passwd", "passphrase", "pwd", "secret", "token", "bearer", "authorization", "credential", "cookie", "session", "signature", "oauth", "apikey", "accesskey", "privatekey"}
+	credentialKeyParts = []string{"auth", "token", "secret", "passw", "pwd", "cred", "apikey", "api_key", "bearer", "session", "sig"}
+)
+
 // The cases build the lines of a PEM block and the parts of a token from
 // pieces, so that a secret scanner does not read their fake values as real
 // ones. bigMessage is about 9 KiB: its value is at the start, and its key
@@ -814,8 +982,43 @@ var alloyRedactCases = []struct {
 	{"a key in single quotes with a tab before the colon", "FailedMount",
 		"Error: bad config {'db_auth'\t: 'Sq95xyz'}",
 		credentialMark, "Sq95xyz"},
+	// The key goes on after the word up to a space, "=", ":", a quote or a
+	// backslash. Only the stage of the keys finds these keys: no key word
+	// is in them (X-Auth-Token holds the key word token).
+	{"a key with brackets after auth", "FailedMount",
+		"mount rejected auth[primary]=Short7",
+		credentialMark, "Short7"},
+	{"a key with a plus after auth", "FailedMount",
+		"mount rejected auth+value=Short7",
+		credentialMark, "Short7"},
+	{"a key auth-id", "FailedMount",
+		"mount rejected auth-id=Short7",
+		credentialMark, "Short7"},
+	// A tab, a newline or a carriage return of the message between two
+	// letters of a word: the line holds \t, \n or \r there (\x09 is a tab,
+	// \x0a a newline). The two stages of the credentials find such a word.
+	{"a tab in the word token, and =", "FailedMount",
+		"mount rejected to\x09ken=Short7",
+		credentialMark, "Short7"},
+	{"a newline in the word password, and a colon", "FailedMount",
+		"Error: config: pass\x0aword: x",
+		credentialMark, ""},
+	// Only the stage of the keys finds this word (auth), and only the stage
+	// of the key words finds a word with no "=" or ":" after it.
+	{"a tab in the word auth, and =", "FailedMount",
+		"mount rejected au\x09th=Short7",
+		credentialMark, "Short7"},
+	{"a tab in the word token, with no = or :", "FailedMount",
+		"mount rejected to\x09ken Short7",
+		credentialMark, "Short7"},
 	{"the word Unauthorized and a colon (the cost)", "FailedCreatePodSandBox",
 		"Error creating: Unauthorized: the request has no valid identity",
+		credentialMark, ""},
+	{"a URL with a key word in its host before the port (the cost)", "FailedMount",
+		`Get "https://auth.example:443/healthz": dial tcp: i/o timeout`,
+		credentialMark, ""},
+	{"a path with a key word before a colon (the cost)", "FailedCreatePodSandBox",
+		`Failed to create pod sandbox: failed to pull image "registry.example/sig-storage/pause:v1": not found`,
 		credentialMark, ""},
 	// logfmt writes a tab, a newline and a carriage return as \t, \n and
 	// \r: two characters, the second a letter.
@@ -966,6 +1169,11 @@ var alloyRedactCases = []struct {
 		`Get "https://[fd00::1]:6443/healthz": context deadline exceeded`, "", ""},
 	{"a message of three lines with no key word", "FailedKillPod",
 		"Back-off restarting failed container app in pod web-0\nexit code 1\nlast state: Terminated", "", ""},
+	// The escapes \n of the lines of the output stand between two letters:
+	// with no key word, the message keeps its text.
+	{"the output of a mount of many lines with no key word", "FailedMount",
+		"MountVolume.SetUp failed for volume \"data\" : mount failed: exit status 32\x0aMounting command: mount\x0aMounting arguments: -t nfs nfs.example:/export /mnt/data\x0aOutput: mount.nfs: Connection timed out",
+		"", ""},
 	// A short value after a word that is not a key word stays in a kept
 	// message: the allow-list is the only layer for it.
 	{"a short value after a word that is not a key word", "FailedMount",
@@ -1018,12 +1226,31 @@ var alloyGateCases = []struct {
 		`reason=Unhealthy msg="Txt86"`, allowMark, "Txt86"},
 	// A probe Event keeps the kind of the probe only when stage.logfmt
 	// decodes the reason as exactly Unhealthy or ProbeWarning, and the line
-	// holds the reason as the kubelet writes it. Alloy writes the reason with
-	// %s, so a reason that a client wrote with quotes, a space, a backslash or
-	// a control character is in the line as it is: such an Event gets the
-	// mark of the gate. \ is a backslash.
+	// is all as Alloy writes it for that reason: the fields before the
+	// reason (no space in a value), "reason=Unhealthy type=Warning", the
+	// count and the msg up to the end of the line. Alloy writes the reason
+	// with %s, so a reason that a client wrote with quotes, a space, a
+	// backslash or a control character is in the line as it is: such an
+	// Event gets the mark of the gate. \x5c is a backslash. A reason that
+	// holds the next fields of the writer ("Unhealthy type=Warning") on an
+	// Event with no type of its own gives the line of the first case: the
+	// one reason with a space that gets the mark of the probe Events.
 	{"a probe Event", "Pod", "Warning", "Unhealthy",
 		probeMsg, "Liveness probe <message dropped>", probeLeak},
+	{"a probe reason, a space and a word", "Pod", "Warning", "Unhealthy x",
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason, a space and a second reason in quotes", "Pod", "Warning", `Unhealthy reason="Unhealthy"`,
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason, a space and a control character", "Pod", "Warning", "Unhealthy \x01",
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason and the next field of the writer", "Pod", "Warning", "Unhealthy type=Warning",
+		probeMsg, allowMark, probeLeak},
+	{"a reason that ends with a probe reason", "Pod", "Warning", "x reason=Unhealthy",
+		probeMsg, allowMark, probeLeak},
+	{"a reason in quotes and then a probe reason", "Pod", "Warning", `"x" reason=Unhealthy`,
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason as a Normal Event", "Pod", "Normal", "Unhealthy",
+		probeMsg, allowMark, probeLeak},
 	{"a probe reason in quotes", "Pod", "Warning", `"Unhealthy"`,
 		probeMsg, allowMark, probeLeak},
 	{"a probe reason in quotes, ProbeWarning", "Pod", "Warning", `"ProbeWarning"`,
@@ -1041,9 +1268,10 @@ var alloyGateCases = []struct {
 	{"a probe reason and a tab", "Pod", "Warning", "Unhealthy\x09",
 		probeMsg, allowMark, probeLeak},
 	// The decoder takes the last pair of a key: a type that holds a second
-	// reason sets the decoded reason. Its message goes all the same.
+	// reason sets the decoded reason. The line is not the line of a probe
+	// Event, so the message gets the mark of the gate.
 	{"a second reason Unhealthy in the type", "Pod", "Warning reason=Unhealthy", offListReason,
-		probeMsg, "Liveness probe <message dropped>", probeLeak},
+		probeMsg, allowMark, probeLeak},
 	{"a second reason in quotes in the type", "Pod", `Warning reason="Unhealthy"`, offListReason,
 		probeMsg, allowMark, probeLeak},
 	// The stage.regex reads the reason only up to the first quote of the
@@ -1060,8 +1288,20 @@ var alloyGateCases = []struct {
 // must get, and the value that must not reach Loki ("": none).
 type redactLine struct{ name, line, want, leak string }
 
+// alloyLineCases are cases whose line eventLine can build, but whose want
+// it cannot: the reason holds a field msg in quotes. The stage that drops a
+// message then drops all of the line after the first msg=". The line is not
+// the line of a probe Event, so it gets the mark of the gate.
+var alloyLineCases = []redactLine{
+	{"a probe reason, the type and a message of its own",
+		eventLine("Pod", "Warning", `Unhealthy type=Warning msg="x"`, probeMsg),
+		`name=web-0 kind=Pod objectAPIversion=v1 objectRV=100 eventRV=200 reportingcontroller=kubelet sourcecomponent=kubelet sourcehost=node-1 reason=Unhealthy type=Warning msg="` + allowMark + `"`,
+		probeLeak},
+}
+
 // redactLines returns the lines of alloyRedactCases, of each such case (but
-// a probe case) with the reason offListReason, and of alloyGateCases.
+// a probe case) with the reason offListReason, of alloyGateCases and of
+// alloyLineCases.
 func redactLines() []redactLine {
 	var out []redactLine
 	for _, c := range alloyRedactCases {
@@ -1082,7 +1322,7 @@ func redactLines() []redactLine {
 		}
 		out = append(out, redactLine{c.name, eventLine(c.kind, c.typ, c.reason, c.msg), eventLine(c.kind, c.typ, c.reason, want), c.leak})
 	}
-	return out
+	return append(out, alloyLineCases...)
 }
 
 func TestAlloyEventsRedact(t *testing.T) {
@@ -1157,6 +1397,43 @@ func TestAlloyEventsRedact(t *testing.T) {
 			}
 			if leaks == 0 {
 				t.Errorf("stage.replace %d (%s): no case leaks without it, so no case tests it", i+1, s.expr)
+			}
+		}
+	})
+
+	// A tab, a newline or a carriage return of the message between two
+	// letters of a word: the line holds the escape \t, \n or \r there. Each
+	// of the two stages of the credentials must find each word with such an
+	// escape at each place in it, alone: the run skips the other stage.
+	t.Run("an escape between two letters of a word of a credential", func(t *testing.T) {
+		var cred []int
+		for i, s := range replaces {
+			if s.repl == credentialMark {
+				cred = append(cred, i)
+			}
+		}
+		if len(cred) != 2 {
+			t.Fatalf("want two stage.replace with the mark %q (the key words, then the keys), got %d", credentialMark, len(cred))
+		}
+		want := eventLogLine("FailedMount", credentialMark)
+		for _, c := range []struct {
+			name        string
+			stage, skip int
+			words       []string
+			after       string
+		}{
+			{"the stage of the key words", cred[0], cred[1], credentialKeyWords, " Gap5xyz"},
+			{"the stage of the keys", cred[1], cred[0], credentialKeyParts, "=Gap5xyz"},
+		} {
+			for _, w := range c.words {
+				for i := 1; i < len(w); i++ {
+					for _, e := range []string{"\x09", "\x0a", "\x0d"} {
+						line := eventLogLine("FailedMount", "Error: config "+w[:i]+e+w[i:]+c.after)
+						if got := redactEventLine(stages, alloyMutant{stage: c.skip}, line); got != want {
+							t.Errorf("%s does not find %q with %q after its letter %d:\n got: %s\nwant: %s", c.name, w, e, i, got, want)
+						}
+					}
+				}
 			}
 		}
 	})
@@ -1245,7 +1522,9 @@ const (
 // alloyStageList returns each block in the block of the Alloy config text
 // that starts with head, in their order: its kind, with two spaces before
 // it for each block that holds it in the block of head, and then the
-// selector of a stage.match or the mark of a stage.replace.
+// selector of a stage.match or the mark of a stage.replace. It reads the
+// selector and the mark from their attributes (alloyBody), so the text of
+// a comment does not count.
 func alloyStageList(t *testing.T, text, head string) []string {
 	t.Helper()
 	block := alloyBlock(text, head)
@@ -1256,11 +1535,16 @@ func alloyStageList(t *testing.T, text, head string) []string {
 	var out []string
 	for _, h := range heads[1:] {
 		s := strings.Repeat("  ", h.depth-1) + h.kind
-		switch b := block[h.start : h.end+1]; h.kind {
+		attrs := alloyAttrTexts(block[h.start : h.end+1])
+		switch h.kind {
 		case "stage.match":
-			s += " " + matchSelector(b)
+			if q := attrSelector.FindStringSubmatch(attrs["selector"]); q != nil {
+				if sel, err := strconv.Unquote(q[1]); err == nil {
+					s += " " + sel
+				}
+			}
 		case "stage.replace":
-			if r := stageReplace.FindStringSubmatch(b); r != nil {
+			if r := attrReplace.FindStringSubmatch(attrs["replace"]); r != nil {
 				s += " " + r[1]
 			}
 		}
@@ -1346,6 +1630,57 @@ func TestAlloyEventsStageMutants(t *testing.T) {
 		}
 		if got := redactEventLine(alloyStages(t, mutated, head), noMutant, line); !strings.Contains(got, offListLeak) {
 			t.Errorf("mutant %q: the run of the stages still drops the message, but Alloy lets it through:\n%s", m.name, got)
+		}
+	}
+}
+
+// TestAlloyEventsStageAttributes changes the attributes of the stage.replace
+// of the gate as a mutant of values.yaml can. In real Alloy, a source makes
+// that stage read the extracted reason, not the line: the gate then does
+// not change the message of an Event that is not on the allow-list, and the
+// message reaches Loki. The run of the stages does not read a source, so it
+// must refuse the stage, also when a comment before the source holds the
+// text "stage.". The text of a comment must not count as an attribute, and
+// must not change the expression that the run reads.
+func TestAlloyEventsStageAttributes(t *testing.T) {
+	t.Parallel()
+	events := alloyBlock(alloyEventsConfig(t), `loki.process "events" {`)
+	const head = "stage.replace {"
+	gate := ""
+	for _, m := range alloyBlocks(events, "stage.match {") {
+		if matchSelector(m.text) == alloyGate {
+			gate = alloyBlock(m.text, head)
+		}
+	}
+	attrs, problems := alloyStageAttrs("replace", gate)
+	if gate == "" || len(problems) != 0 {
+		t.Fatalf("no stage.replace in the stage.match %s that the run reads: %v\n%s", alloyGate, problems, gate)
+	}
+	for _, m := range []struct {
+		name, insert string
+		refused      bool
+	}{
+		{"a source after a line comment with the text stage.",
+			"\n  // stage.replace reads an extracted field\n  source = \"reason\"", true},
+		{"a source after a block comment with the text stage.",
+			"\n  /* stage.x */\n  source = \"reason\"", true},
+		{"a source", "\n  source = \"reason\"", true},
+		{"a source on the line of a block comment", "\n  /* stage.x */ source = \"reason\"", true},
+		{"an action", "\n  action = \"drop\"", true},
+		{"a second expression", "\n  expression = `x`", true},
+		{"a block in the stage", "\n  stage.labels {\n    values = { \"reason\" = \"\" }\n  }", true},
+		{"a source in a line comment", "\n  // source = \"reason\"", false},
+		{"a source and an expression in a block comment", "\n  /* source = \"reason\"\n  expression = `x` */", false},
+	} {
+		mutated := strings.Replace(gate, head, head+m.insert, 1)
+		got, problems := alloyStageAttrs("replace", mutated)
+		switch {
+		case m.refused && len(problems) == 0:
+			t.Errorf("mutant %q: the run of the stages accepts the stage:\n%s", m.name, mutated)
+		case !m.refused && len(problems) != 0:
+			t.Errorf("%q: the run of the stages refuses the stage: %v\n%s", m.name, problems, mutated)
+		case !m.refused && strings.TrimSpace(got["expression"]) != strings.TrimSpace(attrs["expression"]):
+			t.Errorf("%q: the run reads the expression %q, want %q", m.name, got["expression"], attrs["expression"])
 		}
 	}
 }

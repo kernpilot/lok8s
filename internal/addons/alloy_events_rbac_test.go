@@ -542,10 +542,27 @@ func alloyBlocks(text, head string) []alloyBlockAt {
 // offset in text. A string is in double quotes (with backslash escapes) or
 // in backticks (raw). A comment starts with "//" or is in "/*" and "*/".
 func alloyMask(text string) string {
+	return alloyBlank(text, true)
+}
+
+// alloyCode returns text with each comment changed into spaces, as
+// alloyMask does, but the content of each string stays.
+func alloyCode(text string) string {
+	return alloyBlank(text, false)
+}
+
+// alloyBlank changes each comment of text into spaces, and the content of
+// each string too when strs is true.
+func alloyBlank(text string, strs bool) string {
 	b := []byte(text)
 	blank := func(i int) {
 		if b[i] != '\n' {
 			b[i] = ' '
+		}
+	}
+	str := func(i int) {
+		if strs {
+			blank(i)
 		}
 	}
 	for i := 0; i < len(b); i++ {
@@ -553,14 +570,14 @@ func alloyMask(text string) string {
 		case b[i] == '"':
 			for i++; i < len(b) && b[i] != '"'; i++ {
 				if b[i] == '\\' && i+1 < len(b) {
-					blank(i)
+					str(i)
 					i++
 				}
-				blank(i)
+				str(i)
 			}
 		case b[i] == '`':
 			for i++; i < len(b) && b[i] != '`'; i++ {
-				blank(i)
+				str(i)
 			}
 		case b[i] == '/' && i+1 < len(b) && b[i+1] == '/':
 			for ; i < len(b) && b[i] != '\n'; i++ {
