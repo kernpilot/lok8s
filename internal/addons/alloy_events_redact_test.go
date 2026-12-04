@@ -778,6 +778,11 @@ var alloyRedactCases = []struct {
 	{"a short value after oauth", "FailedMount",
 		"Error: mount: oauth=Demo48 was rejected",
 		credentialMark, "Demo48"},
+	// The stage of the keys below also finds oauth=: this case has no "="
+	// or ":" after the word.
+	{"a short value after oauth and a space", "FailedMount",
+		"Error: mount: oauth Oa97xyz was rejected",
+		credentialMark, "Oa97xyz"},
 	// A key that holds a word of a credential (auth, token, secret, passw,
 	// pwd, cred, apikey, api_key, bearer, session, sig), and then "=" or
 	// ":": all of the message goes, also with a value that no other stage
@@ -1041,6 +1046,14 @@ var alloyGateCases = []struct {
 		probeMsg, "Liveness probe <message dropped>", probeLeak},
 	{"a second reason in quotes in the type", "Pod", `Warning reason="Unhealthy"`, offListReason,
 		probeMsg, allowMark, probeLeak},
+	// The stage.regex reads the reason only up to the first quote of the
+	// line, so the text of a reason in the message does not count.
+	{"a probe reason in quotes, and the text of a probe reason in the message", "Pod", "Warning", `"Unhealthy"`,
+		"Liveness probe failed: x reason=Unhealthy y --pin Pin98x", allowMark, "Pin98x"},
+	// The label needs the decoded reason too: the text of a probe reason in
+	// a field before the reason does not count.
+	{"the text of a probe reason in the kind, before an off-list reason", "Pod reason=Unhealthy", "Warning", offListReason,
+		probeMsg, allowMark, probeLeak},
 }
 
 // redactLine is a line of a case: its name, the line, the line that Loki
@@ -1166,63 +1179,74 @@ func TestAlloyEventsRedact(t *testing.T) {
 	})
 }
 
-// alloyEventsStageKinds is the list of the stages of loki.process "events"
-// in their order. Two spaces stand before a stage in a stage.match.
-var alloyEventsStageKinds = []string{
+// alloyEventsStages is the list of the stages of loki.process "events" in
+// their order (alloyStageList). Two stages of the same kind with the same
+// selector or mark can change places and keep the list: the cases of
+// TestAlloyEventsRedact read their effect.
+var alloyEventsStages = []string{
 	// Layer 1: the label reason as the counters set it.
 	"stage.logfmt",
 	"stage.labels",
 	"stage.static_labels",
-	"stage.match", "  stage.labels",
-	"stage.match", "  stage.labels",
-	"stage.match", "  stage.labels",
-	"stage.match", "  stage.labels",
+	"stage.match " + alloyCounterReasons[0], "  stage.labels",
+	"stage.match " + alloyCounterReasons[1], "  stage.labels",
+	"stage.match " + alloyCounterReasons[2], "  stage.labels",
+	"stage.match " + alloyCounterReasons[3], "  stage.labels",
 	// The label probe_reason, the stage of the probe Events and the gate.
-	"stage.match", "  stage.regex", "  stage.labels",
-	"stage.match", "  stage.replace",
-	"stage.match", "  stage.replace",
+	"stage.match " + alloyProbeLabel, "  stage.regex", "  stage.labels",
+	"stage.match " + alloyProbe, "  stage.replace <message dropped>",
+	"stage.match " + alloyGate, "  stage.replace " + allowMark,
 	// Layer 2: the key words, the keys with a word of a credential, the
 	// characters that are not ASCII, the escapes and encodings, the JSON
 	// Web Token, the user info, the authority and the long value after a
 	// key word.
-	"stage.replace",
-	"stage.replace",
-	"stage.replace",
-	"stage.replace",
-	"stage.replace",
-	"stage.replace",
-	"stage.replace",
-	"stage.replace",
+	"stage.replace " + credentialMark,
+	"stage.replace " + credentialMark,
+	"stage.replace " + escapeMark,
+	"stage.replace " + escapeMark,
+	"stage.replace <redacted>",
+	"stage.replace <redacted>",
+	"stage.replace <redacted>",
+	"stage.replace <redacted>",
 	// The long tokens.
 	"stage.regex",
 	"stage.labels",
-	"stage.match", "  stage.replace",
+	"stage.match " + alloyTokenGate, "  stage.replace " + tokenMark,
 	// The type other, and the labels that go to Loki.
-	"stage.match", "  stage.static_labels",
+	"stage.match " + alloyTypeBound, "  stage.static_labels",
 	"stage.label_keep",
 }
 
-// alloyCountersStageKinds is the list of the stages of loki.process
-// "counters" in their order.
-var alloyCountersStageKinds = []string{
+// alloyCountersStages is the list of the stages of loki.process "counters"
+// in their order (alloyStageList).
+var alloyCountersStages = []string{
 	"stage.drop",
 	"stage.logfmt",
 	"stage.labels",
 	"stage.static_labels",
-	"stage.match", "  stage.labels",
-	"stage.match", "  stage.labels",
-	"stage.match", "  stage.labels",
-	"stage.match", "  stage.labels",
-	"stage.match", "  stage.static_labels",
-	"stage.match", "  stage.static_labels",
+	"stage.match " + alloyCounterReasons[0], "  stage.labels",
+	"stage.match " + alloyCounterReasons[1], "  stage.labels",
+	"stage.match " + alloyCounterReasons[2], "  stage.labels",
+	"stage.match " + alloyCounterReasons[3], "  stage.labels",
+	"stage.match " + alloyTypeBound, "  stage.static_labels",
+	"stage.match " + alloyClusterNamespace, "  stage.static_labels",
 	"stage.label_drop",
 	"stage.metrics", "  metric.counter",
 }
 
-// alloyStageKinds returns the kind of each block in the block of the Alloy
-// config text that starts with head, in their order. Two spaces stand
-// before the kind for each block that holds it in the block of head.
-func alloyStageKinds(t *testing.T, text, head string) []string {
+// The selectors of two more stage.match blocks: the drop of a message with
+// a long token (loki.process "events"), and the namespace _cluster of an
+// Event with no namespace (loki.process "counters").
+const (
+	alloyTokenGate        = `{job=~".+", token_free!="msg"}`
+	alloyClusterNamespace = `{type=~".+", namespace=""}`
+)
+
+// alloyStageList returns each block in the block of the Alloy config text
+// that starts with head, in their order: its kind, with two spaces before
+// it for each block that holds it in the block of head, and then the
+// selector of a stage.match or the mark of a stage.replace.
+func alloyStageList(t *testing.T, text, head string) []string {
 	t.Helper()
 	block := alloyBlock(text, head)
 	heads, problems := alloyHeads(block)
@@ -1231,7 +1255,16 @@ func alloyStageKinds(t *testing.T, text, head string) []string {
 	}
 	var out []string
 	for _, h := range heads[1:] {
-		out = append(out, strings.Repeat("  ", h.depth-1)+h.kind)
+		s := strings.Repeat("  ", h.depth-1) + h.kind
+		switch b := block[h.start : h.end+1]; h.kind {
+		case "stage.match":
+			s += " " + matchSelector(b)
+		case "stage.replace":
+			if r := stageReplace.FindStringSubmatch(b); r != nil {
+				s += " " + r[1]
+			}
+		}
+		out = append(out, s)
 	}
 	return out
 }
@@ -1248,11 +1281,12 @@ func alloyEventsConfig(t *testing.T) string {
 	return text
 }
 
-// TestAlloyEventsStageOrder pins the stages of each loki.process block. The
-// other tests read stages by their kind and their selector: a new stage (a
-// stage.label_drop of the label reason before the gate), a removed stage,
-// or a stage in another place can change what Loki or the counter gets and
-// still pass them.
+// TestAlloyEventsStageOrder pins the stages of each loki.process block: the
+// kind of each stage in its order, the selector of each stage.match and the
+// mark of each stage.replace. The other tests read stages by their kind and
+// their selector: a new stage (a stage.label_drop of the label reason before
+// the gate), a removed stage, or a stage in another place can change what
+// Loki or the counter gets and still pass them.
 func TestAlloyEventsStageOrder(t *testing.T) {
 	t.Parallel()
 	text := alloyEventsConfig(t)
@@ -1260,10 +1294,10 @@ func TestAlloyEventsStageOrder(t *testing.T) {
 		head string
 		want []string
 	}{
-		{`loki.process "events" {`, alloyEventsStageKinds},
-		{`loki.process "counters" {`, alloyCountersStageKinds},
+		{`loki.process "events" {`, alloyEventsStages},
+		{`loki.process "counters" {`, alloyCountersStages},
 	} {
-		if got := alloyStageKinds(t, text, c.head); !slices.Equal(got, c.want) {
+		if got := alloyStageList(t, text, c.head); !slices.Equal(got, c.want) {
 			t.Errorf("the stages of %s are\n %q\nwant\n %q\nChange the list with the stages, and the tests of the stages with it", c.head, got, c.want)
 		}
 	}
@@ -1307,7 +1341,7 @@ func TestAlloyEventsStageMutants(t *testing.T) {
 			strings.Replace(events[:end], other, "", 1) + "\n  " + other + events[end:]},
 	} {
 		mutated := strings.Replace(text, events, m.events, 1)
-		if slices.Equal(alloyStageKinds(t, mutated, head), alloyEventsStageKinds) {
+		if slices.Equal(alloyStageList(t, mutated, head), alloyEventsStages) {
 			t.Errorf("mutant %q: the list of the stages does not change", m.name)
 		}
 		if got := redactEventLine(alloyStages(t, mutated, head), noMutant, line); !strings.Contains(got, offListLeak) {
