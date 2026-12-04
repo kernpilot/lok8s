@@ -96,10 +96,21 @@ alloy:
       // leaves the pod. A stage replaces the text of each of its capture
       // groups at each match in the line. The line is logfmt: msg is the
       // last field and is quoted. In it, a quote of the message is \", a
-      // backslash is \\ and a newline is \n. The fields before msg hold no
-      // quote. Names stay (of the object, a Secret, a volume). A value in a
-      // form that no stage knows also stays (the doc of the addon in
-      // OPERATIONS.md of kubehz-cluster lists such forms).
+      // backslash is \\, and a newline or a tab is \n or \t, so the whole
+      // message is on one line. The fields before msg hold no quote.
+      //
+      // A stage does not read the form of a value (its quotes, escapes or
+      // end). After a key word, a stage cuts all of the message that
+      // follows, to its closing quote: also the lines after a newline in
+      // it, because a value can go on there (a PEM body, a JSON or YAML
+      // value). An escape, a quote that does not close, or a value on the
+      // next line thus leaves no part of the value. The cut does not need
+      // the closing quote: it also goes to the end of a line that ends with
+      // a space or a newline, or that holds a newline with no escape. The
+      // cost: the text after the value goes too. Names stay (of the
+      // object, a Secret, a volume). A line that no stage matches goes to
+      // Loki unchanged: the doc of the addon in OPERATIONS.md of
+      // kubehz-cluster lists the forms that stay.
       loki.process "events" {
         // All of the message of a probe Event. The kubelet writes the
         // output of a probe into the message of an Event with the reason
@@ -111,13 +122,13 @@ alloy:
         // the kind of the probe (Liveness, Readiness or Startup), also for a
         // message in another form.
         stage.replace {
-          expression = `\breason=(?:Unhealthy|ProbeWarning) [^"]*msg="(?:(?:Liveness|Readiness|Startup) probe )?((?:[^"\\]|\\.)*)"`
+          expression = `(?s)\breason=(?:Unhealthy|ProbeWarning) .*\bmsg="(?:(?:Liveness|Readiness|Startup) probe )?(.*?)"?\s*$`
           replace    = "<message dropped>"
         }
-        // The body of a PEM block, also of a block that the message cuts.
-        // The BEGIN and END lines stay.
+        // A PEM block: the text after its BEGIN line, to the end of the
+        // message (the END line too).
         stage.replace {
-          expression = `-----BEGIN [A-Z0-9 ]+-----((?:[A-Za-z0-9+/=]|\\[nr]|\s)+)`
+          expression = `(?s)-----BEGIN [A-Z0-9 ]+-----(.*?)"?\s*$`
           replace    = "<redacted>"
         }
         // A JSON Web Token (a bearer token of Kubernetes or of OIDC).
@@ -125,42 +136,38 @@ alloy:
           expression = `(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`
           replace    = "<redacted>"
         }
-        // The credentials of an Authorization header, after the scheme.
+        // The user info of a URL (scheme://user:password@host, or a token
+        // as the user): all of the text from "://" to the last "@" before
+        // a space. The scheme and the host stay.
         stage.replace {
-          expression = `(?i)authorization(?:\\?")?\s*[:=]\s*(?:\\?")?(?:(?:bearer|basic|digest|negotiate|token)\s+)?([^\s"\\,;]+)`
+          expression = `[A-Za-z][A-Za-z0-9+.-]*://(\S*)@`
           replace    = "<redacted>"
         }
-        // The password of a URL (scheme://user:password@host). The user
-        // stays.
+        // A key that ends with password, passwd, pwd, secret, token, api
+        // key, access key, private key or authorization (also in quotes, as
+        // in JSON), then "=", or ":" and the value with no space, or ":"
+        // and a quote. The key stays, and the rest of the message goes.
         stage.replace {
-          expression = `[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:"\\]+:([^\s/@"\\]+)@`
+          expression = `(?is)[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization)(?:\\?"|')?(?:\s*=\s*(.*?)|:\s*((?:\\"|').*?)|:([^\s"].*?))"?\s*$`
           replace    = "<redacted>"
         }
-        // The value of a key that ends with password, passwd, pwd, secret,
-        // token, api key, access key or private key: after "=", after ":"
-        // with no space, or in JSON. The key stays. A value in double or
-        // single quotes goes up to its closing quote, also with a space or
-        // an escaped quote in it. A value with no quote ends at a space, a
-        // quote, a backslash, a comma, a semicolon or an ampersand.
+        // The same after ":" and a space with no quote, for the keys of a
+        // password, of a key or of an Authorization header only: "token: "
+        // and "secret: " start ordinary messages ("failed to fetch token:
+        // ..."), and the text after them tells why.
         stage.replace {
-          expression = `(?i)[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?:\\?")?(?:(?:\s*=\s*|:\s*)(?:\\"((?:[^"\\]|\\\\(?:\\.|[^"\\])|\\[^"\\])*)\\"|'((?:[^'\\]|\\.)*)')|(?:\s*=\s*(?:\\"|')?|:(?:\s*(?:\\"|'))?)([^\s"\\,;&']+))`
+          expression = `(?is)[\w.-]*(?:password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|authorization)(?:\\?"|')?:\s+(.*?)"?\s*$`
           replace    = "<redacted>"
         }
-        // The same after ":" and a space, for the keys of a password or of
-        // a key only: "token: " and "secret: " start ordinary messages
-        // ("failed to fetch token: ...").
+        // A flag with one or two dashes whose name ends with password,
+        // passwd, pwd, secret, token, api key, access key or private key
+        // (-password, --db-password, --api-token), then a space, a comma, or
+        // an escaped tab or newline: in a command line ("--password value")
+        // or in a list of arguments (["check","--password","value"], or a Go
+        // list). The rest of the message goes. The flag must start a word:
+        // a name such as db-secret is not a flag.
         stage.replace {
-          expression = `(?i)[\w.-]*(?:password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key)(?:\\?")?:\s+(?:\\?")?([^\s"\\,;&]+)`
-          replace    = "<redacted>"
-        }
-        // The next argument after a flag with two dashes whose name ends
-        // with one of the key words above (--password, --db-password,
-        // --api-token), in a command line ("--password value") or in a list
-        // of arguments (["check","--password","value"], or a Go list). A
-        // flag with one dash (-p) is not cut: other flags have that form
-        // too.
-        stage.replace {
-          expression = `(?i)--[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?:\\"|')?(?:\s+|\s*,\s*)(?:\\"((?:[^"\\]|\\\\(?:\\.|[^"\\])|\\[^"\\])*)\\"|'((?:[^'\\]|\\.)*)'|([^\s"\\,;&'\]]+))`
+          expression = `(?is)[^\w.-]-[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?:\\"|')?(?:\s+|\s*,\s*|\\[tnr])(.*?)"?\s*$`
           replace    = "<redacted>"
         }
         // A run of 32 or more base64 or hex characters after the word key,

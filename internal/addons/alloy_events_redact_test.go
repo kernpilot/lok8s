@@ -12,7 +12,8 @@ package addons
 // the expression is a Go regexp, and the text of each capture group of
 // each match becomes the replace text. A case is a line in the logfmt form
 // of loki.source.kubernetes_events: the message is quoted, and a quote, a
-// backslash or a newline in it is escaped.
+// backslash, a tab or a newline in it is escaped. After a key word, a stage
+// cuts the rest of the message: want shows where the cut starts.
 
 import (
 	"path/filepath"
@@ -127,7 +128,7 @@ var alloyRedactCases = []struct {
 	// errored and resulted in %s state: %s" (line 107), both Unhealthy, and
 	// "%s probe warning: %s" (line 117, ProbeWarning).
 	{"a failed exec probe that prints a password", "Unhealthy",
-		`Liveness probe failed: psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  password authentication failed for user "app" (pw ProbePass1)`,
+		"Liveness probe failed: psql: error: connection to server at \"db\" (10.0.0.5), port 5432 failed: FATAL:  password authentication failed for user \"app\"\n(pw ProbePass1)\nretry",
 		"Liveness probe <message dropped>", "ProbePass1"},
 	{"a failed HTTP probe", "Unhealthy",
 		`Readiness probe failed: Get "http://10.244.1.7:8080/ready?session=ProbeUrl2": dial tcp 10.244.1.7:8080: connect: connection refused`,
@@ -145,8 +146,8 @@ var alloyRedactCases = []struct {
 		"probe output: the session is ProbeForm6",
 		"<message dropped>", "ProbeForm6"},
 	{"a PEM private key", "Failed",
-		"Error: invalid config: " + fakePEMBeginRSA + "\nMIIEpAIBAAKCAQEApemBody5Secret0123456789abcdef\nQWERTYuiop+/==\n" + fakePEMEndRSA,
-		"Error: invalid config: " + fakePEMBeginRSA + "<redacted>" + fakePEMEndRSA, "pemBody5Secret"},
+		"Error: invalid config: " + fakePEMBeginRSA + "\n\tMIIEpAIBAAKCAQEA\n\tpemBody5Secret0123456789abcdef==\n" + fakePEMEndRSA,
+		"Error: invalid config: " + fakePEMBeginRSA + "<redacted>", "pemBody5Secret"},
 	{"a PEM block that the message cuts", "Failed",
 		"Error: bad key: " + fakePEMBegin + "\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCPemCut6",
 		"Error: bad key: " + fakePEMBegin + "<redacted>", "PemCut6"},
@@ -155,60 +156,93 @@ var alloyRedactCases = []struct {
 		"Error creating: Unauthorized: <redacted>", "SigJwt7"},
 	{"a bearer token in an Authorization header", "Failed",
 		`Error: probe script: wget --header="Authorization: Bearer AuthTok8value" https://api.example`,
-		`Error: probe script: wget --header="Authorization: Bearer <redacted>" https://api.example`, "AuthTok8"},
+		`Error: probe script: wget --header="Authorization: <redacted>`, "AuthTok8"},
 	{"basic credentials in an Authorization header", "Failed",
 		"Error: proxy: Authorization: Basic dXNlcjpCYXNpYzk=",
-		"Error: proxy: Authorization: Basic <redacted>", "dXNlcjpCYXNpYzk"},
-	{"the password of a URL", "Failed",
+		"Error: proxy: Authorization: <redacted>", "dXNlcjpCYXNpYzk"},
+	{"an Authorization header in JSON", "Failed",
+		`Error: webhook call failed: headers {"Authorization":"Bearer AuthJson33"}`,
+		`Error: webhook call failed: headers {"Authorization":<redacted>`, "AuthJson33"},
+	{"the user info of a URL", "Failed",
 		"Error: failed to start: dial postgres://app:UriPass10@db.example:5432/app",
-		"Error: failed to start: dial postgres://app:<redacted>@db.example:5432/app", "UriPass10"},
-	{"a password flag", "Failed",
+		"Error: failed to start: dial postgres://<redacted>@db.example:5432/app", "UriPass10"},
+	{"a token as the user of a URL", "Failed",
+		"Error: clone https://UserTok26@git.example/app.git: authentication required",
+		"Error: clone https://<redacted>@git.example/app.git: authentication required", "UserTok26"},
+	{"an @ in the password of a URL", "Failed",
+		"Error: dial postgres://app:AtPass@Tail31@db.example/app",
+		"Error: dial postgres://<redacted>@db.example/app", "Tail31"},
+	{"a password flag with =", "Failed",
 		`Error: exec: "/app --db-password=FlagPass11 --mode=prod": permission denied`,
-		`Error: exec: "/app --db-password=<redacted> --mode=prod": permission denied`, "FlagPass11"},
+		`Error: exec: "/app --db-password=<redacted>`, "FlagPass11"},
 	{"an environment variable", "Failed",
 		"Error: exec: sh -c PGPASSWORD=EnvPass12 psql -h db",
-		"Error: exec: sh -c PGPASSWORD=<redacted> psql -h db", "EnvPass12"},
+		"Error: exec: sh -c PGPASSWORD=<redacted>", "EnvPass12"},
 	{"a key in JSON", "FailedCreate",
 		`admission webhook denied the request: {"api_key":"JsonKey13","user":"app"}`,
-		`admission webhook denied the request: {"api_key":"<redacted>","user":"app"}`, "JsonKey13"},
+		`admission webhook denied the request: {"api_key":<redacted>`, "JsonKey13"},
 	{"a token in a query", "Failed",
 		`Get "https://hook.example/x?access_token=QueryTok14&v=1": EOF`,
-		`Get "https://hook.example/x?access_token=<redacted>&v=1": EOF`, "QueryTok14"},
+		`Get "https://hook.example/x?access_token=<redacted>`, "QueryTok14"},
 	{"a password after a colon and a space", "Failed",
-		"Error: init: password: ColonPass15",
+		"Error: init: password: ColonPass15\nretry in 5s",
 		"Error: init: password: <redacted>", "ColonPass15"},
 	{"a long key after a key word", "Failed",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 was rejected",
 		"Error: signing key <redacted> was rejected", "RunKey16"},
 	{"a password flag and its next argument", "Failed",
 		"Error: exec: /app --api-token FlagTok17 --mode=prod: permission denied",
-		"Error: exec: /app --api-token <redacted> --mode=prod: permission denied", "FlagTok17"},
+		"Error: exec: /app --api-token <redacted>", "FlagTok17"},
 	{"a password flag in a list of arguments", "Failed",
 		`Error: failed to start container "app": exec: ["/bin/check","--password","ListPass18"]: permission denied`,
-		`Error: failed to start container "app": exec: ["/bin/check","--password","<redacted>"]: permission denied`, "ListPass18"},
+		`Error: failed to start container "app": exec: ["/bin/check","--password",<redacted>`, "ListPass18"},
 	{"a password flag in a Go list", "Failed",
 		"Error: exec: [/bin/check --db-password GoList19]: permission denied",
-		"Error: exec: [/bin/check --db-password <redacted>]: permission denied", "GoList19"},
+		"Error: exec: [/bin/check --db-password <redacted>", "GoList19"},
 	{"a password flag with a value in single quotes", "Failed",
 		`Error: exec: sh -c "check --password 'SqFlag24 x'": permission denied`,
-		`Error: exec: sh -c "check --password '<redacted>'": permission denied`, "SqFlag24"},
+		`Error: exec: sh -c "check --password <redacted>`, "SqFlag24"},
+	{"a flag with one dash", "Failed",
+		"Error: exec: /app -password OneDash30 -mode prod",
+		"Error: exec: /app -password <redacted>", "OneDash30"},
+	{"a password flag, a tab and a newline", "Failed",
+		"Error: exec: /app --password\tTabPass29\n--mode=prod",
+		"Error: exec: /app --password\t<redacted>", "TabPass29"},
 	{"a quoted value with a space", "Failed",
 		`Error: config: password="alpha QuoteBeta20" user=app`,
-		`Error: config: password="<redacted>" user=app`, "QuoteBeta20"},
+		`Error: config: password=<redacted>`, "QuoteBeta20"},
 	{"a quoted value with an escaped quote", "Failed",
 		`Error: config: password="al\"pha EscBeta21" user=app`,
-		`Error: config: password="<redacted>" user=app`, "EscBeta21"},
+		`Error: config: password=<redacted>`, "EscBeta21"},
+	// The line holds the backslash doubled (al\\'pha): a cut that ends at
+	// a quote takes the escaped quote as the end.
+	{"a value in single quotes with an escaped quote", "Failed",
+		`Error: config: password='al\'pha EscSq25 tail' user=app`,
+		`Error: config: password=<redacted>`, "EscSq25"},
+	{"a quoted value with no closing quote", "Failed",
+		`Error: config: password="alpha NoClose28`,
+		`Error: config: password=<redacted>`, "NoClose28"},
 	{"a value in single quotes", "Failed",
 		"Error: init: secret='sq SqPass22' mode=prod",
-		"Error: init: secret='<redacted>' mode=prod", "SqPass22"},
-	{"a key in JSON with a space in its value", "FailedCreate",
-		`admission webhook denied the request: {"token":"two JsonTok23","user":"app"}`,
-		`admission webhook denied the request: {"token":"<redacted>","user":"app"}`, "JsonTok23"},
+		"Error: init: secret=<redacted>", "SqPass22"},
+	{"a key in JSON, a space and a quoted value", "FailedCreate",
+		`admission webhook denied the request: {"token": "two JsonTok23", "user": "app"}`,
+		`admission webhook denied the request: {"token": <redacted>`, "JsonTok23"},
+	{"a key in JSON and its value on the next line", "FailedCreate",
+		"admission webhook denied the request: {\"token\":\n  \"NlTok27\",\n  \"user\": \"app\"}",
+		`admission webhook denied the request: {"token":<redacted>`, "NlTok27"},
+	{"a key in a Python dict", "Failed",
+		`Error: bad config {'secret': 'Py Dict31', 'user': 'app'}`,
+		`Error: bad config {'secret': <redacted>`, "Dict31"},
 	// These pass unchanged: names stay, and so does ordinary text after a
 	// key word.
 	{"a pod that was scheduled", "Scheduled", "Successfully assigned default/web-0 to node-1", "", ""},
 	{"a Secret that is not there", "FailedMount",
 		`MountVolume.SetUp failed for volume "db-secret" : secret "db-secret" not found`, "", ""},
+	{"a Secret volume with password in its name", "FailedMount",
+		`MountVolume.SetUp failed for volume "db-password" : secret "db-password" not found`, "", ""},
+	{"an image by digest", "Pulled",
+		`Container image "registry.example/app@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" already present on machine`, "", ""},
 	{"the token of a service account", "FailedMount",
 		`MountVolume.SetUp failed for volume "kube-api-access-x7k2p" : failed to fetch token: serviceaccounts "default" not found`, "", ""},
 	{"an image pull", "Pulled",
@@ -250,6 +284,36 @@ func TestAlloyEventsRedact(t *testing.T) {
 			if c.leak != "" && strings.Contains(got, c.leak) {
 				t.Errorf("%s: %q reaches Loki: %s", c.name, c.leak, got)
 			}
+			if strings.Contains(c.msg, `\`) && !strings.Contains(eventLogLine(c.reason, c.msg), `\\`) {
+				t.Errorf("%s: the line must hold each backslash of the message doubled, as logfmt writes it", c.name)
+			}
+		}
+	})
+
+	// A cut must not need the closing quote at the very end of the line. A
+	// line that ends with a space or a newline gets the same cut, and its
+	// closing quote stays (the logfmt stage after the cut reads the type
+	// from the line). A message whose newlines have no escape gives away no
+	// value either.
+	t.Run("the cut holds at another end of the line", func(t *testing.T) {
+		for _, c := range alloyRedactCases {
+			want := c.want
+			if want == "" {
+				want = c.msg
+			}
+			line, w := eventLogLine(c.reason, c.msg), eventLogLine(c.reason, want)
+			for _, end := range []string{" ", "\n"} {
+				if got := redactEventLine(stages, -1, line+end); got != w+end {
+					t.Errorf("%s, the line ends with %q:\n got: %q\nwant: %q", c.name, end, got, w+end)
+				}
+			}
+			if c.leak == "" {
+				continue
+			}
+			v := strings.ReplaceAll(line, `\n`, "\n")
+			if got := redactEventLine(stages, -1, v); strings.Contains(got, c.leak) {
+				t.Errorf("%s: %q reaches Loki when the newlines have no escape: %q", c.name, c.leak, got)
+			}
 		}
 	})
 
@@ -268,8 +332,8 @@ func TestAlloyEventsRedact(t *testing.T) {
 	})
 
 	// A stage with more than one capture group has one group for each form
-	// of a value (in double quotes, in single quotes, with no quote). A
-	// mutant keeps the text of one group of one stage.
+	// of a separator after a key ("=", ":" and a quote, ":" and the value).
+	// A mutant keeps the text of one group of one stage.
 	t.Run("each capture group is needed: when it stays, a case leaks", func(t *testing.T) {
 		for i, s := range stages {
 			for g := 1; g <= s.expr.NumSubexp(); g++ {
