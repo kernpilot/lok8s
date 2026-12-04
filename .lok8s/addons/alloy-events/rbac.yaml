@@ -1,0 +1,27 @@
+# The RBAC of alloy-events, in place of the chart's (values.yaml:
+# rbac.create: false). loki.source.kubernetes_events reads the core/v1 Events
+# through an informer, which lists and then watches. It needs no get, and
+# nothing other than the Events.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: alloy-events
+rules:
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list, watch]
+---
+# The subject is the ServiceAccount that the chart makes: its name is the
+# fullname of the release alloy-events (chart.yaml).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: alloy-events
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: alloy-events
+subjects:
+  - kind: ServiceAccount
+    name: alloy-events
+    namespace: monitoring

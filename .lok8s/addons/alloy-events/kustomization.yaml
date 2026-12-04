@@ -1,0 +1,48 @@
+# alloy-events: ships the Kubernetes Events of the cluster to the loki addon.
+# A generic, reusable atom: bootstrap `alloy-events` by name (chart alloy
+# @1.16.0, Grafana Alloy v1.22.0).
+#
+# One Alloy (a Deployment with one replica, strategy Recreate) runs the
+# component loki.source.kubernetes_events for all namespaces. The apiserver
+# keeps an Event for about one hour, so Loki holds the history that the
+# cluster forgets. The stream is {job="kubernetes-events", namespace, type};
+# the reason, the object and the message stay in the logfmt line. Replace
+# stages change a probe output and the known forms of a credential in the
+# message into a fixed mark first (values.yaml). The component also counts
+# the events for Prometheus (values.yaml).
+#
+# Installs into the existing `monitoring` namespace (owned by the monitoring
+# addon: no namespace.yaml here, as loki and promtail). Bootstrap AFTER
+# `loki` (its push target). INTERNAL-ONLY: no Ingress. The only server is
+# the HTTP server of Alloy on :12345. It serves /metrics, and also the UI,
+# the API of the components and the reload endpoint (/-/reload). This addon
+# does not turn them off: a network policy of the cluster must limit who
+# reaches :12345.
+#
+# RBAC: the ClusterRole of the chart grants get, list and watch on secrets
+# and configmaps in each namespace (for the remote.kubernetes.* components),
+# and on many other resources. This addon reads the Events only. So
+# values.yaml turns the RBAC of the chart off (rbac.create: false), and
+# rbac.yaml grants list and watch on the core Events to the ServiceAccount of
+# the chart. internal/addons/alloy_events_rbac_test.go checks the rule, the
+# binding and the values that this depends on.
+#
+# lok8s.dev labels are metadata-only (includeSelectors: false): the chart's
+# Deployment carries an immutable selector the transformer must not touch.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - includeSelectors: false
+    pairs:
+      lok8s.dev/name: alloy-events
+      lok8s.dev/type: system
+      lok8s.dev/category: observability
+
+namespace: monitoring
+
+resources:
+  - rbac.yaml
+
+generators:
+  - chart.yaml

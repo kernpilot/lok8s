@@ -1,0 +1,310 @@
+# alloy-events (chart alloy 1.16.0, Grafana Alloy v1.22.0): the Kubernetes
+# Events of all namespaces into the loki addon, and a counter of them for
+# Prometheus.
+#
+# The release name is alloy-events (chart.yaml), so each object of the chart
+# has the name alloy-events.
+namespaceOverride: monitoring
+
+# The chart would install the CRD PodLogs (monitoring.grafana.com) for
+# loki.source.podlogs. This addon does not use it.
+crds:
+  create: false
+
+# The ClusterRole of the chart grants get, list and watch on secrets and
+# configmaps in each namespace, and on many other resources. rbac.yaml of
+# this addon grants list and watch on the Events only, to the ServiceAccount
+# that the chart makes (serviceAccount.create, with no name: the fullname).
+rbac:
+  create: false
+serviceAccount:
+  create: true
+
+# One reader of the Events: two would send each Event twice. Recreate stops
+# the old pod before the new one starts.
+controller:
+  type: deployment
+  replicas: 1
+  updateStrategy:
+    type: Recreate
+  volumes:
+    extra:
+      - name: storage
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+
+alloy:
+  # Alloy sends anonymous usage data to Grafana Labs by default. Off: the
+  # pod needs no egress other than the apiserver and Loki.
+  enableReporting: false
+  # The position of the Events (the time of the last one sent) lives here.
+  # An emptyDir keeps it over a restart of the container, not of the pod.
+  storagePath: /var/lib/alloy
+  mounts:
+    extra:
+      - name: storage
+        mountPath: /var/lib/alloy
+      - name: tmp
+        mountPath: /tmp
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    capabilities:
+      drop: [ALL]
+    seccompProfile:
+      type: RuntimeDefault
+  # The informer of the source keeps each live Event in memory. A storm of
+  # Events can hold more than 100,000 live Events (they live one hour), and
+  # Events queue in memory while Loki refuses lines. The limit 1Gi is an
+  # estimate for about 110,000 live Events, not a measurement: measure the
+  # memory with that many Events, then set the limit from it.
+  resources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+    limits:
+      memory: 1Gi
+  # The pipeline. The chart templates this string (tpl): no double curly
+  # braces in it. Each expression is a raw string (backticks): its
+  # backslashes go to the regexp as they are.
+  configMap:
+    content: |
+      // The Events of all namespaces. At its start the component lists the
+      // Events, then it watches them. It keeps the time of the last Event
+      // that it sent in the storage path. A new pod (an empty storage path)
+      // sends again each Event that the apiserver still holds (about the
+      // last hour). Loki keeps one copy of a line with the same stream, time
+      // and text.
+      loki.source.kubernetes_events "events" {
+        job_name   = "kubernetes-events"
+        log_format = "logfmt"
+        forward_to = [loki.process.events.receiver, loki.process.counters.receiver]
+      }
+
+      // The lines for Loki. The stream labels are job, namespace (of the
+      // object of the Event) and type (Normal or Warning). The component
+      // also sets instance (its own name), which tells nothing: it goes.
+      //
+      // An Event message can hold a value, not only a name. The kubelet
+      // puts the output of a failed probe into the message, and the message
+      // of a container that does not start can quote its command line. The
+      // replace stages change such text into a fixed mark before the line
+      // leaves the pod. A stage replaces the text of each of its capture
+      // groups at each match in the line. The line is logfmt: msg is the
+      // last field and is quoted. In it, a quote of the message is \", a
+      // backslash is \\, and a newline or a tab is \n or \t, so the whole
+      // message is on one line. The fields before msg hold no quote.
+      //
+      // No stage reads the form of a value (its separator, quotes, escapes
+      // or end), and no stage reads where a value starts: a message that
+      // holds a credential key word anywhere loses ALL of its text, also
+      // the text before the key word. A drop does not need the closing
+      // quote: it also goes to the end of a line that ends with a space or
+      // a newline, or that holds a newline with no escape. The cost: each
+      // message with such a word goes, also an ordinary one ("failed to
+      // fetch token: ...", a Secret that is not there); the doc of the
+      // addon in OPERATIONS.md of kubehz-cluster lists these messages. The
+      // fields before msg stay (the reason, the name of the object). A
+      // line that no stage matches goes to Loki unchanged: the doc lists
+      // the forms that stay.
+      loki.process "events" {
+        // All of the message of a probe Event. The kubelet writes the
+        // output of a probe into the message of an Event with the reason
+        // Unhealthy ("<kind> probe failed: <output>" and "<kind> probe
+        // errored and resulted in <result> state: <error>") or ProbeWarning
+        // ("<kind> probe warning: <output>"): pkg/kubelet/prober/prober.go
+        // of Kubernetes 1.36, lines 107, 117 and 123. No other kubelet
+        // Event holds the output of a probe or a hook. The stage keeps only
+        // the kind of the probe (Liveness, Readiness or Startup), also for a
+        // message in another form.
+        stage.replace {
+          expression = `(?s)\breason=(?:Unhealthy|ProbeWarning) .*\bmsg="(?:(?:Liveness|Readiness|Startup) probe )?(.*?)"?\s*$`
+          replace    = "<message dropped>"
+        }
+        // All of a message that holds a credential key word: password,
+        // passwd, pwd, secret, token, bearer, authorization, or api key,
+        // access key or private key (the two words with any characters
+        // between them but letters and digits: apikey, api_key, api-key,
+        // "api key", PRIVATE KEY of a PEM block). Any case, and any
+        // characters around the word: in a longer word (db-password,
+        // client_secret, PGPASSWORD), in escaped quotes (\"token\"), after a
+        // tab or a newline. A PEM private key thus goes too.
+        stage.replace {
+          expression = `(?is)\bmsg="(.*?(?:password|passwd|pwd|secret|token|bearer|authorization|api[\W_]*key|access[\W_]*key|private[\W_]*key).*?)"?\s*$`
+          replace    = "<redacted: credential key word>"
+        }
+        // A JSON Web Token (a bearer token of Kubernetes or of OIDC).
+        stage.replace {
+          expression = `(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`
+          replace    = "<redacted>"
+        }
+        // The user info of a URL authority, with or without a scheme
+        // (postgres://user:password@host, //token@host): all of the text from
+        // "//" to the last "@" before the end of the authority ("/", "?",
+        // "#", a space or a quote). The host stays.
+        stage.replace {
+          expression = `//([^/?#\s"]*)@`
+          replace    = "<redacted>"
+        }
+        // An authority with ":" and then a character that is not a digit:
+        // user:password with no "@" (an encoded "@" is %40, or the message
+        // cuts the URL). All of the authority goes. host:port stays, and so
+        // does an IPv6 address in brackets.
+        stage.replace {
+          expression = `//((?:[^/?#\s"@\[][^/?#\s"@]*)?:[^0-9/?#\s"@][^/?#\s"@]*)`
+          replace    = "<redacted>"
+        }
+        // A run of 32 or more base64 or hex characters after the word key,
+        // token, secret, password, passwd, credential or signature.
+        stage.replace {
+          expression = `(?i)\b(?:key|token|secret|password|passwd|credential|signature)s?\b[^A-Za-z0-9+/]{1,4}([A-Za-z0-9+/]{32,}={0,2})`
+          replace    = "<redacted>"
+        }
+        stage.logfmt {
+          mapping = { "type" = "" }
+        }
+        stage.labels {
+          values = { "type" = "" }
+        }
+        // The type is free text for a client of core/v1 that can create
+        // Events. A type that is not Normal or Warning gets the label
+        // other, so the number of streams stays small.
+        stage.match {
+          selector = "{job=~\".+\", type!~\"Normal|Warning\"}"
+          stage.static_labels {
+            values = { "type" = "other" }
+          }
+        }
+        stage.label_keep {
+          values = ["job", "namespace", "type"]
+        }
+        forward_to = [loki.write.loki.receiver]
+      }
+
+      // The counters for Prometheus (Alloy adds the prefix
+      // loki_process_custom_). An Event older than 5 minutes is not
+      // counted: a new pod sends the last hour again, and the old pod
+      // counted it. So a pod that moves to another node does not fire an
+      // alert again for an Event that the old pod counted. The counter has
+      // the labels of the entry: namespace, type and reason. job and
+      // instance go: the scrape sets its own. The ServiceMonitor of the
+      // chart has honorLabels: true, so the namespace of a counter stays the
+      // namespace of the Event.
+      //
+      // A client of core/v1 that can create Events sets their type, reason
+      // and kind as free text: the apiserver checks only the length of the
+      // reason (pkg/apis/core/validation/events.go of Kubernetes 1.36). So
+      // the counter keeps only known values, and the number of its series
+      // stays small: type is Normal or Warning, else other. reason is the
+      // reason of an alert family when the Event has the type and the kind
+      // of object that the source of that reason writes, else other. The
+      // kind is not kept.
+      loki.process "counters" {
+        stage.drop {
+          older_than          = "5m"
+          drop_counter_reason = "kube_event_older_than_5m"
+        }
+        stage.logfmt {
+          mapping = { "type" = "", "reason" = "", "kind" = "" }
+        }
+        stage.labels {
+          values = { "type" = "", "event_reason" = "reason", "event_kind" = "kind" }
+        }
+        stage.static_labels {
+          values = { "reason" = "other" }
+        }
+        // The families of PrometheusRule.kube-events.yaml of kubehz-cluster,
+        // with the type and the kind of object that their sources write
+        // (files of Kubernetes 1.36):
+        //   FailedScheduling: the scheduler, Warning, Pod
+        //     (pkg/scheduler/schedule_one.go:1289).
+        //   Evicted: the kubelet, Warning, Pod
+        //     (pkg/kubelet/eviction/eviction_manager.go:620).
+        //   FailedMount, FailedMapVolume: the kubelet, Warning, Pod
+        //     (pkg/volume/util/operationexecutor/operation_generator.go:651,
+        //     944, 952, 1147; pkg/kubelet/kubelet.go:2204).
+        //   FailedAttachVolume: the attach-detach controller and the
+        //     kubelet, Warning, Pod (pkg/controller/volume/attachdetach/
+        //     reconciler/reconciler.go:398, 433; operation_generator.go:316).
+        //   FailedCreatePodSandBox, FailedKillPod: the kubelet, Warning, Pod
+        //     (pkg/kubelet/kuberuntime/kuberuntime_manager.go:1619;
+        //     pkg/kubelet/kubelet.go:2327, 2440).
+        //   Preempted: the scheduler, Normal, Pod
+        //     (pkg/scheduler/framework/preemption/executor.go:157).
+        //   ProvisioningFailed: the persistent volume controller (and a CSI
+        //     provisioner), Warning, PersistentVolumeClaim
+        //     (pkg/controller/volume/persistentvolume/pv_controller.go:1571).
+        //   VolumeResizeFailed: the kubelet (and a CSI resizer), Warning,
+        //     PersistentVolumeClaim or Pod (operation_generator.go:1595, 1640,
+        //     1914).
+        stage.match {
+          selector = "{event_reason=~\"FailedScheduling|Evicted|FailedMount|FailedMapVolume|FailedAttachVolume|FailedCreatePodSandBox|FailedKillPod\", type=\"Warning\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"Preempted\", type=\"Normal\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"ProvisioningFailed\", type=\"Warning\", event_kind=\"PersistentVolumeClaim\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"VolumeResizeFailed\", type=\"Warning\", event_kind=~\"PersistentVolumeClaim|Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{job=~\".+\", type!~\"Normal|Warning\"}"
+          stage.static_labels {
+            values = { "type" = "other" }
+          }
+        }
+        // An Event of an object with no namespace (a Node) has no namespace
+        // label, and the scrape would then add its own (monitoring). Such
+        // an Event gets the namespace _cluster: no namespace has that name.
+        stage.match {
+          selector = "{type=~\".+\", namespace=\"\"}"
+          stage.static_labels {
+            values = { "namespace" = "_cluster" }
+          }
+        }
+        stage.label_drop {
+          values = ["job", "instance", "event_reason", "event_kind"]
+        }
+        stage.metrics {
+          metric.counter {
+            name              = "kube_events_read_total"
+            description       = "Kubernetes Events read, by the namespace of the object, the type (Normal, Warning or other) and the reason (of an alert family, or other)."
+            match_all         = true
+            action            = "inc"
+            max_idle_duration = "2h"
+          }
+        }
+        forward_to = []
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://loki.monitoring:3100/loki/api/v1/push"
+        }
+      }
+
+# Scraped by the Prometheus Operator (monitoring addon). The ServiceMonitor
+# of the chart has honorLabels: true: the namespace label of a counter (the
+# namespace of the Event) wins over the namespace of the target. No relabel
+# rule may write or drop namespace. internal/addons/alloy_events_rbac_test.go
+# of lok8s checks the values and the render.
+serviceMonitor:
+  enabled: true

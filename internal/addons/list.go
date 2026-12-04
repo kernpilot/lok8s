@@ -324,6 +324,7 @@ func Category(dir string) string {
 // addon without a hint breaks CI). Keep each hint to the handful of knobs
 // users actually touch.
 var configHints = map[string]string{
+	"alloy-events":                 "bootstrap AFTER loki (its push target); one replica reads the Events of all namespaces, RBAC events list/watch only",
 	"autoscaler":                   "min/max nodes per MachineDeployment via cluster-autoscaler annotations",
 	"ccm":                          "spec.bootstrap ccm.values.env: ROBOT_ENABLED / HCLOUD_NETWORK (hcloud CCM)",
 	"cert-manager":                 "issue TLS via ClusterIssuer/Certificate CRs in a networking target",
