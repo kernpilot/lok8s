@@ -546,7 +546,7 @@ func alloyMask(text string) string {
 				blank(i)
 			}
 		case b[i] == '/' && i+1 < len(b) && b[i+1] == '*':
-			for ; i < len(b) && !(b[i] == '*' && i+1 < len(b) && b[i+1] == '/'); i++ {
+			for ; i < len(b) && (b[i] != '*' || i+1 >= len(b) || b[i+1] != '/'); i++ {
 				blank(i)
 			}
 			if i+1 < len(b) {

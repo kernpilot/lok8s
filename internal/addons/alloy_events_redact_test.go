@@ -157,8 +157,8 @@ func stagesIn(t *testing.T, text string, heads []alloyHead, p int) []alloyStage 
 // of the block itself.
 func alloyOwnAttributes(block string) string {
 	body := block[strings.Index(block, "{")+1:]
-	if i := strings.Index(body, "stage."); i >= 0 {
-		return body[:i]
+	if before, _, ok := strings.Cut(body, "stage."); ok {
+		return before
 	}
 	return body
 }
@@ -179,12 +179,12 @@ func parseSelector(sel string) ([]labelMatcher, error) {
 		}
 		v, err := strconv.Unquote(m[3])
 		if err != nil {
-			return nil, fmt.Errorf("the selector %q: %v", sel, err)
+			return nil, fmt.Errorf("the selector %q: %w", sel, err)
 		}
 		lm := labelMatcher{name: m[1], op: m[2], value: v}
 		if lm.op == "=~" || lm.op == "!~" {
 			if lm.re, err = regexp.Compile("^(?:" + v + ")$"); err != nil {
-				return nil, fmt.Errorf("the selector %q: %v", sel, err)
+				return nil, fmt.Errorf("the selector %q: %w", sel, err)
 			}
 		}
 		out = append(out, lm)
