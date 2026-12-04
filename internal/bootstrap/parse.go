@@ -59,10 +59,13 @@ func parseError(stderr io.Writer, format string, a ...any) error {
 }
 
 // yamlString renders a node as YAML (yq -r of a map — the inline-values
-// channel), trimmed of the trailing newline. The entry arrived as compact
-// JSON, whose flow/quoting styles would otherwise stick to the nodes —
-// clear them so the output is the block YAML yq emitted. A nil or null
-// node renders "null", like yq -r.
+// channel), without the line end of its last line: the render writes it
+// again. Only that one: the newlines before it belong to the value when the
+// last value is a keep-chomped block scalar (`|+`), and a trim of all of
+// them would cut the value (bash: bootstrap::_block_yaml keeps them with a
+// sentinel). The entry arrived as compact JSON, whose flow/quoting styles
+// would otherwise stick to the nodes — clear them so the output is the
+// block YAML yq emitted. A nil or null node renders "null", like yq -r.
 func yamlString(n *yaml.Node) string {
 	n = yqsem.Deref(n)
 	if n == nil || n.Tag == "!!null" {
@@ -76,17 +79,36 @@ func yamlString(n *yaml.Node) string {
 		return ""
 	}
 	_ = enc.Close()
-	return strings.TrimRight(buf.String(), "\n")
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
+// clearStyles sets n and each node under it to the default style. A string
+// that YAML 1.1 reads as a bool (yaml11Bool) keeps double quotes: yaml.v3
+// would write it plain, and Helm reads its values with YAML 1.1
+// (sigs.k8s.io/yaml), where a plain `on` is true (bash: the same list in
+// bootstrap::_block_yaml).
 func clearStyles(n *yaml.Node) {
 	if n == nil {
 		return
 	}
 	n.Style = 0
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && yaml11Bool(n.Value) {
+		n.Style = yaml.DoubleQuotedStyle
+	}
 	for _, c := range n.Content {
 		clearStyles(c)
 	}
+}
+
+// yaml11Bool reports a plain scalar that YAML 1.1 reads as a bool and
+// YAML 1.2 (yaml.v3, yq) reads as a string.
+func yaml11Bool(s string) bool {
+	switch s {
+	case "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
+		"on", "On", "ON", "off", "Off", "OFF":
+		return true
+	}
+	return false
 }
 
 // ParseEntry parses ONE spec.bootstrap entry — the compact JSON from
@@ -126,15 +148,19 @@ func ParseEntry(p *config.Paths, stderr io.Writer, domain, entry string) (*Entry
 				docs = append(docs, string(raw))
 			}
 			if values != nil {
+				// yamlString drops the line end of the last line, which a
+				// keep-chomped last value (`|+`) needs back (bash: the
+				// printf '%s\n' of the pre-merge).
 				if inline := yamlString(values); inline != "" && inline != "null" {
-					docs = append(docs, inline)
+					docs = append(docs, inline+"\n")
 				}
 			}
 			out, err := addons.MergeYAML(docs...)
 			if err != nil {
 				return err
 			}
-			merged = strings.TrimRight(string(out), "\n")
+			// The line end of the last line only, as in yamlString.
+			merged = strings.TrimSuffix(string(out), "\n")
 			return nil
 		},
 	}

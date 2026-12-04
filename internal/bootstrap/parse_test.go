@@ -254,6 +254,58 @@ func TestParseEntryLegacyWholeMapIsHelmValues(t *testing.T) {
 	}
 }
 
+// The inline values lose only the line end of their last line, which the
+// render writes again: the newlines before it belong to a keep-chomped last
+// value (`|+`). The bats twin is "_parse_entry keeps the trailing newlines
+// of a multi-line last value" in tests/unit/bootstrap_test.bats.
+func TestParseEntryInlineValuesKeepTheTrailingNewlinesOfTheLastValue(t *testing.T) {
+	p := testPaths(t)
+	mkChartAddon(t, p, "testcni")
+	writeValueFile(t, p, "vf/base.yaml", "base: 1\n")
+	for _, tc := range []struct{ name, entry, inline, text string }{
+		{"a literal block", `{"testcni":{"values":{"a":1,"text":"alpha\n\n\n"}}}`,
+			"a: 1\ntext: |+\n  alpha\n\n", "alpha\n\n\n"},
+		// yaml.v3 writes a string with a space before a line break in
+		// double quotes; yq writes a literal block (the same value).
+		{"a space before the line breaks", `{"testcni":{"values":{"a":1,"text":"alpha \n\n\n"}}}`,
+			"a: 1\ntext: \"alpha \\n\\n\\n\"", "alpha \n\n\n"},
+		{"the legacy form", `{"testcni":{"a":1,"text":"alpha\n\n\n"}}`,
+			"a: 1\ntext: |+\n  alpha\n\n", "alpha\n\n\n"},
+		{"the pre-merge of the valueFiles", `{"testcni":{"valueFiles":["./vf/base.yaml"],"values":{"text":"alpha\n\n\n"}}}`,
+			"base: 1\ntext: |+\n  alpha\n\n", "alpha\n\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := mustParse(t, p, tc.entry)
+			if e.Inline != tc.inline {
+				t.Errorf("inline = %q, want %q", e.Inline, tc.inline)
+			}
+			// The render writes the inline values with one line end.
+			if got := yamlPath(t, e.Inline+"\n", "text"); got != tc.text {
+				t.Errorf("text = %q, want %q", got, tc.text)
+			}
+		})
+	}
+}
+
+// A string of the inline values that YAML 1.1 reads as a bool keeps double
+// quotes, also as a key: Helm reads values with YAML 1.1, where a plain
+// `on` is true. Other strings lose their quotes where YAML 1.2 lets them.
+// The bats twin is "_parse_entry quotes a string that YAML 1.1 reads as a
+// bool" in tests/unit/bootstrap_test.bats.
+func TestParseEntryInlineValuesQuoteTheStringsThatYAML11ReadsAsBools(t *testing.T) {
+	p := testPaths(t)
+	mkChartAddon(t, p, "testcni")
+	const want = "\"on\": \"on\"\nmode: \"off\"\nlist:\n  - \"yes\"\n  - \"N\"\n  - 2\nplain: onion\nb: true\nt: \"true\""
+	for _, entry := range []string{
+		`{"testcni":{"values":{"on":"on","mode":"off","list":["yes","N",2],"plain":"onion","b":true,"t":"true"}}}`,
+		`{"testcni":{"on":"on","mode":"off","list":["yes","N",2],"plain":"onion","b":true,"t":"true"}}`,
+	} {
+		if e := mustParse(t, p, entry); e.Inline != want {
+			t.Errorf("%s: inline = %q, want %q", entry, e.Inline, want)
+		}
+	}
+}
+
 func TestParseEntryValuesOnNonChartTargetRejected(t *testing.T) {
 	p := testPaths(t)
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/targets/raw/kustomization.yaml"),

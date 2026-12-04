@@ -460,11 +460,10 @@ bootstrap::_parse_entry() {
       fi
       # The entry is compact JSON, so yq keeps its flow style and its quoted
       # keys and strings, and the merge of addons::render then prints the
-      # merged file in that style. `... style = ""` prints the values as block
-      # YAML that quotes a string only where YAML needs it (a string such as
-      # "true" or "007" stays in double quotes): the YAML of the Go twin
-      # (yamlString in internal/bootstrap/parse.go).
-      _o_inline="$(yq -r '.values | ... style = ""' <<<"${_valjson}")"
+      # merged file in that style. bootstrap::_block_yaml prints the values
+      # as block YAML that quotes a string only where YAML needs it: the YAML
+      # of the Go twin (yamlString in internal/bootstrap/parse.go).
+      bootstrap::_block_yaml _o_inline '.values' <<<"${_valjson}"
     fi
     if [[ "$(yq -r 'has("valueFiles")' <<<"${_valjson}")" == "true" ]]; then
       # valueFiles: same helm-only rule as `values:` (a kustomize target has no
@@ -518,14 +517,19 @@ bootstrap::_parse_entry() {
         # deep-merge idiom addons::render stacks values with (maps deep-merge,
         # lists REPLACE); the result rides render's existing inline-values arg,
         # so addons::render needs no signature change.
+        # The `x` sentinel keeps the trailing newlines of the output, as in
+        # bootstrap::_block_yaml; the strip after it removes the line end of
+        # the last line only.
         if [[ -n "${_o_inline}" && "${_o_inline}" != "null" ]]; then
           _o_inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' \
-              "${_vf_files[@]}" <(printf '%s\n' "${_o_inline}"))" \
+              "${_vf_files[@]}" <(printf '%s\n' "${_o_inline}") && printf x)" \
             || { error "bootstrap: '${_raw}' valueFiles: failed to merge (${_vf_files[*]})"; return 1; }
         else
-          _o_inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' "${_vf_files[@]}")" \
+          _o_inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' "${_vf_files[@]}" && printf x)" \
             || { error "bootstrap: '${_raw}' valueFiles: failed to merge (${_vf_files[*]})"; return 1; }
         fi
+        _o_inline="${_o_inline%x}"
+        _o_inline="${_o_inline%$'\n'}"
       fi
     fi
     if [[ "$(yq -r 'has("env")' <<<"${_valjson}")" == "true" ]]; then
@@ -599,9 +603,29 @@ bootstrap::_parse_entry() {
   else
     # LEGACY shim: the whole value map is the inline helm values, as block
     # YAML (see values: above).
-    _o_inline="$(yq -r '... style = ""' <<<"${_valjson}")"
+    bootstrap::_block_yaml _o_inline '.' <<<"${_valjson}"
   fi
   return 0
+}
+
+# bootstrap::_block_yaml <var> <path>
+# Sets var to the node at path of the JSON on stdin, printed by yq -r as
+# block YAML (the Go twin: yamlString in internal/bootstrap/parse.go):
+#   - `... style = ""` drops the flow style and the quotes of the JSON. yq
+#     then quotes a string only where YAML 1.2 needs it ("true", "007");
+#   - a string that YAML 1.1 reads as a bool (y Y yes Yes YES n N no No NO
+#     on On ON off Off OFF) keeps double quotes. Helm reads its values with
+#     YAML 1.1 (sigs.k8s.io/yaml), so a plain `on` would be true there;
+#   - the `x` sentinel stops the command substitution from dropping the
+#     trailing newlines, which belong to the value when the last one is a
+#     keep-chomped block scalar (`|+`). The strip after it removes the line
+#     end of the last line only, which a reader prints again
+#     (`printf '%s\n'`).
+bootstrap::_block_yaml() {
+  local -n _by_out="${1}"
+  _by_out="$(yq -r "${2}"' | ... style = "" | (... | select(tag == "!!str" and test("^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$"))) style = "double"' && printf x)" || return 1
+  _by_out="${_by_out%x}"
+  _by_out="${_by_out%$'\n'}"
 }
 
 # bootstrap::inline_values — the cluster spec's merged inline values for ONE

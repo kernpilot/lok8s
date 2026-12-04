@@ -1589,6 +1589,52 @@ YAML
   [ "$(yq -r '.marker' <<<"${p_inline}")" = "absolute" ]
 }
 
+@test "_parse_entry keeps the trailing newlines of a multi-line last value" {
+  # The Go twin is TestParseEntryInlineValuesKeepTheTrailingNewlinesOfTheLastValue
+  # in internal/bootstrap/parse_test.go. The inline values lose only the line
+  # end of their last line, which the render writes again (printf '%s\n'):
+  # the newlines before it belong to a keep-chomped last value (`|+`).
+  write_value_file "vf/base.yaml" <<<'base: 1'
+  local p_name p_dir p_inline p_env p_wait p_deps i merged="${BATS_TEST_TMPDIR}/last_merged.yaml"
+  local -a cases=(
+    '{"testcni":{"values":{"a":1,"text":"alpha\n\n\n"}}}' $'a: 1\ntext: |+\n  alpha\n\n'
+    '{"testcni":{"a":1,"text":"alpha\n\n\n"}}' $'a: 1\ntext: |+\n  alpha\n\n'
+    '{"testcni":{"valueFiles":["./vf/base.yaml"],"values":{"text":"alpha\n\n\n"}}}' $'base: 1\ntext: |+\n  alpha\n\n'
+  )
+  for (( i = 0; i < ${#cases[@]}; i += 2 )); do
+    bootstrap::_parse_entry "test.lok8s.dev" "${cases[i]}" p_name p_dir p_inline p_env p_wait p_deps
+    [ "${p_inline}" = "${cases[i+1]}" ]
+    [ "$(printf '%s\n' "${p_inline}" | yq -o=json '.text')" = '"alpha\n\n\n"' ]
+    # The render stacks the value with its three newlines.
+    rm -f "${merged}"
+    addons::render "${ADDON_DIR}" lo hetzner "${p_inline}" >/dev/null
+    [ "$(yq -o=json '.text' "${merged}")" = '"alpha\n\n\n"' ]
+  done
+  # A space before the line breaks: yq prints a literal block, yaml.v3 a
+  # double-quoted string. The value is the same.
+  bootstrap::_parse_entry "test.lok8s.dev" '{"testcni":{"values":{"a":1,"text":"alpha \n\n\n"}}}' \
+    p_name p_dir p_inline p_env p_wait p_deps
+  [ "$(printf '%s\n' "${p_inline}" | yq -o=json -I0 '.')" = '{"a":1,"text":"alpha \n\n\n"}' ]
+  rm -f "${merged}"
+  addons::render "${ADDON_DIR}" lo hetzner "${p_inline}" >/dev/null
+  [ "$(yq -o=json '.text' "${merged}")" = '"alpha \n\n\n"' ]
+}
+
+@test "_parse_entry quotes a string that YAML 1.1 reads as a bool" {
+  # The Go twin is TestParseEntryInlineValuesQuoteTheStringsThatYAML11ReadsAsBools
+  # in internal/bootstrap/parse_test.go. Helm reads values with YAML 1.1,
+  # where a plain `on` is true: such a string keeps double quotes, also as a
+  # key. Other strings lose their quotes where YAML 1.2 lets them.
+  local p_name p_dir p_inline p_env p_wait p_deps entry
+  local want=$'"on": "on"\nmode: "off"\nlist:\n  - "yes"\n  - "N"\n  - 2\nplain: onion\nb: true\nt: "true"'
+  for entry in \
+    '{"testcni":{"values":{"on":"on","mode":"off","list":["yes","N",2],"plain":"onion","b":true,"t":"true"}}}' \
+    '{"testcni":{"on":"on","mode":"off","list":["yes","N",2],"plain":"onion","b":true,"t":"true"}}'; do
+    bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps
+    [ "${p_inline}" = "${want}" ]
+  done
+}
+
 @test "_parse_entry: valueFiles with a missing file is a hard error naming the resolved path" {
   run bootstrap::_parse_entry "test.lok8s.dev" \
     '{"testcni":{"valueFiles":["./vf/does-not-exist.yaml"]}}' n d i e w x
