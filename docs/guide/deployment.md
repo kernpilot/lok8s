@@ -1211,7 +1211,7 @@ It reads each initialised submodule with the same two calls, and three more:
 
 ```
 git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
-git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others --exclude-per-directory=.gitignore -z
+git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others --directory --no-empty-directory --exclude-per-directory=.gitignore -z
 git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others -z -- ':(glob)**/.gitignore'
 ```
 
@@ -1237,6 +1237,16 @@ git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> rev-
   reads only the `.gitignore` files of the work tree. `core.excludesFile`
   (of the repository, your user or the system) and `info/exclude` do not
   hide an untracked file, and neither does `status.showUntrackedFiles`.
+  With `--directory`, git prints an untracked folder as one record, not
+  each file in it, so a large build output or cache folder does not make
+  a long list. `--no-empty-directory` leaves out a folder with no file that
+  counts (an empty folder, or one with ignored files only).
+- Each git call has a time limit of 60 seconds. When a call has not ended
+  by then, lo stops it and the processes that it started (SIGTERM, then
+  SIGKILL after 5 more seconds). The check then fails with the text
+  `lo stopped git after 60 s`. On a cluster that is not a kind cluster,
+  the run stops (see above). The bash implementation applies the limit
+  through `timeout(1)` when it is on `PATH`.
 - The last call lists each untracked `.gitignore` file with no exclude
   rule, so a `.gitignore` file that leaves out itself counts. Some tools
   write such a file into a cache folder (pytest and the Python `venv`

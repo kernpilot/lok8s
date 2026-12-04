@@ -475,7 +475,7 @@ func TestCheckRunsTwoGitCallsInTheCheckoutAndFiveInEachSubmoduleWithoutTheReposi
 	}
 	status := []string{"status", "--porcelain=v2", "-z", "--ignore-submodules=dirty", "--untracked-files=no"}
 	ls := []string{"ls-files", "--stage", "-v", "-z"}
-	others := []string{"ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"}
+	others := []string{"ls-files", "--others", "--directory", "--no-empty-directory", "--exclude-per-directory=.gitignore", "-z"}
 	gitignores := []string{"ls-files", "--others", "-z", "--", gitignoreSpec}
 	want := [][]string{
 		append(bound(dir, dir), status...),

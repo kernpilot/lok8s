@@ -375,7 +375,7 @@ ${top} ls-files --stage -v -z ${env}
 ${lib} rev-parse HEAD ${env}
 ${lib} status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no ${env}
 ${lib} ls-files --stage -v -z ${env}
-${lib} ls-files --others --exclude-per-directory=.gitignore -z ${env}
+${lib} ls-files --others --directory --no-empty-directory --exclude-per-directory=.gitignore -z ${env}
 ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
 }
 
@@ -720,6 +720,15 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   git_fail 127 "env: 'git': No such file or directory"
   submodules::check "${proj}"
   [[ "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" && "${_SUBMODULES_GIT_DIR}" == "${p}" ]]
+  # The exit codes of a stop by timeout(1), before the bound: the code and
+  # the line of git, not a stop at the bound.
+  local rc
+  for rc in 124 137 143; do
+    git_fail "${rc}" "fatal: x"
+    submodules::check "${proj}"
+    [[ "${_SUBMODULES_GIT_RC}" == "${rc}" && "${_SUBMODULES_GIT_ERR}" == "fatal: x" && "${_SUBMODULES_GIT_DIR}" == "${p}" ]] \
+      || { echo "${rc}: rc=${_SUBMODULES_GIT_RC} err=${_SUBMODULES_GIT_ERR}" >&2; return 1; }
+  done
   rm -f "${STUB_OUT}/all.rc"
   submodules::check "${proj}"
   [[ "${_SUBMODULES_GIT_RC}" == 0 && -z "${_SUBMODULES_GIT_DIR}" ]]
@@ -739,6 +748,8 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   assert_output "git exited 1: lo cannot make a temporary directory"
 }
 
+# Without timeout(1) on PATH, env does not find git; with it, timeout(1)
+# does not find git. Both are 127.
 @test "submodules::check gives 127 when git is not found" {
   local proj="${BATS_TEST_TMPDIR}/proj" nogit="${BATS_TEST_TMPDIR}/nogit" tool
   checkout_dir "${proj}"
@@ -749,6 +760,59 @@ ${lib} ls-files --others -z -- :(glob)**/.gitignore ${env}"
   PATH="${nogit}" submodules::check "${proj}"
   [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
   [[ "${_SUBMODULES_GIT_DIR}" == "$(cd -P "${proj}" && pwd -P)" ]]
+  command -v timeout &>/dev/null || skip "timeout(1) not available"
+  ln -s "$(command -v timeout)" "${nogit}/timeout"
+  PATH="${nogit}" submodules::check "${proj}"
+  [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 127 && -z "${_SUBMODULES_GIT_ERR}" && ${#_SUBMODULES_OFF[@]} -eq 0 ]]
+}
+
+# hang_git <script body>: a git first on PATH that runs the body (bash).
+hang_git() {
+  mkdir -p "${STUB_BIN}"
+  printf '#!/usr/bin/env bash\n%s\n' "${1}" > "${STUB_BIN}/git"
+  chmod +x "${STUB_BIN}/git"
+  export PATH="${STUB_BIN}:${PATH}"
+}
+
+# A git call that has not ended at the bound (submodules::_git_bound) is
+# stopped by timeout(1), and the check fails with 124 and a line that says
+# why (the Go twin: TestARealGitThatDoesNotEndIsStopped). A git that
+# ignores SIGTERM gets SIGKILL after the grace (submodules::_git_grace).
+# Without the bound each call would run for 30 s.
+@test "submodules::check stops a git call at the bound, also one that ignores SIGTERM" {
+  command -v timeout &>/dev/null || skip "timeout(1) not available"
+  local proj="${BATS_TEST_TMPDIR}/proj" p body start took
+  checkout_dir "${proj}"
+  p="$(cd -P "${proj}" && pwd -P)"
+  submodules::_git_bound() { printf '%s' 1; }
+  submodules::_git_grace() { printf '%s' 1; }
+  for body in "exec sleep 30" "trap '' TERM; exec sleep 30"; do
+    hang_git "${body}"
+    start="${SECONDS}"
+    submodules::check "${proj}"
+    took=$(( SECONDS - start ))
+    [[ "${_SUBMODULES_CHECKED}" == 1 && "${_SUBMODULES_GIT_RC}" == 124 && "${_SUBMODULES_GIT_DIR}" == "${p}" ]] \
+      || { echo "${body}: rc=${_SUBMODULES_GIT_RC} dir=${_SUBMODULES_GIT_DIR}" >&2; return 1; }
+    [[ "${_SUBMODULES_GIT_ERR}" == "lo stopped git after 1 s" ]] \
+      || { echo "${body}: err=${_SUBMODULES_GIT_ERR}" >&2; return 1; }
+    (( took <= 6 )) || { echo "${body}: the check took ${took} s" >&2; return 1; }
+  done
+  run submodules::git_failure
+  assert_output "git exited 124 in '${p}': lo stopped git after 1 s"
+}
+
+# git reads /dev/null as stdin, not the stdin of lo (a terminal with typed
+# input, here a file with a line in it). The Go twin: the stdin check of
+# TestEachGitCallHasItsOwnLimit.
+@test "submodules::check gives git an empty stdin" {
+  local proj="${BATS_TEST_TMPDIR}/proj"
+  checkout_dir "${proj}"
+  hang_git 'if IFS= read -r l; then echo "stdin=${l}" >> "${GIT_CALLS}"; else echo stdin=empty >> "${GIT_CALLS}"; fi; exit 128'
+  printf 'typed\n' > "${BATS_TEST_TMPDIR}/typed"
+  submodules::check "${proj}" < "${BATS_TEST_TMPDIR}/typed"
+  [[ "${_SUBMODULES_GIT_RC}" == 128 ]]
+  run cat "${GIT_CALLS}"
+  assert_output "stdin=empty"
 }
 
 @test "submodules::check gives no submodule when a git call in a submodule fails" {

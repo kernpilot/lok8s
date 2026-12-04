@@ -29,7 +29,7 @@
 //
 //	git ... -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
 //	git ... status (as above), git ... ls-files --stage -v -z
-//	git ... ls-files --others --exclude-per-directory=.gitignore -z
+//	git ... ls-files --others --directory --no-empty-directory --exclude-per-directory=.gitignore -z
 //	git ... ls-files --others -z -- ':(glob)**/.gitignore'
 //
 // <top> is the top of the work tree of the repository: the directory with
@@ -88,7 +88,13 @@
 // The untracked files of a submodule come from the two ls-files --others
 // calls. The first one reads the .gitignore files of the work tree only,
 // not core.excludesFile and not info/exclude, so a configuration of the
-// host or of the repository cannot hide an untracked file. The second one
+// host or of the repository cannot hide an untracked file. With --directory
+// it prints a folder that git does not track as one record, not each file
+// in it, so a large untracked folder (a build output, a cache) does not
+// make a long list; --no-empty-directory leaves out a folder that holds no
+// file that counts (an empty one, or one with ignored files only), as the
+// call without --directory does. The check only asks whether the call
+// prints a record. The second one
 // lists each untracked .gitignore file with no exclude rule: an untracked
 // .gitignore file with the line * hides itself and each untracked file of
 // its folder from the first call, so it counts. core.fsmonitor=false keeps git from
@@ -102,7 +108,10 @@
 //
 // A git that fails, or that is not found, is a failed check, also when the
 // checkout has no .gitmodules file: the index, not .gitmodules, lists the
-// gitlinks.
+// gitlinks. Each git call has a time limit (gitTimeout, 60 s). A call that
+// has not ended then is stopped (its process group: SIGTERM, then SIGKILL
+// after 5 s), and the check fails with exit code 124 (the code of
+// timeout(1)) and the text "lo stopped git after 60 s".
 //
 // The changed and untracked files of the checkout itself never count, in
 // the project directory or outside it: only its submodules count. A
@@ -122,6 +131,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kernpilot/lok8s/internal/execx"
 )
@@ -162,6 +172,26 @@ func unsetEnv() []string {
 // gitConfig comes before each git command. git passes a -c setting on to
 // the git processes that it starts.
 var gitConfig = []string{"-c", "core.fsmonitor=false"}
+
+// gitTimeout is the time limit of one git call (bash:
+// submodules::_git_bound). A call reads one repository of the local disk
+// and ends in less than a second in the normal case, also in a large
+// checkout (the untracked files come as folders, with --directory). The
+// limit is for a git that does not end: a file system that does not
+// answer, a lock that a hung process holds. lo build and lo bootstrap wait
+// for each call, so without a limit they would wait for ever. 60 s leaves
+// room for a cold disk cache. A test sets a shorter limit.
+var gitTimeout = 60 * time.Second
+
+// gitGrace is the time from the stop of a git call (SIGTERM to its process
+// group) to the SIGKILL, for a git that does not end on SIGTERM (bash:
+// submodules::_git_grace, the -k of timeout(1)). A test sets a shorter
+// grace.
+var gitGrace = 5 * time.Second
+
+// gitTimeoutRC is the exit code of a git call that lo stopped at
+// gitTimeout: the code of timeout(1), which the bash twin runs.
+const gitTimeoutRC = 124
 
 // Off is a submodule that is not at the commit that the project pins, or
 // that has changes.
@@ -401,25 +431,39 @@ type checker struct {
 }
 
 // git runs one git call at top, bound to the repository whose work tree is
-// top, and returns its stdout.
+// top, and returns its stdout. The call gets gitTimeout: a call that has
+// not ended then is stopped, and fails with gitTimeoutRC. The stop reaches
+// the process group of the call (a git starts other processes: a filter, a
+// git of a submodule), SIGTERM first, SIGKILL after gitGrace, as timeout(1)
+// does in bash. The call reads an empty stdin: it is not in the foreground
+// process group of the terminal, and git does not read stdin for these
+// calls.
 func (c checker) git(top string, args ...string) (string, *gitError) {
 	var out, errOut bytes.Buffer
 	argv := append([]string{}, gitConfig...)
 	argv = append(argv, "-C", top, "--git-dir="+filepath.Join(top, ".git"), "--work-tree="+top)
 	argv = append(argv, args...)
-	err := c.r.Run(c.ctx, execx.Cmd{
-		Name:   "git",
-		Args:   argv,
-		Unset:  c.unset,
-		Env:    append([]string{}, gitEnv...),
-		Stdout: &out,
-		Stderr: &errOut,
+	ctx, cancel := context.WithTimeout(c.ctx, gitTimeout)
+	defer cancel()
+	err := c.r.Run(ctx, execx.Cmd{
+		Name:         "git",
+		Args:         argv,
+		Unset:        c.unset,
+		Env:          append([]string{}, gitEnv...),
+		Stdin:        strings.NewReader(""),
+		Stdout:       &out,
+		Stderr:       &errOut,
+		WaitDelay:    gitGrace,
+		ProcessGroup: true,
 	})
 	if err == nil {
 		return out.String(), nil
 	}
 	ge := &gitError{line: FirstLine(errOut.String()), dir: top}
 	switch {
+	case c.ctx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		ge.rc, ge.line = gitTimeoutRC, "lo stopped git after "+strconv.FormatFloat(gitTimeout.Seconds(), 'f', -1, 64)+" s"
+		return "", ge
 	case execx.LaunchFailed(err):
 		ge.rc = 127
 	default:
@@ -488,7 +532,7 @@ func (c checker) walk(top, prefix string, sub bool) (own Off, offs []Off, gerr *
 	idx := ParseIndex(ls)
 	untracked := false
 	if sub {
-		others, gerr := c.git(top, "ls-files", "--others", "--exclude-per-directory=.gitignore", "-z")
+		others, gerr := c.git(top, "ls-files", "--others", "--directory", "--no-empty-directory", "--exclude-per-directory=.gitignore", "-z")
 		if gerr != nil {
 			return Off{}, nil, gerr
 		}

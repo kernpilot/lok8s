@@ -30,7 +30,7 @@
 #
 #   git ... -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
 #   git ... status (as above), git ... ls-files --stage -v -z
-#   git ... ls-files --others --exclude-per-directory=.gitignore -z
+#   git ... ls-files --others --directory --no-empty-directory --exclude-per-directory=.gitignore -z
 #   git ... ls-files --others -z -- ':(glob)**/.gitignore'
 #
 # <top> is the top of the work tree of the repository: the directory with
@@ -88,7 +88,13 @@
 # The untracked files of a submodule come from the two ls-files --others
 # calls. The first one reads the .gitignore files of the work tree only,
 # not core.excludesFile and not info/exclude, so a configuration of the
-# host or of the repository cannot hide an untracked file. The second one
+# host or of the repository cannot hide an untracked file. With --directory
+# it prints a folder that git does not track as one record, not each file
+# in it, so a large untracked folder (a build output, a cache) does not
+# make a long list; --no-empty-directory leaves out a folder that holds no
+# file that counts (an empty one, or one with ignored files only), as the
+# call without --directory does. The check only asks whether the call
+# prints a record. The second one
 # lists each untracked .gitignore file with no exclude rule: an untracked
 # .gitignore file with the line * hides itself and each untracked file of
 # its folder from the first call, so it counts. core.fsmonitor=false keeps git from
@@ -102,7 +108,11 @@
 #
 # A git that fails, or that is not found, is a failed check, also when the
 # checkout has no .gitmodules file: the index, not .gitmodules, lists the
-# gitlinks.
+# gitlinks. Each git call has a time limit (submodules::_git_bound, 60 s)
+# when timeout(1) is on PATH (GNU coreutils has it). A call that has not
+# ended then is stopped (its process group: SIGTERM, then SIGKILL after
+# 5 s), and the check fails with exit code 124 and the text "lo stopped git
+# after 60 s". Without timeout(1) the call has no limit.
 #
 # The check keeps the output of git in a temporary directory (mktemp -d).
 # When lo cannot make one, the check fails as a failed git call does (rc
@@ -360,11 +370,39 @@ submodules::_from_project() {
   fi
 }
 
+# submodules::_git_bound
+# Prints the time limit of one git call in seconds (the Go twin:
+# gitTimeout). A call reads one repository of the local disk and ends in
+# less than a second in the normal case, also in a large checkout (the
+# untracked files come as folders, with --directory). The limit is for a
+# git that does not end: a file system that does not answer, a lock that a
+# hung process holds. lo build and lo bootstrap wait for each call, so
+# without a limit they would wait for ever. 60 s leaves room for a cold
+# disk cache. A test replaces the function.
+submodules::_git_bound() { printf '%s' 60; }
+
+# submodules::_git_grace
+# Prints the time from the stop of a git call (SIGTERM) to the SIGKILL, in
+# seconds, for a git that does not end on SIGTERM: the -k of timeout(1)
+# (the Go twin: gitGrace). A test replaces the function.
+submodules::_git_grace() { printf '%s' 5; }
+
 # submodules::_git <top> <arg...>
 # One git call at <top>, bound to the repository whose work tree is <top>.
 # Its stdout goes to the file out of _SUBMODULES_TMP. Returns 0; or, when
 # git fails, sets _SUBMODULES_GIT_RC, _SUBMODULES_GIT_ERR and
 # _SUBMODULES_GIT_DIR (<top>) and returns 1.
+# The call runs under timeout -k <grace> <bound> (submodules::_git_grace,
+# submodules::_git_bound) when timeout(1) is on PATH. GNU timeout sends its
+# signals to the process group of the call and exits 124; the BusyBox
+# applet sends them to git alone, and the exit code is the one of git (143
+# for the TERM signal). Both exit 137 when git ignored the TERM signal and
+# got KILL after <grace>. A call that ended with 124, 137 or 143 after
+# <bound> seconds or more fails with exit code 124 and the line "lo stopped
+# git after <bound> s"; a call that ended with such a code before the bound
+# keeps its code and its line. The call reads /dev/null as stdin: under GNU
+# timeout it is not in the foreground process group of the terminal, and
+# git does not read stdin for these calls.
 # An exit code of 126 or 127 is a git that is not found or does not start:
 # 127, and no stderr line (it is the line of env, not of git). The call
 # runs without the variables that make git read another repository, an
@@ -376,7 +414,8 @@ submodules::_from_project() {
 # path, so the call that lists the untracked .gitignore files finds none).
 # It runs with GIT_OPTIONAL_LOCKS=0 and GIT_NO_REPLACE_OBJECTS=1.
 submodules::_git() {
-  local _top="${1}" _rc=0 _err _v
+  local _top="${1}" _rc=0 _err _v _bound _t0
+  local -a _limit=()
   local -a _unset=(-u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR
     -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE
     -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS
@@ -385,12 +424,19 @@ submodules::_git() {
     _unset+=(-u "${_v}")
   done
   shift
-  _err="$(env "${_unset[@]}" GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 git -c core.fsmonitor=false -C "${_top}" \
-    --git-dir="${_top%/}/.git" --work-tree="${_top}" "$@" 2>&1 >"${_SUBMODULES_TMP}/out")" || _rc=$?
+  _bound="$(submodules::_git_bound)"
+  if command -v timeout &>/dev/null; then
+    _limit=(timeout -k "$(submodules::_git_grace)" "${_bound}")
+  fi
+  _t0="${SECONDS}"
+  _err="$(env "${_unset[@]}" GIT_OPTIONAL_LOCKS=0 GIT_NO_REPLACE_OBJECTS=1 ${_limit[@]+"${_limit[@]}"} git -c core.fsmonitor=false -C "${_top}" \
+    --git-dir="${_top%/}/.git" --work-tree="${_top}" "$@" 2>&1 >"${_SUBMODULES_TMP}/out" </dev/null)" || _rc=$?
   (( _rc != 0 )) || return 0
   _SUBMODULES_GIT_DIR="${_top}"
   if (( _rc == 126 || _rc == 127 )); then
     _SUBMODULES_GIT_RC=127 _SUBMODULES_GIT_ERR=""
+  elif (( ${#_limit[@]} > 0 && (_rc == 124 || _rc == 137 || _rc == 143) && SECONDS - _t0 >= _bound )); then
+    _SUBMODULES_GIT_RC=124 _SUBMODULES_GIT_ERR="lo stopped git after ${_bound} s"
   else
     _SUBMODULES_GIT_RC="${_rc}"
     _SUBMODULES_GIT_ERR="$(submodules::first_line "${_err}")"
@@ -441,7 +487,7 @@ submodules::_walk() {
     if [[ -e "${_top%/}/${_p}" || -L "${_top%/}/${_p}" ]]; then _own_h=1; fi
   done
   if (( _sub )); then
-    submodules::_git "${_top}" ls-files --others --exclude-per-directory=.gitignore -z || return 1
+    submodules::_git "${_top}" ls-files --others --directory --no-empty-directory --exclude-per-directory=.gitignore -z || return 1
     [[ ! -s "${_SUBMODULES_TMP}/out" ]] || _own_u=1
     # An untracked .gitignore file can leave out itself and the untracked
     # files of its folder from the call above: each one counts, with no
