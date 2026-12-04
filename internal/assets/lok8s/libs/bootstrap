@@ -1508,6 +1508,14 @@ reduce $lines[] as $line ({out: [], used: ($reqs | map(false)), stop: false};
 end
 '
 
+# The read of the memory of the Helm hooks (the file _BS_HOOK_GONE of
+# bootstrap::_hooks_recreate, read with jq -s): the list of its records,
+# or an error when a record is not an object with the strings g, k, s, n
+# and u, with k, n and u not empty. A record of another shape could make
+# lo keep a copy that it must delete: with no u, each live copy has
+# "another uid".
+_BOOTSTRAP_HOOK_GONE_JQ='if all(.[]; type == "object" and all(.g, .k, .s, .n, .u; type == "string") and .k != "" and .n != "" and .u != "") then . else error("a record of another shape") end'
+
 # bootstrap::_hook_objects <manifest>
 # The lines of _BOOTSTRAP_HOOK_JQ for <manifest> (the Go twin: scanHooks).
 # A document that is not a map with the plain map tag is not an object, as
@@ -1720,6 +1728,11 @@ bootstrap::_hook_api() {
 #      gone is a cancel: lo sends no more deletes.
 #   6. It waits until these copies are gone (wait --for=delete -f -
 #      --timeout=120s).
+#   7. It adds these copies to the memory of the entry (_BS_HOOK_GONE,
+#      bootstrap::_hooks_remember). A write that fails makes the entry fail
+#      before its apply: without the memory, a re-apply of the entry would
+#      delete a copy that the apply creates, and a hook Job of it can run.
+#      The Go twin keeps the memory in a slice, and no write can fail.
 # Adds the name of each copy that is gone (deleted, or gone at the delete)
 # to _hk_gone, and of the copy that can be gone (a delete with another
 # result than a success, a NotFound or a Conflict: the answer can be lost
@@ -1806,7 +1819,7 @@ bootstrap::_hooks_recreate() {
   # of the scheduler, one JSON object on each line): a live copy in the
   # place of one of them came after that delete, for example from the apply
   # that failed before the entry parked, and lo does not delete it again.
-  if [[ -n "${_BS_HOOK_GONE:-}" && -s "${_BS_HOOK_GONE}" ]] && ! _gone="$(jq -s -c . "${_BS_HOOK_GONE}" 2>/dev/null)"; then
+  if [[ -n "${_BS_HOOK_GONE:-}" && -s "${_BS_HOOK_GONE}" ]] && ! _gone="$(jq -s -c "${_BOOTSTRAP_HOOK_GONE_JQ}" "${_BS_HOOK_GONE}" 2>/dev/null)"; then
     error "bootstrap: ${_entry}: lo cannot read the Helm hook copies that it deleted earlier in this run, so it does not apply the entry"
     return 1
   fi
@@ -1880,10 +1893,34 @@ bootstrap::_hooks_recreate() {
   for _o in "${_objs[@]}"; do
     debug "bootstrap: ${_entry}: Helm hook ${_o}: gone, the apply creates it again"
   done
-  # The memory of the entry for this run: a re-apply of the entry (after it
-  # parked) reads these copies. A write that fails only loses the memory.
-  if [[ -n "${_BS_HOOK_GONE:-}" ]] && ! printf '%s\n' "${_mems[@]}" 2>/dev/null >> "${_BS_HOOK_GONE}"; then
-    debug "bootstrap: ${_entry}: lo cannot keep the Helm hook copies that it deleted"
+  # 7. The memory of the entry for this run: a re-apply of the entry (after
+  # it parked) reads these copies.
+  if [[ -n "${_BS_HOOK_GONE:-}" ]] && ! bootstrap::_hooks_remember "${_BS_HOOK_GONE}" "${_mems[@]}"; then
+    error "bootstrap: ${_entry}: lo cannot keep the Helm hook copies that it deleted for a re-apply of the entry, so it does not apply the entry"
+    return 1
+  fi
+  return 0
+}
+
+# bootstrap::_hooks_remember <file> <record>...
+# Adds the records (one JSON object each) to the memory of the Helm hooks
+# of an entry (the file _BS_HOOK_GONE, one record on each line). It writes
+# the old lines and the new ones to a new file in the same directory, then
+# renames that file over <file>: a write that fails leaves <file> as it
+# was, never a part of the new lines. Returns 1 when the read, the write or
+# the rename fails (also when <file> is a directory, or its directory is
+# gone after a cancel), and then removes the new file.
+bootstrap::_hooks_remember() {
+  local _file="${1}" _text=''
+  shift
+  if [[ -e "${_file}" || -L "${_file}" ]]; then
+    _text="$(cat -- "${_file}" 2>/dev/null && printf .)" || return 1
+    _text="${_text%.}"
+  fi
+  _text+="$(printf '%s\n' "$@")"$'\n'
+  if ! printf '%s' "${_text}" 2>/dev/null > "${_file}.new" || ! mv -f -- "${_file}.new" "${_file}" 2>/dev/null; then
+    rm -f -- "${_file}.new" 2>/dev/null
+    return 1
   fi
   return 0
 }

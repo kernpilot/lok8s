@@ -1271,6 +1271,9 @@ func (e *Engine) recreateHooks(ctx context.Context, t hookTarget, p hookPlan) (l
 	for _, c := range loss.gone {
 		ui.DebugTo(t.stderr, "bootstrap: %s: Helm hook %s: gone, the apply creates it again", t.entry, c.object())
 	}
+	// The memory is a slice of the scheduler, so no write of it can fail
+	// (the bash twin writes a file, and a write that fails makes the entry
+	// fail before its apply).
 	if t.gone != nil {
 		*t.gone = append(*t.gone, loss.gone...)
 	}

@@ -1168,7 +1168,10 @@ YAML
 # The re-apply of a parked entry gets the memory of the Helm hooks of its
 # first run (_BS_HOOK_GONE, a file in the private dir of the scheduler): the
 # first run of b keeps a copy in it, and the re-apply of b reads that copy.
-# Each entry has its own file. The Go twin: TestParkedReapplyGetsTheHookMemory.
+# Each entry has its own file, named by the index of the entry. b (index 0)
+# waits for a (index 1), so the launch order is not the order of the
+# indexes: a file named by the launch order goes to another entry. The Go
+# twin: TestParkedReapplyGetsTheHookMemory.
 @test "bootstrap: a parked entry re-applies with the memory of the Helm hooks of its first run" {
   local seen="${BATS_TEST_TMPDIR}/seen" n
   : > "${seen}"
@@ -1197,15 +1200,17 @@ spec:
   provider:
     name: hetzner
   bootstrap:
+    - b:
+        dependsOn: [a]
     - a
-    - b
 YAML
   local out="${BATS_TEST_TMPDIR}/park.out" rc=0
   LOK8S_FORCE_RECREATE=1 bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1 || rc=$?
   [[ "${rc}" == 0 ]] || fail "rc ${rc}: $(cat "${out}")"
   grep -q 'will confirm at the end' "${out}" || fail "b did not park: $(cat "${out}")"
-  [[ "$(LC_ALL=C sort "${seen}" | paste -sd'|' -)" == 'a 0.gone memory=|b 1.gone memory=|b 1.gone memory=b-copy' ]] \
+  [[ "$(LC_ALL=C sort "${seen}" | paste -sd'|' -)" == 'a 1.gone memory=|b 0.gone memory=|b 0.gone memory=b-copy' ]] \
     || fail "the runs saw: $(cat "${seen}")"
+  [[ "$(head -n 1 "${seen}")" == 'a 1.gone memory=' ]] || fail "a did not run first: $(cat "${seen}")"
 }
 
 @test "bootstrap::_resolve_parked: --force auto-recreates a parked entry (no prompt)" {

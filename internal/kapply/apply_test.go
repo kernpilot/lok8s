@@ -412,6 +412,23 @@ func TestNewHealScopeKeys(t *testing.T) {
 	if NewHealScope() == nil {
 		t.Error("NewHealScope() is nil, want an empty scope")
 	}
+	// Each document alone: the fixture holds 19 documents, the first 7 have
+	// one identity each, and the other 12 have none. A document that is not
+	// in the scope changes no key of the scope above, so this count is what
+	// keeps each of them in the fixture.
+	docs := strings.Split(healKeyDocs(t), "\n---\n")
+	if len(docs) != 19 {
+		t.Fatalf("the fixture holds %d documents, want 19", len(docs))
+	}
+	for i, doc := range docs {
+		ids := 0
+		if i < 7 {
+			ids = 1
+		}
+		if got := NewHealScope(strings.TrimSuffix(doc, "\n") + "\n"); len(got) != ids {
+			t.Errorf("document %d alone: NewHealScope = %v, want %d identities\n%s", i+1, got, ids, doc)
+		}
+	}
 }
 
 // healKeyDocs are the documents of TestNewHealScopeKeys and of its bats

@@ -260,9 +260,15 @@ steps. Each kubectl call runs with `KUBERC=off`.
    that dry run fails in the same way. A finalizer holds the object until
    its controller removes the finalizer. To fix it:
 
-   1. Read the finalizers of the object that the `[error]` line names, or
-      of its namespace
+   1. Read the finalizers of the object that the `[error]` line names
       (`kubectl get <kind> <name> -n <namespace> -o jsonpath='{.metadata.finalizers}'`).
+      For a namespace that is being deleted, read its two lists:
+      `metadata.finalizers` and `spec.finalizers`
+      (`kubectl get namespace <namespace> -o jsonpath='{.metadata.finalizers} {.spec.finalizers}'`).
+      The namespace keeps the finalizer `kubernetes` in `spec.finalizers`
+      until each object in it is gone, so an object in it that a finalizer
+      holds also holds the namespace. Read the finalizers of those objects
+      too.
    2. Let the controller of the finalizer finish. If that controller is
       gone, remove the finalizer by hand. A finalizer guards data: read
       what it does before you remove it.
@@ -358,11 +364,22 @@ hook Job of such a copy can run. In the second run, lo does not delete a
 live copy that came after its delete in the first run: a copy with the
 group, kind, namespace and name of a copy that lo deleted, and another
 `uid`. A `[warn]` line names the copy, and the apply updates it in place.
-Thus a hook Job that runs is not stopped and does not run two times. lo
+Thus the deletes of the second run do not stop a hook Job that runs. lo
 cannot tell such a copy from a copy that another client created after the
-delete, and it keeps both. When the second run keeps each copy, it deletes
-nothing and runs no dry run: its heal recreates each object with the kind
-and the name of the error, as for an entry with no live copy of a hook.
+delete, and it keeps both. If lo cannot keep the copies that it deleted
+for the second run, the entry fails after the wait, before its apply.
+
+The heal of the apply can still recreate a kept copy. The second run has
+force. If a field of a kept copy is immutable (for example, another client
+created the copy with another Pod template), the heal deletes the kept
+copy and creates it again, and a hook Job of that copy then runs again:
+
+- If the second run deletes another copy, the dry run of step 5 sends the
+  kept copy with the other objects of the entry. The heal recreates the
+  kept copy only when the dry run of its new copy passed.
+- If the second run keeps each copy, it deletes nothing and runs no dry
+  run. Its heal recreates each object with the kind and the name of the
+  error, as for an entry with no live copy of a hook.
 
 The deletes and the apply are not one transaction. If a later delete
 fails, a cancel stops the entry, or the wait runs to its timeout, a hook

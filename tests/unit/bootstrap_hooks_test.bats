@@ -951,6 +951,59 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   ! grep -qF -- 'came after that delete' "${BATS_TEST_TMPDIR}/err" || fail "a [warn] line with no memory: $(cat "${BATS_TEST_TMPDIR}/err")"
 }
 
+# A memory that lo cannot write makes the entry fail after the wait, before
+# its apply: without the memory, a re-apply of the entry would delete a
+# copy that the apply creates. lo writes the whole memory to a new file and
+# renames it: a write that fails leaves the old memory as it was. The Go
+# twin keeps the memory in a slice, and no write of it can fail.
+@test "Helm hooks: a memory that lo cannot write stops the entry before its apply" {
+  local both="api /apis/batch/v1,api /api/v1,get,apply-dry,tmp-get,copy-dry,tmp-get,copy-dry,delete ${JOB_PATH},delete ${SA_PATH},wait"
+  local end='[error] bootstrap: mon: lo cannot keep the Helm hook copies that it deleted for a re-apply of the entry, so it does not apply the entry'
+  local old='{"g":"","k":"ConfigMap","s":"mon","n":"other","u":"u-9"}'
+  # The directory of the memory is gone (as after a cancel).
+  local _BS_HOOK_GONE="${BATS_TEST_TMPDIR}/no-dir/memory"
+  _std_api
+  HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
+  _expect 1 "${both}" "${end}" "Job mon/patch,ServiceAccount mon/patch-sa"
+  [[ ! -e "${BATS_TEST_TMPDIR}/no-dir" ]] || fail "lo made the directory of the memory"
+  # The new file cannot be written: the old memory stays as it was.
+  _again; rm -f "${BATS_TEST_TMPDIR}/deleted"
+  _BS_HOOK_GONE="${BATS_TEST_TMPDIR}/memory"
+  printf '%s\n' "${old}" > "${_BS_HOOK_GONE}"
+  mkdir "${_BS_HOOK_GONE}.new"
+  _std_api
+  HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
+  _expect 1 "${both}" "${end}" "Job mon/patch,ServiceAccount mon/patch-sa"
+  [[ "$(cat "${_BS_HOOK_GONE}")" == "${old}" ]] || fail "the memory: $(cat "${_BS_HOOK_GONE}")"
+}
+
+# A record of the memory must be an object with the strings g, k, s, n and
+# u (k, n and u not empty). A record of another shape makes the entry fail
+# before a delete: a record with no u would make lo keep each live copy of
+# that place.
+@test "Helm hooks: a memory record of another shape stops the entry before a delete" {
+  local end='[error] bootstrap: mon: lo cannot read the Helm hook copies that it deleted earlier in this run, so it does not apply the entry'
+  local _BS_HOOK_GONE="${BATS_TEST_TMPDIR}/memory" r
+  for r in '{"g":"batch","k":"Job","s":"mon","n":"patch"}' \
+    '{"g":"batch","k":"Job","s":"mon","n":"patch","u":7}' \
+    '{"g":"batch","k":"Job","s":"mon","n":"patch","u":""}' \
+    '{"k":"Job","s":"mon","n":"patch","u":"u-0"}' \
+    '["batch","Job","mon","patch","u-0"]' \
+    '{"g":"batch","k":"Job","s":"mon","n":"patch","u":"u-0"'; do
+    _again
+    printf '%s\n' "${r}" > "${_BS_HOOK_GONE}"
+    _std_api
+    HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
+    _expect 1 "api /apis/batch/v1,api /api/v1,get" "${end}"
+  done
+  # A record of the right shape goes on.
+  _again
+  printf '%s\n' '{"g":"batch","k":"Job","s":"mon","n":"patch","u":"u-0"}' > "${_BS_HOOK_GONE}"
+  _std_api
+  HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
+  [[ "${rc}" == 0 ]] || fail "rc ${rc}: $(cat "${BATS_TEST_TMPDIR}/err")"
+}
+
 @test "Helm hooks: the delete of a cluster-scoped copy has no namespace in its path" {
   _std_api
   HOOK_READ='H\trbac.authorization.k8s.io/v1\tClusterRole\t\tsystem:patch\tu-3\t9\thook\n' \

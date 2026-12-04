@@ -681,6 +681,25 @@ func TestCSATemplateMatchesTheBashTwin(t *testing.T) {
 	}
 }
 
+// The [warn] line of a live copy that came after a delete of lo earlier in
+// the run: the text of the Go code (hookAfterDeleteText) and the K line of
+// the bash tree (bootstrap::_hooks_recreate) are this literal text.
+func TestHookAfterDeleteTextMatchesTheBashTwin(t *testing.T) {
+	const want = "lo deleted the live copy earlier in this run, and this copy came after that delete " +
+		"(for example from the apply that failed), so lo does not delete it again and the apply updates it in place"
+	if hookAfterDeleteText != want {
+		t.Errorf("hookAfterDeleteText = %q, want %q", hookAfterDeleteText, want)
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".lok8s", "libs", "bootstrap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := `K) warn "bootstrap: ${_entry}: ${_o}: ` + want + `" ;;`
+	if n := strings.Count(string(raw), line); n != 1 {
+		t.Errorf("libs/bootstrap holds the line %q %d times, want once", line, n)
+	}
+}
+
 // The delete of a live copy: the path from the API resource (core and
 // named group, namespaced and cluster-scoped), the DeleteOptions with the
 // preconditions uid and resourceVersion of the read. A word that lo does
@@ -1808,6 +1827,49 @@ func TestRecreateHooksKeepsACopyAfterItsDelete(t *testing.T) {
 	}
 	if strings.Contains(stderr, hookAfterDeleteText) {
 		t.Errorf("no memory: stderr:\n%s", stderr)
+	}
+}
+
+// applyOne gives the memory of the job (Job.hooksGone) to the hooks
+// (hookTarget.gone). The first applyOne deletes the copies of hookReadTwo,
+// and the memory of the job then holds them. The second applyOne, with the
+// same job, finds the Job with a new uid: it keeps that copy with a [warn]
+// line and deletes only the ServiceAccount, whose uid is the uid of the
+// memory. The scheduler gives each run of an entry the same memory
+// (TestParkedReapplyGetsTheHookMemory).
+func TestApplyOneGivesTheJobMemoryToTheHooks(t *testing.T) {
+	const again = "H\tbatch/v1\tJob\tmon\tpatch\tu-11\t50\thook\nH\tv1\tServiceAccount\tmon\tpatch-sa\tu-2\t7\thook\n"
+	const kept = "[warn] bootstrap: testcni: Job mon/patch: " + hookAfterDeleteText + "\n"
+	e, f, job := hookJob(t, hookFixture)
+	var gone []hookCopy
+	job.hooksGone = &gone
+	run := func(read string) (calls []string, stderr string) {
+		t.Helper()
+		h := &hookHandler{api: hookStdAPI(), read: read}
+		f.handler = h.handle
+		var errOut bytes.Buffer
+		if rc := e.applyOne(t.Context(), job, io.Discard, &errOut); rc != 0 {
+			t.Fatalf("rc = %d\n%s", rc, errOut.String())
+		}
+		return h.calls, errOut.String()
+	}
+	calls, _ := run(hookReadTwo)
+	if !slices.Contains(calls, "delete "+hookJobPath) || !slices.Contains(calls, "delete "+hookSAPath) {
+		t.Fatalf("the first applyOne: kubectl calls = %q, want both deletes", calls)
+	}
+	var uids []string
+	for _, c := range gone {
+		uids = append(uids, c.object()+" "+c.uid)
+	}
+	if want := []string{"Job mon/patch u-1", "ServiceAccount mon/patch-sa u-2"}; !slices.Equal(uids, want) {
+		t.Fatalf("the memory of the job holds %q, want %q", uids, want)
+	}
+	calls, stderr := run(again)
+	if slices.Contains(calls, "delete "+hookJobPath) || !slices.Contains(calls, "delete "+hookSAPath) {
+		t.Errorf("the second applyOne: kubectl calls = %q, want the delete of the ServiceAccount only", calls)
+	}
+	if !strings.Contains(stderr, kept) {
+		t.Errorf("the second applyOne: stderr:\n%s\nwant the line %q", stderr, kept)
 	}
 }
 

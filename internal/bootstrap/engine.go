@@ -672,8 +672,12 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 }
 
 // Style is the style of the writer that l wraps (ui.Styler): on a
-// terminal the [warn] lines and the hook lines of the jobs keep their
-// colour, and a pipe or a buffer stays plain.
+// terminal, a line that the scheduler or a job writes to l (Job.Live)
+// keeps its colour, and a pipe or a buffer stays plain. The buffer of a
+// background job (node.buf) stays plain on a terminal too: the reap reads
+// its text to park the entry, and kapply.RenderCaptured prints its lines
+// dimmed, as one block. The bash twin does the same: a worker writes to a
+// file, so its [warn] lines have no colour.
 func (l *lockedWriter) Style() ui.Style { return ui.For(l.w) }
 
 // finished is one reaped background apply.
