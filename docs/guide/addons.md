@@ -445,6 +445,8 @@ addon folder as it is, and khelm reads `chart.yaml` itself.
   - mapping keys that are plain, single-quoted or double-quoted scalars,
     which each reader reads as the same string;
   - in a double-quoted scalar, the escapes `\\`, `\"`, `\n` and `\t` only.
+    Write each other character as it is, also a character outside ASCII
+    (`é`, not a `\u` escape).
 
   All other forms are an error (see [the forms that lo does not
   stack](#the-forms-that-lo-does-not-stack)). lo does all these checks

@@ -245,14 +245,20 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 			"CHART holds a YAML anchor or alias, which lo does not stack"},
 		{"an anchor alone", "metadata: &m {name: app}\n",
 			"CHART holds a YAML anchor or alias, which lo does not stack"},
+		// An anchor name that only yq reads is YAML that lo cannot read:
+		// yaml.v3 cannot parse it, and that form comes before an anchor.
 		{"an anchor name with a dot, which only yq reads", "metadata: &m.x {name: app}\n",
-			"CHART holds a YAML anchor or alias, which lo does not stack"},
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 		{"a line break in a path", "valueFiles:\n  - \"a\\nb\"\n",
 			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
 		{"a control character after an empty element", "valueFiles:\n  - \"\"\n  - \"a\\tb\"\n",
 			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
-		{"a C1 control character in a path", "valueFiles:\n  - \"a\\u0085b\"\n",
-			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
+		// A C1 control character can come only as an escape that lo does
+		// not stack (a raw one is not YAML, and a raw NEL is a line break),
+		// so the form check refuses chart.yaml before the check of the
+		// element.
+		{"a C1 control character in a path, as an escape", "valueFiles:\n  - \"a\\u0085b\"\n",
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 		// Each explicit tag, on a key or a value: khelm decodes !!binary
 		// dmFsdWVz to values, which the copy would keep, and Helm reads
 		// ! 12 as a string. The core tags and the non-specific tag ! are
@@ -325,11 +331,12 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 }
 
 // A path with a character above the control characters (an accented
-// letter, a no-break space) is a plain path.
+// letter, a no-break space) is a plain path. chart.yaml writes each
+// character as it is: lo stacks no \u escape (yqsem.DoubleQuotedEscapes).
 func TestValueStackTakesAPlainNonASCIIPath(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "addons", "app")
 	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"),
-		"kind: ChartRenderer\nvalueFiles:\n  - \"caf\\u00e9\\u00a0listed.yaml\"\n")
+		"kind: ChartRenderer\nvalueFiles:\n  - \"caf\xc3\xa9\xc2\xa0listed.yaml\"\n")
 	listed := filepath.Join(dir, "caf\u00e9\u00a0listed.yaml")
 	testutil.WriteFile(t, listed, "only_listed: listed\n")
 	layers, err := ValueStack(dir, nil)
@@ -524,7 +531,7 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 		{"a second document", "a: 1\n---\nb: 2\n", yqsem.FormDocuments},
 		{"an empty second document", "a: 1\n---\n", yqsem.FormDocuments},
 		{"a list as the second document", "a: 1\n--- []\n", yqsem.FormDocuments},
-		{"a tag in the second document", "a: 1\n---\nb: !!set {c}\n", yqsem.FormDocuments},
+		{"a tag in the second document", "a: 1\n---\nb: !!str c\n", yqsem.FormDocuments},
 		// A file that does not parse.
 		{"a list that does not end", "a: [\n", yqsem.FormUnreadable},
 		// A key that is not a scalar or not plain or quoted.
@@ -611,18 +618,19 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 		{name: "a !!binary key and the same text in a later layer",
 			files: map[string]string{"values.yaml": "!!binary eA==: base\n", "values.lo.yaml": "eA==: layer\n"},
 			want:  "DIR/values.yaml holds " + tag + which},
-		// Each anchor and alias, also the anchor name that only yq reads,
-		// and a merge that removes an anchor that an alias needs.
+		// Each anchor and alias, and a merge that removes an anchor that an
+		// alias needs. An anchor name that only yq reads and an alias with
+		// no anchor are YAML that lo cannot read.
 		{name: "an anchor, an alias and a merge key in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
 			files: map[string]string{"listed.yaml": "x-labels: &labels\n  tier: base\npool:\n  <<: *labels\n", "values.yaml": "b: 1\n"},
 			want:  "DIR/listed.yaml holds " + yqsem.FormAnchor + which},
 		{name: "an anchor name with a dot in values.yaml", files: map[string]string{"values.yaml": "a: &a.b 1\n"},
-			want: "DIR/values.yaml holds " + yqsem.FormAnchor + which},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
 		{name: "an alias that a later layer removes the anchor of",
 			files: map[string]string{"values.yaml": "a: &x {k: 1}\n", "values.lo.yaml": "a: 2\nb: *x\n"},
 			want:  "DIR/values.yaml holds " + yqsem.FormAnchor + which},
 		{name: "an alias with no anchor in values.yaml", files: map[string]string{"values.yaml": "a: *b\n"},
-			want: "DIR/values.yaml holds " + yqsem.FormAnchor + which},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
 		// Each merge key, plain or quoted.
 		{name: "a merge key in values.yaml", files: map[string]string{"values.yaml": "<<: {a: 1}\n"},
 			want: "DIR/values.yaml holds " + yqsem.FormMergeKey + which},

@@ -395,10 +395,12 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"2001-12-14t21:59:43.10-05:00: a\n", FormPlainKey},
 		{"2001-1-1 1:1:1: a\n", FormPlainKey},
 		// Two keys that the readers read as the same string. The escape \x41
-		// is not in DoubleQuotedEscapes.
+		// is not in DoubleQuotedEscapes: it counts also in a key that a
+		// later key repeats, in a block and in a flow mapping.
 		{"a: 1\na: 2\n", FormRepeatedKey},
 		{"\"a\": 1\na: 2\n", FormRepeatedKey},
 		{"\"\\x41\": 1\nA: 2\n", FormUnreadable},
+		{"k: {\"\\x41\": 1, A: 2}\n", FormUnreadable},
 		// A document that is not a mapping.
 		{"[1, 2]\n", FormRoot},
 		{"just text\n", FormRoot},
@@ -474,6 +476,7 @@ func TestDoubleQuotedEscapesIsTheFixedSet(t *testing.T) {
 	for _, tc := range []struct{ src, want string }{
 		{`k: "a\\b\"c\nd\te"` + "\n", ""},
 		{`k: "\x41"` + "\n", FormUnreadable},
+		{`k: "\` + "u00e9\"\n", FormUnreadable},
 		{`k: "\0"` + "\n", FormUnreadable},
 		{`k: "\a"` + "\n", FormUnreadable},
 		{`k: "\b"` + "\n", FormUnreadable},

@@ -101,7 +101,8 @@ type Forms struct {
 	// Unreadable is a form that one reader reads in another way than the
 	// other readers, or that one reader cannot read (FormUnreadable):
 	//   - a double-quoted scalar with an escape that is not in
-	//     DoubleQuotedEscapes (badEscape);
+	//     DoubleQuotedEscapes (badEscape), also a key that a later key
+	//     repeats;
 	//   - in a flow collection, a plain scalar that ends with a colon: a
 	//     colon before ",", "]", "}", "[" or "{" ends the scalar for the
 	//     pinned yq, and yaml.v3 and the yaml.v2 of Helm keep it in the
@@ -290,7 +291,7 @@ func byteProblem(src []byte) string {
 	if bytes.Contains(src, []byte("\xef\xbb\xbf")) || bytes.HasPrefix(src, []byte("\xff\xfe")) || bytes.HasPrefix(src, []byte("\xfe\xff")) {
 		return FormBOM
 	}
-	for _, l := range bytes.Split(bytes.ReplaceAll(src, []byte("\r"), []byte("\n")), []byte("\n")) {
+	for l := range bytes.SplitSeq(bytes.ReplaceAll(src, []byte("\r"), []byte("\n")), []byte("\n")) {
 		if len(l) > 0 && l[0] == '%' {
 			return FormDirective
 		}
@@ -352,90 +353,140 @@ func ParseDocs(src []byte) ([]*yaml.Node, error) {
 // reaches, as the bash twin does with yq's `...`, and the flow forms of
 // Unreadable at each key of a flow mapping (yq's `keys`), at the value of
 // each entry that the walk reaches, and at each item of a flow sequence.
+// The escape form of Unreadable (badEscape) also looks at each key of each
+// mapping that the walk reaches: a key that a later key repeats can hold
+// an escape, and the readers can then read the two keys as one key or as
+// two keys.
 func FormsOf(src []byte, roots []*yaml.Node) Forms {
-	lines := sourceLines(src)
-	owners := startOwners(roots)
-	var f Forms
-	var walk func(n *yaml.Node)
-	walk = func(n *yaml.Node) {
-		if n == nil {
-			return
-		}
-		switch n.Kind {
-		case yaml.DocumentNode:
-			for _, c := range n.Content {
-				walk(c)
-			}
-			return
-		case yaml.AliasNode:
-			f.Anchor = true
-			return
-		}
-		if n.Anchor != "" {
-			f.Anchor = true
-		}
-		if n.Style&yaml.TaggedStyle != 0 || nonSpecificTag(n, lines, owners) {
-			f.Tag = true
-		}
-		if n.Kind == yaml.ScalarNode {
-			if n.Style&yaml.DoubleQuotedStyle != 0 && badEscape(lines, srcPos{n.Line, n.Column}) {
-				f.Unreadable = true
-			}
-			if n.Style == 0 && nonFiniteRE.MatchString(n.Value) {
-				f.NonFinite = true
-			}
-		}
-		flow := n.Style&yaml.FlowStyle != 0
-		switch n.Kind {
-		case yaml.SequenceNode:
-			for _, c := range n.Content {
-				if flow && colonEnd(c) {
-					f.Unreadable = true
-				}
-				walk(c)
-			}
-		case yaml.MappingNode:
-			last := map[string]int{}
-			scalars := map[string]bool{}
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				k := n.Content[i]
-				last[k.Value] = i
-				if flow && colonEnd(k) {
-					f.Unreadable = true
-				}
-				if k.Kind != yaml.ScalarNode {
-					f.ComplexKey = true
-					continue
-				}
-				if k.Value == "<<" {
-					f.MergeKey = true
-				}
-				if k.Style&^(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 {
-					f.KeyStyle = true
-				}
-				if k.Style == 0 && PlainKeyNotString(k.Value) {
-					f.PlainKey = true
-				}
-				if scalars[k.Value] {
-					f.RepeatedKey = true
-				}
-				scalars[k.Value] = true
-			}
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				if last[n.Content[i].Value] == i {
-					if flow && flowValueProblem(lines, n.Content[i], n.Content[i+1]) {
-						f.Unreadable = true
-					}
-					walk(n.Content[i])
-					walk(n.Content[i+1])
-				}
-			}
-		}
-	}
+	w := &formWalk{lines: sourceLines(src), owners: startOwners(roots)}
 	for _, r := range roots {
-		walk(r)
+		w.walk(r)
 	}
-	return f
+	return w.f
+}
+
+// formWalk is the state of the walk of FormsOf: the source lines, the
+// owner of each start position (startOwners), and the forms found.
+type formWalk struct {
+	lines  [][]rune
+	owners map[srcPos]*yaml.Node
+	f      Forms
+}
+
+// walk finds the forms of n and of each node under n that the walk of
+// FormsOf reaches.
+func (w *formWalk) walk(n *yaml.Node) {
+	if n == nil {
+		return
+	}
+	switch n.Kind {
+	case yaml.DocumentNode:
+		for _, c := range n.Content {
+			w.walk(c)
+		}
+	case yaml.AliasNode:
+		w.f.Anchor = true
+	case yaml.SequenceNode:
+		w.node(n)
+		w.sequence(n)
+	case yaml.MappingNode:
+		w.node(n)
+		w.mapping(n)
+	default:
+		w.node(n)
+	}
+}
+
+// node finds the forms of the node n itself: an anchor, a tag, and for a
+// scalar a bad escape (badEscape) and a non-finite value.
+func (w *formWalk) node(n *yaml.Node) {
+	if n.Anchor != "" {
+		w.f.Anchor = true
+	}
+	if n.Style&yaml.TaggedStyle != 0 || nonSpecificTag(n, w.lines, w.owners) {
+		w.f.Tag = true
+	}
+	if n.Kind != yaml.ScalarNode {
+		return
+	}
+	if w.badEscape(n) {
+		w.f.Unreadable = true
+	}
+	if n.Style == 0 && nonFiniteRE.MatchString(n.Value) {
+		w.f.NonFinite = true
+	}
+}
+
+// badEscape reports a double-quoted scalar n with an escape that is not
+// in DoubleQuotedEscapes (the function badEscape).
+func (w *formWalk) badEscape(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Style&yaml.DoubleQuotedStyle != 0 &&
+		badEscape(w.lines, srcPos{n.Line, n.Column})
+}
+
+// sequence walks each item of the sequence n. In a flow sequence, an item
+// that ends with a colon is FormUnreadable (colonEnd).
+func (w *formWalk) sequence(n *yaml.Node) {
+	flow := n.Style&yaml.FlowStyle != 0
+	for _, c := range n.Content {
+		if flow && colonEnd(c) {
+			w.f.Unreadable = true
+		}
+		w.walk(c)
+	}
+}
+
+// mapping finds the key forms of each key of the mapping n (key), then
+// walks the last entry of each key text, its key and its value.
+func (w *formWalk) mapping(n *yaml.Node) {
+	flow := n.Style&yaml.FlowStyle != 0
+	last := map[string]int{}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k := n.Content[i]
+		last[k.Value] = i
+		if flow && colonEnd(k) {
+			w.f.Unreadable = true
+		}
+		w.key(k, seen)
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if last[n.Content[i].Value] != i {
+			continue
+		}
+		if flow && flowValueProblem(w.lines, n.Content[i], n.Content[i+1]) {
+			w.f.Unreadable = true
+		}
+		w.walk(n.Content[i])
+		w.walk(n.Content[i+1])
+	}
+}
+
+// key finds the forms of one key k of a mapping. seen holds the texts of
+// the scalar keys before k in the same mapping. A bad escape counts in
+// each key, also in a key that a later key repeats: the readers decode
+// the escape, so they can read the two keys as one key or as two keys.
+func (w *formWalk) key(k *yaml.Node, seen map[string]bool) {
+	if k.Kind != yaml.ScalarNode {
+		w.f.ComplexKey = true
+		return
+	}
+	if w.badEscape(k) {
+		w.f.Unreadable = true
+	}
+	if k.Value == "<<" {
+		w.f.MergeKey = true
+	}
+	if k.Style&^(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0 {
+		w.f.KeyStyle = true
+	}
+	if k.Style == 0 && PlainKeyNotString(k.Value) {
+		w.f.PlainKey = true
+	}
+	if seen[k.Value] {
+		w.f.RepeatedKey = true
+	}
+	seen[k.Value] = true
 }
 
 // colonEnd reports a plain scalar that ends with a colon (bash: test(":$")

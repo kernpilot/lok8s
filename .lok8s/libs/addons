@@ -1070,7 +1070,10 @@ addons::_own_value_files() {
 # each key and each value, also inside a key, and it does not follow an
 # alias. Of the entries of a mapping whose keys have the same text, it
 # walks the last one only. The key forms look at each key of each mapping
-# that the walk reaches (yq's `keys`). With root (a yq path such as
+# that the walk reaches (yq's `keys`). The escape check looks at each node
+# that the walk reaches and at each of these keys: a key that a later key
+# repeats can hold an escape, and the readers can then read the two keys
+# as one key or as two keys. With root (a yq path such as
 # .spec.bootstrap), the check does not count the documents and does not
 # look at the type of a document, and a file with a NUL byte or that yq
 # cannot read returns 1: the caller reads that file. The byte order mark
@@ -1124,7 +1127,8 @@ addons::_form_problem() {
     ([ROOT | ... | select(kind == "map" and style == "flow") | .[] | select(kind == "scalar" and tag == "!!null")] | length),
     ([ROOT | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
     ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](inf|Inf|INF|nan|NaN|NAN)$")))] | length),
-    (ROOT | ... | select(kind == "scalar" and (style == "double" or style == "<unknown>")) | "d " + (line | tostring) + " " + (column | tostring)),
+    (ROOT | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "<unknown>"))
+      | "d " + (line | tostring) + " " + (column | tostring)),
     (ROOT | ... | select(kind == "map" and style == "flow") | .[] | select(tag != "!!null" and (key | kind == "scalar" and style == ""))
       | "v " + (line | tostring) + " " + (column | tostring)),
     (ROOT | ... | select(kind == "map" and style != "flow") | keys[] | select(kind == "scalar") | "k " + (line | tostring) + " " + (column | tostring))'

@@ -9026,13 +9026,14 @@ _no_temp_left() {
 }
 
 # A path with a character above the control characters (an accented letter,
-# a no-break space) is a plain path. The Go twin is
+# a no-break space) is a plain path. chart.yaml writes each character as it
+# is: lo stacks no \u escape (_ADDONS_DQ_ESCAPES). The Go twin is
 # TestValueStackTakesAPlainNonASCIIPath.
 @test "addons::_value_stack takes a plain non-ASCII path" {
   local dir="${PATH_LOK8S}/addons/app" listed
   mkdir -p "${dir}"
   listed="${dir}/caf"$'\xc3\xa9\xc2\xa0'"listed.yaml"
-  printf 'kind: ChartRenderer\nvalueFiles:\n  - "caf\\u00e9\\u00a0listed.yaml"\n' > "${dir}/chart.yaml"
+  printf 'kind: ChartRenderer\nvalueFiles:\n  - "%s"\n' "caf"$'\xc3\xa9\xc2\xa0'"listed.yaml" > "${dir}/chart.yaml"
   printf 'only_listed: listed\n' > "${listed}"
   addons::_value_stack "${dir}" "${BATS_TEST_TMPDIR}/chart-values"
   [[ "${#_ADDONS_STACK[@]}" == 1 && "${_ADDONS_STACK[0]}" == "${listed}" ]] || { declare -p _ADDONS_STACK; return 1; }
@@ -9125,9 +9126,13 @@ _no_temp_left() {
     'kind: ChartRenderer\n"<<": a string key\n'
     'valueFiles: &v [listed.yaml]\nother: *v\n'
     'metadata: &m {name: app}\n'
+    # An anchor name that only yq reads is YAML that lo cannot read.
     'metadata: &m.x {name: app}\n'
     'valueFiles:\n  - "a\\nb"\n'
     'valueFiles:\n  - ""\n  - "a\\tb"\n'
+    # A C1 control character can come only as an escape that lo does not
+    # stack (a raw one is not YAML, and a raw NEL is a line break), so the
+    # form check refuses chart.yaml before the check of the element.
     'valueFiles:\n  - "a\\u0085b"\n'
     '!!binary dmFsdWVz: {policyAuditMode: true}\n'
     '!!str values: {a: 1}\n'
@@ -9172,10 +9177,10 @@ _no_temp_left() {
     "${chart} holds a merge key (<<), which lo does not stack"
     "${chart} holds a YAML anchor or alias, which lo does not stack"
     "${chart} holds a YAML anchor or alias, which lo does not stack"
-    "${chart} holds a YAML anchor or alias, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
-    "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
     "${chart} holds a YAML tag, which lo does not stack"
     "${chart} holds a YAML tag, which lo does not stack"
     "${chart} holds a YAML tag, which lo does not stack"
@@ -9399,9 +9404,9 @@ _stamp() {
     "DIR/values.lo.yaml holds a YAML tag, which lo does not stack"
     "DIR/values.yaml holds a YAML tag, which lo does not stack"
     "DIR/listed.yaml holds a YAML anchor or alias, which lo does not stack"
+    "DIR/values.yaml holds YAML that lo cannot read, which lo does not stack"
     "DIR/values.yaml holds a YAML anchor or alias, which lo does not stack"
-    "DIR/values.yaml holds a YAML anchor or alias, which lo does not stack"
-    "DIR/values.yaml holds a YAML anchor or alias, which lo does not stack"
+    "DIR/values.yaml holds YAML that lo cannot read, which lo does not stack"
     "DIR/values.yaml holds a merge key (<<), which lo does not stack"
     "DIR/values.yaml holds a merge key (<<), which lo does not stack"
     "DIR/values.yaml holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
@@ -9561,7 +9566,7 @@ _form_rows() {
     "${docs}" 'a: 1\n---\nb: 2\n'
     "${docs}" 'a: 1\n---\n'
     "${docs}" 'a: 1\n--- []\n'
-    "${docs}" 'a: 1\n---\nb: !!set {c}\n'
+    "${docs}" 'a: 1\n---\nb: !!str c\n'
     "${unread}" 'a: [\n'
     "${complex}" '? [a]\n: 1\n'
     "${complex}" '? {a: 1}\n: 1\n'
@@ -9644,6 +9649,7 @@ _form_rows() {
     "${twice}" 'a: 1\na: 2\n'
     "${twice}" '"a": 1\na: 2\n'
     "${unread}" '"\\x41": 1\nA: 2\n'
+    "${unread}" 'k: {"\\x41": 1, A: 2}\n'
     "${root}" '[1, 2]\n'
     "${root}" 'just text\n'
     "${unread}" 'a: 1\n\0'
