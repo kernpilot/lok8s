@@ -13,11 +13,16 @@ package addons
 // object with no namespace gets the namespace _cluster in Alloy, else the
 // scrape adds the namespace of the target.
 //
+// It pins the component set of the Alloy config and the forward_to list of
+// each component: another component or list can send lines to Loki with no
+// redaction. It also checks that the allow-list of the messages (in
+// loki.process "events") has the same reasons as the counter.
+//
 // TestAlloyEventsRBAC is offline: it reads rbac.yaml, values.yaml,
 // chart.yaml and kustomization.yaml of the addon.
 // TestAlloyEventsRenderGrantsOnlyTheEvents renders the addon (khelm
 // downloads the pinned chart): it runs on CI, and with LOK8S_ONLINE_TESTS=1.
-// alloy_events_redact_test.go checks the replace stages of the messages.
+// alloy_events_redact_test.go runs the stages that change the messages.
 
 import (
 	"context"
@@ -76,48 +81,189 @@ var alloyEventsNameValues = [][]string{{"serviceAccount", "name"}, {"fullnameOve
 // olderThan5m is the attribute of the drop stage of the counters.
 var olderThan5m = regexp.MustCompile(`older_than\s*=\s*"5m"`)
 
-// alloyForwards is the forward_to list of each component of the Alloy
-// config, as a sorted set. The source sends each Event to the two branches.
-// Only the events branch writes to Loki, after its replace stages, and the
-// counters branch sends nothing on. Each other forward_to of the config is
-// a problem: a list that adds loki.write.loki.receiver sends lines to Loki
-// with no redaction.
-var alloyForwards = []struct {
-	head string
-	want []string
-}{
-	{`loki.source.kubernetes_events "events" {`, []string{"loki.process.counters.receiver", "loki.process.events.receiver"}},
-	{`loki.process "events" {`, []string{"loki.write.loki.receiver"}},
-	{`loki.process "counters" {`, nil},
+// alloyComponents is the component set of the Alloy config: the kind and
+// the label of each block at the top level, sorted. Each other component
+// can send lines to Loki with no redaction: a second source, a second
+// loki.write, a module (declare, import).
+var alloyComponents = []string{
+	`loki.process "counters"`,
+	`loki.process "events"`,
+	`loki.source.kubernetes_events "events"`,
+	`loki.write "loki"`,
 }
 
-// forwardTo reads a forward_to list of the Alloy config.
-var forwardTo = regexp.MustCompile(`\bforward_to\s*=\s*\[([^\]]*)\]`)
+// alloyReceivers are the receivers that a forward_to list can name.
+var alloyReceivers = []string{"loki.process.counters.receiver", "loki.process.events.receiver", "loki.write.loki.receiver"}
 
-// alloyForwardProblems lists each component of alloyForwards whose
-// forward_to is not its list (as a set), and a count of forward_to lists in
-// the config that is not one for each component of alloyForwards.
+// alloyForwards is the forward_to list of each component of the Alloy
+// config, as a sorted set. The source sends each Event to the two branches.
+// Only the events branch writes to Loki, after its stages that change the
+// message, and the counters branch sends nothing on. A list that adds
+// loki.write.loki.receiver sends lines to Loki with no redaction.
+var alloyForwards = []struct {
+	component string
+	want      []string
+}{
+	{`loki.source.kubernetes_events "events"`, []string{"loki.process.counters.receiver", "loki.process.events.receiver"}},
+	{`loki.process "events"`, []string{"loki.write.loki.receiver"}},
+	{`loki.process "counters"`, nil},
+}
+
+// forwardToAttr finds the attribute forward_to in the mask of the config.
+var forwardToAttr = regexp.MustCompile(`\bforward_to\s*=\s*`)
+
+// alloyForwardProblems lists what is wrong with the components of the Alloy
+// config text and their forward_to: the component set must be
+// alloyComponents; no block may be a module (declare, argument, import.*);
+// the config must have one loki.write; each forward_to must be a literal
+// list of alloyReceivers (not an expression such as array.concat or
+// argument.receivers.value); and each component of alloyForwards must have
+// one forward_to with exactly its list (as a set).
 func alloyForwardProblems(text string) []string {
-	var out []string
-	for _, f := range alloyForwards {
-		lists := forwardTo.FindAllStringSubmatch(alloyBlock(text, f.head), -1)
-		if len(lists) != 1 {
-			out = append(out, fmt.Sprintf("%s has %d forward_to lists, want one", f.head, len(lists)))
-			continue
+	heads, out := alloyHeads(text)
+	var components []string
+	writes := 0
+	for _, h := range heads {
+		if h.depth == 0 {
+			components = append(components, h.name())
 		}
-		var got []string
-		for s := range strings.SplitSeq(lists[0][1], ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				got = append(got, s)
-			}
+		if h.kind == "declare" || h.kind == "argument" || strings.HasPrefix(h.kind, "import.") {
+			out = append(out, fmt.Sprintf("the block %s: a module can send lines to Loki with no redaction", h.name()))
 		}
-		slices.Sort(got)
-		if !slices.Equal(got, f.want) {
-			out = append(out, fmt.Sprintf("%s forwards to %v, want %v", f.head, got, f.want))
+		if h.kind == "loki.write" {
+			writes++
 		}
 	}
-	if n := len(forwardTo.FindAllStringIndex(text, -1)); n != len(alloyForwards) {
-		out = append(out, fmt.Sprintf("the Alloy config has %d forward_to lists, want %d (one for each component of the list)", n, len(alloyForwards)))
+	slices.Sort(components)
+	if !slices.Equal(components, alloyComponents) {
+		out = append(out, fmt.Sprintf("the components are %q, want %q", components, alloyComponents))
+	}
+	if writes != 1 {
+		out = append(out, fmt.Sprintf("the config has %d loki.write blocks, want one", writes))
+	}
+	mask := alloyMask(text)
+	lists := map[string][][]string{}
+	for _, at := range forwardToAttr.FindAllStringIndex(mask, -1) {
+		owner := "the top level"
+		for _, h := range heads {
+			if h.depth == 0 && h.start <= at[0] && at[0] < h.end {
+				owner = h.name()
+			}
+		}
+		items, ok := literalReceivers(mask[at[1]:])
+		if !ok {
+			line, _, _ := strings.Cut(text[at[0]:], "\n")
+			out = append(out, fmt.Sprintf("%s: %q is not a literal list of the receivers %v", owner, strings.TrimSpace(line), alloyReceivers))
+			continue
+		}
+		lists[owner] = append(lists[owner], items)
+	}
+	for _, f := range alloyForwards {
+		l := lists[f.component]
+		if len(l) != 1 {
+			out = append(out, fmt.Sprintf("%s has %d forward_to lists, want one", f.component, len(l)))
+			continue
+		}
+		got := slices.Clone(l[0])
+		slices.Sort(got)
+		if !slices.Equal(got, f.want) {
+			out = append(out, fmt.Sprintf("%s forwards to %v, want %v", f.component, got, f.want))
+		}
+	}
+	return out
+}
+
+// literalReceivers reads the value at the start of s (the mask after
+// "forward_to ="): "[", names of alloyReceivers split by commas, "]", and
+// nothing more on the line. It tells false for each other value.
+func literalReceivers(s string) ([]string, bool) {
+	if !strings.HasPrefix(s, "[") {
+		return nil, false
+	}
+	end := strings.IndexByte(s, ']')
+	if end < 0 {
+		return nil, false
+	}
+	if rest, _, _ := strings.Cut(s[end+1:], "\n"); strings.TrimSpace(rest) != "" {
+		return nil, false
+	}
+	out := []string{}
+	for item := range strings.SplitSeq(s[1:end], ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if !slices.Contains(alloyReceivers, item) {
+			return nil, false
+		}
+		out = append(out, item)
+	}
+	return out, true
+}
+
+// alloyGate is the selector of the stage.match of loki.process "events"
+// that drops the message of an Event that is not on the allow-list: the
+// reason other, but not a probe Event (the stage of the probe Events keeps
+// only the kind of the probe).
+const alloyGate = `{reason="other", event_reason!~"Unhealthy|ProbeWarning"}`
+
+// alloyGateProblems lists what is wrong with the allow-list of the messages
+// in the Alloy config text. loki.process "events" must set the label reason
+// as the counters do: its first stage.logfmt and stage.labels are the ones
+// of the counters, a stage.static_labels out of a stage.match sets the
+// reason other, and then the stage.match blocks that keep the reason are
+// alloyCounterReasons in their order (alloyCounterProblems checks the
+// counters against the same list). After them, the stage.match alloyGate
+// changes the message into allowMark.
+func alloyGateProblems(text string) []string {
+	var out []string
+	events := alloyBlock(text, `loki.process "events" {`)
+	counters := alloyBlock(text, `loki.process "counters" {`)
+	for _, head := range []string{"stage.logfmt {", "stage.labels {"} {
+		if e, c := alloyBlock(events, head), alloyBlock(counters, head); e == "" || e != c {
+			out = append(out, fmt.Sprintf("the first %s of the events is %q, want the one of the counters %q", strings.TrimSuffix(head, " {"), e, c))
+		}
+	}
+	matches := alloyBlocks(events, "stage.match {")
+	inMatch := func(at int) bool {
+		for _, m := range matches {
+			if at > m.at && at < m.at+len(m.text) {
+				return true
+			}
+		}
+		return false
+	}
+	other := -1
+	for _, b := range alloyBlocks(events, "stage.static_labels {") {
+		if other < 0 && !inMatch(b.at) && strings.Contains(b.text, reasonOther) {
+			other = b.at
+		}
+	}
+	if other < 0 {
+		out = append(out, `no stage.static_labels out of a stage.match sets the reason other in loki.process "events"`)
+	}
+	var kept []string
+	last := -1
+	for _, m := range matches {
+		if l := alloyBlock(m.text, "stage.labels {"); strings.Contains(l, reasonFromLine) {
+			kept = append(kept, matchSelector(m.text))
+			if m.at < other {
+				out = append(out, fmt.Sprintf("the stage.match %s of the events keeps the reason before the reason other is set", matchSelector(m.text)))
+			}
+			last = m.at
+		}
+	}
+	if !slices.Equal(kept, alloyCounterReasons) {
+		out = append(out, fmt.Sprintf("the stage.match blocks of the events that keep the reason are\n %q\nwant the list of the counters\n %q", kept, alloyCounterReasons))
+	}
+	gate := false
+	for _, m := range matches {
+		if matchSelector(m.text) == alloyGate && last >= 0 && m.at > last && strings.Contains(alloyBlock(m.text, "stage.replace {"), `"`+allowMark+`"`) {
+			gate = true
+		}
+	}
+	if !gate {
+		out = append(out, fmt.Sprintf("no stage.match %s after the stage.match blocks that keep the reason changes the message into %s", alloyGate, allowMark))
 	}
 	return out
 }
@@ -369,6 +515,129 @@ func alloyBlocks(text, head string) []alloyBlockAt {
 	}
 }
 
+// alloyMask returns text with the content of each string and each comment
+// changed into spaces: a brace, a keyword or a "//" in them does not count.
+// The length and the newlines stay, so an offset in the mask is the same
+// offset in text. A string is in double quotes (with backslash escapes) or
+// in backticks (raw). A comment starts with "//" or is in "/*" and "*/".
+func alloyMask(text string) string {
+	b := []byte(text)
+	blank := func(i int) {
+		if b[i] != '\n' {
+			b[i] = ' '
+		}
+	}
+	for i := 0; i < len(b); i++ {
+		switch {
+		case b[i] == '"':
+			for i++; i < len(b) && b[i] != '"'; i++ {
+				if b[i] == '\\' && i+1 < len(b) {
+					blank(i)
+					i++
+				}
+				blank(i)
+			}
+		case b[i] == '`':
+			for i++; i < len(b) && b[i] != '`'; i++ {
+				blank(i)
+			}
+		case b[i] == '/' && i+1 < len(b) && b[i+1] == '/':
+			for ; i < len(b) && b[i] != '\n'; i++ {
+				blank(i)
+			}
+		case b[i] == '/' && i+1 < len(b) && b[i+1] == '*':
+			for ; i < len(b) && !(b[i] == '*' && i+1 < len(b) && b[i+1] == '/'); i++ {
+				blank(i)
+			}
+			if i+1 < len(b) {
+				blank(i)
+				blank(i + 1)
+				i++
+			}
+		}
+	}
+	return string(b)
+}
+
+// alloyHead is a block of an Alloy config: its kind (the name before its
+// label), its label ("" when it has none), its depth (0 for a component),
+// and the offsets of the start of its head and of its closing brace.
+type alloyHead struct {
+	kind, label string
+	depth       int
+	start, end  int
+}
+
+// name is the kind and the quoted label of the block, as the config writes
+// them.
+func (h alloyHead) name() string {
+	if h.label == "" {
+		return h.kind
+	}
+	return h.kind + " " + strconv.Quote(h.label)
+}
+
+// alloyHeadRE reads the head of a block in the mask: a name of words with
+// dots, and a label in quotes or none.
+var alloyHeadRE = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?:\s+("[^"\n]*"))?$`)
+
+// alloyHeads returns each block of the Alloy config text, at each depth, in
+// the order of their start. An opening brace after "=" starts an object
+// value, not a block. It also returns a problem for a brace with a head
+// that is not a name and a label, and for a brace that is not closed or
+// that closes nothing.
+func alloyHeads(text string) ([]alloyHead, []string) {
+	m := alloyMask(text)
+	var out []alloyHead
+	var problems []string
+	// open holds, for each open brace, the index of its block in out, or
+	// -1 for an object value.
+	var open []int
+	for i := 0; i < len(m); i++ {
+		switch m[i] {
+		case '{':
+			j := strings.LastIndexAny(m[:i], "\n{},") + 1
+			raw := m[j:i]
+			head := strings.TrimSpace(raw)
+			if strings.HasSuffix(head, "=") {
+				open = append(open, -1)
+				continue
+			}
+			sub := alloyHeadRE.FindStringSubmatchIndex(head)
+			if sub == nil {
+				problems = append(problems, fmt.Sprintf("a block with a head that is not a name and a label: %q", strings.TrimSpace(text[j:i])))
+				open = append(open, -1)
+				continue
+			}
+			at := j + len(raw) - len(strings.TrimLeft(raw, " \t\r\n"))
+			h := alloyHead{kind: head[sub[2]:sub[3]], start: at, end: -1}
+			if sub[4] >= 0 {
+				h.label = text[at+sub[4]+1 : at+sub[5]-1]
+			}
+			for _, o := range open {
+				if o >= 0 {
+					h.depth++
+				}
+			}
+			out = append(out, h)
+			open = append(open, len(out)-1)
+		case '}':
+			if len(open) == 0 {
+				problems = append(problems, "a closing brace that closes no block")
+				continue
+			}
+			if o := open[len(open)-1]; o >= 0 {
+				out[o].end = i
+			}
+			open = open[:len(open)-1]
+		}
+	}
+	if len(open) != 0 {
+		problems = append(problems, fmt.Sprintf("%d blocks are not closed", len(open)))
+	}
+	return out, problems
+}
+
 // namespaceRelabelProblems lists each relabel rule of rules (the
 // metricRelabelings of a ServiceMonitor endpoint) that writes the label
 // namespace, drops it or does not keep it. Prometheus anchors the regex of
@@ -468,10 +737,16 @@ func TestAlloyEventsRBAC(t *testing.T) {
 		}
 	})
 
-	t.Run("each component forwards to exactly its list", func(t *testing.T) {
+	t.Run("the components are the list, and each forwards to exactly its list", func(t *testing.T) {
 		content, _ := valueAt(values, "alloy", "configMap", "content")
 		text, _ := content.(string)
 		errorAll(t, alloyForwardProblems(text))
+	})
+
+	t.Run("the allow-list of the messages has the reasons of the counter", func(t *testing.T) {
+		content, _ := valueAt(values, "alloy", "configMap", "content")
+		text, _ := content.(string)
+		errorAll(t, alloyGateProblems(text))
 	})
 
 	t.Run("only the counters drop an Event older than 5 minutes, before they count it", func(t *testing.T) {
@@ -553,8 +828,10 @@ func TestAlloyCounterProblemsMutants(t *testing.T) {
 	}
 }
 
-// TestAlloyForwardProblemsMutants changes the forward_to lists of the Alloy
-// config of values.yaml in ways that must each give a problem.
+// TestAlloyForwardProblemsMutants changes the components and the forward_to
+// lists of the Alloy config of values.yaml in ways that must each give a
+// problem. want is a part of the text of that problem, so each check of
+// alloyForwardProblems has a mutant that only it finds.
 func TestAlloyForwardProblemsMutants(t *testing.T) {
 	t.Parallel()
 	values := readYAMLMap(t, filepath.Join(testutil.RepoRoot(t), alloyEventsAddon, "values.yaml"))
@@ -564,11 +841,25 @@ func TestAlloyForwardProblemsMutants(t *testing.T) {
 		t.Fatalf("values.yaml has problems: %v", p)
 	}
 	const source, counters, write = `loki.source.kubernetes_events "events" {`, `loki.process "counters" {`, `loki.write "loki" {`
-	for _, m := range []struct{ name, head, old, new string }{
-		{"the source writes to Loki", source, `loki.process.counters.receiver]`, `loki.process.counters.receiver, loki.write.loki.receiver]`},
-		{"the counters write to Loki", counters, `forward_to = []`, `forward_to = [loki.write.loki.receiver]`},
-		{"the source skips the counters", source, `, loki.process.counters.receiver]`, `]`},
-		{"a second source that writes to Loki", write, write, "loki.source.kubernetes_events \"raw\" {\n  forward_to = [loki.write.loki.receiver]\n}\n\n" + write},
+	for _, m := range []struct{ name, head, old, new, want string }{
+		{"the source writes to Loki", source, `loki.process.counters.receiver]`, `loki.process.counters.receiver, loki.write.loki.receiver]`, "forwards to"},
+		{"the counters write to Loki", counters, `forward_to = []`, `forward_to = [loki.write.loki.receiver]`, "forwards to"},
+		{"the source skips the counters", source, `, loki.process.counters.receiver]`, `]`, "forwards to"},
+		{"a second source that writes to Loki", write, write,
+			"loki.source.kubernetes_events \"raw\" {\n  forward_to = [loki.write.loki.receiver]\n}\n\n" + write, "the components are"},
+		{"a component that sends nothing", write, write,
+			"prometheus.exporter.self \"alloy\" {\n}\n\n" + write, "the components are"},
+		{"a new source that forwards through array.concat", write, write,
+			"loki.source.kubernetes_events \"raw\" {\n  forward_to = array.concat([loki.write.loki.receiver], [])\n}\n\n" + write, "is not a literal list"},
+		{"the source forwards through array.concat", source,
+			`forward_to = [loki.process.events.receiver, loki.process.counters.receiver]`,
+			`forward_to = array.concat([loki.process.events.receiver], [loki.process.counters.receiver])`, "is not a literal list"},
+		{"a declare block with argument.receivers.value", write, write,
+			"declare \"relay\" {\n  argument \"receivers\" {\n    optional = false\n  }\n\n  loki.source.kubernetes_events \"raw\" {\n    forward_to = argument.receivers.value\n  }\n}\n\n" + write, `the block declare "relay"`},
+		{"an import block", write, write,
+			"import.git \"mods\" {\n  repository = \"https://git.example/mods.git\"\n}\n\n" + write, `the block import.git "mods"`},
+		{"a second loki.write", write, write,
+			"loki.write \"raw\" {\n  endpoint {\n    url = \"http://loki.monitoring:3100/loki/api/v1/push\"\n  }\n}\n\n" + write, "loki.write blocks"},
 	} {
 		block := alloyBlock(text, m.head)
 		if n := strings.Count(block, m.old); n != 1 {
@@ -576,8 +867,9 @@ func TestAlloyForwardProblemsMutants(t *testing.T) {
 			continue
 		}
 		mutated := strings.Replace(text, block, strings.Replace(block, m.old, m.new, 1), 1)
-		if p := alloyForwardProblems(mutated); len(p) == 0 {
-			t.Errorf("mutant %q: alloyForwardProblems finds no problem", m.name)
+		p := alloyForwardProblems(mutated)
+		if !slices.ContainsFunc(p, func(s string) bool { return strings.Contains(s, m.want) }) {
+			t.Errorf("mutant %q: alloyForwardProblems finds no problem with %q: %q", m.name, m.want, p)
 		}
 	}
 }

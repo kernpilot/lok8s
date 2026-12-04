@@ -92,34 +92,48 @@ alloy:
       // An Event message can hold a value, not only a name. The kubelet
       // puts the output of a failed probe into the message, and the message
       // of a container that does not start can quote its command line. The
-      // replace stages change such text into a fixed mark before the line
-      // leaves the pod. A stage replaces the text of each of its capture
-      // groups at each match in the line. The line is logfmt: msg is the
-      // last field and is quoted (Go's %q). In it, a quote of the message
-      // is \", a backslash is \\, a newline, a tab or a carriage return is
-      // \n, \t or \r, and another character that does not print is an
-      // escape of its code (\x7f, \a, and \u with four hex digits for a
-      // zero-width space). So the whole message is on one line. The fields
-      // before msg hold no quote.
+      // stages below change such text into a fixed mark before the line
+      // leaves the pod. A stage.replace replaces the text of each of its
+      // capture groups at each match in the line. The line is logfmt: msg
+      // is the last field and is quoted (Go's %q). In it, a quote of the
+      // message is \", a backslash is \\, a newline, a tab or a carriage
+      // return is \n, \t or \r, and another character that does not print
+      // is an escape of its code (\x7f, \a, and \u with four hex digits for
+      // a zero-width space). So the whole message is on one line. The
+      // fields before msg hold no quote.
+      //
+      // Two layers. A list of credential forms cannot name each credential,
+      // so the first layer is an allow-list:
+      //   1. Loki keeps the text of a message only for the Events that an
+      //      alert or a runbook reads: the reasons of the alert families,
+      //      with the type and the kind of object of their source (the
+      //      same list as the counters below), and the probe Events (their
+      //      own stage keeps only the kind of the probe). The message of
+      //      each other Event becomes "<dropped: reason not on the
+      //      allow-list>". Its fields before msg stay: the reason, the
+      //      type, the kind and the name of the object, the count and the
+      //      source.
+      //   2. On a kept message, the stages of the credential forms. Most
+      //      of them drop ALL of the text of the message, also the text
+      //      before the match: a credential key word, a character that is
+      //      not ASCII, an escape or an encoding, and a long token. The
+      //      others change only a value: a JSON Web Token, the user info of
+      //      a URL, and a long value after a key word.
       //
       // No stage reads the form of a value (its separator, quotes, escapes
-      // or end), and no stage reads where a value starts: a message that
-      // holds a credential key word anywhere loses ALL of its text, also
-      // the text before the key word. So does a message with a character
-      // that is not ASCII, or with an escape other than \", \t, \n and \r:
-      // such a character can hide a key word (a Cyrillic a in "password",
-      // a backslash or a zero-width space in it). A drop does not need the
-      // closing quote: it also goes to the end of a line that ends with a
-      // space or a newline, or that holds a newline with no escape. The
-      // cost: each such message goes, also an ordinary one ("failed to
-      // fetch token: ...", a Secret that is not there, an image signature
-      // that does not verify, a message with a letter of another
-      // language). The fields before msg stay (the reason, the name of the
-      // object). A line that no stage matches goes to Loki unchanged. These
-      // forms stay: a value after a word that is not a key word, an
-      // argument with no flag before it, a key that is URL-encoded
-      // (pass%77ord=), user:password with no "//" before it, and the user
-      // info of a URL with a space or a quote in it.
+      // or end), and no stage reads where a value starts. A character that
+      // is not ASCII or an escape can hide a key word (a Cyrillic a in
+      // "password", a backslash or a zero-width space in it): such a
+      // message goes too. A drop does not need the closing quote: it also
+      // goes to the end of a line that ends with a space or a newline, or
+      // that holds a newline with no escape. The cost: each such message
+      // goes, also an ordinary one ("failed to fetch token: ...", a Secret
+      // that is not there, the sandbox ID of 64 hex characters in a
+      // FailedCreatePodSandBox message, a message with a letter of another
+      // language). In a kept message, these forms stay: a short value after
+      // a word that is not a key word, a short argument with no flag before
+      // it, user:password with no "//" before it, and the user info of a
+      // URL with a space or a quote in it.
       loki.process "events" {
         // All of the message of a probe Event. The kubelet writes the
         // output of a probe into the message of an Event with the reason
@@ -136,18 +150,71 @@ alloy:
           expression = `(?s)\breason=(?:Unhealthy|ProbeWarning) .*\bmsg="(?:(?:Liveness|Readiness|Startup) probe )?(.*?)"?\s*$`
           replace    = "<message dropped>"
         }
-        // All of a message that holds a credential key word: password,
-        // passwd, passphrase, pwd, secret, token, bearer, authorization,
-        // credential, cookie, session, signature, or api key, access key
-        // or private key. Between the two words of the last three can stand
-        // any characters but letters and digits, and the escapes \t, \n and
-        // \r of the line: apikey, api_key, api-key, "api key", api<tab>key,
-        // the PRIVATE KEY of a PEM block. Any case, and any characters
-        // around the word: in a longer word (db-password, client_secret,
-        // PGPASSWORD, sessionid), in escaped quotes (\"token\"), after a tab
-        // or a newline. A PEM private key thus goes too.
+        // Layer 1, the allow-list. These stages give the Event the label
+        // reason as the counters below do: the reason of an alert family
+        // when the Event has the type and the kind of object of the source
+        // of that reason, else other. They are a copy of the stages of the
+        // counters (the file and line of each source are there). The test
+        // internal/addons/alloy_events_rbac_test.go of lok8s fails when the
+        // two copies are not the same.
+        stage.logfmt {
+          mapping = { "type" = "", "reason" = "", "kind" = "" }
+        }
+        stage.labels {
+          values = { "type" = "", "event_reason" = "reason", "event_kind" = "kind" }
+        }
+        stage.static_labels {
+          values = { "reason" = "other" }
+        }
+        stage.match {
+          selector = "{event_reason=~\"FailedScheduling|Evicted|FailedMount|FailedMapVolume|FailedAttachVolume|FailedCreatePodSandBox|FailedKillPod\", type=\"Warning\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"Preempted\", type=\"Normal\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"ProvisioningFailed\", type=\"Warning\", event_kind=\"PersistentVolumeClaim\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"VolumeResizeFailed\", type=\"Warning\", event_kind=~\"PersistentVolumeClaim|Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        // All of the message of an Event with the reason other, but for a
+        // probe Event: the stage of the probe Events above keeps the kind
+        // of the probe only. The selector reads the label event_reason, so
+        // a message that holds the text "reason=Unhealthy" does not change
+        // the result.
+        stage.match {
+          selector = "{reason=\"other\", event_reason!~\"Unhealthy|ProbeWarning\"}"
+          stage.replace {
+            expression = `(?s)\bmsg="(.*?)"?\s*$`
+            replace    = "<dropped: reason not on the allow-list>"
+          }
+        }
+        // Layer 2. All of a message that holds a credential key word:
+        // password, passwd, passphrase, pwd, secret, token, bearer,
+        // authorization, credential, cookie, session, signature, oauth, or
+        // api key, access key or private key. Between the two words of the
+        // last three can stand any characters but letters and digits, and
+        // the escapes \t, \n and \r of the line: apikey, api_key, api-key,
+        // "api key", api<tab>key, the PRIVATE KEY of a PEM block. Any case,
+        // and any characters around the word: in a longer word
+        // (db-password, client_secret, PGPASSWORD, sessionid, oauth2), in
+        // escaped quotes (\"token\"), after a tab or a newline. A PEM
+        // private key thus goes too.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:password|passwd|passphrase|pwd|secret|token|bearer|authorization|credential|cookie|session|signature|api(?:[\W_]|\\[tnr])*key|access(?:[\W_]|\\[tnr])*key|private(?:[\W_]|\\[tnr])*key).*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?(?:password|passwd|passphrase|pwd|secret|token|bearer|authorization|credential|cookie|session|signature|oauth|api(?:[\W_]|\\[tnr])*key|access(?:[\W_]|\\[tnr])*key|private(?:[\W_]|\\[tnr])*key).*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
         // All of a message that holds a character that is not printable
@@ -163,9 +230,12 @@ alloy:
         // \n and \r: a backslash of the message (\\), and a character that
         // does not print (\x7f, \a, a \u escape and more). Such an escape
         // can hide a key word from the stage above: pass\\word, or a
-        // zero-width space in it.
+        // zero-width space in it. Also all of a message that holds an
+        // encoding: "%" and two hex digits (a URL encoding, also of a "%":
+        // user%253Apassword%2540host), "&#" (a numeric HTML entity: &#64;
+        // is "@") or a named HTML entity (&amp;).
         stage.replace {
-          expression = `(?s)\bmsg="(.*?\\[^"tnr].*?)"?\s*$`
+          expression = `(?s)\bmsg="(.*?(?:\\[^"tnr]|%[0-9A-Fa-f]{2}|&(?:#|[A-Za-z]+;)).*?)"?\s*$`
           replace    = "<redacted: escape or non-ASCII character>"
         }
         // A JSON Web Token (a bearer token of Kubernetes or of OIDC).
@@ -182,18 +252,12 @@ alloy:
           replace    = "<redacted>"
         }
         // An authority with ":" and then a character that is not a digit:
-        // user:password with no "@" (an encoded "@" is %40, or the message
-        // cuts the URL). All of the authority goes. host:port stays, and so
-        // does an IPv6 address in brackets.
+        // user:password with no "@" (the message cuts the URL). All of the
+        // authority goes. host:port stays, and so does an IPv6 address in
+        // brackets. (An encoded ":" or "@" is "%" and two hex digits: the
+        // stage of the escapes drops all of such a message.)
         stage.replace {
           expression = `//((?:[^/?#\s"@\[][^/?#\s"@]*)?:[^0-9/?#\s"@][^/?#\s"@]*)`
-          replace    = "<redacted>"
-        }
-        // An authority with an encoded ":" or "@" (%3A or %40, any case):
-        // user%3Apassword%40host, or a password that starts with a digit
-        // (user:1234%40host). All of the authority goes.
-        stage.replace {
-          expression = `//([^/?#\s"]*%(?i:3a|40)[^/?#\s"]*)`
           replace    = "<redacted>"
         }
         // A run of 32 or more base64 or hex characters after the word key,
@@ -202,11 +266,31 @@ alloy:
           expression = `(?i)\b(?:key|token|secret|password|passwd|credential|signature)s?\b[^A-Za-z0-9+/]{1,4}([A-Za-z0-9+/]{32,}={0,2})`
           replace    = "<redacted>"
         }
-        stage.logfmt {
-          mapping = { "type" = "" }
+        // All of a message that holds a long token: a run of 20 or more
+        // characters of [A-Za-z0-9+/_=] with a letter and a digit in it
+        // (base64, hex, a part of a JSON Web Token, a token of GitHub). The
+        // one exception is an image digest: exactly "sha256:" and 64
+        // lower-case hex digits. An RE2 expression cannot ask for two
+        // conditions on one run, so stage.regex finds the opposite: it gives
+        // the label token_free the value "msg" only when each run of the
+        // message has fewer than 20 characters, or has no digit, or has no
+        // letter, or is a digest. Then the stage.match drops each other
+        // message. The stages that change a value come before this one, so
+        // their "<redacted>" stays in place of a JSON Web Token or of a
+        // long value after a key word. A run also counts the letter after a
+        // backslash (the n of \n).
+        stage.regex {
+          expression = `(?s)\A.*?\b(?P<token_free>msg)="[^A-Za-z0-9+/_=]*(?:(?:[A-Za-z0-9+/_=]{1,19}|[A-Za-z+/_=]+|[0-9+/_=]+|sha256:[0-9a-f]{64})(?:[^A-Za-z0-9+/_=]+|\z))*\z`
         }
         stage.labels {
-          values = { "type" = "" }
+          values = { "token_free" = "" }
+        }
+        stage.match {
+          selector = "{job=~\".+\", token_free!=\"msg\"}"
+          stage.replace {
+            expression = `(?s)\bmsg="(.*?)"?\s*$`
+            replace    = "<redacted: long token>"
+          }
         }
         // The type is free text for a client of core/v1 that can create
         // Events. A type that is not Normal or Warning gets the label
@@ -217,6 +301,9 @@ alloy:
             values = { "type" = "other" }
           }
         }
+        // Only the labels job, namespace and type go to Loki. The labels
+        // reason, event_reason, event_kind and token_free of the stages
+        // above go.
         stage.label_keep {
           values = ["job", "namespace", "type"]
         }
@@ -240,7 +327,8 @@ alloy:
       // stays small: type is Normal or Warning, else other. reason is the
       // reason of an alert family when the Event has the type and the kind
       // of object that the source of that reason writes, else other. The
-      // kind is not kept.
+      // kind is not kept. loki.process "events" has a copy of the stages
+      // that set the reason: they are its allow-list of the messages.
       loki.process "counters" {
         stage.drop {
           older_than          = "5m"
