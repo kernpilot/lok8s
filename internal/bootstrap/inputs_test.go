@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -373,9 +374,7 @@ func pinnedCheckout(t *testing.T, dir string, files map[string]string) string {
 	t.Helper()
 	src := filepath.Join(t.TempDir(), "src")
 	all := map[string]string{"README.md": "lib\n"}
-	for name, text := range files {
-		all[name] = text
-	}
+	maps.Copy(all, files)
 	gitRepo(t, src, all)
 	gitRepo(t, dir, map[string]string{"README.md": "q\n"})
 	runGit(t, dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", src, "vendor/lib")
