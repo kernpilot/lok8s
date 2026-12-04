@@ -937,6 +937,26 @@ addons::_with_env() {
   "${@}"
 }
 
+# addons::_merge_values <file>...
+# Deep-merges the YAML files left to right (later wins) and prints the
+# result: the yq idiom `. as $item ireduce ({}; . * $item)` (maps merge,
+# lists and scalars replace; the Go twin: addons.MergeNodes), with one
+# change. A scalar that a later file sets gets the style and the tag of
+# that file. yq alone keeps the style of the earlier scalar when it has one
+# and the tags are the same: a quoted "on" under a plain `on` stayed "on",
+# a string for Helm, which reads values with YAML 1.1, where the plain `on`
+# of the later file is true. Before each step, each scalar of the result so
+# far that has a style gets a temporary tag (!!lok8s-kept-<tag>). yq gives
+# a scalar that it replaces the style of the new one when the tags differ,
+# and the tag of the new one; the step then sets the tag of each scalar
+# that kept it back. A custom tag (one without !!) stays as yq handles it.
+addons::_merge_values() {
+  yq eval-all '. as $item ireduce ({};
+    ((.. | select(kind == "scalar" and style != "" and (tag | test("^!!")))) tag |= "!!lok8s-kept-" + tag)
+    | . * $item
+    | ((.. | select(kind == "scalar" and (tag | test("^!!lok8s-kept-")))) tag |= (tag | sub("^!!lok8s-kept-", ""))))' "$@"
+}
+
 # addons::_own_value_files <addon_dir> <kind> <provider>
 # Sets _ADDONS_OWN to lo's own value files of the addon that exist, in stack
 # order (the Go twin: addons.OwnValueFiles): values.yaml (the base) <
@@ -1181,7 +1201,7 @@ addons::render() {
       # output is captured before the write because chart.yaml is both the
       # input and the file the write replaces.
       local _staged
-      if ! _staged="$(yq eval-all '. as $item ireduce ({}; . * $item)' "${value_files[@]}" && printf x)" \
+      if ! _staged="$(addons::_merge_values "${value_files[@]}" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/values.merged.yaml"; then
         error "addons::render: failed to merge values for ${addon_dir}"
         rm -rf "${build_dir}" "${_chart_values}"; return 1

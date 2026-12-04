@@ -7933,6 +7933,33 @@ _no_temp_left() {
   cmp "${BATS_TEST_TMPDIR}/want.yaml" "${STAGED}/values.merged.yaml" || { cat "${STAGED}/values.merged.yaml"; return 1; }
 }
 
+# A scalar that a later layer sets keeps the style and the tag of that
+# layer: Helm reads the merged file with YAML 1.1, where the plain `on` of
+# the later layer is true, and a quoted "on" left from the earlier layer
+# would be a string. yq's `*` alone keeps the earlier style. The Go twin is
+# TestMergeNodesGivesAReplacedScalarTheStyleOfTheRightSide in
+# internal/addons/merge_test.go.
+@test "addons::render gives a scalar of a later layer its own style and tag" {
+  local dir="${PATH_LOK8S}/addons/app" p_name p_dir p_inline p_env p_wait p_deps
+  mkdir -p "${dir}"
+  printf 'kind: ChartRenderer\nmetadata:\n  name: app\n' > "${dir}/chart.yaml"
+  # A quoted, a plain, a literal block, a single-quoted and a double-quoted
+  # scalar of the base, each set again by the driver layer; keep is not.
+  printf 'a: "off"\nb: on\nc: |\n  yes\nd: '"'"'x'"'"'\ne: "x"\nkeep: "on"\n' > "${dir}/values.yaml"
+  printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: !!str on\n' > "${dir}/values.lo.yaml"
+  printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: !!str on\nkeep: "on"\n' > "${BATS_TEST_TMPDIR}/want.yaml"
+  _stage_capture
+  run addons::render "${dir}" "lo" "" ""
+  assert_success
+  cmp "${BATS_TEST_TMPDIR}/want.yaml" "${STAGED}/values.merged.yaml" || { cat "${STAGED}/values.merged.yaml"; return 1; }
+  # The valueFiles pre-merge of a bootstrap entry merges the same way.
+  write_value_file "vf/base.yaml" < "${dir}/values.yaml"
+  write_value_file "vf/layer.yaml" < "${dir}/values.lo.yaml"
+  bootstrap::_parse_entry "test.lok8s.dev" '{"app":{"valueFiles":["./vf/base.yaml","./vf/layer.yaml"]}}' \
+    p_name p_dir p_inline p_env p_wait p_deps
+  [ "${p_inline}" = "$(cat "${BATS_TEST_TMPDIR}/want.yaml")" ] || { printf '%s\n' "${p_inline}"; return 1; }
+}
+
 # _name_case <file> <own 0|1> <link 0|1> <inline>: an addon folder with a
 # chart.yaml that holds file (a link to nothing when link is 1), and a
 # values.yaml when own is 1, rendered with the inline values.

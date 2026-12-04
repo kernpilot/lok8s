@@ -514,18 +514,18 @@ bootstrap::_parse_entry() {
       done < <(yq -r '.valueFiles[]' <<<"${_valjson}")
       if (( ${#_vf_files[@]} > 0 )); then
         # Pre-merge (files in list order, inline `values:` on top) with the SAME
-        # deep-merge idiom addons::render stacks values with (maps deep-merge,
-        # lists REPLACE); the result rides render's existing inline-values arg,
-        # so addons::render needs no signature change.
+        # deep merge addons::render stacks values with (addons::_merge_values:
+        # maps deep-merge, lists REPLACE, a scalar of a later layer keeps its
+        # style and tag); the result rides render's existing inline-values
+        # arg, so addons::render needs no signature change.
         # The `x` sentinel keeps the trailing newlines of the output, as in
         # bootstrap::_block_yaml; the strip after it removes the line end of
         # the last line only.
         if [[ -n "${_o_inline}" && "${_o_inline}" != "null" ]]; then
-          _o_inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' \
-              "${_vf_files[@]}" <(printf '%s\n' "${_o_inline}") && printf x)" \
+          _o_inline="$(addons::_merge_values "${_vf_files[@]}" <(printf '%s\n' "${_o_inline}") && printf x)" \
             || { error "bootstrap: '${_raw}' valueFiles: failed to merge (${_vf_files[*]})"; return 1; }
         else
-          _o_inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' "${_vf_files[@]}" && printf x)" \
+          _o_inline="$(addons::_merge_values "${_vf_files[@]}" && printf x)" \
             || { error "bootstrap: '${_raw}' valueFiles: failed to merge (${_vf_files[*]})"; return 1; }
         fi
         _o_inline="${_o_inline%x}"

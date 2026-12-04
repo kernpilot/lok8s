@@ -111,6 +111,13 @@ func documentTag(n *yaml.Node) string {
 // as it is. Whole documents go through mergeDocument, which adds the
 // top-level rules (a null document is a no-op, a non-map document is an
 // error).
+//
+// A right scalar replaces the left one with its own style and tag. yq's `*`
+// keeps the style of the left scalar when it has one and the tags are the
+// same, so a quoted "on" under a plain `on` stays a string. Helm reads the
+// merged values with YAML 1.1, where the plain `on` of the right side is
+// true: the right side must win as Helm reads it. The bash twin,
+// addons::_merge_values, gets the same result from yq.
 func MergeNodes(left, right *yaml.Node) *yaml.Node {
 	left, right = yqsem.Deref(left), yqsem.Deref(right)
 	if right == nil || right.Kind == 0 {

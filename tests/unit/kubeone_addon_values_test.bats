@@ -21,6 +21,9 @@ setup() {
   export -f import
   if ! command -v yq &>/dev/null; then skip "yq not available"; fi
 
+  # The valueFiles pre-merge of _parse_entry uses addons::_merge_values. Sourced
+  # before the stub below, which replaces addons::render.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   provider::detect() { echo "hetzner"; }
   addons::render() {
     # Record every call: dir|kind|provider|inline (inline may be multi-line —
