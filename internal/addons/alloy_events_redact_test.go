@@ -64,11 +64,17 @@ func alloyReplaceStages(t *testing.T, text, head string) []alloyReplaceStage {
 // capture group of each match becomes repl. A group that is not in the
 // match, or that starts in text already replaced, stays.
 func (s alloyReplaceStage) apply(line string) string {
+	return s.applyBut(line, 0)
+}
+
+// applyBut runs the stage as apply does, but the text of the capture group
+// skip (1 for the first group; 0: none) stays: a mutant of the stage.
+func (s alloyReplaceStage) applyBut(line string, skip int) string {
 	var b strings.Builder
 	prev := 0
 	for _, m := range s.expr.FindAllStringSubmatchIndex(line, -1) {
 		for i := 2; i+1 < len(m); i += 2 {
-			if m[i] < 0 || m[i] < prev {
+			if m[i] < 0 || m[i] < prev || i/2 == skip {
 				continue
 			}
 			b.WriteString(line[prev:m[i]])
@@ -116,18 +122,28 @@ var (
 var alloyRedactCases = []struct {
 	name, reason, msg, want, leak string
 }{
-	{"an exec probe that prints a password", "Unhealthy",
+	// The three forms of a probe Event (pkg/kubelet/prober/prober.go of
+	// Kubernetes 1.36): "%s probe failed: %s" (line 123), "%s probe
+	// errored and resulted in %s state: %s" (line 107), both Unhealthy, and
+	// "%s probe warning: %s" (line 117, ProbeWarning).
+	{"a failed exec probe that prints a password", "Unhealthy",
 		`Liveness probe failed: psql: error: connection to server at "db" (10.0.0.5), port 5432 failed: FATAL:  password authentication failed for user "app" (pw ProbePass1)`,
-		"Liveness probe failed: <probe output dropped>", "ProbePass1"},
-	{"an HTTP probe", "Unhealthy",
+		"Liveness probe <message dropped>", "ProbePass1"},
+	{"a failed HTTP probe", "Unhealthy",
 		`Readiness probe failed: Get "http://10.244.1.7:8080/ready?session=ProbeUrl2": dial tcp 10.244.1.7:8080: connect: connection refused`,
-		"Readiness probe failed: <probe output dropped>", "ProbeUrl2"},
+		"Readiness probe <message dropped>", "ProbeUrl2"},
 	{"a probe warning", "ProbeWarning",
 		`Startup probe warning: Probe terminated redirects, Response body: {"session":"ProbeWarn3"}`,
-		"Startup probe warning: <probe output dropped>", "ProbeWarn3"},
-	{"a probe that errored", "Unhealthy",
-		`Liveness probe errored: rpc error: code = Unknown desc = command "check --user admin ProbeErr4" failed`,
-		"Liveness probe errored: <probe output dropped>", "ProbeErr4"},
+		"Startup probe <message dropped>", "ProbeWarn3"},
+	{"a probe that errored, with a password argument", "Unhealthy",
+		`Liveness probe errored and resulted in unknown state: rpc error: code = Unknown desc = failed to exec in container: command ["check","--password","ProbeErr4"] failed`,
+		"Liveness probe <message dropped>", "ProbeErr4"},
+	{"a probe that errored, with a value and no key", "Unhealthy",
+		`Startup probe errored and resulted in failure state: command "check --user admin ProbeArg5" exited with 2`,
+		"Startup probe <message dropped>", "ProbeArg5"},
+	{"a probe Event in another form", "Unhealthy",
+		"probe output: the session is ProbeForm6",
+		"<message dropped>", "ProbeForm6"},
 	{"a PEM private key", "Failed",
 		"Error: invalid config: " + fakePEMBeginRSA + "\nMIIEpAIBAAKCAQEApemBody5Secret0123456789abcdef\nQWERTYuiop+/==\n" + fakePEMEndRSA,
 		"Error: invalid config: " + fakePEMBeginRSA + "<redacted>" + fakePEMEndRSA, "pemBody5Secret"},
@@ -164,6 +180,30 @@ var alloyRedactCases = []struct {
 	{"a long key after a key word", "Failed",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 was rejected",
 		"Error: signing key <redacted> was rejected", "RunKey16"},
+	{"a password flag and its next argument", "Failed",
+		"Error: exec: /app --api-token FlagTok17 --mode=prod: permission denied",
+		"Error: exec: /app --api-token <redacted> --mode=prod: permission denied", "FlagTok17"},
+	{"a password flag in a list of arguments", "Failed",
+		`Error: failed to start container "app": exec: ["/bin/check","--password","ListPass18"]: permission denied`,
+		`Error: failed to start container "app": exec: ["/bin/check","--password","<redacted>"]: permission denied`, "ListPass18"},
+	{"a password flag in a Go list", "Failed",
+		"Error: exec: [/bin/check --db-password GoList19]: permission denied",
+		"Error: exec: [/bin/check --db-password <redacted>]: permission denied", "GoList19"},
+	{"a password flag with a value in single quotes", "Failed",
+		`Error: exec: sh -c "check --password 'SqFlag24 x'": permission denied`,
+		`Error: exec: sh -c "check --password '<redacted>'": permission denied`, "SqFlag24"},
+	{"a quoted value with a space", "Failed",
+		`Error: config: password="alpha QuoteBeta20" user=app`,
+		`Error: config: password="<redacted>" user=app`, "QuoteBeta20"},
+	{"a quoted value with an escaped quote", "Failed",
+		`Error: config: password="al\"pha EscBeta21" user=app`,
+		`Error: config: password="<redacted>" user=app`, "EscBeta21"},
+	{"a value in single quotes", "Failed",
+		"Error: init: secret='sq SqPass22' mode=prod",
+		"Error: init: secret='<redacted>' mode=prod", "SqPass22"},
+	{"a key in JSON with a space in its value", "FailedCreate",
+		`admission webhook denied the request: {"token":"two JsonTok23","user":"app"}`,
+		`admission webhook denied the request: {"token":"<redacted>","user":"app"}`, "JsonTok23"},
 	// These pass unchanged: names stay, and so does ordinary text after a
 	// key word.
 	{"a pod that was scheduled", "Scheduled", "Successfully assigned default/web-0 to node-1", "", ""},
@@ -223,6 +263,33 @@ func TestAlloyEventsRedact(t *testing.T) {
 			}
 			if leaks == 0 {
 				t.Errorf("stage.replace %d (%s): no case leaks without it, so no case tests it", i+1, s.expr)
+			}
+		}
+	})
+
+	// A stage with more than one capture group has one group for each form
+	// of a value (in double quotes, in single quotes, with no quote). A
+	// mutant keeps the text of one group of one stage.
+	t.Run("each capture group is needed: when it stays, a case leaks", func(t *testing.T) {
+		for i, s := range stages {
+			for g := 1; g <= s.expr.NumSubexp(); g++ {
+				leaks := 0
+				for _, c := range alloyRedactCases {
+					line := eventLogLine(c.reason, c.msg)
+					for j, o := range stages {
+						if j == i {
+							line = o.applyBut(line, g)
+						} else {
+							line = o.apply(line)
+						}
+					}
+					if c.leak != "" && strings.Contains(line, c.leak) {
+						leaks++
+					}
+				}
+				if leaks == 0 {
+					t.Errorf("stage.replace %d (%s), capture group %d: no case leaks when its text stays, so no case tests it", i+1, s.expr, g)
+				}
 			}
 		}
 	})

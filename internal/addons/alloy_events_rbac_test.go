@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -74,6 +75,142 @@ var alloyEventsNameValues = [][]string{{"serviceAccount", "name"}, {"fullnameOve
 
 // olderThan5m is the attribute of the drop stage of the counters.
 var olderThan5m = regexp.MustCompile(`older_than\s*=\s*"5m"`)
+
+// alloyCounterReasons are the selectors of the stage.match blocks of
+// loki.process "counters" that keep the reason of an Event, in their order.
+// Each selects a reason of an alert family with the type and the kind of
+// object that the source of the reason writes (values.yaml names the files
+// of Kubernetes). Each other Event is counted with the reason other: a
+// client that can create Events sets their reason as free text, so a
+// reason that is not on the list must not make a new series.
+var alloyCounterReasons = []string{
+	`{event_reason=~"FailedScheduling|Evicted|FailedMount|FailedMapVolume|FailedAttachVolume|FailedCreatePodSandBox|FailedKillPod", type="Warning", event_kind="Pod"}`,
+	`{event_reason="Preempted", type="Normal", event_kind="Pod"}`,
+	`{event_reason="ProvisioningFailed", type="Warning", event_kind="PersistentVolumeClaim"}`,
+	`{event_reason="VolumeResizeFailed", type="Warning", event_kind=~"PersistentVolumeClaim|Pod"}`,
+}
+
+// alloyTypeBound is the selector of the stage.match that gives the type
+// other to an Event whose type is not Normal or Warning (the type is free
+// text too).
+const alloyTypeBound = `{job=~".+", type!~"Normal|Warning"}`
+
+var (
+	// alloySelector reads the selector of a stage.match: an Alloy string.
+	alloySelector = regexp.MustCompile(`selector\s*=\s*("(?:[^"\\]|\\.)*")`)
+	// setsReason finds a stage that sets the label reason.
+	setsReason  = regexp.MustCompile(`"reason"\s*=`)
+	counterName = regexp.MustCompile(`name\s*=\s*"kube_events_read_total"`)
+)
+
+// The values of the label stages of the counters, as values.yaml writes
+// them.
+const (
+	typeOther      = `"type" = "other"`
+	reasonOther    = `"reason" = "other"`
+	reasonFromLine = `"reason" = ""`
+)
+
+// matchSelector returns the selector of a stage.match block, or "".
+func matchSelector(b string) string {
+	m := alloySelector.FindStringSubmatch(b)
+	if m == nil {
+		return ""
+	}
+	s, err := strconv.Unquote(m[1])
+	if err != nil {
+		return ""
+	}
+	return s
+}
+
+// alloyCounterProblems lists what is wrong with the labels of the counter
+// in the Alloy config text: the reason is other, but for the selectors of
+// alloyCounterReasons; the type is Normal, Warning or other; the labels
+// event_reason and event_kind go before the counter; and there is one
+// counter, kube_events_read_total.
+func alloyCounterProblems(text string) []string {
+	var out []string
+	counters := alloyBlock(text, `loki.process "counters" {`)
+	metrics := strings.Index(counters, "stage.metrics {")
+	if metrics < 0 {
+		return []string{"loki.process \"counters\" has no stage.metrics"}
+	}
+	matches := alloyBlocks(counters, "stage.match {")
+	matchAt := func(at int) (alloyBlockAt, bool) {
+		for _, m := range matches {
+			if at > m.at && at < m.at+len(m.text) {
+				return m, true
+			}
+		}
+		return alloyBlockAt{}, false
+	}
+	other := -1
+	for _, b := range alloyBlocks(counters, "stage.static_labels {") {
+		if _, in := matchAt(b.at); !in && strings.Contains(b.text, reasonOther) && b.at < metrics {
+			other = b.at
+		}
+	}
+	if other < 0 {
+		out = append(out, "no stage.static_labels out of a stage.match sets the reason other before the counter")
+	}
+	var kept []string
+	for _, head := range []string{"stage.labels {", "stage.static_labels {"} {
+		for _, b := range alloyBlocks(counters, head) {
+			if !setsReason.MatchString(b.text) || b.at == other {
+				continue
+			}
+			m, in := matchAt(b.at)
+			sel := matchSelector(m.text)
+			switch {
+			case !in || head != "stage.labels {" || !strings.Contains(b.text, reasonFromLine):
+				out = append(out, fmt.Sprintf("a stage sets the reason other than from the Event in a stage.match of the list: %s", b.text))
+			case !slices.Contains(alloyCounterReasons, sel):
+				out = append(out, fmt.Sprintf("the stage.match %s keeps the reason, but it is not on the list", sel))
+			case b.at < other || b.at > metrics:
+				out = append(out, fmt.Sprintf("the stage.match %s keeps the reason before the reason other is set, or after the counter", sel))
+			}
+		}
+	}
+	for _, m := range matches {
+		if l := alloyBlock(m.text, "stage.labels {"); strings.Contains(l, reasonFromLine) {
+			kept = append(kept, matchSelector(m.text))
+		}
+	}
+	if !slices.Equal(kept, alloyCounterReasons) {
+		out = append(out, fmt.Sprintf("the stage.match blocks that keep the reason are\n %q\nwant\n %q", kept, alloyCounterReasons))
+	}
+	bound := false
+	for _, m := range matches {
+		if m.at < metrics && matchSelector(m.text) == alloyTypeBound && strings.Contains(alloyBlock(m.text, "stage.static_labels {"), typeOther) {
+			bound = true
+		}
+	}
+	if !bound {
+		out = append(out, fmt.Sprintf("no stage.match %s sets the type other before the counter", alloyTypeBound))
+	}
+	drop := alloyBlock(counters, "stage.label_drop {")
+	for _, l := range []string{"job", "instance", "event_reason", "event_kind"} {
+		if !strings.Contains(drop, `"`+l+`"`) || strings.Index(counters, "stage.label_drop {") > metrics {
+			out = append(out, fmt.Sprintf("the label %s does not go before the counter: stage.label_drop is\n%s", l, drop))
+		}
+	}
+	if n := strings.Count(counters, "metric.counter {"); n != 1 || !counterName.MatchString(alloyBlock(counters, "metric.counter {")) {
+		out = append(out, fmt.Sprintf("loki.process \"counters\" has %d metric.counter blocks, want one: kube_events_read_total", n))
+	}
+	events := alloyBlock(text, `loki.process "events" {`)
+	keep := strings.Index(events, "stage.label_keep {")
+	bound = false
+	for _, m := range alloyBlocks(events, "stage.match {") {
+		if m.at < keep && matchSelector(m.text) == alloyTypeBound && strings.Contains(alloyBlock(m.text, "stage.static_labels {"), typeOther) {
+			bound = true
+		}
+	}
+	if keep < 0 || !bound {
+		out = append(out, fmt.Sprintf("loki.process \"events\": no stage.match %s sets the type other before stage.label_keep: each type makes a stream", alloyTypeBound))
+	}
+	return out
+}
 
 // alloyEventsRBACProblems lists what is wrong with the RBAC objects of
 // objs: their keys must be exactly want (objKey), the ClusterRole must have
@@ -322,6 +459,46 @@ func TestAlloyEventsRBAC(t *testing.T) {
 			t.Errorf("loki.process \"counters\" must set the namespace _cluster on an Event with no namespace before its first stage.metrics: else the scrape adds the namespace of the target (honorLabels):\n%s", counters)
 		}
 	})
+
+	t.Run("the counter keeps only known types and reasons", func(t *testing.T) {
+		content, _ := valueAt(values, "alloy", "configMap", "content")
+		text, _ := content.(string)
+		errorAll(t, alloyCounterProblems(text))
+	})
+}
+
+// TestAlloyCounterProblemsMutants changes one block of the Alloy config of
+// values.yaml in ways that must each give a problem.
+func TestAlloyCounterProblemsMutants(t *testing.T) {
+	t.Parallel()
+	values := readYAMLMap(t, filepath.Join(testutil.RepoRoot(t), alloyEventsAddon, "values.yaml"))
+	content, _ := valueAt(values, "alloy", "configMap", "content")
+	text, _ := content.(string)
+	if p := alloyCounterProblems(text); len(p) != 0 {
+		t.Fatalf("values.yaml has problems: %v", p)
+	}
+	const counters, events = `loki.process "counters" {`, `loki.process "events" {`
+	for _, m := range []struct{ name, head, old, new string }{
+		{"no reason other", counters, `values = { "reason" = "other" }`, `values = { "kept" = "other" }`},
+		{"the reason of each Event", counters, `"event_kind" = "kind" }`, `"event_kind" = "kind", "reason" = "" }`},
+		{"Preempted as a Warning", counters, `type=\"Normal\"`, `type=\"Warning\"`},
+		{"a family of any kind", counters, `FailedKillPod\", type=\"Warning\", event_kind=\"Pod\"`, `FailedKillPod\", type=\"Warning\"`},
+		{"a match of any reason", counters, `event_reason=\"ProvisioningFailed\"`, `event_reason=~\".+\"`},
+		{"no type bound", counters, `values = { "type" = "other" }`, `values = { "kind" = "other" }`},
+		{"the kind stays", counters, `"event_reason", "event_kind"]`, `"event_reason"]`},
+		{"a second counter", counters, `metric.counter {`, "metric.counter {\n      name = \"kube_events_warning_total\"\n    }\n    metric.counter {"},
+		{"no type bound for the streams", events, `values = { "type" = "other" }`, `values = { "kind" = "other" }`},
+	} {
+		block := alloyBlock(text, m.head)
+		if n := strings.Count(block, m.old); n != 1 {
+			t.Errorf("mutant %q: the old text is %d times in %s, want once", m.name, n, m.head)
+			continue
+		}
+		mutated := strings.Replace(text, block, strings.Replace(block, m.old, m.new, 1), 1)
+		if p := alloyCounterProblems(mutated); len(p) == 0 {
+			t.Errorf("mutant %q: alloyCounterProblems finds no problem", m.name)
+		}
+	}
 }
 
 // TestAlloyEventsRenderGrantsOnlyTheEvents renders the pinned chart through
