@@ -1856,6 +1856,64 @@ require_argsh_cli() {
   done
 }
 
+# The same spellings with the pure-bash parser of argsh. The test above
+# loads argsh.so, as CI does. The pure-bash parser finds a long flag only by
+# the first or the last token of a field: with the spec 'encrypt|enc|e',
+# --enc was an unknown flag there (exit 2, nothing written).
+#
+# argsh_pure <script> [args]: run a script through the argsh runtime with
+# the pure-bash parser, also where argsh.so exists. ARGSH_BUILTIN=0 stops
+# the load when the runtime starts, --no-builtin stops the second try before
+# the script runs, and ARGSH_NO_AUTO_DOWNLOAD=1 stops a download.
+argsh_pure() {
+  ARGSH_BUILTIN=0 ARGSH_NO_AUTO_DOWNLOAD=1 PATH_SCRIPTS="${_PROJECT_ROOT}/.lok8s" \
+    bash -c 'unset -f :usage :args import 2>/dev/null; exec "${@}"' -- \
+    "${_PROJECT_ROOT}/.bin/argsh" --no-builtin "${@}"
+}
+secrets_cli_pure() { argsh_pure "${_PROJECT_ROOT}/.lok8s/libs/secrets" "${@}"; }
+
+# require_pure_parser: skip without the runtime. Fail when argsh_pure runs
+# the native :args: then a test with it would not prove the pure-bash parser.
+require_pure_parser() {
+  [ -x "${_PROJECT_ROOT}/.bin/argsh" ] || skip "argsh not installed (b install)"
+  printf '%s\n' 'type -t :args' > "${BATS_TEST_TMPDIR}/parser-probe"
+  run argsh_pure "${BATS_TEST_TMPDIR}/parser-probe"
+  assert_success
+  assert_output 'function'
+}
+
+@test "secrets set --enc/-e: parse the same as --encrypt with the pure-bash argsh parser" {
+  require_pure_parser
+  for flag in --encrypt --enc -e; do
+    rm -f "${PATH_SECRETS}"/Secret.app.default.*
+    run secrets_cli_pure set -n app "${flag}" KEY val
+    assert_failure
+    assert_output --partial 'No .sops.yaml'
+    [ "$(cat "${PATH_SECRETS}/Secret.app.default.KEY")" = "val" ]
+  done
+  # Without a flag, nothing asks for the encryption: the alias field does
+  # not set it.
+  rm -f "${PATH_SECRETS}"/Secret.app.default.*
+  run secrets_cli_pure set -n app KEY val
+  assert_success
+  refute_output --partial 'No .sops.yaml'
+  [ "$(cat "${PATH_SECRETS}/Secret.app.default.KEY")" = "val" ]
+}
+
+@test "secrets set --help: -e is the short of --encrypt, and the alias --enc is hidden" {
+  require_pure_parser
+  local -a clis=(secrets_cli_pure)
+  # With argsh.so (as in CI), the native parser prints the help too.
+  [ ! -f "${_PROJECT_ROOT}/.bin/argsh.so" ] || clis+=(secrets_cli)
+  local cli
+  for cli in "${clis[@]}"; do
+    run "${cli}" set --help
+    assert_success
+    assert_output --partial '-e, --encrypt'
+    refute_output --regexp -- '--enc([^r]|$)'
+  done
+}
+
 # bats test_tags=real-sops
 @test "secrets set --encrypt: encrypts exactly that file, others untouched" {
   require_argsh_cli
