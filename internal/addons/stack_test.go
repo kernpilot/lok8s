@@ -789,7 +789,7 @@ func TestRenderReadsBackTheStagedValues(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "addons", "app")
 	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\n")
 	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"),
-		"n: .nan\nd: 2001-12-14\ns: \"on\"\nq: \"1\"\nb: |+\n  x\n\nl: [1, \"2\", {c: ~}]\n")
+		"nan: .nan\nd: 2001-12-14\ns: \"on\"\nq: \"1\"\nb: |+\n  x\n\nl: [1, \"2\", {c: ~}]\n")
 	_, merged, _ := stagedFiles(t, dir, "i: 3")
 	wantMerged(t, merged, map[string]string{"s": "on", "q": "1", "i": "3", "b": "x\n\n"})
 

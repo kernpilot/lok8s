@@ -89,7 +89,7 @@ func TestParseReportsThroughTheCaller(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(chart, "chart.yaml"), "name: app\n")
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "one.yaml"), "a: 1\n")
 	doc := parseDoc(t, `
-- ./targets/app: {name: web, wait: False, valueFiles: [./one.yaml], values: {b: 2}, env: {K: v, N: 1}, dependsOn: [x, 2]}
+- ./targets/app: {name: web, wait: False, valueFiles: [./one.yaml], values: {b: 2}, env: {K: v, M: 1}, dependsOn: [x, 2]}
 - ./targets/app: {wait: maybe}
 - ./targets/app: {valueFiles: [./missing.yaml]}
 - {a: 1, b: 2}
@@ -125,7 +125,7 @@ func TestParseReportsThroughTheCaller(t *testing.T) {
 	if len(mergedFiles) != 1 || mergedFiles[0] != p.Clusters+"/d.dev/./one.yaml" || mergedValues == nil {
 		t.Errorf("merge hook saw files=%v values=%v", mergedFiles, mergedValues)
 	}
-	if fmt.Sprint(e.Env) != "[{K v} {N 1}]" || fmt.Sprint(e.Deps) != "[x 2]" {
+	if fmt.Sprint(e.Env) != "[{K v} {M 1}]" || fmt.Sprint(e.Deps) != "[x 2]" {
 		t.Errorf("env=%v deps=%v", e.Env, e.Deps)
 	}
 
@@ -151,12 +151,16 @@ func TestParseReportsThroughTheCaller(t *testing.T) {
 }
 
 // A merge failure is reported with the bash message and the resolved
-// file list.
+// file list. The file is on the allow-list, so the check before the merge
+// passes and the merge hook fails (a file that does not parse is refused
+// before the merge: TestParseRefusesAFormInAValueFilesFileBeforeTheMerge).
+// The bats twin is the last part of "bootstrap::_parse_entry refuses a
+// valueFiles file with a form that lo does not stack".
 func TestParseMergeFailureMessage(t *testing.T) {
 	p := testPaths(t)
 	chart := filepath.Join(p.Clusters, "d.dev", "targets", "app")
 	testutil.WriteFile(t, filepath.Join(chart, "chart.yaml"), "name: app\n")
-	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "bad.yaml"), "a: [\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "bad.yaml"), "a: 1\n")
 	item := Item{Raw: `{"./targets/app":{"valueFiles":["./bad.yaml"]}}`, Node: parseDoc(t, "./targets/app: {valueFiles: [./bad.yaml]}\n")}
 	var got string
 	parser := &Parser{

@@ -8413,6 +8413,13 @@ _form_rows() {
     [[ "${p_dir}" == "${PATH_LOK8S}/addons/app" && "${p_vf}" == "${vf}"$'\n'"${bad}" ]] \
       || { echo "row $((i / 2)): dir '${p_dir}', valueFiles '${p_vf}'"; return 1; }
   done
+  # Files on the allow-list go to the merge. A merge that fails gives the
+  # text of the Go twin TestParseMergeFailureMessage.
+  printf 'a: 1\n' | write_value_file "bad.yaml"
+  run bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+  assert_failure
+  assert_output --partial "bootstrap: 'app' valueFiles: failed to merge (${vf} ${bad})"
+  [ -s "${MERGELOG}" ] || { echo "the merge did not run"; return 1; }
   unset -f addons::_merge_values
   source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   printf 'x: {a: 1}\n"1": one\n' | write_value_file "vf.yaml"
@@ -8434,7 +8441,7 @@ _form_rows() {
   local dir="${PATH_LOK8S}/addons/app"
   mkdir -p "${dir}"
   printf 'kind: ChartRenderer\n' > "${dir}/chart.yaml"
-  printf 'n: .nan\nd: 2001-12-14\ns: "on"\nq: "1"\nb: |+\n  x\n\nl: [1, "2", {c: ~}]\n' > "${dir}/values.yaml"
+  printf 'nan: .nan\nd: 2001-12-14\ns: "on"\nq: "1"\nb: |+\n  x\n\nl: [1, "2", {c: ~}]\n' > "${dir}/values.yaml"
   _stage_capture
   run addons::render "${dir}" "lo" "" "i: 3"
   assert_success
