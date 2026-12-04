@@ -93,9 +93,10 @@ func (e *Engine) plan(w io.Writer, domain, kind, clusterYAML string) ([]*node, e
 // checkState is a check of the submodules and everything that its decision
 // depends on (bash: _BS_SUBMODULES_STATE): the folder of the domain, the
 // physical path of each path that the run reads ("" when it does not
-// resolve), whether the cluster is a kind cluster, --allow-unpinned-
-// submodules, and the result of internal/submodules, or why lo cannot list
-// the paths that the run reads (unread; then no check ran).
+// resolve; the folder of a framework addon that this apply ejected is left
+// out, see readPaths), whether the cluster is a kind cluster, --allow-
+// unpinned-submodules, and the result of internal/submodules, or why lo
+// cannot list the paths that the run reads (unread; then no check ran).
 type checkState struct {
 	domain string
 	inputs []string
@@ -125,10 +126,10 @@ func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind, do
 		kind:   kind == kindClusterDriver,
 		allow:  e.Options.AllowUnpinnedSubmodules,
 	}
-	if paths, err := e.readPaths(domain, nodes); err != nil {
+	if paths, compared, err := e.readPaths(domain, nodes); err != nil {
 		st.unread = err.Error()
 	} else {
-		for _, p := range paths {
+		for _, p := range compared {
 			phys, _ := physical(p)
 			st.inputs = append(st.inputs, phys)
 		}
@@ -150,19 +151,35 @@ func (e *Engine) checkSubmodules(ctx context.Context, stderr io.Writer, kind, do
 // opens the cluster spec in it), then the inputs of each entry
 // (entryInputs). An error is a file of an entry that the walk cannot
 // parse, or a folder that it cannot list.
-func (e *Engine) readPaths(domain string, nodes []*node) ([]string, error) {
-	paths, err := domainInputs(e.Paths.Clusters + "/" + domain)
+//
+// compared are the same paths, but for a framework addon that this apply
+// ejected (Entry.Ejected) only its valueFiles (entryValueFiles), as for
+// the temporary copy (Embedded) that a Preflight of the same run read: the
+// files are the same files of the binary, in another folder. The state of
+// the check holds compared, so the apply prints no line again for the
+// state that the Preflight found (the bash twin reads the addon in the
+// tree of the project in both steps). The check itself reads paths: when
+// the ejected folder is in another checkout than the project, the result
+// can differ, and then the lines come again.
+func (e *Engine) readPaths(domain string, nodes []*node) (paths, compared []string, err error) {
+	paths, err = domainInputs(e.Paths.Clusters + "/" + domain)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	compared = append(compared, paths...)
 	for _, n := range nodes {
 		in, err := entryInputs(n.entry)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		paths = append(paths, in...)
+		if n.entry.Ejected {
+			compared = append(compared, entryValueFiles(n.entry)...)
+		} else {
+			compared = append(compared, in...)
+		}
 	}
-	return paths, nil
+	return paths, compared, nil
 }
 
 // reportSubmodules prints the lines of st. A submodule that is not at the

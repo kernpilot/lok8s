@@ -135,9 +135,9 @@ func domainInputs(dir string) ([]string, error) {
 // (inputWalk.root), cleaned first and as the system opens it, the files of
 // the entry folder that lo reads itself (chart.yaml, values.yaml and each
 // values.<name>.yaml of a chart entry), in the same two ways, then the
-// valueFiles of the entry, as the system opens them. An entry that lo
-// serves from its temporary copy of the files of the binary (Embedded) is in
-// no checkout: only its valueFiles count.
+// valueFiles of the entry, as the system opens them (entryValueFiles). An
+// entry that lo serves from its temporary copy of the files of the binary
+// (Embedded) is in no checkout: only its valueFiles count.
 func entryInputs(entry *Entry) ([]string, error) {
 	w := &inputWalk{key: entry.Key, seen: map[string]bool{}}
 	if !entry.Embedded {
@@ -155,12 +155,20 @@ func entryInputs(entry *Entry) ([]string, error) {
 			w.ownFiles(raw)
 		}
 	}
+	return append(w.paths, entryValueFiles(entry)...), nil
+}
+
+// entryValueFiles returns the valueFiles of entry, as the system opens
+// them (a file that does not resolve is left out): the inputs of an entry
+// that is Embedded.
+func entryValueFiles(entry *Entry) []string {
+	var paths []string
 	for _, f := range entry.ValueFiles {
 		if p, ok := physicalRaw(f); ok {
-			w.paths = append(w.paths, p)
+			paths = append(paths, p)
 		}
 	}
-	return w.paths, nil
+	return paths
 }
 
 // inputWalk collects the inputs of one entry (key), or of the folder of the

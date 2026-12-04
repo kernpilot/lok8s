@@ -3413,6 +3413,54 @@ sub_pin "lo build warns on one line" err '^\[warn\] lo build: the build renders 
 sub_pin "lo build renders the domain" err '^lo build: sub\.dev rendered 1 document\(s\) -> .*/clusters/sub\.dev/artifacts\.yaml$'
 sub_rc 0 build --domain sub.dev
 
+# A framework addon on its first use, in a real run (not a dry run: a dry
+# run does not eject). The Go side has no copy of the addon in the project:
+# the Preflight of lo bootstrap reads the temporary copy of the binary, and
+# the apply ejects the addon into .lok8s/addons. The bash side reads the
+# copy in its tree in both steps. Each side prints each [warn] line once.
+# The render fails (a kustomize stub), so the run stops before kubectl, on
+# each side with the same error. LO_RENDER=exec: lo-full renders through
+# the stub too. ej_pre runs before each side and removes the copy for the
+# Go side only (the Go side runs first); ej_post records whether the Go
+# side ejected the addon, then gives the bash side the copy of its tree.
+mkdir -p "${SUBP}/clusters/ej.cloud"
+printf 'kind: KubeOne\nmetadata:\n  name: ejc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - metrics-server\n' \
+  > "${SUBP}/clusters/ej.cloud/cluster.lok8s.yaml"
+: > "${SUBP}/.kubeconfig/ejc.yaml"
+cp -p "${SUBP}/.bin/kustomize" "${WORK}/sub-kustomize"
+parity::stub "${SUBP}" kustomize <<'SH'
+#!/usr/bin/env bash
+# Parity stub kustomize: the render fails (the case stops before kubectl).
+echo "Error: parity stub: no render" >&2
+exit 1
+SH
+ej_pre() { [[ -n "${EJ_BASH:-}" ]] || rm -rf "${SUBP}/.lok8s/addons/metrics-server"; }
+ej_post() {  # <impl>
+  [[ "${1}" == go ]] || return 0
+  if [[ -f "${SUBP}/.lok8s/addons/metrics-server/.lo-origin" ]]; then echo ejected; else echo "not ejected"; fi > "${WORK}/ej.go"
+  rm -rf "${SUBP}/.lok8s/addons/metrics-server"
+  cp -R "${ROOT}/.lok8s/addons/metrics-server" "${SUBP}/.lok8s/addons/metrics-server"
+  EJ_BASH=1
+}
+LO_RENDER=exec PARITY_PRE_EACH=ej_pre PARITY_POST_EACH=ej_post sub_check bootstrap --domain ej.cloud --allow-unpinned-submodules
+unset EJ_BASH
+tls_pin "go: the apply ejected the addon" "${WORK}/ej.go" '^ejected$'
+for side in bash go; do
+  for line in '[warn] bootstrap: submodule vendor/lib: not at the pinned commit' \
+    '[warn] bootstrap: lo renders these submodules as they are on disk (--allow-unpinned-submodules)'; do
+    n="$(grep -cxF -- "${line}" "${WORK}/${side}.err" || true)"
+    if [[ "${n}" == 1 ]]; then
+      echo "ok: ${side}: the first use of a framework addon prints once: ${line}"
+    else
+      fail "${side}: the first use of a framework addon prints ${n} times, want once: ${line}"
+    fi
+  done
+done
+rm -f "${SUBP}/.bin/kustomize"
+cp -p "${WORK}/sub-kustomize" "${SUBP}/.bin/kustomize"
+rm -rf "${SUBP}/clusters/ej.cloud"
+rm -f "${SUBP}/.kubeconfig/ejc.yaml"
+
 # A staged gitlink, a changed tracked file and an untracked file.
 sub_git -C "${SUBP}" add vendor/lib
 printf '# changed\n' >> "${SUBP}/vendor/lib/kustomization.yaml"

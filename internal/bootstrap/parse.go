@@ -53,6 +53,13 @@ type Entry struct {
 	// copy of the files of the binary (assets.OriginEmbedded): no checkout
 	// holds it. A copy of the project (local or ejected) is not Embedded.
 	Embedded bool
+	// Ejected reports a framework addon that this apply wrote into the
+	// project (assets.OriginEjected): its folder holds the files of the
+	// binary, which a Preflight of the same run read from the temporary
+	// copy (Embedded). The check of the submodules reads the folder, but
+	// leaves it out of the state that it compares with the state of the
+	// Preflight (Engine.readPaths).
+	Ejected bool
 	// ValueFiles are the `valueFiles:` paths of the entry, resolved against
 	// the cluster dir (the check of the submodules reads their checkouts).
 	ValueFiles []string

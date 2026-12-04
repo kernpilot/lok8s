@@ -511,6 +511,7 @@ func (e *Engine) loadNodes(stderr io.Writer, domain, kind string, entries []stri
 			}
 			parsed.Dir = dir
 			parsed.Embedded = origin == assets.OriginEmbedded
+			parsed.Ejected = origin == assets.OriginEjected
 		}
 		if !fsutil.DirExists(parsed.Dir) {
 			return nil, e.errorf("bootstrap: addon not found: %s (resolved to %s)", entry, parsed.Dir)
