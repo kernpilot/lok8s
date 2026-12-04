@@ -165,13 +165,24 @@ addon folder as it is, and khelm reads `chart.yaml` itself.
   error.
 - When lo merges, a `chart.yaml` with more than one YAML document, or
   with a YAML anchor, alias or merge key (`<<`), is an error. lo does not
-  model what khelm makes of them. A quoted `"<<"` is an ordinary key.
+  model what khelm makes of them. A quoted `"<<"` is an ordinary key. A
+  key that comes twice in one mapping is an error too.
 - If `chart.yaml` lists a file of step 2 to 4 (for example `values.yaml`),
   lo merges it once, at its listed place. lo looks for the same file, so
   `./values.yaml` or a link to `values.yaml` counts too.
 - lo merges each YAML document of a values file in turn, but helm reads
-  only the first one. YAML tags can also merge differently in lo and in
-  helm. Keep one document per values file, with no tags.
+  only the first one. Keep one document per values file.
+- When lo merges, a YAML tag that lo does not merge as helm does is an
+  error, in `chart.yaml`, in each values file of the stack (a listed file
+  and the files of step 2 to 4) and in the inline values. These are a tag
+  on a mapping key (also `!!str`), and each tag other than `!!str`,
+  `!!int`, `!!bool`, `!!float`, `!!null`, `!!map` and `!!seq` on a value,
+  for example `!!binary`, `!!timestamp` or a local tag such as `!custom`.
+  lo names the file and stops before it copies the folder. The tags in
+  the list, and a value without a tag, merge as before.
+- In a values file of the stack, an anchor, an alias and a plain merge key
+  (`<<`) merge as before. The merged file keeps them, and helm applies the
+  merge key there.
 - A value that a later layer sets gets the style and the tag of that
   layer. Helm reads values with YAML 1.1, where these plain words are
   bools: `y`, `Y`, `yes`, `Yes`, `YES`, `n`, `N`, `no`, `No`, `NO`, `on`,

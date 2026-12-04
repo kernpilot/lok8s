@@ -990,6 +990,39 @@ addons::_own_value_files() {
   return 0
 }
 
+# addons::_tag_problem <file>
+# Prints what the YAML file holds that lo does not stack and returns 0, or
+# returns 1 when it holds none of it, or when yq cannot read the file (the
+# merge reports such a file). The Go twin is addons.TagProblem:
+#   - a mapping key with an explicit YAML tag (`!!str a: 1`);
+#   - else an explicit tag that is not a core tag (!!str, !!int, !!bool,
+#     !!float, !!null, !!map, !!seq), such as !!binary, !!merge, !!set,
+#     !!timestamp, a local tag (!x) or a URI tag.
+# Helm reads such a key or value in another way than lo's merge and lo
+# audit: it decodes a !!binary key or value, and it applies a key with the
+# tag !!merge. An explicit tag is a tag that the file gives: yq gives such
+# a node the style "tagged", or "<unknown>" when the node has a quote,
+# block or flow style too. A tag that YAML resolves is not one: a plain 1
+# is !!int, a plain 2001-12-14 is !!timestamp, a plain << is !!merge (lo
+# stacks such a merge key as before). The walk is yq's `..`: it does not
+# follow an alias, and of the entries of a mapping with the same key text,
+# it walks the value of the last one only (yq, Helm and lo's merge keep
+# that one). It looks at each key of each mapping that it walks.
+addons::_tag_problem() {
+  local _n
+  _n="$(yq ea '([.. | select(kind == "map") | keys[] | select(style | test("^(double|single|literal|folded|flow)?$") | not)] | length),
+    ([.. | select((style | test("^(double|single|literal|folded|flow)?$") | not) and (tag | test("^!!(str|int|bool|float|null|map|seq)$") | not))] | length)' "${1}" 2>/dev/null)" \
+    || return 1
+  [[ "${_n}" =~ ^([0-9]+)$'\n'([0-9]+)$ ]] || return 1
+  if [[ "${BASH_REMATCH[1]}" != 0 ]]; then
+    printf '%s\n' "a mapping key with a YAML tag"
+  elif [[ "${BASH_REMATCH[2]}" != 0 ]]; then
+    printf '%s\n' "a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
+  else
+    return 1
+  fi
+}
+
 # addons::_value_stack <addon_dir> <values_file> [own_file...]
 # Sets _ADDONS_STACK to the value stack of the chart addon in addon_dir under
 # the inline values of the entry, lowest layer first (the Go twin:
@@ -1007,13 +1040,18 @@ addons::_own_value_files() {
 # With no chart.yaml, the stack is the own files. Prints the error and
 # returns 1 when chart.yaml holds what lo cannot stack: more than one YAML
 # document, a YAML anchor, alias or merge key (<<) anywhere in the document,
-# a valueFiles that is not a list, an element that is not a string, that
-# holds a control character or that is empty, a URL (<scheme>://; a path
-# with a colon and no :// in it is a plain path), a file that is not there
-# or that is not a regular file, a values: that is not a map. lo does not
-# model what khelm makes of a second document or of a merge key: it refuses
-# them. The loop below reads one line for each element, so a line break in
-# a path would make two paths: lo refuses each control character first.
+# a YAML tag that lo does not stack (addons::_tag_problem), a key twice in
+# one mapping, a valueFiles that is not a list, an element that is not a
+# string, that holds a control character or that is empty, a URL
+# (<scheme>://; a path with a colon and no :// in it is a plain path), a
+# file that is not there or that is not a regular file, a values: that is
+# not a map. lo does not model what khelm makes of a second document, of a
+# merge key or of such a tag: it refuses them. With a key twice, the two
+# implementations of lo and khelm can each read another values: or
+# valueFiles: key. The loop below reads one line for each element, so a
+# line break in a path would make two paths: lo refuses each control
+# character first. The values files of the stack are not checked here:
+# addons::render checks them after this function.
 addons::_value_stack() {
   local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen _n
   shift 2
@@ -1039,6 +1077,20 @@ addons::_value_stack() {
   fi
   if [[ "${_n}" != 0 ]]; then
     error "addons::render: ${_chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
+    return 1
+  fi
+  if _bad="$(addons::_tag_problem "${_chart}")"; then
+    error "addons::render: ${_chart} holds ${_bad} (lo stacks a chart.yaml without them)"
+    return 1
+  fi
+  # Scalar keys only, as in Go: yq's unique compares a map or a list key by
+  # its content, and Go would compare it by its empty text.
+  if ! _n="$(yq ea '[.. | select(kind == "map") | select(([keys[] | select(kind == "scalar")] | length) != ([keys[] | select(kind == "scalar")] | unique | length))] | length' "${_chart}" 2>/dev/null)"; then
+    error "addons::render: failed to read ${_chart}"
+    return 1
+  fi
+  if [[ "${_n}" != 0 ]]; then
+    error "addons::render: ${_chart} holds a key twice in one mapping (lo stacks a chart.yaml with each key once)"
     return 1
   fi
   if ! _tag="$(yq -r '.valueFiles | tag' "${_chart}" 2>/dev/null)"; then
@@ -1187,6 +1239,25 @@ addons::render() {
       _chart_values=$(mktemp -p "${_tmp_root}" lok8s-chart-values-XXXXXXXX) \
         || { error "addons::render: failed to create a temp file for ${addon_dir}"; return 1; }
       if ! addons::_value_stack "${addon_dir}" "${_chart_values}" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}"; then
+        rm -f "${_chart_values}"
+        return 1
+      fi
+      # A values file of the stack, or the inline values, with a YAML tag
+      # that lo does not stack (addons::_tag_problem) stops the render too
+      # (the Go twin: StackTagError, then inlineTagError). Each check comes
+      # before the copy, so a refusal writes nothing into it. The temp file
+      # of the values: map is outside the copy, and lo removes it.
+      local _sf _tp
+      for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
+        [[ "${_sf}" != "${_chart_values}" ]] || continue
+        if _tp="$(addons::_tag_problem "${_sf}")"; then
+          error "addons::render: ${_sf} holds ${_tp} (lo stacks a values file without them)"
+          rm -f "${_chart_values}"
+          return 1
+        fi
+      done
+      if [[ -n "${inline_values}" ]] && _tp="$(addons::_tag_problem <(printf '%s\n' "${inline_values}"))"; then
+        error "addons::render: the inline values for ${addon_dir} hold ${_tp} (lo stacks values without them)"
         rm -f "${_chart_values}"
         return 1
       fi

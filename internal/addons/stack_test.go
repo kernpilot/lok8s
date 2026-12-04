@@ -7,6 +7,7 @@ package addons
 // only. The bats twins are in tests/unit/bootstrap_test.bats.
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/render"
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 const stackManifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"
@@ -255,6 +257,27 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
 		{"a C1 control character in a path", "valueFiles:\n  - \"a\\u0085b\"\n",
 			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
+		// A tagged key: khelm decodes !!binary dmFsdWVz to values, which the
+		// copy would keep. A core tag on a key is refused too.
+		{"a !!binary key that names values", "!!binary dmFsdWVz: {policyAuditMode: true}\n",
+			"CHART holds a mapping key with a YAML tag (lo stacks a chart.yaml without them)"},
+		{"a core tag on a key", "!!str values: {a: 1}\n",
+			"CHART holds a mapping key with a YAML tag (lo stacks a chart.yaml without them)"},
+		{"a local tag on values", "values: !custom {x: 1}\n",
+			"CHART holds a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq (lo stacks a chart.yaml without them)"},
+		{"a !!binary value", "metadata:\n  name: !!binary YXBw\n",
+			"CHART holds a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq (lo stacks a chart.yaml without them)"},
+		// The tag of a node is the tag that the file gives, not its kind.
+		{"values: a map with the tag !!str", "values: !!str {x: 1}\n",
+			"CHART values: must be a map (got str)"},
+		{"valueFiles: a list with the tag !!map", "valueFiles: !!map [listed.yaml]\n",
+			"CHART valueFiles: must be a list of file paths (got map)"},
+		// A key twice: the two implementations and khelm can each read
+		// another values: map.
+		{"values twice", "values: {a: 1}\nvalues: {a: 2}\n",
+			"CHART holds a key twice in one mapping (lo stacks a chart.yaml with each key once)"},
+		{"a key twice in a nested map", "metadata:\n  name: a\n  name: b\n",
+			"CHART holds a key twice in one mapping (lo stacks a chart.yaml with each key once)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "addons", "app")
@@ -397,5 +420,186 @@ func TestRenderRefusesAnAddonFolderThatHoldsANameOfTheCopy(t *testing.T) {
 				t.Errorf("kustomize ran %d time(s) after the refusal", len(f.calls))
 			}
 		})
+	}
+}
+
+const (
+	keyTag   = "a mapping key with a YAML tag"
+	otherTag = "a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
+)
+
+// TagProblem walks a values file as yq's `..` walks it. The table holds the
+// answers of the bash twin, addons::_tag_problem, with the pinned yq: an
+// explicit tag only (a tag that YAML resolves is not one), each document,
+// no walk into an alias or a key, and of a key that a mapping holds twice,
+// the value of the last entry only. Each key of a walked mapping counts.
+func TestTagProblemWalksAsYqDoes(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"plain values", "a: 1\nb: [x, {c: d}]\n", ""},
+		{"the core tags", "a: !!str 1\nb: !!int \"2\"\nc: !!map {x: 1}\nd: !!seq [1]\ne: !!null ~\nf: !!float 1\ng: !!bool yes\nh: !!str |\n  x\n", ""},
+		{"a resolved timestamp", "a: 2001-12-14\n", ""},
+		{"the non-specific tag !", "a: ! z\n", ""},
+		{"an anchor, an alias and a plain merge key", "x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n", ""},
+		{"a !!binary value", "a: !!binary eA==\n", otherTag},
+		{"an explicit !!timestamp", "a: !!timestamp 2001-12-14\n", otherTag},
+		{"a local tag on a map", "values: !custom {x: 1}\n", otherTag},
+		{"a URI tag", "a: !<tag:example.com,2000:x> y\n", otherTag},
+		{"a tag on the root", "!custom\na: 1\n", otherTag},
+		{"a tag in a list", "- !!binary eA==\n", otherTag},
+		{"a tag deep in a list", "a:\n  - b: !x c\n", otherTag},
+		{"a tag in the second document", "a: 1\n---\nb: !!set {c}\n", otherTag},
+		{"a tag at the anchor of an alias", "a: &x !!binary eA==\nb: *x\n", otherTag},
+		{"a !!binary key", "!!binary dmFsdWVz: {policyAuditMode: true}\n", keyTag},
+		{"an explicit merge key", "!!merge <<: {a: 1}\n", keyTag},
+		{"a core tag on a quoted key", "!!str \"a\": 1\n", keyTag},
+		{"a tagged key that a later key repeats", "!!str a: 1\na: 2\n", keyTag},
+		{"a tag in an entry that a later key repeats", "a: !!binary eA==\na: 1\n", ""},
+		{"a quoted key that a later key repeats", "\"a\": !!binary eA==\na: 1\n", ""},
+		{"a tag under an entry that a later key repeats", "a: {b: !!binary eA==}\na: 1\n", ""},
+		{"a tag in the last entry of a repeated key", "a: 1\na: !!binary eA==\n", otherTag},
+		{"a tag in a list key", "? [!!binary eA==]\n: x\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "values.yaml")
+			testutil.WriteFile(t, path, tc.yaml)
+			docs, err := yqsem.LoadDocs(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := TagProblem(docs); got != tc.want {
+				t.Errorf("TagProblem(%q) = %q, want %q", tc.yaml, got, tc.want)
+			}
+		})
+	}
+}
+
+// When lo stacks, a values file of the stack (a listed file or an own file)
+// or the inline values with a YAML tag that lo does not stack stop the
+// render, and so do the chart.yaml forms that lo refuses. Each refusal
+// comes before the copy: stagingTemp, which makes the folder of the copy,
+// is not called, so nothing is written. The bats twin is "addons::render
+// refuses a YAML tag that lo does not stack, before the copy" in
+// tests/unit/bootstrap_test.bats.
+func TestRenderRefusesATagThatLoDoesNotStackBeforeTheCopy(t *testing.T) {
+	orig := stagingTemp
+	t.Cleanup(func() { stagingTemp = orig })
+	var made []string
+	stagingTemp = func(dir, pattern string) (string, error) {
+		made = append(made, pattern)
+		return "", errors.New("the test makes no copy")
+	}
+	for _, tc := range []struct {
+		name, chart, inline, want string
+		files                     map[string]string
+		dry                       bool
+	}{
+		{name: "a !!binary value in values.yaml",
+			files: map[string]string{"values.yaml": "a: !!binary eA==\n"},
+			want:  "DIR/values.yaml holds " + otherTag + " (lo stacks a values file without them)"},
+		{name: "a !!binary value in values.yaml, dry run", dry: true,
+			files: map[string]string{"values.yaml": "a: !!binary eA==\n"},
+			want:  "DIR/values.yaml holds " + otherTag + " (lo stacks a values file without them)"},
+		{name: "a tagged key in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
+			files: map[string]string{"listed.yaml": "!!str a: 1\n", "values.yaml": "b: 1\n"},
+			want:  "DIR/listed.yaml holds " + keyTag + " (lo stacks a values file without them)"},
+		{name: "a tag in the driver file", files: map[string]string{"values.yaml": "a: 1\n", "values.lo.yaml": "a: !x 1\n"},
+			want: "DIR/values.lo.yaml holds " + otherTag + " (lo stacks a values file without them)"},
+		// A tagged key and the same key without the tag in a later layer:
+		// Go matched them by their text and kept the tagged key, bash kept
+		// the later one. lo refuses the tagged key now.
+		{name: "a !!binary key and the same text in a later layer",
+			files: map[string]string{"values.yaml": "!!binary eA==: base\n", "values.lo.yaml": "eA==: layer\n"},
+			want:  "DIR/values.yaml holds " + keyTag + " (lo stacks a values file without them)"},
+		{name: "a tag in the inline values", inline: "a: !!binary eA==",
+			want: "the inline values for DIR hold " + otherTag + " (lo stacks values without them)"},
+		{name: "a !!binary key in chart.yaml", chart: "!!binary dmFsdWVz: {a: 1}\n",
+			files: map[string]string{"values.yaml": "a: 1\n"},
+			want:  "CHART holds " + keyTag + " (lo stacks a chart.yaml without them)"},
+		{name: "a key twice in chart.yaml", chart: "values: {a: 1}\nvalues: {a: 2}\n",
+			files: map[string]string{"values.yaml": "a: 1\n"},
+			want:  "CHART holds a key twice in one mapping (lo stacks a chart.yaml with each key once)"},
+		{name: "an anchor in chart.yaml", chart: "metadata: &m {name: app}\n",
+			files: map[string]string{"values.yaml": "a: 1\n"},
+			want:  "CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+		{name: "a listed file that is not there", chart: "valueFiles:\n  - missing.yaml\n",
+			files: map[string]string{"values.yaml": "a: 1\n"},
+			want:  "CHART valueFiles: file not found: DIR/missing.yaml"},
+		{name: "a name of the copy", files: map[string]string{"values.yaml": "a: 1\n", "values.merged.yaml": "b: 1\n"},
+			want: "DIR holds values.merged.yaml, and lo writes a file with this name in its copy of the folder. Rename the file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			made = nil
+			dir := filepath.Join(t.TempDir(), "addons", "app")
+			chart := dir + "/chart.yaml"
+			testutil.WriteFile(t, chart, "kind: ChartRenderer\n"+tc.chart)
+			for name, content := range tc.files {
+				testutil.WriteFile(t, filepath.Join(dir, name), content)
+			}
+			var b *DryRunBoundary
+			if tc.dry {
+				b = &DryRunBoundary{Tmp: t.TempDir()}
+			}
+			var errBuf strings.Builder
+			_, _, err := stageBuildDir(testPaths(t), &errBuf, dir, "lo", "", tc.inline, b)
+			if err == nil {
+				t.Fatalf("stageBuildDir: no error, want %q", tc.want)
+			}
+			want := "addons::render: " + strings.NewReplacer("CHART", chart, "DIR", dir).Replace(tc.want)
+			if !strings.Contains(errBuf.String(), want) {
+				t.Errorf("stderr = %q, want it to hold %q", errBuf.String(), want)
+			}
+			if len(made) != 0 {
+				t.Errorf("the render made the folder of the copy (%v) before the refusal", made)
+			}
+		})
+	}
+	// The same through Render: kustomize does not run.
+	made = nil
+	dir := filepath.Join(t.TempDir(), "addons", "app")
+	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\n")
+	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "a: !!binary eA==\n")
+	f := newFakeKustomize(t, stackManifest)
+	var errBuf strings.Builder
+	if _, err := Render(t.Context(), testPaths(t), f, &errBuf, dir, "lo", "", "", nil); err == nil {
+		t.Fatalf("Render: no error for a !!binary value in values.yaml")
+	}
+	if len(f.calls) != 0 || len(made) != 0 {
+		t.Errorf("kustomize ran %d time(s), the copy was made %d time(s), after the refusal", len(f.calls), len(made))
+	}
+}
+
+// The core tags, an anchor, an alias and a plain merge key (<<) in a values
+// file stack as before: the platform repo has such a values file. The merged
+// file keeps them, and Helm resolves the merge key there. The bats twin is
+// "addons::render stacks the core tags and a plain merge key of a values
+// file" in tests/unit/bootstrap_test.bats.
+func TestRenderStacksTheCoreTagsAndAPlainMergeKeyOfAValuesFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "addons", "app")
+	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\nvalueFiles:\n  - listed.yaml\n")
+	testutil.WriteFile(t, filepath.Join(dir, "listed.yaml"),
+		"x-labels: &labels\n  tier: base\npool:\n  name: p\n  <<: *labels\ns: !!str 1\ni: !!int \"2\"\n")
+	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "pool:\n  replicas: 1\n")
+	_, merged, _ := stagedFiles(t, dir, "inline: !!str 3")
+	wantMerged(t, merged, map[string]string{
+		"pool.name": "p", "pool.tier": "base", "pool.replicas": "1", "s": "1", "i": "2", "inline": "3",
+	})
+	for _, kept := range []string{"&labels", "<<: *labels", "!!str 1", "!!int \"2\"", "!!str 3"} {
+		if !strings.Contains(merged, kept) {
+			t.Errorf("the merged values lost %q\n%s", kept, merged)
+		}
+	}
+}
+
+// OwnValueFiles keeps the addon folder as it is given: a ./ in it stays, as
+// in bash, so an error names the file in the same way in both.
+func TestOwnValueFilesKeepTheFolderAsGiven(t *testing.T) {
+	root := t.TempDir()
+	dir := root + "/clusters/d.dev/./targets/app"
+	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "a: 1\n")
+	testutil.WriteFile(t, filepath.Join(dir, "values.lo.yaml"), "a: 2\n")
+	got := OwnValueFiles(dir, "lo", "")
+	want := []string{dir + "/values.yaml", dir + "/values.lo.yaml"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("OwnValueFiles = %q, want %q", got, want)
 	}
 }

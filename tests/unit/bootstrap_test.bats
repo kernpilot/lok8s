@@ -7810,9 +7810,9 @@ _no_temp_left() {
   [ "$(cat "${SEEN}")" = "${dir}" ]
 }
 
-# What lo cannot stack stops the render before kustomize, with an error that
-# names chart.yaml, the key and the cause. The temp file of the values: map
-# is removed on the refusal too.
+# What lo cannot stack stops the render before the copy (_copy_spy) and
+# before kustomize, with an error that names chart.yaml, the key and the
+# cause. The temp file of the values: map is removed on the refusal too.
 @test "addons::render refuses what it cannot stack in chart.yaml and leaves no temp file" {
   local dir="${PATH_LOK8S}/addons/app" i
   local chart="${dir}/chart.yaml"
@@ -7843,6 +7843,14 @@ _no_temp_left() {
     'valueFiles:\n  - "a\\nb"\n'
     'valueFiles:\n  - ""\n  - "a\\tb"\n'
     'valueFiles:\n  - "a\\u0085b"\n'
+    '!!binary dmFsdWVz: {policyAuditMode: true}\n'
+    '!!str values: {a: 1}\n'
+    'values: !custom {x: 1}\n'
+    'metadata:\n  name: !!binary YXBw\n'
+    'values: !!str {x: 1}\n'
+    'valueFiles: !!map [listed.yaml]\n'
+    'values: {a: 1}\nvalues: {a: 2}\n'
+    'metadata:\n  name: a\n  name: b\n'
   )
   local -a wants=(
     "${chart} valueFiles: must be a list of file paths (got str)"
@@ -7868,20 +7876,174 @@ _no_temp_left() {
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
+    "${chart} holds a mapping key with a YAML tag (lo stacks a chart.yaml without them)"
+    "${chart} holds a mapping key with a YAML tag (lo stacks a chart.yaml without them)"
+    "${chart} holds a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq (lo stacks a chart.yaml without them)"
+    "${chart} holds a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq (lo stacks a chart.yaml without them)"
+    "${chart} values: must be a map (got str)"
+    "${chart} valueFiles: must be a list of file paths (got map)"
+    "${chart} holds a key twice in one mapping (lo stacks a chart.yaml with each key once)"
+    "${chart} holds a key twice in one mapping (lo stacks a chart.yaml with each key once)"
   )
   export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
   mkdir -p "${TMPDIR}"
   : > "${KCALLS}"
   kustomize() { echo "kustomize $*" >> "${KCALLS}"; }
   export -f kustomize
+  _copy_spy
   for i in "${!charts[@]}"; do
     printf '%b' "${charts[i]}" > "${chart}"
     run addons::render "${dir}" "lo" "" "inline_marker: inline"
     assert_failure
     assert_output --partial "addons::render: ${wants[i]}"
+    [ ! -s "${COPYLOG}" ] || { echo "the copy was made before the refusal of chart ${i}:"; cat "${COPYLOG}"; return 1; }
   done
+  unset -f mktemp cp
   [ ! -s "${KCALLS}" ] || { cat "${KCALLS}"; return 1; }
   _no_temp_left
+}
+
+# _copy_spy: mktemp -d (the folder of the copy of addons::render) and cp
+# fail and write a line to ${COPYLOG}. A render that makes its copy before
+# a refusal then fails with another error, and the line shows it. The Go
+# twin is the stagingTemp seam in internal/addons/stack_test.go. mktemp
+# without -d (the temp file of the values: map, outside the copy) runs as
+# it is; _no_temp_left checks that the render removes that file.
+_copy_spy() {
+  export COPYLOG="${BATS_TEST_TMPDIR}/copy.log"
+  : > "${COPYLOG}"
+  mktemp() {
+    if [[ " $* " == *" -d "* ]]; then
+      echo "mktemp $*" >> "${COPYLOG}"
+      return 1
+    fi
+    command mktemp "$@"
+  }
+  cp() { echo "cp $*" >> "${COPYLOG}"; return 1; }
+  export -f mktemp cp
+}
+
+# When lo stacks, a values file of the stack (a listed file or an own file)
+# or the inline values with a YAML tag that lo does not stack stop the
+# render before the copy (addons::_tag_problem). The Go twin is
+# TestRenderRefusesATagThatLoDoesNotStackBeforeTheCopy.
+@test "addons::render refuses a YAML tag that lo does not stack, before the copy" {
+  local dir i b="${BATS_TEST_TMPDIR}/boundary"
+  local key="a mapping key with a YAML tag"
+  local other="a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
+  # Each case: chart.yaml lines after kind, then name=content of the files
+  # (content goes through printf %b), then the inline values.
+  local -a charts=('' '' 'valueFiles:\n  - listed.yaml\n' '' '' '')
+  local -a files=(
+    'values.yaml=a: !!binary eA==\n'
+    'values.yaml=a: !!binary eA==\n'
+    'listed.yaml=!!str a: 1\n|values.yaml=b: 1\n'
+    'values.yaml=a: 1\n|values.lo.yaml=a: !x 1\n'
+    'values.yaml=!!binary eA==: base\n|values.lo.yaml=eA==: layer\n'
+    ''
+  )
+  local -a inlines=('' '' '' '' '' 'a: !!binary eA==')
+  local -a dry=(0 1 0 0 0 0)
+  local -a wants=(
+    "DIR/values.yaml holds ${other} (lo stacks a values file without them)"
+    "DIR/values.yaml holds ${other} (lo stacks a values file without them)"
+    "DIR/listed.yaml holds ${key} (lo stacks a values file without them)"
+    "DIR/values.lo.yaml holds ${other} (lo stacks a values file without them)"
+    "DIR/values.yaml holds ${key} (lo stacks a values file without them)"
+    "the inline values for DIR hold ${other} (lo stacks values without them)"
+  )
+  export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
+  mkdir -p "${TMPDIR}" "${b}/tmp"
+  : > "${KCALLS}"
+  kustomize() { echo "kustomize $*" >> "${KCALLS}"; }
+  export -f kustomize
+  _copy_spy
+  local kv bootstrap_dry_boundary="" bootstrap_dry_run=0
+  local -a pairs=()
+  for i in "${!wants[@]}"; do
+    dir="${PATH_LOK8S}/addons/app${i}"
+    mkdir -p "${dir}"
+    printf 'kind: ChartRenderer\n%b' "${charts[i]}" > "${dir}/chart.yaml"
+    pairs=()
+    [[ -z "${files[i]}" ]] || IFS='|' read -r -a pairs <<< "${files[i]}"
+    for kv in "${pairs[@]+"${pairs[@]}"}"; do
+      printf '%b' "${kv#*=}" > "${dir}/${kv%%=*}"
+    done
+    bootstrap_dry_run="${dry[i]}" bootstrap_dry_boundary=""
+    (( ! dry[i] )) || bootstrap_dry_boundary="${b}"
+    run addons::render "${dir}" "lo" "" "${inlines[i]}"
+    assert_failure
+    assert_output --partial "addons::render: ${wants[i]//DIR/${dir}}"
+    [ ! -s "${COPYLOG}" ] || { echo "the copy was made before the refusal of case ${i}:"; cat "${COPYLOG}"; return 1; }
+  done
+  unset -f mktemp cp
+  [ ! -s "${KCALLS}" ] || { cat "${KCALLS}"; return 1; }
+  _no_temp_left
+  [ -z "$(ls -A "${b}/tmp")" ] || { ls -A "${b}/tmp"; return 1; }
+}
+
+# The core tags, an anchor, an alias and a plain merge key (<<) in a values
+# file stack as before: the platform repo has such a values file. The
+# merged file keeps them, and Helm resolves the merge key there. The Go
+# twin is TestRenderStacksTheCoreTagsAndAPlainMergeKeyOfAValuesFile.
+@test "addons::render stacks the core tags and a plain merge key of a values file" {
+  local dir="${PATH_LOK8S}/addons/app" kept
+  mkdir -p "${dir}"
+  printf 'kind: ChartRenderer\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
+  printf 'x-labels: &labels\n  tier: base\npool:\n  name: p\n  <<: *labels\ns: !!str 1\ni: !!int "2"\n' > "${dir}/listed.yaml"
+  printf 'pool:\n  replicas: 1\n' > "${dir}/values.yaml"
+  _stage_capture
+  run addons::render "${dir}" "lo" "" "inline: !!str 3"
+  assert_success
+  _merged_is pool.name p
+  _merged_is pool.tier base
+  _merged_is pool.replicas 1
+  _merged_is s 1
+  _merged_is i 2
+  _merged_is inline 3
+  for kept in '&labels' '<<: *labels' '!!str 1' '!!int "2"' '!!str 3'; do
+    grep -qF -- "${kept}" "${STAGED}/values.merged.yaml" || { echo "lost ${kept}"; cat "${STAGED}/values.merged.yaml"; return 1; }
+  done
+}
+
+# addons::_tag_problem walks a values file as yq's `..` walks it. The Go
+# twin is TestTagProblemWalksAsYqDoes, with the same table.
+@test "addons::_tag_problem walks a values file as yq's .. walks it" {
+  local f="${BATS_TEST_TMPDIR}/values.yaml" i got
+  local key="a mapping key with a YAML tag"
+  local other="a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
+  local -a cases=(
+    'a: 1\nb: [x, {c: d}]\n'
+    'a: !!str 1\nb: !!int "2"\nc: !!map {x: 1}\nd: !!seq [1]\ne: !!null ~\nf: !!float 1\ng: !!bool yes\nh: !!str |\n  x\n'
+    'a: 2001-12-14\n'
+    'a: ! z\n'
+    'x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n'
+    'a: !!binary eA==\n'
+    'a: !!timestamp 2001-12-14\n'
+    'values: !custom {x: 1}\n'
+    'a: !<tag:example.com,2000:x> y\n'
+    '!custom\na: 1\n'
+    '- !!binary eA==\n'
+    'a:\n  - b: !x c\n'
+    'a: 1\n---\nb: !!set {c}\n'
+    'a: &x !!binary eA==\nb: *x\n'
+    '!!binary dmFsdWVz: {policyAuditMode: true}\n'
+    '!!merge <<: {a: 1}\n'
+    '!!str "a": 1\n'
+    '!!str a: 1\na: 2\n'
+    'a: !!binary eA==\na: 1\n'
+    '"a": !!binary eA==\na: 1\n'
+    'a: {b: !!binary eA==}\na: 1\n'
+    'a: 1\na: !!binary eA==\n'
+    '? [!!binary eA==]\n: x\n'
+  )
+  local -a wants=('' '' '' '' '' "${other}" "${other}" "${other}" "${other}" "${other}" "${other}" "${other}"
+    "${other}" "${other}" "${key}" "${key}" "${key}" "${key}" '' '' '' "${other}" '')
+  for i in "${!cases[@]}"; do
+    printf '%b' "${cases[i]}" > "${f}"
+    got="$(addons::_tag_problem "${f}")" || got=""
+    [[ "${got}" == "${wants[i]}" ]] || { echo "case ${i} (${cases[i]}): got '${got}', want '${wants[i]}'"; return 1; }
+  done
 }
 
 # A dry run stacks the same values as a real run, in a copy in its boundary,

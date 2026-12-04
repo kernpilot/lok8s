@@ -1158,13 +1158,17 @@ printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: !!str on\nkeep: "on"\n' > "${WORK}/c
 parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.yaml" "a replaced value of the staged values.merged.yaml has the style and the tag of its layer" \
   || failures=$((failures + 1))
 # A chart.yaml that lo cannot stack: a valueFiles element with a line break,
-# and a YAML anchor. Both sides refuse it before kustomize with the same
-# streams (the refusal is a line of the step output on stdout, exit 1), and
-# stage nothing.
+# a YAML anchor, a tagged key, a tag other than the core tags, and a key
+# twice. Both sides refuse it before kustomize with the same streams (the
+# refusal is a line of the step output on stdout, exit 1), and stage
+# nothing.
 chart_spec chartbad.dev 32
 printf 'a: 1\n' > "${PROJ}/clusters/chartbad.dev/targets/app/values.yaml"
 for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break or another control character' \
-  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor, alias or merge key'; do
+  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor, alias or merge key' \
+  '!!binary dmFsdWVz: {x: 1}\n|holds a mapping key with a YAML tag (lo stacks a chart.yaml without them)' \
+  'values: !custom {x: 1}\n|holds a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq (lo stacks a chart.yaml without them)' \
+  'values: {x: 1}\nvalues: {x: 2}\n|holds a key twice in one mapping (lo stacks a chart.yaml with each key once)'; do
   printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n%b' "${bad%%|*}" \
     > "${PROJ}/clusters/chartbad.dev/targets/app/chart.yaml"
   chart_check chartbad.dev
@@ -1176,6 +1180,22 @@ for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break
       echo "ok: ${side}: chartbad.dev is refused (${bad#*|}) and stages nothing"
     else fail "${side}: chartbad.dev not refused with '${bad#*|}' (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
   done
+done
+# A values file of the stack with a tag that lo does not stack: values.yaml
+# holds a !!binary key, and values.lo.yaml the same key text without the
+# tag. Go matched the two keys by their text, bash did not. Both sides now
+# refuse values.yaml before kustomize, with the ./ of the entry in the name,
+# and stage nothing.
+chart_spec chartvals.dev 33
+printf '!!binary eA==: base\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.yaml"
+printf 'eA==: layer\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.lo.yaml"
+chart_check chartvals.dev
+for side in bash go; do
+  side_rc="${side}_rc"
+  if grep -qF "[error] addons::render: PROJ/clusters/chartvals.dev/./targets/app/values.yaml holds a mapping key with a YAML tag (lo stacks a values file without them)" "${WORK}/${side}.out" \
+     && [[ "${!side_rc}" == 1 ]] && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
+    echo "ok: ${side}: chartvals.dev is refused (a tagged key in values.yaml) and stages nothing"
+  else fail "${side}: chartvals.dev not refused for the tagged key of values.yaml (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
 done
 unset PARITY_STAGED
 

@@ -257,7 +257,16 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 	// paths of the valueFiles, and the chart.yaml of the copy names the
 	// merged file only. The values: map is merged from memory, so the
 	// stack adds no file to the copy (whose names are the addon's).
+	// A values file of the stack, or the inline values, with a YAML tag
+	// that lo does not stack (TagProblem) stops the render too. Each check
+	// comes before the copy, so a refusal writes nothing.
 	layers, err := ValueStack(addonDir, own)
+	if err == nil {
+		err = StackTagError(layers)
+	}
+	if err == nil {
+		err = inlineTagError(addonDir, inlineValues)
+	}
 	if err != nil {
 		ui.ErrorTo(stderr, "addons::render: %s", err)
 		return "", cleanup, fmt.Errorf("addons render: %w", err)
@@ -268,7 +277,7 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 	// (values.inline.yaml, values.merged.yaml, chart.yaml) is written as a
 	// new private file (writeStagedFile), never through a link to the
 	// addon's file or a file it shares.
-	tmp, err := os.MkdirTemp(dryTempRoot(dry), "lok8s-addon-")
+	tmp, err := stagingTemp(dryTempRoot(dry), "lok8s-addon-")
 	if err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to create temp dir for %s", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: temp dir: %w", err)
@@ -317,6 +326,11 @@ func scopeEnv(key, value string) (restore func()) {
 		}
 	}
 }
+
+// stagingTemp makes the folder of the copy of an addon that stacks values
+// (stageBuildDir). Each file that the staging writes is in this folder. A
+// variable, so a test can see that a refusal comes before the copy.
+var stagingTemp = os.MkdirTemp
 
 // dryTempRoot is where a dry run keeps its copies: inside the boundary, so
 // an interrupted run leaves nothing behind once the boundary is removed.
