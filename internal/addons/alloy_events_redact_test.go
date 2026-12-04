@@ -1430,7 +1430,7 @@ func TestAlloyEventsRedact(t *testing.T) {
 					for _, e := range []string{"\x09", "\x0a", "\x0d"} {
 						line := eventLogLine("FailedMount", "Error: config "+w[:i]+e+w[i:]+c.after)
 						if got := redactEventLine(stages, alloyMutant{stage: c.skip}, line); got != want {
-							t.Errorf("%s does not find %q with %q after its letter %d:\n got: %s\nwant: %s", c.name, w, e, i, got, want)
+							t.Errorf("%s (stage.replace %d) does not find %q with %q after its letter %d:\n got: %s\nwant: %s", c.name, c.stage+1, w, e, i, got, want)
 						}
 					}
 				}
