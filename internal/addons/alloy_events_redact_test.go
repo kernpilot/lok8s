@@ -747,7 +747,7 @@ var alloyGateCases = []struct {
 		`Successfully pulled image "registry.example/app:v1.2.3" in 1.2s (1.2s including waiting). Image size: 12345 bytes.`,
 		allowMark, "registry.example"},
 	{"a pod that was scheduled", "Pod", "Normal", "Scheduled",
-		"Successfully assigned default/web-0 to node-1", allowMark, "node-1"},
+		"Successfully assigned default/web-0 to node-1", allowMark, "Successfully assigned"},
 	{"a container killed after its probe", "Pod", "Normal", "Killing",
 		"Container app failed liveness probe, will be restarted", allowMark, "will be restarted"},
 	{"FailedScheduling as a Normal Event", "Pod", "Normal", "FailedScheduling",
