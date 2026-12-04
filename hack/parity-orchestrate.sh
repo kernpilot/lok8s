@@ -3176,4 +3176,400 @@ rm -rf "${PROJ}/clusters/kept.cloud"
 rm -f "${PROJ}/.bin/hcloud"
 unset PARITY_HCLOUD_LOG PARITY_HCLOUD_MARK HCLOUD_CONFIG
 
+# ── lo bootstrap and lo build: the check of the submodules ──────────────────
+# A project of its own (SUBP): a real git checkout with one submodule,
+# vendor/lib (a local repository, SUBSRC), and two domains: sub.cloud
+# (KubeOne) with the spec.bootstrap entries ./targets/app (its
+# kustomization reads vendor/lib) and ./targets/other (it reads no
+# submodule), and sub.dev (Lo, a kind cluster) with ./targets/app. A render
+# reads the working tree of a submodule. So when any submodule of the
+# project is not at the commit that the project pins, or has changes, lo
+# bootstrap stops before the render: rc 1, and rc 2 in a dry run (never 0,
+# never the rc 1 of "differs"). The check does not ask which submodules an
+# entry reads: --only other stops too. --allow-unpinned-submodules and a
+# kind cluster only warn, and lo build warns on one line for the whole
+# project. A file of the project itself never counts: lok8s.yaml (the
+# switch of this harness) changes on every run, and .lok8s, .bin and
+# .kubeconfig are not tracked. The projects of the other sections are not
+# in a git checkout: they get no git call, and a run of lo bootstrap or lo
+# provision on a cluster that is not a kind cluster gets one [warn] line.
+# The git of the host runs with an empty global configuration. kubectl is
+# never reached: a refusal stops before it, and the other cases are dry
+# runs with --no-diff.
+parity::require_tools git
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
+SUBP="${WORK}/subp" SUBSRC="${WORK}/sub-src" SUBWT="${WORK}/sub-wt"
+export GIT_CONFIG_GLOBAL="${WORK}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME="lo parity" GIT_AUTHOR_EMAIL=parity@example.com
+export GIT_COMMITTER_NAME="lo parity" GIT_COMMITTER_EMAIL=parity@example.com
+: > "${GIT_CONFIG_GLOBAL}"
+sub_git() {  # <git argv>: a git of the setup; its output goes to a log
+  git "$@" >> "${WORK}/sub-git.log" 2>&1 || fail "setup: git $*"
+}
+sub_check() { PARITY_DIR_GO="${SUBP}" PARITY_DIR_BASH="${SUBP}" check - "$@"; }
+sub_rc() { PARITY_DIR="${SUBP}" expect_rc "$@"; }
+sub_wt_check() { PARITY_DIR_GO="${SUBWT}" PARITY_DIR_BASH="${SUBWT}" check - "$@"; }
+sub_wt_rc() { PARITY_DIR="${SUBWT}" expect_rc "$@"; }
+sub_pin() {  # <label> <out|err> <regex>: a line of the last pair, on each side
+  local side
+  for side in bash go; do tls_pin "${side}: ${1}" "${WORK}/${side}.${2}" "${3}"; done
+}
+sub_absent() {  # <label> <out|err> <regex>: no such line, on each side
+  local side
+  for side in bash go; do tls_absent "${side}: ${1}" "${WORK}/${side}.${2}" "${3}"; done
+}
+# lo build writes clusters/sub.dev/artifacts.yaml, and prints its "rendered"
+# line only when the file changes. Each side starts without the file, so
+# that each one prints the line.
+sub_build_pre() { rm -f "${SUBP}/clusters/sub.dev/artifacts.yaml"; }
+sub_build_check() { PARITY_PRE_EACH=sub_build_pre sub_check "$@"; }
+
+mkdir -p "${SUBSRC}"
+printf 'resources: []\n' > "${SUBSRC}/kustomization.yaml"
+sub_git -C "${SUBSRC}" init -q -b main
+sub_git -C "${SUBSRC}" add .
+sub_git -C "${SUBSRC}" commit -q -m lib
+parity::new_project "${SUBP}"
+parity::own_bin "${SUBP}"
+parity::stub "${SUBP}" kustomize <<'SH'
+#!/usr/bin/env bash
+# Parity stub kustomize: one ConfigMap named after the rendered directory.
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n' "$(basename "${@: -1}")"
+SH
+parity::stub "${SUBP}" kind <<'SH'
+#!/usr/bin/env bash
+# Parity stub: no kind cluster exists, and nothing is created or deleted.
+exit 0
+SH
+parity::stub "${SUBP}" docker <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a docker that owns nothing (each inspect fails).
+case "${1:-} ${2:-}" in
+  "network inspect"|"inspect "*) exit 1 ;;
+esac
+exit 0
+SH
+for tool in kubectl tilt kubeone helm hcloud; do parity::stub_refuse "${SUBP}" "${tool}"; done
+mkdir -p "${SUBP}/clusters/sub.cloud/targets/app" "${SUBP}/clusters/sub.cloud/targets/other" \
+  "${SUBP}/clusters/sub.dev/targets/app" "${SUBP}/.kubeconfig"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ./targets/app\n    - ./targets/other\n' \
+  > "${SUBP}/clusters/sub.cloud/cluster.lok8s.yaml"
+printf 'resources: []\n' > "${SUBP}/clusters/sub.cloud/targets/other/kustomization.yaml"
+printf 'kind: Lo\nmetadata:\n  name: subd\nspec:\n  runtime: kind\n  network:\n    name: subnet\n    cidr: 10.99.47.0/24\n  registries:\n    tls: false\n  bootstrap:\n    - ./targets/app\n' \
+  > "${SUBP}/clusters/sub.dev/cluster.lok8s.yaml"
+for d in sub.cloud sub.dev; do
+  printf 'resources:\n  - ../../../../vendor/lib\n' > "${SUBP}/clusters/${d}/targets/app/kustomization.yaml"
+  printf 'resources: []\n' > "${SUBP}/clusters/${d}/kustomization.yaml"
+done
+printf 'notes\n' > "${SUBP}/README.md"
+: > "${SUBP}/.kubeconfig/subc.yaml"
+: > "${SUBP}/.kubeconfig/subd.yaml"
+sub_git -C "${SUBP}" init -q -b main
+sub_git -C "${SUBP}" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}" add README.md clusters .gitmodules vendor/lib
+sub_git -C "${SUBP}" commit -q -m project
+
+# The submodule at its pin; a changed file and an untracked file of the
+# project: no line, and the dry run renders (rc 0).
+printf 'changed\n' >> "${SUBP}/README.md"
+mkdir -p "${SUBP}/scratch"
+printf 'new\n' > "${SUBP}/scratch/new.txt"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a file of the project names no submodule" err "submodule"
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+
+# A linked domain folder: clusters/link.cloud is a link to a folder outside
+# the project (SUBQ/domains/link.cloud), and the entry is ../app. kustomize
+# cleans a path lexically before it resolves links, so the entry is
+# clusters/app (the folder next to the link), not SUBQ/domains/app (the
+# folder next to the target). Both folders exist. clusters/app is a checkout
+# of its own (not tracked by the project) with a moved submodule: both
+# implementations stop and name its top.
+SUBQ="${WORK}/sub-q"
+mkdir -p "${SUBQ}/domains/link.cloud" "${SUBQ}/domains/app" "${SUBP}/clusters/app"
+printf 'resources: []\n' > "${SUBQ}/domains/app/kustomization.yaml"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ../app\n' \
+  > "${SUBQ}/domains/link.cloud/cluster.lok8s.yaml"
+ln -s "${SUBQ}/domains/link.cloud" "${SUBP}/clusters/link.cloud"
+printf 'resources: []\n' > "${SUBP}/clusters/app/kustomization.yaml"
+sub_git -C "${SUBP}/clusters/app" init -q -b main
+sub_git -C "${SUBP}/clusters/app" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}/clusters/app" add kustomization.yaml .gitmodules vendor/lib
+sub_git -C "${SUBP}/clusters/app" commit -q -m app
+sub_git -C "${SUBP}/clusters/app/vendor/lib" commit -q --allow-empty -m moved
+sub_check bootstrap --domain link.cloud
+sub_pin "an entry up from a linked domain folder names the submodule next to the link" err '^\[error\] bootstrap: submodule clusters/app/vendor/lib: not at the pinned commit$'
+sub_pin "an entry up from a linked domain folder names the top next to the link" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ/clusters/app'\'' submodule update --init --recursive$'
+sub_rc 1 bootstrap --domain link.cloud
+rm -rf "${SUBP}/clusters/app" "${SUBP}/clusters/link.cloud" "${SUBQ}"
+
+# A value file as the system opens it: lo joins the folder of the domain and
+# a valueFiles path as text, and the system resolves the link vlink before
+# the "..". So ./vlink/../v.yaml is clusters/vals/vendor/v.yaml (in the
+# folder above the target of the link), not clusters/val.cloud/v.yaml (the
+# path with the ".." cleaned first). Both files exist. clusters/vals is a
+# checkout of its own (not tracked by the project) with a moved submodule:
+# both implementations stop and name its top.
+mkdir -p "${SUBP}/clusters/val.cloud/targets/vals" "${SUBP}/clusters/vals/vendor"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ./targets/vals:\n        valueFiles:\n          - ./vlink/../v.yaml\n' \
+  > "${SUBP}/clusters/val.cloud/cluster.lok8s.yaml"
+printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: vals\n' \
+  > "${SUBP}/clusters/val.cloud/targets/vals/chart.yaml"
+printf 'a: 1\n' > "${SUBP}/clusters/val.cloud/v.yaml"
+printf 'a: 1\n' > "${SUBP}/clusters/vals/vendor/v.yaml"
+sub_git -C "${SUBP}/clusters/vals" init -q -b main
+sub_git -C "${SUBP}/clusters/vals" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}/clusters/vals" add .gitmodules vendor/lib vendor/v.yaml
+sub_git -C "${SUBP}/clusters/vals" commit -q -m vals
+sub_git -C "${SUBP}/clusters/vals/vendor/lib" commit -q --allow-empty -m moved
+ln -s "${SUBP}/clusters/vals/vendor/lib" "${SUBP}/clusters/val.cloud/vlink"
+sub_check bootstrap --domain val.cloud
+sub_pin "a value file names the submodule of the checkout that the system opens" err '^\[error\] bootstrap: submodule clusters/vals/vendor/lib: not at the pinned commit$'
+sub_pin "a value file names the top of the checkout that the system opens" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ/clusters/vals'\'' submodule update --init --recursive$'
+sub_rc 1 bootstrap --domain val.cloud
+rm -rf "${SUBP}/clusters/vals" "${SUBP}/clusters/val.cloud"
+
+# A gitlink marked assume-unchanged or skip-worktree: git status skips the
+# submodule, so it is off also at its pin.
+for flag in assume-unchanged skip-worktree; do
+  sub_git -C "${SUBP}" update-index "--${flag}" vendor/lib
+  sub_check bootstrap --domain sub.cloud
+  sub_pin "a ${flag} gitlink is named" err '^\[error\] bootstrap: submodule vendor/lib: a gitlink that git status skips \(assume-unchanged or skip-worktree\)$'
+  sub_rc 1 bootstrap --domain sub.cloud
+  sub_git -C "${SUBP}" update-index "--no-${flag}" vendor/lib
+done
+
+# An untracked file that core.excludesFile of the global configuration
+# leaves out: the check reads the .gitignore files only.
+printf '*.yaml\n' > "${WORK}/sub-excludes"
+printf '[core]\n\texcludesFile = %s\n' "${WORK}/sub-excludes" > "${GIT_CONFIG_GLOBAL}"
+printf 'new\n' > "${SUBP}/vendor/lib/hidden.yaml"
+[[ -z "$(git -C "${SUBP}/vendor/lib" status --porcelain)" ]] || fail "setup: the global excludes file is not in force"
+sub_check bootstrap --domain sub.cloud
+sub_pin "an untracked file that a global excludes file hides is named" err '^\[error\] bootstrap: submodule vendor/lib: untracked files$'
+sub_rc 1 bootstrap --domain sub.cloud
+rm -f "${SUBP}/vendor/lib/hidden.yaml"
+: > "${GIT_CONFIG_GLOBAL}"
+
+# A project with no .git entry (the .git of SUBP moved away for the case)
+# has no pins. First, the gitfile of vendor/lib still points into the moved
+# .git. The check reads the checkout of each path that an entry reads, git
+# cannot read this one, and lo stops before the render. When that gitfile is
+# moved away too, no git runs, and a cluster that is not a kind cluster gets
+# one [warn] line, also with the second check before the apply.
+mv "${SUBP}/.git" "${WORK}/subp-git"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "a submodule whose gitfile points to no repository stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\'': .*\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+mv "${SUBP}/vendor/lib/.git" "${WORK}/subp-lib-git"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "a project outside a git checkout warns" err '^\[warn\] bootstrap: the project is not in a git checkout, so lo has no submodule pins to check$'
+for side in bash go; do
+  [[ "$(grep -c 'not in a git checkout' "${WORK}/${side}.err")" == 1 ]] \
+    || fail "${side}: the warning of a project outside a git checkout is not printed exactly once"
+done
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_absent "a kind cluster outside a git checkout gets no line" err 'git checkout'
+mv "${WORK}/subp-lib-git" "${SUBP}/vendor/lib/.git"
+mv "${WORK}/subp-git" "${SUBP}/.git"
+
+# A commit in the submodule.
+sub_git -C "${SUBP}/vendor/lib" commit -q --allow-empty -m moved
+sub_check bootstrap --domain sub.cloud
+sub_pin "the real run names the submodule" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_pin "the real run names the command for the top of the checkout" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ'\'' submodule update --init --recursive$'
+sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) of the project are not at the commit that the project pins, or have changes, so lo stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only other
+sub_pin "--only an entry that reads no submodule still names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff --only other
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only app
+sub_pin "--only an entry that reads the submodule names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff --only app
+sub_check provision --domain sub.cloud --bootstrap --dry-run --no-diff --only other
+sub_pin "provision --only an entry that reads no submodule still names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_rc 2 provision --domain sub.cloud --bootstrap --dry-run --no-diff --only other
+sub_check bootstrap --domain sub.cloud --dry-run
+sub_absent "a refused dry run reports no entry" out '^bootstrap dry-run:'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_check provision --domain sub.cloud --bootstrap --dry-run
+sub_rc 2 provision --domain sub.cloud --bootstrap --dry-run
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_pin "the flag warns" err '^\[warn\] bootstrap: lo renders these submodules as they are on disk \(--allow-unpinned-submodules\)$'
+sub_absent "the flag prints no error" err '^\[error\]'
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_check provision --domain sub.cloud --bootstrap --dry-run --no-diff --allow-unpinned-submodules
+sub_rc 0 provision --domain sub.cloud --bootstrap --dry-run --no-diff --allow-unpinned-submodules
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_pin "a kind cluster warns" err '^\[warn\] bootstrap: lo renders these submodules as they are on disk \(a kind cluster\)$'
+sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
+sub_build_check build --domain sub.dev
+sub_pin "lo build warns on one line" err '^\[warn\] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: vendor/lib \(not at the pinned commit\)$'
+sub_pin "lo build renders the domain" err '^lo build: sub\.dev rendered 1 document\(s\) -> .*/clusters/sub\.dev/artifacts\.yaml$'
+sub_rc 0 build --domain sub.dev
+
+# A framework addon on its first use, in a real run (not a dry run: a dry
+# run does not eject). The Go side has no copy of the addon in the project:
+# the Preflight of lo bootstrap reads the temporary copy of the binary, and
+# the apply ejects the addon into .lok8s/addons. The bash side reads the
+# copy in its tree in both steps. Each side prints each [warn] line once.
+# The render fails (a kustomize stub), so the run stops before kubectl, on
+# each side with the same error. LO_RENDER=exec: lo-full renders through
+# the stub too. ej_pre runs before each side and removes the copy for the
+# Go side only (the Go side runs first); ej_post records whether the Go
+# side ejected the addon, then gives the bash side the copy of its tree.
+# Only the Go side ejects, so only the Go side prints the [assets] line of
+# the eject: the compare leaves that line out, and the pins below require
+# it on the Go side and its absence on the bash side.
+mkdir -p "${SUBP}/clusters/ej.cloud"
+printf 'kind: KubeOne\nmetadata:\n  name: ejc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - metrics-server\n' \
+  > "${SUBP}/clusters/ej.cloud/cluster.lok8s.yaml"
+: > "${SUBP}/.kubeconfig/ejc.yaml"
+cp -p "${SUBP}/.bin/kustomize" "${WORK}/sub-kustomize"
+parity::stub "${SUBP}" kustomize <<'SH'
+#!/usr/bin/env bash
+# Parity stub kustomize: the render fails (the case stops before kubectl).
+echo "Error: parity stub: no render" >&2
+exit 1
+SH
+ej_pre() { [[ -n "${EJ_BASH:-}" ]] || rm -rf "${SUBP}/.lok8s/addons/metrics-server"; }
+ej_post() {  # <impl>
+  [[ "${1}" == go ]] || return 0
+  if [[ -f "${SUBP}/.lok8s/addons/metrics-server/.lo-origin" ]]; then echo ejected; else echo "not ejected"; fi > "${WORK}/ej.go"
+  rm -rf "${SUBP}/.lok8s/addons/metrics-server"
+  cp -R "${ROOT}/.lok8s/addons/metrics-server" "${SUBP}/.lok8s/addons/metrics-server"
+  EJ_BASH=1
+}
+ej_line='^\[assets\] ejected addons/metrics-server -> \.lok8s/addons/metrics-server \(review with: lo assets diff addons/metrics-server\)$'
+LO_RENDER=exec PARITY_PRE_EACH=ej_pre PARITY_POST_EACH=ej_post PARITY_DIR_GO="${SUBP}" PARITY_DIR_BASH="${SUBP}" \
+  check "${ej_line}" bootstrap --domain ej.cloud --allow-unpinned-submodules
+unset EJ_BASH
+tls_pin "go: the apply ejected the addon" "${WORK}/ej.go" '^ejected$'
+tls_pin "go: the apply prints the eject line" "${WORK}/go.err" "${ej_line}"
+tls_absent "bash: the bash side reads its tree and prints no eject line" "${WORK}/bash.err" "${ej_line}"
+for side in bash go; do
+  for line in '[warn] bootstrap: submodule vendor/lib: not at the pinned commit' \
+    '[warn] bootstrap: lo renders these submodules as they are on disk (--allow-unpinned-submodules)'; do
+    n="$(grep -cxF -- "${line}" "${WORK}/${side}.err" || true)"
+    if [[ "${n}" == 1 ]]; then
+      echo "ok: ${side}: the first use of a framework addon prints once: ${line}"
+    else
+      fail "${side}: the first use of a framework addon prints ${n} times, want once: ${line}"
+    fi
+  done
+done
+rm -f "${SUBP}/.bin/kustomize"
+cp -p "${WORK}/sub-kustomize" "${SUBP}/.bin/kustomize"
+rm -rf "${SUBP}/clusters/ej.cloud"
+rm -f "${SUBP}/.kubeconfig/ejc.yaml"
+
+# A staged gitlink, a changed tracked file and an untracked file.
+sub_git -C "${SUBP}" add vendor/lib
+printf '# changed\n' >> "${SUBP}/vendor/lib/kustomization.yaml"
+printf 'new\n' > "${SUBP}/vendor/lib/new.yaml"
+sub_check bootstrap --domain sub.cloud
+sub_pin "each state is named" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes, untracked files$'
+sub_rc 1 bootstrap --domain sub.cloud
+
+# A git that fails: a stub first in the project's .bin. The text names the
+# directory of the first call that failed. For lo bootstrap, that is the
+# way up from vendor/lib (a checkout of its own that the kustomization of
+# ./targets/app reads), before the reads; lo build reads the project and
+# the folder of the domain only.
+parity::stub "${SUBP}" git <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a git that fails.
+exit 128
+SH
+sub_check bootstrap --domain sub.cloud
+sub_pin "a failed git stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_pin "the flag only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\)$'
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_pin "a kind cluster only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\)$'
+sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
+sub_build_check build --domain sub.dev
+sub_pin "lo build warns on a failed git" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 128 in '\''PROJ'\''\)$'
+sub_rc 0 build --domain sub.dev
+
+# A git that is not found (rc 127) in a checkout with no .gitmodules file:
+# the index, not .gitmodules, lists the submodules, so the run stops.
+parity::stub "${SUBP}" git <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a git that is not found.
+exit 127
+SH
+mv "${SUBP}/.gitmodules" "${WORK}/subp-gitmodules"
+sub_check bootstrap --domain sub.cloud
+sub_pin "a git that is not found stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 127 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+mv "${WORK}/subp-gitmodules" "${SUBP}/.gitmodules"
+rm -f "${SUBP}/.bin/git"
+
+# A git that is not on PATH at all: no stub, no file (the stub above exits
+# 127). The run gets a PATH of one folder: a link to each tool of the PATH
+# of the harness (the first file of each name), but none to git. Go does
+# not find git (execx.Look), and bash gets the 127 of env, or of timeout(1)
+# when it is on PATH.
+SUBNOGIT="${WORK}/sub-nogit"
+sub_nogit_path() {
+  local d f n IFS=:
+  mkdir -p "${SUBNOGIT}"
+  for d in ${PATH}; do
+    [[ "${d}" == /* && -d "${d}" ]] || continue
+    for f in "${d}"/*; do
+      n="${f##*/}"
+      [[ "${n}" != git && -f "${f}" && -x "${f}" && ! -e "${SUBNOGIT}/${n}" && ! -L "${SUBNOGIT}/${n}" ]] || continue
+      ln -s "${f}" "${SUBNOGIT}/${n}"
+    done
+  done
+}
+sub_nogit_path
+if [[ -n "$(PATH="${SUBNOGIT}"; hash -r; type -P git || true)" || -e "${SUBP}/.bin/git" ]]; then
+  fail "setup: git is on the PATH of the case without git"
+fi
+hash -r
+PATH="${SUBNOGIT}" sub_check bootstrap --domain sub.cloud
+hash -r
+sub_pin "a git that is not on PATH stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 127 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+PATH="${SUBNOGIT}" sub_rc 1 bootstrap --domain sub.cloud
+hash -r
+PATH="${SUBNOGIT}" sub_build_check build --domain sub.dev
+hash -r
+sub_pin "lo build warns on a git that is not on PATH" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 127 in '\''PROJ'\''\)$'
+PATH="${SUBNOGIT}" sub_rc 0 build --domain sub.dev
+hash -r
+rm -rf "${SUBNOGIT}"
+[[ ! -e "${ROOT}/.bin/git" ]] || ln -s "${ROOT}/.bin/git" "${SUBP}/.bin/git"
+
+# The project in a linked worktree (its .git is a file): the check reads
+# the submodules of the worktree, not those of the main checkout (which is
+# off in each state above). The vendor/lib of the worktree is not
+# initialised first (no line), then at its pin (no line), then it has a
+# commit of its own.
+sub_git -C "${SUBP}" worktree add -q -b sub-wt "${SUBWT}"
+[[ -f "${SUBWT}/.git" ]] || fail "the worktree has no .git file"
+cp -R "${ROOT}/.lok8s" "${SUBWT}/.lok8s"
+ln -s "${SUBP}/.bin" "${SUBWT}/.bin"
+cp -R "${SUBP}/.kubeconfig" "${SUBWT}/.kubeconfig"
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a submodule that is not initialised does not count" err "submodule"
+sub_wt_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_git -C "${SUBWT}" -c protocol.file.allow=always submodule update --init -q
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a submodule at its pin in the worktree does not count" err "submodule"
+sub_git -C "${SUBWT}/vendor/lib" commit -q --allow-empty -m wt-moved
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "the worktree names its own submodule state" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_wt_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
+  SUBP SUBSRC SUBWT SUBQ
+
 report

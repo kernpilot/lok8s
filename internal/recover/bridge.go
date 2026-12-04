@@ -85,6 +85,11 @@ fn="${2}"; shift 2
 // provisionScript is recover::_provision: provision::dispatch with the
 // same libs `lo` has loaded (the dispatch tail probes them with declare -f)
 // and the gate pre-authorized (force=1, the argsh dynamic-scope idiom).
+// The second argument is --allow-unpinned-submodules (1 or 0), set as
+// bootstrap_allow_unpinned in the same way: the check of the submodules in
+// the dispatch (bootstrap::preflight and bootstrap::apply) then decides as
+// the preflight of recover decided. The script sets it in every run, so a
+// variable of that name in the environment never reaches the check.
 const provisionScript = `set -euo pipefail
 source "${PATH_BIN}/argsh"
 import ^libs/provision
@@ -93,6 +98,7 @@ import ^libs/kubehz/main
 import ^libs/inventory/main
 import ^libs/gitops
 force=1
+bootstrap_allow_unpinned="${2}"
 provision::dispatch "${1}"`
 
 // bashProviderImpl is the Provider over the bash plugin.
@@ -198,18 +204,23 @@ func (p *bashProviderImpl) Output(ctx context.Context, configFile string) ([]byt
 }
 
 // bashProvision is the default Provision phase: provision::dispatch in a
-// bash child (see provisionScript). Output passes through; stdin is the
+// bash child (see provisionScript), with --allow-unpinned-submodules as
+// allowUnpinned. Output passes through; stdin is the
 // terminal, or empty when the input is not a terminal; DEBUG /
 // LOK8S_NONINTERACTIVE / the loaded HCLOUD_*/HROBOT_* creds ride the
 // inherited environment.
-func (r *Runner) bashProvision(ctx context.Context, domainName string) error {
+func (r *Runner) bashProvision(ctx context.Context, domainName string, allowUnpinned bool) error {
 	env, err := r.env()
 	if err != nil {
 		return err
 	}
+	allow := "0"
+	if allowUnpinned {
+		allow = "1"
+	}
 	err = r.exec().Run(ctx, execx.Cmd{
 		Name:   "bash",
-		Args:   []string{"-c", provisionScript, "lo-recover-provision", domainName},
+		Args:   []string{"-c", provisionScript, "lo-recover-provision", domainName, allow},
 		Dir:    r.Paths.Base,
 		Env:    env,
 		Stdin:  r.ttyIn(),

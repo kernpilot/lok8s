@@ -106,6 +106,11 @@ type Engine struct {
 	// boundary is the dry run's render boundary, set for the length of a
 	// dry run (apply).
 	boundary *addons.DryRunBoundary
+
+	// submodulesSeen is the state of the submodules that Preflight found
+	// (nil when no Preflight ran, or it found no entry). apply checks them
+	// again, and prints no line again for the same state.
+	submodulesSeen *checkState
 }
 
 func (e *Engine) stdout() io.Writer {
@@ -225,6 +230,10 @@ func (e *Engine) remapDryRunExit(err error) error {
 // error can never land a partial write first and only then fail.
 func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig string) error {
 	stderr := e.stderr()
+	// The state that a Preflight found covers this Apply only (an early
+	// return included).
+	seen := e.submodulesSeen
+	e.submodulesSeen = nil
 
 	// LOK8S_BOOTSTRAP_DRYRUN/LOK8S_BOOTSTRAP_ALLOW_GENERATORS: the
 	// sentinel every lo state writer checks at its source (dryrunenv.go).
@@ -326,6 +335,15 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 		if nodes, err = selectOnly(stderr, nodes, e.Options.Only); err != nil {
 			return err
 		}
+	}
+
+	// The submodules of the project (submodules.go), also after a Preflight:
+	// the driver step between the two can take long. After the plan is
+	// valid, and before the dry run's boundary (which puts a refusing git
+	// first on the render's PATH), restore.d and anything that renders or
+	// writes. A state that the Preflight found gets no line again.
+	if _, err := e.checkSubmodules(ctx, stderr, kind, domain, nodes, seen); err != nil {
+		return err
 	}
 
 	// The dry run's render boundary (internal/addons/dryrun.go): the
@@ -487,11 +505,13 @@ func (e *Engine) loadNodes(stderr io.Writer, domain, kind string, entries []stri
 			if e.Options.DryRun {
 				resolveAsset = assets.Peek
 			}
-			dir, _, err := resolveAsset(e.Paths, rel)
+			dir, origin, err := resolveAsset(e.Paths, rel)
 			if err != nil {
 				return nil, e.errorf("bootstrap: %v", err)
 			}
 			parsed.Dir = dir
+			parsed.Embedded = origin == assets.OriginEmbedded
+			parsed.Ejected = origin == assets.OriginEjected
 		}
 		if !fsutil.DirExists(parsed.Dir) {
 			return nil, e.errorf("bootstrap: addon not found: %s (resolved to %s)", entry, parsed.Dir)

@@ -65,6 +65,10 @@ domain example.com has no kustomization.yaml — compose its targets there,
 e.g. resources: [./targets/foo, ../../.targets/bar]
 ```
 
+When a git submodule of the project is not at the commit that the project
+pins, or has changes, the build prints one warning line and continues (see
+[The submodules of the project](#submodules)).
+
 ### Split output (GitOps) {#split-output}
 
 A domain with `spec.build.artifacts: split` (or a `spec.gitops.provider`) also
@@ -896,6 +900,429 @@ it, as if `--only` were absent. The same flags exist on `lo bootstrap`.
 
 It requires an already-provisioned cluster (an existing
 `.kubeconfig/<cluster-name>.yaml`); otherwise it errors and changes nothing.
+
+### The submodules of the project {#submodules}
+
+A render reads the files of a git submodule as they are on disk, not the
+commit that the project records for it. When a submodule has another commit
+checked out, or has changes, the render holds other manifests than the
+pinned ones, and nothing in the render shows it.
+
+So `lo bootstrap`, `lo provision` (with or without `--bootstrap`) and `lo up`
+check every submodule of the git checkout of the project, and of the
+checkout of each other directory that the run reads
+([other checkouts](#submodules-other-checkouts)). A submodule is off when:
+
+- Its HEAD is not the commit that the project pins: a new commit, another
+  checkout, a staged change of the gitlink, or a merge conflict (also one
+  of the gitlink against a file).
+- git status skips its gitlink: the gitlink is marked `assume-unchanged`,
+  or marked `skip-worktree` while its directory holds something (a
+  directory that is gone or empty renders nothing, as for a submodule that
+  is not initialised). git does not compare such a gitlink, so lo cannot
+  show that it is at its pin.
+- It has changes to tracked files, staged or not.
+- It has untracked files. Files that its `.gitignore` files leave out do
+  not count, but an untracked `.gitignore` file counts: one with the line
+  `*` leaves out itself and the other files of its folder.
+- It has files that git status skips: a file marked `assume-unchanged`, or
+  a file marked `skip-worktree` that is on disk. git does not compare such
+  a file, so lo cannot show that it is unchanged.
+- It is not initialised (its directory has no `.git` entry), but its
+  directory holds files: the render reads them. An empty directory does not
+  count.
+
+A nested submodule (a submodule inside a submodule) is checked in the same
+way, and gets a line of its own.
+
+#### Why every submodule counts
+
+The check does not ask which submodules an entry reads. A render can read
+any file of the checkout: the resources and components of a kustomization,
+the files of generators and transformers, local charts and their
+dependencies, and the programs that a plugin starts. lo does not try to
+find out which files of a checkout a render reads, so every submodule of
+the checkout counts. That includes a
+submodule outside the project directory: a kustomization can read a folder
+next to the project (`../../vendor/lib`). Its line gives the path from the
+project directory, with a `../` for each folder up.
+
+This has a cost: a real-infrastructure run from a checkout with any
+submodule off stops, also when no entry reads that submodule. There are two
+ways on:
+
+- Check out the pins: `git -C <top> submodule update --init --recursive`,
+  where `<top>` is the top of the checkout (lo prints this command for each
+  checkout). This also resets each submodule that you moved on purpose. To
+  keep such a move, run lo from a new worktree of the project instead
+  (`git worktree add <dir>`, then
+  `git -C <dir> submodule update --init --recursive`).
+- Pass `--allow-unpinned-submodules`: lo prints the same lines as warnings
+  and renders the submodules as they are on disk.
+
+#### Other checkouts {#submodules-other-checkouts}
+
+A run also reads paths outside the project directory, and lo checks the
+checkout of each one:
+
+- the folder of the domain (`<PATH_CLUSTERS>/<domain>`), where a `./` or
+  `../` entry resolves
+- the folder of each entry, and each path that its kustomizations reach
+  (see [The paths that an entry reads](#submodules-entry-inputs))
+- the `valueFiles` of each entry, also an absolute path
+- for a chart entry, its `chart.yaml`, its `values.yaml` and each
+  `values.<name>.yaml`
+
+When such a path is in another checkout (for example, `PATH_CLUSTERS`
+points at another checkout), lo checks the submodules of that checkout too.
+
+That checkout can itself be an initialised submodule of a third checkout.
+Then its pin is in the index of the third checkout, so lo goes up (with
+`git rev-parse --show-superproject-working-tree`, once for each level) to
+the outermost checkout that holds it, and checks that one. The way up stops
+at the checkout of the project.
+
+lo reads each checkout once, and a submodule of two checkouts (one
+checkout inside the other) gets one line. The paths of the lines are
+relative to the project directory.
+
+A reader can read any file under some folders: the folder of the domain,
+the folder of each entry, each kustomization root, each local chart and
+each `file://` dependency of a chart. lo walks each of these root folders,
+at any depth, before the check. Each `.git` entry (a folder or a file) in a
+root folder adds its checkout: an independent repository in the root
+counts, also when no file of the entry names it. A link in a root folder
+adds its target, and lo walks the folder that a link leads to, once, so a
+link loop ends. A change in the own files of such a checkout does not stop
+the run: only its submodules count.
+
+Only a path that leaves its root (with `..`, as an absolute path, or
+through a link) is resolved as its reader opens it. A reader resolves a
+`..` after a link in one of two ways:
+
+- Cleaned first: the path is cleaned lexically, then its links are
+  resolved. kustomize and its helm generator open paths in this way, and
+  khelm joins a relative path in this way.
+- As the system opens it: a `..` after a link goes up from the target of
+  the link. lo opens the `valueFiles` of an entry in this way, and helm
+  opens the paths that khelm gives it in this way (khelm gives an absolute
+  path as it is). The bash render opens the files of an addon folder, and
+  copies that folder, in this way.
+
+So lo takes the `valueFiles` as the system opens them, and the folder of
+the domain, the folder of each entry and the files of a chart entry in both
+ways. For example, when `clusters/prod.example.com` is a link to
+`/q/domains/prod.example.com`, the entry `../app` is `clusters/app` (the
+folder next to the link) for kustomize, and `/q/domains/app` for the bash
+render. lo checks the checkout of both.
+
+The Go binary serves a framework addon that is not in `PATH_LOK8S` from a
+temporary copy of its own files. That copy is in no checkout, so lo checks
+only the `valueFiles` of such an entry. A local addon under `PATH_LOK8S`
+counts, also when it is a link into another checkout.
+
+`PATH_BASE`, `PATH_CLUSTERS` and `PATH_LOK8S` override the directories that
+lo finds (`lo doctor` shows the paths in effect). When your shell exports
+them, a run from a new worktree still reads the directories that they name,
+and lo checks the checkouts of those directories. Unset them for a run from
+a worktree.
+
+#### The paths that an entry reads {#submodules-entry-inputs}
+
+lo's kustomize build runs with the load restrictor
+`LoadRestrictionsRootOnly` (the default of kustomize, and the Go binary sets
+the same). Under it, kustomize loads a file only when the file is inside
+the root of the kustomization that names it, after its links resolve. The
+Secret generator of lok8s also reads its files from inside its root. A
+root can hold another checkout (an independent repository in a folder of
+the root): lo walks each root folder for such checkouts (see
+[Other checkouts](#submodules-other-checkouts)), so a checkout in the
+root counts also when no file of the entry names it. A folder reference
+opens a new root, and that root can be anywhere. Helm reads its files with
+no such restriction.
+
+So before the check, lo walks the kustomizations of each entry. It follows
+these references:
+
+- Each folder in `resources`, `bases` and `components`, and each file
+  there. A folder is a new root, and lo walks its kustomization too.
+- Each item of `generators`, `transformers` and `validators`: a folder, a
+  file or an inline config. In a khelm `ChartRenderer` config, lo follows
+  the local chart (one with no `repository`), its `valueFiles`, and the
+  `file://` dependencies of its `Chart.yaml` and `requirements.yaml`, as
+  khelm gives them to helm: an absolute path as it is, a relative path
+  joined to the folder that names it and cleaned. A `file://` dependency is
+  relative to the path that the chart was reached by, so two links to one
+  chart are two charts, each with its own dependencies. The builtin configs
+  of kustomize count with their path fields (see the next item).
+- Each file that kustomize loads with the loader of the root:
+  `openapi.path`; each item of `crds`, `configurations` and
+  `patchesStrategicMerge`; the `path` of each item of `patches`,
+  `patchesJson6902` and `replacements`; and the `files`, `envs` and `env`
+  of each item of `configMapGenerator` and `secretGenerator`. A builtin
+  config in `generators` or `transformers` has the same fields
+  (`ConfigMapGenerator`, `SecretGenerator`, `PatchTransformer`,
+  `PatchJson6902Transformer`, `PatchStrategicMergeTransformer` and
+  `ReplacementTransformer`).
+- The charts of the helm generator of kustomize (`helmCharts`, the old
+  `helmChartInflationGenerator` field, or a `HelmChartInflationGenerator`
+  config): the chart home (`helmGlobals.chartHome`, `charts` when it is not
+  set), the folder of each chart in it (`<home>/<name>`, or
+  `<home>/<name>-<version>/<name>` when the chart sets a version and a
+  repo), its `valuesFile` and its `additionalValuesFiles`. The chart home
+  can be outside the root.
+- Each root folder that these references reach (a kustomization root, a
+  local chart, a `file://` dependency), at any depth: the loader of helm
+  follows links, so lo checks the checkout of the target of each link, and
+  walks each folder that a link leads to, once.
+
+A relative reference is relative to the folder that names it. A path that
+is not on disk adds nothing: a remote base, a URL, a chart that helm pulls.
+lo does not test the text of a path for a URL: a path that is on disk
+counts, whatever its text. When lo cannot parse a kustomization or a config
+of the walk, or a path field has the wrong type, lo does not pass what it
+could not read. It stops the run as a failed git does (a kind cluster and
+`--allow-unpinned-submodules` only warn), and the line names the entry, the
+file and the field:
+
+```
+[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/kustomization.yaml', and lo cannot parse its field resources), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
+When lo cannot list a folder of the walk (for example, a folder with no
+read permission), it stops in the same way, and the line names the folder:
+
+```
+[error] bootstrap: lo cannot check the submodules (lo cannot list the folder '/work/project/clusters/prod.example.com/targets/app/locked'), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
+#### When lo checks
+
+`lo provision` and `lo up` check before the real-infrastructure gate, the
+provider and the driver. `lo bootstrap` checks before the driver step that
+exports the cluster settings. So a refusal changes no infrastructure and
+writes no file.
+
+The bootstrap step checks again right before the first apply, because the
+driver step can take long, and it always decides again whether to stop.
+The state holds everything that this decision depends on: the folder of
+the domain, the paths that the run reads, whether the cluster is a kind
+cluster, `--allow-unpinned-submodules`, and the result of the check. When
+the state is the same, lo prints no warning again. When the state changed,
+lo prints the lines of the new state, and stops in the same way.
+
+Before the first check, lo plans the entries. When the plan fails (an entry
+that does not parse, an addon folder that is not there, or an `--only`
+value that names no entry), lo prints that error and stops before the
+driver step. The exit code is 1, and 2 in a dry run.
+`--allow-unpinned-submodules` does not change that. The plan does not check
+the graph of the entries: an error in the names, in `dependsOn` or a cycle
+stops the run in the bootstrap step, after the driver step. With no entry,
+nothing renders, and there is no check.
+
+#### What lo prints
+
+lo prints one line for each submodule that is off, then the lines that say
+how to continue, and one summary line. Then it stops before the render:
+
+```
+[error] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes
+[error] bootstrap: to check out the pinned commits, run: git -C '/work/project' submodule update --init --recursive
+[error] bootstrap: this command also resets each submodule that you moved on purpose. To keep such a move, run lo from a new worktree of the project instead: git worktree add <dir>, then git -C <dir> submodule update --init --recursive
+[error] bootstrap: for a staged gitlink, first run git restore --staged <path> in the repository that holds the gitlink
+[error] bootstrap: 1 submodule(s) of the project are not at the commit that the project pins, or have changes, so lo stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
+The command names the top of the checkout, because the project and a
+directory that the run reads can be in different checkouts, and an update
+in one checkout does not reach the submodules of another. When submodules
+of more than one checkout are off, lo prints one command for each
+checkout.
+
+A path with a control character (for example a line feed) shows each such
+character as `?`.
+
+The exit code is 1, and 2 in a dry run: a refusal is never the 0
+("unchanged") or the 1 ("differs") of a dry run. To continue:
+
+1. If you staged a new commit of a submodule (`git add vendor/lib`), unstage
+   it first, in the repository that holds the gitlink:
+   `git restore --staged vendor/lib`. For a nested submodule, that is its
+   parent submodule: `git -C vendor/lib restore --staged nested`.
+2. If you marked a gitlink `assume-unchanged` or `skip-worktree`, remove
+   the mark: `git update-index --no-assume-unchanged vendor/lib` or
+   `git update-index --no-skip-worktree vendor/lib`.
+3. Run the command that lo prints for each checkout:
+   `git -C <top> submodule update --init --recursive`. It also resets each
+   submodule that you moved on purpose. To keep such a move, commit the new
+   pin in the project first, or run lo from a new worktree of the project.
+4. Commit or remove the changes in the submodules.
+
+Or pass `--allow-unpinned-submodules` (`lo bootstrap`, `lo provision`,
+`lo up` and `lo recover` have it) to render the submodules as they are on
+disk. The lines are then warnings, and one more line says why the run
+continues.
+
+`lo recover` runs the check before the doctor, the prompt and the rebuild
+(also with `--dry-run`), so a refusal changes nothing. The provision phase
+checks again after the rebuild, with the same flag, and prints its lines
+again: the state can change while the rebuild runs. See
+[Disaster Recovery](./recover.md#the-flow).
+
+On a kind cluster (a spec of `kind: Lo`) the check only warns, because the
+local dev loop renders the submodules as they are on purpose.
+
+When the project is in a git checkout and git fails or is not installed, lo
+cannot show that the submodules are at their pins. It stops in the same way
+(a kind cluster warns), also when the checkout has no `.gitmodules` file:
+the index, not `.gitmodules`, lists the submodules.
+`--allow-unpinned-submodules` continues. The line gives the exit code of git,
+the directory where the call ran (the top of a checkout or of a submodule)
+and the first line of its error output:
+
+```
+[error] bootstrap: lo cannot check the submodules (git exited 128 in '/work/project': fatal: not a git repository), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
+A project that is not in a git checkout (no `.git` entry in its directory or
+in a directory above it) has no pins. git does not run, and lo prints one
+line and continues (a kind cluster prints none):
+
+```
+[warn] bootstrap: the project is not in a git checkout, so lo has no submodule pins to check
+```
+
+#### How lo reads the state
+
+lo finds the checkout without git: the first directory at or above the
+project directory with a `.git` entry. That directory is the top of the
+work tree. lo finds the checkout of each other directory that the run
+reads in the same way. A `.git` entry that git cannot use (a symbolic link
+whose target is gone) counts too: git then fails, and lo stops the run. lo
+reads the repository of each checkout at its top, with no pathspec, with
+two calls:
+
+```
+git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> status --porcelain=v2 -z --ignore-submodules=dirty --untracked-files=no
+git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> ls-files --stage -v -z
+```
+
+It reads each initialised submodule with the same two calls, and three more:
+
+```
+git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> rev-parse HEAD
+git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others --directory --no-empty-directory --exclude-per-directory=.gitignore -z
+git -c core.fsmonitor=false -C <sub> --git-dir=<sub>/.git --work-tree=<sub> ls-files --others -z -- ':(glob)**/.gitignore'
+```
+
+Before it reads the checkout of a path outside the checkout of the
+project, lo asks git which checkout holds it, once for each level up (see
+[Other checkouts](#submodules-other-checkouts)):
+
+```
+git -c core.fsmonitor=false -C <top> --git-dir=<top>/.git --work-tree=<top> rev-parse --show-superproject-working-tree
+```
+
+- The index tells which paths are submodules (gitlinks), not
+  `.gitmodules`: a gitlink with no `.gitmodules` entry is checked too.
+- lo compares the HEAD of each submodule with the commit that the index of
+  its parent pins. It does not rely only on the status of the parent.
+- A gitlink with no record of stage 0 in the index (a merge conflict, also
+  one against a file) has no pinned commit. lo counts it as not at the
+  pinned commit from the index alone.
+- An ignore setting does not hide a submodule: not in your git
+  configuration, not in `.gitmodules`, and not in the `.gitmodules` of a
+  submodule for its nested submodules.
+- The untracked files of a submodule come from `ls-files --others`, which
+  reads only the `.gitignore` files of the work tree. `core.excludesFile`
+  (of the repository, your user or the system) and `info/exclude` do not
+  hide an untracked file, and neither does `status.showUntrackedFiles`.
+  With `--directory`, git prints an untracked folder as one record, not
+  each file in it, so a large build output or cache folder does not make
+  a long list. `--no-empty-directory` leaves out a folder with no file that
+  counts (an empty folder, or one with ignored files only).
+- Each git call has a time limit of 60 seconds. When a call has not ended
+  by then, lo stops it and the processes that it started (SIGTERM, then
+  SIGKILL after 5 more seconds). The check then fails with the text
+  `lo stopped git after 60 s`. On a cluster that is not a kind cluster,
+  the run stops (see above). The bash implementation applies the limit
+  through `timeout(1)` when it is on `PATH`.
+- The last call lists each untracked `.gitignore` file with no exclude
+  rule, so a `.gitignore` file that leaves out itself counts. Some tools
+  write such a file into a cache folder (pytest and the Python `venv`
+  module do). Remove that folder from the submodule before the run, or
+  the submodule counts.
+- `--git-dir` and `--work-tree` bind each call to the tree that the render
+  reads: a `core.worktree` setting does not move it.
+- lo starts no file system monitor hook (`core.fsmonitor`), and git does not
+  write the index (`GIT_OPTIONAL_LOCKS=0`).
+- A replace ref (`git replace`) does not hide a change:
+  `GIT_NO_REPLACE_OBJECTS=1` applies to each call.
+- The variables that point git at another repository (`GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE` and the others) do not apply: a git hook
+  that runs lo does not change the result.
+- git configuration from the environment (`GIT_CONFIG_COUNT` with each
+  `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, and
+  `GIT_CONFIG_PARAMETERS`) does not apply.
+- The variables that change how git reads a pathspec
+  (`GIT_LITERAL_PATHSPECS`, `GIT_GLOB_PATHSPECS`, `GIT_NOGLOB_PATHSPECS` and
+  `GIT_ICASE_PATHSPECS`) do not apply. With `GIT_LITERAL_PATHSPECS=1`, the
+  last call would list no `.gitignore` file.
+
+The bash implementation (`lok8s.yaml` `spec.implementation`) keeps the
+output of git in a temporary folder. When it cannot make one, the check
+fails as a failed git does, and the line says why:
+`lo cannot check the submodules (git exited 1: lo cannot make a temporary directory)`.
+The Go binary keeps the output in memory and has no such failure.
+
+Limits:
+
+- A change to a file of the checkout itself does not count, in the project
+  directory or outside it. Only the submodules count.
+- The git configuration in the files of a repository, of your user and of
+  the system still applies, and some of it changes what git reports.
+  `core.fileMode=false` hides a new file mode. A clean or process filter
+  (for example Git LFS) and the line-ending settings (`core.autocrlf`, the
+  `eol` and `text` attributes) make git compare the filtered content, not
+  the bytes on disk. `core.ignoreCase=true` can hide an untracked file whose
+  name differs from a tracked one only in case. git also runs those filters
+  when it compares the files.
+- A sparse checkout, or a file marked `skip-worktree` that you deleted,
+  leaves files of the pinned commit out of the disk. The render then reads
+  less than the pin holds, and lo does not count it.
+- The last check is right before the first apply, not at each read. lo
+  does not see a change to a submodule after that check, while it decrypts,
+  renders and applies the entries. An entry that renders after an earlier
+  entry is ready reads the submodules later still.
+- When the project is itself inside an initialised submodule, the first
+  `.git` entry up from the project is the one of that submodule: lo checks
+  the submodules of that checkout. lo goes up from the checkout of another
+  path (see [Other checkouts](#submodules-other-checkouts)), but not from
+  the checkout of the project. So it does not check the other submodules
+  of the parent, unless the run also reads a path of the parent checkout
+  (for example, the folder of the domain is there). Then lo checks the
+  parent checkout too.
+- lo never checks the pin of the project itself: the checkout of the
+  project is the source of the run, as its `HEAD` is, and a commit in a
+  project that is a submodule comes before its parent records it. So when
+  lo checks a parent checkout that holds the project, it skips the gitlink
+  of the project, and the state of each submodule between that checkout
+  and the project. It still checks the other submodules of those
+  checkouts.
+- When lo stacks the values of a chart addon, it renders the addon from a
+  temporary copy of its folder. A relative path in it that leaves the
+  folder then resolves from the copy, not from the folder that lo checks.
+- In a linked worktree (`git worktree add`), lo reads the submodules of
+  that worktree.
+- When lok8s applies the bootstrap through another path (the operator), the
+  check runs in the bootstrap step itself: after the plan of the entries,
+  before the render.
+
+`lo build` runs the same check, on the checkout of the project and the
+checkout of the folder of the domain. It prints one warning line that names
+each submodule that is off, and continues: the build of the dev loop
+renders the submodules as they are on purpose. For a project that is not in
+a git checkout, it prints no line.
 
 ## Provisioning from CI
 

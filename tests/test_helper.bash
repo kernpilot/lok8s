@@ -41,7 +41,12 @@ unset -f import
 # would otherwise find domain::spec_driver undefined.
 source "${_PROJECT_ROOT}/.lok8s/utils/domain.sh"
 
-# NOTE on the two global sources above: they make it impossible for any test in
+# utils/submodules.sh: submodules::check, which bootstrap::apply and
+# main::build call before they render. Same reasoning as above. A test
+# project in a temp directory has no .git entry, so the check runs no git.
+source "${_PROJECT_ROOT}/.lok8s/utils/submodules.sh"
+
+# NOTE on the global sources above: they make it impossible for any test in
 # this suite to fail on a lib's MISSING `import ^utils/spec` / `import
 # ^utils/domain` — the definitions are already there. That is a real class of
 # bug (nine libs called domain::spec_driver with no import of their own), and

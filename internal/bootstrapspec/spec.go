@@ -109,6 +109,10 @@ type Entry struct {
 	// the copy embedded in the binary) as opposed to a cluster-local target
 	// or an absolute path.
 	Builtin bool
+	// Embedded reports a Builtin entry that the parse found in the
+	// temporary copy of the files of the binary (assets.OriginEmbedded), not
+	// in the project.
+	Embedded bool
 	// Legacy is the whole-map-is-helm-values shim: Value is the inline
 	// helm values.
 	Legacy bool
@@ -234,12 +238,13 @@ func (p *Parser) resolveDir(domain string, e *Entry) bool {
 		// ejects on first use. A name the binary does not ship resolves to
 		// its would-be local dir, so the "addon not found" report keeps the
 		// bash wording and path.
-		dir, _, err := assets.Peek(p.Paths, "addons/"+e.Key)
+		dir, origin, err := assets.Peek(p.Paths, "addons/"+e.Key)
 		if err != nil {
 			p.report("bootstrap: failed to parse addon name from %s", e.Raw)
 			return false
 		}
 		e.Dir = dir
+		e.Embedded = origin == assets.OriginEmbedded
 	}
 	return true
 }

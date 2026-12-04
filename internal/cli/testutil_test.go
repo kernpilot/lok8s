@@ -70,7 +70,7 @@ func orchestrateProject(t *testing.T) (*config.Paths, *scriptRunner, *[]int) {
 	t.Helper()
 	p := synthProject(t)
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "alpha.dev", "cluster.lok8s.yaml"), "kind: Lo\nmetadata:\n  name: alpha\n")
-	testutil.WriteFile(t, filepath.Join(p.Clusters, "beta.cloud", "cluster.lok8s.yaml"), "kind: KubeOne\nmetadata:\n  name: beta\nspec:\n  kubernetes:\n    version: \"1.31.0\"\n  bootstrap:\n    - name: cilium\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "beta.cloud", "cluster.lok8s.yaml"), "kind: KubeOne\nmetadata:\n  name: beta\nspec:\n  kubernetes:\n    version: \"1.31.0\"\n  bootstrap:\n    - cilium\n")
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "gamma.app", "deploy.lok8s.yaml"), "kind: Deploy\nspec:\n  clusterRef:\n    domain: beta.cloud\n")
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "nokind.dev", "cluster.lok8s.yaml"), "metadata:\n  name: prod\n")
 

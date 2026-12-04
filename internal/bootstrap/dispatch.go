@@ -73,6 +73,13 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string) error {
 		return e.errorf("Unknown cluster kind: %s (missing %s)", kind,
 			filepath.Join(e.Paths.Lok8s, "drivers", kind, "main"))
 	}
+
+	// The submodules of the project (Engine.Preflight): before the export
+	// of the driver, which can write project state of its own.
+	if err := e.Preflight(ctx, domainName, clusterYAML); err != nil {
+		return err
+	}
+
 	drv, err := factory(&driver.Deps{Paths: e.Paths, Runner: e.Runner, Stderr: stderr})
 	if err != nil {
 		return err
@@ -152,4 +159,29 @@ func ApplyHook(p *config.Paths, r execx.Runner, stdout, stderr io.Writer, opts O
 		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts}
 		return e.Apply(ctx, domainName, clusterYAML, kubeconfig)
 	}
+}
+
+// ProvisionHooks returns the two seams of the bootstrap in the provision
+// dispatch (`lo provision` and `lo up`): Hooks.Preflight checks the
+// submodules of the project before the gate and the driver step
+// (Engine.Preflight), and Hooks.BootstrapApply is ApplyHook, which checks
+// them again and prints no line again for the state that the Preflight of
+// this dispatch found.
+func ProvisionHooks(p *config.Paths, r execx.Runner, stdout, stderr io.Writer, opts Options) (
+	preflight func(ctx context.Context, domain, clusterYAML string) error,
+	apply func(ctx context.Context, domain, clusterYAML, kubeconfig string) error,
+) {
+	var seen *checkState
+	preflight = func(ctx context.Context, domainName, clusterYAML string) error {
+		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts}
+		err := e.Preflight(ctx, domainName, clusterYAML)
+		seen = e.submodulesSeen
+		return err
+	}
+	apply = func(ctx context.Context, domainName, clusterYAML, kubeconfig string) error {
+		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts, submodulesSeen: seen}
+		seen = nil
+		return e.Apply(ctx, domainName, clusterYAML, kubeconfig)
+	}
+	return preflight, apply
 }
