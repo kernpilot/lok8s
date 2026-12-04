@@ -3,7 +3,7 @@
 # Defaults are kept wherever sane; this file only carries the decisions that
 # differ. Loki is INTERNAL-ONLY: no chart Ingress/gateway route — reached in
 # cluster at:
-#   - loki.monitoring:3100   push (promtail) + query (Grafana datasource) + /metrics
+#   - loki.monitoring:3100   push (promtail, alloy-events) + query (Grafana datasource) + /metrics
 #
 # Storage: the chart PVC uses the CLUSTER DEFAULT StorageClass — pin one
 # per-cluster via inline overrides when the default is not what logs should

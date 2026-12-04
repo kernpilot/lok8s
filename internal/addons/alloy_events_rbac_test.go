@@ -76,6 +76,52 @@ var alloyEventsNameValues = [][]string{{"serviceAccount", "name"}, {"fullnameOve
 // olderThan5m is the attribute of the drop stage of the counters.
 var olderThan5m = regexp.MustCompile(`older_than\s*=\s*"5m"`)
 
+// alloyForwards is the forward_to list of each component of the Alloy
+// config, as a sorted set. The source sends each Event to the two branches.
+// Only the events branch writes to Loki, after its replace stages, and the
+// counters branch sends nothing on. Each other forward_to of the config is
+// a problem: a list that adds loki.write.loki.receiver sends lines to Loki
+// with no redaction.
+var alloyForwards = []struct {
+	head string
+	want []string
+}{
+	{`loki.source.kubernetes_events "events" {`, []string{"loki.process.counters.receiver", "loki.process.events.receiver"}},
+	{`loki.process "events" {`, []string{"loki.write.loki.receiver"}},
+	{`loki.process "counters" {`, nil},
+}
+
+// forwardTo reads a forward_to list of the Alloy config.
+var forwardTo = regexp.MustCompile(`\bforward_to\s*=\s*\[([^\]]*)\]`)
+
+// alloyForwardProblems lists each component of alloyForwards whose
+// forward_to is not its list (as a set), and a count of forward_to lists in
+// the config that is not one for each component of alloyForwards.
+func alloyForwardProblems(text string) []string {
+	var out []string
+	for _, f := range alloyForwards {
+		lists := forwardTo.FindAllStringSubmatch(alloyBlock(text, f.head), -1)
+		if len(lists) != 1 {
+			out = append(out, fmt.Sprintf("%s has %d forward_to lists, want one", f.head, len(lists)))
+			continue
+		}
+		var got []string
+		for _, s := range strings.Split(lists[0][1], ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				got = append(got, s)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, f.want) {
+			out = append(out, fmt.Sprintf("%s forwards to %v, want %v", f.head, got, f.want))
+		}
+	}
+	if n := len(forwardTo.FindAllStringIndex(text, -1)); n != len(alloyForwards) {
+		out = append(out, fmt.Sprintf("the Alloy config has %d forward_to lists, want %d (one for each component of the list)", n, len(alloyForwards)))
+	}
+	return out
+}
+
 // alloyCounterReasons are the selectors of the stage.match blocks of
 // loki.process "counters" that keep the reason of an Event, in their order.
 // Each selects a reason of an alert family with the type and the kind of
@@ -250,19 +296,13 @@ func alloyEventsRBACProblems(t *testing.T, objs map[string]object, want []string
 }
 
 // valueAt returns the value at the key path of a decoded YAML document, and
-// whether the path is there.
+// whether the path is there. nestedMap walks the maps before the last key.
 func valueAt(doc map[string]any, keys ...string) (any, bool) {
-	var node any = doc
-	for _, k := range keys {
-		m, ok := node.(map[string]any)
-		if !ok {
-			return nil, false
-		}
-		if node, ok = m[k]; !ok {
-			return nil, false
-		}
+	if len(keys) == 0 {
+		return doc, true
 	}
-	return node, true
+	v, ok := nestedMap(doc, keys[:len(keys)-1]...)[keys[len(keys)-1]]
+	return v, ok
 }
 
 // readYAMLMap decodes a YAML file with one mapping.
@@ -418,13 +458,25 @@ func TestAlloyEventsRBAC(t *testing.T) {
 		}
 	})
 
+	t.Run("the values hold no {{: the chart runs tpl on the Alloy config", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join(addon, "values.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i := strings.Index(string(raw), "{{"); i >= 0 {
+			t.Errorf("values.yaml holds {{ at byte %d: the chart runs tpl on alloy.configMap.content, so a template action there changes the config or fails the render", i)
+		}
+	})
+
+	t.Run("each component forwards to exactly its list", func(t *testing.T) {
+		content, _ := valueAt(values, "alloy", "configMap", "content")
+		text, _ := content.(string)
+		errorAll(t, alloyForwardProblems(text))
+	})
+
 	t.Run("only the counters drop an Event older than 5 minutes, before they count it", func(t *testing.T) {
 		content, _ := valueAt(values, "alloy", "configMap", "content")
 		text, _ := content.(string)
-		source := alloyBlock(text, `loki.source.kubernetes_events "events" {`)
-		if !strings.Contains(source, "loki.process.events.receiver") || !strings.Contains(source, "loki.process.counters.receiver") {
-			t.Errorf("the source does not forward to both loki.process.events and loki.process.counters:\n%s", source)
-		}
 		counters := alloyBlock(text, `loki.process "counters" {`)
 		drop, metrics := strings.Index(counters, "stage.drop {"), strings.Index(counters, "stage.metrics {")
 		if drop < 0 || metrics < 0 || drop > metrics || !olderThan5m.MatchString(alloyBlock(counters, "stage.drop {")) {
@@ -497,6 +549,35 @@ func TestAlloyCounterProblemsMutants(t *testing.T) {
 		mutated := strings.Replace(text, block, strings.Replace(block, m.old, m.new, 1), 1)
 		if p := alloyCounterProblems(mutated); len(p) == 0 {
 			t.Errorf("mutant %q: alloyCounterProblems finds no problem", m.name)
+		}
+	}
+}
+
+// TestAlloyForwardProblemsMutants changes the forward_to lists of the Alloy
+// config of values.yaml in ways that must each give a problem.
+func TestAlloyForwardProblemsMutants(t *testing.T) {
+	t.Parallel()
+	values := readYAMLMap(t, filepath.Join(testutil.RepoRoot(t), alloyEventsAddon, "values.yaml"))
+	content, _ := valueAt(values, "alloy", "configMap", "content")
+	text, _ := content.(string)
+	if p := alloyForwardProblems(text); len(p) != 0 {
+		t.Fatalf("values.yaml has problems: %v", p)
+	}
+	const source, counters, write = `loki.source.kubernetes_events "events" {`, `loki.process "counters" {`, `loki.write "loki" {`
+	for _, m := range []struct{ name, head, old, new string }{
+		{"the source writes to Loki", source, `loki.process.counters.receiver]`, `loki.process.counters.receiver, loki.write.loki.receiver]`},
+		{"the counters write to Loki", counters, `forward_to = []`, `forward_to = [loki.write.loki.receiver]`},
+		{"the source skips the counters", source, `, loki.process.counters.receiver]`, `]`},
+		{"a second source that writes to Loki", write, write, "loki.source.kubernetes_events \"raw\" {\n  forward_to = [loki.write.loki.receiver]\n}\n\n" + write},
+	} {
+		block := alloyBlock(text, m.head)
+		if n := strings.Count(block, m.old); n != 1 {
+			t.Errorf("mutant %q: the old text is %d times in %s, want once", m.name, n, m.head)
+			continue
+		}
+		mutated := strings.Replace(text, block, strings.Replace(block, m.old, m.new, 1), 1)
+		if p := alloyForwardProblems(mutated); len(p) == 0 {
+			t.Errorf("mutant %q: alloyForwardProblems finds no problem", m.name)
 		}
 	}
 }

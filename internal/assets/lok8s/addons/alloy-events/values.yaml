@@ -95,47 +95,78 @@ alloy:
       // replace stages change such text into a fixed mark before the line
       // leaves the pod. A stage replaces the text of each of its capture
       // groups at each match in the line. The line is logfmt: msg is the
-      // last field and is quoted. In it, a quote of the message is \", a
-      // backslash is \\, and a newline or a tab is \n or \t, so the whole
-      // message is on one line. The fields before msg hold no quote.
+      // last field and is quoted (Go's %q). In it, a quote of the message
+      // is \", a backslash is \\, a newline, a tab or a carriage return is
+      // \n, \t or \r, and another character that does not print is an
+      // escape of its code (\x7f, \a, and \u with four hex digits for a
+      // zero-width space). So the whole message is on one line. The fields
+      // before msg hold no quote.
       //
       // No stage reads the form of a value (its separator, quotes, escapes
       // or end), and no stage reads where a value starts: a message that
       // holds a credential key word anywhere loses ALL of its text, also
-      // the text before the key word. A drop does not need the closing
-      // quote: it also goes to the end of a line that ends with a space or
-      // a newline, or that holds a newline with no escape. The cost: each
-      // message with such a word goes, also an ordinary one ("failed to
-      // fetch token: ...", a Secret that is not there); the doc of the
-      // addon in OPERATIONS.md of kubehz-cluster lists these messages. The
-      // fields before msg stay (the reason, the name of the object). A
-      // line that no stage matches goes to Loki unchanged: the doc lists
-      // the forms that stay.
+      // the text before the key word. So does a message with a character
+      // that is not ASCII, or with an escape other than \", \t, \n and \r:
+      // such a character can hide a key word (a Cyrillic a in "password",
+      // a backslash or a zero-width space in it). A drop does not need the
+      // closing quote: it also goes to the end of a line that ends with a
+      // space or a newline, or that holds a newline with no escape. The
+      // cost: each such message goes, also an ordinary one ("failed to
+      // fetch token: ...", a Secret that is not there, an image signature
+      // that does not verify, a message with a letter of another
+      // language). The fields before msg stay (the reason, the name of the
+      // object). A line that no stage matches goes to Loki unchanged. These
+      // forms stay: a value after a word that is not a key word, an
+      // argument with no flag before it, a key that is URL-encoded
+      // (pass%77ord=), user:password with no "//" before it, and the user
+      // info of a URL with a space or a quote in it.
       loki.process "events" {
         // All of the message of a probe Event. The kubelet writes the
         // output of a probe into the message of an Event with the reason
         // Unhealthy ("<kind> probe failed: <output>" and "<kind> probe
         // errored and resulted in <result> state: <error>") or ProbeWarning
-        // ("<kind> probe warning: <output>"): pkg/kubelet/prober/prober.go
-        // of Kubernetes 1.36, lines 107, 117 and 123. No other kubelet
-        // Event holds the output of a probe or a hook. The stage keeps only
-        // the kind of the probe (Liveness, Readiness or Startup), also for a
-        // message in another form.
+        // ("<kind> probe warning: <output>"): pkg/kubelet/prober/prober.go,
+        // lines 107, 117 and 123. The file and line references of this
+        // config are of the Kubernetes v1.36.0 source. chart.yaml renders
+        // for kubeVersion 1.35.5, and these lines were not read in 1.35. No
+        // other kubelet Event holds the output of a probe or a hook. The
+        // stage keeps only the kind of the probe (Liveness, Readiness or
+        // Startup), also for a message in another form.
         stage.replace {
           expression = `(?s)\breason=(?:Unhealthy|ProbeWarning) .*\bmsg="(?:(?:Liveness|Readiness|Startup) probe )?(.*?)"?\s*$`
           replace    = "<message dropped>"
         }
         // All of a message that holds a credential key word: password,
-        // passwd, pwd, secret, token, bearer, authorization, or api key,
-        // access key or private key (the two words with any characters
-        // between them but letters and digits: apikey, api_key, api-key,
-        // "api key", PRIVATE KEY of a PEM block). Any case, and any
-        // characters around the word: in a longer word (db-password,
-        // client_secret, PGPASSWORD), in escaped quotes (\"token\"), after a
-        // tab or a newline. A PEM private key thus goes too.
+        // passwd, passphrase, pwd, secret, token, bearer, authorization,
+        // credential, cookie, session, signature, or api key, access key
+        // or private key. Between the two words of the last three can stand
+        // any characters but letters and digits, and the escapes \t, \n and
+        // \r of the line: apikey, api_key, api-key, "api key", api<tab>key,
+        // the PRIVATE KEY of a PEM block. Any case, and any characters
+        // around the word: in a longer word (db-password, client_secret,
+        // PGPASSWORD, sessionid), in escaped quotes (\"token\"), after a tab
+        // or a newline. A PEM private key thus goes too.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:password|passwd|pwd|secret|token|bearer|authorization|api[\W_]*key|access[\W_]*key|private[\W_]*key).*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?(?:password|passwd|passphrase|pwd|secret|token|bearer|authorization|credential|cookie|session|signature|api(?:[\W_]|\\[tnr])*key|access(?:[\W_]|\\[tnr])*key|private(?:[\W_]|\\[tnr])*key).*?)"?\s*$`
           replace    = "<redacted: credential key word>"
+        }
+        // All of a message that holds a character that is not printable
+        // ASCII (a letter of another alphabet, an emoji, DEL), or a control
+        // character with no escape. Such a character can hide a key word
+        // from the stage above: a Cyrillic a in "password". A tab, a
+        // newline and a carriage return with no escape stay.
+        stage.replace {
+          expression = `(?s)\bmsg="(.*?[^\t\n\r\x20-\x7e].*?)"?\s*$`
+          replace    = "<redacted: escape or non-ASCII character>"
+        }
+        // All of a message that holds a backslash escape other than \", \t,
+        // \n and \r: a backslash of the message (\\), and a character that
+        // does not print (\x7f, \a, a \u escape and more). Such an escape
+        // can hide a key word from the stage above: pass\\word, or a
+        // zero-width space in it.
+        stage.replace {
+          expression = `(?s)\bmsg="(.*?\\[^"tnr].*?)"?\s*$`
+          replace    = "<redacted: escape or non-ASCII character>"
         }
         // A JSON Web Token (a bearer token of Kubernetes or of OIDC).
         stage.replace {
@@ -156,6 +187,13 @@ alloy:
         // does an IPv6 address in brackets.
         stage.replace {
           expression = `//((?:[^/?#\s"@\[][^/?#\s"@]*)?:[^0-9/?#\s"@][^/?#\s"@]*)`
+          replace    = "<redacted>"
+        }
+        // An authority with an encoded ":" or "@" (%3A or %40, any case):
+        // user%3Apassword%40host, or a password that starts with a digit
+        // (user:1234%40host). All of the authority goes.
+        stage.replace {
+          expression = `//([^/?#\s"]*%(?i:3a|40)[^/?#\s"]*)`
           replace    = "<redacted>"
         }
         // A run of 32 or more base64 or hex characters after the word key,
@@ -197,7 +235,7 @@ alloy:
       //
       // A client of core/v1 that can create Events sets their type, reason
       // and kind as free text: the apiserver checks only the length of the
-      // reason (pkg/apis/core/validation/events.go of Kubernetes 1.36). So
+      // reason (pkg/apis/core/validation/events.go). So
       // the counter keeps only known values, and the number of its series
       // stays small: type is Normal or Warning, else other. reason is the
       // reason of an alert family when the Event has the type and the kind
@@ -217,9 +255,9 @@ alloy:
         stage.static_labels {
           values = { "reason" = "other" }
         }
-        // The families of PrometheusRule.kube-events.yaml of kubehz-cluster,
-        // with the type and the kind of object that their sources write
-        // (files of Kubernetes 1.36):
+        // The reasons that the alert rules on this counter read, in
+        // families, with the type and the kind of object that their sources
+        // write (files of the Kubernetes v1.36.0 source):
         //   FailedScheduling: the scheduler, Warning, Pod
         //     (pkg/scheduler/schedule_one.go:1289).
         //   Evicted: the kubelet, Warning, Pod

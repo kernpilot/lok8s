@@ -11,9 +11,11 @@ package addons
 // expression) and runs them in their order as stage.replace of Alloy does:
 // the expression is a Go regexp, and the text of each capture group of
 // each match becomes the replace text. A case is a line in the logfmt form
-// of loki.source.kubernetes_events: the message is quoted, and a quote, a
-// backslash, a tab or a newline in it is escaped. A message with a
-// credential key word anywhere in it loses all of its text.
+// of loki.source.kubernetes_events: the message is quoted (Go's %q), and a
+// quote, a backslash, a tab, a newline and a character that does not print
+// are escapes in it. A message with a credential key word anywhere in it
+// loses all of its text, and so does a message with a character that is
+// not ASCII or with an escape other than \", \t, \n and \r.
 
 import (
 	"path/filepath"
@@ -100,7 +102,9 @@ func redactEventLine(stages []alloyReplaceStage, skip int, line string) string {
 // eventLogLine is a line of loki.source.kubernetes_events (log_format
 // logfmt) for a Warning Event of a Pod. The stages read the text only, so
 // the fields before msg are an example. strconv.Quote escapes the message
-// as logfmt does (a quote, a backslash, a newline).
+// as Alloy does (it writes msg with %q): a quote, a backslash, a newline, a
+// tab, a carriage return, and a character that does not print (\x7f, or
+// \u with four hex digits).
 func eventLogLine(reason, msg string) string {
 	return "name=web-0 kind=Pod objectAPIversion=v1 objectRV=100 eventRV=200 reportingcontroller=kubelet " +
 		"sourcecomponent=kubelet sourcehost=node-1 reason=" + reason + " type=Warning count=1 msg=" + strconv.Quote(msg)
@@ -108,6 +112,10 @@ func eventLogLine(reason, msg string) string {
 
 // credentialMark is the message of an Event with a credential key word.
 const credentialMark = "<redacted: credential key word>"
+
+// escapeMark is the message of an Event with a character that is not ASCII,
+// or with an escape other than \", \t, \n and \r.
+const escapeMark = "<redacted: escape or non-ASCII character>"
 
 // The cases build the lines of a PEM block and the parts of a token from
 // pieces, so that a secret scanner does not read their fake values as real
@@ -128,8 +136,8 @@ var (
 var alloyRedactCases = []struct {
 	name, reason, msg, want, leak string
 }{
-	// The three forms of a probe Event (pkg/kubelet/prober/prober.go of
-	// Kubernetes 1.36): "%s probe failed: %s" (line 123), "%s probe
+	// The three forms of a probe Event (pkg/kubelet/prober/prober.go of the
+	// Kubernetes v1.36.0 source): "%s probe failed: %s" (line 123), "%s probe
 	// errored and resulted in %s state: %s" (line 107), both Unhealthy, and
 	// "%s probe warning: %s" (line 117, ProbeWarning).
 	{"a failed exec probe that prints a password", "Unhealthy",
@@ -254,9 +262,60 @@ var alloyRedactCases = []struct {
 	{"a client secret", "Failed",
 		"Error: oidc: client_secret ClientSec50 was rejected",
 		credentialMark, "ClientSec50"},
+	{"a short value after passphrase", "Failed",
+		"Error: gpg: bad passphrase Pp60, try again",
+		credentialMark, "Pp60"},
+	{"a short value after credential", "Failed",
+		"Error: registry credential Cred61 was rejected",
+		credentialMark, "Cred61"},
+	{"a short value after cookie", "Failed",
+		"Error: upstream set cookie sid=Ck62 and failed",
+		credentialMark, "Ck62"},
+	{"a short value after session", "Failed",
+		"Error: session Ss63 has expired",
+		credentialMark, "Ss63"},
+	{"a short value after signature", "FailedCreate",
+		"admission webhook denied the request: image signature Sig64 does not verify",
+		credentialMark, "Sig64"},
+	// logfmt writes a tab, a newline and a carriage return as \t, \n and
+	// \r: two characters, the second a letter.
+	{"a tab between api and key", "Failed",
+		"Error: config: api\tkey=TabKey65",
+		credentialMark, "TabKey65"},
+	{"a newline between access and key", "Failed",
+		"Error: config: access\nkey: NlKey66",
+		credentialMark, "NlKey66"},
+	{"a carriage return between private and key", "Failed",
+		"Error: config: private\rkey CrKey67",
+		credentialMark, "CrKey67"},
+	// A character that is not ASCII, or an escape other than \", \t, \n and
+	// \r: all of the message goes. Such a character can hide a key word.
+	// The source holds no character that is not ASCII: \x5c is a
+	// backslash, and the other \x escapes are the UTF-8 bytes of a letter.
+	{"a key word that holds the text of an escape", "Failed",
+		"Error: config: pass\x5cu0077ord=Lit68",
+		escapeMark, "Lit68"},
+	{"a backslash in a key word", "Failed",
+		`Error: config: pass\word=Dbl69`,
+		escapeMark, "Dbl69"},
+	{"a zero-width space (U+200B) in a key word", "Failed",
+		"Error: config: pass\xe2\x80\x8bword=Zw70",
+		escapeMark, "Zw70"},
+	{"a Cyrillic a (U+0430) in a key word", "Failed",
+		"Error: config: p\xd0\xb0ssword=Cyr71",
+		escapeMark, "Cyr71"},
+	{"a message of two lines with letters that are not ASCII (U+00FC, U+00DF)", "BackOff",
+		"Back-off restarting failed container app\nlast log: Gr\xc3\xbc\xc3\x9fe Uml72",
+		escapeMark, "Uml72"},
+	{"a control character in a message", "Failed",
+		"Error: config: user=app\x7fDel73",
+		escapeMark, "Del73"},
 	// An ordinary message with a key word goes too: the cost of the drop.
 	{"a Secret that is not there", "FailedMount",
 		`MountVolume.SetUp failed for volume "db-creds" : secret "db-creds" not found`,
+		credentialMark, ""},
+	{"a quoted Secret name that is not there", "FailedMount",
+		`MountVolume.SetUp failed for volume "db" : secret "db" not found`,
 		credentialMark, ""},
 	{"the token of a service account", "FailedMount",
 		`MountVolume.SetUp failed for volume "kube-api-access-x7k2p" : failed to fetch token: serviceaccounts "default" not found`,
@@ -291,6 +350,15 @@ var alloyRedactCases = []struct {
 	{"a URL that the message cuts after the password", "Failed",
 		"Error: dial https://app:CutUrl51",
 		"Error: dial https://<redacted>", "CutUrl51"},
+	{"an encoded : and @ in a URL", "Failed",
+		"Error: dial https://user%3APct74%40db.example/app: connection refused",
+		"Error: dial https://<redacted>/app: connection refused", "Pct74"},
+	{"an encoded : in lower case, in a URL with no scheme", "Failed",
+		"Error: fetch //deploy%3aPct75/app: denied",
+		"Error: fetch //<redacted>/app: denied", "Pct75"},
+	{"a password that starts with a digit before an encoded @", "Failed",
+		"Error: dial //user:1234Pct76%40db.example/app: denied",
+		"Error: dial //<redacted>/app: denied", "Pct76"},
 	{"a long key after a key word", "Failed",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 was rejected",
 		"Error: signing key <redacted> was rejected", "RunKey16"},
@@ -307,6 +375,10 @@ var alloyRedactCases = []struct {
 		"Error: dial //registry.example:5000/v2/: i/o timeout", "", ""},
 	{"an IPv6 URL with a port", "Failed",
 		`Get "https://[fd00::1]:6443/healthz": context deadline exceeded`, "", ""},
+	{"a URL with a port and an encoded path", "Failed",
+		`Get "https://api.example:6443/apis/a%2Fb%3Ac": EOF`, "", ""},
+	{"a message of three lines with no key word", "BackOff",
+		"Back-off restarting failed container app in pod web-0\nexit code 1\nlast state: Terminated", "", ""},
 }
 
 func TestAlloyEventsRedact(t *testing.T) {
