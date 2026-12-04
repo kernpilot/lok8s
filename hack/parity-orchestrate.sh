@@ -1161,18 +1161,19 @@ parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.ya
   || failures=$((failures + 1))
 # A chart.yaml that lo cannot stack: a valueFiles element with a line break,
 # and each form that is not on the allow-list of the values that lo stacks:
-# an anchor and an alias (also an anchor name with a dot, which only yq
-# reads), an explicit tag (on a key, a local tag, the non-specific !, a core
-# tag), a merge key, a plain key that YAML 1.1 reads as a bool, a key twice,
-# a key that is not a scalar, a second document and a file that does not
-# parse. Both sides refuse it before kustomize with the same streams (the
+# an anchor and an alias, an explicit tag (on a key, a local tag, the
+# non-specific !, a core tag), a merge key, a plain key that YAML 1.1 reads
+# as a bool, a key twice, a key that is not a scalar, a second document, a
+# file that does not parse, and an anchor name with a dot (only yq reads
+# it, so it is YAML that lo cannot read, and that form comes before an
+# anchor). Both sides refuse it before kustomize with the same streams (the
 # refusal is a line of the step output on stdout, exit 1), and stage
 # nothing.
 chart_spec chartbad.dev 32
 printf 'a: 1\n' > "${PROJ}/clusters/chartbad.dev/targets/app/values.yaml"
 for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break or another control character' \
   'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor or alias, which lo does not stack' \
-  'values: &v.x {x: 1}\n|holds a YAML anchor or alias, which lo does not stack' \
+  'values: &v.x {x: 1}\n|holds YAML that lo cannot read, which lo does not stack' \
   '!!binary dmFsdWVz: {x: 1}\n|holds a YAML tag, which lo does not stack' \
   'values: !custom {x: 1}\n|holds a YAML tag, which lo does not stack' \
   'values: ! {x: 1}\n|holds a YAML tag, which lo does not stack' \
