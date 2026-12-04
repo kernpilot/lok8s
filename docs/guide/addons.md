@@ -161,12 +161,25 @@ addon folder as it is, and khelm reads `chart.yaml` itself.
   for example `a:b.yaml`, is a plain file path.
 - A listed file that is missing, or that is not a regular file, is an
   error. A `values:` that is not a map is an error too.
+- A listed path with a line break or another control character is an
+  error.
+- When lo merges, a `chart.yaml` with more than one YAML document, or
+  with a YAML anchor, alias or merge key (`<<`), is an error. lo does not
+  model what khelm makes of them. A quoted `"<<"` is an ordinary key.
 - If `chart.yaml` lists a file of step 2 to 4 (for example `values.yaml`),
   lo merges it once, at its listed place. lo looks for the same file, so
   `./values.yaml` or a link to `values.yaml` counts too.
 - lo merges each YAML document of a values file in turn, but helm reads
   only the first one. YAML tags can also merge differently in lo and in
   helm. Keep one document per values file, with no tags.
+- A value that a later layer sets gets the style and the tag of that
+  layer. Helm reads values with YAML 1.1, where these plain words are
+  bools: `y`, `Y`, `yes`, `Yes`, `YES`, `n`, `N`, `no`, `No`, `NO`, `on`,
+  `On`, `ON`, `off`, `Off`, `OFF`. A plain `on` in `values.lo.yaml` over
+  `"on"` in `values.yaml` is `true` for Helm, as it is in
+  `values.lo.yaml`. Quote such a string in each layer where it must stay
+  a string. lo writes the inline values of `spec.bootstrap` with such a
+  string in double quotes.
 - The copy holds `values.merged.yaml`, and `values.inline.yaml` when the
   entry has inline overrides. When lo merges, an addon folder that holds a
   file with one of these names is an error. Rename the file.
