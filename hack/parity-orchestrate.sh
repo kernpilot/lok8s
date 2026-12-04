@@ -3423,6 +3423,9 @@ sub_rc 0 build --domain sub.dev
 # the stub too. ej_pre runs before each side and removes the copy for the
 # Go side only (the Go side runs first); ej_post records whether the Go
 # side ejected the addon, then gives the bash side the copy of its tree.
+# Only the Go side ejects, so only the Go side prints the [assets] line of
+# the eject: the compare leaves that line out, and the pins below require
+# it on the Go side and its absence on the bash side.
 mkdir -p "${SUBP}/clusters/ej.cloud"
 printf 'kind: KubeOne\nmetadata:\n  name: ejc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - metrics-server\n' \
   > "${SUBP}/clusters/ej.cloud/cluster.lok8s.yaml"
@@ -3442,9 +3445,13 @@ ej_post() {  # <impl>
   cp -R "${ROOT}/.lok8s/addons/metrics-server" "${SUBP}/.lok8s/addons/metrics-server"
   EJ_BASH=1
 }
-LO_RENDER=exec PARITY_PRE_EACH=ej_pre PARITY_POST_EACH=ej_post sub_check bootstrap --domain ej.cloud --allow-unpinned-submodules
+ej_line='^\[assets\] ejected addons/metrics-server -> \.lok8s/addons/metrics-server \(review with: lo assets diff addons/metrics-server\)$'
+LO_RENDER=exec PARITY_PRE_EACH=ej_pre PARITY_POST_EACH=ej_post PARITY_DIR_GO="${SUBP}" PARITY_DIR_BASH="${SUBP}" \
+  check "${ej_line}" bootstrap --domain ej.cloud --allow-unpinned-submodules
 unset EJ_BASH
 tls_pin "go: the apply ejected the addon" "${WORK}/ej.go" '^ejected$'
+tls_pin "go: the apply prints the eject line" "${WORK}/go.err" "${ej_line}"
+tls_absent "bash: the bash side reads its tree and prints no eject line" "${WORK}/bash.err" "${ej_line}"
 for side in bash go; do
   for line in '[warn] bootstrap: submodule vendor/lib: not at the pinned commit' \
     '[warn] bootstrap: lo renders these submodules as they are on disk (--allow-unpinned-submodules)'; do
