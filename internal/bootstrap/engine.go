@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kernpilot/lok8s/internal/addons"
@@ -62,6 +63,13 @@ type Job struct {
 	// it, and never prints it (bash: KAPPLY_PRIVATE_LOG of the background
 	// job). nil for a foreground apply.
 	Private io.Writer
+	// Live, when set, is the stderr of the run, which the scheduler does
+	// not buffer: the line of each delete of a Helm hook and the line of
+	// the copies that are gone go there at once, so that a cancel does not
+	// drop them with the buffer of the entry (bash: the descriptor
+	// _BS_LIVE_FD). The scheduler sets it for a background job; nil: the
+	// stderr of the entry.
+	Live io.Writer
 }
 
 // Engine drives the bootstrap addon system. Zero-value fields fall back to
@@ -98,6 +106,11 @@ type Engine struct {
 	// boundary is the dry run's render boundary, set for the length of a
 	// dry run (apply).
 	boundary *addons.DryRunBoundary
+
+	// submodulesSeen is the state of the submodules that Preflight found
+	// (nil when no Preflight ran, or it found no entry). apply checks them
+	// again, and prints no line again for the same state.
+	submodulesSeen *checkState
 }
 
 func (e *Engine) stdout() io.Writer {
@@ -217,6 +230,10 @@ func (e *Engine) remapDryRunExit(err error) error {
 // error can never land a partial write first and only then fail.
 func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig string) error {
 	stderr := e.stderr()
+	// The state that a Preflight found covers this Apply only (an early
+	// return included).
+	seen := e.submodulesSeen
+	e.submodulesSeen = nil
 
 	// LOK8S_BOOTSTRAP_DRYRUN/LOK8S_BOOTSTRAP_ALLOW_GENERATORS: the
 	// sentinel every lo state writer checks at its source (dryrunenv.go).
@@ -324,6 +341,15 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 		if nodes, err = selectOnly(stderr, nodes, e.Options.Only); err != nil {
 			return err
 		}
+	}
+
+	// The submodules of the project (submodules.go), also after a Preflight:
+	// the driver step between the two can take long. After the plan is
+	// valid, and before the dry run's boundary (which puts a refusing git
+	// first on the render's PATH), restore.d and anything that renders or
+	// writes. A state that the Preflight found gets no line again.
+	if _, err := e.checkSubmodules(ctx, stderr, kind, domain, nodes, seen); err != nil {
+		return err
 	}
 
 	// The dry run's render boundary (internal/addons/dryrun.go): the
@@ -485,11 +511,13 @@ func (e *Engine) loadNodes(stderr io.Writer, domain, kind string, entries []stri
 			if e.Options.DryRun {
 				resolveAsset = assets.Peek
 			}
-			dir, _, err := resolveAsset(e.Paths, rel)
+			dir, origin, err := resolveAsset(e.Paths, rel)
 			if err != nil {
 				return nil, e.errorf("bootstrap: %v", err)
 			}
 			parsed.Dir = dir
+			parsed.Embedded = origin == assets.OriginEmbedded
+			parsed.Ejected = origin == assets.OriginEjected
 		}
 		if !fsutil.DirExists(parsed.Dir) {
 			return nil, e.errorf("bootstrap: addon not found: %s (resolved to %s)", entry, parsed.Dir)
@@ -628,6 +656,19 @@ func planError(stderr io.Writer, format string, a ...any) error {
 	return ui.Handled(fmt.Errorf(format, a...))
 }
 
+// lockedWriter is a writer that many goroutines share: each Write holds
+// the lock, so that two lines do not mix.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
 // finished is one reaped background apply.
 type finished struct {
 	idx int
@@ -642,6 +683,10 @@ type finished struct {
 // full launch pass, nothing parked) breaks — so it can't hang.
 func (e *Engine) runDAG(ctx context.Context, stderr io.Writer, nodes []*node, base Job) error {
 	sched := &schedule{nodes: nodes, forceEnv: os.Getenv("LOK8S_FORCE_RECREATE") != ""}
+	// live is stderr for the jobs too (Job.Live): one lock for the lines of
+	// the jobs and of this loop.
+	live := &lockedWriter{w: stderr}
+	stderr = live
 	done := make(chan finished, len(nodes))
 	inflight := 0
 	apply := e.applyOneFn()
@@ -659,7 +704,7 @@ func (e *Engine) runDAG(ctx context.Context, stderr io.Writer, nodes []*node, ba
 		job.Name, job.Dir, job.Inline, job.EnvLines = nd.entry.Name, nd.entry.Dir, nd.entry.Inline, nd.entry.EnvLines
 		job.Wait = sched.wait(nodes, i)
 		job.Force, job.NonInteractive = sched.forceEnv, true
-		job.Private = nd.priv
+		job.Private, job.Live = nd.priv, live
 		buf := nd.buf
 		go func() {
 			rc := apply(ctx, job, buf, buf)
@@ -802,7 +847,7 @@ func (e *Engine) reap(stderr io.Writer, sched *schedule, nodes []*node, f finish
 	// would fail behind the broken dep). A failure no longer stops the
 	// world.
 	if jrc != 0 {
-		e.skipDependents(nodes, f.idx)
+		e.skipDependents(stderr, nodes, f.idx)
 	}
 }
 
@@ -832,8 +877,9 @@ func (s *schedule) wait(nodes []*node, i int) bool {
 // failed entry and adds every not-yet-accounted dependent to the skip set,
 // logging the cause (bash: bootstrap::_skip_dependents). The cause reported
 // is the ORIGINAL failed entry's name, propagated to the whole invalidated
-// subtree.
-func (e *Engine) skipDependents(nodes []*node, failed int) {
+// subtree. stderr is the stderr of the run (runDAG: the lockedWriter that
+// the jobs share).
+func (e *Engine) skipDependents(stderr io.Writer, nodes []*node, failed int) {
 	cause := nodes[failed].entry.Name
 	queue := []int{failed}
 	for head := 0; head < len(queue); head++ {
@@ -846,7 +892,7 @@ func (e *Engine) skipDependents(nodes []*node, failed int) {
 				continue
 			}
 			nodes[c].skipped = true
-			ui.WarnTo(e.stderr(), "bootstrap: skipping '%s' — a dependency failed (%s)", nodes[c].entry.Name, cause)
+			ui.WarnTo(stderr, "bootstrap: skipping '%s' — a dependency failed (%s)", nodes[c].entry.Name, cause)
 			queue = append(queue, c)
 		}
 	}
@@ -969,7 +1015,7 @@ func (e *Engine) resolveParked(ctx context.Context, s *schedule, nodes []*node, 
 			s.done++
 			if rc != 0 {
 				s.overallRC = 1
-				e.skipDependents(nodes, pi)
+				e.skipDependents(e.stderr(), nodes, pi)
 			} else {
 				fmt.Fprintf(e.stderr(), "\033[32m✓\033[0m %s \033[2m· recreated\033[0m\n", nd.entry.Name)
 			}
@@ -981,7 +1027,7 @@ func (e *Engine) resolveParked(ctx context.Context, s *schedule, nodes []*node, 
 			s.done++
 			s.overallRC = 1
 			ui.ErrorTo(e.stderr(), "bootstrap: %s needs recreate (immutable/terminating) — re-run with --force (or --force-recreate) to auto-recreate, or resolve by hand", nd.entry.Name)
-			e.skipDependents(nodes, pi)
+			e.skipDependents(e.stderr(), nodes, pi)
 		}
 	}
 }

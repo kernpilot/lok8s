@@ -1322,6 +1322,186 @@ if [[ -n "${PARITY_ND_COUNTER:-}" ]]; then
   echo x >> "${PARITY_ND_COUNTER}"
   printf -- '---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: %s-ca\n  namespace: kube-system\ndata:\n  ca.crt: Q0Et%s\n' "${name}" "$(wc -l < "${PARITY_ND_COUNTER}" | tr -d ' ')"
 fi
+# The Helm hooks of a chart, as khelm renders them: two hooks of an install
+# or an upgrade (one event in upper case and with spaces), a test Pod, a
+# pre-delete Job, a Namespace with an install event, an object with an
+# event that Helm does not know, and two hooks with a known and an unknown
+# event. PARITY_HOOKS_EXTRA adds one object that makes the plan refuse the
+# entry: list (a List with a hook on an item), dup (a second cilium-pre,
+# with the kind in lower case) or nonascii (a value with a no-break space);
+# or crbdup: an ordinary ClusterRoleBinding cilium-crb in the namespace a
+# and a hook ClusterRoleBinding cilium-crb in the namespace b (one object:
+# kubectl drops the namespace of a kind with no namespace). crb adds one
+# hook ClusterRoleBinding cilium-crb with the namespace a. For the server
+# dry run: dry adds the CRD of the kind Thing of example.com (served at
+# v1, not at v2), a Thing
+# cilium-thing, a Service cilium-hook-svc and a TLS Secret cilium-tls (no
+# hooks); anchor and alias add a hook ConfigMap cilium-alias whose name has
+# an anchor, or is an alias; bytes adds a hook Job cilium-bytes with an
+# octal mode (0755) and a YAML 1.1 bool (yes). keep adds, after the hooks,
+# a ConfigMap cilium-keep whose last block has the indicator |+ and three
+# line breaks, and then a test hook that lo leaves out: cilium-keep is the
+# last object of the diff input of a dry run. keeplast adds the test hook
+# first and cilium-keep last: cilium-keep is the last object of the render.
+# aliaskey adds a ConfigMap cilium-ak with the alias key *namespace: yq
+# reads its namespace as a, kubectl as kube-system.
+if [[ -n "${PARITY_HOOKS:-}" && "${name}" == cilium ]]; then
+  parity_crb() {  # <namespace> <annotations>
+    printf -- '---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: cilium-crb\n  namespace: %s\n%sroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: cilium\nsubjects:\n- kind: ServiceAccount\n  name: cilium\n  namespace: kube-system\n' "${1}" "${2}"
+  }
+  case "${PARITY_HOOKS_EXTRA:-}" in
+    crbdup) parity_crb a ''; parity_crb b $'  annotations:\n    helm.sh/hook: pre-install\n' ;;
+    crb) parity_crb a $'  annotations:\n    helm.sh/hook: pre-install\n' ;;
+    list) printf -- '---\napiVersion: v1\nkind: List\nitems:\n- apiVersion: batch/v1\n  kind: Job\n  metadata:\n    name: cilium-list-cleanup\n    namespace: kube-system\n    annotations:\n      helm.sh/hook: pre-delete\n' ;;
+    dup) printf -- '---\napiVersion: v1\nkind: configmap\nmetadata:\n  name: cilium-pre\n  namespace: kube-system\n' ;;
+    nonascii) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-nbsp\n  namespace: kube-system\n  annotations:\n    helm.sh/hook: "\\u00a0pre-delete\\u00a0"\n' ;;
+    dry) cat <<'DRY'
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: things.example.com
+spec:
+  group: example.com
+  names:
+    kind: Thing
+    plural: things
+  scope: Namespaced
+  versions:
+  - name: v1
+    served: true
+    storage: true
+  - name: v2
+    served: false
+    storage: false
+---
+apiVersion: example.com/v1
+kind: Thing
+metadata:
+  name: cilium-thing
+  namespace: kube-system
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cilium-hook-svc
+  namespace: kube-system
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cilium-tls
+  namespace: kube-system
+type: kubernetes.io/tls
+DRY
+      ;;
+    anchor) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: &n cilium-alias\n  namespace: kube-system\n  annotations:\n    helm.sh/hook: pre-install\ndata:\n  self: *n\n' ;;
+    alias) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels:\n    app: &n cilium-alias\n  name: *n\n  namespace: kube-system\n  annotations:\n    helm.sh/hook: pre-install\n' ;;
+    bytes) cat <<'BYTES'
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cilium-bytes
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: pre-install
+spec:
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: c
+        image: busybox
+        env:
+        - name: FLAG
+          value: yes
+      volumes:
+      - name: v
+        configMap:
+          name: cilium
+          defaultMode: 0755
+BYTES
+      ;;
+  esac
+  cat <<'HOOKS'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-pre
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: " Pre-Install ,pre-upgrade"
+    helm.sh/hook-delete-policy: hook-succeeded
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cilium-sa
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: post-upgrade
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cilium-test
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: test
+spec:
+  containers: []
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cilium-pre-delete
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: pre-delete
+spec: {}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cilium-ns
+  annotations:
+    helm.sh/hook: pre-install
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-old
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: crd-install
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cilium-mixed-delete
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: pre-delete,typo
+spec: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-mixed-install
+  namespace: kube-system
+  annotations:
+    helm.sh/hook: "pre-install, typo"
+HOOKS
+  parity_keep() { printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n'; }
+  parity_keep_test() { printf -- '---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: cilium-keep-test\n  namespace: kube-system\n  annotations:\n    helm.sh/hook: test\nspec:\n  containers: []\n'; }
+  case "${PARITY_HOOKS_EXTRA:-}" in
+    keep) parity_keep; parity_keep_test ;;
+    keeplast) parity_keep_test; parity_keep ;;
+    aliaskey) printf -- '---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cilium-ak\n  namespace: kube-system\n  labels: {key: &namespace generateName}\n  *namespace : a\nimmutable: true\n' ;;
+  esac
+fi
 SH
 parity::stub "${PROJ}" kubectl <<'SH'
 #!/usr/bin/env bash
@@ -1331,12 +1511,78 @@ parity::stub "${PROJ}" kubectl <<'SH'
 # managers answers PARITY_CSA_READ (the first read of a side) and
 # PARITY_CSA_AFTER (a later one), or nothing (no live object); with
 # PARITY_CSA_FAIL it fails as a forbidden read does. With PARITY_CSA_APPLY
-# an apply works (the real-run cases of the check).
+# an apply works (the real-run cases of the check). For the Helm hooks:
+# get --raw /api/v1 answers a core API with ConfigMap, Namespace, Pod and
+# ServiceAccount, another path answers NotFound, and each path fails with
+# PARITY_HOOK_API_FAIL. The read of the live copies answers
+# PARITY_HOOK_READ, or nothing; it fails with PARITY_HOOK_READ_FAIL, for a
+# missing CRD with PARITY_HOOK_READ_RACE, and with a webhook error after a
+# part of PARITY_HOOK_READ with PARITY_HOOK_READ_PARTIAL. A delete --raw must
+# have the args "-f -" and a DeleteOptions with the preconditions uid and
+# resourceVersion and the policy Background on stdin, else it exits 9. A
+# delete and the wait work only with PARITY_HOOK_DELETE; the delete fails
+# with PARITY_HOOK_DELETE_FAIL, with a precondition that fails (409) with
+# PARITY_HOOK_DELETE_CONFLICT (the delete of cilium-sa only with
+# PARITY_HOOK_DELETE_CONFLICT_SA), and answers NotFound (404) with
+# PARITY_HOOK_DELETE_NOTFOUND; the wait fails with PARITY_HOOK_WAIT_FAIL.
+# The apply of the entry (its stdin has cilium-pre) fails with
+# PARITY_HOOK_APPLY_FAIL. get --raw /apis/rbac.authorization.k8s.io/v1
+# answers the API of ClusterRoleBinding. A delete that the server did and
+# whose answer is lost fails with PARITY_HOOK_DELETE_LOST. get --raw
+# /apis/batch/v1 answers the API of Job. The server dry run before the
+# first delete (apply --server-side --force-conflicts --dry-run=server -f -,
+# the request of the apply): a dry run with the bytes of the last read of a
+# temporary name is the dry run of a new copy (copy-dry), else a dry run of
+# the other objects or of one of them (apply-dry). The read of a temporary
+# name (get -f - --ignore-not-found -o name) and a copy-dry must have one
+# object with a name that ends with -lodry on stdin, an apply-dry none,
+# else they exit 9. The read prints PARITY_HOOK_TMP_OUT, and fails with
+# PARITY_HOOK_TMP_FAIL. A copy-dry fails with PARITY_HOOK_COPY_FAIL (1: each
+# copy, else the copy <kind>/<name>). PARITY_HOOK_DRY_ERRS is a file of
+# lines "<kind>/<name><TAB><stderr>" (\n in <stderr> is a new line): an
+# apply-dry of one object prints the <stderr> of the object and fails; an
+# apply-dry of more than one object fails when one of them has a line, and
+# with PARITY_HOOK_BATCH_FAIL. Any other call exits 7.
+# With PARITY_STDIN_LOG, the stdin of the hook read, of each delete, of the
+# wait, of the read of a temporary name (tmp-get), of the dry runs
+# (copy-dry, apply-dry), of the diff and of the apply of the entry is
+# logged byte for byte (the calls of the hooks with their KUBERC, get --raw
+# with its path): both sides must send the same bytes.
 echo "kubectl $*" >> "${PARITY_KUBECTL_LOG}"
 # Only a `-f -` call carries a manifest: never read stdin otherwise (a stub
 # that always reads hangs on a terminal or an open pipe).
-manifest=""
-[[ " $* " != *" -f - "* ]] || manifest="$(cat)"
+manifest="" stdin_copy="" dry_kind=""
+if [[ " $* " == *" -f - "* ]]; then
+  stdin_copy="$(mktemp)"
+  trap 'rm -f "${stdin_copy}"' EXIT
+  cat > "${stdin_copy}"
+  manifest="$(cat "${stdin_copy}")"
+fi
+if [[ " $* " == *" apply --server-side --force-conflicts --dry-run=server -f - " ]]; then
+  dry_kind=apply-dry
+  if [[ -f "${PARITY_KUBECTL_LOG}.tmp" ]] && cmp -s "${PARITY_KUBECTL_LOG}.tmp" "${stdin_copy}"; then
+    dry_kind=copy-dry
+  fi
+  rm -f "${PARITY_KUBECTL_LOG}.tmp"
+fi
+if [[ -n "${stdin_copy}" && -n "${PARITY_STDIN_LOG:-}" ]]; then
+  stdin_head=""
+  case " $* " in
+    *" get -f - --ignore-not-found -o name ") stdin_head="tmp-get KUBERC=${KUBERC:-<unset>}" ;;
+    *" --dry-run=server -f - ") stdin_head="${dry_kind} KUBERC=${KUBERC:-<unset>}" ;;
+    *" -o go-template="*|*" delete --raw "*|*" wait --for=delete "*) stdin_head="${3:-} KUBERC=${KUBERC:-<unset>}" ;;
+    *" diff "*|*" apply --server-side --force-conflicts -f - ") stdin_head="${3:-}" ;;
+  esac
+  if [[ -n "${stdin_head}" ]]; then
+    printf '== %s\n' "${stdin_head}" >> "${PARITY_STDIN_LOG}"
+    cat "${stdin_copy}" >> "${PARITY_STDIN_LOG}"
+    printf '== end\n' >> "${PARITY_STDIN_LOG}"
+  fi
+fi
+# parity_objs: <kind>/<name> of each object on stdin, one on each line.
+parity_objs() { printf '%s\n' "${manifest}" | yq -N 'select(. != null) | .kind + "/" + .metadata.name' 2>/dev/null; }
+# parity_one_tmp: stdin has one object, with a temporary name.
+parity_one_tmp() { [[ "${1}" == */*-lodry && "${1}" != *$'\n'* ]]; }
 case " $* " in
   *" get -f - "*" --show-managed-fields "*)
     if [[ -n "${PARITY_CSA_FAIL:-}" ]]; then
@@ -1349,7 +1595,131 @@ case " $* " in
       cat "${PARITY_CSA_READ}"
     fi
     exit 0 ;;
+  *" get --raw "*)
+    [[ -z "${PARITY_STDIN_LOG:-}" ]] || printf '== api %s KUBERC=%s\n== end\n' "${5:-}" "${KUBERC:-<unset>}" >> "${PARITY_STDIN_LOG}"
+    if [[ -n "${PARITY_HOOK_API_FAIL:-}" ]]; then
+      echo "Error from server (ServiceUnavailable): HOOK-STDERR-CANARY" >&2
+      exit 1
+    fi
+    if [[ "${5:-}" == /api/v1 ]]; then
+      echo '{"kind":"APIResourceList","groupVersion":"v1","resources":[{"name":"configmaps","kind":"ConfigMap","namespaced":true},{"name":"namespaces","kind":"Namespace","namespaced":false},{"name":"pods","kind":"Pod","namespaced":true},{"name":"serviceaccounts","kind":"ServiceAccount","namespaced":true}]}'
+      exit 0
+    fi
+    if [[ "${5:-}" == /apis/rbac.authorization.k8s.io/v1 ]]; then
+      echo '{"kind":"APIResourceList","groupVersion":"rbac.authorization.k8s.io/v1","resources":[{"name":"clusterrolebindings","kind":"ClusterRoleBinding","namespaced":false}]}'
+      exit 0
+    fi
+    if [[ "${5:-}" == /apis/batch/v1 ]]; then
+      echo '{"kind":"APIResourceList","groupVersion":"batch/v1","resources":[{"name":"jobs","kind":"Job","namespaced":true}]}'
+      exit 0
+    fi
+    echo "Error from server (NotFound): the server could not find the requested resource" >&2
+    exit 1 ;;
+  *" get -f - --ignore-not-found -o go-template="*)
+    if [[ -n "${PARITY_HOOK_READ_PARTIAL:-}" ]]; then
+      head -n 1 "${PARITY_HOOK_READ}"
+      echo 'Error from server (InternalError): Internal error occurred: failed calling webhook "HOOK-STDERR-CANARY"' >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_READ_FAIL:-}" ]]; then
+      echo "Error from server (Forbidden): configmaps is forbidden: HOOK-STDERR-CANARY" >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_READ_RACE:-}" ]]; then
+      echo 'error: resource mapping not found for name: "x" namespace: "" from "STDIN": no matches for kind "X" in version "example.com/v1"' >&2
+      exit 1
+    fi
+    [[ -z "${PARITY_HOOK_READ:-}" ]] || cat "${PARITY_HOOK_READ}"
+    exit 0 ;;
+  *" delete --raw "*" -f - "*)
+    hook_del_re='^\{"kind":"DeleteOptions","apiVersion":"v1","preconditions":\{"uid":"[^"]+","resourceVersion":"[^"]+"\},"propagationPolicy":"Background"\}$'
+    if (( $# != 7 )) || [[ ! "${manifest}" =~ ${hook_del_re} ]]; then
+      echo "parity stub: a delete with no DeleteOptions with the preconditions on stdin" >&2
+      exit 9
+    fi
+    if [[ -n "${PARITY_HOOK_DELETE_FAIL:-}" ]]; then
+      echo "Error from server (Forbidden): HOOK-STDERR-CANARY" >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_DELETE_CONFLICT:-}" || ( -n "${PARITY_HOOK_DELETE_CONFLICT_SA:-}" && "${5:-}" == */serviceaccounts/cilium-sa ) ]]; then
+      echo 'Error from server (Conflict): Operation cannot be fulfilled on configmaps "cilium-pre": Precondition failed: UID in precondition: u-1, UID in object meta: HOOK-STDERR-CANARY' >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_DELETE_NOTFOUND:-}" ]]; then
+      echo 'Warning: HOOK-STDERR-CANARY' >&2
+      echo 'Error from server (NotFound): configmaps "cilium-pre" not found' >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_DELETE_LOST:-}" ]]; then
+      echo 'Unable to connect to the server: unexpected EOF HOOK-STDERR-CANARY' >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_DELETE:-}" ]]; then
+      echo '{"kind":"Status","apiVersion":"v1","status":"Success","details":{"name":"HOOK-STDOUT-CANARY"}}'
+      exit 0
+    fi ;;
+  *" wait --for=delete -f - "*)
+    if [[ -n "${PARITY_HOOK_WAIT_FAIL:-}" ]]; then
+      echo "error: timed out waiting for HOOK-STDERR-CANARY" >&2
+      exit 1
+    fi
+    [[ -z "${PARITY_HOOK_DELETE:-}" ]] || exit 0 ;;
+  *" get -f - --ignore-not-found -o name ")
+    objs="$(parity_objs)"
+    if (( $# != 8 )) || ! parity_one_tmp "${objs}"; then
+      echo "parity stub: a read of a temporary name with no object with a temporary name on stdin" >&2
+      exit 9
+    fi
+    cp "${stdin_copy}" "${PARITY_KUBECTL_LOG}.tmp"
+    if [[ -n "${PARITY_HOOK_TMP_FAIL:-}" ]]; then
+      echo "Error from server (Forbidden): HOOK-STDERR-CANARY" >&2
+      exit 1
+    fi
+    [[ -z "${PARITY_HOOK_TMP_OUT:-}" ]] || printf '%s\n' "${PARITY_HOOK_TMP_OUT}"
+    exit 0 ;;
+  *" apply --server-side --force-conflicts --dry-run=server -f - ")
+    objs="$(parity_objs)"
+    if [[ "${dry_kind}" == copy-dry ]]; then
+      if (( $# != 8 )) || ! parity_one_tmp "${objs}"; then
+        echo "parity stub: a dry run of a new copy with no object with a temporary name on stdin" >&2
+        exit 9
+      fi
+      if [[ -n "${PARITY_HOOK_COPY_FAIL:-}" && ( "${PARITY_HOOK_COPY_FAIL}" == 1 || "${PARITY_HOOK_COPY_FAIL}" == "${objs}" ) ]]; then
+        echo 'The Job "x" is invalid: spec.template.spec.restartPolicy: Unsupported value: "Always" HOOK-STDERR-CANARY' >&2
+        exit 1
+      fi
+      echo "${objs} serverside-applied (server dry run) HOOK-STDOUT-CANARY"
+      exit 0
+    fi
+    if (( $# != 8 )) || [[ -z "${objs}" || "${objs}" == *-lodry || "${objs}" == *-lodry$'\n'* ]]; then
+      echo "parity stub: a dry run of the other objects with no object or with a temporary name on stdin" >&2
+      exit 9
+    fi
+    dry_err="" dry_any=""
+    if [[ -n "${PARITY_HOOK_DRY_ERRS:-}" ]]; then
+      while IFS=$'\t' read -r dry_obj dry_msg; do
+        if grep -qxF -- "${dry_obj}" <<< "${objs}"; then
+          dry_any=1
+          [[ -n "${dry_err}" ]] || dry_err="${dry_msg}"
+        fi
+      done < "${PARITY_HOOK_DRY_ERRS}"
+    fi
+    if [[ "${objs}" == *$'\n'* ]]; then
+      if [[ -n "${dry_any}" || -n "${PARITY_HOOK_BATCH_FAIL:-}" ]]; then
+        echo "Error from server (BadRequest): the parity stub refuses the dry run of the other objects HOOK-STDERR-CANARY" >&2
+        exit 1
+      fi
+    elif [[ -n "${dry_err}" ]]; then
+      printf '%b\n' "${dry_err}" >&2
+      exit 1
+    fi
+    echo "configmap/cilium serverside-applied (server dry run) HOOK-STDOUT-CANARY"
+    exit 0 ;;
   *" apply "*)
+    if [[ -n "${PARITY_HOOK_APPLY_FAIL:-}" && "${manifest}" == *"name: cilium-pre"* ]]; then
+      echo "Error from server (Forbidden): the parity stub refuses the apply of the entry" >&2
+      exit 1
+    fi
     if [[ -n "${PARITY_CSA_APPLY:-}" ]]; then
       echo "configmap/cilium serverside-applied"
       exit 0
@@ -1485,8 +1855,8 @@ dry_expect_rc 2 provision --domain beta.cloud --bootstrap --dry-run
 # diff is unchanged; --skip-client-side-owned leaves the object out. A read
 # that fails is a warning, or under --skip-client-side-owned an error; lo
 # never prints its kubectl message.
-printf 'O\tv1\tConfigMap\tkube-system\tcilium\nM\tkubectl-client-side-apply\tUpdate\t\tv1\t{".":{},"f:team":{},"f:k\\u001bx":{}}\t{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{},"f:note":{}}\nM\tkubectl-client-side-apply\tUpdate\t\tv1beta1\t{"f:tier":{}}\t\nM\tevil\\\tUpdate\t\tv1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\nO\tv1\tList\t\t\n' > "${WORK}/csa.read"
-printf 'O\tv1\tConfigMap\tkube-system\tcilium\nM\tkubectl\tApply\t\tv1\t{"f:team":{}}\t\nO\tv1\tList\t\t\n' > "${WORK}/csa.after"
+printf 'O\tv1\tConfigMap\tkube-system\tcilium\tu-c\t1\nM\tkubectl-client-side-apply\tUpdate\t\tv1\t{".":{},"f:team":{},"f:k\\u001bx":{}}\t{".":{},"f:kubectl.kubernetes.io/last-applied-configuration":{},"f:note":{}}\nM\tkubectl-client-side-apply\tUpdate\t\tv1beta1\t{"f:tier":{}}\t\nM\tevil\\\tUpdate\t\tv1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\nO\tv1\tList\t\t\t\t\n' > "${WORK}/csa.read"
+printf 'O\tv1\tConfigMap\tkube-system\tcilium\tu-c\t2\nM\tkubectl\tApply\t\tv1\t{"f:team":{}}\t\nO\tv1\tList\t\t\t\t\n' > "${WORK}/csa.after"
 csa_pin() {  # <label> <file> <fixed text>: a line ends with the text
   # ENVIRON, not -v: awk -v reads backslash escapes in the value.
   if CSA_PIN_TEXT="${3}" awk 'BEGIN { t = ENVIRON["CSA_PIN_TEXT"] }
@@ -1551,6 +1921,648 @@ for side in bash go; do
   tls_absent "${side}: nothing is left to apply" "${WORK}/kubectl.${side}.log" " apply --server-side --force-conflicts -f -$"
 done
 PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read" dry_expect_rc 0 bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+
+# ── lo bootstrap: the Helm hooks ─────────────────────────────────────────────
+# The render of the cilium entry carries Helm hooks (PARITY_HOOKS, see the
+# stub kustomize). A dry run reads and deletes nothing for the hooks: it
+# diffs the render without the two hooks of an install or an upgrade and
+# without the hooks that lo leaves out (the test Pod, the pre-delete Job, the
+# three hooks with an event that Helm does not know), and counts them on the
+# line of the entry. It cannot see a live object without the annotation,
+# which the real run applies in place: the entry is "inconclusive (Helm hooks
+# not diffed)", rc 2. The real run reads the API of the two hooks
+# (get --raw /api/v1, once) after the check of the field managers, and
+# their live copies (KUBERC=off), deletes the copy that has the annotation
+# helm.sh/hook with the preconditions uid and resourceVersion of the read
+# (delete --raw), waits until it is gone, names the copy without it, and
+# applies the render without the hooks that lo leaves out. Before the first
+# delete, a server dry run with the request of the apply (apply
+# --server-side --force-conflicts --dry-run=server) checks the other objects
+# of the entry, and a new copy of each hook to delete under a temporary name
+# (the length of the name, the end is -lodry), after a read of that name
+# (get -f - --ignore-not-found -o name); when the dry run of the other
+# objects fails, each object gets a dry run alone and a verdict: a missing
+# CRD, a missing namespace or a webhook whose Service the entry creates is
+# excused (a [warn] line); a field that is immutable gives, with
+# LOK8S_FORCE_RECREATE, a dry run of a new copy too; each other error (a
+# terminating object, another webhook, an immutable field with no force)
+# fails the entry with a line that names the object. Before each delete a
+# line names the copy. A delete that finds the copy gone (404)
+# goes on. A Namespace hook is applied in place, with a [warn] line. Under
+# --skip-client-side-owned, lo deletes no copy of a hook that a client-side
+# writer owns, also of a ClusterRoleBinding with a namespace in the render
+# (kubectl drops it). Each step that fails fails the entry (rc 1), and lo
+# never prints the kubectl message: a read of the API, a read of the live
+# copies (also for a missing CRD, and a webhook error after a part of the
+# output), a live copy that lo did not ask for, a dry run, the read of a
+# temporary name, a name that lo cannot change alone (an anchor, an
+# alias), a delete, a precondition that fails, a wait, the apply. After a
+# delete, the failure names the copies that are gone, and a delete whose
+# answer is lost names the copy as one that can be gone; after the apply,
+# the copies that can be missing and the path of each; the counts come
+# only after the apply worked. The plan refuses a List next to a hook, two objects with
+# one identity (two ClusterRoleBindings with one name in two namespaces
+# too), and a value that is not ASCII, before any call of the hooks. With
+# --no-diff, the line of the entry is "rendered" alone. The stub kubectl
+# logs the stdin of the calls (PARITY_STDIN_LOG): both sides must send the
+# same bytes, also for the YAML of a new copy (an octal mode and a YAML 1.1
+# bool keep their text). A key that a map of the render holds two times is no case
+# here: both sides keep the last pair (Go: lastKeyWins, bash: yq), as
+# kubectl does (the unit tests TestPlanHooksKeyTwoTimes and the bats "a key
+# two times").
+printf 'H\tv1\tConfigMap\tkube-system\tcilium-pre\tu-1\t5\thook\nH\tv1\tServiceAccount\tkube-system\tcilium-sa\tu-2\t6\t\n' > "${WORK}/hook.read"
+printf 'H\tv1\tConfigMap\tkube-system\tcilium-pre\tu-1\t5\thook\nH\tv1\tNamespace\t\tcilium-ns\tu-3\t7\thook\n' > "${WORK}/hook.read.member"
+printf 'H\tv1\tConfigMap\tkube-system\tcilium-pre\tu-1\t5\thook\nH\tv1\tServiceAccount\tkube-system\tcilium-sa\tu-2\t6\thook\n' > "${WORK}/hook.read.two"
+printf 'H\tv1\tServiceAccount\tkube-system\tcilium-sa\tu-2\t6\thook\n' > "${WORK}/hook.read.sa"
+printf 'H\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\tcilium-crb\tu-9\t3\thook\n' > "${WORK}/hook.read.crb"
+printf 'O\trbac.authorization.k8s.io/v1\tClusterRoleBinding\t\tcilium-crb\tu-9\t3\nM\tkubectl-client-side-apply\tUpdate\t\trbac.authorization.k8s.io/v1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\nO\tv1\tConfigMap\tkube-system\tcilium-pre\tu-1\t5\nO\tv1\tList\t\t\t\t\n' > "${WORK}/csa.read.crb"
+printf 'O\tv1\tConfigMap\tkube-system\tcilium-pre\tu-1\t5\nM\tkubectl-client-side-apply\tUpdate\t\tv1\t\t{"f:kubectl.kubernetes.io/last-applied-configuration":{}}\nO\tv1\tServiceAccount\tkube-system\tcilium-sa\tu-2\t6\nO\tv1\tList\t\t\t\t\n' > "${WORK}/csa.read.hook"
+# Under --skip-client-side-owned, the delete of a copy needs the uid and the
+# resourceVersion of the read of the field managers: a copy that changed
+# after that read (race: rv 4, the read of the live copies gives 5), and a
+# copy that the read did not give (none).
+printf 'O\tv1\tConfigMap\tkube-system\tcilium-pre\tu-1\t4\nO\tv1\tServiceAccount\tkube-system\tcilium-sa\tu-2\t6\nO\tv1\tList\t\t\t\t\n' > "${WORK}/csa.read.race"
+printf 'O\tv1\tServiceAccount\tkube-system\tcilium-sa\tu-2\t6\nO\tv1\tList\t\t\t\t\n' > "${WORK}/csa.read.none"
+printf 'H\tv1\tConfigMap\tkube-system\tcilium-pre\tu-1\t5\thook\nH\tv1\tConfigMap\tkube-system\tcilium-alias\tu-8\t9\thook\n' > "${WORK}/hook.read.alias"
+printf 'H\tbatch/v1\tJob\tkube-system\tcilium-bytes\tu-7\t8\thook\n' > "${WORK}/hook.read.bytes"
+export PARITY_HOOKS=1 PARITY_STDIN_LOG="${WORK}/stdin.log"
+hook_pre() { dry_pre; rm -f "${WORK}/stdin.log" "${WORK}/kubectl.log.tmp"; }
+hook_post() {  # <impl>: dry_post, and the stdin log per side (normalized)
+  dry_post "${1}"
+  if [[ -f "${WORK}/stdin.log" ]]; then
+    sed -E "s|${PROJ}|PROJ|g" "${WORK}/stdin.log" > "${WORK}/stdin.${1}.log"
+    rm -f "${WORK}/stdin.log"
+  else
+    : > "${WORK}/stdin.${1}.log"
+  fi
+}
+hook_check() { PARITY_PRE_EACH=hook_pre PARITY_POST_EACH=hook_post check "$@"; }
+hook_expect_rc() { PARITY_PRE_EACH=hook_pre expect_rc "$@"; }
+hook_both() {  # <side>: stdout and stderr of the side in one file (a real run prints the lines of an entry on stdout)
+  cat "${WORK}/${1}.out" "${WORK}/${1}.err" > "${WORK}/${1}.both"
+}
+hook_block() {  # <side> <header>: the stdin of one call, from the stdin log of the side
+  HOOK_HEADER="${2}" awk 'BEGIN { h = ENVIRON["HOOK_HEADER"] }
+      $0 == h { on = 1; next }
+      on && $0 == "== end" { exit }
+      on' "${WORK}/stdin.${1}.log" > "${WORK}/block.${1}"
+}
+hook_block_is() {  # <side> <header> <label> <want>: the stdin of one call is <want>, byte for byte
+  hook_block "${1}" "${2}"
+  printf '%s' "${4}" > "${WORK}/block.want"
+  if cmp -s "${WORK}/block.want" "${WORK}/block.${1}"; then echo "ok: ${1}: ${3}"; else
+    fail "${1}: ${3}: the stdin is:"; sed 's/^/  /' "${WORK}/block.${1}" | head -10
+  fi
+}
+hook_order() {  # <side> <label> <regex>...: the first line of each regex comes in this order in the argv log
+  local side="${1}" label="${2}"; shift 2
+  if HOOK_RES="$(printf '%s\n' "$@")" awk 'BEGIN { n = split(ENVIRON["HOOK_RES"], re, "\n") }
+      { for (i = 1; i <= n; i++) if (!at[i] && $0 ~ re[i]) at[i] = NR }
+      END { for (i = 1; i <= n; i++) if (!at[i] || (i > 1 && at[i] <= at[i - 1])) exit 1 }' "${WORK}/kubectl.${side}.log"; then
+    echo "ok: ${side}: ${label}"
+  else
+    fail "${side}: ${label}"
+  fi
+}
+hook_kc='^kubectl --kubeconfig PROJ/\.kubeconfig/dryc\.yaml'
+hook_kept='[warn] bootstrap: cilium: Helm hook Namespace cilium-ns: lo does not delete an object of this kind, so it applies the hook in place'
+hook_gone_pre='[error] bootstrap: cilium: the live copies of the Helm hooks ConfigMap kube-system/cilium-pre are gone and lo did not create them again: run the entry again to create them'
+hook_missing_pre='[error] bootstrap: cilium: lo deleted the live copies of the Helm hooks ConfigMap kube-system/cilium-pre, and the apply that creates them again failed, so they can be missing: to check, read /api/v1/namespaces/kube-system/configmaps/cilium-pre with kubectl get --raw, and run the entry again to create them'
+hook_unknown='Helm does not know one of its events, so lo leaves the hook out, as Helm does'
+hook_entry_apply=' apply --server-side --force-conflicts -f -$'
+hook_delete=" delete --raw /api/v1/namespaces/kube-system/configmaps/cilium-pre -f -$"
+hook_wait=" wait --for=delete -f - --timeout=120s$"
+hook_dry_apply=' apply --server-side --force-conflicts --dry-run=server -f -$'
+hook_tmp_get=' get -f - --ignore-not-found -o name$'
+hook_live_pre='bootstrap: cilium: Helm hook ConfigMap kube-system/cilium-pre: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)'
+hook_maybe_pre='[error] bootstrap: cilium: the live copies of the Helm hooks ConfigMap kube-system/cilium-pre can be gone (lo cannot tell from the result of the delete), and lo did not create them again: run the entry again to create them'
+hook_no_msg='. lo does not show the kubectl message: it can quote a value of the manifest. To see it, run again with LO_SHOW_SENSITIVE_OUTPUT=1'
+hook_dry_no='lo deletes no live copy of a Helm hook and does not apply the entry'
+hook_dry_new_fail="[error] bootstrap: cilium: Helm hook ConfigMap kube-system/cilium-pre: the server dry run of a new copy failed (kubectl apply exited 1), so ${hook_dry_no}"
+hook_dry_alone_ok="[error] bootstrap: cilium: the server dry run of the other objects of the entry failed (kubectl apply exited 1), and the dry run of each object alone worked, so ${hook_dry_no}"
+hook_dry_excused='the server dry run found a missing CRD or namespace that the entry creates, or a webhook whose Service the entry creates: the apply waits for these, so lo goes on'
+hook_dry_replace='a field cannot change in place, and the apply recreates the object (--force-recreate): lo dry-runs a new copy under a temporary name'
+hook_blocks() {  # <side> <header>: the stdin of each call with the header, from the stdin log of the side
+  HOOK_HEADER="${2}" awk 'BEGIN { h = ENVIRON["HOOK_HEADER"] }
+      $0 == h { on = 1; next }
+      on && $0 == "== end" { on = 0; next }
+      on' "${WORK}/stdin.${1}.log" > "${WORK}/block.${1}"
+}
+hook_dry_before_delete() {  # <side>: each dry run comes before the first delete
+  if awk '/ --dry-run=server / { d = NR } / delete --raw / && !x { x = NR } END { exit !(d && x && d < x) }' "${WORK}/kubectl.${1}.log"; then
+    echo "ok: ${1}: each dry run comes before the first delete"
+  else
+    fail "${1}: a dry run after the first delete, or no dry run"
+  fi
+}
+hook_left_out='^  name: cilium-(test|pre-delete|old|mixed-delete|mixed-install)$'
+# The dry run.
+hook_check - bootstrap --domain dry.dev --dry-run --only cilium
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the dry run with Helm hooks" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the dry run with Helm hooks" || failures=$((failures + 1))
+hook_expect_rc 2 bootstrap --domain dry.dev --dry-run --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  tls_pin    "${side}: the dry run is inconclusive and counts the Helm hooks" "${WORK}/${side}.out" "^bootstrap dry-run: cilium: inconclusive \(Helm hooks not diffed\) \(Helm hooks: 2 re-created, 5 left out\)$"
+  csa_pin    "${side}: the dry run names the Namespace hook" "${WORK}/${side}.both" "${hook_kept}"
+  csa_pin    "${side}: the dry run names the unknown event" "${WORK}/${side}.both" "Helm hook ConfigMap kube-system/cilium-old: ${hook_unknown}"
+  csa_pin    "${side}: the dry run names an unknown event next to a delete event" "${WORK}/${side}.both" "Helm hook Job kube-system/cilium-mixed-delete: ${hook_unknown}"
+  csa_pin    "${side}: the dry run names an unknown event next to an install event" "${WORK}/${side}.both" "Helm hook ConfigMap kube-system/cilium-mixed-install: ${hook_unknown}"
+  tls_absent "${side}: the dry run reads no API of a hook" "${WORK}/kubectl.${side}.log" " get --raw "
+  tls_absent "${side}: the dry run reads no live copy" "${WORK}/kubectl.${side}.log" " -o go-template="
+  tls_absent "${side}: the dry run deletes nothing" "${WORK}/kubectl.${side}.log" " delete "
+  tls_absent "${side}: the dry run waits for no delete" "${WORK}/kubectl.${side}.log" " wait --for=delete "
+  hook_block "${side}" "== diff"
+  tls_pin    "${side}: the diff has the Namespace hook" "${WORK}/block.${side}" "^  name: cilium-ns$"
+  tls_absent "${side}: the diff has no hook that the real run creates again" "${WORK}/block.${side}" "^  name: cilium-(pre|sa)$"
+  tls_absent "${side}: the diff has no hook that lo leaves out" "${WORK}/block.${side}" "${hook_left_out}"
+done
+# The diff input keeps the final line breaks of its last object: the
+# ConfigMap cilium-keep ends with a block with the indicator |+ and three
+# line breaks, and lo leaves out the test hook after it.
+PARITY_HOOKS_EXTRA=keep hook_check - bootstrap --domain dry.dev --dry-run --only cilium
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the dry run with a last |+ block" || failures=$((failures + 1))
+for side in bash go; do
+  tls_pin "${side}: the dry run with a last |+ block counts the test hook" "${WORK}/${side}.out" "^bootstrap dry-run: cilium: inconclusive \(Helm hooks not diffed\) \(Helm hooks: 2 re-created, 6 left out\)$"
+  hook_block "${side}" "== diff"
+  if [[ "$(cat "${WORK}/block.${side}"; printf .)" == *$'  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n.' ]]; then
+    echo "ok: ${side}: the diff input keeps the final line breaks of the |+ block"
+  else
+    fail "${side}: the diff input lost the final line breaks of the |+ block"; tail -n 4 "${WORK}/block.${side}" | cat -A | sed 's/^/  /'
+  fi
+done
+# The diff input keeps the exact bytes at the end of the render: the
+# ConfigMap cilium-keep is the last object of the render, after the test
+# hook that lo leaves out.
+PARITY_HOOKS_EXTRA=keeplast hook_check - bootstrap --domain dry.dev --dry-run --only cilium
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the dry run with a |+ block at the end of the render" || failures=$((failures + 1))
+for side in bash go; do
+  tls_pin "${side}: the dry run with a |+ block at the end of the render counts the test hook" "${WORK}/${side}.out" "^bootstrap dry-run: cilium: inconclusive \(Helm hooks not diffed\) \(Helm hooks: 2 re-created, 6 left out\)$"
+  hook_block "${side}" "== diff"
+  if [[ "$(cat "${WORK}/block.${side}"; printf .)" == *$'  name: cilium-keep\n  namespace: kube-system\ndata:\n  k: |+\n    a\n\n\n.' ]]; then
+    echo "ok: ${side}: the diff input keeps the final line breaks at the end of the render"
+  else
+    fail "${side}: the diff input lost the final line breaks at the end of the render"; tail -n 4 "${WORK}/block.${side}" | cat -A | sed 's/^/  /'
+  fi
+done
+# --no-diff: the line of the entry is "rendered" alone, with no mark of the
+# hooks (a gate that renders each entry reads that word), and no kubectl.
+hook_check - bootstrap --domain dry.dev --dry-run --no-diff --only cilium
+hook_expect_rc 0 bootstrap --domain dry.dev --dry-run --no-diff --only cilium
+for side in bash go; do
+  tls_pin "${side}: --no-diff with Helm hooks prints rendered" "${WORK}/${side}.out" "^bootstrap dry-run: cilium: rendered$"
+  if [[ ! -s "${WORK}/kubectl.${side}.log" ]]; then echo "ok: ${side}: --no-diff with Helm hooks never reached kubectl"; else fail "${side}: --no-diff with Helm hooks reached kubectl"; fi
+done
+# The real run: a live hook copy and a live object without the annotation.
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the real run with Helm hooks" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with Helm hooks" || failures=$((failures + 1))
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: the real run counts the Helm hooks" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 2 re-created, 5 left out"
+  csa_pin    "${side}: the real run names the Namespace hook" "${WORK}/${side}.both" "${hook_kept}"
+  csa_pin    "${side}: the real run names the unknown event" "${WORK}/${side}.both" "Helm hook ConfigMap kube-system/cilium-old: ${hook_unknown}"
+  csa_pin    "${side}: the live object without the annotation stays" "${WORK}/${side}.both" '[warn] bootstrap: cilium: ServiceAccount kube-system/cilium-sa: the live object is not a Helm hook, so lo does not delete it before the apply'
+  tls_absent "${side}: no kubectl output" "${WORK}/${side}.both" "HOOK-STD(ERR|OUT)-CANARY"
+  tls_pin    "${side}: the read of the API of the hooks" "${WORK}/kubectl.${side}.log" "${hook_kc} get --raw /api/v1$"
+  if [[ "$(grep -c -- ' get --raw ' "${WORK}/kubectl.${side}.log")" == 1 ]]; then echo "ok: ${side}: one read of the API"; else
+    fail "${side}: the API is read more than once"
+  fi
+  tls_pin    "${side}: the read of the live copies" "${WORK}/kubectl.${side}.log" "${hook_kc}"' get -f - --ignore-not-found -o go-template=\{\{define "o"\}\}'
+  tls_pin    "${side}: the delete of the live copy" "${WORK}/kubectl.${side}.log" "${hook_kc}${hook_delete}"
+  tls_pin    "${side}: the wait" "${WORK}/kubectl.${side}.log" "${hook_kc}${hook_wait}"
+  hook_order "${side}" "the field managers, the API, the read, the dry runs, the delete, the wait, then the apply of the entry" \
+    " --show-managed-fields " " get --raw " " -o go-template=" "${hook_dry_apply}" "${hook_tmp_get}" "${hook_delete}" "${hook_wait}" "${hook_entry_apply}"
+  hook_dry_before_delete "${side}"
+  if [[ "$(grep -c -- ' --dry-run=server ' "${WORK}/kubectl.${side}.log")" == 2 ]]; then echo "ok: ${side}: one dry run of the other objects and one of the deleted hook"; else
+    fail "${side}: not two dry runs"
+  fi
+  csa_pin    "${side}: a line names the copy before the delete" "${WORK}/${side}.both" "${hook_live_pre}"
+  hook_block "${side}" "== apply-dry KUBERC=off"
+  tls_pin    "${side}: the dry run of the other objects has the hook that stays" "${WORK}/block.${side}" "^  name: cilium-sa$"
+  tls_pin    "${side}: the dry run of the other objects has the Namespace hook" "${WORK}/block.${side}" "^  name: cilium-ns$"
+  tls_absent "${side}: the dry run of the other objects has no hook to delete" "${WORK}/block.${side}" "^  name: cilium-pre$"
+  tls_absent "${side}: the dry run of the other objects leaves out the hooks that lo leaves out" "${WORK}/block.${side}" "${hook_left_out}"
+  hook_block "${side}" "== tmp-get KUBERC=off"
+  tls_pin    "${side}: the read of the temporary name has the name" "${WORK}/block.${side}" '^  name: "cili-lodry"$'
+  cp "${WORK}/block.${side}" "${WORK}/block.tmp.${side}"
+  hook_block "${side}" "== copy-dry KUBERC=off"
+  if cmp -s "${WORK}/block.tmp.${side}" "${WORK}/block.${side}"; then echo "ok: ${side}: the dry run of a new copy sends the bytes of the read of the temporary name"; else
+    fail "${side}: the dry run of a new copy and the read of the temporary name send other bytes"
+  fi
+  tls_pin    "${side}: the dry run of a new copy has the temporary name, with the length of the name" "${WORK}/block.${side}" '^  name: "cili-lodry"$'
+  tls_pin    "${side}: the dry run of a new copy is in the namespace of the hook" "${WORK}/block.${side}" '^  namespace: kube-system$'
+  tls_pin    "${side}: the dry run of a new copy keeps the annotations" "${WORK}/block.${side}" '^    helm\.sh/hook: " Pre-Install ,pre-upgrade"$'
+  if [[ "$(grep -c '^kind: ' "${WORK}/block.${side}")" == 1 ]]; then echo "ok: ${side}: the dry run of a new copy has one object"; else
+    fail "${side}: the dry run of a new copy is not one object:"; sed 's/^/  /' "${WORK}/block.${side}" | head -5
+  fi
+  tls_pin    "${side}: the read of the API runs with KUBERC=off" "${WORK}/stdin.${side}.log" "^== api /api/v1 KUBERC=off$"
+  hook_block "${side}" "== get KUBERC=off"
+  tls_pin    "${side}: the read gets the first hook" "${WORK}/block.${side}" "^  name: cilium-pre$"
+  tls_pin    "${side}: the read gets the second hook" "${WORK}/block.${side}" "^  name: cilium-sa$"
+  tls_absent "${side}: the read gets only these hooks" "${WORK}/block.${side}" "^  name: cilium(-ns|-old|-test|-pre-delete|-mixed-delete|-mixed-install)?$"
+  hook_block_is "${side}" "== delete KUBERC=off" "the delete has the preconditions of the read" \
+    '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"u-1","resourceVersion":"5"},"propagationPolicy":"Background"}'$'\n'
+  hook_block_is "${side}" "== wait KUBERC=off" "the wait gets the deleted copy only" \
+    '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cilium-pre","namespace":"kube-system"}}'$'\n'
+  hook_block "${side}" "== apply"
+  tls_pin    "${side}: the apply has the first hook that lo creates again" "${WORK}/block.${side}" "^  name: cilium-pre$"
+  tls_pin    "${side}: the apply has the second hook that lo creates again" "${WORK}/block.${side}" "^  name: cilium-sa$"
+  tls_pin    "${side}: the apply has the Namespace hook" "${WORK}/block.${side}" "^  name: cilium-ns$"
+  tls_absent "${side}: the apply leaves out the hooks that lo leaves out" "${WORK}/block.${side}" "${hook_left_out}"
+done
+# Two live hook copies: two deletes, then one wait for both. The stdin of
+# the wait has one JSON document on each line and no "---" line (kubectl
+# fails to parse a JSON stream with one).
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.two" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with two live hook copies" || failures=$((failures + 1))
+for side in bash go; do
+  hook_order "${side}" "two deletes, then the wait" "${hook_delete}" " delete --raw /api/v1/namespaces/kube-system/serviceaccounts/cilium-sa -f -$" "${hook_wait}" "${hook_entry_apply}"
+  hook_dry_before_delete "${side}"
+  if [[ "$(grep -c -- "${hook_tmp_get}" "${WORK}/kubectl.${side}.log")" == 2 && "$(grep -c -- "${hook_dry_apply}" "${WORK}/kubectl.${side}.log")" == 3 ]]; then
+    echo "ok: ${side}: a read of the temporary name and a dry run of a new copy for each of the two hooks"
+  else
+    fail "${side}: not two reads of a temporary name and three dry runs"
+  fi
+  hook_block_is "${side}" "== wait KUBERC=off" "the wait gets both deleted copies, one on each line" \
+    '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cilium-pre","namespace":"kube-system"}}'$'\n''{"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"cilium-sa","namespace":"kube-system"}}'$'\n'
+done
+# No live copy: no delete, no wait.
+PARITY_CSA_APPLY=1 hook_check - bootstrap --domain dry.dev --only cilium
+PARITY_CSA_APPLY=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  tls_absent "${side}: no live copy, no delete" "${WORK}/kubectl.${side}.log" " delete "
+  tls_absent "${side}: no live copy, no wait" "${WORK}/kubectl.${side}.log" " wait --for=delete "
+  tls_absent "${side}: no live copy, no dry run" "${WORK}/kubectl.${side}.log" " --dry-run=server "
+  tls_pin    "${side}: no live copy, the entry is applied" "${WORK}/kubectl.${side}.log" "${hook_entry_apply}"
+done
+# A delete that finds the copy gone (404) goes on: the wait gets the copy
+# too, and the entry is applied.
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_DELETE_NOTFOUND=1 hook_check - bootstrap --domain dry.dev --only cilium
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with a delete that finds the copy gone" || failures=$((failures + 1))
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_DELETE_NOTFOUND=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  hook_order "${side}" "a 404 at the delete, then the wait and the apply" "${hook_delete}" "${hook_wait}" "${hook_entry_apply}"
+  hook_block_is "${side}" "== wait KUBERC=off" "the wait gets the copy that was gone at the delete" \
+    '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cilium-pre","namespace":"kube-system"}}'$'\n'
+  csa_pin    "${side}: a 404 at the delete counts the hooks" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 2 re-created, 5 left out"
+  tls_absent "${side}: a 404 at the delete is no error" "${WORK}/${side}.both" "\[error\]|HOOK-STD(ERR|OUT)-CANARY"
+done
+# --skip-client-side-owned: the check of the field managers runs before the
+# first delete; lo deletes no copy of a hook that a client-side writer owns,
+# and leaves it out of the read of the live copies and of the apply.
+PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.hook" PARITY_HOOK_READ="${WORK}/hook.read.sa" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the real run with a client-side owned hook" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with a client-side owned hook" || failures=$((failures + 1))
+PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.hook" PARITY_HOOK_READ="${WORK}/hook.read.sa" PARITY_HOOK_DELETE=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: the owned hook is left out" "${WORK}/${side}.both" '[warn] bootstrap: cilium: ConfigMap kube-system/cilium-pre: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields'
+  csa_pin    "${side}: the owned hook is not counted as re-created" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 1 re-created, 5 left out"
+  tls_absent "${side}: no delete of the owned hook" "${WORK}/kubectl.${side}.log" "${hook_delete}"
+  tls_pin    "${side}: the delete of the other hook" "${WORK}/kubectl.${side}.log" " delete --raw /api/v1/namespaces/kube-system/serviceaccounts/cilium-sa -f -$"
+  hook_order "${side}" "the field managers before the API of the hooks" " --show-managed-fields " " get --raw "
+  hook_block "${side}" "== get KUBERC=off"
+  tls_absent "${side}: the read of the live copies has no owned hook" "${WORK}/block.${side}" "^  name: cilium-pre$"
+  tls_pin    "${side}: the read of the live copies has the other hook" "${WORK}/block.${side}" "^  name: cilium-sa$"
+  hook_block "${side}" "== apply"
+  tls_absent "${side}: the apply has no owned hook" "${WORK}/block.${side}" "^  name: cilium-pre$"
+  tls_pin    "${side}: the apply has the other hook" "${WORK}/block.${side}" "^  name: cilium-sa$"
+done
+# An apply that fails after the delete: the entry fails, names the copy that
+# can be missing (the apply can have created it again) and the path to read,
+# and prints no counts.
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_APPLY_FAIL=1 hook_check - bootstrap --domain dry.dev --only cilium
+PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_APPLY_FAIL=1 hook_expect_rc 1 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: an apply that fails names the copy that can be missing" "${WORK}/${side}.both" "${hook_missing_pre}"
+  tls_absent "${side}: an apply that fails does not say that the copy is gone" "${WORK}/${side}.both" " are gone and "
+  tls_absent "${side}: an apply that fails prints no counts" "${WORK}/${side}.both" " re-created, "
+done
+# hook_fails <label> <stderr line> <last call regex> <NAME=value...>: a step
+# of the hooks that fails fails the entry before its apply (rc 1), with no
+# kubectl message and no call after the step (the last call of the argv
+# log matches <last call regex>; empty: no check). The NAME=value pairs are
+# exported for the case only.
+hook_fails() {
+  local label="${1}" line="${2}" last="${3}" side kv; shift 3
+  for kv in "$@"; do export "${kv?}"; done
+  hook_check - bootstrap --domain dry.dev --only cilium
+  hook_expect_rc 1 bootstrap --domain dry.dev --only cilium
+  for kv in "$@"; do unset "${kv%%=*}"; done
+  for side in bash go; do
+    hook_both "${side}"
+    csa_pin    "${side}: ${label}: the entry fails" "${WORK}/${side}.both" "${line}"
+    tls_absent "${side}: ${label}: no kubectl message" "${WORK}/${side}.both" "HOOK-STD(ERR|OUT)-CANARY"
+    tls_absent "${side}: ${label}: no apply of the entry" "${WORK}/kubectl.${side}.log" "${hook_entry_apply}"
+    if [[ -n "${last}" ]] && ! tail -n 1 "${WORK}/kubectl.${side}.log" | grep -qE -- "${last}"; then
+      fail "${side}: ${label}: a call after the step:"; tail -n 3 "${WORK}/kubectl.${side}.log" | sed 's/^/  /'
+    else
+      echo "ok: ${side}: ${label}: no call after the step"
+    fi
+  done
+}
+hook_fails "a read of the API that fails" \
+  "[error] bootstrap: cilium: lo cannot read the API /api/v1 (kubectl get --raw exited 1), so it does not apply the entry" \
+  " get --raw /api/v1$" PARITY_CSA_APPLY=1 PARITY_HOOK_API_FAIL=1
+hook_read_fail="[error] bootstrap: cilium: lo cannot read the live copies of the Helm hooks (kubectl get exited 1), so it does not apply the entry"
+hook_fails "a read that fails" "${hook_read_fail}" " -o go-template=" PARITY_CSA_APPLY=1 PARITY_HOOK_READ_FAIL=1
+hook_fails "a read that fails for a missing CRD" "${hook_read_fail}" " -o go-template=" PARITY_CSA_APPLY=1 PARITY_HOOK_READ_RACE=1
+hook_fails "a webhook error after a part of the read" "${hook_read_fail}" " -o go-template=" \
+  PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_READ_PARTIAL=1 PARITY_HOOK_DELETE=1
+hook_fails "a live copy that lo did not ask for" \
+  "[error] bootstrap: cilium: the read gave Namespace cilium-ns, which lo did not ask for, so it does not apply the entry" \
+  " -o go-template=" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.member" PARITY_HOOK_DELETE=1
+hook_fails "a delete that fails" \
+  "[error] bootstrap: cilium: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry" \
+  "${hook_delete}" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE_FAIL=1
+hook_fails "a precondition that fails" \
+  "[error] bootstrap: cilium: ConfigMap kube-system/cilium-pre: the live copy changed after the read, so lo does not delete it and does not apply the entry" \
+  "${hook_delete}" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE_CONFLICT=1
+hook_fails "a wait that fails" \
+  "[error] bootstrap: cilium: lo cannot wait until the live copies of the Helm hooks are gone (kubectl wait exited 1), so it does not apply the entry" \
+  "${hook_wait}" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_WAIT_FAIL=1
+for side in bash go; do
+  csa_pin    "${side}: a wait that fails names the copy that is gone" "${WORK}/${side}.both" "${hook_gone_pre}"
+  tls_absent "${side}: a wait that fails prints no counts" "${WORK}/${side}.both" " re-created, "
+done
+hook_fails "a precondition that fails on the second copy" \
+  "[error] bootstrap: cilium: ServiceAccount kube-system/cilium-sa: the live copy changed after the read, so lo does not delete it and does not apply the entry" \
+  " delete --raw /api/v1/namespaces/kube-system/serviceaccounts/cilium-sa -f -$" \
+  PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.two" PARITY_HOOK_DELETE=1 PARITY_HOOK_DELETE_CONFLICT_SA=1
+for side in bash go; do
+  csa_pin    "${side}: a precondition that fails on the second copy names the first copy" "${WORK}/${side}.both" "${hook_gone_pre}"
+done
+# The server dry run before the first delete: a dry run that fails stops
+# the entry before any delete, and lo does not show the kubectl message.
+hook_fails "a dry run of a new copy that fails" "${hook_dry_new_fail}${hook_no_msg}" "${hook_dry_apply}" \
+  PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_COPY_FAIL=1
+for side in bash go; do
+  tls_absent "${side}: a dry run that fails sends no delete" "${WORK}/kubectl.${side}.log" " delete "
+  tls_absent "${side}: a dry run that fails names no copy to delete" "${WORK}/${side}.both" "lo deletes the live copy|are gone|can be gone"
+done
+hook_fails "a read of the temporary name that fails" \
+  "[error] bootstrap: cilium: Helm hook ConfigMap kube-system/cilium-pre: lo cannot read the temporary name cili-lodry of the dry run (kubectl get exited 1), so ${hook_dry_no}" \
+  "${hook_tmp_get}" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_TMP_FAIL=1
+hook_fails "a live object with the temporary name" \
+  "[error] bootstrap: cilium: Helm hook ConfigMap kube-system/cilium-pre: a live object has the temporary name cili-lodry of the dry run, so ${hook_dry_no}" \
+  "${hook_tmp_get}" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_TMP_OUT=configmap/cili-lodry
+hook_fails "a dry run of the other objects that fails when each object alone works" "${hook_dry_alone_ok}" "${hook_dry_apply}" \
+  PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_BATCH_FAIL=1
+# LO_SHOW_SENSITIVE_OUTPUT=1 shows the kubectl message of the dry run.
+LO_SHOW_SENSITIVE_OUTPUT=1 PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_COPY_FAIL=1 hook_check - bootstrap --domain dry.dev --only cilium
+LO_SHOW_SENSITIVE_OUTPUT=1 PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOK_COPY_FAIL=1 hook_expect_rc 1 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: LO_SHOW_SENSITIVE_OUTPUT=1 shows the message of the dry run" "${WORK}/${side}.both" 'spec.template.spec.restartPolicy: Unsupported value: "Always" HOOK-STDERR-CANARY'
+  csa_pin    "${side}: LO_SHOW_SENSITIVE_OUTPUT=1 keeps the line of the dry run" "${WORK}/${side}.both" "${hook_dry_new_fail}"
+  tls_absent "${side}: LO_SHOW_SENSITIVE_OUTPUT=1: no delete" "${WORK}/kubectl.${side}.log" " delete "
+done
+# The verdict of each object of a dry run of the other objects that fails
+# (PARITY_HOOKS_EXTRA=dry: the CRD of Thing, the Thing cilium-thing, the
+# Service cilium-hook-svc, the TLS Secret cilium-tls; the hook Namespace
+# cilium-ns). hook_dry_errs <case> (<kind>/<name> <stderr>)...: the file
+# PARITY_HOOK_DRY_ERRS of the case; a warning line with the canary comes
+# first in each <stderr> (the verdict skips it).
+hook_dry_errs() {
+  local f="${WORK}/dry.${1}"; shift
+  : > "${f}"
+  while (( $# >= 2 )); do printf '%s\t%s%s\n' "${1}" 'Warning: HOOK-STDERR-CANARY\n' "${2}" >> "${f}"; shift 2; done
+}
+hook_err_crd='error: resource mapping not found for name: "cilium-thing" namespace: "kube-system" from "STDIN": no matches for kind "Thing" in version "example.com/v1"\nensure CRDs are installed first'
+hook_err_crd_other='error: resource mapping not found for name: "cilium-thing" namespace: "kube-system" from "STDIN": no matches for kind "Thing" in version "other.example.com/v1"\nensure CRDs are installed first'
+hook_err_ns='Error from server (NotFound): namespaces "cilium-ns" not found'
+hook_err_ns_other='Error from server (NotFound): namespaces "other-ns" not found'
+hook_err_webhook='Error from server (InternalError): Internal error occurred: failed calling webhook "v.example.com": failed to call webhook: Post "https://cilium-hook-svc.kube-system.svc:443/validate?timeout=10s": dial tcp 10.0.0.1:443: connect: connection refused'
+hook_err_webhook_other='Error from server (InternalError): Internal error occurred: failed calling webhook "v.example.com": failed to call webhook: Post "https://other-svc.kube-system.svc:443/validate?timeout=10s": no endpoints available for service "other-svc"'
+hook_err_term='Error from server (Forbidden): unable to create new content in namespace kube-system because it is being terminated'
+hook_err_immutable='The Secret "cilium-tls" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable'
+hook_err_tls='The Secret "cilium-tls" is invalid: \n* type: Invalid value: "kubernetes.io/tls": field is immutable\n* data[tls.crt]: Required value\n* data[tls.key]: Required value'
+hook_err_crd_v2='error: resource mapping not found for name: "cilium-thing" namespace: "kube-system" from "STDIN": no matches for kind "Thing" in version "example.com/v2"\nensure CRDs are installed first'
+hook_err_sealed="The Secret \"cilium-tls\" is invalid: data: Forbidden: field is immutable when \`immutable\` is set"
+hook_err_vap="The secrets \"cilium-tls\" is invalid: : ValidatingAdmissionPolicy 'p' with binding 'b' denied request: field is immutable"
+hook_kmsg='HOOK-STD(ERR|OUT)-CANARY|resource mapping|namespaces "|failed calling webhook|being terminated|Invalid value|Required value'
+hook_dry_env=(PARITY_HOOKS_EXTRA=dry PARITY_CSA_APPLY=1 "PARITY_HOOK_READ=${WORK}/hook.read" PARITY_HOOK_DELETE=1)
+# hook_dry_case <rc> <case> [NAME=value...]: runs the entry with the dry
+# extra, the file of <case> and the NAME=value pairs (exported for the
+# case only); both sides send the same argv and stdin; the rc of the Go
+# side; no kubectl message reaches the output.
+hook_dry_case() {
+  local want="${1}" name="${2}" kv side; shift 2
+  for kv in "${hook_dry_env[@]}" "PARITY_HOOK_DRY_ERRS=${WORK}/dry.${name}" "$@"; do export "${kv?}"; done
+  hook_check - bootstrap --domain dry.dev --only cilium
+  parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the dry run case ${name} ${*}" || failures=$((failures + 1))
+  parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the dry run case ${name} ${*}" || failures=$((failures + 1))
+  hook_expect_rc "${want}" bootstrap --domain dry.dev --only cilium
+  for kv in "${hook_dry_env[@]}" PARITY_HOOK_DRY_ERRS=x "$@"; do unset "${kv%%=*}"; done
+  for side in bash go; do
+    hook_both "${side}"
+    tls_absent "${side}: dry run case ${name} ${*}: no kubectl message" "${WORK}/${side}.both" "${hook_kmsg}"
+  done
+}
+# Each cause excused: a missing kind whose CRD the entry holds, a missing
+# namespace that the entry creates, a webhook whose Service the entry
+# creates. A [warn] line names each object, and lo goes on.
+hook_dry_errs excused Thing/cilium-thing "${hook_err_crd}" ConfigMap/cilium "${hook_err_ns}" Secret/cilium-tls "${hook_err_webhook}"
+hook_dry_case 0 excused
+for side in bash go; do
+  csa_pin    "${side}: a missing kind whose CRD the entry holds is excused" "${WORK}/${side}.both" "[warn] bootstrap: cilium: Thing kube-system/cilium-thing: ${hook_dry_excused}"
+  csa_pin    "${side}: a missing namespace that the entry creates is excused" "${WORK}/${side}.both" "[warn] bootstrap: cilium: ConfigMap kube-system/cilium: ${hook_dry_excused}"
+  csa_pin    "${side}: a webhook whose Service the entry creates is excused" "${WORK}/${side}.both" "[warn] bootstrap: cilium: Secret kube-system/cilium-tls: ${hook_dry_excused}"
+  hook_order "${side}" "excused: the dry runs, the read of the temporary name, the delete, then the apply" "${hook_dry_apply}" "${hook_tmp_get}" "${hook_delete}" "${hook_wait}" "${hook_entry_apply}"
+  csa_pin    "${side}: excused: the counts" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 2 re-created, 5 left out"
+  hook_blocks "${side}" "== apply-dry KUBERC=off"
+  if (( $(grep -c '^kind: ' "${WORK}/block.${side}") > 7 )); then echo "ok: ${side}: excused: a dry run of each object alone"; else
+    fail "${side}: excused: no dry run of each object alone"
+  fi
+done
+# Excused, then the apply fails: the copy can be missing.
+hook_dry_case 1 excused PARITY_HOOK_APPLY_FAIL=1
+for side in bash go; do
+  csa_pin    "${side}: excused, then the apply fails: the copy can be missing" "${WORK}/${side}.both" "${hook_missing_pre}"
+  tls_absent "${side}: excused, then the apply fails: no counts" "${WORK}/${side}.both" " re-created, "
+done
+# Each other cause fails the entry before any delete, with a line that
+# names the object.
+hook_dry_fail() {  # <case> <line> [NAME=value...]: hook_dry_case 1, the line, no delete, no apply
+  local name="${1}" line="${2}" side; shift 2
+  hook_dry_case 1 "${name}" "$@"
+  for side in bash go; do
+    csa_pin    "${side}: dry run case ${name} ${*}: the entry fails" "${WORK}/${side}.both" "${line}"
+    tls_absent "${side}: dry run case ${name} ${*}: no delete" "${WORK}/kubectl.${side}.log" " delete "
+    tls_absent "${side}: dry run case ${name} ${*}: no apply of the entry" "${WORK}/kubectl.${side}.log" "${hook_entry_apply}"
+    tls_absent "${side}: dry run case ${name} ${*}: no line of a delete" "${WORK}/${side}.both" "lo deletes the live copy"
+  done
+}
+hook_dry_errs crd Thing/cilium-thing "${hook_err_crd_other}"
+hook_dry_fail crd "[error] bootstrap: cilium: Thing kube-system/cilium-thing: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}"
+# A version that the CRD in the entry does not serve.
+hook_dry_errs crdv2 Thing/cilium-thing "${hook_err_crd_v2}"
+hook_dry_fail crdv2 "[error] bootstrap: cilium: Thing kube-system/cilium-thing: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}"
+# An error in a form that the heal of the apply does not read (a resource
+# in lower case, as a ValidatingAdmissionPolicy writes it): failed, also
+# with force.
+hook_dry_errs vap Secret/cilium-tls "${hook_err_vap}"
+hook_dry_fail vap "[error] bootstrap: cilium: Secret kube-system/cilium-tls: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}" LOK8S_FORCE_RECREATE=1
+hook_dry_errs ns ConfigMap/cilium "${hook_err_ns_other}"
+hook_dry_fail ns "[error] bootstrap: cilium: ConfigMap kube-system/cilium: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}"
+hook_dry_errs webhook ConfigMap/cilium "${hook_err_ns}" Secret/cilium-tls "${hook_err_webhook_other}"
+hook_dry_fail webhook "[error] bootstrap: cilium: Secret kube-system/cilium-tls: the server dry run cannot call the webhook v.example.com, and the entry does not create its Service: wait until the webhook serves, then run the entry again; ${hook_dry_no}${hook_no_msg}"
+hook_dry_errs terminating Thing/cilium-thing "${hook_err_term}"
+hook_dry_fail terminating "[error] bootstrap: cilium: Thing kube-system/cilium-thing: the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${hook_dry_no}${hook_no_msg}"
+hook_dry_errs tls Secret/cilium-tls "${hook_err_tls}"
+hook_dry_fail tls "[error] bootstrap: cilium: Secret kube-system/cilium-tls: the server dry run failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}" LOK8S_FORCE_RECREATE=1
+# A field that is immutable, with no force: the line holds "field is
+# immutable", so the scheduler parks the entry; with no prompt it fails.
+hook_dry_errs immutable Secret/cilium-tls "${hook_err_immutable}"
+hook_dry_fail immutable "[error] bootstrap: cilium: Secret kube-system/cilium-tls: a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${hook_dry_no}${hook_no_msg}"
+# With force (LOK8S_FORCE_RECREATE): a dry run of a new copy of the Secret
+# too, under its temporary name, after the copy of the hook; then the
+# delete and the apply.
+hook_dry_case 0 immutable LOK8S_FORCE_RECREATE=1
+for side in bash go; do
+  csa_pin    "${side}: an immutable field with force: a [warn] line" "${WORK}/${side}.both" "[warn] bootstrap: cilium: Secret kube-system/cilium-tls: ${hook_dry_replace}"
+  if [[ "$(grep -c -- "${hook_tmp_get}" "${WORK}/kubectl.${side}.log")" == 2 ]]; then echo "ok: ${side}: an immutable field with force: two reads of a temporary name"; else
+    fail "${side}: an immutable field with force: not two reads of a temporary name"
+  fi
+  hook_blocks "${side}" "== copy-dry KUBERC=off"
+  tls_pin    "${side}: an immutable field with force: the dry run of a new copy of the Secret" "${WORK}/block.${side}" '^kind: Secret$'
+  tls_pin    "${side}: an immutable field with force: the new copy keeps the type" "${WORK}/block.${side}" '^type: kubernetes\.io/tls$'
+  hook_order "${side}" "an immutable field with force: the copy of the hook, the copy of the Secret, the delete" "${hook_tmp_get}" "${hook_delete}" "${hook_entry_apply}"
+  csa_pin    "${side}: an immutable field with force: the counts" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 2 re-created, 5 left out"
+done
+hook_dry_fail immutable "[error] bootstrap: cilium: Secret kube-system/cilium-tls: the server dry run of a new copy failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}" \
+  LOK8S_FORCE_RECREATE=1 PARITY_HOOK_COPY_FAIL=Secret/cili-lodry
+# The data of a sealed Secret (immutable: true): with no force, the line of
+# a field that is immutable; with force, a dry run of a new copy, as for
+# another immutable field.
+hook_dry_errs sealed Secret/cilium-tls "${hook_err_sealed}"
+hook_dry_fail sealed "[error] bootstrap: cilium: Secret kube-system/cilium-tls: a field is immutable (the server dry run), so only a recreate can change the object: run again with --force-recreate, or answer yes at the prompt; ${hook_dry_no}${hook_no_msg}"
+hook_dry_case 0 sealed LOK8S_FORCE_RECREATE=1
+for side in bash go; do
+  csa_pin    "${side}: a sealed Secret with force: a [warn] line" "${WORK}/${side}.both" "[warn] bootstrap: cilium: Secret kube-system/cilium-tls: ${hook_dry_replace}"
+  if [[ "$(grep -c -- "${hook_tmp_get}" "${WORK}/kubectl.${side}.log")" == 2 ]]; then echo "ok: ${side}: a sealed Secret with force: two reads of a temporary name"; else
+    fail "${side}: a sealed Secret with force: not two reads of a temporary name"
+  fi
+done
+# A name with an anchor, or a name that is an alias: lo cannot change the
+# name alone (another value can read it), so both refuse the entry with the
+# same line, before any delete.
+for hook_extra in anchor alias; do
+  hook_fails "a hook name with an ${hook_extra}" \
+    "[error] bootstrap: cilium: Helm hook ConfigMap kube-system/cilium-alias: lo cannot build the dry run of a new copy (metadata.name must be one plain string, with no anchor, alias, tag or merge key), so ${hook_dry_no}" \
+    "" PARITY_HOOKS_EXTRA="${hook_extra}" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.alias" PARITY_HOOK_DELETE=1
+  for side in bash go; do
+    tls_absent "${side}: a hook name with an ${hook_extra}: no delete" "${WORK}/kubectl.${side}.log" " delete "
+  done
+done
+# An object of the entry with an alias key (the ConfigMap cilium-ak): the
+# heal of the apply cannot know which object it is, so both refuse the
+# entry with the same line after the read of the live copies, before any
+# dry run, delete or replace.
+hook_fails "an object with an alias key" \
+  "[error] bootstrap: cilium: an object of the entry has a key that is an alias, a map or a list, so lo cannot know which object the heal of the apply recreates; ${hook_dry_no}" \
+  " -o go-template=" PARITY_HOOKS_EXTRA=aliaskey PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1
+for side in bash go; do
+  tls_absent "${side}: an object with an alias key: no dry run" "${WORK}/kubectl.${side}.log" " --dry-run=server "
+  tls_absent "${side}: an object with an alias key: no delete" "${WORK}/kubectl.${side}.log" " delete "
+  tls_absent "${side}: an object with an alias key: no replace" "${WORK}/kubectl.${side}.log" " replace "
+done
+# The bytes of a new copy: the YAML of the render with the temporary name,
+# an octal mode and a YAML 1.1 bool with their text (through JSON, 0755
+# would be 493 and yes would be true).
+PARITY_HOOKS_EXTRA=bytes PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.bytes" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the real run with a hook Job" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with a hook Job" || failures=$((failures + 1))
+PARITY_HOOKS_EXTRA=bytes PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.bytes" PARITY_HOOK_DELETE=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_block "${side}" "== copy-dry KUBERC=off"
+  tls_pin    "${side}: the new copy of the Job has the temporary name" "${WORK}/block.${side}" '^  name: "cilium-lodry"$'
+  tls_pin    "${side}: the new copy keeps the octal mode" "${WORK}/block.${side}" '^ +defaultMode: 0755$'
+  tls_pin    "${side}: the new copy keeps the YAML 1.1 bool" "${WORK}/block.${side}" '^ +value: yes$'
+  tls_pin    "${side}: the delete of the Job" "${WORK}/kubectl.${side}.log" "${hook_kc} delete --raw /apis/batch/v1/namespaces/kube-system/jobs/cilium-bytes -f -$"
+done
+# --skip-client-side-owned: the delete of a copy needs the uid and the
+# resourceVersion of the read of the field managers. A copy that changed
+# after that read, and a copy that the read did not give, stop the entry
+# before the dry run.
+for hook_a3 in "race|the live copy changed after the check of the field managers" "none|the check of the field managers did not read the live copy"; do
+  PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.${hook_a3%%|*}" PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+  parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the check of the field managers: ${hook_a3%%|*}" || failures=$((failures + 1))
+  PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.${hook_a3%%|*}" PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_expect_rc 1 bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+  for side in bash go; do
+    hook_both "${side}"
+    csa_pin    "${side}: ${hook_a3%%|*}: the entry fails" "${WORK}/${side}.both" "[error] bootstrap: cilium: ConfigMap kube-system/cilium-pre: ${hook_a3#*|}, so lo does not delete it and does not apply the entry"
+    tls_absent "${side}: ${hook_a3%%|*}: no dry run, no delete, no apply" "${WORK}/kubectl.${side}.log" " --dry-run=server | delete |${hook_entry_apply}"
+  done
+done
+# A delete whose answer is lost (the server can have deleted the copy):
+# the entry fails and names the copy as one that can be gone.
+hook_fails "a delete whose answer is lost" \
+  "[error] bootstrap: cilium: lo cannot delete the live copies of the Helm hooks (kubectl delete exited 1), so it does not apply the entry" \
+  "${hook_delete}" PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE_LOST=1
+for side in bash go; do
+  csa_pin    "${side}: a delete whose answer is lost names the copy that can be gone" "${WORK}/${side}.both" "${hook_maybe_pre}"
+  csa_pin    "${side}: a delete whose answer is lost: the line before the delete" "${WORK}/${side}.both" "${hook_live_pre}"
+  tls_absent "${side}: a delete whose answer is lost: no line of a copy that is gone" "${WORK}/${side}.both" " are gone and "
+done
+# The plan refuses the entry before any call of the hooks.
+for hook_extra in "list|the manifest holds a List and a Helm hook, so lo does not apply the entry" \
+  "dup|the manifest holds ConfigMap kube-system/cilium-pre two times, so lo does not apply the entry" \
+  "nonascii|Helm hook ConfigMap kube-system/cilium-nbsp: the value of helm.sh/hook holds a character that is not ASCII, so lo does not apply the entry" \
+  "crbdup|the manifest holds ClusterRoleBinding cilium-crb two times, so lo does not apply the entry"; do
+  hook_fails "the plan refuses ${hook_extra%%|*}" "[error] bootstrap: cilium: ${hook_extra#*|}" "" \
+    PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 PARITY_HOOKS_EXTRA="${hook_extra%%|*}"
+  for side in bash go; do
+    tls_absent "${side}: the plan refuses ${hook_extra%%|*}: no call of the hooks" "${WORK}/kubectl.${side}.log" " get --raw | -o go-template=| delete | wait --for=delete "
+  done
+done
+# A ClusterRoleBinding with a namespace in the render: kubectl drops the
+# namespace. Two of them with one name in two namespaces are one object: the
+# plan refuses them under --skip-client-side-owned too, before any call. A
+# hook ClusterRoleBinding with a namespace: its delete has no namespace in
+# its path. Under --skip-client-side-owned, the field managers of its live
+# copy (no namespace) match it: lo leaves it out and does not delete it.
+PARITY_HOOKS_EXTRA=crbdup PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.crb" PARITY_HOOK_READ="${WORK}/hook.read.crb" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+PARITY_HOOKS_EXTRA=crbdup PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.crb" PARITY_HOOK_READ="${WORK}/hook.read.crb" PARITY_HOOK_DELETE=1 hook_expect_rc 1 bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: the plan refuses two ClusterRoleBindings with one name under --skip-client-side-owned" "${WORK}/${side}.both" "[error] bootstrap: cilium: the manifest holds ClusterRoleBinding cilium-crb two times, so lo does not apply the entry"
+  tls_absent "${side}: two ClusterRoleBindings with one name: no call of the hooks" "${WORK}/kubectl.${side}.log" " get --raw | -o go-template=| --dry-run=server | delete | wait --for=delete "
+done
+PARITY_HOOKS_EXTRA=crb PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.crb" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the real run with a hook ClusterRoleBinding" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with a hook ClusterRoleBinding" || failures=$((failures + 1))
+PARITY_HOOKS_EXTRA=crb PARITY_CSA_APPLY=1 PARITY_HOOK_READ="${WORK}/hook.read.crb" PARITY_HOOK_DELETE=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium
+for side in bash go; do
+  hook_both "${side}"
+  tls_pin    "${side}: the read of the API of a ClusterRoleBinding" "${WORK}/kubectl.${side}.log" "${hook_kc} get --raw /apis/rbac\.authorization\.k8s\.io/v1$"
+  tls_pin    "${side}: the delete of a ClusterRoleBinding has no namespace" "${WORK}/kubectl.${side}.log" "${hook_kc} delete --raw /apis/rbac\.authorization\.k8s\.io/v1/clusterrolebindings/cilium-crb -f -$"
+  hook_dry_before_delete "${side}"
+  csa_pin    "${side}: a line names the ClusterRoleBinding before the delete" "${WORK}/${side}.both" "bootstrap: cilium: Helm hook ClusterRoleBinding cilium-crb: lo deletes the live copy, so that the apply creates it again (when the run stops before the apply, run the entry again)"
+  csa_pin    "${side}: the counts with a hook ClusterRoleBinding" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 3 re-created, 5 left out"
+  hook_blocks "${side}" "== copy-dry KUBERC=off"
+  tls_pin    "${side}: the dry run of a new ClusterRoleBinding has the temporary name" "${WORK}/block.${side}" '^  name: "cili-lodry"$'
+  tls_pin    "${side}: the dry run of a new ClusterRoleBinding keeps its kind" "${WORK}/block.${side}" '^kind: ClusterRoleBinding$'
+done
+PARITY_HOOKS_EXTRA=crb PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.crb" PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_check - bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+parity::state_same "${WORK}/kubectl.bash.log" "${WORK}/kubectl.go.log" "kubectl argv of the real run with a client-side owned hook ClusterRoleBinding" || failures=$((failures + 1))
+parity::state_same "${WORK}/stdin.bash.log" "${WORK}/stdin.go.log" "kubectl stdin of the real run with a client-side owned hook ClusterRoleBinding" || failures=$((failures + 1))
+PARITY_HOOKS_EXTRA=crb PARITY_CSA_APPLY=1 PARITY_CSA_READ="${WORK}/csa.read.crb" PARITY_HOOK_READ="${WORK}/hook.read" PARITY_HOOK_DELETE=1 hook_expect_rc 0 bootstrap --domain dry.dev --only cilium --skip-client-side-owned
+for side in bash go; do
+  hook_both "${side}"
+  csa_pin    "${side}: the owned ClusterRoleBinding with a namespace in the render is left out" "${WORK}/${side}.both" '[warn] bootstrap: cilium: ClusterRoleBinding cilium-crb: left out of the apply (--skip-client-side-owned): a client-side writer (kubectl-client-side-apply) owns fields'
+  csa_pin    "${side}: the owned ClusterRoleBinding is not counted as re-created" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 2 re-created, 5 left out"
+  tls_absent "${side}: no read of the API and no delete of the owned ClusterRoleBinding" "${WORK}/kubectl.${side}.log" "rbac\.authorization\.k8s\.io"
+  hook_block "${side}" "== get KUBERC=off"
+  tls_absent "${side}: the read of the live copies has no owned ClusterRoleBinding" "${WORK}/block.${side}" "^  name: cilium-crb$"
+  hook_block "${side}" "== apply"
+  tls_absent "${side}: the apply has no owned ClusterRoleBinding" "${WORK}/block.${side}" "^  name: cilium-crb$"
+done
+unset PARITY_HOOKS PARITY_STDIN_LOG
 
 # ── Review round 3: the in-place dry run ─────────────────────────────────────
 # A dry run renders IN PLACE, exactly as a real run does. The project now
@@ -2362,5 +3374,401 @@ done
 rm -rf "${PROJ}/clusters/kept.cloud"
 rm -f "${PROJ}/.bin/hcloud"
 unset PARITY_HCLOUD_LOG PARITY_HCLOUD_MARK HCLOUD_CONFIG
+
+# ── lo bootstrap and lo build: the check of the submodules ──────────────────
+# A project of its own (SUBP): a real git checkout with one submodule,
+# vendor/lib (a local repository, SUBSRC), and two domains: sub.cloud
+# (KubeOne) with the spec.bootstrap entries ./targets/app (its
+# kustomization reads vendor/lib) and ./targets/other (it reads no
+# submodule), and sub.dev (Lo, a kind cluster) with ./targets/app. A render
+# reads the working tree of a submodule. So when any submodule of the
+# project is not at the commit that the project pins, or has changes, lo
+# bootstrap stops before the render: rc 1, and rc 2 in a dry run (never 0,
+# never the rc 1 of "differs"). The check does not ask which submodules an
+# entry reads: --only other stops too. --allow-unpinned-submodules and a
+# kind cluster only warn, and lo build warns on one line for the whole
+# project. A file of the project itself never counts: lok8s.yaml (the
+# switch of this harness) changes on every run, and .lok8s, .bin and
+# .kubeconfig are not tracked. The projects of the other sections are not
+# in a git checkout: they get no git call, and a run of lo bootstrap or lo
+# provision on a cluster that is not a kind cluster gets one [warn] line.
+# The git of the host runs with an empty global configuration. kubectl is
+# never reached: a refusal stops before it, and the other cases are dry
+# runs with --no-diff.
+parity::require_tools git
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
+SUBP="${WORK}/subp" SUBSRC="${WORK}/sub-src" SUBWT="${WORK}/sub-wt"
+export GIT_CONFIG_GLOBAL="${WORK}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME="lo parity" GIT_AUTHOR_EMAIL=parity@example.com
+export GIT_COMMITTER_NAME="lo parity" GIT_COMMITTER_EMAIL=parity@example.com
+: > "${GIT_CONFIG_GLOBAL}"
+sub_git() {  # <git argv>: a git of the setup; its output goes to a log
+  git "$@" >> "${WORK}/sub-git.log" 2>&1 || fail "setup: git $*"
+}
+sub_check() { PARITY_DIR_GO="${SUBP}" PARITY_DIR_BASH="${SUBP}" check - "$@"; }
+sub_rc() { PARITY_DIR="${SUBP}" expect_rc "$@"; }
+sub_wt_check() { PARITY_DIR_GO="${SUBWT}" PARITY_DIR_BASH="${SUBWT}" check - "$@"; }
+sub_wt_rc() { PARITY_DIR="${SUBWT}" expect_rc "$@"; }
+sub_pin() {  # <label> <out|err> <regex>: a line of the last pair, on each side
+  local side
+  for side in bash go; do tls_pin "${side}: ${1}" "${WORK}/${side}.${2}" "${3}"; done
+}
+sub_absent() {  # <label> <out|err> <regex>: no such line, on each side
+  local side
+  for side in bash go; do tls_absent "${side}: ${1}" "${WORK}/${side}.${2}" "${3}"; done
+}
+# lo build writes clusters/sub.dev/artifacts.yaml, and prints its "rendered"
+# line only when the file changes. Each side starts without the file, so
+# that each one prints the line.
+sub_build_pre() { rm -f "${SUBP}/clusters/sub.dev/artifacts.yaml"; }
+sub_build_check() { PARITY_PRE_EACH=sub_build_pre sub_check "$@"; }
+
+mkdir -p "${SUBSRC}"
+printf 'resources: []\n' > "${SUBSRC}/kustomization.yaml"
+sub_git -C "${SUBSRC}" init -q -b main
+sub_git -C "${SUBSRC}" add .
+sub_git -C "${SUBSRC}" commit -q -m lib
+parity::new_project "${SUBP}"
+parity::own_bin "${SUBP}"
+parity::stub "${SUBP}" kustomize <<'SH'
+#!/usr/bin/env bash
+# Parity stub kustomize: one ConfigMap named after the rendered directory.
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n' "$(basename "${@: -1}")"
+SH
+parity::stub "${SUBP}" kind <<'SH'
+#!/usr/bin/env bash
+# Parity stub: no kind cluster exists, and nothing is created or deleted.
+exit 0
+SH
+parity::stub "${SUBP}" docker <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a docker that owns nothing (each inspect fails).
+case "${1:-} ${2:-}" in
+  "network inspect"|"inspect "*) exit 1 ;;
+esac
+exit 0
+SH
+for tool in kubectl tilt kubeone helm hcloud; do parity::stub_refuse "${SUBP}" "${tool}"; done
+mkdir -p "${SUBP}/clusters/sub.cloud/targets/app" "${SUBP}/clusters/sub.cloud/targets/other" \
+  "${SUBP}/clusters/sub.dev/targets/app" "${SUBP}/.kubeconfig"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ./targets/app\n    - ./targets/other\n' \
+  > "${SUBP}/clusters/sub.cloud/cluster.lok8s.yaml"
+printf 'resources: []\n' > "${SUBP}/clusters/sub.cloud/targets/other/kustomization.yaml"
+printf 'kind: Lo\nmetadata:\n  name: subd\nspec:\n  runtime: kind\n  network:\n    name: subnet\n    cidr: 10.99.47.0/24\n  registries:\n    tls: false\n  bootstrap:\n    - ./targets/app\n' \
+  > "${SUBP}/clusters/sub.dev/cluster.lok8s.yaml"
+for d in sub.cloud sub.dev; do
+  printf 'resources:\n  - ../../../../vendor/lib\n' > "${SUBP}/clusters/${d}/targets/app/kustomization.yaml"
+  printf 'resources: []\n' > "${SUBP}/clusters/${d}/kustomization.yaml"
+done
+printf 'notes\n' > "${SUBP}/README.md"
+: > "${SUBP}/.kubeconfig/subc.yaml"
+: > "${SUBP}/.kubeconfig/subd.yaml"
+sub_git -C "${SUBP}" init -q -b main
+sub_git -C "${SUBP}" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}" add README.md clusters .gitmodules vendor/lib
+sub_git -C "${SUBP}" commit -q -m project
+
+# The submodule at its pin; a changed file and an untracked file of the
+# project: no line, and the dry run renders (rc 0).
+printf 'changed\n' >> "${SUBP}/README.md"
+mkdir -p "${SUBP}/scratch"
+printf 'new\n' > "${SUBP}/scratch/new.txt"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a file of the project names no submodule" err "submodule"
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+
+# A linked domain folder: clusters/link.cloud is a link to a folder outside
+# the project (SUBQ/domains/link.cloud), and the entry is ../app. kustomize
+# cleans a path lexically before it resolves links, so the entry is
+# clusters/app (the folder next to the link), not SUBQ/domains/app (the
+# folder next to the target). Both folders exist. clusters/app is a checkout
+# of its own (not tracked by the project) with a moved submodule: both
+# implementations stop and name its top.
+SUBQ="${WORK}/sub-q"
+mkdir -p "${SUBQ}/domains/link.cloud" "${SUBQ}/domains/app" "${SUBP}/clusters/app"
+printf 'resources: []\n' > "${SUBQ}/domains/app/kustomization.yaml"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ../app\n' \
+  > "${SUBQ}/domains/link.cloud/cluster.lok8s.yaml"
+ln -s "${SUBQ}/domains/link.cloud" "${SUBP}/clusters/link.cloud"
+printf 'resources: []\n' > "${SUBP}/clusters/app/kustomization.yaml"
+sub_git -C "${SUBP}/clusters/app" init -q -b main
+sub_git -C "${SUBP}/clusters/app" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}/clusters/app" add kustomization.yaml .gitmodules vendor/lib
+sub_git -C "${SUBP}/clusters/app" commit -q -m app
+sub_git -C "${SUBP}/clusters/app/vendor/lib" commit -q --allow-empty -m moved
+sub_check bootstrap --domain link.cloud
+sub_pin "an entry up from a linked domain folder names the submodule next to the link" err '^\[error\] bootstrap: submodule clusters/app/vendor/lib: not at the pinned commit$'
+sub_pin "an entry up from a linked domain folder names the top next to the link" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ/clusters/app'\'' submodule update --init --recursive$'
+sub_rc 1 bootstrap --domain link.cloud
+rm -rf "${SUBP}/clusters/app" "${SUBP}/clusters/link.cloud" "${SUBQ}"
+
+# A value file as the system opens it: lo joins the folder of the domain and
+# a valueFiles path as text, and the system resolves the link vlink before
+# the "..". So ./vlink/../v.yaml is clusters/vals/vendor/v.yaml (in the
+# folder above the target of the link), not clusters/val.cloud/v.yaml (the
+# path with the ".." cleaned first). Both files exist. clusters/vals is a
+# checkout of its own (not tracked by the project) with a moved submodule:
+# both implementations stop and name its top.
+mkdir -p "${SUBP}/clusters/val.cloud/targets/vals" "${SUBP}/clusters/vals/vendor"
+printf 'kind: KubeOne\nmetadata:\n  name: subc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - ./targets/vals:\n        valueFiles:\n          - ./vlink/../v.yaml\n' \
+  > "${SUBP}/clusters/val.cloud/cluster.lok8s.yaml"
+printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: vals\n' \
+  > "${SUBP}/clusters/val.cloud/targets/vals/chart.yaml"
+printf 'a: 1\n' > "${SUBP}/clusters/val.cloud/v.yaml"
+printf 'a: 1\n' > "${SUBP}/clusters/vals/vendor/v.yaml"
+sub_git -C "${SUBP}/clusters/vals" init -q -b main
+sub_git -C "${SUBP}/clusters/vals" -c protocol.file.allow=always submodule add -q "${SUBSRC}" vendor/lib
+sub_git -C "${SUBP}/clusters/vals" add .gitmodules vendor/lib vendor/v.yaml
+sub_git -C "${SUBP}/clusters/vals" commit -q -m vals
+sub_git -C "${SUBP}/clusters/vals/vendor/lib" commit -q --allow-empty -m moved
+ln -s "${SUBP}/clusters/vals/vendor/lib" "${SUBP}/clusters/val.cloud/vlink"
+sub_check bootstrap --domain val.cloud
+sub_pin "a value file names the submodule of the checkout that the system opens" err '^\[error\] bootstrap: submodule clusters/vals/vendor/lib: not at the pinned commit$'
+sub_pin "a value file names the top of the checkout that the system opens" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ/clusters/vals'\'' submodule update --init --recursive$'
+sub_rc 1 bootstrap --domain val.cloud
+rm -rf "${SUBP}/clusters/vals" "${SUBP}/clusters/val.cloud"
+
+# A gitlink marked assume-unchanged or skip-worktree: git status skips the
+# submodule, so it is off also at its pin.
+for flag in assume-unchanged skip-worktree; do
+  sub_git -C "${SUBP}" update-index "--${flag}" vendor/lib
+  sub_check bootstrap --domain sub.cloud
+  sub_pin "a ${flag} gitlink is named" err '^\[error\] bootstrap: submodule vendor/lib: a gitlink that git status skips \(assume-unchanged or skip-worktree\)$'
+  sub_rc 1 bootstrap --domain sub.cloud
+  sub_git -C "${SUBP}" update-index "--no-${flag}" vendor/lib
+done
+
+# An untracked file that core.excludesFile of the global configuration
+# leaves out: the check reads the .gitignore files only.
+printf '*.yaml\n' > "${WORK}/sub-excludes"
+printf '[core]\n\texcludesFile = %s\n' "${WORK}/sub-excludes" > "${GIT_CONFIG_GLOBAL}"
+printf 'new\n' > "${SUBP}/vendor/lib/hidden.yaml"
+[[ -z "$(git -C "${SUBP}/vendor/lib" status --porcelain)" ]] || fail "setup: the global excludes file is not in force"
+sub_check bootstrap --domain sub.cloud
+sub_pin "an untracked file that a global excludes file hides is named" err '^\[error\] bootstrap: submodule vendor/lib: untracked files$'
+sub_rc 1 bootstrap --domain sub.cloud
+rm -f "${SUBP}/vendor/lib/hidden.yaml"
+: > "${GIT_CONFIG_GLOBAL}"
+
+# A project with no .git entry (the .git of SUBP moved away for the case)
+# has no pins. First, the gitfile of vendor/lib still points into the moved
+# .git. The check reads the checkout of each path that an entry reads, git
+# cannot read this one, and lo stops before the render. When that gitfile is
+# moved away too, no git runs, and a cluster that is not a kind cluster gets
+# one [warn] line, also with the second check before the apply.
+mv "${SUBP}/.git" "${WORK}/subp-git"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "a submodule whose gitfile points to no repository stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\'': .*\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+mv "${SUBP}/vendor/lib/.git" "${WORK}/subp-lib-git"
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "a project outside a git checkout warns" err '^\[warn\] bootstrap: the project is not in a git checkout, so lo has no submodule pins to check$'
+for side in bash go; do
+  [[ "$(grep -c 'not in a git checkout' "${WORK}/${side}.err")" == 1 ]] \
+    || fail "${side}: the warning of a project outside a git checkout is not printed exactly once"
+done
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_absent "a kind cluster outside a git checkout gets no line" err 'git checkout'
+mv "${WORK}/subp-lib-git" "${SUBP}/vendor/lib/.git"
+mv "${WORK}/subp-git" "${SUBP}/.git"
+
+# A commit in the submodule.
+sub_git -C "${SUBP}/vendor/lib" commit -q --allow-empty -m moved
+sub_check bootstrap --domain sub.cloud
+sub_pin "the real run names the submodule" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_pin "the real run names the command for the top of the checkout" err '^\[error\] bootstrap: to check out the pinned commits, run: git -C '\''PROJ'\'' submodule update --init --recursive$'
+sub_pin "the real run stops before the render" err '^\[error\] bootstrap: 1 submodule\(s\) of the project are not at the commit that the project pins, or have changes, so lo stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only other
+sub_pin "--only an entry that reads no submodule still names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff --only other
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --only app
+sub_pin "--only an entry that reads the submodule names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff --only app
+sub_check provision --domain sub.cloud --bootstrap --dry-run --no-diff --only other
+sub_pin "provision --only an entry that reads no submodule still names it" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_rc 2 provision --domain sub.cloud --bootstrap --dry-run --no-diff --only other
+sub_check bootstrap --domain sub.cloud --dry-run
+sub_absent "a refused dry run reports no entry" out '^bootstrap dry-run:'
+sub_rc 2 bootstrap --domain sub.cloud --dry-run
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_check provision --domain sub.cloud --bootstrap --dry-run
+sub_rc 2 provision --domain sub.cloud --bootstrap --dry-run
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_pin "the flag warns" err '^\[warn\] bootstrap: lo renders these submodules as they are on disk \(--allow-unpinned-submodules\)$'
+sub_absent "the flag prints no error" err '^\[error\]'
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_check provision --domain sub.cloud --bootstrap --dry-run --no-diff --allow-unpinned-submodules
+sub_rc 0 provision --domain sub.cloud --bootstrap --dry-run --no-diff --allow-unpinned-submodules
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_pin "a kind cluster warns" err '^\[warn\] bootstrap: lo renders these submodules as they are on disk \(a kind cluster\)$'
+sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
+sub_build_check build --domain sub.dev
+sub_pin "lo build warns on one line" err '^\[warn\] lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: vendor/lib \(not at the pinned commit\)$'
+sub_pin "lo build renders the domain" err '^lo build: sub\.dev rendered 1 document\(s\) -> .*/clusters/sub\.dev/artifacts\.yaml$'
+sub_rc 0 build --domain sub.dev
+
+# A framework addon on its first use, in a real run (not a dry run: a dry
+# run does not eject). The Go side has no copy of the addon in the project:
+# the Preflight of lo bootstrap reads the temporary copy of the binary, and
+# the apply ejects the addon into .lok8s/addons. The bash side reads the
+# copy in its tree in both steps. Each side prints each [warn] line once.
+# The render fails (a kustomize stub), so the run stops before kubectl, on
+# each side with the same error. LO_RENDER=exec: lo-full renders through
+# the stub too. ej_pre runs before each side and removes the copy for the
+# Go side only (the Go side runs first); ej_post records whether the Go
+# side ejected the addon, then gives the bash side the copy of its tree.
+# Only the Go side ejects, so only the Go side prints the [assets] line of
+# the eject: the compare leaves that line out, and the pins below require
+# it on the Go side and its absence on the bash side.
+mkdir -p "${SUBP}/clusters/ej.cloud"
+printf 'kind: KubeOne\nmetadata:\n  name: ejc\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: hetzner\n  bootstrap:\n    - metrics-server\n' \
+  > "${SUBP}/clusters/ej.cloud/cluster.lok8s.yaml"
+: > "${SUBP}/.kubeconfig/ejc.yaml"
+cp -p "${SUBP}/.bin/kustomize" "${WORK}/sub-kustomize"
+parity::stub "${SUBP}" kustomize <<'SH'
+#!/usr/bin/env bash
+# Parity stub kustomize: the render fails (the case stops before kubectl).
+echo "Error: parity stub: no render" >&2
+exit 1
+SH
+ej_pre() { [[ -n "${EJ_BASH:-}" ]] || rm -rf "${SUBP}/.lok8s/addons/metrics-server"; }
+ej_post() {  # <impl>
+  [[ "${1}" == go ]] || return 0
+  if [[ -f "${SUBP}/.lok8s/addons/metrics-server/.lo-origin" ]]; then echo ejected; else echo "not ejected"; fi > "${WORK}/ej.go"
+  rm -rf "${SUBP}/.lok8s/addons/metrics-server"
+  cp -R "${ROOT}/.lok8s/addons/metrics-server" "${SUBP}/.lok8s/addons/metrics-server"
+  EJ_BASH=1
+}
+ej_line='^\[assets\] ejected addons/metrics-server -> \.lok8s/addons/metrics-server \(review with: lo assets diff addons/metrics-server\)$'
+LO_RENDER=exec PARITY_PRE_EACH=ej_pre PARITY_POST_EACH=ej_post PARITY_DIR_GO="${SUBP}" PARITY_DIR_BASH="${SUBP}" \
+  check "${ej_line}" bootstrap --domain ej.cloud --allow-unpinned-submodules
+unset EJ_BASH
+tls_pin "go: the apply ejected the addon" "${WORK}/ej.go" '^ejected$'
+tls_pin "go: the apply prints the eject line" "${WORK}/go.err" "${ej_line}"
+tls_absent "bash: the bash side reads its tree and prints no eject line" "${WORK}/bash.err" "${ej_line}"
+for side in bash go; do
+  for line in '[warn] bootstrap: submodule vendor/lib: not at the pinned commit' \
+    '[warn] bootstrap: lo renders these submodules as they are on disk (--allow-unpinned-submodules)'; do
+    n="$(grep -cxF -- "${line}" "${WORK}/${side}.err" || true)"
+    if [[ "${n}" == 1 ]]; then
+      echo "ok: ${side}: the first use of a framework addon prints once: ${line}"
+    else
+      fail "${side}: the first use of a framework addon prints ${n} times, want once: ${line}"
+    fi
+  done
+done
+rm -f "${SUBP}/.bin/kustomize"
+cp -p "${WORK}/sub-kustomize" "${SUBP}/.bin/kustomize"
+rm -rf "${SUBP}/clusters/ej.cloud"
+rm -f "${SUBP}/.kubeconfig/ejc.yaml"
+
+# A staged gitlink, a changed tracked file and an untracked file.
+sub_git -C "${SUBP}" add vendor/lib
+printf '# changed\n' >> "${SUBP}/vendor/lib/kustomization.yaml"
+printf 'new\n' > "${SUBP}/vendor/lib/new.yaml"
+sub_check bootstrap --domain sub.cloud
+sub_pin "each state is named" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit, uncommitted changes, untracked files$'
+sub_rc 1 bootstrap --domain sub.cloud
+
+# A git that fails: a stub first in the project's .bin. The text names the
+# directory of the first call that failed. For lo bootstrap, that is the
+# way up from vendor/lib (a checkout of its own that the kustomization of
+# ./targets/app reads), before the reads; lo build reads the project and
+# the folder of the domain only.
+parity::stub "${SUBP}" git <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a git that fails.
+exit 128
+SH
+sub_check bootstrap --domain sub.cloud
+sub_pin "a failed git stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+sub_check bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_pin "the flag only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\)$'
+sub_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff --allow-unpinned-submodules
+sub_check bootstrap --domain sub.dev --dry-run --no-diff
+sub_pin "a kind cluster only warns on a failed git" err '^\[warn\] bootstrap: lo cannot check the submodules \(git exited 128 in '\''PROJ/vendor/lib'\''\)$'
+sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
+sub_build_check build --domain sub.dev
+sub_pin "lo build warns on a failed git" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 128 in '\''PROJ'\''\)$'
+sub_rc 0 build --domain sub.dev
+
+# A git that is not found (rc 127) in a checkout with no .gitmodules file:
+# the index, not .gitmodules, lists the submodules, so the run stops.
+parity::stub "${SUBP}" git <<'SH'
+#!/usr/bin/env bash
+# Parity stub: a git that is not found.
+exit 127
+SH
+mv "${SUBP}/.gitmodules" "${WORK}/subp-gitmodules"
+sub_check bootstrap --domain sub.cloud
+sub_pin "a git that is not found stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 127 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+sub_rc 1 bootstrap --domain sub.cloud
+mv "${WORK}/subp-gitmodules" "${SUBP}/.gitmodules"
+rm -f "${SUBP}/.bin/git"
+
+# A git that is not on PATH at all: no stub, no file (the stub above exits
+# 127). The run gets a PATH of one folder: a link to each tool of the PATH
+# of the harness (the first file of each name), but none to git. Go does
+# not find git (execx.Look), and bash gets the 127 of env, or of timeout(1)
+# when it is on PATH.
+SUBNOGIT="${WORK}/sub-nogit"
+sub_nogit_path() {
+  local d f n IFS=:
+  mkdir -p "${SUBNOGIT}"
+  for d in ${PATH}; do
+    [[ "${d}" == /* && -d "${d}" ]] || continue
+    for f in "${d}"/*; do
+      n="${f##*/}"
+      [[ "${n}" != git && -f "${f}" && -x "${f}" && ! -e "${SUBNOGIT}/${n}" && ! -L "${SUBNOGIT}/${n}" ]] || continue
+      ln -s "${f}" "${SUBNOGIT}/${n}"
+    done
+  done
+}
+sub_nogit_path
+if [[ -n "$(PATH="${SUBNOGIT}"; hash -r; type -P git || true)" || -e "${SUBP}/.bin/git" ]]; then
+  fail "setup: git is on the PATH of the case without git"
+fi
+hash -r
+PATH="${SUBNOGIT}" sub_check bootstrap --domain sub.cloud
+hash -r
+sub_pin "a git that is not on PATH stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 127 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+PATH="${SUBNOGIT}" sub_rc 1 bootstrap --domain sub.cloud
+hash -r
+PATH="${SUBNOGIT}" sub_build_check build --domain sub.dev
+hash -r
+sub_pin "lo build warns on a git that is not on PATH" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 127 in '\''PROJ'\''\)$'
+PATH="${SUBNOGIT}" sub_rc 0 build --domain sub.dev
+hash -r
+rm -rf "${SUBNOGIT}"
+[[ ! -e "${ROOT}/.bin/git" ]] || ln -s "${ROOT}/.bin/git" "${SUBP}/.bin/git"
+
+# The project in a linked worktree (its .git is a file): the check reads
+# the submodules of the worktree, not those of the main checkout (which is
+# off in each state above). The vendor/lib of the worktree is not
+# initialised first (no line), then at its pin (no line), then it has a
+# commit of its own.
+sub_git -C "${SUBP}" worktree add -q -b sub-wt "${SUBWT}"
+[[ -f "${SUBWT}/.git" ]] || fail "the worktree has no .git file"
+cp -R "${ROOT}/.lok8s" "${SUBWT}/.lok8s"
+ln -s "${SUBP}/.bin" "${SUBWT}/.bin"
+cp -R "${SUBP}/.kubeconfig" "${SUBWT}/.kubeconfig"
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a submodule that is not initialised does not count" err "submodule"
+sub_wt_rc 0 bootstrap --domain sub.cloud --dry-run --no-diff
+sub_git -C "${SUBWT}" -c protocol.file.allow=always submodule update --init -q
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_absent "a submodule at its pin in the worktree does not count" err "submodule"
+sub_git -C "${SUBWT}/vendor/lib" commit -q --allow-empty -m wt-moved
+sub_wt_check bootstrap --domain sub.cloud --dry-run --no-diff
+sub_pin "the worktree names its own submodule state" err '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+sub_wt_rc 2 bootstrap --domain sub.cloud --dry-run --no-diff
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
+  SUBP SUBSRC SUBWT SUBQ
 
 report

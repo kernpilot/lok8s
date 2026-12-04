@@ -251,7 +251,7 @@ _allowed_kind_reads() {
 .lok8s/libs/lint|spec_runtime=$(yq -r '.spec.kind // .kind // ""' "${spec_file}")
 .lok8s/libs/kubehz/hosted|kind=$(yq -r '.kind' "${cluster_yaml}")
 .lok8s/utils/kapply.sh|yq -r 'select(.kind == "Deployment"
-.lok8s/utils/kapply.sh|label=$(printf '%s\n' "${sel}" | yq 'select(document_index == 0) | .kind + "/" + .metadata.name'
+.lok8s/utils/kapply.sh|label=$(printf '%s' "${sel}" | yq 'select(document_index == 0) | .kind + "/" + .metadata.name'
 .lok8s/libs/doctor|select(documentIndex == 0 and .kind == "Project")
 ALLOW
 }

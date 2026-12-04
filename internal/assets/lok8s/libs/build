@@ -10,6 +10,7 @@ import ^utils/domain
 import ^utils/verbose
 import ^utils/template
 import ^utils/keysonly
+import ^utils/submodules
 
 main::build() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
@@ -77,6 +78,12 @@ main::build() {
   # artifacts is unaffected.
   echo "lo build: domain ${domain}" >&2
 
+  # A build renders the working trees of the submodules: one [warn] line
+  # names each one that is not at the commit that the project pins, or has
+  # changes. The build never stops on it (the dev loop builds from the
+  # submodules as they are on purpose); `lo bootstrap` does.
+  build::_warn_submodules "${PATH_CLUSTERS}/${domain}"
+
   _resolve_kubeconfig_for_domain || return 1
   # --keys-only: the render goes to stdout with the values of every Secret
   # emptied. The keys-only run is its own function (build::keys_only), never
@@ -90,6 +97,29 @@ main::build() {
   LOK8S_BUILD_SPLIT="${override}" \
     LOK8S_BUILD_NO_SECRETS="$(build::_no_secrets "${no_secrets:-0}")" \
     build::artifacts "${domain}"
+}
+
+# build::_warn_submodules [<dir>...]
+# The check of the submodules of `lo build` (the Go twin: warnSubmodules in
+# internal/cli/cmd_build.go; utils/submodules.sh): one [warn] line for all the
+# submodules that are not at their pinned commit or have changes, or one when
+# git fails. No line when there is nothing to check or nothing is off. It
+# reads the checkout of the project, and the checkout of each <dir>: the
+# folder of the domain, which is in another checkout when PATH_CLUSTERS
+# points there.
+build::_warn_submodules() {
+  local _o _s=""
+  submodules::check "${PATH_BASE}" "$@"
+  (( _SUBMODULES_CHECKED )) || return 0
+  if (( _SUBMODULES_GIT_RC != 0 )); then
+    warn "lo build: lo cannot check the submodules ($(submodules::git_failure))"
+    return 0
+  fi
+  (( ${#_SUBMODULES_OFF[@]} > 0 )) || return 0
+  for _o in "${_SUBMODULES_OFF[@]}"; do
+    _s+="${_s:+; }${_o%%$'\t'*} (${_o#*$'\t'})"
+  done
+  warn "lo build: the build renders submodules that are not at the commit that the project pins, or that have changes: ${_s}"
 }
 
 # Resolve the effective --no-secrets bit (echoes 0|1). The FLAG wins when on;

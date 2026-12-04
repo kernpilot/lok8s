@@ -207,21 +207,32 @@ jobs:
 
       - name: Real-git bats tests (native, the git of the runner)
         # The argsh container of "Run unit tests" has no git, so the bats
-        # test tagged `real-git` (git as the oracle of the .gitignore that
-        # lo writes into a secrets store) skips there. This step runs it on
-        # the runner, with its git and the bats that the steps above
-        # installed. It downloads nothing. The step fails when git is
-        # missing, when the plan is not 1..1 (the one tagged test) or when
-        # the test skipped.
+        # tests tagged `real-git` skip there: git as the oracle of the
+        # .gitignore that lo writes into a secrets store, and the check of
+        # the submodules (against real git repositories, and the tests that
+        # need a temp directory outside a git checkout, which skip in one).
+        # This step runs them on the runner, with its git and the bats that
+        # the steps above installed. It downloads nothing. The step fails
+        # when git is missing, when a test skipped, or when the plan is not
+        # 1..<n>: <n> is the number of `# bats test_tags=` lines in
+        # tests/unit/*.bats that name real-git, so a new tagged test needs no
+        # change here, and a test that the filter does not select fails the
+        # step. A `# bats file_tags=` line with real-git is not counted: tag
+        # each test.
         run: |
           set -euo pipefail
           export PATH="${GITHUB_WORKSPACE}/.bin:${HOME}/.local/bin:${PATH}"
           bats --version
           git --version
+          want="$(cat tests/unit/*.bats | grep -cE '^[[:blank:]]*#[[:blank:]]*bats[[:blank:]]+test_tags=(.*,)?[[:blank:]]*real-git[[:blank:]]*(,|$)' || true)"
+          if (( want == 0 )); then echo "::error::no bats test in tests/unit has the tag real-git"; exit 1; fi
           log="$(mktemp)"
           bats --filter-tags real-git tests/unit/ | tee "${log}"
           plan="$(head -n 1 "${log}")"
-          if [[ "${plan}" != "1..1" ]]; then echo "::error::the real-git TAP plan is '${plan}', not 1..1"; exit 1; fi
+          if [[ "${plan}" != "1..${want}" ]]; then
+            echo "::error::the real-git TAP plan is '${plan}', not 1..${want} (the test_tags lines with real-git in tests/unit/*.bats)"
+            exit 1
+          fi
           if grep -q '# skip' "${log}"; then echo "::error::a real-git bats test skipped"; exit 1; fi
 
       - name: CRD drift gate (lo crds check)

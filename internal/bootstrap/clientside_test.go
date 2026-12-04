@@ -30,7 +30,7 @@ const csaCanary = "CANARY-VALUE-0451"
 // the last-applied annotation) created it with the labels team and app and
 // the annotation note. That entry owns the label kubernetes.io/metadata.name
 // too: the API server set it in the same write.
-const liveNamespace = `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo",
+const liveNamespace = `{"apiVersion":"v1","kind":"Namespace","metadata":{"name":"demo","uid":"u-ns","resourceVersion":"11",
  "labels":{"team":"x","app":"y","kubernetes.io/metadata.name":"demo"},
  "annotations":{"note":"` + csaCanary + `","kubectl.kubernetes.io/last-applied-configuration":"{\"metadata\":{\"annotations\":{\"note\":\"` + csaCanary + `\"}}}"},
  "managedFields":[
@@ -65,10 +65,10 @@ func evalCSATemplate(t *testing.T, object string) string {
 	return buf.String()
 }
 
-const nsLines = "O\tv1\tNamespace\t\tdemo\n" +
+const nsLines = "O\tv1\tNamespace\t\tdemo\tu-ns\t11\n" +
 	"M\tkubectl-client-side-apply\tUpdate\t\tv1\t{\".\":{},\"f:app\":{},\"f:kubernetes.io/metadata.name\":{},\"f:team\":{}}\t{\".\":{},\"f:kubectl.kubernetes.io/last-applied-configuration\":{},\"f:note\":{}}\n"
 
-const cmLines = "O\tv1\tConfigMap\tdemo\tcm\nM\tkubectl\tApply\t\tv1\t\t\n"
+const cmLines = "O\tv1\tConfigMap\tdemo\tcm\t\t\nM\tkubectl\tApply\t\tv1\t\t\n"
 
 // The template, run by the jsonpath package of kubectl, reads a List (what
 // kubectl get -f - prints for a stdin, also with one object) and one
@@ -80,9 +80,9 @@ func TestCSATemplateReadsBothShapes(t *testing.T) {
 		objects            int
 	}{
 		{"a List of two", `{"apiVersion":"v1","kind":"List","metadata":{"resourceVersion":""},"items":[` + liveNamespace + `,` + liveConfigMap + `]}`,
-			nsLines + cmLines + "O\tv1\tList\t\t\n", 2},
+			nsLines + cmLines + "O\tv1\tList\t\t\t\t\n", 2},
 		{"a List of one", `{"apiVersion":"v1","kind":"List","metadata":{"resourceVersion":""},"items":[` + liveNamespace + `]}`,
-			nsLines + "O\tv1\tList\t\t\n", 1},
+			nsLines + "O\tv1\tList\t\t\t\t\n", 1},
 		{"one object", liveNamespace, nsLines, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestCSATemplateReadsBothShapes(t *testing.T) {
 				t.Fatalf("parsed %d objects, want %d: %+v", len(objs), tc.objects, objs)
 			}
 			ns := objs[0]
-			if ns.kind != "Namespace" || ns.name != "demo" || len(ns.entries) != 1 || ns.entries[0].apiVersion != "v1" ||
+			if ns.kind != "Namespace" || ns.name != "demo" || ns.uid != "u-ns" || ns.resourceVersion != "11" || len(ns.entries) != 1 || ns.entries[0].apiVersion != "v1" ||
 				!slices.Equal(ns.entries[0].labels, []string{"app", "kubernetes.io/metadata.name", "team"}) ||
 				!slices.Equal(ns.entries[0].annotations, []string{lastAppliedKey, "note"}) {
 				t.Errorf("parsed %+v", ns)
@@ -138,51 +138,51 @@ func TestClientSideObjectsNamesTheDroppedKeys(t *testing.T) {
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team; annotation note"}},
 		{"no live object", "", nsManifest, nil},
 		{"an Apply entry that owns the annotation is no client-side writer",
-			"O\tv1\tNamespace\t\tdemo\nM\tkubectl-last-applied\tApply\t\tv1\t\t{" + la + "}\n", nsManifest, nil},
+			"O\tv1\tNamespace\t\tdemo\t\t\nM\tkubectl-last-applied\tApply\t\tv1\t\t{" + la + "}\n", nsManifest, nil},
 		{"the target sets every key: no key named",
-			"O\tv1\tNamespace\t\tdemo\n" + writer + `{"f:app":{}}` + "\t{" + la + "}\n", nsManifest,
+			"O\tv1\tNamespace\t\tdemo\t\t\n" + writer + `{"f:app":{}}` + "\t{" + la + "}\n", nsManifest,
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set"}},
 		{"a key that another manager owns too stays",
-			"O\tv1\tNamespace\t\tdemo\n" + writer + `{"f:team":{},"f:tier":{}}` + "\t{" + la + "}\nM\tkubectl-label\tUpdate\t\tv1\t{\"f:team\":{}}\t\n", nsManifest,
+			"O\tv1\tNamespace\t\tdemo\t\t\n" + writer + `{"f:team":{},"f:tier":{}}` + "\t{" + la + "}\nM\tkubectl-label\tUpdate\t\tv1\t{\"f:team\":{}}\t\n", nsManifest,
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label tier"}},
 		{"lo's own Apply entry keeps no key",
-			"O\tv1\tNamespace\t\tdemo\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\nM\tkubectl\tApply\t\tv1\t{\"f:team\":{}}\t\n", nsManifest,
+			"O\tv1\tNamespace\t\tdemo\t\t\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\nM\tkubectl\tApply\t\tv1\t{\"f:team\":{}}\t\n", nsManifest,
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team"}},
 		{"an entry of the writer with a subresource keeps its keys",
-			"O\tv1\tNamespace\t\tdemo\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\nM\tkubectl-client-side-apply\tUpdate\tstatus\tv1\t{\"f:team\":{}}\t\n", nsManifest,
+			"O\tv1\tNamespace\t\tdemo\t\t\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\nM\tkubectl-client-side-apply\tUpdate\tstatus\tv1\t{\"f:team\":{}}\t\n", nsManifest,
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set"}},
 		{"two writers, in order",
-			"O\tv1\tNamespace\t\tdemo\nM\ttilt\tUpdate\t\tv1\t{\"f:b\":{},\"f:a\":{}}\t{" + la + "}\n" + writer + "\t{" + la + "}\n", nsManifest,
+			"O\tv1\tNamespace\t\tdemo\t\t\nM\ttilt\tUpdate\t\tv1\t{\"f:b\":{},\"f:a\":{}}\t{" + la + "}\n" + writer + "\t{" + la + "}\n", nsManifest,
 			[]string{"Namespace demo: client-side writers (kubectl-client-side-apply, tilt) own fields; the apply moves them to lo and drops what the target does not set: labels a, b"}},
 		{"a namespaced object matches a manifest object with no namespace",
-			"O\tv1\tConfigMap\tdemo\tcm\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\n",
+			"O\tv1\tConfigMap\tdemo\tcm\t\t\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\n",
 			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
 			[]string{"ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team"}},
 		{"the name label of a Namespace is set by the API server",
-			"O\tv1\tNamespace\t\tdemo\n" + writer + `{"f:kubernetes.io/metadata.name":{},"f:team":{}}` + "\t{" + la + "}\n", nsManifest,
+			"O\tv1\tNamespace\t\tdemo\t\t\n" + writer + `{"f:kubernetes.io/metadata.name":{},"f:team":{}}` + "\t{" + la + "}\n", nsManifest,
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team"}},
 		{"the same label of another kind is named",
-			"O\tv1\tConfigMap\tdemo\tcm\n" + writer + `{"f:kubernetes.io/metadata.name":{}}` + "\t{" + la + "}\n",
+			"O\tv1\tConfigMap\tdemo\tcm\t\t\n" + writer + `{"f:kubernetes.io/metadata.name":{}}` + "\t{" + la + "}\n",
 			"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n",
 			[]string{"ConfigMap demo/cm: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label kubernetes.io/metadata.name"}},
 		{"an object of another group is not the manifest object: lo cannot find its document",
-			"O\tapps/v1\tNamespace\t\tdemo\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\n", nsManifest,
+			"O\tapps/v1\tNamespace\t\tdemo\t\t\n" + writer + `{"f:team":{}}` + "\t{" + la + "}\n", nsManifest,
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields, and lo cannot find its document in the manifest, so it cannot name the fields that the apply drops"}},
 		{"an entry of the writer with another apiVersion keeps its keys on the object",
-			"O\tapps/v1\tDeployment\tdemo\tweb\n" + writerApps + `{"f:team":{}}` + "\t{" + la + "}\n" +
+			"O\tapps/v1\tDeployment\tdemo\tweb\t\t\n" + writerApps + `{"f:team":{}}` + "\t{" + la + "}\n" +
 				"M\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{\"f:tier\":{}}\t\n", depManifest,
 			[]string{"Deployment demo/web: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team"}},
 		{"such an entry keeps no key of the moved entry",
-			"O\tapps/v1\tDeployment\tdemo\tweb\n" + writerApps + `{"f:team":{}}` + "\t{" + la + "}\n" +
+			"O\tapps/v1\tDeployment\tdemo\tweb\t\t\n" + writerApps + `{"f:team":{}}` + "\t{" + la + "}\n" +
 				"M\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{\"f:team\":{}}\t\n", depManifest,
 			[]string{"Deployment demo/web: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set: label team"}},
 		{"a writer with no entry of the apiVersion of the target moves nothing",
-			"O\tapps/v1\tDeployment\tdemo\tweb\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{\"f:team\":{}}\t{" + la + "}\n", depManifest, nil},
+			"O\tapps/v1\tDeployment\tdemo\tweb\t\t\nM\tkubectl-client-side-apply\tUpdate\t\tapps/v1beta2\t{\"f:team\":{}}\t{" + la + "}\n", depManifest, nil},
 		{"control bytes and backslashes are escaped",
-			"O\tv1\tNamespace\t\tdemo\nM\tevil\x1b[31m\\\tUpdate\t\tv1\t{\"f:k\\u0007x\":{}}\t{" + la + "}\n", nsManifest,
+			"O\tv1\tNamespace\t\tdemo\t\t\nM\tevil\x1b[31m\\\tUpdate\t\tv1\t{\"f:k\\u0007x\":{}}\t{" + la + "}\n", nsManifest,
 			[]string{`Namespace demo: a client-side writer (evil\x1b[31m\\) owns fields; the apply moves them to lo and drops what the target does not set: label k\x07x`}},
 		{"a line of another shape is ignored",
-			"O\tv1\tNamespace\tdemo\nM\tx\tUpdate\t\tv1\t\t{" + la + "}\nO\tv1\tNamespace\t\tdemo\nM\tshort\tUpdate\n" + writer + "not json\t{" + la + "}\n", nsManifest,
+			"O\tv1\tNamespace\tdemo\nM\tx\tUpdate\t\tv1\t\t{" + la + "}\nO\tv1\tNamespace\t\tdemo\nO\tv1\tNamespace\t\tdemo\t\t\nM\tshort\tUpdate\n" + writer + "not json\t{" + la + "}\n", nsManifest,
 			[]string{"Namespace demo: a client-side writer (kubectl-client-side-apply) owns fields; the apply moves them to lo and drops what the target does not set"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -387,7 +387,7 @@ func csaJob(t *testing.T) (*Engine, *fakeRunner, Job) {
 // before the apply and the dropped keys after it".
 func TestApplyOneNamesTheDroppedKeys(t *testing.T) {
 	e, f, job := csaJob(t)
-	after := "O\tv1\tNamespace\t\tdemo\n" +
+	after := "O\tv1\tNamespace\t\tdemo\t\t\n" +
 		"M\tkubectl\tApply\t\tv1\t{\"f:app\":{}}\t\n" +
 		"M\tkubectl-last-applied\tApply\t\tv1\t\t{\"f:kubectl.kubernetes.io/last-applied-configuration\":{}}\n"
 	h := &csaHandler{reads: []string{nsLines, after}}

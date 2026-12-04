@@ -5,6 +5,7 @@ package cli
 // in internal/recover.
 
 import (
+	"context"
 	"errors"
 
 	"github.com/spf13/cobra"
@@ -16,8 +17,14 @@ import (
 
 func init() { registerPorted("recover", newRecoverCommand) }
 
+// runRecover runs the phases of r for one domain (Runner.Run). A test
+// replaces it to read the Runner that the command builds.
+var runRecover = func(ctx context.Context, r *recover.Runner, domain string, skipRebuild, dryRun bool) error {
+	return r.Run(ctx, domain, skipRebuild, dryRun)
+}
+
 func newRecoverCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
-	var skipRebuild, dryRun bool
+	var skipRebuild, dryRun, allowUnpinned bool
 	cmd := &cobra.Command{
 		Use:          "recover [recover-domain]",
 		Aliases:      spec.aliases,
@@ -48,8 +55,10 @@ func newRecoverCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 				Stderr: stderr,
 				In:     cmd.InOrStdin(),
 				Force:  force,
+
+				AllowUnpinnedSubmodules: allowUnpinned,
 			}
-			if err := r.Run(cmd.Context(), d, skipRebuild, dryRun); err != nil {
+			if err := runRecover(cmd.Context(), r, d, skipRebuild, dryRun); err != nil {
 				if errors.Is(err, recover.ErrHandled) {
 					return ErrHandled
 				}
@@ -61,5 +70,6 @@ func newRecoverCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	f := cmd.Flags()
 	f.BoolVar(&skipRebuild, "skip-rebuild", false, "Skip the bare-metal node rebuild — re-run provision + verify only")
 	f.BoolVar(&dryRun, "dry-run", false, "Preview the rebuild plan (reimages nothing) and stop before provision")
+	f.BoolVar(&allowUnpinned, "allow-unpinned-submodules", false, "Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the rebuild (a kind cluster only warns)")
 	return cmd
 }

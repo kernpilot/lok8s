@@ -17,33 +17,43 @@ provider diagnosis.
 ## The flow
 
 ```
-resolve → doctor → consent → rebuild → provision → verify
+resolve → preflight → doctor → consent → rebuild → provision → verify
 ```
 
 1. **resolve**: resolve the domain's cluster spec, require it is a **cluster**
    domain (not a deploy domain), load its provider, and require the provider
    implements the `provider::rebuild` hook. A provider without it can't be
    auto-recovered in place, so `lo recover` stops here with a clear message.
-2. **doctor**: print the provider's **read-only** infrastructure diagnosis
+2. **preflight**: the check of `lo provision` that needs no cluster: the
+   entries of `spec.bootstrap` must plan, and the submodules of the project
+   must be at the commits that the project pins and have no changes (see
+   [Submodules](./deployment.md#submodules)). On a cluster that is not a kind
+   cluster, a failed check stops `lo recover` here, also with `--dry-run`.
+   The doctor, the prompt and the rebuild do not run, and nothing is
+   changed. With
+   `--allow-unpinned-submodules` (and on a kind cluster) the lines are
+   warnings, and the run goes on. The provision phase checks again after the
+   rebuild, with the same flag.
+3. **doctor**: print the provider's **read-only** infrastructure diagnosis
    (the same one `lo doctor` renders) *before* anything destructive: credentials
    and API reachability, the rescue SSH key, per-node installed-vs-rescue state,
    inventory sanity. This is **advisory**: it never blocks (enforcement is the
    rebuild's own preflight).
-3. **consent**: a destructive-consent prompt naming the cluster and node count.
+4. **consent**: a destructive-consent prompt naming the cluster and node count.
    This is **the** guard. `--force` (global) or `LOK8S_NONINTERACTIVE=1` opt out
    of the prompt; declining touches nothing.
-4. **rebuild**: [`provider::rebuild`](./bare-metal.md#diagnose-infrastructure-lo-doctor)
+5. **rebuild**: [`provider::rebuild`](./bare-metal.md#diagnose-infrastructure-lo-doctor)
    resets the cluster's existing nodes from bare metal (cloud VMs reimaged via
    `hcloud server rebuild`; bare-metal nodes booted into the Robot rescue system).
    It runs an **atomic preflight** that validates every declared node up front and
    touches nothing if any node fails. On failure `lo recover` stops: it will not
    provision on a half-reset cluster.
-5. **provision**: a fresh `lo provision` (KubeOne/CAPI install). The bare-metal
+6. **provision**: a fresh `lo provision` (KubeOne/CAPI install). The bare-metal
    path runs the `#wipe-devices` data-disk wipe transparently.
-6. **verify**: compare Ready nodes (`kubectl`) to the inventory count
+7. **verify**: compare Ready nodes (`kubectl`) to the inventory count
    (`provider::output`), reporting each node's readiness.
 
-Each phase is timed; the run ends with a per-phase summary
+Each phase but the preflight is timed; the run ends with a per-phase summary
 (`DONE in XmYs — phases: resolve=… doctor=… rebuild=… provision=… verify=…`).
 
 ## Usage
@@ -60,6 +70,7 @@ lo recover <domain> --force         # skip the confirmation prompt (non-interact
 | `--domain <domain>` | Flag form of the target domain (the positional wins when both are given; default: the active domain). |
 | `--dry-run` | Run the read-only doctor + the `provider::rebuild` **plan** (reimages nothing), print that `lo provision` would follow, then stop. |
 | `--skip-rebuild` | Skip the node rebuild: run `lo provision` + verify only. Use when the nodes are already in the fresh-install state. |
+| `--allow-unpinned-submodules` | When a submodule is not at its pinned commit or has changes, render it as it is on disk. The preflight and the provision then print warnings, not errors. Default: stop before the rebuild (a kind cluster only warns). |
 | `--force` | Global flag: skip the destructive-consent prompt. |
 
 ## Design: doctor advises, consent lives here, rebuild enforces

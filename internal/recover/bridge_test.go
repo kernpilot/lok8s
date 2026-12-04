@@ -43,7 +43,8 @@ func TestBashBridgeArgv(t *testing.T) {
 	if _, err := prov.Expand(t.Context(), filepath.Join(t.TempDir(), "none.json")); err == nil {
 		t.Error("Expand of a config that does not exist: no error")
 	}
-	_ = h.r.bashProvision(t.Context(), "test.dom")
+	_ = h.r.bashProvision(t.Context(), "test.dom", false)
+	_ = h.r.bashProvision(t.Context(), "test.dom", true)
 
 	wantArgs := [][]string{
 		{"-c", providerProbeScript, "lo-recover-provider", "hetzner"},
@@ -51,7 +52,8 @@ func TestBashBridgeArgv(t *testing.T) {
 		{"-c", providerCallScript, "lo-recover-provider", "hetzner", "provider::rebuild", "/cfg", "/wd"},
 		{"-c", providerCallScript, "lo-recover-provider", "hetzner", "provider::output", "/cfg"},
 		{"-c", providerCallScript, "lo-recover-provider", "hetzner", "envsubst"},
-		{"-c", provisionScript, "lo-recover-provision", "test.dom"},
+		{"-c", provisionScript, "lo-recover-provision", "test.dom", "0"},
+		{"-c", provisionScript, "lo-recover-provision", "test.dom", "1"},
 	}
 	if len(rec.cmds) != len(wantArgs) {
 		t.Fatalf("%d children, want %d", len(rec.cmds), len(wantArgs))
@@ -99,7 +101,7 @@ func TestBashBridgeArgv(t *testing.T) {
 			t.Errorf("probe script missing %q", want)
 		}
 	}
-	for _, want := range []string{"import ^libs/provision", "import ^libs/bootstrap", "import ^libs/kubehz/main", "import ^libs/inventory/main", "import ^libs/gitops", "force=1\nprovision::dispatch \"${1}\""} {
+	for _, want := range []string{"import ^libs/provision", "import ^libs/bootstrap", "import ^libs/kubehz/main", "import ^libs/inventory/main", "import ^libs/gitops", "force=1\nbootstrap_allow_unpinned=\"${2}\"\nprovision::dispatch \"${1}\""} {
 		if !strings.Contains(provisionScript, want) {
 			t.Errorf("provision script missing %q", want)
 		}

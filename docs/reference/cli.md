@@ -379,7 +379,7 @@ another domain stops it too.
 ### lo recover
 
 Rebuild a cluster **from bare metal** (disaster recovery). Orchestrates
-`resolve → doctor → consent → rebuild → provision → verify`, reusing the provider's
+`resolve → preflight → doctor → consent → rebuild → provision → verify`, reusing the provider's
 `provider::rebuild` node reset and a fresh `lo provision` (incl. the bare-metal
 `#wipe-devices` wipe). Requires a **cluster** domain whose provider implements
 `provider::rebuild`. Restores the cluster, not application data. See
@@ -398,6 +398,7 @@ Name the target: the positional `<domain>` is the documented form and outranks `
 |------|-------------|
 | `--dry-run` | Run doctor + the `provider::rebuild` plan under `CLOUD_DRY_RUN` (reimages nothing), then stop before provision. |
 | `--skip-rebuild` | Skip the node rebuild: run `lo provision` + verify only. |
+| `--allow-unpinned-submodules` | Warn, do not stop, when a submodule is not at its pinned commit or has changes. The check runs before the rebuild (the preflight) and in the provision. Default: stop before the rebuild (a kind cluster only warns). |
 | `--force`, `-f` | Global flag: skip the destructive-consent prompt (also honored via `LOK8S_NONINTERACTIVE=1`). |
 
 The destructive-consent prompt is **the** guard and lives in the command;

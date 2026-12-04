@@ -39,7 +39,8 @@ The dry run renders every entry in place, exactly as the real run does
 (the same project, `HOME`, credentials and CA), applies nothing, and prints
 one line per entry (`unchanged`, `differs changed=N new=M`,
 `inconclusive (needs-crd)`, `inconclusive (chart dependencies not
-vendored)`, `rendered`, `skipped`, `error`) plus a summary, with a
+vendored)`, `inconclusive (Helm hooks not diffed)`, `rendered`, `skipped`,
+`error`) plus a summary, with a
 `restore.d` line first. Marks after the status: `(non-deterministic: N)`
 when objects change on each render (they are listed, for example the CA and
 TLS Secrets of Cilium; `--ignore-nondeterministic` diffs the entry without
@@ -48,6 +49,9 @@ them), `(client-side owned: N)` when a client-side writer (for example a
 entry: the apply takes these fields over and removes the ones that the
 entry does not set and no other manager owns (`--skip-client-side-owned`
 leaves these objects out; see [Deployment](./deployment.md)),
+`(Helm hooks: N re-created, M left out)` when the entry has Helm hooks
+that the real run creates again or leaves out (see [Helm
+hooks](#helm-hooks); not on `rendered`),
 `(non-repeatable)` when the render generated or updated secret
 material that the store does not hold, or read such material that an
 earlier entry of the run generated, and `(partial: KRM function skipped)`
@@ -105,6 +109,269 @@ the rendered manifests and diffs, Secrets in plaintext (mode 0700).
 description, with the table of what a dry run refuses and what it does not
 prevent, is in [Deployment](deployment.md#preview-first-dry-run). Every flag
 here also exists on `lo provision --bootstrap`.
+
+### Helm hooks
+
+A chart can hold Helm hooks: objects with the annotation `helm.sh/hook`.
+khelm puts them into the render, next to the other objects of the chart.
+Helm creates a hook only at its events, but a server-side apply has no
+events. lo reads the events of each hook as Helm v3.22.1 reads them: a list
+separated by commas, each event trimmed and in lower case.
+
+- An event that Helm does not know (for example `crd-install` of Helm 2,
+  `test-failure`, or a typo): Helm skips the whole hook, also next to
+  known events. lo leaves the hook out of the apply, with a `[warn]` line.
+- An event of an install or an upgrade (`pre-install`, `post-install`,
+  `pre-upgrade`, `post-upgrade`): lo creates the hook again at each apply,
+  whatever its `helm.sh/hook-delete-policy`. Thus a hook Job runs again at
+  each bootstrap, as at a `helm upgrade`.
+- Only events of a test, a delete or a rollback (`test`, `test-success`,
+  `pre-delete`, `post-delete`, `pre-rollback`, `post-rollback`): lo leaves
+  the hook out of the apply. lo never runs these events, so a `pre-delete`
+  Job does not run at a bootstrap.
+
+lo creates a hook again only when it is one of these kinds, in any case
+of the letters: `Pod`, `ServiceAccount`, `ConfigMap` and `Secret` (the
+core group), `Job` (`batch`), and `Role`, `RoleBinding`, `ClusterRole` and
+`ClusterRoleBinding` (`rbac.authorization.k8s.io`). lo never deletes an
+object of another kind, for example a CustomResourceDefinition, a
+Namespace, a PersistentVolumeClaim, a PersistentVolume, a StatefulSet, or
+a `Job` of another group. A hook of such a kind is applied in place, with a
+`[warn]` line. The delete uses the propagation policy `Background`: the
+garbage collector deletes the dependents of the copy, for example the Pods
+of a Job. The list of kinds applies only to the objects that lo deletes.
+The garbage collector also deletes each object of any kind that has an
+owner reference to a deleted copy, also an object of a kind that lo does
+not delete (for example a PersistentVolumeClaim with an owner reference to
+a hook Job). A hook ServiceAccount is deleted too: a
+pod that runs with it can get 401 answers from the API server until the
+kubelet renews its token.
+
+Before the apply of an entry with a hook to create again, lo does these
+steps. Each kubectl call runs with `KUBERC=off`.
+
+1. It reads the field managers of the live objects of the entry (see
+   [Deployment](./deployment.md)). With `--skip-client-side-owned`, an
+   object that a client-side writer owns is left out of the apply, and lo
+   does not delete its live copy. If this read fails with
+   `--skip-client-side-owned`, the entry fails before the first delete.
+   Without `--skip-client-side-owned`, a failure of this read gives only
+   a `[warn]` line, and lo goes on to delete the copies. Use the flag to
+   stop the entry when lo cannot read the field managers.
+2. It reads the API of the hook (`kubectl get --raw /api/v1` or
+   `/apis/<group>/<version>`) and finds its kind there. If the server does
+   not serve the kind at any version, no live copy can exist. If the server
+   serves the kind at another version only, the entry fails: lo cannot
+   tell if a live copy exists. An answer of another shape (for example `{}`)
+   makes the entry fail.
+3. It reads the live copies: their names, `uid` and `resourceVersion`, and
+   if they have the annotation `helm.sh/hook`. lo reads no value.
+4. It checks each live copy. A copy that lo did not ask for makes the entry
+   fail. A live object with the same name and without the annotation stays,
+   and a `[warn]` line names it. lo checks the kind again, as the API server
+   gives it: a copy of a kind that lo does not delete makes the entry fail.
+   lo checks all copies before the first delete.
+5. If a live copy is to be deleted, it runs a server dry run of the
+   objects that the apply sends after the deletes. Each dry run sends the
+   request of the apply
+   (`kubectl apply --server-side --force-conflicts --dry-run=server -f -`):
+   - the other objects of the entry, in one dry run. If this dry run
+     fails, each object gets a dry run alone, and lo reads the error of
+     each object that fails;
+   - a new copy of each hook to delete, under a temporary name in the same
+     namespace. The temporary name has the length of the name of the hook:
+     its last 6 characters become `-lodry` (a name of 6 characters or less
+     gets `-lodry` after it). Before this dry run, lo reads the temporary
+     name (`kubectl get -f - --ignore-not-found -o name`): a live object
+     with that name makes the entry fail, because the dry run would then
+     update that object. The new copy is the YAML of the render with only
+     the name changed: each other value keeps its text (for example an
+     octal `0755`, or `yes` as a YAML 1.1 bool). A hook whose
+     `metadata.name` has an anchor, is an alias, or has a tag makes the
+     entry fail: lo cannot change the name alone.
+
+   lo excuses an object of the other objects only when it excuses each
+   cause of its error:
+   - a kind that the server does not know, when the entry holds the CRD of
+     that group and kind, and that CRD serves the version of the object
+     (`served: true` in `spec.versions`);
+   - a namespace that is not there, when the entry holds that Namespace;
+   - a webhook that the server cannot call, when the entry holds the
+     Service of the webhook (the host of its URL,
+     `<name>.<namespace>.svc`). A webhook whose Service the entry does not
+     hold makes the entry fail, and the `[error]` line names the webhook.
+     A webhook with a URL of another shape makes the entry fail too;
+   - a field that is immutable, only with `--force-recreate` (or
+     `LOK8S_FORCE_RECREATE`, or a yes at the prompt): the apply then
+     recreates the object, and lo also runs the dry run of a new copy of
+     it under a temporary name. Without force, the entry fails before the
+     first delete, and the `[error]` line says that a field is immutable:
+     run again with `--force-recreate`, or answer yes at the prompt. A
+     change of the data of a Secret or ConfigMap with `immutable: true` is
+     an immutable field too, so `--force-recreate` is the rotation path
+     also in an entry with hooks. The heal of the apply then recreates only
+     the objects whose new copy passed this dry run (the same `apiVersion`,
+     kind, namespace and name). An object with the same kind and name in
+     another namespace stays. When an error of the apply names no such
+     object, the heal recreates nothing for it, a `[warn]` line says so,
+     and the entry fails. lo reads an alias value and a merge key (`<<`) in
+     these four fields. An object whose `metadata` is not a map, or with a
+     value that is not a string in one of these fields, is never in this
+     scope. An object of the entry with a key that is an alias, a map or a
+     list, at any level, makes the entry fail before the first delete: yq
+     reads an alias key by the name of its anchor, and kubectl by its
+     value. For example, with `labels: {key: &namespace generateName}`,
+     the key `*namespace : a` is `namespace` for yq and `generateName` for
+     kubectl.
+
+     The error of the apply names the kind and the name of the object, with
+     no namespace. lo does not compare the group of the error: an error of
+     `Thing.other.example.com "one"` also names the object
+     `Thing.example.com/one`. The heal then recreates only an object of
+     the scope, so such an error cannot recreate an object whose new copy
+     no dry run checked.
+
+     Only an entry that deletes a live copy of a Helm hook has this scope.
+     `lo deploy`, the Tilt hooks (`tilt.hooks`) and an entry with no live
+     copy of a hook to delete run no such dry run. With force, their heal
+     recreates each object of the manifest with the kind and the name of
+     the error, in each namespace: an error of an object in one namespace
+     also recreates the object with the same kind and name in another
+     namespace.
+
+   An error that names its object in a form that the heal of the apply
+   does not read is never excused, also with force: the heal reads
+   `<Kind>[.<group>] "<name>" is invalid`, with a kind of letters only.
+   For example, a ValidatingAdmissionPolicy writes the resource in lower
+   case (`secrets "c"`), and a kind such as `S3Bucket` has a digit.
+
+   An object that is being deleted (or whose namespace is) is never
+   excused. An error with more than one cause is excused only when each
+   cause is excused. For example, a Secret that changes from `Opaque` to
+   `kubernetes.io/tls` with no `tls.crt` and no `tls.key` has three causes.
+   Two of them are not an immutable field, so the entry fails, also with
+   force. For each excused object, lo prints a `[warn]` line that names it.
+
+   If a dry run fails, lo deletes nothing and the entry fails. The
+   `[error]` line names the object (and the webhook). lo does not show the
+   kubectl message, unless `LO_SHOW_SENSITIVE_OUTPUT=1`: the message can
+   quote a value of the manifest.
+
+   The dry run cannot see all errors of the apply:
+   - a check that depends on the name: an admission webhook or a policy
+     that reads the name of the hook sees the temporary name, not the
+     name;
+   - a check that depends on the old copy being gone, for example a
+     ResourceQuota that counts the old copy;
+   - a check that needs the old copy. If the rights of the user of lo come
+     from a hook Role or RoleBinding, the RBAC escalation check of the dry
+     run passes while the old copy grants these rights. After the delete,
+     the create of the new copy can fail;
+   - the check that the ServiceAccount of a hook Pod exists: the dry run
+     sees the old copy of a hook ServiceAccount, which lo deletes before
+     the apply;
+   - a policy or a webhook that the same apply installs before the hook
+     (the dry run creates nothing, so the server does not use them yet);
+   - a webhook that is not ready on the kind of the hook. The dry run of a
+     new copy fails closed: lo deletes nothing and the entry fails. Wait
+     until the webhook serves, then run the entry again. If the entry
+     itself installs that webhook, apply it first in an entry of its own;
+   - the heal of the apply: with force, kubectl recreates an object with
+     `replace --force`, a delete and a create. The dry run sends a
+     server-side apply of a new copy, not this request;
+   - a finalizer on the object: `replace --force` deletes the object, and
+     the create fails while the finalizer holds the old copy. The object
+     can then be missing, and the entry fails;
+   - a webhook with a bad TLS certificate: lo cannot tell it from a
+     webhook that does not serve yet. When the entry holds the Service of
+     the webhook, lo excuses both, and the apply fails if the certificate
+     stays bad.
+
+   `replace --force` sends no `uid` or `resourceVersion` precondition.
+   With `--skip-client-side-owned`, a client-side write to the object
+   after the read of the field managers (step 1) is lost when the heal
+   recreates the object.
+
+   The heal sends each object that it recreates as lo writes the YAML
+   again, not with the bytes of the render. Comments, the layout, the
+   document markers (`---`) and CRLF line ends can change. The values stay
+   the same: an anchor, the value of an alias, and the text of a block
+   with the indicator `|+`.
+
+   The server can also change between the dry run and the apply.
+6. It deletes each copy with the annotation
+   (`kubectl delete --raw <path> -f -`). Before each delete, lo prints a
+   line that names the copy:
+   `bootstrap: <entry>: Helm hook <object>: lo deletes the live copy, ...`.
+   This line goes to the output at once, also while lo runs entries in
+   parallel, so a cancel does not drop it. The delete has the
+   preconditions `uid` and `resourceVersion` of the read. With
+   `--skip-client-side-owned`, these come from the read of the field
+   managers (step 1), which decided that no client-side writer owns the
+   copy: a copy that step 1 did not read, or that changed after step 1,
+   makes the entry fail before the first delete. If the object changed
+   after the read, the API server refuses the delete (409 Conflict), and
+   the entry fails. If the copy is gone at the delete (404 NotFound, for
+   example the TTL of a Job deleted it), lo goes on. If the delete fails in
+   another way (for example the connection closes after the server deleted
+   the object), lo cannot tell if the copy is gone, and the entry fails.
+7. It waits until the copies are gone (`kubectl wait --for=delete`, 120
+   seconds). The wait finds a copy by its name, not by its `uid`: if
+   another client creates the object again after the delete, the wait runs
+   to its timeout and the entry fails.
+
+If a step fails, the entry fails before its apply, and lo does not show
+the kubectl message. This includes a read that fails for a missing CRD or
+for a webhook. If the entry fails after a delete (at a later delete or the
+wait), an `[error]` line names each copy that is gone, and each copy that
+can be gone (lo sent its delete and did not get a success, a 404 or a
+409): run the entry again to create them. If the apply fails, the apply
+can have created some copies again: the `[error]` line names each deleted
+copy as one that can be missing, with the path of each copy. To check,
+read the path with `kubectl get --raw <path>`, then run the entry again to
+create the copies. After a cancel (INT,
+TERM or HUP), lo sends no more deletes. A delete that started before the
+cancel can still end on the server. The `[error]` line can be missing
+after a cancel: the line of each delete names the copies.
+
+The deletes and the apply are not one transaction. If a later delete
+fails, a cancel stops the entry, or the wait runs to its timeout, a hook
+copy that lo deleted first stays deleted. lo does not create it again in
+that run. Until the entry runs again, the cluster has no copy of that
+hook: for example, a hook Job does not run, and a new Pod that uses a hook
+ServiceAccount cannot start. Read the `[error]` line (or, after a cancel,
+the line of each delete), then run the entry again: its apply creates
+the copies again.
+
+lo does not apply an entry with hooks when its render holds one of these:
+
+- a List (an object with the key `items`), with or without a hook on the
+  List or on an item;
+- a value of `helm.sh/hook` with a character that is not ASCII;
+- two objects with the same group, kind (in any case of the letters) and
+  name, in the same namespace, or with no namespace on one of the two. lo
+  does not read the default namespace of the kubeconfig, so an object with
+  no namespace can be the same object as one with a namespace. kubectl
+  ignores the namespace of an object of a built-in kind with no namespace
+  (for example a ClusterRoleBinding, a ClusterRole or a Namespace). lo
+  ignores it too, so two ClusterRoleBindings with the same name in two
+  namespaces of the render are the same object.
+
+The check runs before any call to the cluster. A render that lo cannot read
+is applied as before, unless it holds the text `helm.sh/hook`.
+
+lo does not keep the order of the hooks. It ignores
+`helm.sh/hook-weight` and applies the hooks together with the other
+objects of the entry. For an entry with such hooks, a real run prints
+`bootstrap: <entry>: Helm hooks: N re-created, M left out` after the apply
+worked. A dry run reads and deletes nothing for the hooks: it diffs the
+entry without these hooks and adds the same counts to the line of the
+entry, but not to a line `rendered` (`--no-diff`). A dry run cannot see a
+live object without the annotation, which the real run applies in place.
+Thus an entry with a hook to create again is `inconclusive (Helm hooks not
+diffed)` when the diff finds no change. The counts of a dry run do not
+apply `--skip-client-side-owned` to the hooks. For an entry without hooks,
+lo reads nothing more and prints no line.
 
 ## Addon resolution
 

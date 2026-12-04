@@ -97,7 +97,8 @@ func (f *fakeKubectl) Run(ctx context.Context, c execx.Cmd) error {
 }
 
 // newHarness mirrors the bats setup: a cluster-domain resolve, a stubbed
-// provider load ("mock", a non-existent config path), a recording
+// provider load ("mock", a non-existent config path), a preflight that
+// passes and records nothing (preflight_test.go covers it), a recording
 // provision, and an all-Ready 3-node verify (via a fake kubectl).
 func newHarness(t *testing.T) *harness {
 	t.Helper()
@@ -128,6 +129,7 @@ func newHarness(t *testing.T) *harness {
 		LoadProvider: func(ctx context.Context, spec string) (string, string, func(), Provider, error) {
 			return "mock", h.cfg, nil, h.prov, nil
 		},
+		Preflight: func(ctx context.Context, d, clusterYAML string) error { return nil },
 		Provision: func(ctx context.Context, d string) error {
 			h.record = append(h.record, "provision "+d)
 			return nil

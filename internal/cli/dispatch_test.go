@@ -28,7 +28,7 @@ func TestNewDispatcherWiresEverySeam(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := newDispatcher(cmd, p)
-	if d.Hooks.KubehzRegister == nil || d.Hooks.KubehzDeregister == nil || d.Hooks.BootstrapApply == nil || d.Hooks.InventoryPublish == nil || d.Hooks.GitopsBootstrap == nil {
+	if d.Hooks.KubehzRegister == nil || d.Hooks.KubehzDeregister == nil || d.Hooks.Preflight == nil || d.Hooks.BootstrapApply == nil || d.Hooks.InventoryPublish == nil || d.Hooks.GitopsBootstrap == nil {
 		t.Errorf("dispatch-tail hooks unwired: %+v", d.Hooks)
 	}
 	if d.Providers == nil || d.Drivers == nil || d.Runner != r {

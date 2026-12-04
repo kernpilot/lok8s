@@ -1416,18 +1416,23 @@ addons::render() {
   # ints and charts emit them unquoted → `kubectl apply` rejects them. Coerce
   # every container env value to a string; `valueFrom` entries (no `value`) are
   # left untouched.
+  # The output keeps its exact bytes (a sentinel), as in the Go twin: a
+  # last value in a block with the indicator |+ ends the render with its
+  # final line breaks, and a command substitution would cut them.
   out=$( addons::_with_env "${_entry[@]+"${_entry[@]}"}" "${_kenv[@]}" -- kustomize build "${_kflags[@]}" "${build_dir}" \
           | addons::_with_env "${_entry[@]+"${_entry[@]}"}" -- template::envsubst "${whitelist}" \
-          | yq eval '(.. | select(tag == "!!map" and has("env") and (.env | tag == "!!seq")) | .env[] | select(has("value")) | .value) |= tostring') || rc=$?
+          | yq eval '(.. | select(tag == "!!map" and has("env") and (.env | tag == "!!seq")) | .env[] | select(has("value")) | .value) |= tostring' \
+          && printf . ) || rc=$?
   [[ -z "${_cleanup}" ]] || rm -rf "${_cleanup}"
+  (( rc != 0 )) || out="${out%.}"
   # A successful build that yields nothing means the addon rendered no resources —
   # almost always a misconfig (wrong path, everything filtered out). Fail loud
   # rather than report success for an empty apply.
-  if (( rc == 0 )) && [[ -z "${out}" ]]; then
+  if (( rc == 0 )) && [[ -z "${out%"${out##*[!$'\n']}"}" ]]; then
     error "addons::render: empty output for ${addon_dir} (no resources rendered)"
     return 1
   fi
-  (( rc == 0 )) && printf '%s\n' "${out}"
+  (( rc == 0 )) && printf '%s' "${out}"
   return ${rc}
 }
 [[ "${0}" != "${BASH_SOURCE[0]}" && "${ARGSH_SOURCE:-}" != "${BASH_SOURCE[0]}" ]] || main::addons "${@}"
