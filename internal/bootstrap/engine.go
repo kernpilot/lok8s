@@ -70,6 +70,12 @@ type Job struct {
 	// _BS_LIVE_FD). The scheduler sets it for a background job; nil: the
 	// stderr of the entry.
 	Live io.Writer
+	// hooksGone is the memory of the entry for one bootstrap run: the live
+	// copies of its Helm hooks that lo deleted and whose end the wait saw
+	// (hookTarget.gone). The scheduler gives each run of the entry the
+	// same memory, so the re-apply of a parked entry reads what its first
+	// run deleted (bash: the file _BS_HOOK_GONE). nil: no memory.
+	hooksGone *[]hookCopy
 }
 
 // Engine drives the bootstrap addon system. Zero-value fields fall back to
@@ -174,6 +180,8 @@ type node struct {
 	// (Job.Private). The reap reads it to park and count; it never
 	// prints it.
 	priv *bytes.Buffer
+	// hooksGone is the memory of the Helm hooks of the entry (Job.hooksGone).
+	hooksGone []hookCopy
 }
 
 // Apply reads spec.bootstrap from the cluster YAML and runs the entries as
@@ -663,6 +671,11 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
+// Style is the style of the writer that l wraps (ui.Styler): on a
+// terminal the [warn] lines and the hook lines of the jobs keep their
+// colour, and a pipe or a buffer stays plain.
+func (l *lockedWriter) Style() ui.Style { return ui.For(l.w) }
+
 // finished is one reaped background apply.
 type finished struct {
 	idx int
@@ -699,6 +712,7 @@ func (e *Engine) runDAG(ctx context.Context, stderr io.Writer, nodes []*node, ba
 		job.Wait = sched.wait(nodes, i)
 		job.Force, job.NonInteractive = sched.forceEnv, true
 		job.Private, job.Live = nd.priv, live
+		job.hooksGone = &nd.hooksGone
 		buf := nd.buf
 		go func() {
 			rc := apply(ctx, job, buf, buf)
@@ -1004,6 +1018,7 @@ func (e *Engine) resolveParked(ctx context.Context, s *schedule, nodes []*node, 
 			// or a wait-gate.
 			job.Wait = nd.isTarget || nd.entry.Wait
 			job.Force = true
+			job.hooksGone = &nd.hooksGone
 			rc := apply(ctx, job, e.stdout(), e.stderr())
 			nd.completed = true
 			s.done++

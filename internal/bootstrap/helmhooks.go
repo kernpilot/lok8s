@@ -1027,6 +1027,26 @@ type hookTarget struct {
 	// LOK8S_FORCE_RECREATE, the re-apply of a parked entry). The dry run
 	// excuses such a field only then (hookDryRun).
 	force bool
+	// gone: the live copies of the hooks of the entry that lo deleted
+	// earlier in this bootstrap run, and whose end the wait saw
+	// (Job.hooksGone). recreateHooks adds the copies that it deletes. A
+	// live copy in the place of one of them, with another uid, came after
+	// that delete: for example, the apply that failed before the entry
+	// parked created it, and a hook Job of it can run. lo does not delete
+	// such a copy again (afterDelete). nil: no memory.
+	gone *[]hookCopy
+}
+
+// afterDelete reports whether lo deleted a copy of the same group, kind,
+// namespace and name as c earlier in this run (t.gone), and c is another
+// object (another uid): c came after that delete.
+func (t hookTarget) afterDelete(c hookCopy) bool {
+	if t.gone == nil {
+		return false
+	}
+	return slices.ContainsFunc(*t.gone, func(g hookCopy) bool {
+		return apiGroup(g.apiVersion) == apiGroup(c.apiVersion) && g.kind == c.kind && g.namespace == c.namespace && g.name == c.name && g.uid != c.uid
+	})
 }
 
 // checkedCopy reports why lo does not delete the live copy c under
@@ -1070,7 +1090,9 @@ func (t hookTarget) liveOut() io.Writer {
 //     --ignore-not-found -o go-template=<hookTemplate>, these hooks on
 //     stdin). Each error of this read makes the entry fail.
 //  3. Each live copy must answer one hook (matchCopy). A copy without the
-//     annotation helm.sh/hook gets a [warn] line and stays. lo deletes no
+//     annotation helm.sh/hook gets a [warn] line and stays, and so does a
+//     copy that came after a delete of lo earlier in this run
+//     (hookTarget.afterDelete). lo deletes no
 //     copy of a kind that is not in hookDeletableKinds (the group of the
 //     copy and the kind that the server gave). Under
 //     --skip-client-side-owned, lo deletes no copy that the check of the
@@ -1169,6 +1191,10 @@ func (e *Engine) recreateHooks(ctx context.Context, t hookTarget, p hookPlan) (l
 			ui.WarnTo(t.stderr, "bootstrap: %s: %s: the live object is not a Helm hook, so lo does not delete it before the apply", t.entry, c.object())
 			continue
 		}
+		if t.afterDelete(c) {
+			ui.WarnTo(t.stderr, "bootstrap: %s: %s: %s", t.entry, c.object(), hookAfterDeleteText)
+			continue
+		}
 		// The kind that the API server gave: a kind that the render wrote
 		// in another case, or as an alias, ends here.
 		if !deletableKind(apiGroup(c.apiVersion), c.kind) {
@@ -1245,8 +1271,15 @@ func (e *Engine) recreateHooks(ctx context.Context, t hookTarget, p hookPlan) (l
 	for _, c := range loss.gone {
 		ui.DebugTo(t.stderr, "bootstrap: %s: Helm hook %s: gone, the apply creates it again", t.entry, c.object())
 	}
+	if t.gone != nil {
+		*t.gone = append(*t.gone, loss.gone...)
+	}
 	return loss, heal, true
 }
+
+// hookAfterDeleteText ends the [warn] line of a live copy that came after
+// the delete of a copy earlier in this run (hookTarget.afterDelete).
+const hookAfterDeleteText = "lo deleted the live copy earlier in this run, and this copy came after that delete (for example from the apply that failed), so lo does not delete it again and the apply updates it in place"
 
 // hookDrySuffix ends the temporary name of the dry run of a new copy
 // (hookDryName).
@@ -1456,7 +1489,10 @@ const (
 	// immutable, with force: the heal of the apply recreates the object, so
 	// lo dry-runs a new copy of it under a temporary name (dryCopy).
 	dryReplace dryVerdict = "replace"
-	// dryTerminating: the object or its namespace is being deleted.
+	// dryTerminating: the object or its namespace is being deleted. The
+	// entry does not park: a run with force does this dry run again and
+	// gets the same verdict, so the finalizer heal of the apply never runs
+	// for an entry with a hook to create again (docs/guide/addons.md).
 	dryTerminating dryVerdict = "terminating"
 	// dryWebhook: a webhook that the server cannot call, and the entry does
 	// not create its Service.

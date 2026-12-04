@@ -652,6 +652,35 @@ func TestHookTemplateMatchesTheBashTwin(t *testing.T) {
 	}
 }
 
+// The bash tree holds the same jsonpath of the read of the field managers
+// as the Go code (_BOOTSTRAP_CSA_OBJECT is csaObjectTemplate, and
+// _BOOTSTRAP_CSA_TEMPLATE expands to csaTemplate): the two reads send the
+// same argv, and each O line has the same 7 fields.
+func TestCSATemplateMatchesTheBashTwin(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", ".lok8s", "libs", "bootstrap"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var objects, templates []string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "_BOOTSTRAP_CSA_OBJECT='"); ok {
+			objects = append(objects, strings.TrimSuffix(v, "'"))
+		}
+		if v, ok := strings.CutPrefix(line, `_BOOTSTRAP_CSA_TEMPLATE="`); ok {
+			templates = append(templates, strings.TrimSuffix(v, `"`))
+		}
+	}
+	if len(objects) != 1 || objects[0] != csaObjectTemplate {
+		t.Fatalf("the bash object template:\n%q\nwant:\n%q", objects, csaObjectTemplate)
+	}
+	if len(templates) != 1 {
+		t.Fatalf("the bash template is there %d times, want once: %q", len(templates), templates)
+	}
+	if got := strings.ReplaceAll(templates[0], "${_BOOTSTRAP_CSA_OBJECT}", objects[0]); got != csaTemplate {
+		t.Errorf("the bash template expands to:\n%q\nwant:\n%q", got, csaTemplate)
+	}
+}
+
 // The delete of a live copy: the path from the API resource (core and
 // named group, namespaced and cluster-scoped), the DeleteOptions with the
 // preconditions uid and resourceVersion of the read. A word that lo does
@@ -1727,6 +1756,58 @@ func TestRecreateHooksRefusesAKeptKindOfTheServer(t *testing.T) {
 				t.Errorf("stderr:\n%s\nwant %q", errOut.String(), want)
 			}
 		})
+	}
+}
+
+// The re-apply of a parked entry: the first run deletes the copies of
+// hookReadTwo and keeps them in the memory of the entry (hookTarget.gone).
+// The apply that failed created them again: the Job with a new uid. The
+// second run keeps that copy with a [warn] line and does not delete it, and
+// it deletes the ServiceAccount, whose uid is the uid of the memory, as
+// before. With no memory, the run deletes both. bats: "Helm hooks: a
+// re-apply keeps a copy that came after its delete in this run".
+func TestRecreateHooksKeepsACopyAfterItsDelete(t *testing.T) {
+	const again = "H\tbatch/v1\tJob\tmon\tpatch\tu-11\t50\thook\nH\tv1\tServiceAccount\tmon\tpatch-sa\tu-2\t7\thook\n"
+	const kept = "[warn] bootstrap: testcni: Job mon/patch: " + hookAfterDeleteText + "\n"
+	both := []string{"api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "tmp-get", "copy-dry", "tmp-get", "copy-dry",
+		"delete " + hookJobPath, "delete " + hookSAPath, "wait"}
+	e, f, job := hookJob(t, hookFixture)
+	p, _ := planHooks(io.Discard, job.Name, hookFixture)
+	run := func(read string, memory *[]hookCopy) (calls []string, stderr string) {
+		t.Helper()
+		h := &hookHandler{api: hookStdAPI(), read: read}
+		f.handler = h.handle
+		var errOut bytes.Buffer
+		target := hookTarget{entry: job.Name, kubeconfig: job.Kubeconfig, rendered: hookFixture, manifest: p.manifest, stderr: &errOut, gone: memory}
+		if loss, _, ok := e.recreateHooks(t.Context(), target, p); !ok {
+			t.Fatalf("the hooks failed (loss %+v):\n%s", loss, errOut.String())
+		}
+		return h.calls, errOut.String()
+	}
+	var gone []hookCopy
+	if calls, _ := run(hookReadTwo, &gone); !slices.Equal(calls, both) {
+		t.Fatalf("the first run: kubectl calls = %q, want %q", calls, both)
+	}
+	var uids []string
+	for _, c := range gone {
+		uids = append(uids, c.object()+" "+c.uid)
+	}
+	if want := []string{"Job mon/patch u-1", "ServiceAccount mon/patch-sa u-2"}; !slices.Equal(uids, want) {
+		t.Fatalf("the memory holds %q, want %q", uids, want)
+	}
+	calls, stderr := run(again, &gone)
+	if want := []string{"api /apis/batch/v1", "api /api/v1", "get", "apply-dry", "tmp-get", "copy-dry", "delete " + hookSAPath, "wait"}; !slices.Equal(calls, want) {
+		t.Errorf("the second run: kubectl calls = %q, want %q", calls, want)
+	}
+	if !strings.Contains(stderr, kept) {
+		t.Errorf("the second run: stderr:\n%s\nwant the line %q", stderr, kept)
+	}
+	calls, stderr = run(again, nil)
+	if !slices.Equal(calls, both) {
+		t.Errorf("no memory: kubectl calls = %q, want %q", calls, both)
+	}
+	if strings.Contains(stderr, hookAfterDeleteText) {
+		t.Errorf("no memory: stderr:\n%s", stderr)
 	}
 }
 

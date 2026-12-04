@@ -20,7 +20,7 @@ setup() {
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   type -P yq >/dev/null || fail "yq is not on PATH"
   type -P jq >/dev/null || fail "jq is not on PATH"
-  unset DEBUG _BS_SCHED_DIR _BS_LIVE_FD LO_SHOW_SENSITIVE_OUTPUT
+  unset DEBUG _BS_SCHED_DIR _BS_LIVE_FD _BS_HOOK_GONE LO_SHOW_SENSITIVE_OUTPUT
 }
 
 teardown() {
@@ -920,6 +920,35 @@ $(cat "${BATS_TEST_TMPDIR}/err")"
   [[ "$(cat "${BATS_TEST_TMPDIR}/wait.stdin"; printf .)" == '{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"patch","namespace":"mon"}}
 {"apiVersion":"v1","kind":"ServiceAccount","metadata":{"name":"patch-sa","namespace":"mon"}}
 .' ]] || fail "the wait got: $(cat "${BATS_TEST_TMPDIR}/wait.stdin")"
+}
+
+# The re-apply of a parked entry: the first run deletes the copies of
+# READ_TWO and keeps them in the memory of the entry (the file
+# _BS_HOOK_GONE). The apply that failed created them again: the Job with a
+# new uid. The second run keeps that copy with a [warn] line and does not
+# delete it, and it deletes the ServiceAccount, whose uid is the uid of the
+# memory, as before. With no memory, the run deletes both. The Go twin:
+# TestRecreateHooksKeepsACopyAfterItsDelete.
+@test "Helm hooks: a re-apply keeps a copy that came after its delete in this run" {
+  local again='H\tbatch/v1\tJob\tmon\tpatch\tu-11\t50\thook\nH\tv1\tServiceAccount\tmon\tpatch-sa\tu-2\t7\thook\n'
+  local kept='[warn] bootstrap: mon: Job mon/patch: lo deleted the live copy earlier in this run, and this copy came after that delete (for example from the apply that failed), so lo does not delete it again and the apply updates it in place'
+  local both="api /apis/batch/v1,api /api/v1,get,apply-dry,tmp-get,copy-dry,tmp-get,copy-dry,delete ${JOB_PATH},delete ${SA_PATH},wait"
+  local _BS_HOOK_GONE="${BATS_TEST_TMPDIR}/memory"
+  _std_api
+  HOOK_READ="${READ_TWO}" _recreate "${FIXTURE}"
+  _expect 0 "${both}" "" "Job mon/patch,ServiceAccount mon/patch-sa"
+  [[ "$(cat "${_BS_HOOK_GONE}")" == '{"g":"batch","k":"Job","s":"mon","n":"patch","u":"u-1"}
+{"g":"","k":"ServiceAccount","s":"mon","n":"patch-sa","u":"u-2"}' ]] || fail "the memory: $(cat "${_BS_HOOK_GONE}")"
+  # The apply that failed created the copies again.
+  _again; rm -f "${BATS_TEST_TMPDIR}/deleted"
+  HOOK_READ="${again}" _recreate "${FIXTURE}"
+  _expect 0 "api /apis/batch/v1,api /api/v1,get,apply-dry,tmp-get,copy-dry,delete ${SA_PATH},wait" "" "ServiceAccount mon/patch-sa"
+  grep -qxF -- "${kept}" "${BATS_TEST_TMPDIR}/err" || fail "no [warn] line of the kept copy: $(cat "${BATS_TEST_TMPDIR}/err")"
+  # With no memory, the run deletes both.
+  _again; rm -f "${BATS_TEST_TMPDIR}/deleted"
+  _BS_HOOK_GONE='' HOOK_READ="${again}" _recreate "${FIXTURE}"
+  _expect 0 "${both}" "" "Job mon/patch,ServiceAccount mon/patch-sa"
+  ! grep -qF -- 'came after that delete' "${BATS_TEST_TMPDIR}/err" || fail "a [warn] line with no memory: $(cat "${BATS_TEST_TMPDIR}/err")"
 }
 
 @test "Helm hooks: the delete of a cluster-scoped copy has no namespace in its path" {

@@ -211,34 +211,18 @@ _hs_err() {
   done
 }
 
-# The documents of the Go twin TestNewHealScopeKeys (healKeyDocs): the
-# scope reads an alias (of the namespace or of the kind) and a merge key
-# (<<) the way the Go twin does, a
+# The documents of the Go twin TestNewHealScopeKeys, in one file that both
+# read (tests/fixtures/heal-key-docs.yaml): the scope reads an alias (of the
+# namespace or of the kind) and a merge key (<<) the way the Go twin does, a
 # key of the map wins over a merged one, a missing or null part is "", and
 # a document whose metadata is not a map, with a part that is not a
 # string, or with a key that is not a scalar (in the metadata or not), is
 # not in the scope.
 @test "kapply: heal_scope keys each object as the Go twin does" {
   local docs got
-  docs=$'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels: {id: &n b}\n  name: al\n  namespace: *n\n'
-  docs+=$'---\nx: &k ConfigMap\napiVersion: v1\nkind: *k\nmetadata:\n  name: ak\n  namespace: n\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mg\n  <<: {namespace: b}\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: d\n  <<: {namespace: b}\n  name: own\n'
-  docs+=$'---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: nul\n  namespace: ~\n'
-  docs+=$'---\nkind: Namespace\nmetadata: {name: nov}\n'
-  docs+=$'---\nkind: Secret\nmetadata:\n  name: 7\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: f\n  namespace: false\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: m\n  namespace: {a: b}\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nx: &f false\nmetadata:\n  name: af\n  namespace: *f\n'
-  docs+=$'---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: !foo t\n'
-  docs+=$'---\napiVersion: v1\nkind: Namespace\nmetadata: 5\n'
-  docs+=$'---\napiVersion: v1\nkind: Namespace\n'
-  docs+=$'---\n- a\n'
-  docs+=$'---\nx\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ak\n  namespace: b\n  labels: {key: &namespace generateName}\n  *namespace : a\n'
-  docs+=$'---\nx: &k z\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: dk}\ndata:\n  *k : v\n'
-  docs+=$'---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: lk\n  ? [x]\n  : y\n'
+  # The command substitution drops the last newline of the file: put it back,
+  # so that the manifest has the bytes of the file.
+  docs="$(< "${_PROJECT_ROOT}/tests/fixtures/heal-key-docs.yaml")"$'\n'
   got="$(kapply::heal_scope "${docs}" $'apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\n')" || fail "heal_scope failed"
   [[ "${got}" == '["[\"v1\",\"ConfigMap\",\"a\",\"c\"]","[\"v1\",\"ConfigMap\",\"b\",\"al\"]","[\"v1\",\"ConfigMap\",\"n\",\"ak\"]","[\"v1\",\"ConfigMap\",\"b\",\"mg\"]","[\"v1\",\"ConfigMap\",\"d\",\"own\"]","[\"v1\",\"Namespace\",\"\",\"nul\"]","[\"\",\"Namespace\",\"\",\"nov\"]","[\"apps/v1\",\"Deployment\",\"\",\"d\"]"]' ]] \
     || fail "heal_scope: ${got}"

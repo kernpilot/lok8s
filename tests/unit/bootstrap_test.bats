@@ -1165,6 +1165,49 @@ YAML
   grep -q 'skipping' "${out}"
 }
 
+# The re-apply of a parked entry gets the memory of the Helm hooks of its
+# first run (_BS_HOOK_GONE, a file in the private dir of the scheduler): the
+# first run of b keeps a copy in it, and the re-apply of b reads that copy.
+# Each entry has its own file. The Go twin: TestParkedReapplyGetsTheHookMemory.
+@test "bootstrap: a parked entry re-applies with the memory of the Helm hooks of its first run" {
+  local seen="${BATS_TEST_TMPDIR}/seen" n
+  : > "${seen}"
+  bootstrap::_apply_one() {
+    local name="$1" memory="${_BS_HOOK_GONE:-}"
+    if [[ -z "${memory}" ]]; then
+      echo "${name} no memory" >> "${seen}"
+      return 0
+    fi
+    echo "${name} ${memory##*/} memory=$(paste -sd, "${memory}" 2>/dev/null)" >> "${seen}"
+    echo "${name}-copy" >> "${memory}"
+    if [[ "${name}" == b && ! -e "${BATS_TEST_TMPDIR}/b.once" ]]; then
+      touch "${BATS_TEST_TMPDIR}/b.once"
+      echo 'The Deployment "b" is invalid: spec.selector: field is immutable' >&2
+      return 1
+    fi
+    return 0
+  }
+  for n in a b; do mkdir -p "${PATH_LOK8S}/addons/${n}"; done
+  cat > "${CLUSTER_YAML}" <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: Lo
+metadata:
+  name: e2e-test
+spec:
+  provider:
+    name: hetzner
+  bootstrap:
+    - a
+    - b
+YAML
+  local out="${BATS_TEST_TMPDIR}/park.out" rc=0
+  LOK8S_FORCE_RECREATE=1 bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" > "${out}" 2>&1 || rc=$?
+  [[ "${rc}" == 0 ]] || fail "rc ${rc}: $(cat "${out}")"
+  grep -q 'will confirm at the end' "${out}" || fail "b did not park: $(cat "${out}")"
+  [[ "$(LC_ALL=C sort "${seen}" | paste -sd'|' -)" == 'a 0.gone memory=|b 1.gone memory=|b 1.gone memory=b-copy' ]] \
+    || fail "the runs saw: $(cat "${seen}")"
+}
+
 @test "bootstrap::_resolve_parked: --force auto-recreates a parked entry (no prompt)" {
   # Directly exercise the ACCEPT branch: with LOK8S_FORCE_RECREATE set, _resolve_parked
   # re-applies each parked entry with force, one at a time in a background worker that
