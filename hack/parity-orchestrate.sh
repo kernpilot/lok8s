@@ -1211,8 +1211,8 @@ done
 # before and after the run: a file that the render makes and removes again
 # changes the stamp. The Go side must keep the stamp. The bash side makes
 # the temp folder of its scheduler in TMPDIR before the render, so its stamp
-# changes in any case: a note line says so, and the locked file is the
-# proof of the order for bash.
+# changes in any case: for bash, the log of a mktemp stub (below) and the
+# locked file are the proof of the order.
 chart_spec chartvals.dev 33
 printf '!!binary eA==: base\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.yaml"
 printf 'eA==: layer\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.lo.yaml"
@@ -1229,17 +1229,33 @@ chart_stamp() {
   find "${1}" -mindepth 1 -maxdepth 1 -printf '%i %P\n' | LC_ALL=C sort
 }
 chartvals_tmp="${WORK}/chartvals.tmp"
+# The bash side: its scheduler makes its own temp folder in TMPDIR before
+# the render, so the stamp of TMPDIR changes in each run. The render makes
+# its copy of the addon folder (lok8s-addon-*) and its file of the chart
+# values (lok8s-chart-values-*) with mktemp, after its form checks. So for
+# the run of each side, the project .bin gets a mktemp that writes each
+# call to a log, then runs the real mktemp; the log of the bash side must
+# hold a call (the stub ran) and no call of the render.
+chartvals_real_mktemp="$(type -P mktemp)"
 chartvals_pre() {
   chart_pre
   rm -rf -- "${chartvals_tmp}"
   mkdir -p -- "${chartvals_tmp}"
   touch -d @946684800 -- "${chartvals_tmp}"
   chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.before"
+  : > "${WORK}/chartvals.mktemp"
+  parity::stub "${PROJ}" mktemp <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${WORK}/chartvals.mktemp"
+exec "${chartvals_real_mktemp}" "\$@"
+SH
   chartvals_had_tmp="${TMPDIR+1}" chartvals_saved_tmp="${TMPDIR-}"
   export TMPDIR="${chartvals_tmp}"
 }
 chartvals_post() {
   if [[ -n "${chartvals_had_tmp}" ]]; then export TMPDIR="${chartvals_saved_tmp}"; else unset TMPDIR; fi
+  rm -f -- "${PROJ}/.bin/mktemp"
+  mv -- "${WORK}/chartvals.mktemp" "${WORK}/chartvals.mktemp.${1}"
   chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.after.${1}"
   mv -- "${WORK}/chartvals.before" "${WORK}/chartvals.before.${1}"
   kept_post "${1}"
@@ -1250,8 +1266,11 @@ if cmp -s "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go"; then
 else
   fail "go: chartvals.dev changed its staging parent folder before the refusal (a write that the render removed again): $(diff "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go" | tr '\n' ' ')"
 fi
-cmp -s "${WORK}/chartvals.before.bash" "${WORK}/chartvals.after.bash" \
-  || echo "note: bash: chartvals.dev changed its TMPDIR (the scheduler of the bash side makes its temp folder there before the render), so the stamp does not prove the order for bash"
+if [[ -s "${WORK}/chartvals.mktemp.bash" ]] && ! grep -qE 'lok8s-(addon|chart-values)-' "${WORK}/chartvals.mktemp.bash"; then
+  echo "ok: bash: chartvals.dev made no temp folder or file of the render before the refusal"
+else
+  fail "bash: chartvals.dev made a temp folder or file of the render before the refusal, or its mktemp stub did not run: $(tr '\n' ' ' < "${WORK}/chartvals.mktemp.bash")"
+fi
 for side in bash go; do
   side_rc="${side}_rc"
   if grep -qF "[error] addons::render: PROJ/clusters/chartvals.dev/./targets/app/values.yaml holds a YAML tag, which lo does not stack" "${WORK}/${side}.out" \

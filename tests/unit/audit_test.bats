@@ -355,6 +355,8 @@ _read_problem_is() {
   local tag="a YAML tag" merge="a merge key (<<)" complex="a mapping key that is not a scalar"
   local plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
   local twice="a key twice in one mapping" root="a document that is not a mapping"
+  local bom="a byte order mark (U+FEFF)" directive="a YAML directive (a line that starts with %)"
+  local nonfinite="a plain .nan or .inf value"
   # Each row: listed.yaml, values.yaml (empty: no file), the file named, the
   # form (empty: the check passes).
   local -a rows=(
@@ -381,6 +383,11 @@ _read_problem_is() {
     'policyAuditMode: false\nhubble:\n  on: true\n' '' listed.yaml "${plain}"
     'policyAuditMode: false\n' 'a: [\n' values.yaml "${unread}"
     '- policyAuditMode\n' '' listed.yaml "${root}"
+    '{\n\xef\xbb\xbfpolicyAuditMode: true\n}\n' '' listed.yaml "${bom}"
+    'policyAuditMode: false\n' '%YAML 1.1\n---\nother: 1\n' values.yaml "${directive}"
+    'policyAuditMode: false\nx: .nan\n' '' listed.yaml "${nonfinite}"
+    'policyAuditMode: false\nx: {a:}\n' '' listed.yaml "${unread}"
+    'policyAuditMode: false\nx: "\\/"\n' '' listed.yaml "${unread}"
     'policyAuditMode: false\nx: {a: 1}\n"on": quoted\n' '' '' ''
   )
   (( ${#rows[@]} % 4 == 0 )) || { echo "${#rows[@]} fields"; return 1; }
@@ -425,6 +432,7 @@ YAML
   local tag="a YAML tag" merge="a merge key (<<)" complex="a mapping key that is not a scalar"
   local plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
   local twice="a key twice in one mapping" root="a document that is not a mapping"
+  local bom="a byte order mark (U+FEFF)" nonfinite="a plain .nan or .inf value"
   spec_file="${dom}/cluster.lok8s.yaml"
   # Each row: the spec file, vf.yaml (empty: no file), chart.yaml (empty:
   # name: cilium), the file named (SPEC, VF or CHART), the form (empty: the
@@ -445,6 +453,9 @@ YAML
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: [\n' '' VF "${unread}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' 'name: cilium\nmetadata: &m {a: 1}\n' CHART "${anchor}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' 'name: ! cilium\n' CHART "${tag}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, x: .nan}}\n' '' '' SPEC "${nonfinite}${in}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false,\n\xef\xbb\xbfx: 1}}\n' '' '' SPEC "${bom}${in}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '{name: cilium,\n\xef\xbb\xbfvalueFiles: []}\n' CHART "${bom}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n' 'x: 1\nz: [1, {"on": 2}]\n' '' '' ''
   )
   (( ${#rows[@]} % 5 == 0 )) || { echo "${#rows[@]} fields"; return 1; }

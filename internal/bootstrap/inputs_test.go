@@ -12,6 +12,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // The tests of this file check the gate only: each one runs the Preflight
@@ -194,6 +195,91 @@ func TestTheCheckTakesTheValueFilesThatChartYAMLLists(t *testing.T) {
 		testutil.WriteFile(t, filepath.Join(dir, "kustomization.yaml"), "generators:\n  - chart.yaml\n")
 		preflightPasses(t, fx, fullCheck)
 	})
+}
+
+// The folder of an entry has two paths: the path cleaned first, and the
+// path as the system opens it. The check reads chart.yaml in both folders.
+// Here the entry ./dirlink/../app has a link before "..": dirlink, in the
+// folder of the domain, leads to the folder vals/deep of the project.
+// Cleaned first, the entry folder is app in the folder of the domain; as
+// the system opens it, the entry folder is vals/app. In each case the
+// chart.yaml of one of the two folders lists the values.yaml of a
+// submodule of another checkout, and the chart.yaml of the other folder
+// does not. The kustomization of each folder does not name chart.yaml, so
+// only the read of chart.yaml by lo reaches the submodule. The bash twin is
+// "bootstrap::preflight: the check reads chart.yaml in both paths of the
+// entry folder".
+func TestTheCheckReadsChartYAMLInBothPathsOfTheEntryFolder(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		physical bool
+	}{
+		{"the entry folder cleaned first", false},
+		{"the entry folder as the system opens it", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := submoduleEngine(t, "KubeOne", "./dirlink/../app")
+			fx.g.repos = pinnedRepos(fx.base)
+			other := otherCheckout(t, fx.g)
+			off := filepath.Join(other, "vendor", "lib", "values.yaml")
+			testutil.WriteFile(t, off, "a: 1\n")
+			domain := filepath.Join(fx.base, "clusters", "test.lok8s.dev")
+			vals := filepath.Join(fx.base, "vals")
+			testutil.WriteFile(t, filepath.Join(vals, "deep", "keep.yaml"), "b: 2\n")
+			symlink(t, filepath.Join(vals, "deep"), filepath.Join(domain, "dirlink"))
+			for _, dir := range []string{filepath.Join(domain, "app"), filepath.Join(vals, "app")} {
+				chart := "apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\nvalueFiles:\n  - values.yaml\n"
+				if (dir == filepath.Join(vals, "app")) == tc.physical {
+					chart += "  - " + off + "\n"
+				}
+				testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), chart)
+				testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "a: 1\n")
+				testutil.WriteFile(t, filepath.Join(dir, "kustomization.yaml"), "resources: []\n")
+			}
+			preflightRefuses(t, fx, libOff(t, fx.base, other), otherCalls)
+		})
+	}
+}
+
+// A chart.yaml with a form that lo does not stack stops the walk before it
+// reads its valueFiles: the readers can read such a file in other ways.
+// Here the flow mapping of chart.yaml has a byte order mark before the key
+// valueFiles: yaml.v3 reads the key valueFiles (and the path in another
+// folder), yq reads another key. The line names the entry, chart.yaml and
+// the form, and the check makes no git call. The walk reads chart.yaml as
+// a generator of the kustomization (the path as the system opens it), and
+// as the chart.yaml of the entry folder (the path cleaned first). The bash
+// twin is "bootstrap::preflight: a chart.yaml with a form that lo does not
+// stack stops the check".
+func TestAChartYAMLWithAFormThatLoDoesNotStackStopsTheCheck(t *testing.T) {
+	const chart = "{apiVersion: khelm.mgoltzsche.github.com/v2, kind: ChartRenderer,\n\xef\xbb\xbfvalueFiles: [/outside/vendor/lib/values.yaml]}\n"
+	for _, tc := range []struct {
+		name, kustomization string
+	}{
+		{"chart.yaml a generator", "generators:\n  - chart.yaml\n"},
+		{"chart.yaml of the entry folder", "resources: []\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := submoduleEngine(t, "KubeOne")
+			fx.g.repos = pinnedRepos(fx.base)
+			app := appEntry(t, fx, tc.kustomization)
+			testutil.WriteFile(t, filepath.Join(app, "chart.yaml"), chart)
+			file := filepath.Join(app, "chart.yaml")
+			if tc.kustomization == "resources: []\n" {
+				file = filepath.Join(fx.e.Paths.Clusters, "test.lok8s.dev", "targets", "app", "chart.yaml")
+			}
+			err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+			if err == nil || driver.ExitCode(err) != 1 {
+				t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
+			}
+			why := "the entry './targets/app' reads '" + file + "', and it holds " + yqsem.FormBOM + ", which lo does not stack"
+			want := "[error] bootstrap: lo cannot check the submodules (" + why + "), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
+			if stderrOf(fx.e) != want {
+				t.Errorf("stderr:\n%s\nwant:\n%s", stderrOf(fx.e), want)
+			}
+			assertNothingRendered(t, fx.g, 0)
+		})
+	}
 }
 
 // kustomize loads a file only from inside the root of the kustomization

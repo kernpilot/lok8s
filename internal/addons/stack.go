@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -326,8 +325,9 @@ func readsBack(path string, merged *yaml.Node) bool {
 }
 
 // sameValue reports whether a and b, two values that yaml.v3 decoded, are
-// the same. It is reflect.DeepEqual, but a NaN is the same as a NaN: a
-// values file can hold .nan, and DeepEqual finds two NaN values different.
+// the same: reflect.DeepEqual over each map, list and value. A NaN is not
+// the same as a NaN, but no merged tree holds one: the form check refuses
+// a plain .nan (yqsem.FormNonFinite) before the merge.
 func sameValue(a, b any) bool {
 	switch x := a.(type) {
 	case map[string]any:
@@ -363,9 +363,6 @@ func sameValue(a, b any) bool {
 			}
 		}
 		return true
-	case float64:
-		y, ok := b.(float64)
-		return ok && (x == y || (math.IsNaN(x) && math.IsNaN(y)))
 	}
 	return reflect.DeepEqual(a, b)
 }

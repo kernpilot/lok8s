@@ -175,6 +175,18 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"\xef\xbb\xbfb: ! 2\n", f{Tag: true}},
 		{"\xff\xfeb\x00:\x00 \x00!\x00 \x002\x00\n\x00", f{Tag: true}},
 		{"x: \"\xc3\xa9\xc3\xa9\"\nb: [\xc3\xa9, ! 2]\n", f{Tag: true}},
+		// The forms that the readers read in other ways, and a plain .nan
+		// or .inf, also as a key. Of a key twice, yq walks the last entry
+		// only.
+		{"a: {b:}\n", f{Unreadable: true}},
+		{"a: [b:]\n", f{Unreadable: true}},
+		{"a: {b: ~}\n", f{Unreadable: true}},
+		{"a: \"\\x41\"\n", f{Unreadable: true}},
+		{"a: ! \"\\x41\"\n", f{Tag: true, Unreadable: true}},
+		{"a: \"\\\\\"\n", f{}},
+		{"a: .inf\n", f{NonFinite: true}},
+		{".nan: 1\n", f{PlainKey: true, NonFinite: true}},
+		{"a: .nan\na: 1\n", f{RepeatedKey: true}},
 		// Nothing.
 		{"", f{}},
 		{"# only a comment\n", f{}},
@@ -226,12 +238,13 @@ func TestNonSpecificTagFindsTheBangOnly(t *testing.T) {
 // Problem gives the text of the first form, in the order of the bash twin
 // (addons::_form_problem), and each form has its own text.
 func TestFormsProblemOrder(t *testing.T) {
-	all := Forms{Anchor: true, Documents: true, Tag: true, MergeKey: true, ComplexKey: true,
-		KeyStyle: true, PlainKey: true, RepeatedKey: true, Root: true}
+	all := Forms{Unreadable: true, Anchor: true, Documents: true, Tag: true, MergeKey: true, ComplexKey: true,
+		KeyStyle: true, PlainKey: true, RepeatedKey: true, NonFinite: true, Root: true}
 	steps := []struct {
 		drop func(*Forms)
 		text string
 	}{
+		{func(f *Forms) { f.Unreadable = false }, FormUnreadable},
 		{func(f *Forms) { f.Anchor = false }, FormAnchor},
 		{func(f *Forms) { f.Documents = false }, FormDocuments},
 		{func(f *Forms) { f.Tag = false }, FormTag},
@@ -240,6 +253,7 @@ func TestFormsProblemOrder(t *testing.T) {
 		{func(f *Forms) { f.KeyStyle = false }, FormKeyStyle},
 		{func(f *Forms) { f.PlainKey = false }, FormPlainKey},
 		{func(f *Forms) { f.RepeatedKey = false }, FormRepeatedKey},
+		{func(f *Forms) { f.NonFinite = false }, FormNonFinite},
 		{func(f *Forms) { f.Root = false }, FormRoot},
 	}
 	f := all
@@ -256,12 +270,16 @@ func TestFormsProblemOrder(t *testing.T) {
 
 // The texts of the forms, as the errors of both implementations print
 // them. The bash twin (addons::_form_problem in .lok8s/libs/addons) holds
-// each text and the two patterns of a plain key that is not a string: a
-// change on one side only fails here.
+// each text, the two patterns of a plain key that is not a string, the
+// pattern of a plain .nan or .inf, and the set of the escapes of a
+// double-quoted scalar (_ADDONS_DQ_ESCAPES): a change on one side only
+// fails here.
 func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 	texts := map[string]string{
 		FormAnchor:      "a YAML anchor or alias",
 		FormUnreadable:  "YAML that lo cannot read",
+		FormBOM:         "a byte order mark (U+FEFF)",
+		FormDirective:   "a YAML directive (a line that starts with %)",
 		FormDocuments:   "more than one YAML document",
 		FormTag:         "a YAML tag",
 		FormMergeKey:    "a merge key (<<)",
@@ -269,9 +287,10 @@ func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 		FormKeyStyle:    "a mapping key that is not plain or quoted",
 		FormPlainKey:    "a plain mapping key that YAML can read as a number, a bool, a null or a date",
 		FormRepeatedKey: "a key twice in one mapping",
+		FormNonFinite:   "a plain .nan or .inf value",
 		FormRoot:        "a document that is not a mapping",
 	}
-	if len(texts) != 10 {
+	if len(texts) != 13 {
 		t.Fatalf("two forms have the same text: %d texts", len(texts))
 	}
 	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), ".lok8s", "libs", "addons"))
@@ -287,18 +306,25 @@ func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 			t.Errorf("addons::_form_problem does not print %q", got)
 		}
 	}
-	for _, pat := range []string{PlainKeyPattern, PlainNumberPattern} {
+	for _, pat := range []string{PlainKeyPattern, PlainNumberPattern, NonFinitePattern} {
 		if !strings.Contains(bash, "test(\""+pat+"\")") {
 			t.Errorf("addons::_form_problem does not hold the pattern %q", pat)
 		}
 	}
+	if set := "_ADDONS_DQ_ESCAPES='" + DoubleQuotedEscapes + "'\n"; !strings.Contains(bash, set) {
+		t.Errorf("the bash twin does not hold %q", set)
+	}
 }
 
 // Check is the allow-list: the first form of a file that lo does not
-// stack, or "". The rows are the rows of the bats twin ("_form_problem:
-// the allow-list") with the answers of the bash twin. A parse error that
-// an anchor or an alias causes is FormAnchor: the pinned yq reads the
-// anchor name a.b, and yaml.v3 and the yaml.v2 of Helm do not.
+// stack, or "". The rows are the rows of the bats twin
+// ("addons::_form_problem refuses each form that is not on the
+// allow-list") with the answers of the bash twin. A parse error comes
+// before each form of Forms: an anchor name a.b, an anchor with no name and
+// an alias with no anchor are FormUnreadable (yaml.v3 and the yaml.v2 of
+// Helm cannot read the first one, and the pinned yq reads it; the bash twin
+// finds it as a name with a character other than a letter, a digit, _ or
+// -).
 func TestCheckIsTheAllowList(t *testing.T) {
 	for _, tc := range []struct{ src, want string }{
 		// Allowed: one document of mappings, sequences, scalars, and keys
@@ -310,13 +336,16 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"~\n", ""},
 		{"\"1\": a\n'yes': b\n", ""},
 		{"1.2.3: a\n10.0.0.0/8: b\n3d: c\na_b: d\n_1: e\n", ""},
-		// An anchor or an alias, at each depth, also one that only yq reads,
-		// and an anchor with no name, which neither reader reads.
+		// An anchor or an alias, at each depth. An anchor name that only yq
+		// reads, an anchor with no name and an alias with no anchor do not
+		// parse, and a form that the readers read in other ways comes first.
 		{"a: &x 1\n", FormAnchor},
 		{"a: &x 1\nb: *x\n", FormAnchor},
-		{"a: &a.b 1\n", FormAnchor},
-		{"a: & 1\n", FormAnchor},
-		{"a: *b\n", FormAnchor},
+		{"a: &a.b 1\n", FormUnreadable},
+		{"a: &a.b x\n", FormUnreadable},
+		{"a: & 1\n", FormUnreadable},
+		{"a: *b\n", FormUnreadable},
+		{"x: &y 1\nk: {a:}\n", FormUnreadable},
 		{"a:\n  b:\n    c: &d [1]\n", FormAnchor},
 		{"&r\na: 1\n", FormAnchor},
 		{"b: &x {a: 1}\nc:\n  <<: *x\n", FormAnchor},
@@ -365,13 +394,97 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"2001-12-14: a\n", FormPlainKey},
 		{"2001-12-14t21:59:43.10-05:00: a\n", FormPlainKey},
 		{"2001-1-1 1:1:1: a\n", FormPlainKey},
-		// Two keys that the readers read as the same string.
+		// Two keys that the readers read as the same string. The escape \x41
+		// is not in DoubleQuotedEscapes.
 		{"a: 1\na: 2\n", FormRepeatedKey},
 		{"\"a\": 1\na: 2\n", FormRepeatedKey},
-		{"\"\\x41\": 1\nA: 2\n", FormRepeatedKey},
+		{"\"\\x41\": 1\nA: 2\n", FormUnreadable},
 		// A document that is not a mapping.
 		{"[1, 2]\n", FormRoot},
 		{"just text\n", FormRoot},
+		// A NUL byte.
+		{"a: 1\n\x00", FormUnreadable},
+		// A byte order mark anywhere, also before an anchor; a UTF-16 byte
+		// order mark at the start.
+		{"{\n\xef\xbb\xbfpolicyAuditMode: true\n}\n", FormBOM},
+		{"{\n\xef\xbb\xbfa: 1,\na: 2}\n", FormBOM},
+		{"a: 1\n\xef\xbb\xbfb: 2\n", FormBOM},
+		{"\xef\xbb\xbfa: 1\n", FormBOM},
+		{"\xef\xbb\xbfa: &x 1\n", FormBOM},
+		{"\xff\xfe", FormBOM},
+		{"\xfe\xff", FormBOM},
+		// A line that starts with %, also after a CR.
+		{"%YAML 1.2\n---\na: 1\n", FormDirective},
+		{"%TAG ! tag:example.com,2000:\n---\na: 1\n", FormDirective},
+		{"a: 1\r%YAML 1.1\n", FormDirective},
+		// In a flow collection: a plain scalar that ends with a colon, a null
+		// value of a mapping, a value directly after the colon of a plain
+		// key. A JSON key and a null item of a list pass.
+		{"k: {a:}\n", FormUnreadable},
+		{"k: [a:]\n", FormUnreadable},
+		{"k: [x, a:]\n", FormUnreadable},
+		{"k: {a: ~}\n", FormUnreadable},
+		{"k: {a: }\n", FormUnreadable},
+		{"k: {a}\n", FormUnreadable},
+		{"k: {a:[b]}\n", FormUnreadable},
+		{"k: {\"a\":1}\n", ""},
+		{"k: [1, ~, {a: b}]\n", ""},
+		// An escape that is not in DoubleQuotedEscapes, also in a key and
+		// after a tag; the four escapes of the set pass.
+		{"k: \"\\/\"\n", FormUnreadable},
+		{"k: \"\\'\"\n", FormUnreadable},
+		{"k: \"\\x41\"\n", FormUnreadable},
+		{"k: \"a\\\nb\"\n", FormUnreadable},
+		{"\"k\\/\": 1\n", FormUnreadable},
+		{"k: !!str \"\\/\"\n", FormUnreadable},
+		{"k: \"\\\\ \\\" \\n \\t\"\n", ""},
+		// A plain .nan or .inf value, in each case form; the strings pass.
+		{"a: .nan\n", FormNonFinite},
+		{"a: .NaN\n", FormNonFinite},
+		{"a: .NAN\n", FormNonFinite},
+		{"a: .inf\n", FormNonFinite},
+		{"a: +.inf\n", FormNonFinite},
+		{"a: -.Inf\n", FormNonFinite},
+		{"a: .INF\n", FormNonFinite},
+		{"a: [1, .inf]\n", FormNonFinite},
+		{"a: \".nan\"\nb: .Nan\nc: inf\n", ""},
+		// A key whose colon is more than 1024 characters after its start;
+		// the characters count, not the bytes.
+		{strings.Repeat("a", 1024) + ": 1\n", ""},
+		{strings.Repeat("a", 1025) + ": 1\n", FormUnreadable},
+		{"\"" + strings.Repeat("a", 1023) + "\": 1\n", FormUnreadable},
+		{strings.Repeat("\xc3\xa9", 1024) + ": 1\n", ""},
+		{strings.Repeat("\xc3\xa9", 1025) + ": 1\n", FormUnreadable},
+	} {
+		if got := Check([]byte(tc.src)); got != tc.want {
+			t.Errorf("Check(%q) = %q, want %q", tc.src, got, tc.want)
+		}
+	}
+}
+
+// The escapes of a double-quoted scalar that lo stacks are \\, \", \n and
+// \t (bash: _ADDONS_DQ_ESCAPES): the three readers decode these four in
+// the same way. Each other escape is FormUnreadable, also one that each
+// reader decodes. A change of the set fails here, and the bash twin holds
+// the same set (TestFormTextsAndPatternsMatchTheBashTwin).
+func TestDoubleQuotedEscapesIsTheFixedSet(t *testing.T) {
+	if DoubleQuotedEscapes != `\"nt` {
+		t.Errorf("DoubleQuotedEscapes = %q, want the four characters \\, \", n and t", DoubleQuotedEscapes)
+	}
+	for _, tc := range []struct{ src, want string }{
+		{`k: "a\\b\"c\nd\te"` + "\n", ""},
+		{`k: "\x41"` + "\n", FormUnreadable},
+		{`k: "\0"` + "\n", FormUnreadable},
+		{`k: "\a"` + "\n", FormUnreadable},
+		{`k: "\b"` + "\n", FormUnreadable},
+		{`k: "\r"` + "\n", FormUnreadable},
+		{`k: "\e"` + "\n", FormUnreadable},
+		{`k: "\ "` + "\n", FormUnreadable},
+		{`k: "\'"` + "\n", FormUnreadable},
+		{`k: "\N"` + "\n", FormUnreadable},
+		{`k: "\_"` + "\n", FormUnreadable},
+		{"k: \"\\\t\"\n", FormUnreadable},
+		{"k: \"a\\\n  b\"\n", FormUnreadable},
 	} {
 		if got := Check([]byte(tc.src)); got != tc.want {
 			t.Errorf("Check(%q) = %q, want %q", tc.src, got, tc.want)
@@ -417,6 +530,14 @@ func TestBootstrapProblem(t *testing.T) {
 		{"spec:\n  bootstrap:\n    - cilium: {values: !!map {a: 1}}\n", FormTag},
 		{"spec:\n  bootstrap:\n    - cilium\n---\nspec:\n  bootstrap:\n    - x: {values: {a: ! 1}}\n", FormTag},
 		{"spec:\n  bootstrap:\n    - cilium: {values: [1]}\n---\n", ""},
+		{"spec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n", FormNonFinite},
+		{"x: .inf\nspec:\n  bootstrap:\n    - cilium\n", ""},
+		{"spec:\n  bootstrap:\n    - cilium: {values: {a: }}\n", FormUnreadable},
+		{"spec:\n  bootstrap:\n    - cilium: {values: {a: \"\\x41\"}}\n", FormUnreadable},
+		{"x: \"\\x41\"\nspec:\n  bootstrap:\n    - cilium\n", ""},
+		{"x: \xef\xbb\xbf1\nspec:\n  bootstrap:\n    - cilium\n", FormBOM},
+		{"spec:\n  bootstrap:\n    - cilium\n%x\n", FormDirective},
+		{"spec:\n  bootstrap:\n    - cilium\n\x00", ""},
 	} {
 		if got := BootstrapProblem([]byte(tc.src)); got != tc.want {
 			t.Errorf("BootstrapProblem(%q) = %q, want %q", tc.src, got, tc.want)

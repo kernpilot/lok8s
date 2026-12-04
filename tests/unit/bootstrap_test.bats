@@ -4480,6 +4480,50 @@ _chart_lists() {
   assert_output "${FULL_CHECK}"
 }
 
+# _app_folder <dir> [<path>]: a folder of the entry ./dirlink/../app, with
+# a kustomization that does not name chart.yaml, a values.yaml, and a
+# chart.yaml whose valueFiles are values.yaml and <path>.
+_app_folder() {
+  mkdir -p "${1}"
+  printf 'resources: []\n' > "${1}/kustomization.yaml"
+  printf 'a: 1\n' > "${1}/values.yaml"
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\nvalueFiles:\n  - values.yaml\n' > "${1}/chart.yaml"
+  if [[ -n "${2:-}" ]]; then
+    printf '  - %s\n' "${2}" >> "${1}/chart.yaml"
+  fi
+}
+
+# The folder of an entry has two paths: the path cleaned first, and the
+# path as the system opens it. The check reads chart.yaml in both folders.
+# Here the entry ./dirlink/../app has a link before "..": dirlink, in the
+# folder of the domain, leads to the folder vals/deep of the project.
+# Cleaned first, the entry folder is app in the folder of the domain; as
+# the system opens it, the entry folder is vals/app. In each case the
+# chart.yaml of one of the two folders lists the values.yaml of a
+# submodule of another checkout, and the chart.yaml of the other folder
+# does not. The kustomization of each folder does not name chart.yaml, so
+# only the read of chart.yaml by lo reaches the submodule. The Go twin is
+# TestTheCheckReadsChartYAMLInBothPathsOfTheEntryFolder.
+@test "bootstrap::preflight: the check reads chart.yaml in both paths of the entry folder" {
+  local dom="${PATH_CLUSTERS}/test.lok8s.dev" vals="${PATH_BASE}/vals" off
+  _submodules_project KubeOne ./dirlink/../app
+  _submodules_pinned
+  _other_checkout
+  off="${OTHER}/vendor/lib/values.yaml"
+  printf 'a: 1\n' > "${off}"
+  mkdir -p "${vals}/deep"
+  printf 'b: 2\n' > "${vals}/deep/keep.yaml"
+  ln -s "${vals}/deep" "${dom}/dirlink"
+  echo "case: the entry folder cleaned first"
+  _app_folder "${dom}/app" "${off}"
+  _app_folder "${vals}/app"
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  echo "case: the entry folder as the system opens it"
+  _app_folder "${dom}/app"
+  _app_folder "${vals}/app" "${off}"
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+}
+
 # _app_entry <kustomization>: a spec (KubeOne, every submodule of the
 # project at its pin) with the one entry ./targets/app, whose folder APP
 # holds this kustomization. A folder targets of an earlier call is removed.
@@ -4581,6 +4625,36 @@ _nested_q() {
     run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
     assert_failure 1
     assert_output "[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '${file}', and lo cannot parse its field ${tc##*|}), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+    run _git_calls
+    assert_output 0
+  done
+}
+
+# A chart.yaml with a form that lo does not stack stops the walk before it
+# reads its valueFiles: the readers can read such a file in other ways.
+# Here the flow mapping of chart.yaml has a byte order mark before the key
+# valueFiles: yaml.v3 reads the key valueFiles (and the path in another
+# folder), yq reads another key. The line names the entry, chart.yaml and
+# the form, and the check makes no git call. The walk reads chart.yaml as
+# a generator of the kustomization (the path as the system opens it), and
+# as the chart.yaml of the entry folder (the path cleaned first). The Go
+# twin is TestAChartYAMLWithAFormThatLoDoesNotStackStopsTheCheck.
+@test "bootstrap::preflight: a chart.yaml with a form that lo does not stack stops the check" {
+  local tc file
+  local -a cases=($'generators:\n  - chart.yaml\n' $'resources: []\n')
+  for tc in "${cases[@]}"; do
+    echo "case: ${tc}"
+    _app_entry "${tc}"
+    printf '{apiVersion: khelm.mgoltzsche.github.com/v2, kind: ChartRenderer,\n\xef\xbb\xbfvalueFiles: [/outside/vendor/lib/values.yaml]}\n' > "${APP}/chart.yaml"
+    if [[ "${tc}" == generators* ]]; then
+      file="$(cd -P "${APP}" && pwd -P)/chart.yaml"
+    else
+      file="${PATH_CLUSTERS}/test.lok8s.dev/targets/app/chart.yaml"
+    fi
+    : > "${GIT_CALLS}"
+    run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+    assert_failure 1
+    assert_output "[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '${file}', and it holds a byte order mark (U+FEFF), which lo does not stack), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
     run _git_calls
     assert_output 0
   done
@@ -9398,6 +9472,8 @@ _form_texts() {
   style="a mapping key that is not plain or quoted"
   plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
   twice="a key twice in one mapping" root="a document that is not a mapping"
+  bom="a byte order mark (U+FEFF)" directive="a YAML directive (a line that starts with %)"
+  nonfinite="a plain .nan or .inf value"
 }
 
 # _form_rows <root> <want> <content> [<want> <content>]...: runs
@@ -9430,7 +9506,7 @@ _form_rows() {
 # alias, and of a key that a mapping holds twice, the last entry only. The
 # Go twin is TestStackFormErrorNamesTheFormOfAValuesFile, with the same rows.
 @test "addons::_form_problem finds each form as yq's ... walks a values file" {
-  local anchor unread docs tag merge complex style plain twice root
+  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
   _form_texts
   local -a rows=(
     '' 'a: 1\nb: [x, {c: d}]\n'
@@ -9467,13 +9543,13 @@ _form_rows() {
     "${tag}" '? [!!binary eA==]\n: x\n'
     "${twice}" 'a: 1\na: 2\n'
     "${twice}" '"a": 1\na: 2\n'
-    "${twice}" '"\\x41": 1\nA: 2\n'
+    "${unread}" '"\\x41": 1\nA: 2\n'
     "${anchor}" 'x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n'
     "${anchor}" 'a: &x 1\n'
     "${anchor}" 'a:\n  - b: &x 1\n'
     "${anchor}" '&r\na: 1\n'
-    "${anchor}" 'a: &a.b 1\n'
-    "${anchor}" 'a: *b\n'
+    "${unread}" 'a: &a.b 1\n'
+    "${unread}" 'a: *b\n'
     "${anchor}" 'a: &x !!binary eA==\nb: *x\n'
     "${anchor}" 'x: &x {a: 1}\nz: {<<: *x, a: 2}\n'
     "${anchor}" 'a: &k b\n*k : 1\n'
@@ -9506,7 +9582,7 @@ _form_rows() {
 # that are plain or quoted strings for YAML 1.1 and YAML 1.2. The Go twin is
 # TestCheckIsTheAllowList, with the same rows.
 @test "addons::_form_problem refuses each form that is not on the allow-list" {
-  local anchor unread docs tag merge complex style plain twice root
+  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
   _form_texts
   local -a rows=(
     '' 'a: 1\nb: [x, {c: d}]\n"q": '\''v'\''\n'
@@ -9518,9 +9594,11 @@ _form_rows() {
     '' '1.2.3: a\n10.0.0.0/8: b\n3d: c\na_b: d\n_1: e\n'
     "${anchor}" 'a: &x 1\n'
     "${anchor}" 'a: &x 1\nb: *x\n'
-    "${anchor}" 'a: &a.b 1\n'
-    "${anchor}" 'a: & 1\n'
-    "${anchor}" 'a: *b\n'
+    "${unread}" 'a: &a.b 1\n'
+    "${unread}" 'a: &a.b x\n'
+    "${unread}" 'a: & 1\n'
+    "${unread}" 'a: *b\n'
+    "${unread}" 'x: &y 1\nk: {a:}\n'
     "${anchor}" 'a:\n  b:\n    c: &d [1]\n'
     "${anchor}" '&r\na: 1\n'
     "${anchor}" 'b: &x {a: 1}\nc:\n  <<: *x\n'
@@ -9565,9 +9643,50 @@ _form_rows() {
     "${plain}" '2001-1-1 1:1:1: a\n'
     "${twice}" 'a: 1\na: 2\n'
     "${twice}" '"a": 1\na: 2\n'
-    "${twice}" '"\\x41": 1\nA: 2\n'
+    "${unread}" '"\\x41": 1\nA: 2\n'
     "${root}" '[1, 2]\n'
     "${root}" 'just text\n'
+    "${unread}" 'a: 1\n\0'
+    "${bom}" '{\n\xef\xbb\xbfpolicyAuditMode: true\n}\n'
+    "${bom}" '{\n\xef\xbb\xbfa: 1,\na: 2}\n'
+    "${bom}" 'a: 1\n\xef\xbb\xbfb: 2\n'
+    "${bom}" '\xef\xbb\xbfa: 1\n'
+    "${bom}" '\xef\xbb\xbfa: &x 1\n'
+    "${bom}" '\xff\xfe'
+    "${bom}" '\xfe\xff'
+    "${directive}" '%YAML 1.2\n---\na: 1\n'
+    "${directive}" '%TAG ! tag:example.com,2000:\n---\na: 1\n'
+    "${directive}" 'a: 1\r%YAML 1.1\n'
+    "${unread}" 'k: {a:}\n'
+    "${unread}" 'k: [a:]\n'
+    "${unread}" 'k: [x, a:]\n'
+    "${unread}" 'k: {a: ~}\n'
+    "${unread}" 'k: {a: }\n'
+    "${unread}" 'k: {a}\n'
+    "${unread}" 'k: {a:[b]}\n'
+    '' 'k: {"a":1}\n'
+    '' 'k: [1, ~, {a: b}]\n'
+    "${unread}" 'k: "\\/"\n'
+    "${unread}" 'k: "\\'\''"\n'
+    "${unread}" 'k: "\\x41"\n'
+    "${unread}" 'k: "a\\\nb"\n'
+    "${unread}" '"k\\/": 1\n'
+    "${unread}" 'k: !!str "\\/"\n'
+    '' 'k: "\\\\ \\" \\n \\t"\n'
+    "${nonfinite}" 'a: .nan\n'
+    "${nonfinite}" 'a: .NaN\n'
+    "${nonfinite}" 'a: .NAN\n'
+    "${nonfinite}" 'a: .inf\n'
+    "${nonfinite}" 'a: +.inf\n'
+    "${nonfinite}" 'a: -.Inf\n'
+    "${nonfinite}" 'a: .INF\n'
+    "${nonfinite}" 'a: [1, .inf]\n'
+    '' 'a: ".nan"\nb: .Nan\nc: inf\n'
+    '' "$(printf 'a%.0s' {1..1024}): 1\n"
+    "${unread}" "$(printf 'a%.0s' {1..1025}): 1\n"
+    "${unread}" "\"$(printf 'a%.0s' {1..1023})\": 1\n"
+    '' "$(printf '\xc3\xa9%.0s' {1..1024}): 1\n"
+    "${unread}" "$(printf '\xc3\xa9%.0s' {1..1025}): 1\n"
   )
   _form_rows "" "${rows[@]}"
 }
@@ -9577,7 +9696,7 @@ _form_rows() {
 # a file that yq cannot read. The Go twin is TestBootstrapProblem, with the
 # same rows.
 @test "addons::_form_problem with a root checks spec.bootstrap only" {
-  local anchor unread docs tag merge complex style plain twice root
+  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
   _form_texts
   local -a rows=(
     '' 'spec:\n  bootstrap:\n    - cilium\n'
@@ -9591,6 +9710,14 @@ _form_rows() {
     "${tag}" 'spec:\n  bootstrap:\n    - cilium: {values: !!map {a: 1}}\n'
     "${tag}" 'spec:\n  bootstrap:\n    - cilium\n---\nspec:\n  bootstrap:\n    - x: {values: {a: ! 1}}\n'
     '' 'spec:\n  bootstrap:\n    - cilium: {values: [1]}\n---\n'
+    "${nonfinite}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n'
+    '' 'x: .inf\nspec:\n  bootstrap:\n    - cilium\n'
+    "${unread}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: }}\n'
+    "${unread}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: "\\x41"}}\n'
+    '' 'x: "\\x41"\nspec:\n  bootstrap:\n    - cilium\n'
+    "${bom}" 'x: \xef\xbb\xbf1\nspec:\n  bootstrap:\n    - cilium\n'
+    "${directive}" 'spec:\n  bootstrap:\n    - cilium\n%x\n'
+    '' 'spec:\n  bootstrap:\n    - cilium\n\0'
   )
   _form_rows .spec.bootstrap "${rows[@]}"
 }
@@ -9603,7 +9730,7 @@ _form_rows() {
 # TestParseRefusesAFormInAValueFilesFileBeforeTheMerge, with the same rows.
 @test "bootstrap::_parse_entry refuses a valueFiles file with a form that lo does not stack" {
   local p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf i
-  local anchor unread docs tag merge complex style plain twice root
+  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
   _form_texts
   local entry='{"app":{"valueFiles":["./vf.yaml","./bad.yaml"]}}'
   local vf="${PATH_CLUSTERS}/test.lok8s.dev/./vf.yaml" bad="${PATH_CLUSTERS}/test.lok8s.dev/./bad.yaml"
@@ -9617,13 +9744,18 @@ _form_rows() {
     "${twice}" 'a: 1\na: 2\n'
     "${anchor}" 'a: &k b\n*k : 1\n'
     "${anchor}" 'x: &x {a: 1}\nz:\n  <<: *x\n'
-    "${anchor}" 'a: &a.b 1\n'
+    "${unread}" 'a: &a.b 1\n'
     "${merge}" '"<<": {a: 1}\n'
     "${complex}" '? [a]\n: 1\n'
     "${plain}" '1: a\n'
     "${docs}" 'a: 1\n---\n'
     "${unread}" 'a: [\n'
     "${root}" '- a\n'
+    "${bom}" '{\n\xef\xbb\xbfa: 1}\n'
+    "${directive}" '%YAML 1.1\n---\na: 1\n'
+    "${unread}" 'k: {a:}\n'
+    "${unread}" 'k: "\\/"\n'
+    "${nonfinite}" 'a: .inf\n'
   )
   export MERGELOG="${BATS_TEST_TMPDIR}/merge.log"
   : > "${MERGELOG}"
@@ -9657,17 +9789,20 @@ _form_rows() {
 
 # After the write of values.merged.yaml, lo reads the file again and
 # compares it with the merged tree (addons::_reads_back). Values that YAML
-# can write in more than one way (.nan, a date, a quoted "on", a quoted
-# number, a block scalar that keeps its line ends) read back, so the render
-# goes on. A staged file that is not the same (here, the quotes of the
-# string "1" are gone, so the value is the number 1) stops the render,
-# names the addon folder, and the copy is removed: kustomize does not run.
-# The Go twin is TestRenderReadsBackTheStagedValues.
+# can write in more than one way (a date, a quoted "on", a quoted number, a
+# block scalar that keeps its line ends, a null in a flow list) read back,
+# so the render goes on. A staged file that is not the same stops the
+# render, names the addon folder, and the copy is removed: kustomize does
+# not run. The cases (a sed expression on the staged file each): the quotes
+# of the string "1" are gone (the value is the number 1), another value of
+# another key, and one more key. The Go twin is
+# TestRenderReadsBackTheStagedValues.
 @test "addons::render reads the staged values.merged.yaml back" {
-  local dir="${PATH_LOK8S}/addons/app"
+  local dir="${PATH_LOK8S}/addons/app" sedexp
+  local -a seds=('s/^q: "1"$/q: 1/' 's/^i: 3$/i: 4/' 's/^i: 3$/i: 3\nz: 1/')
   mkdir -p "${dir}"
   printf 'kind: ChartRenderer\n' > "${dir}/chart.yaml"
-  printf 'nan: .nan\nd: 2001-12-14\ns: "on"\nq: "1"\nb: |+\n  x\n\nl: [1, "2", {c: ~}]\n' > "${dir}/values.yaml"
+  printf 'd: 2001-12-14\ns: "on"\nq: "1"\nb: |+\n  x\n\nl: [1, "2", ~, {c: d}]\n' > "${dir}/values.yaml"
   _stage_capture
   run addons::render "${dir}" "lo" "" "i: 3"
   assert_success
@@ -9675,21 +9810,23 @@ _form_rows() {
   _merged_is q 1
   _merged_is i 3
   [ "$(yq -r '.q | tag' "${STAGED}/values.merged.yaml")" = "!!str" ]
-  # The staged file loses the quotes of "1".
   eval "_orig_$(declare -f addons::_write_staged)"
   addons::_write_staged() {
     if [[ "${1}" == */values.merged.yaml ]]; then
-      sed 's/^q: "1"$/q: 1/' | _orig_addons::_write_staged "${1}"
+      sed "${sedexp}" | _orig_addons::_write_staged "${1}"
     else
       _orig_addons::_write_staged "${1}"
     fi
   }
-  rm -rf -- "${STAGED}"
-  run addons::render "${dir}" "lo" "" "i: 3"
-  assert_failure
-  assert_output --partial "addons::render: the staged values.merged.yaml for ${dir} is not the same as the merged values (lo read it again after the write)"
-  [ ! -e "${STAGED}" ] || { echo "kustomize ran after the refusal"; return 1; }
-  _no_temp_left
+  for sedexp in "${seds[@]}"; do
+    echo "case: ${sedexp}"
+    rm -rf -- "${STAGED}"
+    run addons::render "${dir}" "lo" "" "i: 3"
+    assert_failure
+    assert_output --partial "addons::render: the staged values.merged.yaml for ${dir} is not the same as the merged values (lo read it again after the write)"
+    [ ! -e "${STAGED}" ] || { echo "kustomize ran after the refusal"; return 1; }
+    _no_temp_left
+  done
 }
 
 # spec.bootstrap gives the inline values of each entry: a form that is not
@@ -9699,7 +9836,7 @@ _form_rows() {
 # twin is TestSpecFormErrorRefusesAFormInSpecBootstrap, with the same rows.
 @test "bootstrap::_spec_form_error refuses a form in spec.bootstrap" {
   local i
-  local anchor unread docs tag merge complex style plain twice root
+  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
   _form_texts
   local -a rows=(
     "${anchor}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: &v {kubeProxyReplacement: true}\n'

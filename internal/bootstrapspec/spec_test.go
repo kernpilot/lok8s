@@ -194,13 +194,18 @@ func TestParseRefusesAFormInAValueFilesFileBeforeTheMerge(t *testing.T) {
 		{"a key twice", "a: 1\na: 2\n", "a key twice in one mapping"},
 		{"an alias as a key", "a: &k b\n*k : 1\n", "a YAML anchor or alias"},
 		{"an anchor and a merge key", "x: &x {a: 1}\nz:\n  <<: *x\n", "a YAML anchor or alias"},
-		{"an anchor name with a dot", "a: &a.b 1\n", "a YAML anchor or alias"},
+		{"an anchor name with a dot", "a: &a.b 1\n", "YAML that lo cannot read"},
 		{"a quoted merge key", "\"<<\": {a: 1}\n", "a merge key (<<)"},
 		{"a list key", "? [a]\n: 1\n", "a mapping key that is not a scalar"},
 		{"a plain int key", "1: a\n", "a plain mapping key that YAML can read as a number, a bool, a null or a date"},
 		{"a second document", "a: 1\n---\n", "more than one YAML document"},
 		{"a file that does not parse", "a: [\n", "YAML that lo cannot read"},
 		{"a list", "- a\n", "a document that is not a mapping"},
+		{"a byte order mark in a flow mapping", "{\n\xef\xbb\xbfa: 1}\n", "a byte order mark (U+FEFF)"},
+		{"a directive", "%YAML 1.1\n---\na: 1\n", "a YAML directive (a line that starts with %)"},
+		{"a flow key that ends with a colon", "k: {a:}\n", "YAML that lo cannot read"},
+		{"an escape that lo does not stack", "k: \"\\/\"\n", "YAML that lo cannot read"},
+		{"a plain .inf", "a: .inf\n", "a plain .nan or .inf value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "vf.yaml"), "x: 1\n")

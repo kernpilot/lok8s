@@ -502,14 +502,15 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 		{"a tag in a list key", "? [!!binary eA==]\n: x\n", tag},
 		{"a key twice", "a: 1\na: 2\n", twice},
 		{"a key twice, once quoted", "\"a\": 1\na: 2\n", twice},
-		{"a key twice, once with an escape", "\"\\x41\": 1\nA: 2\n", twice},
-		// Each anchor and alias, also one that only the pinned yq reads.
+		{"a key twice, once with an escape that lo does not stack", "\"\\x41\": 1\nA: 2\n", yqsem.FormUnreadable},
+		// Each anchor and alias. An anchor name that only the pinned yq
+		// reads and an alias with no anchor do not parse.
 		{"an anchor, an alias and a plain merge key", "x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n", anchor},
 		{"an anchor alone", "a: &x 1\n", anchor},
 		{"an anchor deep in a list", "a:\n  - b: &x 1\n", anchor},
 		{"an anchor on the root", "&r\na: 1\n", anchor},
-		{"an anchor name with a dot", "a: &a.b 1\n", anchor},
-		{"an alias with no anchor", "a: *b\n", anchor},
+		{"an anchor name with a dot", "a: &a.b 1\n", yqsem.FormUnreadable},
+		{"an alias with no anchor", "a: *b\n", yqsem.FormUnreadable},
 		{"a tag at the anchor of an alias", "a: &x !!binary eA==\nb: *x\n", anchor},
 		{"a merge key and a key that it sets", "x: &x {a: 1}\nz: {<<: *x, a: 2}\n", anchor},
 		{"an alias as a key", "a: &k b\n*k : 1\n", anchor},
@@ -779,60 +780,75 @@ func agedFolder(t *testing.T) string {
 
 // After the write of values.merged.yaml, lo reads the file again and
 // compares it with the merged tree (readsBack). Values that YAML can write
-// in more than one way (.nan, a date, a quoted "on", a quoted number, a
-// block scalar that keeps its line ends) read back, so the render goes on.
-// A staged file that is not the same (here, the quotes of the string "1"
-// are gone, so the value is the number 1) stops the render, names the addon
-// folder, and the copy is removed: kustomize does not run. The bats twin is "addons::render reads
-// the staged values.merged.yaml back" in tests/unit/bootstrap_test.bats.
+// in more than one way (a date, a quoted "on", a quoted number, a block
+// scalar that keeps its line ends, a null in a flow list) read back, so the
+// render goes on. A staged file that is not the same stops the render,
+// names the addon folder, and the copy is removed: kustomize does not run.
+// The cases: the quotes of the string "1" are gone (the value is the number
+// 1), another value of another key, and one more key. The bats twin is
+// "addons::render reads the staged values.merged.yaml back" in
+// tests/unit/bootstrap_test.bats.
 func TestRenderReadsBackTheStagedValues(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "addons", "app")
 	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\n")
 	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"),
-		"nan: .nan\nd: 2001-12-14\ns: \"on\"\nq: \"1\"\nb: |+\n  x\n\nl: [1, \"2\", {c: ~}]\n")
+		"d: 2001-12-14\ns: \"on\"\nq: \"1\"\nb: |+\n  x\n\nl: [1, \"2\", ~, {c: d}]\n")
 	_, merged, _ := stagedFiles(t, dir, "i: 3")
 	wantMerged(t, merged, map[string]string{"s": "on", "q": "1", "i": "3", "b": "x\n\n"})
 
-	orig := stageWrite
-	t.Cleanup(func() { stageWrite = orig })
-	var staged string
-	stageWrite = func(path string, data []byte) error {
-		if filepath.Base(path) == "values.merged.yaml" {
-			staged = filepath.Dir(path)
-			data = []byte(strings.Replace(string(data), "q: \"1\"", "q: 1", 1))
-		}
-		return writeStagedFile(path, data)
-	}
-	f := newFakeKustomize(t, stackManifest)
-	var errBuf strings.Builder
-	if _, err := Render(t.Context(), testPaths(t), f, &errBuf, dir, "lo", "", "i: 3", nil); err == nil {
-		t.Fatalf("Render: no error for a staged file that does not read back")
-	}
-	want := "addons::render: the staged values.merged.yaml for " + dir +
-		" is not the same as the merged values (lo read it again after the write)"
-	if !strings.Contains(errBuf.String(), want) {
-		t.Errorf("stderr = %q, want it to hold %q", errBuf.String(), want)
-	}
-	if staged == "" {
-		t.Fatal("the render wrote no values.merged.yaml")
-	}
-	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the copy %s is still there after the refusal (%v)", staged, err)
-	}
-	if len(f.calls) != 0 {
-		t.Errorf("kustomize ran %d time(s) after the refusal", len(f.calls))
+	for _, tc := range []struct{ name, old, new string }{
+		{"a quoted string that becomes a number", "q: \"1\"", "q: 1"},
+		{"another value of another key", "i: 3", "i: 4"},
+		{"one more key", "i: 3", "i: 3\nz: 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			orig := stageWrite
+			t.Cleanup(func() { stageWrite = orig })
+			var staged string
+			stageWrite = func(path string, data []byte) error {
+				if filepath.Base(path) == "values.merged.yaml" {
+					staged = filepath.Dir(path)
+					if !strings.Contains(string(data), tc.old) {
+						t.Errorf("the staged file holds no %q:\n%s", tc.old, data)
+					}
+					data = []byte(strings.Replace(string(data), tc.old, tc.new, 1))
+				}
+				return writeStagedFile(path, data)
+			}
+			f := newFakeKustomize(t, stackManifest)
+			var errBuf strings.Builder
+			if _, err := Render(t.Context(), testPaths(t), f, &errBuf, dir, "lo", "", "i: 3", nil); err == nil {
+				t.Fatalf("Render: no error for a staged file that does not read back")
+			}
+			want := "addons::render: the staged values.merged.yaml for " + dir +
+				" is not the same as the merged values (lo read it again after the write)"
+			if !strings.Contains(errBuf.String(), want) {
+				t.Errorf("stderr = %q, want it to hold %q", errBuf.String(), want)
+			}
+			if staged == "" {
+				t.Fatal("the render wrote no values.merged.yaml")
+			}
+			if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the copy %s is still there after the refusal (%v)", staged, err)
+			}
+			if len(f.calls) != 0 {
+				t.Errorf("kustomize ran %d time(s) after the refusal", len(f.calls))
+			}
+		})
 	}
 }
 
-// sameValue finds a NaN the same as a NaN, and finds values of another
-// type or another length different.
+// sameValue is reflect.DeepEqual over each map, list and value: a NaN is
+// not the same as a NaN (no merged tree holds one: the form check refuses
+// a plain .nan), and values of another type or another length are
+// different.
 func TestSameValue(t *testing.T) {
 	nan := math.NaN()
 	for _, tc := range []struct {
 		a, b any
 		want bool
 	}{
-		{map[string]any{"n": nan}, map[string]any{"n": nan}, true},
+		{map[string]any{"n": nan}, map[string]any{"n": nan}, false},
 		{[]any{1, "2", nil}, []any{1, "2", nil}, true},
 		{map[string]any{"a": 1}, map[string]any{"a": "1"}, false},
 		{map[string]any{"a": 1}, map[string]any{"a": 1, "b": 2}, false},

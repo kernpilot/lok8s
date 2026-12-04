@@ -27,6 +27,8 @@ import (
 const (
 	FormAnchor      = "a YAML anchor or alias"
 	FormUnreadable  = "YAML that lo cannot read"
+	FormBOM         = "a byte order mark (U+FEFF)"
+	FormDirective   = "a YAML directive (a line that starts with %)"
 	FormDocuments   = "more than one YAML document"
 	FormTag         = "a YAML tag"
 	FormMergeKey    = "a merge key (<<)"
@@ -34,8 +36,25 @@ const (
 	FormKeyStyle    = "a mapping key that is not plain or quoted"
 	FormPlainKey    = "a plain mapping key that YAML can read as a number, a bool, a null or a date"
 	FormRepeatedKey = "a key twice in one mapping"
+	FormNonFinite   = "a plain .nan or .inf value"
 	FormRoot        = "a document that is not a mapping"
 )
+
+// DoubleQuotedEscapes holds the characters that may follow a backslash in
+// a double-quoted scalar: \\, \", \n and \t (bash: the same set in
+// addons::_dq_bad). The three readers decode these four in the same way.
+// Each other escape is in the set of one reader only (yaml.v3 and the
+// yaml.v2 of Helm read \' and not \/, the pinned yq reads \/ and not \'),
+// or the readers can decode it in other ways, so lo refuses it as
+// FormUnreadable.
+const DoubleQuotedEscapes = `\"nt`
+
+// NonFinitePattern matches a plain scalar that YAML reads as .nan or .inf
+// (bash: the same pattern in addons::_form_problem). Helm converts the
+// values to JSON, which has no such number, so Helm cannot read the file.
+const NonFinitePattern = `^[-+]?[.](inf|Inf|INF|nan|NaN|NAN)$`
+
+var nonFiniteRE = regexp.MustCompile(NonFinitePattern)
 
 // The patterns of a plain key that YAML 1.1 (the yaml.v2 of Helm) or YAML
 // 1.2 (yaml.v3, yq) does not read as a string (PlainKeyNotString; bash:
@@ -79,9 +98,27 @@ func PlainKeyNotString(s string) bool {
 
 // Forms is what FormsOf and Check find. Each field is one form.
 type Forms struct {
+	// Unreadable is a form that one reader reads in another way than the
+	// other readers, or that one reader cannot read (FormUnreadable):
+	//   - a double-quoted scalar with an escape that is not in
+	//     DoubleQuotedEscapes (badEscape);
+	//   - in a flow collection, a plain scalar that ends with a colon: a
+	//     colon before ",", "]", "}", "[" or "{" ends the scalar for the
+	//     pinned yq, and yaml.v3 and the yaml.v2 of Helm keep it in the
+	//     scalar ({a:} is the key "a:" for them and the key a for yq);
+	//   - in a flow mapping, a null value ({a: }, {a: ~}, [a: ]): yq
+	//     reads [a:] as such a pair;
+	//   - in a flow mapping, a value that starts directly after the colon
+	//     of a plain key ({a:[b]}): yq reads the pair a, and yaml.v3 and
+	//     yaml.v2 cannot read the file.
+	// The bash twin finds two more forms that yaml.v3 cannot parse, so Go
+	// finds them as a parse error: an anchor or alias name with a
+	// character other than a letter, a digit, _ or - (&a.b), and a key of
+	// a block mapping whose colon is more than 1024 characters after its
+	// start.
+	Unreadable bool
 	// Anchor is an anchor (&a) or an alias (*a) on any node, a key or a
-	// value. Check also sets it for a parse error that an anchor or an
-	// alias causes (anchorError).
+	// value.
 	Anchor bool
 	// Documents is a file with more than one document, also an empty
 	// one (`---` at the end). Check sets it, FormsOf does not.
@@ -106,17 +143,22 @@ type Forms struct {
 	// RepeatedKey is a mapping with two scalar keys of the same text ("a"
 	// and a). After PlainKey, the text of a key is the string that each
 	// reader reads, so this compares what the readers read, not the
-	// spelling: "\x41" and A are the same key.
+	// spelling.
 	RepeatedKey bool
+	// NonFinite is a plain scalar that YAML reads as .nan or .inf
+	// (NonFinitePattern).
+	NonFinite bool
 	// Root is a document that is not a mapping and not null (a list or a
 	// scalar): lo's merge cannot take it. Check sets it, FormsOf does not.
 	Root bool
 }
 
 // Problem returns the text of the first form of f, or "". The order is the
-// order of the bash twin, and Check puts a parse error after Anchor.
+// order of the bash twin.
 func (f Forms) Problem() string {
 	switch {
+	case f.Unreadable:
+		return FormUnreadable
 	case f.Anchor:
 		return FormAnchor
 	case f.Documents:
@@ -133,6 +175,8 @@ func (f Forms) Problem() string {
 		return FormPlainKey
 	case f.RepeatedKey:
 		return FormRepeatedKey
+	case f.NonFinite:
+		return FormNonFinite
 	case f.Root:
 		return FormRoot
 	}
@@ -143,17 +187,23 @@ func (f Forms) Problem() string {
 // does not stack, or "" (bash: addons::_form_problem <file>). In this
 // order:
 //
-//  1. a parse error: FormAnchor when an anchor or an alias causes it
-//     (anchorError), else FormUnreadable. The pinned yq reads an anchor
-//     name with a dot in it (&a.b), and yaml.v3 and Helm's yaml.v2 do not:
-//     both implementations name it as an anchor;
-//  2. the forms of Forms.Problem, over each document.
+//  1. a NUL byte: FormUnreadable (yaml.v3 refuses it, and bash cannot hold
+//     it in a variable);
+//  2. the forms in the bytes of src (byteProblem): FormBOM, FormDirective;
+//  3. a parse error: FormUnreadable. This includes each form that yaml.v3
+//     cannot read and the pinned yq can (an anchor name &a.b, the escape
+//     \/, a key of more than 1024 characters): the bash twin finds such a
+//     form after its parse and names it as FormUnreadable too;
+//  4. the forms of Forms.Problem, over each document.
 func Check(src []byte) string {
+	if bytes.IndexByte(src, 0) >= 0 {
+		return FormUnreadable
+	}
+	if p := byteProblem(src); p != "" {
+		return p
+	}
 	docs, err := ParseDocs(src)
 	if err != nil {
-		if anchorError(err) {
-			return FormAnchor
-		}
 		return FormUnreadable
 	}
 	f := FormsOf(src, docs)
@@ -184,8 +234,18 @@ func CheckFile(path string) string {
 // anchor and no tag: lo checks the entries as the spec file writes them.
 // It looks at spec.bootstrap of each document. It does not look at the
 // count of documents and at the type of a document, and it returns "" for
-// a file that does not parse: the resolve of the entries reads the file.
+// a file with a NUL byte or a file that does not parse: the resolve of the
+// entries reads the file. The forms in the bytes of the file
+// (byteProblem) count for the whole file: a byte order mark in a flow
+// mapping gives another key to each implementation, so the inline values
+// of the two would not be the same.
 func BootstrapProblem(src []byte) string {
+	if bytes.IndexByte(src, 0) >= 0 {
+		return ""
+	}
+	if p := byteProblem(src); p != "" {
+		return p
+	}
 	docs, err := ParseDocs(src)
 	if err != nil {
 		return ""
@@ -213,15 +273,29 @@ func mapValue(n *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// anchorError reports a parse error that an anchor or an alias causes (bash:
-// the same two texts of yq in addons::_form_problem): the scan of an anchor
-// or alias name (yaml.v3 scannerc.go, yaml_parser_scan_anchor, the only
-// place of this text), or an alias to an anchor that the file does not
-// have (decode.go, parser.alias).
-func anchorError(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "did not find expected alphabetic or numeric character") ||
-		strings.Contains(s, "unknown anchor '")
+// byteProblem returns the text of the first form in the bytes of src, or ""
+// (bash: the same two checks in addons::_form_problem):
+//
+//   - FormBOM: the bytes of a byte order mark anywhere in src, also at the
+//     start (EF BB BF), or a UTF-16 byte order mark at the start (FF FE,
+//     FE FF). yaml.v3 and the yaml.v2 of Helm skip U+FEFF at the start of
+//     each line, and the pinned yq skips it at the start of the file only:
+//     in a flow mapping, the key <U+FEFF>a is a for Go and Helm, and
+//     another key for yq;
+//   - FormDirective: a line that starts with %. yaml.v3 reads %YAML 1.1
+//     only, and the pinned yq reads %YAML 1.2 too.
+//
+// A line ends at LF, at CR, or at CR LF.
+func byteProblem(src []byte) string {
+	if bytes.Contains(src, []byte("\xef\xbb\xbf")) || bytes.HasPrefix(src, []byte("\xff\xfe")) || bytes.HasPrefix(src, []byte("\xfe\xff")) {
+		return FormBOM
+	}
+	for _, l := range bytes.Split(bytes.ReplaceAll(src, []byte("\r"), []byte("\n")), []byte("\n")) {
+		if len(l) > 0 && l[0] == '%' {
+			return FormDirective
+		}
+	}
+	return ""
 }
 
 // mapOrNull reports a document whose node is a mapping or null.
@@ -273,6 +347,11 @@ func ParseDocs(src []byte) ([]*yaml.Node, error) {
 // it gives `! 12` the tag !!int of a plain 12, so no field of the node
 // shows the !. yq keeps it as the tag "!". FormsOf finds it in src at the
 // position where yaml.v3 starts the node (nonSpecificTag).
+//
+// The forms of Unreadable and NonFinite look at the nodes that the walk
+// reaches, as the bash twin does with yq's `...`, and the flow forms of
+// Unreadable at each key of a flow mapping (yq's `keys`), at the value of
+// each entry that the walk reaches, and at each item of a flow sequence.
 func FormsOf(src []byte, roots []*yaml.Node) Forms {
 	lines := sourceLines(src)
 	owners := startOwners(roots)
@@ -298,9 +377,21 @@ func FormsOf(src []byte, roots []*yaml.Node) Forms {
 		if n.Style&yaml.TaggedStyle != 0 || nonSpecificTag(n, lines, owners) {
 			f.Tag = true
 		}
+		if n.Kind == yaml.ScalarNode {
+			if n.Style&yaml.DoubleQuotedStyle != 0 && badEscape(lines, srcPos{n.Line, n.Column}) {
+				f.Unreadable = true
+			}
+			if n.Style == 0 && nonFiniteRE.MatchString(n.Value) {
+				f.NonFinite = true
+			}
+		}
+		flow := n.Style&yaml.FlowStyle != 0
 		switch n.Kind {
 		case yaml.SequenceNode:
 			for _, c := range n.Content {
+				if flow && colonEnd(c) {
+					f.Unreadable = true
+				}
 				walk(c)
 			}
 		case yaml.MappingNode:
@@ -309,6 +400,9 @@ func FormsOf(src []byte, roots []*yaml.Node) Forms {
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				k := n.Content[i]
 				last[k.Value] = i
+				if flow && colonEnd(k) {
+					f.Unreadable = true
+				}
 				if k.Kind != yaml.ScalarNode {
 					f.ComplexKey = true
 					continue
@@ -329,6 +423,9 @@ func FormsOf(src []byte, roots []*yaml.Node) Forms {
 			}
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				if last[n.Content[i].Value] == i {
+					if flow && flowValueProblem(lines, n.Content[i], n.Content[i+1]) {
+						f.Unreadable = true
+					}
 					walk(n.Content[i])
 					walk(n.Content[i+1])
 				}
@@ -339,6 +436,95 @@ func FormsOf(src []byte, roots []*yaml.Node) Forms {
 		walk(r)
 	}
 	return f
+}
+
+// colonEnd reports a plain scalar that ends with a colon (bash: test(":$")
+// in addons::_form_problem). In a flow collection, a colon before ",",
+// "]", "}", "[" or "{" ends a plain scalar for the pinned yq, and yaml.v3
+// and the yaml.v2 of Helm keep it in the scalar.
+func colonEnd(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Style == 0 && strings.HasSuffix(n.Value, ":")
+}
+
+// flowValueProblem reports the value v of the key k of a flow mapping that
+// the readers read in other ways: a plain value that ends with a colon
+// (colonEnd), a null ({a: }, {a: ~}), or a value that starts directly after
+// the colon of a plain key k ({a:[b]}: the pinned yq reads the pair a, and
+// yaml.v3 and the yaml.v2 of Helm cannot read it).
+func flowValueProblem(lines [][]rune, k, v *yaml.Node) bool {
+	if colonEnd(v) {
+		return true
+	}
+	if v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" {
+		return true
+	}
+	return k.Kind == yaml.ScalarNode && k.Style == 0 && charAt(lines, srcPos{v.Line, v.Column - 1}) == ':'
+}
+
+// tokenAt returns the position of the first token at or after p: it skips
+// blanks, comments, line ends and the properties of a node (a tag such as
+// !x or an anchor such as &a, each up to the next blank), as the scanner
+// does between the start of a node and its value (bash: the same steps in
+// addons::_token_at). ok is false at the end of the lines.
+func tokenAt(lines [][]rune, p srcPos) (srcPos, bool) {
+	if p.line < 1 || p.col < 1 {
+		return srcPos{}, false
+	}
+	l, c := p.line-1, p.col-1
+	for l < len(lines) {
+		line := lines[l]
+		if c >= len(line) {
+			l++
+			c = 0
+			continue
+		}
+		switch line[c] {
+		case ' ', '\t':
+			c++
+		case '#':
+			c = len(line)
+		case '!', '&':
+			for c < len(line) && line[c] != ' ' && line[c] != '\t' {
+				c++
+			}
+		default:
+			return srcPos{l + 1, c + 1}, true
+		}
+	}
+	return srcPos{}, false
+}
+
+// badEscape reports a double-quoted scalar at p (its first token, tokenAt)
+// with a backslash that is not followed by a character of
+// DoubleQuotedEscapes (a backslash at the end of a line too), or with no
+// end quote (bash: addons::_dq_bad). It reports nothing when the token at
+// p is not a double quote.
+func badEscape(lines [][]rune, p srcPos) bool {
+	t, ok := tokenAt(lines, p)
+	if !ok || charAt(lines, t) != '"' {
+		return false
+	}
+	l, c := t.line-1, t.col
+	for l < len(lines) {
+		line := lines[l]
+		if c >= len(line) {
+			l++
+			c = 0
+			continue
+		}
+		switch line[c] {
+		case '"':
+			return false
+		case '\\':
+			if c+1 >= len(line) || !strings.ContainsRune(DoubleQuotedEscapes, line[c+1]) {
+				return true
+			}
+			c += 2
+		default:
+			c++
+		}
+	}
+	return true
 }
 
 // srcPos is the position of a node in its source: yaml.v3's Node.Line and

@@ -1092,6 +1092,19 @@ file and the field:
 [error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/kustomization.yaml', and lo cannot parse its field resources), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
 ```
 
+Before lo reads the `valueFiles` of a file named `chart.yaml` (the
+`chart.yaml` of the entry folder, or a config of the walk with that name),
+it checks the file for the forms that lo does not stack (see [the forms
+that lo does not stack](./addons.md#the-forms-that-lo-does-not-stack)).
+With such a form, the readers can read another list of files: for example,
+a byte order mark before `valueFiles:` in a flow mapping is part of the key
+for yq and not for Go and Helm. Such a file stops the run in the same way,
+and the line names the entry, the file and the form:
+
+```
+[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/chart.yaml', and it holds a byte order mark (U+FEFF), which lo does not stack), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
 When lo cannot list a folder of the walk (for example, a folder with no
 read permission), it stops in the same way, and the line names the folder:
 

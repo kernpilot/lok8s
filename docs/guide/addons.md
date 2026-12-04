@@ -443,7 +443,8 @@ addon folder as it is, and khelm reads `chart.yaml` itself.
   - one YAML document;
   - mappings, sequences and scalars;
   - mapping keys that are plain, single-quoted or double-quoted scalars,
-    which each reader reads as the same string.
+    which each reader reads as the same string;
+  - in a double-quoted scalar, the escapes `\\`, `\"`, `\n` and `\t` only.
 
   All other forms are an error (see [the forms that lo does not
   stack](#the-forms-that-lo-does-not-stack)). lo does all these checks
@@ -494,8 +495,10 @@ lo shows the first form that it finds, in the order of this table:
 
 | Form | Examples | Why lo refuses it |
 |------|----------|-------------------|
-| `a YAML anchor or alias` | `a: &x 1`, `b: *x`, `&k key: 1`, `*k : 1`, an anchor name with a dot (`&a.b`) | The readers expand an alias, and a merge can remove the anchor that an alias needs. yq reads an anchor name with a dot, and yaml.v3 does not. |
-| `YAML that lo cannot read` | `a: [` | The file does not parse. |
+| `a byte order mark (U+FEFF)` | the character U+FEFF at the start of the file or in it | The readers remove it, keep it in a key or a value, or stop the parse, each at other places. |
+| `a YAML directive (a line that starts with %)` | `%YAML 1.1`, `%TAG ! tag:x,2000:` | A directive can change how a reader reads the rest of the file. |
+| `YAML that lo cannot read` | `a: [`, a NUL byte, an alias with no anchor (`*b`), an anchor name with a dot (`&a.b`), an escape other than `\\`, `\"`, `\n` and `\t` in a double-quoted scalar (`"\/"`, `"\'"`, `"\x41"`), a plain scalar that ends with a colon in a flow collection (`{a:}`, `[a:]`), a null value in a flow mapping (`{a: }`, `{a: ~}`), a value directly after the colon of a plain key in a flow mapping (`{a:[b]}`), a key of a block mapping whose colon is more than 1024 characters after the start of the key | The file does not parse, or one reader reads it in another way than the other readers, or cannot read it. |
+| `a YAML anchor or alias` | `a: &x 1`, `b: *x`, `&k key: 1`, `*k : 1` | The readers expand an alias, and a merge can remove the anchor that an alias needs. |
 | `more than one YAML document` | `a: 1` then `---`, also with an empty second document or `--- []` | Helm reads the first document only. |
 | `a YAML tag` | `!!str 1`, `!!binary eA==`, `!custom {}`, `! 12`, `!!int 1: a` | Helm decodes a `!!binary` value, and it reads `! 12` as a string where lo reads a number. This includes each tag on a key. |
 | `a merge key (<<)` | `<<: {a: 1}`, `"<<": {a: 1}`, `'<<': {a: 1}` | The readers apply a merge key in different ways, and a quoted one is a merge key for some of them. |
@@ -503,6 +506,7 @@ lo shows the first form that it finds, in the order of this table:
 | `a mapping key that is not plain or quoted` | a key in a literal block or in a folded block | lo accepts plain, single-quoted and double-quoted keys only. |
 | `a plain mapping key that YAML can read as a number, a bool, a null or a date` | `1:`, `01:`, `0x1:`, `0o1:`, `1_000:`, `.5:`, `1e3:`, `.inf:`, `.nan:`, `yes:`, `no:`, `on:`, `off:`, `y:`, `n:`, `true:`, `~:`, `null:`, an empty key, `2001-12-14:` | YAML 1.1 (Helm) and YAML 1.2 (lo) read such a key as another type than a string, and not always as the same type. Quote the key: `"on":`, `"1":`. |
 | `a key twice in one mapping` | `a: 1` and `a: 2`, `a:` and `"a":` | The readers can keep a different one of the two. |
+| `a plain .nan or .inf value` | `a: .nan`, `a: .inf`, `a: -.Inf`, `a: +.INF` | Helm gives the values to the chart as JSON, which has no such number. Quote the value if it is a string. |
 | `a document that is not a mapping` | `- a`, `text` | A values file is a mapping. |
 
 A plain key that is only text, such as `a_b:`, `1.2.3:` or
@@ -510,7 +514,9 @@ A plain key that is only text, such as `a_b:`, `1.2.3:` or
 
 When lo does not merge (the addon has no file of step 2 to 4 and the
 entry has no inline overrides), khelm renders `chart.yaml` in place and
-reads its files itself, and lo does not check them. In the platform repo
+reads its files itself, and lo does not check them. The check of the
+submodules still checks `chart.yaml` itself (see [the paths that an entry
+reads](./deployment.md#submodules-entry-inputs)). In the platform repo
 of kubehz, one file holds forms that lo does not stack:
 `clusters/kubehz.in.net/targets/machinedeployment/chart/values.yaml`
 (anchors, aliases and merge keys). Its entry merges nothing, so khelm
