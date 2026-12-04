@@ -194,6 +194,34 @@ EOF
   refute_output --partial "DRIVER-PROVISION-RAN"
 }
 
+# lo up passes --allow-unpinned-submodules on to the bootstrap step of the
+# dispatch (bootstrap_allow_unpinned, dynamic scoping), and sets it in every
+# run, so a variable of that name in the environment does not reach it.
+# main::up is in lo, which runs main at source time: the test evaluates the
+# function alone. :args sets what the parse of the flag sets when
+# ARGS_ALLOW_UNPINNED is 1 (the argsh parse is the parity harness's).
+@test "main::up passes --allow-unpinned-submodules to the dispatch, and an ambient bootstrap_allow_unpinned does not" {
+  eval "$(sed -n '/^main::up()/,/^}/p' "${_PROJECT_ROOT}/.lok8s/lo")"
+  declare -f main::up >/dev/null || fail "no main::up in lo"
+  :args() {
+    domain="test.prod"
+    [[ "${ARGS_ALLOW_UNPINNED:-0}" != 1 ]] || allow_unpinned_submodules=1
+  }
+  _lo_header() { :; }
+  tilt::up() { :; }
+  provision::dispatch() { echo "DISPATCH ${1} allow=${bootstrap_allow_unpinned:-unset}"; }
+
+  ARGS_ALLOW_UNPINNED=1 run main::up
+  assert_success
+  assert_output "DISPATCH test.prod allow=1"
+  run main::up
+  assert_success
+  assert_output "DISPATCH test.prod allow=0"
+  bootstrap_allow_unpinned=1 run main::up
+  assert_success
+  assert_output "DISPATCH test.prod allow=0"
+}
+
 @test "dispatch: bootstrap_only maps to the bootstrap gate action" {
   _assume_tty
   _setup_dispatch_stubs

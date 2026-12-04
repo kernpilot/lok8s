@@ -3490,6 +3490,7 @@ sub_pin "a kind cluster only warns on a failed git" err '^\[warn\] bootstrap: lo
 sub_rc 0 bootstrap --domain sub.dev --dry-run --no-diff
 sub_build_check build --domain sub.dev
 sub_pin "lo build warns on a failed git" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 128 in '\''PROJ'\''\)$'
+sub_rc 0 build --domain sub.dev
 
 # A git that is not found (rc 127) in a checkout with no .gitmodules file:
 # the index, not .gitmodules, lists the submodules, so the run stops.
@@ -3504,6 +3505,41 @@ sub_pin "a git that is not found stops the run" err '^\[error\] bootstrap: lo ca
 sub_rc 1 bootstrap --domain sub.cloud
 mv "${WORK}/subp-gitmodules" "${SUBP}/.gitmodules"
 rm -f "${SUBP}/.bin/git"
+
+# A git that is not on PATH at all: no stub, no file (the stub above exits
+# 127). The run gets a PATH of one folder: a link to each tool of the PATH
+# of the harness (the first file of each name), but none to git. Go does
+# not find git (execx.Look), and bash gets the 127 of env, or of timeout(1)
+# when it is on PATH.
+SUBNOGIT="${WORK}/sub-nogit"
+sub_nogit_path() {
+  local d f n IFS=:
+  mkdir -p "${SUBNOGIT}"
+  for d in ${PATH}; do
+    [[ "${d}" == /* && -d "${d}" ]] || continue
+    for f in "${d}"/*; do
+      n="${f##*/}"
+      [[ "${n}" != git && -f "${f}" && -x "${f}" && ! -e "${SUBNOGIT}/${n}" && ! -L "${SUBNOGIT}/${n}" ]] || continue
+      ln -s "${f}" "${SUBNOGIT}/${n}"
+    done
+  done
+}
+sub_nogit_path
+if [[ -n "$(PATH="${SUBNOGIT}"; hash -r; type -P git || true)" || -e "${SUBP}/.bin/git" ]]; then
+  fail "setup: git is on the PATH of the case without git"
+fi
+hash -r
+PATH="${SUBNOGIT}" sub_check bootstrap --domain sub.cloud
+hash -r
+sub_pin "a git that is not on PATH stops the run" err '^\[error\] bootstrap: lo cannot check the submodules \(git exited 127 in '\''PROJ/vendor/lib'\''\), so it stops before the render\. To render them as they are on disk, pass --allow-unpinned-submodules$'
+PATH="${SUBNOGIT}" sub_rc 1 bootstrap --domain sub.cloud
+hash -r
+PATH="${SUBNOGIT}" sub_build_check build --domain sub.dev
+hash -r
+sub_pin "lo build warns on a git that is not on PATH" err '^\[warn\] lo build: lo cannot check the submodules \(git exited 127 in '\''PROJ'\''\)$'
+PATH="${SUBNOGIT}" sub_rc 0 build --domain sub.dev
+hash -r
+rm -rf "${SUBNOGIT}"
 [[ ! -e "${ROOT}/.bin/git" ]] || ln -s "${ROOT}/.bin/git" "${SUBP}/.bin/git"
 
 # The project in a linked worktree (its .git is a file): the check reads
