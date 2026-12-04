@@ -18,15 +18,19 @@ package addons
 // The test reads the stages from values.yaml (no second copy of an
 // expression or a selector) and runs them in their order, as loki.process
 // of Alloy does: stage.replace, stage.regex, stage.logfmt, stage.labels,
-// stage.static_labels, and stage.match with the stages in it. An expression
-// is a Go regexp. A selector is a LogQL stream selector: a label that is not
-// there has the value "", and a regexp matches the whole value.
-// stage.logfmt decodes the line as the decoder of Alloy does
-// (logfmtFields). A case is a line in the logfmt form of
-// loki.source.kubernetes_events: the fields before msg have no quotes and no
-// escapes (Alloy writes them with %s), and the message is quoted (Go's %q):
-// a quote, a backslash, a tab, a newline and a character that does not
-// print are escapes in it.
+// stage.static_labels, stage.label_drop, stage.label_keep, and stage.match
+// with the stages in it. It refuses each other kind of stage: a stage that
+// the test does not run can change what Loki gets. An expression is a Go
+// regexp. A selector is a LogQL stream selector: a label that is not there
+// has the value "", and a regexp matches the whole value. stage.logfmt
+// decodes the line as the decoder of Alloy does (logfmtFields). A case is a
+// line in the logfmt form of loki.source.kubernetes_events: the fields
+// before msg have no quotes and no escapes (Alloy writes them with %s), and
+// the message is quoted (Go's %q): a quote, a backslash, a tab, a newline
+// and a character that does not print are escapes in it.
+//
+// TestAlloyEventsStageOrder pins the list of the stages of each
+// loki.process block: a new, removed or moved stage fails it.
 
 import (
 	"fmt"
@@ -45,7 +49,7 @@ import (
 // alloyStage is one stage of a loki.process block, as the test runs it.
 type alloyStage struct {
 	// kind is the name after "stage.": replace, regex, logfmt, labels,
-	// static_labels, match, label_keep or label_drop.
+	// static_labels, match, label_drop or label_keep.
 	kind string
 	// text is the text of the block.
 	text string
@@ -56,6 +60,8 @@ type alloyStage struct {
 	// pairs are the mapping of a stage.logfmt, or the values of a
 	// stage.labels or a stage.static_labels, in their order.
 	pairs [][2]string
+	// names are the labels of a stage.label_drop or a stage.label_keep.
+	names []string
 	// matchers and stages are the selector of a stage.match and the stages
 	// in it.
 	matchers []labelMatcher
@@ -82,6 +88,10 @@ var (
 	// selectorMatcher reads the first matcher of a selector, and the comma
 	// after it.
 	selectorMatcher = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*")\s*(?:,|$)`)
+	// labelList reads the list of a stage.label_drop or a
+	// stage.label_keep, and labelName each name in it.
+	labelList = regexp.MustCompile(`\bvalues\s*=\s*\[([^\]]*)\]`)
+	labelName = regexp.MustCompile(`"([^"]*)"`)
 )
 
 // alloyStages returns the stages of the block of the Alloy config text that
@@ -145,7 +155,14 @@ func stagesIn(t *testing.T, text string, heads []alloyHead, p int) []alloyStage 
 				t.Fatal(err)
 			}
 			s.matchers, s.stages = ms, stagesIn(t, text, heads, i)
-		case "label_keep", "label_drop":
+		case "label_drop", "label_keep":
+			l := labelList.FindStringSubmatch(s.text)
+			if l == nil {
+				t.Fatalf("a stage.%s with no list of labels:\n%s", kind, s.text)
+			}
+			for _, m := range labelName.FindAllStringSubmatch(l[1], -1) {
+				s.names = append(s.names, m[1])
+			}
 		default:
 			t.Fatalf("stage.%s: the test does not run this kind of stage, so it cannot tell what Loki gets", kind)
 		}
@@ -343,6 +360,16 @@ func (r *alloyRun) run(stages []alloyStage, mut alloyMutant, n *int) {
 		case "static_labels":
 			for _, p := range s.pairs {
 				r.labels[p[0]] = p[1]
+			}
+		case "label_drop":
+			for _, name := range s.names {
+				delete(r.labels, name)
+			}
+		case "label_keep":
+			for name := range r.labels {
+				if !slices.Contains(s.names, name) {
+					delete(r.labels, name)
+				}
 			}
 		case "match":
 			if s.matches(r.labels) {
@@ -1137,4 +1164,154 @@ func TestAlloyEventsRedact(t *testing.T) {
 			}
 		}
 	})
+}
+
+// alloyEventsStageKinds is the list of the stages of loki.process "events"
+// in their order. Two spaces stand before a stage in a stage.match.
+var alloyEventsStageKinds = []string{
+	// Layer 1: the label reason as the counters set it.
+	"stage.logfmt",
+	"stage.labels",
+	"stage.static_labels",
+	"stage.match", "  stage.labels",
+	"stage.match", "  stage.labels",
+	"stage.match", "  stage.labels",
+	"stage.match", "  stage.labels",
+	// The label probe_reason, the stage of the probe Events and the gate.
+	"stage.match", "  stage.regex", "  stage.labels",
+	"stage.match", "  stage.replace",
+	"stage.match", "  stage.replace",
+	// Layer 2: the key words, the keys with a word of a credential, the
+	// characters that are not ASCII, the escapes and encodings, the JSON
+	// Web Token, the user info, the authority and the long value after a
+	// key word.
+	"stage.replace",
+	"stage.replace",
+	"stage.replace",
+	"stage.replace",
+	"stage.replace",
+	"stage.replace",
+	"stage.replace",
+	"stage.replace",
+	// The long tokens.
+	"stage.regex",
+	"stage.labels",
+	"stage.match", "  stage.replace",
+	// The type other, and the labels that go to Loki.
+	"stage.match", "  stage.static_labels",
+	"stage.label_keep",
+}
+
+// alloyCountersStageKinds is the list of the stages of loki.process
+// "counters" in their order.
+var alloyCountersStageKinds = []string{
+	"stage.drop",
+	"stage.logfmt",
+	"stage.labels",
+	"stage.static_labels",
+	"stage.match", "  stage.labels",
+	"stage.match", "  stage.labels",
+	"stage.match", "  stage.labels",
+	"stage.match", "  stage.labels",
+	"stage.match", "  stage.static_labels",
+	"stage.match", "  stage.static_labels",
+	"stage.label_drop",
+	"stage.metrics", "  metric.counter",
+}
+
+// alloyStageKinds returns the kind of each block in the block of the Alloy
+// config text that starts with head, in their order. Two spaces stand
+// before the kind for each block that holds it in the block of head.
+func alloyStageKinds(t *testing.T, text, head string) []string {
+	t.Helper()
+	block := alloyBlock(text, head)
+	heads, problems := alloyHeads(block)
+	if block == "" || len(problems) != 0 || len(heads) == 0 {
+		t.Fatalf("cannot read the blocks of %q: %v", head, problems)
+	}
+	var out []string
+	for _, h := range heads[1:] {
+		out = append(out, strings.Repeat("  ", h.depth-1)+h.kind)
+	}
+	return out
+}
+
+// alloyEventsConfig returns the Alloy config of values.yaml.
+func alloyEventsConfig(t *testing.T) string {
+	t.Helper()
+	values := readYAMLMap(t, filepath.Join(testutil.RepoRoot(t), alloyEventsAddon, "values.yaml"))
+	content, _ := valueAt(values, "alloy", "configMap", "content")
+	text, _ := content.(string)
+	if text == "" {
+		t.Fatal("values.yaml has no alloy.configMap.content")
+	}
+	return text
+}
+
+// TestAlloyEventsStageOrder pins the stages of each loki.process block. The
+// other tests read stages by their kind and their selector: a new stage (a
+// stage.label_drop of the label reason before the gate), a removed stage,
+// or a stage in another place can change what Loki or the counter gets and
+// still pass them.
+func TestAlloyEventsStageOrder(t *testing.T) {
+	t.Parallel()
+	text := alloyEventsConfig(t)
+	for _, c := range []struct {
+		head string
+		want []string
+	}{
+		{`loki.process "events" {`, alloyEventsStageKinds},
+		{`loki.process "counters" {`, alloyCountersStageKinds},
+	} {
+		if got := alloyStageKinds(t, text, c.head); !slices.Equal(got, c.want) {
+			t.Errorf("the stages of %s are\n %q\nwant\n %q\nChange the list with the stages, and the tests of the stages with it", c.head, got, c.want)
+		}
+	}
+}
+
+// TestAlloyEventsStageMutants changes the stages of loki.process "events"
+// as a mutant of values.yaml can: a stage before the gate that drops the
+// label reason or keeps only a label that is not there, and the stage that
+// sets the reason other after the gate. In real Alloy, each such mutant lets
+// the message of an Event that is not on the allow-list reach Loki. Each
+// must change the list of TestAlloyEventsStageOrder, and the run of the
+// stages must let the value of such an Event through too: else the run
+// skips a stage that Alloy runs.
+func TestAlloyEventsStageMutants(t *testing.T) {
+	t.Parallel()
+	text := alloyEventsConfig(t)
+	const head = `loki.process "events" {`
+	events := alloyBlock(text, head)
+	gate := alloyBlockAt{at: -1}
+	for _, m := range alloyBlocks(events, "stage.match {") {
+		if matchSelector(m.text) == alloyGate {
+			gate = m
+		}
+	}
+	other := alloyBlock(events, "stage.static_labels {")
+	if gate.at < 0 || !strings.Contains(other, reasonOther) || strings.Index(events, other) > gate.at {
+		t.Fatalf("%s has no stage.match %s after a stage.static_labels of the reason other", head, alloyGate)
+	}
+	line := eventLine("Pod", "Warning", offListReason, offListMsg)
+	if got := redactEventLine(alloyStages(t, text, head), noMutant, line); strings.Contains(got, offListLeak) {
+		t.Fatalf("the config lets %q reach Loki: %s", offListLeak, got)
+	}
+	before, after := events[:gate.at], events[gate.at:]
+	end := gate.at + len(gate.text)
+	for _, m := range []struct{ name, events string }{
+		{"a stage.label_drop of the label reason before the gate",
+			before + "stage.label_drop {\n    values = [\"reason\"]\n  }\n  " + after},
+		{"a stage.label_keep of the label msg only before the gate",
+			before + "stage.label_keep {\n    values = [\"msg\"]\n  }\n  " + after},
+		{"the stage.static_labels of the reason other after the gate",
+			strings.Replace(events[:end], other, "", 1) + "\n  " + other + events[end:]},
+	} {
+		mutated := strings.Replace(text, events, m.events, 1)
+		if slices.Equal(alloyStageKinds(t, mutated, head), alloyEventsStageKinds) {
+			t.Errorf("mutant %q: the list of the stages does not change", m.name)
+		}
+		if got := redactEventLine(alloyStages(t, mutated, head), noMutant, line); !strings.Contains(got, offListLeak) {
+			t.Errorf("mutant %q: the run of the stages still drops the message, but Alloy lets it through:\n%s", m.name, got)
+		}
+	}
 }
