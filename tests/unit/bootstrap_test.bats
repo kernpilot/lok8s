@@ -8045,6 +8045,18 @@ _copy_spy() {
   local -a cases=(
     'a: 1\nb: [x, {c: d}]\n'
     'a: !!str 1\nb: !!int "2"\n'
+    'a: !!str x\n'
+    'a: !!int 1\n'
+    'a: !!bool true\n'
+    'a: !!float 1.5\n'
+    'a: !!null ~\n'
+    'a: !!map {b: 1}\n'
+    'a: !!seq [1]\n'
+    'a: !!map\n  b: 1\n'
+    'a: !!seq\n  - 1\n'
+    '!!map\na: 1\n'
+    'a: !<tag:yaml.org,2002:int> 1\n'
+    'a: &x !!str y\n'
     'a: 2001-12-14\n'
     'a: ! z\n'
     'x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n'
@@ -8074,7 +8086,9 @@ _copy_spy() {
     '? [a]\n: 1\n'
     '? {a: 1}\n: 1\n'
   )
-  local -a wants=('' "${tag}" '' "${tag}" '' "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}"
+  local -a wants=('' "${tag}"
+    "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}"
+    '' "${tag}" '' "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}"
     "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${twice}" "${twice}" "${twice}" "${twice}" "${tag}" "${tag}"
     "${twice}" "${twice}" '' "${keya}" "${keya}" "${nonscalar}" "${nonscalar}")
   [[ "${#cases[@]}" == "${#wants[@]}" ]] || { echo "${#cases[@]} cases, ${#wants[@]} wants"; return 1; }

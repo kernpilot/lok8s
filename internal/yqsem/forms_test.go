@@ -172,6 +172,39 @@ func TestFormsOfMatchesYq(t *testing.T) {
 	}
 }
 
+// nonSpecificTag finds the tag ! only, also after an anchor. Each other tag
+// sets yaml.TaggedStyle, and FormsOf finds it through that mark. So a
+// change that lets a core tag pass the TaggedStyle check of FormsOf is not
+// hidden by nonSpecificTag: TestStackFormErrorNamesTheFormOfAValuesFile in
+// internal/addons fails.
+func TestNonSpecificTagFindsTheBangOnly(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want bool
+	}{
+		{"a: ! x\n", true},
+		{"a: &k ! x\n", true},
+		{"a: !<!> x\n", true},
+		{"a: x\n", false},
+		{"a: !!str x\n", false},
+		{"a: &k !!str x\n", false},
+		{"a: !!int 1\n", false},
+		{"a: !!map {b: 1}\n", false},
+		{"a: !x 1\n", false},
+		{"a: !<tag:yaml.org,2002:str> x\n", false},
+	} {
+		src := []byte(tc.src)
+		docs, err := ParseDocs(src)
+		if err != nil || len(docs) != 1 {
+			t.Fatalf("ParseDocs(%q) = %d docs, %v", tc.src, len(docs), err)
+		}
+		n := docs[0].Content[0].Content[1]
+		if got := nonSpecificTag(n, sourceLines(src), startOwners(docs)); got != tc.want {
+			t.Errorf("nonSpecificTag(%q) = %v, want %v", tc.src, got, tc.want)
+		}
+	}
+}
+
 // Problem and StrictProblem give the text of the first form, in the order
 // of the bash twin.
 func TestFormsProblemOrder(t *testing.T) {

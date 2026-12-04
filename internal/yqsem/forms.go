@@ -226,8 +226,15 @@ func startOwners(roots []*yaml.Node) map[srcPos]*yaml.Node {
 // So n has the tag ! when the node owns its start (startOwners) and the
 // character there is a !, or an & whose anchor name is followed by a !
 // that no other node starts at. A node that lo makes (Line 0) has no tag.
+//
+// Each other tag also starts with a !, so the check of the source alone
+// also finds !!str or !x. yaml.v3 marks such a node with
+// yaml.TaggedStyle, and FormsOf finds it through that mark. Thus a node
+// with TaggedStyle does not have the tag ! here: each of the two checks of
+// FormsOf finds its own tags, and a test of one check does not pass through
+// the other.
 func nonSpecificTag(n *yaml.Node, lines [][]rune, owners map[srcPos]*yaml.Node) bool {
-	if n.Kind == yaml.DocumentNode || n.Kind == yaml.AliasNode {
+	if n.Kind == yaml.DocumentNode || n.Kind == yaml.AliasNode || n.Style&yaml.TaggedStyle != 0 {
 		return false
 	}
 	at := srcPos{n.Line, n.Column}

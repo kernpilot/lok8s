@@ -464,6 +464,20 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 	for _, tc := range []struct{ name, yaml, want string }{
 		{"plain values", "a: 1\nb: [x, {c: d}]\n", ""},
 		{"the core tags", "a: !!str 1\nb: !!int \"2\"\n", tag},
+		// Each core tag alone, on the value that it would resolve to. A
+		// check that lets a core tag pass fails each of these rows.
+		{"an explicit !!str", "a: !!str x\n", tag},
+		{"an explicit !!int", "a: !!int 1\n", tag},
+		{"an explicit !!bool", "a: !!bool true\n", tag},
+		{"an explicit !!float", "a: !!float 1.5\n", tag},
+		{"an explicit !!null", "a: !!null ~\n", tag},
+		{"an explicit !!map", "a: !!map {b: 1}\n", tag},
+		{"an explicit !!seq", "a: !!seq [1]\n", tag},
+		{"an explicit !!map on a block mapping", "a: !!map\n  b: 1\n", tag},
+		{"an explicit !!seq on a block sequence", "a: !!seq\n  - 1\n", tag},
+		{"an explicit !!map on the root", "!!map\na: 1\n", tag},
+		{"a verbatim core tag", "a: !<tag:yaml.org,2002:int> 1\n", tag},
+		{"a core tag after an anchor", "a: &x !!str y\n", tag},
 		{"a resolved timestamp", "a: 2001-12-14\n", ""},
 		{"the non-specific tag !", "a: ! z\n", tag},
 		{"an anchor, an alias and a plain merge key", "x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n", ""},
