@@ -20,10 +20,13 @@ package addons
 // of Alloy does: stage.replace, stage.regex, stage.logfmt, stage.labels,
 // stage.static_labels, and stage.match with the stages in it. An expression
 // is a Go regexp. A selector is a LogQL stream selector: a label that is not
-// there has the value "", and a regexp matches the whole value. A case is a
-// line in the logfmt form of loki.source.kubernetes_events: the message is
-// quoted (Go's %q), and a quote, a backslash, a tab, a newline and a
-// character that does not print are escapes in it.
+// there has the value "", and a regexp matches the whole value.
+// stage.logfmt decodes the line as the decoder of Alloy does
+// (logfmtFields). A case is a line in the logfmt form of
+// loki.source.kubernetes_events: the fields before msg have no quotes and no
+// escapes (Alloy writes them with %s), and the message is quoted (Go's %q):
+// a quote, a backslash, a tab, a newline and a character that does not
+// print are escapes in it.
 
 import (
 	"fmt"
@@ -33,6 +36,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/kernpilot/lok8s/internal/testutil"
 )
@@ -77,9 +82,6 @@ var (
 	// selectorMatcher reads the first matcher of a selector, and the comma
 	// after it.
 	selectorMatcher = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*")\s*(?:,|$)`)
-	// logfmtPair reads a pair of a logfmt line: a value in quotes (with
-	// escapes), or a value with no space and no quote.
-	logfmtPair = regexp.MustCompile(`([^\s="]+)=("(?s:[^"\\]|\\.)*"|[^\s"]*)`)
 )
 
 // alloyStages returns the stages of the block of the Alloy config text that
@@ -352,21 +354,170 @@ func (r *alloyRun) run(stages []alloyStage, mut alloyMutant, n *int) {
 	}
 }
 
-// logfmtFields reads the pairs of a logfmt line. A value in quotes loses its
-// quotes and its escapes. When a key is in the line twice, the last pair
-// wins, as in the logfmt stage of Alloy.
+// logfmtFields reads the pairs of a line as stage.logfmt of Alloy does. The
+// stage decodes the line with github.com/go-logfmt/logfmt (decode.go and
+// jsonstring.go), and writes each pair to its values as it reads it:
+//   - A record is a line (a "\n" splits two records, and a "\r" at the end
+//     of a record goes).
+//   - A byte up to 0x20 (a space, a tab, a control character) separates
+//     two pairs.
+//   - A key ends at "=" or at such a byte. A key with no "=" has the value
+//     "".
+//   - A value in quotes ends at the first quote with no backslash before it,
+//     and loses its quotes and its escapes. A value with no quotes ends at
+//     such a byte.
+//   - When a key is in the line twice, the last pair wins.
+//   - At a syntax error (a quote or an "=" in a key or in a value with no
+//     quotes, a value in quotes with no end, or an escape that the decoder
+//     does not know), the decoder stops. The pairs before the error stay.
 func logfmtFields(line string) map[string]string {
 	out := map[string]string{}
-	for _, m := range logfmtPair.FindAllStringSubmatch(line, -1) {
-		v := m[2]
-		if strings.HasPrefix(v, `"`) {
-			if u, err := strconv.Unquote(v); err == nil {
-				v = u
-			}
+	for rec := range strings.SplitSeq(line, "\x0a") {
+		if !logfmtRecord(strings.TrimSuffix(rec, "\x0d"), out) {
+			break
 		}
-		out[m[1]] = v
 	}
 	return out
+}
+
+// logfmtRecord reads the pairs of one record into out. It tells false at a
+// syntax error.
+func logfmtRecord(rec string, out map[string]string) bool {
+	for p := 0; ; {
+		for p < len(rec) && rec[p] <= ' ' {
+			p++
+		}
+		if p == len(rec) {
+			return true
+		}
+		start := p
+		for p < len(rec) && rec[p] > ' ' && rec[p] != '=' && rec[p] != '"' {
+			p++
+		}
+		key := rec[start:p]
+		switch {
+		case strings.ContainsRune(key, utf8.RuneError):
+			return false
+		case p == len(rec) || rec[p] <= ' ':
+			out[key] = ""
+			continue
+		case rec[p] == '"' || p == start:
+			return false
+		}
+		// rec[p] is the "=" after the key.
+		p++
+		switch {
+		case p == len(rec) || rec[p] <= ' ':
+			out[key] = ""
+		case rec[p] == '"':
+			v, n, ok := logfmtQuoted(rec[p:])
+			if !ok {
+				return false
+			}
+			out[key] = v
+			p += n
+		default:
+			start = p
+			for p < len(rec) && rec[p] > ' ' {
+				if rec[p] == '=' || rec[p] == '"' {
+					return false
+				}
+				p++
+			}
+			out[key] = rec[start:p]
+		}
+	}
+}
+
+// logfmtQuoted reads the value in quotes at the start of s: the value, the
+// number of bytes from its first quote to its last, and false at a syntax
+// error.
+func logfmtQuoted(s string) (string, int, bool) {
+	esc, hasEsc := false, false
+	for i := 1; i < len(s); i++ {
+		switch {
+		case esc:
+			esc = false
+		case s[i] == '\x5c':
+			esc, hasEsc = true, true
+		case s[i] == '"':
+			if !hasEsc {
+				return s[1:i], i + 1, true
+			}
+			v, ok := logfmtUnquote(s[1:i])
+			return v, i + 1, ok
+		}
+	}
+	return "", 0, false
+}
+
+// logfmtUnquote reads the escapes of the text of a value in quotes as the
+// decoder does: a backslash and one of " \ / ' b f n r t, or u and four hex
+// digits (two such escapes of a UTF-16 surrogate pair make one character).
+// Another escape, a quote or a control character is a syntax error.
+func logfmtUnquote(s string) (string, bool) {
+	var b strings.Builder
+	for r := 0; r < len(s); {
+		c := s[r]
+		switch {
+		case c == '\x5c':
+			if r+1 >= len(s) {
+				return "", false
+			}
+			if e, ok := logfmtEscapes[s[r+1]]; ok {
+				b.WriteByte(e)
+				r += 2
+				continue
+			}
+			if s[r+1] != 'u' {
+				return "", false
+			}
+			rr := logfmtHex4(s[r:])
+			if rr < 0 {
+				return "", false
+			}
+			r += 6
+			if utf16.IsSurrogate(rr) {
+				if d := utf16.DecodeRune(rr, logfmtHex4(s[r:])); d != utf8.RuneError {
+					rr = d
+					r += 6
+				} else {
+					rr = utf8.RuneError
+				}
+			}
+			b.WriteRune(rr)
+		case c == '"' || c < ' ':
+			return "", false
+		case c < utf8.RuneSelf:
+			b.WriteByte(c)
+			r++
+		default:
+			rr, size := utf8.DecodeRuneInString(s[r:])
+			b.WriteRune(rr)
+			r += size
+		}
+	}
+	return b.String(), true
+}
+
+// logfmtEscapes are the escapes of one character that the decoder knows,
+// and the byte of each.
+var logfmtEscapes = map[byte]byte{
+	'"': '"', '\x5c': '\x5c', '/': '/', '\x27': '\x27',
+	'b': '\x08', 'f': '\x0c', 'n': '\x0a', 'r': '\x0d', 't': '\x09',
+}
+
+// logfmtHex4 reads the escape \u and four hex digits at the start of s, and
+// returns its value, or -1.
+func logfmtHex4(s string) rune {
+	if len(s) < 6 || s[0] != '\x5c' || s[1] != 'u' {
+		return -1
+	}
+	v, err := strconv.ParseUint(s[2:6], 16, 64)
+	if err != nil {
+		return -1
+	}
+	return rune(v)
 }
 
 // eventLine is a line of loki.source.kubernetes_events (log_format logfmt)
@@ -402,6 +553,21 @@ const (
 // of the kubelet (a container that does not start).
 const offListReason = "Failed"
 
+// offListMsg is a message that no stage of the second layer changes: only
+// the gate of the allow-list removes its value offListLeak.
+const (
+	offListMsg  = "Error: exec: /app --login admin --pin Pin81x: permission denied"
+	offListLeak = "Pin81x"
+)
+
+// probeMsg is a message of a probe Event that no stage of the second layer
+// changes: only the stage of the probe Events or the gate removes its value
+// probeLeak.
+const (
+	probeMsg  = "Liveness probe failed: exec: check --pin Pin96x"
+	probeLeak = "Pin96x"
+)
+
 // probeReasons are the reasons of the probe Events: their stage keeps the
 // kind of the probe, and the allow-list keeps that text.
 var probeReasons = []string{"Unhealthy", "ProbeWarning"}
@@ -425,6 +591,9 @@ var (
 	// fakeBase64 has 24 characters (17 bytes), fakeHex 40.
 	fakeBase64 = "QmFzZTY0VmFs" + "dWUyNExlYWs="
 	fakeHex    = "3f9a1c2b4d5e6f7a8b9c" + "0d1e2f3a4b5c6d7e8f90"
+	// fakeUUID has runs of 12 characters or fewer: no stage of the long
+	// tokens finds it.
+	fakeUUID   = "123e4567-e89b-" + "42d3-a456-426614174000"
 	bigMessage = "Error: Big48 comes first, " + strings.Repeat("filler ", 1317) + "and the token comes last"
 )
 
@@ -582,6 +751,40 @@ var alloyRedactCases = []struct {
 	{"a short value after oauth", "FailedMount",
 		"Error: mount: oauth=Demo48 was rejected",
 		credentialMark, "Demo48"},
+	// A key that holds a word of a credential (auth, token, secret, passw,
+	// pwd, cred, apikey, api_key, bearer, session, sig), and then "=" or
+	// ":": all of the message goes, also with a value that no other stage
+	// finds. A word with no "=" or ":" after its key stays.
+	{"a UUID after auth=", "FailedMount",
+		"mount rejected auth=" + fakeUUID,
+		credentialMark, fakeUUID[24:]},
+	{"a token with a dot and a dash after token: and a space", "FailedMount",
+		"Error: token: abc.def-ghi",
+		credentialMark, "def-ghi"},
+	{"a short value after Password=", "FailedMount",
+		"Error: config: Password=x",
+		credentialMark, ""},
+	{"a header X-Auth-Token=", "FailedMount",
+		"Error: proxy: X-Auth-Token=Hdr91x rejected",
+		credentialMark, "Hdr91x"},
+	{"a key in JSON with auth in it", "FailedCreatePodSandBox",
+		`admission webhook denied the request: {"auth":"` + fakeUUID + `"}`,
+		credentialMark, fakeUUID[24:]},
+	{"a key in upper case, spaces and =", "FailedMount",
+		"Error: AUTH = Up92xyz",
+		credentialMark, "Up92xyz"},
+	{"a key creds and a colon", "FailedMount",
+		"Error: registry creds: Rc93xyz",
+		credentialMark, "Rc93xyz"},
+	{"a key sig= in a query", "FailedMount",
+		`Get "https://hook.example/x?sig=Sg94xyz&v=1": EOF`,
+		credentialMark, "Sg94xyz"},
+	{"a key in single quotes with a tab before the colon", "FailedMount",
+		"Error: bad config {'db_auth'\t: 'Sq95xyz'}",
+		credentialMark, "Sq95xyz"},
+	{"the word Unauthorized and a colon (the cost)", "FailedCreatePodSandBox",
+		"Error creating: Unauthorized: the request has no valid identity",
+		credentialMark, ""},
 	// logfmt writes a tab, a newline and a carriage return as \t, \n and
 	// \r: two characters, the second a letter.
 	{"a tab between api and key", "FailedMount",
@@ -664,7 +867,7 @@ var alloyRedactCases = []struct {
 		"Error: rbd: image " + fakeHex + " is locked",
 		tokenMark, fakeHex[20:32]},
 	{"a JSON Web Token whose header has a space (eyAi)", "FailedCreatePodSandBox",
-		"Error: webhook: Unauthorized: " + fakeJWTSpace,
+		"Error: webhook: rejected: " + fakeJWTSpace,
 		tokenMark, "SigSpace9"},
 	{"a token after sha256: that is not a digest", "FailedCreatePodSandBox",
 		`Error: image "registry.example/app@sha256:` + "Q2FzZVRva2VuMTIz" + "NDU2Nzg5MGFiY2RlZg" + `" not found`,
@@ -674,11 +877,11 @@ var alloyRedactCases = []struct {
 		tokenMark, ""},
 	// The value with no key word: only the value goes.
 	{"a JSON Web Token", "FailedCreatePodSandBox",
-		"Error creating: Unauthorized: " + fakeJWT,
-		"Error creating: Unauthorized: <redacted>", "SigJwt7"},
+		"Error creating: rejected: " + fakeJWT,
+		"Error creating: rejected: <redacted>", "SigJwt7"},
 	{"a JSON Web Token with no run of 20 characters", "FailedCreatePodSandBox",
-		"Error creating: Unauthorized: " + fakeJWTShort,
-		"Error creating: Unauthorized: <redacted>", "SigJwt8"},
+		"Error creating: rejected: " + fakeJWTShort,
+		"Error creating: rejected: <redacted>", "SigJwt8"},
 	{"the user info of a URL", "FailedMount",
 		"Error: failed to start: dial postgres://app:UriPass10@db.example:5432/app",
 		"Error: failed to start: dial postgres://<redacted>@db.example:5432/app", "UriPass10"},
@@ -735,6 +938,11 @@ var alloyRedactCases = []struct {
 	// message: the allow-list is the only layer for it.
 	{"a short value after a word that is not a key word", "FailedMount",
 		"Error: exec: /app --login admin --pin Pin83x: permission denied", "", ""},
+	// A word of a credential with no "=" or ":" after its key stays.
+	{"authentication failed, with no = or : after the word", "FailedMount",
+		`MountVolume.SetUp failed: authentication failed for volume "data"`, "", ""},
+	{"auth and then another word before the colon", "FailedMount",
+		"Error: auth failed: retry in 5s", "", ""},
 }
 
 // alloyGateCases are Events with another type, kind or reason than the
@@ -768,7 +976,7 @@ var alloyGateCases = []struct {
 	// The forms that no stage of the second layer finds: only the
 	// allow-list removes them.
 	{"a short value after a word that is not a key word, off the list", "Pod", "Warning", offListReason,
-		"Error: exec: /app --login admin --pin Pin81x: permission denied", allowMark, "Pin81x"},
+		offListMsg, allowMark, offListLeak},
 	{"user:password with no // before it, off the list", "Pod", "Warning", offListReason,
 		"Error: dial app:UserPw82@db.example: connection refused", allowMark, "UserPw82"},
 	// The reason is the field of the line, not a text in the message.
@@ -776,6 +984,36 @@ var alloyGateCases = []struct {
 		"x reason=FailedMount type=Warning kind=Pod msg=Txt85", allowMark, "Txt85"},
 	{"the text of the reason of a probe Event in the message", "Pod", "Warning", offListReason,
 		`reason=Unhealthy msg="Txt86"`, allowMark, "Txt86"},
+	// A probe Event keeps the kind of the probe only when stage.logfmt
+	// decodes the reason as exactly Unhealthy or ProbeWarning, and the line
+	// holds the reason as the kubelet writes it. Alloy writes the reason with
+	// %s, so a reason that a client wrote with quotes, a space, a backslash or
+	// a control character is in the line as it is: such an Event gets the
+	// mark of the gate. \ is a backslash.
+	{"a probe Event", "Pod", "Warning", "Unhealthy",
+		probeMsg, "Liveness probe <message dropped>", probeLeak},
+	{"a probe reason in quotes", "Pod", "Warning", `"Unhealthy"`,
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason in quotes, ProbeWarning", "Pod", "Warning", `"ProbeWarning"`,
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason and a space", "Pod", "Warning", "Unhealthy ",
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason and a space in quotes", "Pod", "Warning", `"Unhealthy "`,
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason in lower case", "Pod", "Warning", "unhealthy",
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason and a backslash", "Pod", "Warning", "Unhealthy\x5c",
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason and a control character", "Pod", "Warning", "Unhealthy\x01",
+		probeMsg, allowMark, probeLeak},
+	{"a probe reason and a tab", "Pod", "Warning", "Unhealthy\x09",
+		probeMsg, allowMark, probeLeak},
+	// The decoder takes the last pair of a key: a type that holds a second
+	// reason sets the decoded reason. Its message goes all the same.
+	{"a second reason Unhealthy in the type", "Pod", "Warning reason=Unhealthy", offListReason,
+		probeMsg, "Liveness probe <message dropped>", probeLeak},
+	{"a second reason in quotes in the type", "Pod", `Warning reason="Unhealthy"`, offListReason,
+		probeMsg, allowMark, probeLeak},
 }
 
 // redactLine is a line of a case: its name, the line, the line that Loki

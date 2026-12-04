@@ -201,11 +201,23 @@ func literalReceivers(s string) ([]string, bool) {
 	return out, true
 }
 
-// alloyGate is the selector of the stage.match of loki.process "events"
-// that drops the message of an Event that is not on the allow-list: the
-// reason other, but not a probe Event (the stage of the probe Events keeps
-// only the kind of the probe).
-const alloyGate = `{reason="other", event_reason!~"Unhealthy|ProbeWarning"}`
+// The selectors of the stage.match blocks of loki.process "events" after
+// the stage.match blocks that keep the reason:
+//   - alloyProbeLabel gives the label probe_reason (its stage.regex reads
+//     the reason in the line) to an Event whose decoded reason is exactly
+//     a probe reason;
+//   - alloyProbe drops the message of an Event with that label, but for the
+//     kind of the probe;
+//   - alloyGate drops the message of each other Event with the reason
+//     other: the Events that are not on the allow-list.
+//
+// alloyProbe and alloyGate read the same label with the same regexp, so
+// each Event with the reason other gets exactly one of them.
+const (
+	alloyProbeLabel = `{reason="other", event_reason=~"Unhealthy|ProbeWarning"}`
+	alloyProbe      = `{reason="other", probe_reason=~"Unhealthy|ProbeWarning"}`
+	alloyGate       = `{reason="other", probe_reason!~"Unhealthy|ProbeWarning"}`
+)
 
 // alloyGateProblems lists what is wrong with the allow-list of the messages
 // in the Alloy config text. loki.process "events" must set the label reason
@@ -213,8 +225,10 @@ const alloyGate = `{reason="other", event_reason!~"Unhealthy|ProbeWarning"}`
 // of the counters, a stage.static_labels out of a stage.match sets the
 // reason other, and then the stage.match blocks that keep the reason are
 // alloyCounterReasons in their order (alloyCounterProblems checks the
-// counters against the same list). After them, the stage.match alloyGate
-// changes the message into allowMark.
+// counters against the same list). After them come the stage.match
+// alloyProbeLabel with the stage.regex of the label probe_reason, then
+// alloyProbe with the mark of the probe Events and alloyGate with
+// allowMark.
 func alloyGateProblems(text string) []string {
 	var out []string
 	events := alloyBlock(text, `loki.process "events" {`)
@@ -256,14 +270,21 @@ func alloyGateProblems(text string) []string {
 	if !slices.Equal(kept, alloyCounterReasons) {
 		out = append(out, fmt.Sprintf("the stage.match blocks of the events that keep the reason are\n %q\nwant the list of the counters\n %q", kept, alloyCounterReasons))
 	}
-	gate := false
-	for _, m := range matches {
-		if matchSelector(m.text) == alloyGate && last >= 0 && m.at > last && strings.Contains(alloyBlock(m.text, "stage.replace {"), `"`+allowMark+`"`) {
-			gate = true
+	// at returns the offset of the first stage.match with the selector sel
+	// whose block head holds the text in, or -1.
+	at := func(sel, head, in string) int {
+		for _, m := range matches {
+			if matchSelector(m.text) == sel && strings.Contains(alloyBlock(m.text, head), in) {
+				return m.at
+			}
 		}
+		return -1
 	}
-	if !gate {
-		out = append(out, fmt.Sprintf("no stage.match %s after the stage.match blocks that keep the reason changes the message into %s", alloyGate, allowMark))
+	label := at(alloyProbeLabel, "stage.regex {", "(?P<probe_reason>")
+	probe := at(alloyProbe, "stage.replace {", `"<message dropped>"`)
+	gate := at(alloyGate, "stage.replace {", `"`+allowMark+`"`)
+	if last < 0 || label < last || probe < label || gate < label {
+		out = append(out, fmt.Sprintf("after the stage.match blocks that keep the reason, want the stage.match %s with the stage.regex of the label probe_reason, and after it %s that changes the message into the mark of the probe Events and %s that changes it into %s", alloyProbeLabel, alloyProbe, alloyGate, allowMark))
 	}
 	return out
 }

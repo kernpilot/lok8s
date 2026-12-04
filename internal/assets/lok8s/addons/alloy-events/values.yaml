@@ -99,26 +99,29 @@ alloy:
       // message is \", a backslash is \\, a newline, a tab or a carriage
       // return is \n, \t or \r, and another character that does not print
       // is an escape of its code (\x7f, \a, and \u with four hex digits for
-      // a zero-width space). So the whole message is on one line. The
-      // fields before msg hold no quote.
+      // a zero-width space). So the whole message is on one line. Alloy
+      // writes the fields before msg with no quotes and no escapes (%s): a
+      // value that a client wrote (a reason, a type) can hold a quote, a
+      // space or a control character.
       //
       // Two layers. A list of credential forms cannot name each credential,
       // so the first layer is an allow-list:
       //   1. Loki keeps the text of a message only for the Events that an
       //      alert or a runbook reads: the reasons of the alert families,
       //      with the type and the kind of object of their source (the
-      //      same list as the counters below), and the probe Events (their
-      //      own stage keeps only the kind of the probe). The message of
-      //      each other Event becomes "<dropped: reason not on the
-      //      allow-list>". Its fields before msg stay: the reason, the
-      //      type, the kind and the name of the object, the count and the
-      //      source.
+      //      same list as the counters below). A probe Event (the reason
+      //      Unhealthy or ProbeWarning, exactly as the kubelet writes it)
+      //      keeps only the kind of the probe. The message of each other
+      //      Event becomes "<dropped: reason not on the allow-list>". Its
+      //      fields before msg stay: the reason, the type, the kind and the
+      //      name of the object, the count and the source.
       //   2. On a kept message, the stages of the credential forms. Most
       //      of them drop ALL of the text of the message, also the text
-      //      before the match: a credential key word, a character that is
-      //      not ASCII, an escape or an encoding, and a long token. The
-      //      others change only a value: a JSON Web Token, the user info of
-      //      a URL, and a long value after a key word.
+      //      before the match: a credential key word, a key with a word of
+      //      a credential and "=" or ":" after it, a character that is not
+      //      ASCII, an escape or an encoding, and a long token. The others
+      //      change only a value: a JSON Web Token, the user info of a URL,
+      //      and a long value after a key word.
       //
       // No stage reads the form of a value (its separator, quotes, escapes
       // or end), and no stage reads where a value starts. A character that
@@ -135,28 +138,16 @@ alloy:
       // it, user:password with no "//" before it, and the user info of a
       // URL with a space or a quote in it.
       loki.process "events" {
-        // All of the message of a probe Event. The kubelet writes the
-        // output of a probe into the message of an Event with the reason
-        // Unhealthy ("<kind> probe failed: <output>" and "<kind> probe
-        // errored and resulted in <result> state: <error>") or ProbeWarning
-        // ("<kind> probe warning: <output>"): pkg/kubelet/prober/prober.go,
-        // lines 107, 117 and 123. The file and line references of this
-        // config are of the Kubernetes v1.36.0 source. chart.yaml renders
-        // for kubeVersion 1.35.5, and these lines were not read in 1.35. No
-        // other kubelet Event holds the output of a probe or a hook. The
-        // stage keeps only the kind of the probe (Liveness, Readiness or
-        // Startup), also for a message in another form.
-        stage.replace {
-          expression = `(?s)\breason=(?:Unhealthy|ProbeWarning) .*\bmsg="(?:(?:Liveness|Readiness|Startup) probe )?(.*?)"?\s*$`
-          replace    = "<message dropped>"
-        }
         // Layer 1, the allow-list. These stages give the Event the label
         // reason as the counters below do: the reason of an alert family
         // when the Event has the type and the kind of object of the source
         // of that reason, else other. They are a copy of the stages of the
         // counters (the file and line of each source are there). The test
         // internal/addons/alloy_events_rbac_test.go of lok8s fails when the
-        // two copies are not the same.
+        // two copies are not the same. stage.logfmt decodes the fields: a
+        // value in quotes loses its quotes and its escapes, a value with no
+        // quotes ends at a space or a control character, and when a key is
+        // in the line twice, the last pair wins.
         stage.logfmt {
           mapping = { "type" = "", "reason" = "", "kind" = "" }
         }
@@ -190,13 +181,55 @@ alloy:
             values = { "reason" = "" }
           }
         }
-        // All of the message of an Event with the reason other, but for a
-        // probe Event: the stage of the probe Events above keeps the kind
-        // of the probe only. The selector reads the label event_reason, so
-        // a message that holds the text "reason=Unhealthy" does not change
-        // the result.
+        // The probe Events. The kubelet writes the output of a probe into
+        // the message of an Event with the reason Unhealthy ("<kind> probe
+        // failed: <output>" and "<kind> probe errored and resulted in
+        // <result> state: <error>") or ProbeWarning ("<kind> probe warning:
+        // <output>"): pkg/kubelet/prober/prober.go, lines 107, 117 and 123.
+        // The file and line references of this config are of the Kubernetes
+        // v1.36.0 source. chart.yaml renders for kubeVersion 1.35.5, and
+        // these lines were not read in 1.35. No other kubelet Event holds
+        // the output of a probe or a hook.
+        //
+        // An Event gets the label probe_reason only when two conditions are
+        // true: the reason that stage.logfmt decoded is exactly Unhealthy or
+        // ProbeWarning (a selector matches the whole value), and the line
+        // holds that reason as the kubelet writes it: " reason=Unhealthy "
+        // with no quote before it, and one space and a character that is
+        // not a space after it. A reason in quotes ("Unhealthy"), or with a
+        // space, a backslash or a control character, or in another case,
+        // gets no label. The two stage.match blocks after this one read
+        // only the label probe_reason, so they are exact opposites: each
+        // Event with the reason other gets the stage of the probe Events or
+        // the gate, and both drop all of the text of the message. The text
+        // " reason=Unhealthy " in a field before the reason (a name that a
+        // client wrote) can give the label to an Event whose decoded reason
+        // is a probe reason too: then its message goes as the message of a
+        // probe Event.
         stage.match {
-          selector = "{reason=\"other\", event_reason!~\"Unhealthy|ProbeWarning\"}"
+          selector = "{reason=\"other\", event_reason=~\"Unhealthy|ProbeWarning\"}"
+          stage.regex {
+            expression = `\A[^"]*? reason=(?P<probe_reason>Unhealthy|ProbeWarning) \S`
+          }
+          stage.labels {
+            values = { "probe_reason" = "" }
+          }
+        }
+        // All of the message of a probe Event. The stage keeps only the
+        // kind of the probe (Liveness, Readiness or Startup), also for a
+        // message in another form.
+        stage.match {
+          selector = "{reason=\"other\", probe_reason=~\"Unhealthy|ProbeWarning\"}"
+          stage.replace {
+            expression = `(?s)\bmsg="(?:(?:Liveness|Readiness|Startup) probe )?(.*?)"?\s*$`
+            replace    = "<message dropped>"
+          }
+        }
+        // The gate: all of the message of each other Event with the reason
+        // other. The selector reads labels only, so a message that holds
+        // the text "reason=Unhealthy" does not change the result.
+        stage.match {
+          selector = "{reason=\"other\", probe_reason!~\"Unhealthy|ProbeWarning\"}"
           stage.replace {
             expression = `(?s)\bmsg="(.*?)"?\s*$`
             replace    = "<dropped: reason not on the allow-list>"
@@ -215,6 +248,22 @@ alloy:
         // private key thus goes too.
         stage.replace {
           expression = `(?is)\bmsg="(.*?(?:password|passwd|passphrase|pwd|secret|token|bearer|authorization|credential|cookie|session|signature|oauth|api(?:[\W_]|\\[tnr])*key|access(?:[\W_]|\\[tnr])*key|private(?:[\W_]|\\[tnr])*key).*?)"?\s*$`
+          replace    = "<redacted: credential key word>"
+        }
+        // All of a message with a key that holds a word of a credential,
+        // and then "=" or ":": auth, token, secret, passw, pwd, cred,
+        // apikey, api_key, bearer, session or sig (sig also finds
+        // signature). Any case. The key is a run of letters, digits, "_",
+        // "." and "-" (X-Auth-Token, db.auth), also in quotes as in JSON
+        // (\"auth\": or 'auth':). Spaces, or the escapes \t, \n and \r of
+        // the line, can stand before the "=" or the ":". So auth=<value>
+        // and "creds": <value> (JSON) go, also with a value that no other
+        // stage finds (a UUID). A word with no "=" or ":" after its key
+        // stays: "authentication failed for volume" keeps its text. The
+        // cost: a key such as Unauthorized:, signal:, or a host name with
+        // such a word before a port drops all of its message too.
+        stage.replace {
+          expression = `(?is)\bmsg="(.*?(?:auth|token|secret|passw|pwd|cred|api_?key|bearer|session|sig)[A-Za-z0-9_.-]*(?:\\?["'])?(?:\s|\\[tnr])*[=:].*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
         // All of a message that holds a character that is not printable
@@ -302,8 +351,8 @@ alloy:
           }
         }
         // Only the labels job, namespace and type go to Loki. The labels
-        // reason, event_reason, event_kind and token_free of the stages
-        // above go.
+        // reason, event_reason, event_kind, probe_reason and token_free of
+        // the stages above go.
         stage.label_keep {
           values = ["job", "namespace", "type"]
         }
