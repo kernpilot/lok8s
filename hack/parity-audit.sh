@@ -5,7 +5,8 @@
 # Builds a synthetic project whose domains exercise every check family (clean
 # pass, spec-flag encryption fail, EOL/newer k8s versions, NodePort/privileged
 # /plaintext targets, SecurityPolicy deny + unmerged route override, identity-
-# only EncryptionConfiguration, deploy-only domain, invalid domain) and runs
+# only EncryptionConfiguration, deploy-only domain, invalid domain, a cilium
+# values file with a tag or a merge key that the audit does not model) and runs
 # BOTH implementations (the Go binary, and the same binary routed to the frozen tree by the project file)
 # for every domain × {human, --json, --sarif}, diffing stdout, stderr, and
 # exit codes byte-for-byte. Absolute project paths in the output are
@@ -215,6 +216,22 @@ mkdir -p "${PROJ}/clusters/mergever.cloud"
 printf 'pinned: &pinned\n  version: v1.33.2\nkind: KubeOne\nmetadata:\n  name: mergever\nspec:\n  kubernetes:\n    <<: *pinned\n' \
   > "${PROJ}/clusters/mergever.cloud/cluster.lok8s.yaml"
 
+# ── tagged.dev, merged.dev — a cilium chart (a path entry, ./targets/cilium)
+# whose chart.yaml lists listed.yaml. In tagged.dev, nothing stacks and
+# listed.yaml holds a !!binary value: Helm decodes it, the audit would read
+# its text. In merged.dev, an own values.yaml stacks and listed.yaml holds a
+# merge key (<<) in its top-level mapping: Helm applies it. The audit does
+# not model either form, so the check is unknown, with the file named.
+for d in tagged.dev merged.dev; do
+  mkdir -p "${PROJ}/clusters/${d}/targets/cilium"
+  printf 'kind: Lo\nmetadata:\n  name: %s\nspec:\n  kubernetes:\n    version: v1.35.2\n  bootstrap:\n    - ./targets/cilium\n' "${d%.dev}" \
+    > "${PROJ}/clusters/${d}/cluster.lok8s.yaml"
+  printf 'name: cilium\nvalueFiles:\n  - listed.yaml\n' > "${PROJ}/clusters/${d}/targets/cilium/chart.yaml"
+done
+printf 'policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n' > "${PROJ}/clusters/tagged.dev/targets/cilium/listed.yaml"
+printf 'policyAuditMode: false\n<<: {policyAuditMode: true}\n' > "${PROJ}/clusters/merged.dev/targets/cilium/listed.yaml"
+printf 'other: 1\n' > "${PROJ}/clusters/merged.dev/targets/cilium/values.yaml"
+
 # Every case diffs rc/stdout/stderr with the project dir normalized to PROJ
 # (findings embed absolute paths); expect_rc pins the exit-code contract on
 # the Go binary alone.
@@ -247,6 +264,24 @@ for side in bash go; do
   else
     fail "${side}: mergever.cloud does not read the merged version"
   fi
+done
+
+# tagged.dev, merged.dev: the check is unknown on both sides, with the file
+# and the form named (pinned).
+for d in tagged.dev merged.dev; do
+  check - audit "${d}"
+  check - audit "${d}" --sarif
+  check - audit "${d}" --json
+  want="Could not read the effective Cilium values: PROJ/clusters/${d}/./targets/cilium/listed.yaml holds a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq, which the audit does not model"
+  [[ "${d}" == tagged.dev ]] \
+    || want="Could not read the effective Cilium values: PROJ/clusters/${d}/./targets/cilium/listed.yaml holds a merge key (<<) in the top-level mapping, which the audit does not model"
+  for side in bash go; do
+    if grep -qF "${want}" "${WORK}/${side}.out"; then
+      echo "ok: ${side}: ${d} is unknown, with listed.yaml named"
+    else
+      fail "${side}: ${d} does not name listed.yaml as a form that the audit does not model"
+    fi
+  done
 done
 
 # Domain resolution forms + the alias.

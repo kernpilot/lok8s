@@ -348,6 +348,38 @@ audit::check_cilium() {
       done
     fi
   fi
+  # A values file of the stack that holds what the audit does not model is
+  # unknown too, with the file named (the Go twin: layerReadProblem). It
+  # holds on both branches: lo merges the file, or khelm reads it in place.
+  # The file holds a YAML tag that lo does not stack (addons::_tag_problem),
+  # or a merge key (<<) in the top-level mapping of a document, where the
+  # audit reads its two keys. Helm decodes a !!binary value, which the audit
+  # reads as its text, and Helm applies a merge key, which the Go audit does
+  # not follow. A file that does not parse is no problem here: the merge
+  # below reports it. The values: map of chart.yaml (tmp_chart) is not a
+  # file of the addon: addons::_value_stack checks it.
+  local read_file="" read_cause="" nmerge
+  if (( stack_ok )); then
+    for vf in "${vfiles[@]+"${vfiles[@]}"}"; do
+      [[ "${vf}" != "${tmp_chart}" ]] || continue
+      if read_cause="$(addons::_tag_problem "${vf}")"; then
+        read_file="${vf}"
+        break
+      fi
+      nmerge="$(yq ea '[select(kind == "map") | keys[] | select(tag == "!!merge")] | length' "${vf}" 2>/dev/null)" || nmerge=0
+      if [[ "${nmerge}" != 0 ]]; then
+        read_file="${vf}" read_cause="a merge key (<<) in the top-level mapping"
+        break
+      fi
+    done
+  fi
+  if [[ -n "${read_file}" ]]; then
+    [[ -z "${tmp_chart}" ]] || rm -f "${tmp_chart}"
+    audit::_emit "${id}" "${title}" high unknown \
+      "Could not read the effective Cilium values: ${read_file} holds ${read_cause}, which the audit does not model, so the enforcement state cannot be proven." \
+      "Remove the YAML tag or the merge key from ${read_file}, then re-run 'lo audit'."
+    return 0
+  fi
   local tmp_inline=""
   if [[ -n "${cil_inline}" && "${cil_inline}" != "null" ]]; then
     tmp_inline=$(mktemp) && printf '%s\n' "${cil_inline}" > "${tmp_inline}" && vfiles+=("${tmp_inline}")

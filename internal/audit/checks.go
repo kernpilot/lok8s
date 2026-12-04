@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/kernpilot/lok8s/internal/addons"
 	"github.com/kernpilot/lok8s/internal/assets"
 	lodriver "github.com/kernpilot/lok8s/internal/driver/lo"
@@ -156,6 +158,17 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	if stackErr == nil {
 		stackErr = renderBranchError(cil.dir, len(own) > 0 || hasInline, hasInline, layers)
 	}
+	// A values file of the stack that holds what the audit does not model
+	// (layerReadProblem) is unknown too, with the file named. It holds on
+	// both branches: lo merges the file, or khelm reads it in place.
+	if stackErr == nil {
+		if file, cause := layerReadProblem(layers); file != "" {
+			r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
+				Detail:      "Could not read the effective Cilium values: " + file + " holds " + cause + ", which the audit does not model, so the enforcement state cannot be proven.",
+				Remediation: "Remove the YAML tag or the merge key from " + file + ", then re-run 'lo audit'."})
+			return
+		}
+	}
 	if stackErr == nil && len(layers) == 0 && !hasInline {
 		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
 			Detail:      "Could not read Cilium values under " + cil.dir + ".",
@@ -235,6 +248,52 @@ func renderBranchError(dir string, stacks, inline bool, layers []addons.ValueLay
 		}
 	}
 	return nil
+}
+
+// layerReadProblem returns the first values file of the value stack layers
+// that holds what the audit does not model, and what it holds, or "" (bash:
+// the same loop in audit::check_cilium): a YAML tag that lo does not stack
+// (addons.TagProblem), else a merge key (<<) in the top-level mapping of a
+// document, where the audit reads its two keys. Helm decodes a !!binary
+// value, which the audit reads as its text, and Helm applies a merge key,
+// which the audit does not follow. A file that does not parse is no
+// problem here: the merge below reports it. The values: map of chart.yaml
+// is not a file: addons.ValueStack checks it.
+func layerReadProblem(layers []addons.ValueLayer) (file, cause string) {
+	for _, l := range layers {
+		if l.File == "" {
+			continue
+		}
+		docs, err := yqsem.LoadDocs(l.File)
+		if err != nil {
+			continue
+		}
+		if p := addons.TagProblem(docs); p != "" {
+			return l.File, p
+		}
+		if topMergeKey(docs) {
+			return l.File, "a merge key (<<) in the top-level mapping"
+		}
+	}
+	return "", ""
+}
+
+// topMergeKey reports a merge key (a key with the tag !!merge, so a plain
+// <<, not a quoted "<<") in the top-level mapping of a document of docs
+// (bash: yq ea '[select(kind == "map") | keys[] | select(tag == "!!merge")]').
+func topMergeKey(docs []*yaml.Node) bool {
+	for _, d := range docs {
+		n := yqsem.Deref(d)
+		if n == nil || n.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Tag == "!!merge" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // checkExposed — NodePort Services (reachable on every node), LoadBalancer

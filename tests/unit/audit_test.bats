@@ -311,6 +311,7 @@ YAML
   local two='policyAuditMode: true\n---\npolicyAuditMode: false\n' off='policyAuditMode: false\n'
   local pass="Cilium enforces NetworkPolicies (policyAuditMode: false" unknown="Could not parse/merge"
   _branch_case 0 unknown "${unknown}" "listed.yaml=${two}"
+  _branch_case 0 unknown "${unknown}" 'listed.yaml=policyAuditMode: true\n---\nother: 1\n---\npolicyAuditMode: false\n'
   _branch_case 0 pass "${pass}" "listed.yaml=${two}" 'values.yaml=other: 1\n'
   _branch_case 0 unknown "${unknown}" "listed.yaml=${off}" 'values.yaml=other: 1\n' 'values.merged.yaml=other: 2\n'
   _branch_case 1 unknown "${unknown}" "listed.yaml=${off}" 'values.inline.yaml=other: 2\n'
@@ -321,6 +322,66 @@ YAML
   ln -s gone.yaml "${PATH_LOK8S}/addons/cilium/values.merged.yaml"
   audit::run_domain chart-cilium
   assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+}
+
+# A values file of the stack with a YAML tag that lo does not stack, or with
+# a merge key (<<) in its top-level mapping, is unknown, with the file named,
+# in place (no own file) and stacked (an own values.yaml). Helm decodes a
+# !!binary value (bmV2ZXI= is never), which the audit would read as its
+# text, and Helm applies a merge key in the top-level mapping. A tagged key
+# is the same case for a key. The core tags and a merge key below the top
+# level pass. The cilium entry is a path (./targets/cilium), so the files
+# are named with the ./ of the entry. The Go twin is
+# TestCheckCiliumTagOrMergeKeyInAValuesFileIsUnknown.
+@test "cilium: a tag or a merge key that the audit does not model is unknown, with the file named" {
+  local dir="${PATH_CLUSTERS}/d.dev/./targets/cilium" i line id t s st d r file
+  local binary='policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n'
+  local merge='policyAuditMode: false\n<<: {policyAuditMode: true}\n'
+  local key="a mapping key with a YAML tag"
+  local other="a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
+  local mkey="a merge key (<<) in the top-level mapping"
+  # Each case: listed.yaml, values.yaml (empty: no file), the file named,
+  # the cause (empty: the check passes).
+  local -a listed=(
+    "${binary}" "${binary}" "${merge}" "${merge}"
+    'policyAuditMode: false\n---\n<<: {policyAuditMode: true}\n'
+    'policyAuditMode: false\n!!binary cG9saWN5QXVkaXRNb2Rl: true\n'
+    'policyAuditMode: false\n'
+    'policyAuditMode: !!bool false\npolicyEnforcementMode: !!str default\nx: &x {a: 1}\ny:\n  <<: *x\n'
+  )
+  local -a own=('' 'other: 1\n' '' 'other: 1\n' 'other: 1\n' '' 'policyEnforcementMode: !!binary bmV2ZXI=\n' '')
+  local -a files=(listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml listed.yaml values.yaml '')
+  local -a causes=("${other}" "${other}" "${mkey}" "${mkey}" "${mkey}" "${key}" "${other}" '')
+  _spec d.dev <<'YAML'
+kind: Lo
+spec:
+  bootstrap:
+    - ./targets/cilium
+YAML
+  mkdir -p "${dir}"
+  printf 'name: cilium\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
+  for i in "${!listed[@]}"; do
+    printf '%b' "${listed[i]}" > "${dir}/listed.yaml"
+    rm -f "${dir}/values.yaml"
+    [[ -z "${own[i]}" ]] || printf '%b' "${own[i]}" > "${dir}/values.yaml"
+    audit::run_domain d.dev
+    if [[ -z "${causes[i]}" ]]; then
+      assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
+      assert_equal "$(_detail_of cilium-policy-enforcement)" \
+        "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
+      continue
+    fi
+    file="${dir}/${files[i]}"
+    assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+    assert_equal "$(_detail_of cilium-policy-enforcement)" \
+      "Could not read the effective Cilium values: ${file} holds ${causes[i]}, which the audit does not model, so the enforcement state cannot be proven."
+    r=""
+    for line in "${_AUDIT_FINDINGS[@]}"; do
+      IFS=$'\t' read -r id t s st d r <<< "${line}"
+      [[ "${id}" != cilium-policy-enforcement ]] || break
+    done
+    assert_equal "${r}" "Remove the YAML tag or the merge key from ${file}, then re-run 'lo audit'."
+  done
 }
 
 @test "cilium: a listed file of chart.yaml that is not there is unknown, never a pass" {

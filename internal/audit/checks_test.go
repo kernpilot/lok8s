@@ -342,6 +342,10 @@ func TestCheckCiliumFollowsTheBranchOfTheRender(t *testing.T) {
 	}{
 		{"in place, a listed file with two documents", plain, "unknown", unknown,
 			map[string]string{"listed.yaml": twoDocs}},
+		// Three documents: a check for exactly two would pass this file,
+		// whose last document turns the audit mode off.
+		{"in place, a listed file with three documents", plain, "unknown", unknown,
+			map[string]string{"listed.yaml": "policyAuditMode: true\n---\nother: 1\n---\npolicyAuditMode: false\n"}},
 		{"stacked, a listed file with two documents", plain, "pass", pass,
 			map[string]string{"listed.yaml": twoDocs, "values.yaml": "other: 1\n"}},
 		{"own files and values.merged.yaml", plain, "unknown", unknown,
@@ -364,6 +368,68 @@ func TestCheckCiliumFollowsTheBranchOfTheRender(t *testing.T) {
 			f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
 			if f.Status != tc.status || !strings.HasPrefix(f.Detail, tc.detail) {
 				t.Errorf("%+v", f)
+			}
+		})
+	}
+}
+
+// A values file of the cilium stack that holds what the audit does not
+// model is unknown, with the file named, on both branches of the render
+// (in place: no own file; stacked: an own values.yaml). Helm decodes a
+// !!binary value (bmV2ZXI= is never), which the audit read as its text, and
+// Helm applies a merge key (<<) in the top-level mapping, which the Go read
+// did not follow. A tagged key is the same case for a key. The core tags
+// and a merge key below the top level pass. The cilium entry is a path
+// (./targets/cilium), so the files are named with the ./ of the entry. The
+// bats twin is "cilium: a tag or a merge key that the audit does not model
+// is unknown, with the file named" in tests/unit/audit_test.bats.
+func TestCheckCiliumTagOrMergeKeyInAValuesFileIsUnknown(t *testing.T) {
+	const (
+		spec      = "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium\n"
+		binary    = "policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n"
+		merge     = "policyAuditMode: false\n<<: {policyAuditMode: true}\n"
+		keyTag    = "a mapping key with a YAML tag"
+		otherTag  = "a YAML tag other than !!str, !!int, !!bool, !!float, !!null, !!map and !!seq"
+		mergeKey  = "a merge key (<<) in the top-level mapping"
+		passCoreT = "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
+	)
+	for _, tc := range []struct {
+		name, listed, own, file, cause string
+	}{
+		{name: "in place, a !!binary value in the listed file", listed: binary, file: "listed.yaml", cause: otherTag},
+		{name: "stacked, a !!binary value in the listed file", listed: binary, own: "other: 1\n", file: "listed.yaml", cause: otherTag},
+		{name: "in place, a merge key in the listed file", listed: merge, file: "listed.yaml", cause: mergeKey},
+		{name: "stacked, a merge key in the listed file", listed: merge, own: "other: 1\n", file: "listed.yaml", cause: mergeKey},
+		{name: "stacked, a merge key in the second document", listed: "policyAuditMode: false\n---\n<<: {policyAuditMode: true}\n",
+			own: "other: 1\n", file: "listed.yaml", cause: mergeKey},
+		{name: "in place, a tagged key in the listed file", listed: "policyAuditMode: false\n!!binary cG9saWN5QXVkaXRNb2Rl: true\n",
+			file: "listed.yaml", cause: keyTag},
+		{name: "stacked, a !!binary value in values.yaml", listed: "policyAuditMode: false\n",
+			own: "policyEnforcementMode: !!binary bmV2ZXI=\n", file: "values.yaml", cause: otherTag},
+		{name: "in place, the core tags and a merge key below the top level pass",
+			listed: "policyAuditMode: !!bool false\npolicyEnforcementMode: !!str default\nx: &x {a: 1}\ny:\n  <<: *x\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newFixtureAuditor(t)
+			dom := setupDomain(t, a, "d.dev", spec)
+			writeFileT(t, filepath.Join(dom, "targets", "cilium", "chart.yaml"), "name: cilium\nvalueFiles:\n  - listed.yaml\n")
+			writeFileT(t, filepath.Join(dom, "targets", "cilium", "listed.yaml"), tc.listed)
+			if tc.own != "" {
+				writeFileT(t, filepath.Join(dom, "targets", "cilium", "values.yaml"), tc.own)
+			}
+			f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+			if tc.cause == "" {
+				if f.Status != "pass" || f.Detail != passCoreT {
+					t.Errorf("%+v", f)
+				}
+				return
+			}
+			file := a.Paths.Clusters + "/d.dev/./targets/cilium/" + tc.file
+			wantDetail := "Could not read the effective Cilium values: " + file + " holds " + tc.cause +
+				", which the audit does not model, so the enforcement state cannot be proven."
+			wantRemedy := "Remove the YAML tag or the merge key from " + file + ", then re-run 'lo audit'."
+			if f.Status != "unknown" || f.Detail != wantDetail || f.Remediation != wantRemedy {
+				t.Errorf("got %+v\nwant detail %q", f, wantDetail)
 			}
 		})
 	}
