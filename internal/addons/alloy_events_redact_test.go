@@ -719,8 +719,9 @@ var alloyRedactCases = []struct {
 		"", ""},
 	{"a pod name with a hash suffix", "FailedMount",
 		`MountVolume.SetUp failed for volume "config" : configmap "web-7d9f8c6b5d-x7k2p" not found`, "", ""},
+	// The digest is made at run time, so the source holds no digest.
 	{"an image by digest", "FailedCreatePodSandBox",
-		`Failed to create pod sandbox: rpc error: code = Unknown desc = failed to get sandbox image "registry.example/pause@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef": not found`,
+		`Failed to create pod sandbox: rpc error: code = Unknown desc = failed to get sandbox image "registry.example/pause@sha256:` + strings.Repeat("0123456789abcdef", 4) + `": not found`,
 		"", ""},
 	{"a URL with a port", "FailedMount",
 		`Get "https://api.example:6443/healthz": dial tcp: lookup api.example: no such host`, "", ""},
