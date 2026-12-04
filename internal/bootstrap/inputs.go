@@ -134,10 +134,11 @@ func domainInputs(dir string) ([]string, error) {
 // walk finds and each folder and file that its kustomizations reach
 // (inputWalk.root), cleaned first and as the system opens it, the files of
 // the entry folder that lo reads itself (chart.yaml, values.yaml and each
-// values.<name>.yaml of a chart entry), in the same two ways, then the
-// valueFiles of the entry, as the system opens them (entryValueFiles). An
-// entry that lo serves from its temporary copy of the files of the binary
-// (Embedded) is in no checkout: only its valueFiles count.
+// values.<name>.yaml of a chart entry) and the valueFiles that its
+// chart.yaml lists (inputWalk.chartValueFiles), in the same two ways, then
+// the valueFiles of the entry, as the system opens them (entryValueFiles).
+// An entry that lo serves from its temporary copy of the files of the
+// binary (Embedded) is in no checkout: only its valueFiles count.
 func entryInputs(entry *Entry) ([]string, error) {
 	w := &inputWalk{key: entry.Key, seen: map[string]bool{}}
 	if !entry.Embedded {
@@ -151,8 +152,10 @@ func entryInputs(entry *Entry) ([]string, error) {
 			}
 		}
 		w.ownFiles(entry.Dir)
+		w.chartValueFiles(entry.Dir)
 		if rawOK {
 			w.ownFiles(raw)
+			w.chartValueFiles(raw)
 		}
 	}
 	return append(w.paths, entryValueFiles(entry)...), nil
@@ -649,6 +652,53 @@ func (w *inputWalk) ownFiles(dir string) {
 			w.paths = append(w.paths, filepath.Join(dir, name))
 		}
 	}
+}
+
+// chartValueFiles adds the valueFiles that chart.yaml of the entry folder
+// dir lists, as lo opens them when it stacks the values of the chart
+// (addons.ValueStack): a relative path joined to dir as text, an absolute
+// path as it is, then as the system opens that path (physicalRaw). Such a
+// path can leave the entry folder ("../x", an absolute path, or a link
+// before ".."), so the walk of the folder does not cover it. dir is cleaned
+// lexically first, as in ownFiles (entryInputs also passes the folder as
+// the system opens it). A chart.yaml with a form that lo does not stack
+// (yqsem.Check) adds nothing, and so does an element that lo does not stack
+// (not a string, empty, or with a control character): the render refuses
+// such a chart.yaml before it opens a value file. A path that is not on
+// disk adds nothing.
+func (w *inputWalk) chartValueFiles(dir string) {
+	dir = filepath.Clean(dir)
+	raw, err := os.ReadFile(filepath.Join(dir, "chart.yaml"))
+	if err != nil || yqsem.Check(raw) != "" {
+		return
+	}
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil || len(docs) != 1 {
+		return
+	}
+	vf := yqsem.Deref(yqsem.MapGet(yqsem.Deref(docs[0]), "valueFiles"))
+	if vf == nil || vf.Kind != yaml.SequenceNode {
+		return
+	}
+	for _, el := range vf.Content {
+		el = yqsem.Deref(el)
+		if el == nil || el.Kind != yaml.ScalarNode || el.ShortTag() != "!!str" || el.Value == "" || strings.ContainsFunc(el.Value, isControl) {
+			continue
+		}
+		p := el.Value
+		if !filepath.IsAbs(p) {
+			p = dir + string(filepath.Separator) + p
+		}
+		if target, ok := physicalRaw(p); ok {
+			w.paths = append(w.paths, target)
+		}
+	}
+}
+
+// isControl reports a control character: U+0000 to U+001F and U+007F to
+// U+009F (the class that lo refuses in a valueFiles element of chart.yaml).
+func isControl(r rune) bool {
+	return r <= 0x1f || (r >= 0x7f && r <= 0x9f)
 }
 
 // kustomizationRefs are the paths of a kustomization besides its

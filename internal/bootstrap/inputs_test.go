@@ -124,6 +124,78 @@ func TestTheCheckTakesAValueFileAsTheSystemOpensIt(t *testing.T) {
 	})
 }
 
+// lo stacks the values of a chart entry itself: it opens each valueFiles
+// element of chart.yaml, a relative path after the entry folder as text,
+// an absolute path as it is, then as the system opens it. Such a file can
+// be outside the entry folder, where the walk of the folder does not reach
+// it. Here chart.yaml of the chart entry testcni lists the values.yaml of a
+// submodule of another checkout: with a ../ path, with an absolute path,
+// and through link/../ where link (in the folder vals of the project, in no
+// root folder) leads to the folder child of that submodule. The last case
+// also has a kustomization with chart.yaml as its generator: khelm cleans
+// the path first (vals/values.yaml, not on disk), so only the read of lo
+// reaches the submodule. The same list passes when the file is in the
+// project.
+func TestTheCheckTakesTheValueFilesThatChartYAMLLists(t *testing.T) {
+	// chartLists writes chart.yaml of testcni with values.yaml and then
+	// files in its valueFiles, and returns the physical folder of testcni.
+	chartLists := func(t *testing.T, fx submoduleFixture, files ...string) string {
+		t.Helper()
+		var b strings.Builder
+		b.WriteString("apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: testcni\nvalueFiles:\n  - values.yaml\n")
+		for _, f := range files {
+			b.WriteString("  - " + f + "\n")
+		}
+		testutil.WriteFile(t, filepath.Join(fx.e.Paths.Lok8s, "addons", "testcni", "chart.yaml"), b.String())
+		return filepath.Join(fx.base, ".lok8s", "addons", "testcni")
+	}
+	// offLib is the fixture with the other checkout, and the values.yaml
+	// and child folder of its submodule vendor/lib.
+	offLib := func(t *testing.T) (submoduleFixture, string, string) {
+		t.Helper()
+		fx := submoduleEngine(t, "KubeOne")
+		fx.g.repos = pinnedRepos(fx.base)
+		other := otherCheckout(t, fx.g)
+		lib := filepath.Join(other, "vendor", "lib")
+		testutil.WriteFile(t, filepath.Join(lib, "values.yaml"), "a: 1\n")
+		testutil.WriteFile(t, filepath.Join(lib, "child", "keep.yaml"), "b: 2\n")
+		return fx, other, lib
+	}
+	t.Run("a ../ path into a submodule of another checkout", func(t *testing.T) {
+		fx, other, lib := offLib(t)
+		dir := filepath.Join(fx.base, ".lok8s", "addons", "testcni")
+		rel, err := filepath.Rel(dir, filepath.Join(lib, "values.yaml"))
+		if err != nil || !strings.HasPrefix(rel, "../") {
+			t.Fatalf("the path %q (%v) is not a ../ path", rel, err)
+		}
+		chartLists(t, fx, rel)
+		preflightRefuses(t, fx, libOff(t, fx.base, other), otherCalls)
+	})
+	t.Run("an absolute path into a submodule of another checkout", func(t *testing.T) {
+		fx, other, lib := offLib(t)
+		chartLists(t, fx, filepath.Join(lib, "values.yaml"))
+		preflightRefuses(t, fx, libOff(t, fx.base, other), otherCalls)
+	})
+	t.Run("a link before .. into a submodule of another checkout, chart.yaml a generator", func(t *testing.T) {
+		fx, other, lib := offLib(t)
+		symlink(t, filepath.Join(lib, "child"), filepath.Join(fx.base, "vals", "link"))
+		dir := chartLists(t, fx, "../../../vals/link/../values.yaml")
+		testutil.WriteFile(t, filepath.Join(dir, "kustomization.yaml"), "generators:\n  - chart.yaml\n")
+		preflightRefuses(t, fx, libOff(t, fx.base, other), otherCalls)
+	})
+	t.Run("a file in the project", func(t *testing.T) {
+		fx := submoduleEngine(t, "KubeOne")
+		fx.g.repos = pinnedRepos(fx.base)
+		vals := filepath.Join(fx.base, "vals")
+		testutil.WriteFile(t, filepath.Join(vals, "values.yaml"), "a: 1\n")
+		testutil.WriteFile(t, filepath.Join(vals, "sub", "keep.yaml"), "b: 2\n")
+		symlink(t, filepath.Join(vals, "sub"), filepath.Join(vals, "link"))
+		dir := chartLists(t, fx, "../../../vals/values.yaml", filepath.Join(vals, "values.yaml"), "../../../vals/link/../values.yaml")
+		testutil.WriteFile(t, filepath.Join(dir, "kustomization.yaml"), "generators:\n  - chart.yaml\n")
+		preflightPasses(t, fx, fullCheck)
+	})
+}
+
 // kustomize loads a file only from inside the root of the kustomization
 // that names it, but that root can hold another checkout: here q, an
 // independent repository in the folder of the entry (not a submodule of

@@ -75,7 +75,9 @@ func parseError(stderr io.Writer, format string, a ...any) error {
 // SpecFormError prints and returns the error when spec.bootstrap of the
 // spec file holds a form that is not on the allow-list of the values that
 // lo stacks (yqsem.BootstrapProblem), or returns nil (bash: the same check
-// in bootstrap::apply and bootstrap::inline_values). The two
+// in bootstrap::_preflight_plan, bootstrap::apply and
+// bootstrap::inline_values). The plan of the Preflight (Engine.plan) runs
+// it before the driver step, and apply runs it again. The two
 // implementations give the inline values of an entry to the render as
 // compact JSON, which keeps no anchor and no tag, and they expand a merge
 // key in other ways: lo checks the entries as the spec file writes them.

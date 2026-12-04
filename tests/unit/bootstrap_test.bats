@@ -4430,6 +4430,56 @@ _refuses_other_lib() {
   assert_output "${FULL_CHECK}"
 }
 
+# _chart_lists <path>...: chart.yaml of testcni with values.yaml and then
+# each <path> in its valueFiles.
+_chart_lists() {
+  local f
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: testcni\nvalueFiles:\n  - values.yaml\n' > "${ADDON_DIR}/chart.yaml"
+  for f in "$@"; do
+    printf '  - %s\n' "${f}" >> "${ADDON_DIR}/chart.yaml"
+  done
+}
+
+# lo stacks the values of a chart entry itself: it opens each valueFiles
+# element of chart.yaml, a relative path after the entry folder as text,
+# an absolute path as it is, then as the system opens it. Such a file can
+# be outside the entry folder, where the walk of the folder does not reach
+# it. Here chart.yaml of the chart entry testcni lists the values.yaml of a
+# submodule of another checkout: with a ../ path, with an absolute path,
+# and through link/../ where link (in the folder vals of the project, in no
+# root folder) leads to the folder child of that submodule. The last case
+# also has a kustomization with chart.yaml as its generator: khelm cleans
+# the path first (vals/values.yaml, not on disk), so only the read of lo
+# reaches the submodule. The same list passes when the file is in the
+# project. The Go twin is TestTheCheckTakesTheValueFilesThatChartYAMLLists.
+@test "bootstrap::preflight: the check takes the valueFiles that chart.yaml lists" {
+  local vals="${PATH_BASE}/vals"
+  _submodules_project KubeOne testcni
+  _submodules_pinned
+  _other_checkout
+  printf 'a: 1\n' > "${OTHER}/vendor/lib/values.yaml"
+  mkdir -p "${OTHER}/vendor/lib/child" "${vals}"
+  ln -s "${OTHER}/vendor/lib/child" "${vals}/link"
+  _chart_lists ../../../other/vendor/lib/values.yaml
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  _chart_lists "${OTHER}/vendor/lib/values.yaml"
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  _chart_lists ../../../vals/link/../values.yaml
+  printf 'generators:\n  - chart.yaml\n' > "${ADDON_DIR}/kustomization.yaml"
+  _refuses_other_lib "$(( FULL_CHECK + 2 + 2 + 5 ))"
+  rm -f "${vals}/link"
+  mkdir -p "${vals}/sub"
+  printf 'a: 1\n' > "${vals}/values.yaml"
+  ln -s "${vals}/sub" "${vals}/link"
+  _chart_lists ../../../vals/values.yaml "${vals}/values.yaml" ../../../vals/link/../values.yaml
+  : > "${GIT_CALLS}"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  assert_output ""
+  run _git_calls
+  assert_output "${FULL_CHECK}"
+}
+
 # _app_entry <kustomization>: a spec (KubeOne, every submodule of the
 # project at its pin) with the one entry ./targets/app, whose folder APP
 # holds this kustomization. A folder targets of an earlier call is removed.
@@ -5122,9 +5172,11 @@ _dispatch_at_the_boundary() {
 }
 
 # A planning error (an entry that does not parse, an addon that is not
-# there) stops the run in the preflight, before the driver step: rc 1, rc 2
-# in a dry run, and --allow-unpinned-submodules does not change that.
-# Submodules are off, but no git runs. The Go twin is
+# there, a form in spec.bootstrap that lo does not stack) stops the run in
+# the preflight, before the driver step: rc 1, rc 2 in a dry run, and
+# --allow-unpinned-submodules does not change that. Submodules are off,
+# but no git runs. The entry with the anchor parses, so only the check of
+# the forms (bootstrap::_spec_form_error) stops the plan. The Go twin is
 # TestAPlanningErrorStopsThePreflightBeforeTheDriver.
 @test "bootstrap::dispatch: a planning error stops the preflight before the driver step" {
   local driver="${PATH_LOK8S}/drivers/kubeone" log="${BATS_TEST_TMPDIR}/driver.log" second line mode
@@ -5132,9 +5184,10 @@ _dispatch_at_the_boundary() {
   printf '%s\n' 'echo SOURCED >> "${BATS_TEST_TMPDIR}/driver.log"' \
     'driver::export() { echo EXPORT >> "${BATS_TEST_TMPDIR}/driver.log"; }' > "${driver}/main"
   bootstrap::apply() { echo APPLY >> "${BATS_TEST_TMPDIR}/driver.log"; }
-  for second in "other: {wait: maybe}" nosuchaddon; do
+  for second in "other: {wait: maybe}" nosuchaddon "testcni: {values: &v {a: 1}}"; do
     line="[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)"
     [[ "${second}" != nosuchaddon ]] || line='[error] bootstrap: addon not found: "nosuchaddon" (resolved to '
+    [[ "${second}" != testcni:* ]] || line="[error] bootstrap: ${CLUSTER_YAML} spec.bootstrap holds a YAML anchor or alias, which lo does not stack"
     for mode in real dry flag; do
       _submodules_project KubeOne testcni "${second}"
       : > "${log}"

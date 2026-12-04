@@ -4166,10 +4166,11 @@ bootstrap::_only_unknown() {
 # twin: Engine.Preflight): provision::dispatch calls it before the gate and
 # the driver (`lo provision`, `lo up`), and bootstrap::dispatch before
 # driver::export. It plans the entries as bootstrap::apply does, without a
-# line and without a write. A planning error (an entry that does not parse
-# or whose directory is not there, an --only value that names no entry)
-# stops the run here, before the driver step: the preflight plans again
-# with the lines, so that the run prints the error as bootstrap::apply
+# line and without a write. A planning error (a form in spec.bootstrap that
+# lo does not stack (bootstrap::_spec_form_error), an entry that does not
+# parse or whose directory is not there, an --only value that names no
+# entry) stops the run here, before the driver step: the preflight plans
+# again with the lines, so that the run prints the error as bootstrap::apply
 # prints it, and returns 1 (rc 2 in a dry run, as for each error of the
 # run); --allow-unpinned-submodules does not change that. The checks of the
 # graph (names, dependsOn, cycles) stay with bootstrap::apply: the plan
@@ -4194,17 +4195,24 @@ bootstrap::preflight() {
 }
 
 # bootstrap::_preflight_plan <domain> <cluster_yaml> <kind>
-# The plan of bootstrap::preflight (the Go twin: Engine.plan): parses the
-# entries and applies --only, as bootstrap::apply does, with its lines on
-# stderr. Sets _pf_n, the number of the selected entries, and _pf_ins, three
-# items for each one: its key, its folder and its valueFiles (variables of
-# bootstrap::preflight, dynamic scoping). Returns 1 on a planning error.
+# The plan of bootstrap::preflight (the Go twin: Engine.plan): checks the
+# forms of spec.bootstrap, parses the entries and applies --only, as
+# bootstrap::apply does, with its lines on stderr. Sets _pf_n, the number of
+# the selected entries, and _pf_ins, three items for each one: its key, its
+# folder and its valueFiles (variables of bootstrap::preflight, dynamic
+# scoping). Returns 1 on a planning error.
 bootstrap::_preflight_plan() {
   local _pp_out _pp_entry _pp_want _pp_k _pp_hit
   local _nm _dr _in _ev _wt _dp _ex _ky
   local -a _pp_entries=() _pp_names=() _pp_keys=() _pp_dirs=() _pp_vfiles=() _pp_wants=() _pp_keep=()
   _pf_n=0 _pf_ins=()
   _pp_out="$(bootstrap::_resolve_entries "${2}" "${3}")" || return 1
+  # The entries give the inline values of the render: a form in
+  # spec.bootstrap that lo does not stack stops the plan, as it stops
+  # bootstrap::apply (bootstrap::_spec_form_error).
+  if [[ -n "${_pp_out}" ]]; then
+    bootstrap::_spec_form_error "${2}" || return 1
+  fi
   mapfile -t _pp_entries <<< "${_pp_out}"
   for _pp_entry in "${_pp_entries[@]+"${_pp_entries[@]}"}"; do
     [[ -n "${_pp_entry}" ]] || continue
@@ -4627,8 +4635,9 @@ bootstrap::_domain_inputs() {
 # (the Go twin: entryInputs): the folder <dir> of the entry, the paths that
 # its walk finds and each folder and file that its kustomizations reach
 # (bootstrap::_in_root), cleaned first and as the system opens it, the
-# files of the entry folder that lo reads itself (bootstrap::_in_own), in
-# the same two ways, then the physical path of each of <value-files>, the
+# files of the entry folder that lo reads itself (bootstrap::_in_own) and
+# the valueFiles that its chart.yaml lists (bootstrap::_in_chart_values),
+# in the same two ways, then the physical path of each of <value-files>, the
 # valueFiles of the entry (one per line), as the system opens it. A value
 # file that does not resolve adds nothing. Returns 1 when the walk cannot
 # parse a file or list a folder, with _BS_INPUTS_ERR set to the reason.
@@ -4644,7 +4653,9 @@ bootstrap::_entry_inputs() {
     bootstrap::_in_root "${_raw}" "" || return 1
   fi
   bootstrap::_in_own "${2}"
+  bootstrap::_in_chart_values "${2}"
   [[ -z "${_raw}" ]] || bootstrap::_in_own "${_raw}"
+  [[ -z "${_raw}" ]] || bootstrap::_in_chart_values "${_raw}"
   while IFS= read -r _f; do
     [[ -n "${_f}" ]] || continue
     if submodules::_resolve "${_f}" 1; then
@@ -4990,6 +5001,41 @@ bootstrap::_in_own() {
     [[ -e "${_f}" || -L "${_f}" ]] || continue
     _BS_INPUTS+=("${_f}")
   done
+  return 0
+}
+
+# bootstrap::_in_chart_values <dir>
+# Adds the valueFiles that chart.yaml of the entry folder <dir> lists, as lo
+# opens them when it stacks the values of the chart (addons::_value_stack):
+# a relative path after <dir> as text, an absolute path as it is, then as
+# the system opens that path (the Go twin: inputWalk.chartValueFiles). Such
+# a path can leave the entry folder ("../x", an absolute path, or a link
+# before ".."), so the walk of the folder does not cover it. <dir> is
+# cleaned lexically first, as in bootstrap::_in_own. A chart.yaml with a
+# form that lo does not stack (addons::_form_problem) adds nothing, and so
+# does an element that lo does not stack (not a string, empty, or with a
+# control character): the render refuses such a chart.yaml before it opens
+# a value file. A path that is not on disk adds nothing.
+bootstrap::_in_chart_values() {
+  local _d _vf _list _SUBMODULES_CLEAN _SUBMODULES_RS
+  if [[ "${1}" == /* ]]; then
+    submodules::_clean "${1}"
+  else
+    submodules::_clean "${PWD%/}/${1}"
+  fi
+  _d="${_SUBMODULES_CLEAN%/}"
+  [[ -f "${_d}/chart.yaml" ]] || return 0
+  if addons::_form_problem "${_d}/chart.yaml" > /dev/null; then
+    return 0
+  fi
+  _list="$(yq -r '.valueFiles | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. != "") | select(test("[\x00-\x1f\x7f-\x9f]") | not)' "${_d}/chart.yaml" 2>/dev/null)" || return 0
+  while IFS= read -r _vf; do
+    [[ -n "${_vf}" ]] || continue
+    [[ "${_vf}" == /* ]] || _vf="${_d}/${_vf}"
+    if submodules::_resolve "${_vf}" 1; then
+      _BS_INPUTS+=("${_SUBMODULES_RS}")
+    fi
+  done <<< "${_list}"
   return 0
 }
 
