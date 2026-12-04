@@ -1158,9 +1158,16 @@ The exit code is 1, and 2 in a dry run: a refusal is never the 0
    pin in the project first, or run lo from a new worktree of the project.
 4. Commit or remove the changes in the submodules.
 
-Or pass `--allow-unpinned-submodules` (`lo bootstrap`, `lo provision` and
-`lo up` have it) to render the submodules as they are on disk. The lines are
-then warnings, and one more line says why the run continues.
+Or pass `--allow-unpinned-submodules` (`lo bootstrap`, `lo provision`,
+`lo up` and `lo recover` have it) to render the submodules as they are on
+disk. The lines are then warnings, and one more line says why the run
+continues.
+
+`lo recover` runs the check before the doctor, the prompt and the rebuild
+(also with `--dry-run`), so a refusal changes nothing. The provision phase
+checks again after the rebuild, with the same flag, and prints its lines
+again: the state can change while the rebuild runs. See
+[Disaster Recovery](./recover.md#the-flow).
 
 On a kind cluster (a spec of `kind: Lo`) the check only warns, because the
 local dev loop renders the submodules as they are on purpose.

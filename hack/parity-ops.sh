@@ -337,6 +337,84 @@ check - recover --force merge.cloud
 refused_with merge.cloud "[error] recover: the provider config of 'merge.cloud' has a merge key (<<) at the top."
 check - recover --force twin-a.cloud
 refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) on the path to the cluster_name of its provider config: merge.cloud. The provider can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
+# ── lo recover: the check of the bootstrap before the rebuild ───────────────
+# SUBR: a project in a real git checkout, with the mock provider and one
+# spec.bootstrap entry (./targets/app). Its submodule vendor/lib (a local
+# repository, SUBRSRC) is not at the commit that the project pins. recover
+# runs the check of lo provision (the entries of spec.bootstrap, the
+# submodules) after resolve, before the doctor and the rebuild. On a
+# cluster that is not a kind cluster it stops there, also in a dry run: the
+# mock rebuild never runs (outside a dry run it fails loudly).
+# --allow-unpinned-submodules makes the lines [warn] lines, and the dry run
+# goes on to the rebuild plan. The git of the host runs with an empty global
+# configuration.
+parity::require_tools git
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+  "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
+SUBR="${WORK}/subr" SUBRSRC="${WORK}/subr-src"
+export GIT_CONFIG_GLOBAL="${WORK}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME="lo parity" GIT_AUTHOR_EMAIL=parity@example.com
+export GIT_COMMITTER_NAME="lo parity" GIT_COMMITTER_EMAIL=parity@example.com
+: > "${GIT_CONFIG_GLOBAL}"
+subr_git() {  # <git argv>: a git of the setup; its output goes to a log
+  git "$@" >> "${WORK}/subr-git.log" 2>&1 || fail "setup: git $*"
+}
+subr_check() { PARITY_DIR_GO="${SUBR}" PARITY_DIR_BASH="${SUBR}" check "$@"; }
+subr_rc() { PARITY_DIR="${SUBR}" expect_rc "$@"; }
+subr_pin() {  # <label> <regex>: a line of the stdout or stderr of the last pair, on each side
+  local side
+  for side in bash go; do
+    if grep -qE -- "${2}" "${WORK}/${side}.out" "${WORK}/${side}.err"; then echo "ok: ${side}: ${1}"; else
+      fail "${side}: ${1}: no line matches ${2}"
+    fi
+  done
+}
+subr_absent() {  # <label> <regex>: no such line in the last pair, on each side
+  local side
+  for side in bash go; do
+    if grep -qE -- "${2}" "${WORK}/${side}.out" "${WORK}/${side}.err"; then
+      fail "${side}: ${1}: a line matches ${2}"
+    else echo "ok: ${side}: ${1}"; fi
+  done
+}
+mkdir -p "${SUBRSRC}"
+printf 'resources: []\n' > "${SUBRSRC}/kustomization.yaml"
+subr_git -C "${SUBRSRC}" init -q -b main
+subr_git -C "${SUBRSRC}" add .
+subr_git -C "${SUBRSRC}" commit -q -m lib
+mkdir -p "${SUBR}/clusters/subr.cloud/targets/app"
+cp -R "${PROJ}/.lok8s" "${SUBR}/.lok8s"
+parity::own_bin "${SUBR}"
+parity::stub "${SUBR}" kubectl < "${PROJ}/.bin/kubectl"
+printf 'kind: KubeOne\nmetadata:\n  name: subr\nspec:\n  provider:\n    name: mock\n    configRef: provider.yaml\n  bootstrap:\n    - ./targets/app\n' \
+  > "${SUBR}/clusters/subr.cloud/cluster.lok8s.yaml"
+printf 'cluster_name: subry\n' > "${SUBR}/clusters/subr.cloud/provider.yaml"
+printf 'resources:\n  - ../../../../vendor/lib\n' > "${SUBR}/clusters/subr.cloud/targets/app/kustomization.yaml"
+subr_git -C "${SUBR}" init -q -b main
+subr_git -C "${SUBR}" -c protocol.file.allow=always submodule add -q "${SUBRSRC}" vendor/lib
+subr_git -C "${SUBR}" add clusters .gitmodules vendor/lib
+subr_git -C "${SUBR}" commit -q -m project
+subr_git -C "${SUBR}/vendor/lib" commit -q --allow-empty -m moved
+
+refusal='^\[error\] recover: the bootstrap check failed \(the entries of spec\.bootstrap or the submodules of the project\), so recover stops before the rebuild\. Nothing was changed\.$'
+subr_check - recover --dry-run subr.cloud
+subr_pin "the dry run names the submodule" '^\[error\] bootstrap: submodule vendor/lib: not at the pinned commit$'
+subr_pin "the dry run prints the refusal" "${refusal}"
+subr_absent "the dry run stops before the rebuild plan" 'mock rebuild|DRY RUN'
+subr_rc 1 recover --dry-run subr.cloud
+subr_check - recover --force subr.cloud
+subr_pin "recover stops before the rebuild" "${refusal}"
+subr_absent "the rebuild never ran" 'mock rebuild'
+subr_rc 1 recover --force subr.cloud
+subr_check - recover --dry-run --allow-unpinned-submodules subr.cloud
+subr_pin "the flag only warns" '^\[warn\] bootstrap: lo renders these submodules as they are on disk \(--allow-unpinned-submodules\)$'
+subr_absent "the flag prints no refusal" '^\[error\]'
+subr_pin "the flag goes on to the rebuild plan" 'mock rebuild: dry=1 wd='
+subr_rc 0 recover --dry-run --allow-unpinned-submodules subr.cloud
+unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
+  SUBR SUBRSRC refusal
+
 # The work dir both implementations create.
 for impl_dir in mock.cloud nope.dom; do
   if [[ -d "${PROJ}/clusters/${impl_dir}/.provider" ]]; then

@@ -41,6 +41,13 @@ setup() {
   # Ensure the confirm defaults to interactive+blocking unless a test opts out.
   unset LOK8S_NONINTERACTIVE
   force=0
+
+  # The check of the bootstrap before the rebuild (recover::_preflight calls
+  # bootstrap::preflight of libs/bootstrap, which this suite does not
+  # source): it passes and records nothing, unless a test replaces it
+  # (_fake_preflight).
+  bootstrap::preflight() { :; }
+  export -f bootstrap::preflight
 }
 
 teardown() { teardown_tmpdir; }
@@ -329,6 +336,106 @@ EOF
   assert_output --partial "DRY RUN"
 }
 
+# ── preflight: the check of the bootstrap before the rebuild ─────────────────
+# recover::_preflight runs bootstrap::preflight (the entries of
+# spec.bootstrap and the submodules of the project) after resolve, and
+# before the doctor, the dry run, the consent and the rebuild. The provision
+# phase checks again after the rebuild, with the same flag. The Go twin is
+# internal/recover/preflight_test.go.
+
+# _fake_preflight [<rc>]: a bootstrap::preflight that records its arguments
+# and the flag that it sees, prints the [error] line of a refusal when <rc>
+# is not 0, and returns <rc>.
+_fake_preflight() {
+  export _PREFLIGHT_RC="${1:-0}"
+  bootstrap::preflight() {
+    echo "preflight $1 $2 allow=${bootstrap_allow_unpinned:-unset}" >> "${RECORD}"
+    (( _PREFLIGHT_RC == 0 )) || error "bootstrap: 1 submodule(s) of the project are not at the commit that the project pins"
+    return "${_PREFLIGHT_RC}"
+  }
+  export -f bootstrap::preflight
+}
+
+@test "recover runs the preflight after resolve and before the doctor, with the domain and the spec" {
+  _fakes_all
+  _fake_preflight 0
+  force=1
+
+  run recover::_run "test.dom" 0 0
+  assert_success
+  run cat "${RECORD}"
+  assert_line --index 0 "resolve"
+  assert_line --index 1 "preflight test.dom ${_FAKE_SPEC} allow=0"
+  assert_line --index 2 "doctor"
+  assert_line --index 3 "rebuild cfg=${_FAKE_CFG} wd=${BATS_TEST_TMPDIR}/clusters/test.dom/.provider dry="
+  assert_line --index 4 "provision test.dom"
+}
+
+@test "recover: a dry run runs the preflight before the dry run of the rebuild" {
+  _fakes_all
+  _fake_preflight 0
+
+  run recover::_run "test.dom" 0 1
+  assert_success
+  assert_output --partial "DRY RUN"
+  run cat "${RECORD}"
+  assert_line --index 1 "preflight test.dom ${_FAKE_SPEC} allow=0"
+  assert_line --index 2 "doctor"
+  assert_line --index 3 --partial "dry=1"
+}
+
+@test "recover stops before the doctor and the rebuild when the preflight refuses, also in a dry run" {
+  _fakes_all
+  _fake_preflight 1
+  local mode skip dry
+  # <force> <skip_rebuild> <dry_run>: --force, --force --skip-rebuild, a yes
+  # at the prompt, --dry-run.
+  for mode in "1 0 0" "1 1 0" "0 0 0" "0 0 1"; do
+    read -r force skip dry <<< "${mode}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" "${skip}" "${dry}" <<< "yes"
+    assert_failure 1
+    assert_output --partial "[error] bootstrap: 1 submodule(s) of the project are not at the commit that the project pins"
+    assert_output --partial "[error] recover: the bootstrap check failed (the entries of spec.bootstrap or the submodules of the project), so recover stops before the rebuild. Nothing was changed."
+    refute_output --partial "type yes to continue"
+    refute_output --partial "DRY RUN"
+    refute_output --partial "WOULD run"
+    run cat "${RECORD}"
+    assert_output "resolve
+preflight test.dom ${_FAKE_SPEC} allow=0"
+  done
+}
+
+@test "recover passes --allow-unpinned-submodules to the preflight and to the provision" {
+  _fakes_all
+  _fake_preflight 0
+  provision::dispatch() { echo "provision $1 allow=${bootstrap_allow_unpinned:-unset}" >> "${RECORD}"; }
+  export -f provision::dispatch
+  force=1
+
+  run recover::_run "test.dom" 0 0 1
+  assert_success
+  run cat "${RECORD}"
+  assert_line "preflight test.dom ${_FAKE_SPEC} allow=1"
+  assert_line "provision test.dom allow=1"
+}
+
+@test "recover: a bootstrap_allow_unpinned of the environment reaches neither the preflight nor the provision" {
+  _fakes_all
+  _fake_preflight 0
+  provision::dispatch() { echo "provision $1 allow=${bootstrap_allow_unpinned:-unset}" >> "${RECORD}"; }
+  export -f provision::dispatch
+  export bootstrap_allow_unpinned=1
+  force=1
+
+  run recover::_run "test.dom" 0 0
+  assert_success
+  run cat "${RECORD}"
+  assert_line "preflight test.dom ${_FAKE_SPEC} allow=0"
+  assert_line "provision test.dom allow=0"
+  unset bootstrap_allow_unpinned
+}
+
 # ── main::recover flag wiring ────────────────────────────────────────────────
 
 # main::recover is the thin :args wrapper; the argsh :args builtin is absent when
@@ -355,6 +462,33 @@ EOF
   assert_success
   run cat "${RECORD}"
   assert_output "run domain=test.dom skip=1 dry=1"
+}
+
+@test "main::recover maps --allow-unpinned-submodules to the fourth positional of recover::_run (0 without it)" {
+  :args() {
+    shift  # drop the description
+    while (( $# )); do
+      case "$1" in
+        --allow-unpinned-submodules) allow_unpinned_submodules=1 ;;
+        -*)                          : ;;
+        *)                           domain="$1" ;;
+      esac
+      shift
+    done
+  }
+  recover::_run() { echo "run domain=$1 skip=$2 dry=$3 allow=$4" >> "${RECORD}"; }
+  export -f :args recover::_run
+
+  run main::recover --allow-unpinned-submodules test.dom
+  assert_success
+  run main::recover test.dom
+  assert_success
+  run cat "${RECORD}"
+  assert_line --index 0 "run domain=test.dom skip=0 dry=0 allow=1"
+  assert_line --index 1 "run domain=test.dom skip=0 dry=0 allow=0"
+  # The flag is declared once, with its help text.
+  run grep -c "'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk" "${_PROJECT_ROOT}/.lok8s/libs/recover"
+  assert_output "1"
 }
 
 # ── consent guard ────────────────────────────────────────────────────────────

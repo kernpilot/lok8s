@@ -5,7 +5,7 @@
 // It orchestrates already-merged pieces into a single, hands-off
 // bare-metal-up recovery:
 //
-//	resolve → doctor → consent → rebuild → provision → verify
+//	resolve → preflight → doctor → consent → rebuild → provision → verify
 //
 // It is a THIN orchestrator: every step reuses an existing, tested
 // primitive — provision.ResolveSpec / provision::dispatch (= `lo
@@ -32,6 +32,13 @@
 //   - A cluster_name that another domain also has is refused at resolve
 //     (guardClusterName), as `lo destroy` refuses it. --force,
 //     LOK8S_NONINTERACTIVE and --dry-run do not skip this check.
+//   - The check of the bootstrap that needs no cluster (the entries of
+//     spec.bootstrap and the submodules of the project) runs after resolve,
+//     before the doctor, the dry run, the consent and the rebuild, with the
+//     rc rules of `lo provision`: a cluster that is not a kind cluster stops
+//     there, unless --allow-unpinned-submodules is given (then the lines are
+//     [warn] lines). The provision phase checks again after the rebuild, with
+//     the same flag.
 //
 // Providers and the provision dispatch are BASH plugins today (no Go
 // hetzner provider; the Go provision.Dispatcher has no provider loader and
@@ -61,6 +68,7 @@ import (
 	"golang.org/x/term"
 	"gopkg.in/yaml.v3"
 
+	"github.com/kernpilot/lok8s/internal/bootstrap"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/domain"
 	"github.com/kernpilot/lok8s/internal/driver"
@@ -119,6 +127,13 @@ type Runner struct {
 	// Force is the global --force|-f (bash: the dynamic-scope ${force}).
 	Force bool
 
+	// AllowUnpinnedSubmodules is --allow-unpinned-submodules (bash: the
+	// dynamic-scope ${bootstrap_allow_unpinned}): the preflight and the
+	// provision phase render the submodules of the project as they are on
+	// disk, with [warn] lines, when one is not at the commit that the
+	// project pins or has changes.
+	AllowUnpinnedSubmodules bool
+
 	// ResolveSpec overrides provision.ResolveSpec (bats: provision::resolve_spec).
 	ResolveSpec func(domainName string) (*provision.Spec, error)
 	// LoadProvider overrides the provider load (bats: recover::_load_provider):
@@ -128,6 +143,9 @@ type Runner struct {
 	// NewProvider overrides only the provider CONSTRUCTION inside the real
 	// LoadProvider (nil → the bash bridge).
 	NewProvider func(ctx context.Context, name string) (Provider, error)
+	// Preflight overrides the preflight phase (bats: bootstrap::preflight);
+	// nil → bootstrap.Engine.Preflight with AllowUnpinnedSubmodules.
+	Preflight func(ctx context.Context, domainName, clusterYAML string) error
 	// Provision overrides the provision phase (bats: provision::dispatch);
 	// nil → the bash bridge running provision::dispatch under force=1.
 	Provision func(ctx context.Context, domainName string) error
@@ -244,6 +262,20 @@ func (r *Runner) Run(ctx context.Context, domainName string, skipRebuild, dryRun
 	//    (before anything is touched).
 	if err := r.timed("resolve", func() error { return r.resolve(ctx) }); err != nil {
 		return err
+	}
+
+	// 1b. preflight: the check of the bootstrap that needs no cluster (the
+	//     entries of spec.bootstrap and the submodules of the project).
+	//     FATAL, also in a dry run: it runs before the doctor, the dry run,
+	//     the consent and the rebuild, so a refusal changes nothing. Without
+	//     it, the same check in the provision phase stopped the run after the
+	//     rebuild had reset the nodes.
+	if err := r.preflight(ctx); err != nil {
+		if !errors.Is(err, ui.ErrHandled) {
+			ui.ErrorTo(stderr, "recover: %v", err)
+		}
+		ui.ErrorTo(stderr, "recover: the bootstrap check failed (the entries of spec.bootstrap or the submodules of the project), so recover stops before the rebuild. Nothing was changed.")
+		return ErrHandled
 	}
 
 	// 2. doctor — transparent, READ-ONLY infrastructure diagnosis. The
@@ -664,6 +696,31 @@ func (r *Runner) doctor(ctx context.Context) {
 	}
 }
 
+// ── phase: preflight ───────────────────────────────────────
+// The check of the bootstrap that needs no cluster (bash: recover::_preflight
+// → bootstrap::preflight): the entries of spec.bootstrap must plan, and the
+// submodules of the project must be at the commits that the project pins
+// and have no changes. On a cluster that is not a kind cluster an off
+// submodule, or a check that cannot run, is an error, unless
+// --allow-unpinned-submodules is given: then, and on a kind cluster, the
+// lines are [warn] lines and the run goes on. The provision phase checks
+// again after the rebuild (provision::dispatch, with the same flag), and
+// prints its lines again: the rebuild can take long, and the state can
+// change in that time.
+func (r *Runner) preflight(ctx context.Context) error {
+	if r.Preflight != nil {
+		return r.Preflight(ctx, r.domain, r.spec)
+	}
+	e := &bootstrap.Engine{
+		Paths:   r.Paths,
+		Runner:  r.exec(),
+		Stdout:  r.out(),
+		Stderr:  r.errOut(),
+		Options: bootstrap.Options{AllowUnpinnedSubmodules: r.AllowUnpinnedSubmodules},
+	}
+	return e.Preflight(ctx, r.domain, r.spec)
+}
+
 // ── phase: rebuild ─────────────────────────────────────────
 // Reset the cluster's existing nodes from bare metal (provider::rebuild).
 // DESTRUCTIVE but does not prompt — consent already happened.
@@ -679,7 +736,7 @@ func (r *Runner) provision(ctx context.Context) error {
 	if r.Provision != nil {
 		return r.Provision(ctx, r.domain)
 	}
-	return r.bashProvision(ctx, r.domain)
+	return r.bashProvision(ctx, r.domain, r.AllowUnpinnedSubmodules)
 }
 
 // ── phase: verify ──────────────────────────────────────────

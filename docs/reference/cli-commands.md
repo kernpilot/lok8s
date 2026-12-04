@@ -3474,9 +3474,10 @@ lo recover [recover-domain] [flags]
 ### Options
 
 ```
-      --dry-run[=true|false]        Preview the rebuild plan (reimages nothing) and stop before provision
-  -h, --help[=true|false]           help for recover
-      --skip-rebuild[=true|false]   Skip the bare-metal node rebuild — re-run provision + verify only
+      --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the rebuild (a kind cluster only warns)
+      --dry-run[=true|false]                     Preview the rebuild plan (reimages nothing) and stop before provision
+  -h, --help[=true|false]                        help for recover
+      --skip-rebuild[=true|false]                Skip the bare-metal node rebuild — re-run provision + verify only
 ```
 
 ### SEE ALSO

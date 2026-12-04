@@ -23,6 +23,13 @@
 #   • `--dry-run` is genuinely safe: it exports CLOUD_DRY_RUN so provider::rebuild
 #     takes its dry-run branches (prints the plan, reimages NOTHING), then STOPS
 #     before any real provision/verify.
+#   • The check of the bootstrap that needs no cluster (bootstrap::preflight:
+#     the entries of spec.bootstrap and the submodules of the project) runs
+#     after resolve, before the doctor, the dry run, the consent and the
+#     rebuild, with the rc rules of `lo provision`: a cluster that is not a
+#     kind cluster stops there, unless --allow-unpinned-submodules is given
+#     (then the lines are [warn] lines). The provision phase checks again
+#     after the rebuild, with the same flag (bootstrap_allow_unpinned).
 #   • A cluster_name that another domain also has is refused at resolve
 #     (recover::_cluster_name_guard), as `lo destroy` refuses it. --force,
 #     LOK8S_NONINTERACTIVE and --dry-run do not skip this check.
@@ -40,6 +47,7 @@
 import ^utils/verbose
 import ^utils/provider
 import ^libs/provision
+import ^libs/bootstrap
 
 # Module state — set by recover::_resolve, consumed by the recover::_* phases.
 # Assigned as globals (not locals) so every phase sees them.
@@ -53,7 +61,7 @@ _RECOVER_WORKDIR=""
 main::recover() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local force="${force:-0}"
-  local skip_rebuild=0 dry_run=0
+  local skip_rebuild=0 dry_run=0 allow_unpinned_submodules=0
   # `lo recover <domain>` — the documented form. A command that reimages a
   # whole fleet should NAME its target rather than inherit whatever .active
   # happens to point at mid-incident; the positional outranks --domain/active
@@ -65,6 +73,7 @@ main::recover() {
     'domain|:^~domain'  'Cluster domain to recover (flag form; default: active)'
     'skip-rebuild|:+'   'Skip the bare-metal node rebuild — re-run provision + verify only'
     'dry-run|:+'        'Preview the rebuild plan (reimages nothing) and stop before provision'
+    'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the rebuild (a kind cluster only warns)'
     'force|f:^:+'       'Skip the recovery consent prompt (DR automation)'
     "${args[@]:-}"
   )
@@ -73,7 +82,7 @@ main::recover() {
 
   # The orchestration lives in recover::_run (no :args) so it is unit-testable
   # without argsh's flag parser / ~domain validation — the codebase convention.
-  recover::_run "${domain}" "${skip_rebuild}" "${dry_run}"
+  recover::_run "${domain}" "${skip_rebuild}" "${dry_run}" "${allow_unpinned_submodules}"
 }
 
 # recover::_pick_domain <fallback> [positional…]
@@ -92,11 +101,17 @@ recover::_pick_domain() {
   printf '%s' "${1:-${fallback}}"
 }
 
-# recover::_run <domain> <skip_rebuild> <dry_run>
+# recover::_run <domain> <skip_rebuild> <dry_run> [<allow_unpinned_submodules>]
 # The phase orchestrator. Honors the GLOBAL --force (dynamic-scope ${force})
 # and LOK8S_NONINTERACTIVE for the confirm.
 recover::_run() {
   local domain="${1}" skip_rebuild="${2:-0}" dry_run="${3:-0}"
+  # --allow-unpinned-submodules: the preflight (bootstrap::preflight) and the
+  # provision (provision::dispatch) read it through dynamic scoping. Set in
+  # every run, so a variable of that name in the environment never reaches
+  # the check.
+  # shellcheck disable=SC2034
+  local bootstrap_allow_unpinned="${4:-0}"
 
   # Reset module state for this run.
   declare -ga _RECOVER_TIMINGS=()
@@ -115,6 +130,17 @@ recover::_run() {
   # 1. resolve — spec + provider + rebuild-capability. FATAL on failure (before
   #    anything is touched).
   recover::_timed resolve recover::_resolve || return 1
+
+  # 1b. preflight: the check of the bootstrap that needs no cluster (the
+  #     entries of spec.bootstrap and the submodules of the project). FATAL,
+  #     also in a dry run: it runs before the doctor, the dry run, the consent
+  #     and the rebuild, so a refusal changes nothing. Without it, the same
+  #     check in the provision phase stopped the run after the rebuild had
+  #     reset the nodes.
+  if ! recover::_preflight; then
+    error "recover: the bootstrap check failed (the entries of spec.bootstrap or the submodules of the project), so recover stops before the rebuild. Nothing was changed."
+    return 1
+  fi
 
   # 2. doctor — transparent, READ-ONLY infrastructure diagnosis. The operator
   #    sees the infra state + advice BEFORE any destructive action. Advisory:
@@ -448,6 +474,21 @@ recover::_tty_or_null() {
   else
     "${@}" </dev/null
   fi
+}
+
+# ── phase: preflight ─────────────────────────────────────────────────────────
+# The check of the bootstrap that needs no cluster (bootstrap::preflight; the
+# Go twin: Runner.preflight): the entries of spec.bootstrap must plan, and the
+# submodules of the project must be at the commits that the project pins and
+# have no changes. On a cluster that is not a kind cluster an off submodule,
+# or a check that cannot run, is an error, unless --allow-unpinned-submodules
+# is given (bootstrap_allow_unpinned, dynamic scoping): then, and on a kind
+# cluster, the lines are [warn] lines and the run goes on. The provision
+# phase checks again after the rebuild (provision::dispatch, with the same
+# flag), and prints its lines again: the rebuild can take long, and the state
+# can change in that time. Returns 1 when the run stops.
+recover::_preflight() {
+  bootstrap::preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}"
 }
 
 # ── phase: provision ─────────────────────────────────────────────────────────
