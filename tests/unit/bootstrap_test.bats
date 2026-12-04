@@ -7725,15 +7725,14 @@ _no_temp_left() {
   done
 }
 
-# A quoted "<<" is a plain string key, not a merge key: lo stacks such a
-# chart.yaml. A path with a character above the control characters (an
-# accented letter, a no-break space) is a plain path too. The Go twin is
-# TestValueStackTakesAQuotedMergeKeyNameAndAPlainNonASCIIPath.
-@test "addons::_value_stack takes a quoted merge key name and a plain non-ASCII path" {
+# A path with a character above the control characters (an accented letter,
+# a no-break space) is a plain path. The Go twin is
+# TestValueStackTakesAPlainNonASCIIPath.
+@test "addons::_value_stack takes a plain non-ASCII path" {
   local dir="${PATH_LOK8S}/addons/app" listed
   mkdir -p "${dir}"
   listed="${dir}/caf"$'\xc3\xa9\xc2\xa0'"listed.yaml"
-  printf 'kind: ChartRenderer\n"<<": a string key\nvalueFiles:\n  - "caf\\u00e9\\u00a0listed.yaml"\n' > "${dir}/chart.yaml"
+  printf 'kind: ChartRenderer\nvalueFiles:\n  - "caf\\u00e9\\u00a0listed.yaml"\n' > "${dir}/chart.yaml"
   printf 'only_listed: listed\n' > "${listed}"
   addons::_value_stack "${dir}" "${BATS_TEST_TMPDIR}/chart-values"
   [[ "${#_ADDONS_STACK[@]}" == 1 && "${_ADDONS_STACK[0]}" == "${listed}" ]] || { declare -p _ADDONS_STACK; return 1; }
@@ -7774,24 +7773,6 @@ _no_temp_left() {
   _no_temp_left
 }
 
-# lo merges with yq's idiom: each document of a listed file takes part, and
-# a later document wins. The docs say that helm can read such a file in a
-# different way; this test pins what lo does.
-@test "addons::render merges each document of a listed file" {
-  local dir="${PATH_LOK8S}/addons/app"
-  mkdir -p "${dir}"
-  printf 'first: 1\nboth: first\n---\nsecond: 2\nboth: second\n' > "${dir}/listed.yaml"
-  printf 'kind: ChartRenderer\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
-  printf 'only_own: own\n' > "${dir}/values.yaml"
-  _stage_capture
-  run addons::render "${dir}" "lo" "" ""
-  assert_success
-  _merged_is first 1
-  _merged_is second 2
-  _merged_is both second
-  _merged_is only_own own
-}
-
 # With no own value file and no inline values, nothing stacks: khelm renders
 # chart.yaml in place and reads its valueFiles itself. lo does not check
 # them (the listed file here is not there).
@@ -7810,12 +7791,14 @@ _no_temp_left() {
   [ "$(cat "${SEEN}")" = "${dir}" ]
 }
 
-# What lo cannot stack stops the render before any mktemp and any write
-# (_copy_spy) and before kustomize, with an error that names chart.yaml, the
-# key and the cause. The Go twin is TestValueStackRefusesWhatLoCannotStack
-# with the same rows.
+# What lo cannot stack stops the render before any mktemp and any write,
+# and before kustomize, with an error that names chart.yaml and the cause.
+# The test watches the staging parent folder (TMPDIR) with its stamp
+# (_stamp): a file that the render makes and removes again changes the
+# stamp. The _copy_spy spies are a second check. The Go twin is
+# TestValueStackRefusesWhatLoCannotStack, with the same rows.
 @test "addons::render refuses what it cannot stack in chart.yaml before any mktemp or write" {
-  local dir="${PATH_LOK8S}/addons/app" i
+  local dir="${PATH_LOK8S}/addons/app" i before after
   local chart="${dir}/chart.yaml"
   mkdir -p "${dir}/sub"
   printf 'a: 1\n' > "${dir}/values.yaml"
@@ -7839,8 +7822,10 @@ _no_temp_left() {
     'valueFiles:\n  - listed.yaml\n---\n'
     '<<: {valueFiles: [listed.yaml]}\n'
     'values:\n  <<: {a: 1}\n'
+    'kind: ChartRenderer\n"<<": a string key\n'
     'valueFiles: &v [listed.yaml]\nother: *v\n'
     'metadata: &m {name: app}\n'
+    'metadata: &m.x {name: app}\n'
     'valueFiles:\n  - "a\\nb"\n'
     'valueFiles:\n  - ""\n  - "a\\tb"\n'
     'valueFiles:\n  - "a\\u0085b"\n'
@@ -7857,6 +7842,9 @@ _no_temp_left() {
     '? [values]\n: {a: 1}\n'
     'values:\n  ? {a: 1}\n  : 1\n'
     'a: &k values\n*k : {a: 1}\n'
+    '? |\n  values\n: {a: 1}\n'
+    'values:\n  on: 1\n'
+    '- values\n'
     'values: {a: 1}\nvalues: {a: 2}\n'
     'metadata:\n  name: a\n  name: b\n'
     'values: {a: ! 1}\nvalues: {a: 2}\n'
@@ -7876,33 +7864,38 @@ _no_temp_left() {
     "${chart} valueFiles: file not found: ${dir}/dangling.yaml"
     "${chart} values: must be a map (got seq)"
     "${chart} values: must be a map (got str)"
-    "failed to read ${chart}"
-    "${chart} holds more than one YAML document (lo stacks a chart.yaml with one document only)"
-    "${chart} holds more than one YAML document (lo stacks a chart.yaml with one document only)"
-    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
+    "${chart} holds more than one YAML document, which lo does not stack"
+    "${chart} holds more than one YAML document, which lo does not stack"
+    "${chart} holds a merge key (<<), which lo does not stack"
+    "${chart} holds a merge key (<<), which lo does not stack"
+    "${chart} holds a merge key (<<), which lo does not stack"
+    "${chart} holds a YAML anchor or alias, which lo does not stack"
+    "${chart} holds a YAML anchor or alias, which lo does not stack"
+    "${chart} holds a YAML anchor or alias, which lo does not stack"
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
     "${chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
-    "${chart} holds a mapping key that is not a scalar (lo stacks a chart.yaml without them)"
-    "${chart} holds a mapping key that is not a scalar (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"
-    "${chart} holds a key twice in one mapping (lo stacks a chart.yaml without them)"
-    "${chart} holds a key twice in one mapping (lo stacks a chart.yaml without them)"
-    "${chart} holds a key twice in one mapping (lo stacks a chart.yaml without them)"
-    "${chart} holds a YAML tag (lo stacks a chart.yaml without them)"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds a mapping key that is not a scalar, which lo does not stack"
+    "${chart} holds a mapping key that is not a scalar, which lo does not stack"
+    "${chart} holds a YAML anchor or alias, which lo does not stack"
+    "${chart} holds a mapping key that is not plain or quoted, which lo does not stack"
+    "${chart} holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
+    "${chart} holds a document that is not a mapping, which lo does not stack"
+    "${chart} holds a key twice in one mapping, which lo does not stack"
+    "${chart} holds a key twice in one mapping, which lo does not stack"
+    "${chart} holds a key twice in one mapping, which lo does not stack"
+    "${chart} holds a YAML tag, which lo does not stack"
   )
   [[ "${#charts[@]}" == "${#wants[@]}" ]] || { echo "${#charts[@]} charts, ${#wants[@]} wants"; return 1; }
   export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
@@ -7913,9 +7906,13 @@ _no_temp_left() {
   _copy_spy
   for i in "${!charts[@]}"; do
     printf '%b' "${charts[i]}" > "${chart}"
+    _aged "${TMPDIR}"
+    before="$(_stamp "${TMPDIR}")"
     run addons::render "${dir}" "lo" "" "inline_marker: inline"
+    after="$(_stamp "${TMPDIR}")"
     assert_failure
     assert_output --partial "addons::render: ${wants[i]}"
+    [[ "${before}" == "${after}" ]] || { echo "the render wrote in TMPDIR before the refusal of chart ${i}:"; echo "${before}"; echo "${after}"; return 1; }
     [ ! -s "${COPYLOG}" ] || { echo "a mktemp or a write came before the refusal of chart ${i}:"; cat "${COPYLOG}"; return 1; }
   done
   unset -f mktemp cp
@@ -7926,10 +7923,10 @@ _no_temp_left() {
 # _copy_spy: each mktemp (a temp file or a temp folder), each cp and each
 # addons::_write_staged fails and writes a line to ${COPYLOG}. A render that
 # makes a temp file or folder, or writes a staged file, before a refusal
-# then fails with another error, and the line shows it: a write that the
-# render removes before it returns shows too. Each write of addons::render
-# goes to a path that mktemp made, or through addons::_write_staged. The Go
-# twin is readOnlyStaging and the stagingTemp seam in
+# then fails with another error, and the line shows it. The spies are the
+# second check of the refusal tests: the first one is the stamp of the
+# staging parent folder (_stamp), which also sees a write that the render
+# removes before it returns. The Go twin is the stagingTemp seam in
 # internal/addons/stack_test.go.
 _copy_spy() {
   export COPYLOG="${BATS_TEST_TMPDIR}/copy.log"
@@ -7940,48 +7937,198 @@ _copy_spy() {
   export -f mktemp cp
 }
 
+# _aged <folder>: sets the modification time of the folder to 2000-01-01. A
+# write in the folder then moves it to now, also when the clock has not
+# ticked since the stamp. The Go twin is agedFolder in
+# internal/addons/stack_test.go.
+_aged() {
+  touch -d @946684800 -- "${1}"
+}
+
+# _stamp <folder>: prints the modification time and the ctime of the folder
+# (in nanoseconds, GNU stat) and the inode and the name of each entry. A
+# file that is made in the folder and removed again changes the stamp. The
+# Go twin is folderStamp in internal/addons/folderstamp_linux_test.go.
+_stamp() {
+  stat -c '%y|%z' -- "${1}"
+  find "${1}" -mindepth 1 -maxdepth 1 -printf '%i %P\n' | LC_ALL=C sort
+}
+
+# The Go twin is TestFolderStampSeesAWriteThatIsRemovedAgain.
+@test "_stamp sees a file that is made and removed again" {
+  local d="${BATS_TEST_TMPDIR}/stamp" before
+  mkdir -p "${d}"
+  _aged "${d}"
+  before="$(_stamp "${d}")"
+  [[ "$(_stamp "${d}")" == "${before}" ]]
+  printf 'a: 1\n' > "${d}/lok8s-addon-x"
+  rm -f -- "${d}/lok8s-addon-x"
+  [[ "$(_stamp "${d}")" != "${before}" ]] || { echo "the stamp did not change: ${before}"; return 1; }
+}
+
 # When lo stacks, a values file of the stack (a listed file or an own file)
-# or the inline values with a form that lo does not stack stop the render
-# before any mktemp and any write (addons::_form_problem, _copy_spy). The
-# Go twin is TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite.
+# or the inline values with a form that is not on the allow-list
+# (addons::_form_problem) stop the render, and so do the chart.yaml forms
+# that lo refuses. Each refusal comes before the first mktemp and the first
+# write. The test watches the staging parent folder (TMPDIR of a real run,
+# the tmp folder of the boundary of a dry run) with its stamp (_stamp): a
+# file that the render makes and removes again changes the stamp. The
+# _copy_spy spies are a second check. The Go twin is
+# TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite, with the same rows.
 @test "addons::render refuses a form that lo does not stack, before any mktemp or write" {
-  local dir i b="${BATS_TEST_TMPDIR}/boundary"
-  local tag="a YAML tag" twice="a key twice in one mapping"
-  # Each case: chart.yaml lines after kind, then name=content of the files
-  # (content goes through printf %b), then the inline values.
-  local -a charts=('' '' '' '' 'valueFiles:\n  - listed.yaml\n' '' '' '' 'valueFiles:\n  - listed.yaml\n' '' '' '' '')
+  local dir i w staging before after b="${BATS_TEST_TMPDIR}/boundary"
+  # Each case: the chart.yaml lines after kind, the files as name=content
+  # (the content goes through printf %b, a | comes between two files), the
+  # inline values, a dry run (1) or not (0), and the error. CHART is the
+  # chart.yaml of the case, DIR its addon folder.
+  local -a charts=(
+    ''
+    ''
+    ''
+    ''
+    'valueFiles:\n  - listed.yaml\n'
+    ''
+    ''
+    'valueFiles:\n  - listed.yaml\n'
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    'valueFiles:\n  - listed.yaml\n'
+    ''
+    'valueFiles:\n  - listed.yaml\n'
+    ''
+    'valueFiles:\n  - listed.yaml\n'
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    '!!binary dmFsdWVz: {a: 1}\n'
+    'values: {a: 1}\nvalues: {a: 2}\n'
+    'metadata: &m {name: app}\n'
+    'values:\n  <<: {a: 1}\n'
+    'valueFiles:\n  - missing.yaml\n'
+    ''
+  )
   local -a files=(
     'values.yaml=a: !!binary eA==\n'
     'values.yaml=a: !!binary eA==\n'
     'values.yaml=a: ! 12\n'
     'values.yaml=a: !!str 12\n'
-    'listed.yaml=!!str a: 1\n|values.yaml=b: 1\n'
+    'listed.yaml=!!int 1: a\n|values.yaml=b: 1\n'
     'values.yaml=a: 1\n|values.lo.yaml=a: !x 1\n'
     'values.yaml=!!binary eA==: base\n|values.lo.yaml=eA==: layer\n'
-    'values.yaml=a: {x: 1}\na: {y: 2}\n'
-    'listed.yaml=<<: {a: 1}\n<<: {b: 2}\n|values.yaml=b: 1\n'
+    'listed.yaml=x-labels: &labels\n  tier: base\npool:\n  <<: *labels\n|values.yaml=b: 1\n'
+    'values.yaml=a: &a.b 1\n'
+    'values.yaml=a: &x {k: 1}\n|values.lo.yaml=a: 2\nb: *x\n'
+    'values.yaml=a: *b\n'
+    'values.yaml=<<: {a: 1}\n'
+    'values.yaml="<<": {a: 1}\n'
+    'values.yaml=a:\n  1: x\n'
+    'listed.yaml=yes: 1\n|values.yaml=b: 1\n'
+    'values.yaml=a: {x: 1}\na: {z: 2}\n'
+    'listed.yaml="a": 1\na: 2\n|values.yaml=b: 1\n'
     'values.yaml=? [a]\n: 1\n'
-    'values.yaml=a: &k b\n*k : 1\n'
+    'listed.yaml=first: 1\n---\nsecond: 2\n|values.yaml=b: 1\n'
+    'values.yaml=a: 1\n---\n'
+    'values.yaml=a: 1\n--- []\n'
+    'values.yaml=a: [\n'
+    'values.yaml=- a\n'
+    ''
+    ''
+    ''
+    ''
+    ''
+    'values.yaml=a: 1\n'
+    'values.yaml=a: 1\n'
+    'values.yaml=a: 1\n'
+    'values.yaml=a: 1\n'
+    'values.yaml=a: 1\n'
+    'values.yaml=a: 1\n|values.merged.yaml=b: 1\n'
+  )
+  local -a inlines=(
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    ''
+    'a: !!binary eA=='
+    $'a: 1\na: 2'
+    $'a: &x 1\nb: *x'
+    'a: ['
+    'off: 1'
+    ''
+    ''
+    ''
+    ''
     ''
     ''
   )
-  local -a inlines=('' '' '' '' '' '' '' '' '' '' '' 'a: !!binary eA==' $'a: 1\na: 2')
-  local -a dry=(0 1 0 0 0 0 0 0 0 0 0 0 0)
+  local -a dry=(0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
   local -a wants=(
-    "DIR/values.yaml holds ${tag} (lo stacks a values file without them)"
-    "DIR/values.yaml holds ${tag} (lo stacks a values file without them)"
-    "DIR/values.yaml holds ${tag} (lo stacks a values file without them)"
-    "DIR/values.yaml holds ${tag} (lo stacks a values file without them)"
-    "DIR/listed.yaml holds ${tag} (lo stacks a values file without them)"
-    "DIR/values.lo.yaml holds ${tag} (lo stacks a values file without them)"
-    "DIR/values.yaml holds ${tag} (lo stacks a values file without them)"
-    "DIR/values.yaml holds ${twice} (lo stacks a values file without them)"
-    "DIR/listed.yaml holds ${twice} (lo stacks a values file without them)"
-    "DIR/values.yaml holds a mapping key that is not a scalar (lo stacks a values file without them)"
-    "DIR/values.yaml holds an alias or an anchor on a mapping key (lo stacks a values file without them)"
-    "the inline values for DIR hold ${tag} (lo stacks values without them)"
-    "the inline values for DIR hold ${twice} (lo stacks values without them)"
+    "DIR/values.yaml holds a YAML tag, which lo does not stack"
+    "DIR/values.yaml holds a YAML tag, which lo does not stack"
+    "DIR/values.yaml holds a YAML tag, which lo does not stack"
+    "DIR/values.yaml holds a YAML tag, which lo does not stack"
+    "DIR/listed.yaml holds a YAML tag, which lo does not stack"
+    "DIR/values.lo.yaml holds a YAML tag, which lo does not stack"
+    "DIR/values.yaml holds a YAML tag, which lo does not stack"
+    "DIR/listed.yaml holds a YAML anchor or alias, which lo does not stack"
+    "DIR/values.yaml holds a YAML anchor or alias, which lo does not stack"
+    "DIR/values.yaml holds a YAML anchor or alias, which lo does not stack"
+    "DIR/values.yaml holds a YAML anchor or alias, which lo does not stack"
+    "DIR/values.yaml holds a merge key (<<), which lo does not stack"
+    "DIR/values.yaml holds a merge key (<<), which lo does not stack"
+    "DIR/values.yaml holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
+    "DIR/listed.yaml holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
+    "DIR/values.yaml holds a key twice in one mapping, which lo does not stack"
+    "DIR/listed.yaml holds a key twice in one mapping, which lo does not stack"
+    "DIR/values.yaml holds a mapping key that is not a scalar, which lo does not stack"
+    "DIR/listed.yaml holds more than one YAML document, which lo does not stack"
+    "DIR/values.yaml holds more than one YAML document, which lo does not stack"
+    "DIR/values.yaml holds more than one YAML document, which lo does not stack"
+    "DIR/values.yaml holds YAML that lo cannot read, which lo does not stack"
+    "DIR/values.yaml holds a document that is not a mapping, which lo does not stack"
+    "the inline values for DIR hold a YAML tag, which lo does not stack"
+    "the inline values for DIR hold a key twice in one mapping, which lo does not stack"
+    "the inline values for DIR hold a YAML anchor or alias, which lo does not stack"
+    "the inline values for DIR hold YAML that lo cannot read, which lo does not stack"
+    "the inline values for DIR hold a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
+    "CHART holds a YAML tag, which lo does not stack"
+    "CHART holds a key twice in one mapping, which lo does not stack"
+    "CHART holds a YAML anchor or alias, which lo does not stack"
+    "CHART holds a merge key (<<), which lo does not stack"
+    "CHART valueFiles: file not found: DIR/missing.yaml"
+    "DIR holds values.merged.yaml, and lo writes a file with this name in its copy of the folder. Rename the file"
   )
+  [[ "${#charts[@]}" == "${#wants[@]}" && "${#files[@]}" == "${#wants[@]}" \
+     && "${#inlines[@]}" == "${#wants[@]}" && "${#dry[@]}" == "${#wants[@]}" ]] \
+    || { echo "the arrays differ in length"; return 1; }
   export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
   mkdir -p "${TMPDIR}" "${b}/tmp"
   : > "${KCALLS}"
@@ -7999,11 +8146,16 @@ _copy_spy() {
     for kv in "${pairs[@]+"${pairs[@]}"}"; do
       printf '%b' "${kv#*=}" > "${dir}/${kv%%=*}"
     done
-    bootstrap_dry_run="${dry[i]}" bootstrap_dry_boundary=""
-    (( ! dry[i] )) || bootstrap_dry_boundary="${b}"
+    bootstrap_dry_run="${dry[i]}" bootstrap_dry_boundary="" staging="${TMPDIR}"
+    (( ! dry[i] )) || { bootstrap_dry_boundary="${b}"; staging="${b}/tmp"; }
+    _aged "${staging}"
+    before="$(_stamp "${staging}")"
     run addons::render "${dir}" "lo" "" "${inlines[i]}"
+    after="$(_stamp "${staging}")"
     assert_failure
-    assert_output --partial "addons::render: ${wants[i]//DIR/${dir}}"
+    w="${wants[i]//CHART/${dir}/chart.yaml}"
+    assert_output --partial "addons::render: ${w//DIR/${dir}}"
+    [[ "${before}" == "${after}" ]] || { echo "the render wrote in ${staging} before the refusal of case ${i}:"; echo "${before}"; echo "${after}"; return 1; }
     [ ! -s "${COPYLOG}" ] || { echo "a mktemp or a write came before the refusal of case ${i}:"; cat "${COPYLOG}"; return 1; }
   done
   unset -f mktemp cp
@@ -8012,140 +8164,334 @@ _copy_spy() {
   [ -z "$(ls -A "${b}/tmp")" ] || { ls -A "${b}/tmp"; return 1; }
 }
 
-# An anchor, an alias and a plain merge key (<<) in a values file stack as
-# before: the platform repo has such a values file. The merged file keeps
-# them, and Helm resolves the merge key there. The Go twin is
-# TestRenderStacksAnAnchorAnAliasAndAPlainMergeKeyOfAValuesFile.
-@test "addons::render stacks an anchor, an alias and a plain merge key of a values file" {
-  local dir="${PATH_LOK8S}/addons/app" kept
-  mkdir -p "${dir}"
-  printf 'kind: ChartRenderer\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
-  printf 'x-labels: &labels\n  tier: base\npool:\n  name: p\n  <<: *labels\ns: "1"\n' > "${dir}/listed.yaml"
-  printf 'pool:\n  replicas: 1\n' > "${dir}/values.yaml"
-  _stage_capture
-  run addons::render "${dir}" "lo" "" 'inline: "3"'
-  assert_success
-  _merged_is pool.name p
-  _merged_is pool.tier base
-  _merged_is pool.replicas 1
-  _merged_is s 1
-  _merged_is inline 3
-  for kept in '&labels' '<<: *labels'; do
-    grep -qF -- "${kept}" "${STAGED}/values.merged.yaml" || { echo "lost ${kept}"; cat "${STAGED}/values.merged.yaml"; return 1; }
-  done
+# The texts of addons::_form_problem (the Go twins: the Form constants of
+# internal/yqsem/forms.go). The caller declares the names local.
+_form_texts() {
+  anchor="a YAML anchor or alias" unread="YAML that lo cannot read" docs="more than one YAML document"
+  tag="a YAML tag" merge="a merge key (<<)" complex="a mapping key that is not a scalar"
+  style="a mapping key that is not plain or quoted"
+  plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
+  twice="a key twice in one mapping" root="a document that is not a mapping"
 }
 
-# addons::_form_problem finds each form of a values file as yq's `...`
-# walks it, with rc 0 and the text, or rc 1 and no output. The Go twin is
-# TestStackFormErrorNamesTheFormOfAValuesFile, with the same table.
-@test "addons::_form_problem finds each form as yq's ... walks a values file" {
-  local f="${BATS_TEST_TMPDIR}/values.yaml" i
-  local tag="a YAML tag" twice="a key twice in one mapping" keya="an alias or an anchor on a mapping key"
-  local nonscalar="a mapping key that is not a scalar"
-  local -a cases=(
-    'a: 1\nb: [x, {c: d}]\n'
-    'a: !!str 1\nb: !!int "2"\n'
-    'a: !!str x\n'
-    'a: !!int 1\n'
-    'a: !!bool true\n'
-    'a: !!float 1.5\n'
-    'a: !!null ~\n'
-    'a: !!map {b: 1}\n'
-    'a: !!seq [1]\n'
-    'a: !!map\n  b: 1\n'
-    'a: !!seq\n  - 1\n'
-    '!!map\na: 1\n'
-    'a: !<tag:yaml.org,2002:int> 1\n'
-    'a: &x !!str y\n'
-    'a: 2001-12-14\n'
-    'a: ! z\n'
-    'x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n'
-    'a: !!binary eA==\n'
-    'a: !!timestamp 2001-12-14\n'
-    'values: !custom {x: 1}\n'
-    'a: !<tag:example.com,2000:x> y\n'
-    '!custom\na: 1\n'
-    '- !!binary eA==\n'
-    'a:\n  - b: !x c\n'
-    'a: 1\n---\nb: !!set {c}\n'
-    'a: &x !!binary eA==\nb: *x\n'
-    '!!binary dmFsdWVz: {policyAuditMode: true}\n'
-    '!!merge <<: {a: 1}\n'
-    '!!str "a": 1\n'
-    '!!str a: 1\na: 2\n'
-    'a: !!binary eA==\na: 1\n'
-    '"a": !!binary eA==\na: 1\n'
-    'a: {b: !!binary eA==}\na: 1\n'
-    'a: 1\na: !!binary eA==\n'
-    '? [!!binary eA==]\n: x\n'
-    'a: 1\na: 2\n'
-    '<<: {a: 1}\n<<: {b: 2}\n'
-    'x: &x {a: 1}\ny: {<<: *x, a: 2}\n'
-    'a: &k b\n*k : 1\n'
-    '&a k: 1\n'
-    '? [a]\n: 1\n'
-    '? {a: 1}\n: 1\n'
-  )
-  local -a wants=('' "${tag}"
-    "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}"
-    '' "${tag}" '' "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${tag}"
-    "${tag}" "${tag}" "${tag}" "${tag}" "${tag}" "${twice}" "${twice}" "${twice}" "${twice}" "${tag}" "${tag}"
-    "${twice}" "${twice}" '' "${keya}" "${keya}" "${nonscalar}" "${nonscalar}")
-  [[ "${#cases[@]}" == "${#wants[@]}" ]] || { echo "${#cases[@]} cases, ${#wants[@]} wants"; return 1; }
-  for i in "${!cases[@]}"; do
-    printf '%b' "${cases[i]}" > "${f}"
-    run addons::_form_problem "${f}"
-    if [[ -z "${wants[i]}" ]]; then
-      [[ "${status}" == 1 && -z "${output}" ]] || { echo "case ${i} (${cases[i]}): rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+# _form_rows <root> <want> <content> [<want> <content>]...: runs
+# addons::_form_problem on each content (through printf %b), with the root
+# when it is not empty. A want is the text that comes with rc 0, or empty
+# for rc 1 and no output.
+_form_rows() {
+  local yq_root="${1}" f="${BATS_TEST_TMPDIR}/values.yaml" n=0
+  shift
+  (( $# % 2 == 0 )) || { echo "an odd number of arguments"; return 1; }
+  while (( $# > 0 )); do
+    printf '%b' "${2}" > "${f}"
+    run addons::_form_problem "${f}" ${yq_root:+"${yq_root}"}
+    if [[ -z "${1}" ]]; then
+      [[ "${status}" == 1 && -z "${output}" ]] \
+        || { echo "row ${n} (${2}): rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
     else
-      [[ "${status}" == 0 && "${output}" == "${wants[i]}" ]] || { echo "case ${i} (${cases[i]}): rc ${status}, output '${output}', want rc 0 and '${wants[i]}'"; return 1; }
+      [[ "${status}" == 0 && "${output}" == "${1}" ]] \
+        || { echo "row ${n} (${2}): rc ${status}, output '${output}', want rc 0 and '${1}'"; return 1; }
     fi
+    shift 2
+    n=$((n + 1))
   done
-  # With strict, an anchor, an alias and a merge key come first.
-  printf 'x-l: &l {k: v}\na: ! 1\n' > "${f}"
-  run addons::_form_problem "${f}" strict
-  assert_success
-  assert_output "a YAML anchor, alias or merge key"
-  # A file that yq cannot read: rc 1, no output (the merge reports it).
-  printf 'a: [\n' > "${f}"
-  run addons::_form_problem "${f}"
-  [[ "${status}" == 1 && -z "${output}" ]] || { echo "rc ${status}, output '${output}'"; return 1; }
 }
 
-# A valueFiles file of an entry with a form that lo does not stack fails
-# the entry before the merge, with the text of the render. The failed entry
-# keeps its dir and its valueFiles (the 11th out-param): lo audit reads
-# them. An anchor, an alias and a merge key on a value pass. The Go twin is
-# TestParseRefusesAFormInAValueFilesFileBeforeTheMerge.
+# addons::_form_problem finds the first form of a values file that is not
+# on the allow-list as yq's ... walks the file: each explicit tag, the core
+# tags and ! included, each anchor and alias, each merge key, a second
+# document, a file that does not parse, a walk into a key but not into an
+# alias, and of a key that a mapping holds twice, the last entry only. The
+# Go twin is TestStackFormErrorNamesTheFormOfAValuesFile, with the same rows.
+@test "addons::_form_problem finds each form as yq's ... walks a values file" {
+  local anchor unread docs tag merge complex style plain twice root
+  _form_texts
+  local -a rows=(
+    '' 'a: 1\nb: [x, {c: d}]\n'
+    "${tag}" 'a: !!str 1\nb: !!int "2"\n'
+    "${tag}" 'a: !!str x\n'
+    "${tag}" 'a: !!int 1\n'
+    "${tag}" 'a: !!bool true\n'
+    "${tag}" 'a: !!float 1.5\n'
+    "${tag}" 'a: !!null ~\n'
+    "${tag}" 'a: !!map {b: 1}\n'
+    "${tag}" 'a: !!seq [1]\n'
+    "${tag}" 'a: !!map\n  b: 1\n'
+    "${tag}" 'a: !!seq\n  - 1\n'
+    "${tag}" '!!map\na: 1\n'
+    "${tag}" 'a: !<tag:yaml.org,2002:int> 1\n'
+    "${anchor}" 'a: &x !!str y\n'
+    '' 'a: 2001-12-14\n'
+    "${tag}" 'a: ! z\n'
+    "${tag}" 'a: !!binary eA==\n'
+    "${tag}" 'a: !!timestamp 2001-12-14\n'
+    "${tag}" 'values: !custom {x: 1}\n'
+    "${tag}" 'a: !<tag:example.com,2000:x> y\n'
+    "${tag}" '!custom\na: 1\n'
+    "${tag}" '- !!binary eA==\n'
+    "${tag}" 'a:\n  - b: !x c\n'
+    "${tag}" '!!binary dmFsdWVz: {policyAuditMode: true}\n'
+    "${tag}" '!!merge <<: {a: 1}\n'
+    "${tag}" '!!str "a": 1\n'
+    "${style}" '!!str a: 1\na: 2\n'
+    "${twice}" 'a: !!binary eA==\na: 1\n'
+    "${twice}" '"a": !!binary eA==\na: 1\n'
+    "${twice}" 'a: {b: !!binary eA==}\na: 1\n'
+    "${tag}" 'a: 1\na: !!binary eA==\n'
+    "${tag}" '? [!!binary eA==]\n: x\n'
+    "${twice}" 'a: 1\na: 2\n'
+    "${twice}" '"a": 1\na: 2\n'
+    "${twice}" '"\\x41": 1\nA: 2\n'
+    "${anchor}" 'x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n'
+    "${anchor}" 'a: &x 1\n'
+    "${anchor}" 'a:\n  - b: &x 1\n'
+    "${anchor}" '&r\na: 1\n'
+    "${anchor}" 'a: &a.b 1\n'
+    "${anchor}" 'a: *b\n'
+    "${anchor}" 'a: &x !!binary eA==\nb: *x\n'
+    "${anchor}" 'x: &x {a: 1}\nz: {<<: *x, a: 2}\n'
+    "${anchor}" 'a: &k b\n*k : 1\n'
+    "${anchor}" '&a k: 1\n'
+    "${merge}" '<<: {a: 1}\n'
+    "${merge}" '"<<": {a: 1}\n'
+    "${merge}" ''\''<<'\'': {a: 1}\n'
+    "${merge}" '<<: {a: 1}\n<<: {b: 2}\n'
+    "${docs}" 'a: 1\n---\nb: 2\n'
+    "${docs}" 'a: 1\n---\n'
+    "${docs}" 'a: 1\n--- []\n'
+    "${docs}" 'a: 1\n---\nb: !!set {c}\n'
+    "${unread}" 'a: [\n'
+    "${complex}" '? [a]\n: 1\n'
+    "${complex}" '? {a: 1}\n: 1\n'
+    "${style}" '? >\n  k\n: v\n'
+    "${plain}" 'replicas:\n  1: a\n'
+    "${plain}" 'on: a\n'
+    "${plain}" '~: a\n'
+    "${plain}" '2001-12-14: a\n'
+    '' '"1": a\n'\''on'\'': b\n"~": c\n'
+    "${root}" '- a\n'
+    "${root}" 'text\n'
+    '' '~\n'
+  )
+  _form_rows "" "${rows[@]}"
+}
+
+# The allow-list: one document of mappings, sequences and scalars, with keys
+# that are plain or quoted strings for YAML 1.1 and YAML 1.2. The Go twin is
+# TestCheckIsTheAllowList, with the same rows.
+@test "addons::_form_problem refuses each form that is not on the allow-list" {
+  local anchor unread docs tag merge complex style plain twice root
+  _form_texts
+  local -a rows=(
+    '' 'a: 1\nb: [x, {c: d}]\n"q": '\''v'\''\n'
+    '' ''
+    '' '# only a comment\n'
+    '' '---\na: 1\n'
+    '' '~\n'
+    '' '"1": a\n'\''yes'\'': b\n'
+    '' '1.2.3: a\n10.0.0.0/8: b\n3d: c\na_b: d\n_1: e\n'
+    "${anchor}" 'a: &x 1\n'
+    "${anchor}" 'a: &x 1\nb: *x\n'
+    "${anchor}" 'a: &a.b 1\n'
+    "${anchor}" 'a: & 1\n'
+    "${anchor}" 'a: *b\n'
+    "${anchor}" 'a:\n  b:\n    c: &d [1]\n'
+    "${anchor}" '&r\na: 1\n'
+    "${anchor}" 'b: &x {a: 1}\nc:\n  <<: *x\n'
+    "${unread}" 'a: [\n'
+    "${unread}" 'a: b: c\n'
+    "${docs}" 'a: 1\n---\n'
+    "${docs}" 'a: 1\n---\nb: 2\n'
+    "${docs}" 'a: 1\n--- []\n'
+    "${tag}" '!!int 1: a\n'
+    "${tag}" '!!str k: v\n'
+    "${tag}" 'a: !!str 1\n'
+    "${tag}" 'a: ! 1\n'
+    "${tag}" 'a: !foo x\n'
+    "${merge}" '<<: {a: 1}\n'
+    "${merge}" '"<<": {a: 1}\n'
+    "${merge}" ''\''<<'\'': {a: 1}\n'
+    "${complex}" '? [a]\n: 1\n'
+    "${style}" '? |\n  k\n: v\n'
+    "${plain}" '1: a\n'
+    "${plain}" '01: a\n'
+    "${plain}" '0x1: a\n'
+    "${plain}" '0o1: a\n'
+    "${plain}" '1_000: a\n'
+    "${plain}" '1_: a\n'
+    "${plain}" '.5: a\n'
+    "${plain}" '1e3: a\n'
+    "${plain}" '.inf: a\n'
+    "${plain}" '-.Inf: a\n'
+    "${plain}" '.nan: a\n'
+    "${plain}" 'yes: a\n'
+    "${plain}" 'No: a\n'
+    "${plain}" 'on: a\n'
+    "${plain}" 'OFF: a\n'
+    "${plain}" 'y: a\n'
+    "${plain}" 'n: a\n'
+    "${plain}" 'True: a\n'
+    "${plain}" '~: a\n'
+    "${plain}" 'null: a\n'
+    "${plain}" '? \n: a\n'
+    "${plain}" '2001-12-14: a\n'
+    "${plain}" '2001-12-14t21:59:43.10-05:00: a\n'
+    "${plain}" '2001-1-1 1:1:1: a\n'
+    "${twice}" 'a: 1\na: 2\n'
+    "${twice}" '"a": 1\na: 2\n'
+    "${twice}" '"\\x41": 1\nA: 2\n'
+    "${root}" '[1, 2]\n'
+    "${root}" 'just text\n'
+  )
+  _form_rows "" "${rows[@]}"
+}
+
+# With a root (.spec.bootstrap), addons::_form_problem checks that node of
+# each document only. It does not count the documents, and it returns 1 for
+# a file that yq cannot read. The Go twin is TestBootstrapProblem, with the
+# same rows.
+@test "addons::_form_problem with a root checks spec.bootstrap only" {
+  local anchor unread docs tag merge complex style plain twice root
+  _form_texts
+  local -a rows=(
+    '' 'spec:\n  bootstrap:\n    - cilium\n'
+    '' 'kind: Lo\n'
+    '' 'spec: [\n'
+    '' 'spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n'
+    "${anchor}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: &v 1}}\n'
+    "${anchor}" 'x: &b [cilium]\nspec:\n  bootstrap: *b\n'
+    "${plain}" 'spec:\n  bootstrap:\n    - cilium: {values: {on: 1}}\n'
+    "${merge}" 'spec:\n  bootstrap:\n    - cilium: {values: {<<: {z: 3}}}\n'
+    "${tag}" 'spec:\n  bootstrap:\n    - cilium: {values: !!map {a: 1}}\n'
+    "${tag}" 'spec:\n  bootstrap:\n    - cilium\n---\nspec:\n  bootstrap:\n    - x: {values: {a: ! 1}}\n'
+    '' 'spec:\n  bootstrap:\n    - cilium: {values: [1]}\n---\n'
+  )
+  _form_rows .spec.bootstrap "${rows[@]}"
+}
+
+# A valueFiles file of an entry with a form that is not on the allow-list,
+# also a file that yq cannot read, fails the entry before the merge, with
+# the text of the render. The failed entry keeps its dir and its valueFiles
+# (the 11th out-param): lo audit reads them. Files on the allow-list go to
+# the merge. The Go twin is
+# TestParseRefusesAFormInAValueFilesFileBeforeTheMerge, with the same rows.
 @test "bootstrap::_parse_entry refuses a valueFiles file with a form that lo does not stack" {
   local p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf i
+  local anchor unread docs tag merge complex style plain twice root
+  _form_texts
   local entry='{"app":{"valueFiles":["./vf.yaml","./bad.yaml"]}}'
   local vf="${PATH_CLUSTERS}/test.lok8s.dev/./vf.yaml" bad="${PATH_CLUSTERS}/test.lok8s.dev/./bad.yaml"
   mkdir -p "${PATH_LOK8S}/addons/app"
   printf 'kind: ChartRenderer\n' > "${PATH_LOK8S}/addons/app/chart.yaml"
   printf 'x: 1\n' | write_value_file "vf.yaml"
-  local -a cases=('a: ! 12\n' 'a: !!str 12\n' 'a: 1\na: 2\n' 'a: &k b\n*k : 1\n' '? [a]\n: 1\n')
-  local -a wants=("a YAML tag" "a YAML tag" "a key twice in one mapping" "an alias or an anchor on a mapping key"
-    "a mapping key that is not a scalar")
+  local -a rows=(
+    "${tag}" 'a: ! 12\n'
+    "${tag}" 'a: !!str 12\n'
+    "${tag}" '!!int 1: a\n'
+    "${twice}" 'a: 1\na: 2\n'
+    "${anchor}" 'a: &k b\n*k : 1\n'
+    "${anchor}" 'x: &x {a: 1}\nz:\n  <<: *x\n'
+    "${anchor}" 'a: &a.b 1\n'
+    "${merge}" '"<<": {a: 1}\n'
+    "${complex}" '? [a]\n: 1\n'
+    "${plain}" '1: a\n'
+    "${docs}" 'a: 1\n---\n'
+    "${unread}" 'a: [\n'
+    "${root}" '- a\n'
+  )
   export MERGELOG="${BATS_TEST_TMPDIR}/merge.log"
   : > "${MERGELOG}"
   addons::_merge_values() { echo "merge $*" >> "${MERGELOG}"; return 1; }
-  for i in "${!cases[@]}"; do
-    printf '%b' "${cases[i]}" | write_value_file "bad.yaml"
+  for (( i = 0; i < ${#rows[@]}; i += 2 )); do
+    printf '%b' "${rows[i + 1]}" | write_value_file "bad.yaml"
     run bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
     assert_failure
-    assert_output --partial "bootstrap: 'app' valueFiles: ${bad} holds ${wants[i]} (lo stacks a values file without them)"
-    [ ! -s "${MERGELOG}" ] || { echo "the merge ran before the refusal of case ${i}:"; cat "${MERGELOG}"; return 1; }
+    assert_output --partial "bootstrap: 'app' valueFiles: ${bad} holds ${rows[i]}, which lo does not stack"
+    [ ! -s "${MERGELOG}" ] || { echo "the merge ran before the refusal of row $((i / 2)):"; cat "${MERGELOG}"; return 1; }
     p_dir="" p_vf=""
     ! bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf 2>/dev/null
     [[ "${p_dir}" == "${PATH_LOK8S}/addons/app" && "${p_vf}" == "${vf}"$'\n'"${bad}" ]] \
-      || { echo "case ${i}: dir '${p_dir}', valueFiles '${p_vf}'"; return 1; }
+      || { echo "row $((i / 2)): dir '${p_dir}', valueFiles '${p_vf}'"; return 1; }
   done
   unset -f addons::_merge_values
   source "${_PROJECT_ROOT}/.lok8s/libs/addons"
-  printf 'x: &x {a: 1}\ny:\n  <<: *x\n' | write_value_file "bad.yaml"
+  printf 'x: {a: 1}\n"1": one\n' | write_value_file "vf.yaml"
+  printf 'z: [1, {b: c}]\n' | write_value_file "bad.yaml"
   bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
-  [ "$(yq -r '.y.a' <<<"${p_inline}")" = "1" ]
+  [ "$(yq -r '.x.a' <<<"${p_inline}")" = "1" ]
+  [ "$(yq -r '.z[1].b' <<<"${p_inline}")" = "c" ]
+}
+
+# After the write of values.merged.yaml, lo reads the file again and
+# compares it with the merged tree (addons::_reads_back). Values that YAML
+# can write in more than one way (.nan, a date, a quoted "on", a quoted
+# number, a block scalar that keeps its line ends) read back, so the render
+# goes on. A staged file that is not the same (here, the quotes of the
+# string "1" are gone, so the value is the number 1) stops the render,
+# names the addon folder, and the copy is removed: kustomize does not run.
+# The Go twin is TestRenderReadsBackTheStagedValues.
+@test "addons::render reads the staged values.merged.yaml back" {
+  local dir="${PATH_LOK8S}/addons/app"
+  mkdir -p "${dir}"
+  printf 'kind: ChartRenderer\n' > "${dir}/chart.yaml"
+  printf 'n: .nan\nd: 2001-12-14\ns: "on"\nq: "1"\nb: |+\n  x\n\nl: [1, "2", {c: ~}]\n' > "${dir}/values.yaml"
+  _stage_capture
+  run addons::render "${dir}" "lo" "" "i: 3"
+  assert_success
+  _merged_is s on
+  _merged_is q 1
+  _merged_is i 3
+  [ "$(yq -r '.q | tag' "${STAGED}/values.merged.yaml")" = "!!str" ]
+  # The staged file loses the quotes of "1".
+  eval "_orig_$(declare -f addons::_write_staged)"
+  addons::_write_staged() {
+    if [[ "${1}" == */values.merged.yaml ]]; then
+      sed 's/^q: "1"$/q: 1/' | _orig_addons::_write_staged "${1}"
+    else
+      _orig_addons::_write_staged "${1}"
+    fi
+  }
+  rm -rf -- "${STAGED}"
+  run addons::render "${dir}" "lo" "" "i: 3"
+  assert_failure
+  assert_output --partial "addons::render: the staged values.merged.yaml for ${dir} is not the same as the merged values (lo read it again after the write)"
+  [ ! -e "${STAGED}" ] || { echo "kustomize ran after the refusal"; return 1; }
+  _no_temp_left
+}
+
+# spec.bootstrap gives the inline values of each entry: a form that is not
+# on the allow-list in it, in any entry, stops bootstrap::inline_values (and
+# bootstrap::apply) before the first write, with an error that names the
+# spec file. An anchor outside spec.bootstrap and a quoted key pass. The Go
+# twin is TestSpecFormErrorRefusesAFormInSpecBootstrap, with the same rows.
+@test "bootstrap::_spec_form_error refuses a form in spec.bootstrap" {
+  local i
+  local anchor unread docs tag merge complex style plain twice root
+  _form_texts
+  local -a rows=(
+    "${anchor}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: &v {kubeProxyReplacement: true}\n'
+    "${merge}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: {<<: {kubeProxyReplacement: true}}\n'
+    "${plain}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: {hubble: {on: true}}\n'
+    "${tag}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - x: {values: {a: !!str 1}}\n    - cilium\n'
+    "${anchor}" 'kind: KubeOne\nb: &b [cilium]\nspec:\n  bootstrap: *b\n'
+  )
+  for (( i = 0; i < ${#rows[@]}; i += 2 )); do
+    printf '%b' "${rows[i + 1]}" > "${CLUSTER_YAML}"
+    run bootstrap::_spec_form_error "${CLUSTER_YAML}"
+    assert_failure
+    assert_output --partial "bootstrap: ${CLUSTER_YAML} spec.bootstrap holds ${rows[i]}, which lo does not stack"
+    run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
+    assert_failure
+    assert_output --partial "bootstrap: ${CLUSTER_YAML} spec.bootstrap holds ${rows[i]}, which lo does not stack"
+  done
+  mkdir -p "${PATH_LOK8S}/addons/cilium"
+  printf 'kind: ChartRenderer\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  printf 'kind: KubeOne\nx: &k 1\nspec:\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, "on": 1}\n' > "${CLUSTER_YAML}"
+  run bootstrap::_spec_form_error "${CLUSTER_YAML}"
+  assert_success
+  run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
+  assert_success
+  assert_output --partial "kubeProxyReplacement: true"
 }
 
 # A dry run stacks the same values as a real run, in a copy in its boundary,

@@ -238,7 +238,7 @@ cilium_domain() {  # <domain> [entry body under `- ./targets/cilium:`]
     if [[ -n "${2:-}" ]]; then printf '    - ./targets/cilium:\n%s' "${2}"; else printf '    - ./targets/cilium\n'; fi
   } > "${PROJ}/clusters/${1}/cluster.lok8s.yaml"
 }
-for d in tagged.dev merged.dev aliasread.dev aliaskey.dev; do
+for d in tagged.dev merged.dev aliasread.dev aliaskey.dev plainkey.dev; do
   cilium_domain "${d}"
   printf 'name: cilium\nvalueFiles:\n  - listed.yaml\n' > "${PROJ}/clusters/${d}/targets/cilium/chart.yaml"
 done
@@ -248,11 +248,26 @@ printf 'other: 1\n' > "${PROJ}/clusters/merged.dev/targets/cilium/values.yaml"
 printf 'policyAuditMode: &a false\npolicyEnforcementMode: default\n' > "${PROJ}/clusters/aliasread.dev/targets/cilium/listed.yaml"
 printf 'x: &k policyAuditMode\n*k : false\npolicyEnforcementMode: default\n' > "${PROJ}/clusters/aliaskey.dev/targets/cilium/listed.yaml"
 printf 'other: 1\n' > "${PROJ}/clusters/aliaskey.dev/targets/cilium/values.yaml"
+printf 'policyAuditMode: false\nhubble:\n  on: true\n' > "${PROJ}/clusters/plainkey.dev/targets/cilium/listed.yaml"
 cilium_domain entryvf.dev $'        valueFiles:\n          - vf.yaml\n'
 printf 'name: cilium\n' > "${PROJ}/clusters/entryvf.dev/targets/cilium/chart.yaml"
 printf 'policyAuditMode: ! false\npolicyEnforcementMode: default\n' > "${PROJ}/clusters/entryvf.dev/vf.yaml"
 cilium_domain inlinetag.dev $'        values:\n          policyAuditMode: ! false\n          policyEnforcementMode: default\n'
 printf 'name: cilium\n' > "${PROJ}/clusters/inlinetag.dev/targets/cilium/chart.yaml"
+# A valueFiles file with a second document, and one that does not parse:
+# the allow-list refuses both, and the parse of the entry fails.
+for d in vfdocs.dev vfbroken.dev; do
+  cilium_domain "${d}" $'        valueFiles:\n          - vf.yaml\n'
+  printf 'name: cilium\n' > "${PROJ}/clusters/${d}/targets/cilium/chart.yaml"
+done
+printf 'policyAuditMode: true\n---\npolicyAuditMode: false\n' > "${PROJ}/clusters/vfdocs.dev/vf.yaml"
+printf 'policyAuditMode: [\n' > "${PROJ}/clusters/vfbroken.dev/vf.yaml"
+# A merge of the valueFiles of the entry that fails (a list of inline values
+# on a map): the parse of the entry fails, and the check is unknown, never
+# "not in spec.bootstrap".
+cilium_domain mergefail.dev $'        valueFiles:\n          - vf.yaml\n        values: [1]\n'
+printf 'name: cilium\n' > "${PROJ}/clusters/mergefail.dev/targets/cilium/chart.yaml"
+printf 'policyAuditMode: false\n' > "${PROJ}/clusters/mergefail.dev/vf.yaml"
 
 # Every case diffs rc/stdout/stderr with the project dir normalized to PROJ
 # (findings embed absolute paths); expect_rc pins the exit-code contract on
@@ -288,15 +303,19 @@ for side in bash go; do
   fi
 done
 
-# tagged.dev, merged.dev, aliasread.dev, aliaskey.dev, entryvf.dev,
-# inlinetag.dev: the check is unknown on both sides, with the file and the
-# form named, and the remediation names the file (pinned).
+# tagged.dev, merged.dev, aliasread.dev, aliaskey.dev, plainkey.dev,
+# entryvf.dev, vfdocs.dev, vfbroken.dev, inlinetag.dev: the check is
+# unknown on both sides, with the file and the form named, and the
+# remediation names the file (pinned).
 for c in "tagged.dev|./targets/cilium/listed.yaml|a YAML tag" \
-  "merged.dev|./targets/cilium/listed.yaml|a merge key (<<) in the top-level mapping" \
-  "aliasread.dev|./targets/cilium/listed.yaml|a YAML anchor or alias where the audit reads policyAuditMode or policyEnforcementMode" \
-  "aliaskey.dev|./targets/cilium/listed.yaml|an alias or an anchor on a mapping key" \
+  "merged.dev|./targets/cilium/listed.yaml|a merge key (<<)" \
+  "aliasread.dev|./targets/cilium/listed.yaml|a YAML anchor or alias" \
+  "aliaskey.dev|./targets/cilium/listed.yaml|a YAML anchor or alias" \
+  "plainkey.dev|./targets/cilium/listed.yaml|a plain mapping key that YAML can read as a number, a bool, a null or a date" \
   "entryvf.dev|vf.yaml|a YAML tag" \
-  "inlinetag.dev|cluster.lok8s.yaml|a YAML tag in the cilium entry of spec.bootstrap"; do
+  "vfdocs.dev|vf.yaml|more than one YAML document" \
+  "vfbroken.dev|vf.yaml|YAML that lo cannot read" \
+  "inlinetag.dev|cluster.lok8s.yaml|a YAML tag in spec.bootstrap"; do
   d="${c%%|*}" rest="${c#*|}"
   file="PROJ/clusters/${d}/${rest%%|*}" cause="${rest#*|}"
   check - audit "${d}"
@@ -311,6 +330,18 @@ for c in "tagged.dev|./targets/cilium/listed.yaml|a YAML tag" \
       fail "${side}: ${d} does not name ${rest%%|*} as a file with ${cause}"
     fi
   done
+done
+# mergefail.dev: the merge of the valueFiles of the cilium entry fails. The
+# check is unknown on both sides and names the spec file (pinned).
+check - audit mergefail.dev
+check - audit mergefail.dev --json
+want="Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in PROJ/clusters/mergefail.dev/cluster.lok8s.yaml (lo bootstrap refuses it), so the enforcement state cannot be proven."
+for side in bash go; do
+  if grep -qF "${want}" "${WORK}/${side}.out" && ! grep -qF "not in spec.bootstrap" "${WORK}/${side}.out"; then
+    echo "ok: ${side}: mergefail.dev is unknown, not \"not in spec.bootstrap\""
+  else
+    fail "${side}: mergefail.dev is not the unknown of a cilium entry that lo cannot parse"
+  fi
 done
 
 # Domain resolution forms + the alias.

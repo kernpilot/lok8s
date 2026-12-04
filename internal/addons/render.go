@@ -257,10 +257,10 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 	// paths of the valueFiles, and the chart.yaml of the copy names the
 	// merged file only. The values: map is merged from memory, so the
 	// stack adds no file to the copy (whose names are the addon's).
-	// A values file of the stack, or the inline values, with a form that
-	// lo does not stack (yqsem.Forms.Problem: a YAML tag, an alias or an
-	// anchor on a key, a key that is not a scalar, a key twice in one
-	// mapping) stops the render too. Each check comes before the first
+	// chart.yaml, a values file of the stack, or the inline values, with a
+	// form that is not on the allow-list (yqsem.Check: one document,
+	// mappings, sequences, scalars, and keys that are plain or quoted
+	// strings) stops the render too. Each check comes before the first
 	// temp folder and the first write, so a refusal writes nothing.
 	layers, err := ValueStack(addonDir, own)
 	if err == nil {
@@ -294,20 +294,33 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 	}
 	if inlineValues != "" {
 		inline := filepath.Join(tmp, "values.inline.yaml")
-		if err := writeStagedFile(inline, []byte(inlineValues+"\n")); err != nil {
+		if err := stageWrite(inline, []byte(inlineValues+"\n")); err != nil {
 			ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
 			return "", cleanup, fmt.Errorf("addons render: write inline values: %w", err)
 		}
 		layers = append(layers, ValueLayer{File: inline})
 	}
-	merged, err := MergeLayers(layers)
+	tree, err := mergeLayerNodes(layers)
+	var merged []byte
+	if err == nil {
+		merged, err = marshalNode(tree)
+	}
 	if err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: merge values: %w", err)
 	}
-	if err := writeStagedFile(filepath.Join(tmp, "values.merged.yaml"), merged); err != nil {
+	mergedFile := filepath.Join(tmp, "values.merged.yaml")
+	if err := stageWrite(mergedFile, merged); err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: write merged values: %w", err)
+	}
+	// lo reads the staged file again and compares it with the merged tree
+	// (readsBack; bash: addons::_reads_back). A difference stops the
+	// render, and the cleanup removes the copy: khelm must not render
+	// values that lo did not merge.
+	if !readsBack(mergedFile, tree) {
+		ui.ErrorTo(stderr, "addons::render: the staged values.merged.yaml for %s is not the same as the merged values (lo read it again after the write)", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: %s: the staged values.merged.yaml does not read back", addonDir)
 	}
 	if err := setChartValueFiles(filepath.Join(tmp, "chart.yaml")); err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to set valueFiles in chart.yaml for %s", addonDir)
@@ -333,6 +346,11 @@ func scopeEnv(key, value string) (restore func()) {
 // (stageBuildDir). Each file that the staging writes is in this folder. A
 // variable, so a test can see that a refusal comes before the copy.
 var stagingTemp = os.MkdirTemp
+
+// stageWrite writes values.inline.yaml and values.merged.yaml of the copy
+// (writeStagedFile). A variable, so a test can write other bytes and see
+// that the read-back stops the render.
+var stageWrite = writeStagedFile
 
 // dryTempRoot is where a dry run keeps its copies: inside the boundary, so
 // an interrupted run leaves nothing behind once the boundary is removed.

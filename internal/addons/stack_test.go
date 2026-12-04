@@ -8,14 +8,17 @@ package addons
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kernpilot/lok8s/internal/render"
 	"github.com/kernpilot/lok8s/internal/testutil"
 	"github.com/kernpilot/lok8s/internal/yqsem"
+	"github.com/kernpilot/lok8s/kustomize/plugins/secret"
 )
 
 const stackManifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n"
@@ -174,19 +177,6 @@ func TestRenderStacksTheValuesMapOfTheChartAndRemovesItFromTheCopy(t *testing.T)
 	}
 }
 
-// lo merges a values file with the yq idiom of MergeValueFiles: each
-// document of a listed file takes part, and a later document wins. The docs
-// say that helm can read such a file in a different way; this test pins
-// what lo does.
-func TestRenderMergesEachDocumentOfAListedFile(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "addons", "app")
-	testutil.WriteFile(t, filepath.Join(dir, "listed.yaml"), "first: 1\nboth: first\n---\nsecond: 2\nboth: second\n")
-	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\nvalueFiles:\n  - listed.yaml\n")
-	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "only_own: own\n")
-	_, merged, _ := stagedFiles(t, dir, "")
-	wantMerged(t, merged, map[string]string{"first": "1", "second": "2", "both": "second", "only_own": "own"})
-}
-
 // With no chart.yaml, and with a chart.yaml whose valueFiles and values:
 // are null, the stack is the own files.
 func TestValueStackWithNothingInTheChartIsTheOwnFiles(t *testing.T) {
@@ -208,7 +198,9 @@ func TestValueStackWithNothingInTheChartIsTheOwnFiles(t *testing.T) {
 }
 
 // ValueStack refuses what lo cannot stack. The error names chart.yaml, the
-// key and the cause; the render prints it after "addons::render: ".
+// key and the cause; the render prints it after "addons::render: ". A form
+// that is not on the allow-list (yqsem.Check) is refused in each place of
+// chart.yaml, also in the values: map.
 func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 	for _, tc := range []struct{ name, chart, want string }{
 		{"valueFiles is a string", "valueFiles: listed.yaml\n",
@@ -238,19 +230,23 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 		{"values is a string", "values: text\n",
 			"CHART values: must be a map (got str)"},
 		{"chart.yaml does not parse", "valueFiles: [broken\n",
-			"failed to read CHART"},
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 		{"two documents", "kind: ChartRenderer\n---\nkind: Other\n",
-			"CHART holds more than one YAML document (lo stacks a chart.yaml with one document only)"},
+			"CHART holds more than one YAML document, which lo does not stack"},
 		{"a document start at the end", "valueFiles:\n  - listed.yaml\n---\n",
-			"CHART holds more than one YAML document (lo stacks a chart.yaml with one document only)"},
+			"CHART holds more than one YAML document, which lo does not stack"},
 		{"a merge key", "<<: {valueFiles: [listed.yaml]}\n",
-			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+			"CHART holds a merge key (<<), which lo does not stack"},
 		{"a merge key in the values map", "values:\n  <<: {a: 1}\n",
-			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+			"CHART holds a merge key (<<), which lo does not stack"},
+		{"a quoted merge key", "kind: ChartRenderer\n\"<<\": a string key\n",
+			"CHART holds a merge key (<<), which lo does not stack"},
 		{"an anchor and an alias", "valueFiles: &v [listed.yaml]\nother: *v\n",
-			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML anchor or alias, which lo does not stack"},
 		{"an anchor alone", "metadata: &m {name: app}\n",
-			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML anchor or alias, which lo does not stack"},
+		{"an anchor name with a dot, which only yq reads", "metadata: &m.x {name: app}\n",
+			"CHART holds a YAML anchor or alias, which lo does not stack"},
 		{"a line break in a path", "valueFiles:\n  - \"a\\nb\"\n",
 			"CHART valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"},
 		{"a control character after an empty element", "valueFiles:\n  - \"\"\n  - \"a\\tb\"\n",
@@ -262,44 +258,52 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 		// ! 12 as a string. The core tags and the non-specific tag ! are
 		// refused too.
 		{"a !!binary key that names values", "!!binary dmFsdWVz: {policyAuditMode: true}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"a core tag on a key", "!!str values: {a: 1}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"the non-specific tag on a key", "! values: {a: 1}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"a local tag on values", "values: !custom {x: 1}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"the non-specific tag on values", "values: ! {x: 1}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"a !!binary value", "metadata:\n  name: !!binary YXBw\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"a verbatim core tag", "values: {a: !<tag:yaml.org,2002:str> x}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"a core tag on values", "values: !!str {x: 1}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"a core tag on valueFiles", "valueFiles: !!map [listed.yaml]\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		{"a tag in a list key", "? [! a]\n: 1\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 		// A key that is not a scalar.
 		{"a list key", "? [values]\n: {a: 1}\n",
-			"CHART holds a mapping key that is not a scalar (lo stacks a chart.yaml without them)"},
+			"CHART holds a mapping key that is not a scalar, which lo does not stack"},
 		{"a map key", "values:\n  ? {a: 1}\n  : 1\n",
-			"CHART holds a mapping key that is not a scalar (lo stacks a chart.yaml without them)"},
-		// An alias as a key is an alias: chart.yaml has none.
+			"CHART holds a mapping key that is not a scalar, which lo does not stack"},
+		// An alias as a key is an alias.
 		{"an alias key", "a: &k values\n*k : {a: 1}\n",
-			"CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML anchor or alias, which lo does not stack"},
+		// A key in a block style, a plain key that YAML 1.1 reads as a bool,
+		// a document that is not a mapping.
+		{"a literal key", "? |\n  values\n: {a: 1}\n",
+			"CHART holds a mapping key that is not plain or quoted, which lo does not stack"},
+		{"a plain bool key in the values map", "values:\n  on: 1\n",
+			"CHART holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"},
+		{"a list as the document", "- values\n",
+			"CHART holds a document that is not a mapping, which lo does not stack"},
 		// A key twice: the two implementations and khelm can each read
 		// another values: map. Of the two entries, the walk reads the
 		// last one only, so a tag in the first one is not found.
 		{"values twice", "values: {a: 1}\nvalues: {a: 2}\n",
-			"CHART holds a key twice in one mapping (lo stacks a chart.yaml without them)"},
+			"CHART holds a key twice in one mapping, which lo does not stack"},
 		{"a key twice in a nested map", "metadata:\n  name: a\n  name: b\n",
-			"CHART holds a key twice in one mapping (lo stacks a chart.yaml without them)"},
+			"CHART holds a key twice in one mapping, which lo does not stack"},
 		{"a key twice with a tag in the first entry", "values: {a: ! 1}\nvalues: {a: 2}\n",
-			"CHART holds a key twice in one mapping (lo stacks a chart.yaml without them)"},
+			"CHART holds a key twice in one mapping, which lo does not stack"},
 		{"a key twice with a tag in the last entry", "values: {a: 1}\nvalues: {a: ! 2}\n",
-			"CHART holds a YAML tag (lo stacks a chart.yaml without them)"},
+			"CHART holds a YAML tag, which lo does not stack"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "addons", "app")
@@ -320,13 +324,12 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 	}
 }
 
-// A quoted "<<" is a plain string key, not a merge key: lo stacks such a
-// chart.yaml. A path with a character above the control characters (an
-// accented letter, a no-break space) is a plain path too.
-func TestValueStackTakesAQuotedMergeKeyNameAndAPlainNonASCIIPath(t *testing.T) {
+// A path with a character above the control characters (an accented
+// letter, a no-break space) is a plain path.
+func TestValueStackTakesAPlainNonASCIIPath(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "addons", "app")
 	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"),
-		"kind: ChartRenderer\n\"<<\": a string key\nvalueFiles:\n  - \"caf\\u00e9\\u00a0listed.yaml\"\n")
+		"kind: ChartRenderer\nvalueFiles:\n  - \"caf\\u00e9\\u00a0listed.yaml\"\n")
 	listed := filepath.Join(dir, "caf\u00e9\u00a0listed.yaml")
 	testutil.WriteFile(t, listed, "only_listed: listed\n")
 	layers, err := ValueStack(dir, nil)
@@ -446,19 +449,20 @@ func TestRenderRefusesAnAddonFolderThatHoldsANameOfTheCopy(t *testing.T) {
 }
 
 // StackFormError names the first values file of the stack with a form that
-// lo does not stack, and the form. The table holds the answers of the bash
-// twin, addons::_form_problem, with the pinned yq (v4.54.3): each explicit
-// tag, the core tags and ! included (a tag that YAML resolves is not one),
-// each document, a walk into a key but not into an alias, and of a key that
-// a mapping holds twice, the last entry only. An anchor, an alias and a
-// plain merge key on a value stack as before. The bats twin is
+// is not on the allow-list, and the form. The table holds the answers of
+// the bash twin, addons::_form_problem, with the pinned yq (v4.54.3): each
+// explicit tag, the core tags and ! included (a tag that YAML resolves is
+// not one), each anchor and alias, each merge key, a second document, a
+// file that does not parse, a walk into a key but not into an alias, and of
+// a key that a mapping holds twice, the last entry only. The bats twin is
 // "addons::_form_problem finds each form as yq's ... walks a values file" in
 // tests/unit/bootstrap_test.bats.
 func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 	const (
+		anchor    = yqsem.FormAnchor
 		tag       = yqsem.FormTag
 		twice     = yqsem.FormRepeatedKey
-		keyA      = yqsem.FormKeyAlias
+		merge     = yqsem.FormMergeKey
 		nonScalar = yqsem.FormComplexKey
 	)
 	for _, tc := range []struct{ name, yaml, want string }{
@@ -477,10 +481,9 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 		{"an explicit !!seq on a block sequence", "a: !!seq\n  - 1\n", tag},
 		{"an explicit !!map on the root", "!!map\na: 1\n", tag},
 		{"a verbatim core tag", "a: !<tag:yaml.org,2002:int> 1\n", tag},
-		{"a core tag after an anchor", "a: &x !!str y\n", tag},
+		{"a core tag after an anchor", "a: &x !!str y\n", anchor},
 		{"a resolved timestamp", "a: 2001-12-14\n", ""},
 		{"the non-specific tag !", "a: ! z\n", tag},
-		{"an anchor, an alias and a plain merge key", "x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n", ""},
 		{"a !!binary value", "a: !!binary eA==\n", tag},
 		{"an explicit !!timestamp", "a: !!timestamp 2001-12-14\n", tag},
 		{"a local tag on a map", "values: !custom {x: 1}\n", tag},
@@ -488,31 +491,62 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 		{"a tag on the root", "!custom\na: 1\n", tag},
 		{"a tag in a list", "- !!binary eA==\n", tag},
 		{"a tag deep in a list", "a:\n  - b: !x c\n", tag},
-		{"a tag in the second document", "a: 1\n---\nb: !!set {c}\n", tag},
-		{"a tag at the anchor of an alias", "a: &x !!binary eA==\nb: *x\n", tag},
 		{"a !!binary key", "!!binary dmFsdWVz: {policyAuditMode: true}\n", tag},
 		{"an explicit merge key", "!!merge <<: {a: 1}\n", tag},
 		{"a core tag on a quoted key", "!!str \"a\": 1\n", tag},
-		{"a tagged key that a later key repeats", "!!str a: 1\na: 2\n", twice},
+		{"a tagged key that a later key repeats", "!!str a: 1\na: 2\n", yqsem.FormKeyStyle},
 		{"a tag in an entry that a later key repeats", "a: !!binary eA==\na: 1\n", twice},
 		{"a quoted key that a later key repeats", "\"a\": !!binary eA==\na: 1\n", twice},
 		{"a tag under an entry that a later key repeats", "a: {b: !!binary eA==}\na: 1\n", twice},
 		{"a tag in the last entry of a repeated key", "a: 1\na: !!binary eA==\n", tag},
 		{"a tag in a list key", "? [!!binary eA==]\n: x\n", tag},
 		{"a key twice", "a: 1\na: 2\n", twice},
-		{"a merge key twice", "<<: {a: 1}\n<<: {b: 2}\n", twice},
-		{"a merge key and a key that it sets", "x: &x {a: 1}\ny: {<<: *x, a: 2}\n", ""},
-		{"an alias as a key", "a: &k b\n*k : 1\n", keyA},
-		{"an anchor on a key", "&a k: 1\n", keyA},
+		{"a key twice, once quoted", "\"a\": 1\na: 2\n", twice},
+		{"a key twice, once with an escape", "\"\\x41\": 1\nA: 2\n", twice},
+		// Each anchor and alias, also one that only the pinned yq reads.
+		{"an anchor, an alias and a plain merge key", "x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n", anchor},
+		{"an anchor alone", "a: &x 1\n", anchor},
+		{"an anchor deep in a list", "a:\n  - b: &x 1\n", anchor},
+		{"an anchor on the root", "&r\na: 1\n", anchor},
+		{"an anchor name with a dot", "a: &a.b 1\n", anchor},
+		{"an alias with no anchor", "a: *b\n", anchor},
+		{"a tag at the anchor of an alias", "a: &x !!binary eA==\nb: *x\n", anchor},
+		{"a merge key and a key that it sets", "x: &x {a: 1}\nz: {<<: *x, a: 2}\n", anchor},
+		{"an alias as a key", "a: &k b\n*k : 1\n", anchor},
+		{"an anchor on a key", "&a k: 1\n", anchor},
+		// Each merge key: plain, quoted, twice.
+		{"a plain merge key", "<<: {a: 1}\n", merge},
+		{"a double-quoted merge key", "\"<<\": {a: 1}\n", merge},
+		{"a single-quoted merge key", "'<<': {a: 1}\n", merge},
+		{"a merge key twice", "<<: {a: 1}\n<<: {b: 2}\n", merge},
+		// A second document, also an empty one; it comes before a tag.
+		{"a second document", "a: 1\n---\nb: 2\n", yqsem.FormDocuments},
+		{"an empty second document", "a: 1\n---\n", yqsem.FormDocuments},
+		{"a list as the second document", "a: 1\n--- []\n", yqsem.FormDocuments},
+		{"a tag in the second document", "a: 1\n---\nb: !!set {c}\n", yqsem.FormDocuments},
+		// A file that does not parse.
+		{"a list that does not end", "a: [\n", yqsem.FormUnreadable},
+		// A key that is not a scalar or not plain or quoted.
 		{"a list key", "? [a]\n: 1\n", nonScalar},
 		{"a map key", "? {a: 1}\n: 1\n", nonScalar},
+		{"a folded key", "? >\n  k\n: v\n", yqsem.FormKeyStyle},
+		// A plain key that YAML 1.1 or 1.2 reads as another type.
+		{"an int key", "replicas:\n  1: a\n", yqsem.FormPlainKey},
+		{"a bool key of YAML 1.1", "on: a\n", yqsem.FormPlainKey},
+		{"a null key", "~: a\n", yqsem.FormPlainKey},
+		{"a date key", "2001-12-14: a\n", yqsem.FormPlainKey},
+		{"quoted keys that look like other types", "\"1\": a\n'on': b\n\"~\": c\n", ""},
+		// A document that is not a mapping.
+		{"a list", "- a\n", yqsem.FormRoot},
+		{"a scalar", "text\n", yqsem.FormRoot},
+		{"null", "~\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "values.yaml")
 			testutil.WriteFile(t, path, tc.yaml)
 			want := ""
 			if tc.want != "" {
-				want = path + " holds " + tc.want + " (lo stacks a values file without them)"
+				want = path + " holds " + tc.want + ", which lo does not stack"
 			}
 			err := StackFormError([]ValueLayer{{Values: nil}, {File: path}})
 			if got := errText(err); got != want {
@@ -531,17 +565,16 @@ func errText(err error) string {
 }
 
 // When lo stacks, a values file of the stack (a listed file or an own file)
-// or the inline values with a form that lo does not stack stop the render,
-// and so do the chart.yaml forms that lo refuses. Each refusal comes before
-// the first temp folder and the first write. The test watches the whole
-// staging parent folder (TMPDIR of a real run, the TMPDIR of the boundary
-// of a dry run), not only stagingTemp: the folder is read-only during the
-// render, so a write in it, also a write that lo removes before it
-// returns, fails the render with another error than the refusal. The
-// folder is empty after the refusal (this holds also for root, which can
-// write into a read-only folder). The bats twin is "addons::render refuses
-// a form that lo does not stack, before any mktemp or write" in
-// tests/unit/bootstrap_test.bats.
+// or the inline values with a form that is not on the allow-list stop the
+// render, and so do the chart.yaml forms that lo refuses. Each refusal comes
+// before the first temp folder and the first write. The test watches the
+// whole staging parent folder (TMPDIR of a real run, the TMPDIR of the
+// boundary of a dry run) with its stamp (folderStamp): the modification
+// time and the ctime in nanoseconds, and the inode of each entry. A file
+// that lo writes and removes again before it returns changes the stamp,
+// also for root. The stagingTemp spy is a second check. The bats twin is
+// "addons::render refuses a form that lo does not stack, before any mktemp
+// or write" in tests/unit/bootstrap_test.bats.
 func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 	orig := stagingTemp
 	t.Cleanup(func() { stagingTemp = orig })
@@ -550,6 +583,7 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 		made = append(made, pattern)
 		return "", errors.New("the test makes no copy")
 	}
+	const which = ", which lo does not stack"
 	tag := yqsem.FormTag
 	for _, tc := range []struct {
 		name, chart, inline, want string
@@ -558,50 +592,92 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 	}{
 		{name: "a !!binary value in values.yaml",
 			files: map[string]string{"values.yaml": "a: !!binary eA==\n"},
-			want:  "DIR/values.yaml holds " + tag + " (lo stacks a values file without them)"},
+			want:  "DIR/values.yaml holds " + tag + which},
 		{name: "a !!binary value in values.yaml, dry run", dry: true,
 			files: map[string]string{"values.yaml": "a: !!binary eA==\n"},
-			want:  "DIR/values.yaml holds " + tag + " (lo stacks a values file without them)"},
+			want:  "DIR/values.yaml holds " + tag + which},
 		{name: "the non-specific tag in values.yaml",
 			files: map[string]string{"values.yaml": "a: ! 12\n"},
-			want:  "DIR/values.yaml holds " + tag + " (lo stacks a values file without them)"},
+			want:  "DIR/values.yaml holds " + tag + which},
 		{name: "a core tag in values.yaml",
 			files: map[string]string{"values.yaml": "a: !!str 12\n"},
-			want:  "DIR/values.yaml holds " + tag + " (lo stacks a values file without them)"},
+			want:  "DIR/values.yaml holds " + tag + which},
 		{name: "a tagged key in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
-			files: map[string]string{"listed.yaml": "!!str a: 1\n", "values.yaml": "b: 1\n"},
-			want:  "DIR/listed.yaml holds " + tag + " (lo stacks a values file without them)"},
+			files: map[string]string{"listed.yaml": "!!int 1: a\n", "values.yaml": "b: 1\n"},
+			want:  "DIR/listed.yaml holds " + tag + which},
 		{name: "a tag in the driver file", files: map[string]string{"values.yaml": "a: 1\n", "values.lo.yaml": "a: !x 1\n"},
-			want: "DIR/values.lo.yaml holds " + tag + " (lo stacks a values file without them)"},
-		// A tagged key and the same key without the tag in a later layer:
-		// Go matched them by their text and kept the tagged key, bash kept
-		// the later one. lo refuses the tagged key.
+			want: "DIR/values.lo.yaml holds " + tag + which},
 		{name: "a !!binary key and the same text in a later layer",
 			files: map[string]string{"values.yaml": "!!binary eA==: base\n", "values.lo.yaml": "eA==: layer\n"},
-			want:  "DIR/values.yaml holds " + tag + " (lo stacks a values file without them)"},
+			want:  "DIR/values.yaml holds " + tag + which},
+		// Each anchor and alias, also the anchor name that only yq reads,
+		// and a merge that removes an anchor that an alias needs.
+		{name: "an anchor, an alias and a merge key in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
+			files: map[string]string{"listed.yaml": "x-labels: &labels\n  tier: base\npool:\n  <<: *labels\n", "values.yaml": "b: 1\n"},
+			want:  "DIR/listed.yaml holds " + yqsem.FormAnchor + which},
+		{name: "an anchor name with a dot in values.yaml", files: map[string]string{"values.yaml": "a: &a.b 1\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormAnchor + which},
+		{name: "an alias that a later layer removes the anchor of",
+			files: map[string]string{"values.yaml": "a: &x {k: 1}\n", "values.lo.yaml": "a: 2\nb: *x\n"},
+			want:  "DIR/values.yaml holds " + yqsem.FormAnchor + which},
+		{name: "an alias with no anchor in values.yaml", files: map[string]string{"values.yaml": "a: *b\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormAnchor + which},
+		// Each merge key, plain or quoted.
+		{name: "a merge key in values.yaml", files: map[string]string{"values.yaml": "<<: {a: 1}\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormMergeKey + which},
+		{name: "a quoted merge key in values.yaml", files: map[string]string{"values.yaml": "\"<<\": {a: 1}\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormMergeKey + which},
+		// A plain key that YAML 1.1 or 1.2 reads as another type.
+		{name: "an int key in values.yaml", files: map[string]string{"values.yaml": "a:\n  1: x\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormPlainKey + which},
+		{name: "a bool key of YAML 1.1 in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
+			files: map[string]string{"listed.yaml": "yes: 1\n", "values.yaml": "b: 1\n"},
+			want:  "DIR/listed.yaml holds " + yqsem.FormPlainKey + which},
 		// A key twice: Go's merge and yq's merge can keep another entry.
-		{name: "a key twice in values.yaml", files: map[string]string{"values.yaml": "a: {x: 1}\na: {y: 2}\n"},
-			want: "DIR/values.yaml holds " + yqsem.FormRepeatedKey + " (lo stacks a values file without them)"},
-		{name: "a merge key twice in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
-			files: map[string]string{"listed.yaml": "<<: {a: 1}\n<<: {b: 2}\n", "values.yaml": "b: 1\n"},
-			want:  "DIR/listed.yaml holds " + yqsem.FormRepeatedKey + " (lo stacks a values file without them)"},
+		{name: "a key twice in values.yaml", files: map[string]string{"values.yaml": "a: {x: 1}\na: {z: 2}\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormRepeatedKey + which},
+		{name: "a key twice, once quoted, in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
+			files: map[string]string{"listed.yaml": "\"a\": 1\na: 2\n", "values.yaml": "b: 1\n"},
+			want:  "DIR/listed.yaml holds " + yqsem.FormRepeatedKey + which},
 		{name: "a list key in values.yaml", files: map[string]string{"values.yaml": "? [a]\n: 1\n"},
-			want: "DIR/values.yaml holds " + yqsem.FormComplexKey + " (lo stacks a values file without them)"},
-		{name: "an alias as a key in values.yaml", files: map[string]string{"values.yaml": "a: &k b\n*k : 1\n"},
-			want: "DIR/values.yaml holds " + yqsem.FormKeyAlias + " (lo stacks a values file without them)"},
+			want: "DIR/values.yaml holds " + yqsem.FormComplexKey + which},
+		// A second document, also an empty one, and a file that does not
+		// parse.
+		{name: "two documents in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
+			files: map[string]string{"listed.yaml": "first: 1\n---\nsecond: 2\n", "values.yaml": "b: 1\n"},
+			want:  "DIR/listed.yaml holds " + yqsem.FormDocuments + which},
+		{name: "an empty second document in values.yaml", files: map[string]string{"values.yaml": "a: 1\n---\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormDocuments + which},
+		{name: "a list as the second document in values.yaml", files: map[string]string{"values.yaml": "a: 1\n--- []\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormDocuments + which},
+		{name: "values.yaml that does not parse", files: map[string]string{"values.yaml": "a: [\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
+		{name: "a list as values.yaml", files: map[string]string{"values.yaml": "- a\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormRoot + which},
+		// The inline values.
 		{name: "a tag in the inline values", inline: "a: !!binary eA==",
-			want: "the inline values for DIR hold " + tag + " (lo stacks values without them)"},
+			want: "the inline values for DIR hold " + tag + which},
 		{name: "a key twice in the inline values", inline: "a: 1\na: 2",
-			want: "the inline values for DIR hold " + yqsem.FormRepeatedKey + " (lo stacks values without them)"},
+			want: "the inline values for DIR hold " + yqsem.FormRepeatedKey + which},
+		{name: "an anchor in the inline values", inline: "a: &x 1\nb: *x",
+			want: "the inline values for DIR hold " + yqsem.FormAnchor + which},
+		{name: "inline values that do not parse", inline: "a: [",
+			want: "the inline values for DIR hold " + yqsem.FormUnreadable + which},
+		{name: "a plain bool key in the inline values", inline: "off: 1",
+			want: "the inline values for DIR hold " + yqsem.FormPlainKey + which},
+		// chart.yaml.
 		{name: "a !!binary key in chart.yaml", chart: "!!binary dmFsdWVz: {a: 1}\n",
 			files: map[string]string{"values.yaml": "a: 1\n"},
-			want:  "CHART holds " + tag + " (lo stacks a chart.yaml without them)"},
+			want:  "CHART holds " + tag + which},
 		{name: "a key twice in chart.yaml", chart: "values: {a: 1}\nvalues: {a: 2}\n",
 			files: map[string]string{"values.yaml": "a: 1\n"},
-			want:  "CHART holds a key twice in one mapping (lo stacks a chart.yaml without them)"},
+			want:  "CHART holds a key twice in one mapping" + which},
 		{name: "an anchor in chart.yaml", chart: "metadata: &m {name: app}\n",
 			files: map[string]string{"values.yaml": "a: 1\n"},
-			want:  "CHART holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)"},
+			want:  "CHART holds a YAML anchor or alias" + which},
+		{name: "a merge key in the values map of chart.yaml", chart: "values:\n  <<: {a: 1}\n",
+			files: map[string]string{"values.yaml": "a: 1\n"},
+			want:  "CHART holds a merge key (<<)" + which},
 		{name: "a listed file that is not there", chart: "valueFiles:\n  - missing.yaml\n",
 			files: map[string]string{"values.yaml": "a: 1\n"},
 			want:  "CHART valueFiles: file not found: DIR/missing.yaml"},
@@ -617,15 +693,18 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 				testutil.WriteFile(t, filepath.Join(dir, name), content)
 			}
 			paths := testPaths(t)
-			staging := readOnlyStaging(t)
+			staging := agedFolder(t)
 			var b *DryRunBoundary
 			if tc.dry {
 				b = &DryRunBoundary{Tmp: staging}
 			} else {
 				t.Setenv("TMPDIR", staging)
 			}
+			before := folderStamp(t, staging)
 			var errBuf strings.Builder
-			_, _, err := stageBuildDir(paths, &errBuf, dir, "lo", "", tc.inline, b)
+			_, cleanup, err := stageBuildDir(paths, &errBuf, dir, "lo", "", tc.inline, b)
+			after := folderStamp(t, staging)
+			cleanup()
 			if err == nil {
 				t.Fatalf("stageBuildDir: no error, want %q", tc.want)
 			}
@@ -633,67 +712,136 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 			if !strings.Contains(errBuf.String(), want) {
 				t.Errorf("stderr = %q, want it to hold %q", errBuf.String(), want)
 			}
+			if before != after {
+				t.Errorf("the render wrote in the staging parent folder before the refusal:\nbefore %s\nafter  %s", before, after)
+			}
 			if len(made) != 0 {
 				t.Errorf("the render made the folder of the copy (%v) before the refusal", made)
 			}
-			if entries, err := os.ReadDir(staging); err != nil || len(entries) != 0 {
-				t.Errorf("the staging parent folder holds %d entries after the refusal (%v)", len(entries), err)
-			}
 		})
 	}
-	// The same through Render: kustomize does not run.
+	// The same through Render: kustomize does not run. The no-mint check of
+	// Render makes its own temp folder in TMPDIR when the switch is on, so
+	// the test turns it off.
+	t.Setenv(secret.NoMintEnv, "")
 	made = nil
 	dir := filepath.Join(t.TempDir(), "addons", "app")
 	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\n")
 	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "a: !!binary eA==\n")
 	f := newFakeKustomize(t, stackManifest)
 	paths := testPaths(t)
-	staging := readOnlyStaging(t)
+	staging := agedFolder(t)
 	t.Setenv("TMPDIR", staging)
+	before := folderStamp(t, staging)
 	var errBuf strings.Builder
 	if _, err := Render(t.Context(), paths, f, &errBuf, dir, "lo", "", "", nil); err == nil {
 		t.Fatalf("Render: no error for a !!binary value in values.yaml")
 	}
+	if after := folderStamp(t, staging); before != after {
+		t.Errorf("Render wrote in the staging parent folder before the refusal:\nbefore %s\nafter  %s", before, after)
+	}
 	if len(f.calls) != 0 || len(made) != 0 {
 		t.Errorf("kustomize ran %d time(s), the copy was made %d time(s), after the refusal", len(f.calls), len(made))
 	}
-	if entries, err := os.ReadDir(staging); err != nil || len(entries) != 0 {
-		t.Errorf("the staging parent folder holds %d entries after the refusal (%v)", len(entries), err)
+}
+
+// The stamp of a folder sees a file that lo makes and removes again: the
+// check of the test above does not pass such a write.
+func TestFolderStampSeesAWriteThatIsRemovedAgain(t *testing.T) {
+	dir := agedFolder(t)
+	before := folderStamp(t, dir)
+	f := filepath.Join(dir, "lok8s-addon-x")
+	if err := os.WriteFile(f, []byte("a: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f); err != nil {
+		t.Fatal(err)
+	}
+	if after := folderStamp(t, dir); before == after {
+		t.Errorf("the stamp did not change after a write and a remove: %s", after)
 	}
 }
 
-// readOnlyStaging returns a new empty folder that is read-only until the
-// test ends: a staging parent folder in which a write fails. Call it after
+// agedFolder returns a new empty folder with a modification time in 2000.
+// A write in it moves the modification time to now, also when the clock of
+// the kernel has not ticked since the test read the stamp. Call it after
 // each t.TempDir of the test that comes before a TMPDIR change, because
 // t.TempDir makes its folder in TMPDIR.
-func readOnlyStaging(t *testing.T) string {
+func agedFolder(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o500); err != nil {
+	old := time.Unix(946684800, 0)
+	if err := os.Chtimes(dir, old, old); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	return dir
 }
 
-// An anchor, an alias and a plain merge key (<<) in a values file stack as
-// before: the platform repo has such a values file. The merged file keeps
-// them, and Helm resolves the merge key there. The bats twin is
-// "addons::render stacks an anchor, an alias and a plain merge key of a
-// values file" in tests/unit/bootstrap_test.bats.
-func TestRenderStacksAnAnchorAnAliasAndAPlainMergeKeyOfAValuesFile(t *testing.T) {
+// After the write of values.merged.yaml, lo reads the file again and
+// compares it with the merged tree (readsBack). Values that YAML can write
+// in more than one way (.nan, a date, a quoted "on", a quoted number, a
+// block scalar that keeps its line ends) read back, so the render goes on.
+// A staged file that is not the same (here, the quotes of the string "1"
+// are gone, so the value is the number 1) stops the render, names the addon
+// folder, and the copy is removed: kustomize does not run. The bats twin is "addons::render reads
+// the staged values.merged.yaml back" in tests/unit/bootstrap_test.bats.
+func TestRenderReadsBackTheStagedValues(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "addons", "app")
-	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\nvalueFiles:\n  - listed.yaml\n")
-	testutil.WriteFile(t, filepath.Join(dir, "listed.yaml"),
-		"x-labels: &labels\n  tier: base\npool:\n  name: p\n  <<: *labels\ns: \"1\"\n")
-	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "pool:\n  replicas: 1\n")
-	_, merged, _ := stagedFiles(t, dir, "inline: \"3\"")
-	wantMerged(t, merged, map[string]string{
-		"pool.name": "p", "pool.tier": "base", "pool.replicas": "1", "s": "1", "inline": "3",
-	})
-	for _, kept := range []string{"&labels", "<<: *labels"} {
-		if !strings.Contains(merged, kept) {
-			t.Errorf("the merged values lost %q\n%s", kept, merged)
+	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\n")
+	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"),
+		"n: .nan\nd: 2001-12-14\ns: \"on\"\nq: \"1\"\nb: |+\n  x\n\nl: [1, \"2\", {c: ~}]\n")
+	_, merged, _ := stagedFiles(t, dir, "i: 3")
+	wantMerged(t, merged, map[string]string{"s": "on", "q": "1", "i": "3", "b": "x\n\n"})
+
+	orig := stageWrite
+	t.Cleanup(func() { stageWrite = orig })
+	var staged string
+	stageWrite = func(path string, data []byte) error {
+		if filepath.Base(path) == "values.merged.yaml" {
+			staged = filepath.Dir(path)
+			data = []byte(strings.Replace(string(data), "q: \"1\"", "q: 1", 1))
+		}
+		return writeStagedFile(path, data)
+	}
+	f := newFakeKustomize(t, stackManifest)
+	var errBuf strings.Builder
+	if _, err := Render(t.Context(), testPaths(t), f, &errBuf, dir, "lo", "", "i: 3", nil); err == nil {
+		t.Fatalf("Render: no error for a staged file that does not read back")
+	}
+	want := "addons::render: the staged values.merged.yaml for " + dir +
+		" is not the same as the merged values (lo read it again after the write)"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Errorf("stderr = %q, want it to hold %q", errBuf.String(), want)
+	}
+	if staged == "" {
+		t.Fatal("the render wrote no values.merged.yaml")
+	}
+	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the copy %s is still there after the refusal (%v)", staged, err)
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("kustomize ran %d time(s) after the refusal", len(f.calls))
+	}
+}
+
+// sameValue finds a NaN the same as a NaN, and finds values of another
+// type or another length different.
+func TestSameValue(t *testing.T) {
+	nan := math.NaN()
+	for _, tc := range []struct {
+		a, b any
+		want bool
+	}{
+		{map[string]any{"n": nan}, map[string]any{"n": nan}, true},
+		{[]any{1, "2", nil}, []any{1, "2", nil}, true},
+		{map[string]any{"a": 1}, map[string]any{"a": "1"}, false},
+		{map[string]any{"a": 1}, map[string]any{"a": 1, "b": 2}, false},
+		{[]any{nan}, []any{1.0}, false},
+		{map[any]any{1: "a"}, map[any]any{1: "a"}, true},
+		{"on", true, false},
+	} {
+		if got := sameValue(tc.a, tc.b); got != tc.want {
+			t.Errorf("sameValue(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
 	}
 }

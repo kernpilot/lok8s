@@ -951,10 +951,33 @@ addons::_with_env() {
 # and the tag of the new one; the step then sets the tag of each scalar
 # that kept it back. A custom tag (one without !!) stays as yq handles it.
 addons::_merge_values() {
-  yq eval-all '. as $item ireduce ({};
+  yq eval-all "${_ADDONS_MERGE}" "$@"
+}
+
+# The yq merge of addons::_merge_values.
+_ADDONS_MERGE='. as $item ireduce ({};
     ((.. | select(kind == "scalar" and style != "" and (tag | test("^!!")))) tag |= "!!lok8s-kept-" + tag)
     | . * $item
-    | ((.. | select(kind == "scalar" and (tag | test("^!!lok8s-kept-")))) tag |= (tag | sub("^!!lok8s-kept-", ""))))' "$@"
+    | ((.. | select(kind == "scalar" and (tag | test("^!!lok8s-kept-")))) tag |= (tag | sub("^!!lok8s-kept-", ""))))'
+
+# The canonical form of a tree for addons::_reads_back: each scalar becomes
+# the string "<tag> <value>", so JSON can hold each scalar (.nan too) and two
+# scalars of another tag are not the same.
+_ADDONS_CANON='(.. | select(kind == "scalar")) |= (tag + " " + tostring)'
+
+# addons::_reads_back <staged_file> <file>...
+# Returns 0 when yq reads the staged file as the same tree as the merge of
+# the files (addons::_merge_values), or 1 (the Go twin: readsBack). The
+# merge runs again, and yq gives the canonical form of the merged tree
+# without a YAML print between; the staged file gets the same canonical
+# form. Both are JSON, and the two texts must be the same. The check writes
+# no file.
+addons::_reads_back() {
+  local _staged="${1}" _got _want
+  shift
+  _got="$(yq -o=json -I=0 "${_ADDONS_CANON}" "${_staged}" 2>/dev/null)" || return 1
+  _want="$(yq eval-all -o=json -I=0 "(${_ADDONS_MERGE}) | ${_ADDONS_CANON}" "$@" 2>/dev/null)" || return 1
+  [[ "${_got}" == "${_want}" ]]
 }
 
 # addons::_staged_name_in_use <addon_dir> [inline]
@@ -990,52 +1013,110 @@ addons::_own_value_files() {
   return 0
 }
 
-# addons::_form_problem <file> [strict] [root]
-# Prints the first form of the YAML file that lo does not stack and returns
-# 0, or returns 1 when the file holds none, or when yq cannot read the file
-# (the merge reports such a file). The Go twin is yqsem.Forms.Problem, or
-# yqsem.Forms.StrictProblem when strict is not empty. The forms, in this
-# order, each with its text:
-#   - with strict only: a YAML anchor, an alias or a merge key (<<) on any
-#     node ("a YAML anchor, alias or merge key"). A values file can hold
-#     them, a chart.yaml cannot;
-#   - an explicit YAML tag on a key or a value, the core tags (!!str) and
-#     the non-specific tag (!) included ("a YAML tag"). yq gives such a
-#     node the tag "!", or the style "tagged", or "<unknown>" when the node
-#     has a quote, block or flow style too. A tag that YAML resolves is not
-#     one: a plain 1 is !!int, a plain << is !!merge;
-#   - an alias used as a key, or an anchor on a key ("an alias or an anchor
-#     on a mapping key");
-#   - a key that is not a scalar, ? [a] or ? {a: 1}, or an alias ("a mapping
-#     key that is not a scalar");
+# addons::_form_problem <file> [root]
+# Prints the first form of the YAML file that is not on the allow-list of
+# the values that lo stacks and returns 0, or returns 1 when the file holds
+# none (the Go twin: yqsem.Check, and yqsem.BootstrapProblem for the root
+# .spec.bootstrap). Three readers read a values file: yq (bash), yaml.v3
+# (Go) and the yaml.v2 of Helm. A file may hold only the forms on which the
+# three agree: one document, mappings, sequences and scalars, and keys that
+# are plain or quoted scalars that each reader reads as the same string.
+# The forms, in this order, each with its text:
+#   - an anchor (&a) or an alias (*a) on any node, a key or a value ("a YAML
+#     anchor or alias"). A file that yq cannot read because of an anchor or
+#     an alias gets this text too: yaml.v3 does not read an anchor name with
+#     a dot in it (&a.b), and the pinned yq does;
+#   - a file that yq cannot read ("YAML that lo cannot read");
+#   - more than one document, also an empty one (`---` at the end) ("more
+#     than one YAML document");
+#   - an explicit tag on a key or a value, the core tags (!!str) and the
+#     non-specific tag (!) included ("a YAML tag"). yq gives such a node the
+#     tag "!", or the style "tagged", or "<unknown>" when the node has a
+#     quote, block or flow style too. A tag that YAML resolves is not one: a
+#     plain 1 is !!int, a plain << is !!merge;
+#   - a key with the text <<, plain or quoted ("a merge key (<<)");
+#   - a key that is not a scalar, ? [a] or ? {a: 1} ("a mapping key that is
+#     not a scalar");
+#   - a scalar key that is not plain, single-quoted or double-quoted, such
+#     as a literal block ("a mapping key that is not plain or quoted");
+#   - a plain key that YAML 1.1 or YAML 1.2 reads as a number, a bool, a
+#     null or a date ("a plain mapping key that YAML can read as a number, a
+#     bool, a null or a date"). The two patterns are the patterns of
+#     yqsem.PlainKeyPattern and yqsem.PlainNumberPattern; the second one
+#     looks at a key that starts with a digit, a sign or a dot, without its
+#     underscores;
 #   - two scalar keys of the same text in one mapping ("a key twice in one
-#     mapping").
-# Helm reads such a file in another way than lo's merge and lo audit: it
-# decodes a !!binary value, it reads ! 12 as a string, and it keeps the
-# last of two equal keys. The walk is yq's `...` from root (default: each
-# document): it looks at each key and each value, also inside a key, and
-# it does not follow an alias. Of the entries of a mapping whose keys have
-# the same text, it walks the last one only. The key forms look at each
-# key of each mapping that the walk reaches (yq's `keys`).
+#     mapping");
+#   - a document that is not a mapping and not null ("a document that is
+#     not a mapping").
+# The walk is yq's `...` from root (default: each document): it looks at
+# each key and each value, also inside a key, and it does not follow an
+# alias. Of the entries of a mapping whose keys have the same text, it
+# walks the last one only. The key forms look at each key of each mapping
+# that the walk reaches (yq's `keys`). With root (a yq path such as
+# .spec.bootstrap), the check does not count the documents and does not
+# look at the type of a document, and a file that yq cannot read returns 1:
+# the caller reads that file. The check writes no file.
 addons::_form_problem() {
-  local _n _q='([ROOT | ... | select(tag == "!" or (style | test("^(double|single|literal|folded|flow)?$") | not))] | length),
-    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "alias" or anchor != "")] | length),
+  local _q _out _l
+  local -a _n=()
+  _q='([.] | length),
+    ([ROOT | ... | select(kind == "alias" or anchor != "")] | length),
+    ([ROOT | ... | select(tag == "!" or (style | test("^(double|single|literal|folded|flow)?$") | not))] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and (. | tostring) == "<<")] | length),
     ([ROOT | ... | select(kind == "map") | keys[] | select(kind != "scalar")] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and (style | test("^(double|single)?$") | not))] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and style == "") | (. | tostring)
+      | select(test("^$|^(?i:~|null|y|yes|n|no|true|false|on|off|[-+]?[.](inf|nan))$|^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt[:blank:]]|$)")
+        or (test("^[-+0-9.]") and (sub("_"; "") | test("^[-+]?(0[bB][01]+|0[oO][0-7]+|0[xX][0-9a-fA-F]+|[0-9]+([.][0-9]*)?([eE][-+]?[0-9]+)?|[.][0-9]+([eE][-+]?[0-9]+)?)$"))))] | length),
     ([ROOT | ... | select(kind == "map") | select(([keys[] | select(kind == "scalar")] | length) != ([keys[] | select(kind == "scalar")] | unique | length))] | length),
-    ([ROOT | ... | select(kind == "alias" or anchor != "" or tag == "!!merge")] | length)'
-  _q="${_q//ROOT/"${3:-.}"}"
-  _n="$(yq ea "${_q}" "${1}" 2>/dev/null)" || return 1
-  [[ "${_n}" =~ ^([0-9]+)$'\n'([0-9]+)$'\n'([0-9]+)$'\n'([0-9]+)$'\n'([0-9]+)$ ]] || return 1
-  if [[ -n "${2:-}" && "${BASH_REMATCH[5]}" != 0 ]]; then
-    printf '%s\n' "a YAML anchor, alias or merge key"
-  elif [[ "${BASH_REMATCH[1]}" != 0 ]]; then
+    ([select(kind != "map" and tag != "!!null")] | length)'
+  _q="${_q//ROOT/"${2:-.}"}"
+  # One run of yq, with its errors in the output: the file can be a pipe
+  # (the inline values), which a second run cannot read again. On a
+  # success, the output is the nine counts, and yq can add a warning line,
+  # which is not a count.
+  if ! _out="$(yq ea "${_q}" "${1}" 2>&1)"; then
+    [[ -z "${2:-}" ]] || return 1
+    # The error text names the file: the check looks at the rest only.
+    _out="${_out//"${1}"/}"
+    if [[ "${_out}" == *"did not find expected alphabetic or numeric character"* \
+       || "${_out}" == *"unknown anchor '"*"' referenced"* ]]; then
+      printf '%s\n' "a YAML anchor or alias"
+    else
+      printf '%s\n' "YAML that lo cannot read"
+    fi
+    return 0
+  fi
+  while IFS= read -r _l; do
+    [[ ! "${_l}" =~ ^[0-9]+$ ]] || _n+=("${_l}")
+  done <<<"${_out}"
+  if (( ${#_n[@]} != 9 )); then
+    [[ -z "${2:-}" ]] || return 1
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
+  if [[ -n "${2:-}" ]]; then
+    _n[0]=1 _n[8]=0
+  fi
+  if (( _n[1] != 0 )); then
+    printf '%s\n' "a YAML anchor or alias"
+  elif (( _n[0] > 1 )); then
+    printf '%s\n' "more than one YAML document"
+  elif (( _n[2] != 0 )); then
     printf '%s\n' "a YAML tag"
-  elif [[ "${BASH_REMATCH[2]}" != 0 ]]; then
-    printf '%s\n' "an alias or an anchor on a mapping key"
-  elif [[ "${BASH_REMATCH[3]}" != 0 ]]; then
+  elif (( _n[3] != 0 )); then
+    printf '%s\n' "a merge key (<<)"
+  elif (( _n[4] != 0 )); then
     printf '%s\n' "a mapping key that is not a scalar"
-  elif [[ "${BASH_REMATCH[4]}" != 0 ]]; then
+  elif (( _n[5] != 0 )); then
+    printf '%s\n' "a mapping key that is not plain or quoted"
+  elif (( _n[6] != 0 )); then
+    printf '%s\n' "a plain mapping key that YAML can read as a number, a bool, a null or a date"
+  elif (( _n[7] != 0 )); then
     printf '%s\n' "a key twice in one mapping"
+  elif (( _n[8] != 0 )); then
+    printf '%s\n' "a document that is not a mapping"
   else
     return 1
   fi
@@ -1058,21 +1139,16 @@ addons::_form_problem() {
 #      check is for the same file (-ef), so another spelling of the path or a
 #      link to the file counts too.
 # With no chart.yaml, the stack is the own files. Prints the error and
-# returns 1 when chart.yaml holds what lo cannot stack: more than one YAML
-# document, a YAML anchor, alias or merge key (<<) anywhere in the document,
-# a YAML tag, an alias or an anchor on a key, a key that is not a scalar, a
-# key twice in one mapping (addons::_form_problem with strict), a
-# valueFiles that is not a list, an element that is not a string, that
-# holds a control character or that is empty, a URL (<scheme>://; a path
-# with a colon and no :// in it is a plain path), a file that is not there
-# or that is not a regular file, a values: that is not a map. lo does not
-# model what khelm makes of a second document, of a merge key or of a tag:
-# it refuses them. With a key twice, the two implementations of lo and
-# khelm can each read another values: or valueFiles: key. The loop below
-# reads one line for each element, so a line break in a path would make two
-# paths: lo refuses each control character first. The values files of the
-# stack are not checked here: addons::render checks them after this
-# function.
+# returns 1 when chart.yaml holds what lo cannot stack: a form that is not
+# on the allow-list (addons::_form_problem, also for the values: map in
+# chart.yaml), a valueFiles that is not a list, an element that is not a
+# string, that holds a control character or that is empty, a URL
+# (<scheme>://; a path with a colon and no :// in it is a plain path), a
+# file that is not there or that is not a regular file, a values: that is
+# not a map. The loop below reads one line for each element, so a line
+# break in a path would make two paths: lo refuses each control character
+# first. The values files of the stack are not checked here: addons::render
+# checks them after this function.
 addons::_value_stack() {
   local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen _n
   shift 2
@@ -1082,18 +1158,8 @@ addons::_value_stack() {
     _ADDONS_STACK=("$@")
     return 0
   fi
-  # yq counts an empty file as one document, Go as none: both are "not more
-  # than one" (yqsem.LoadDocs).
-  if ! _n="$(yq eval-all '[.] | length' "${_chart}" 2>/dev/null)"; then
-    error "addons::render: failed to read ${_chart}"
-    return 1
-  fi
-  if [[ "${_n}" != 0 && "${_n}" != 1 ]]; then
-    error "addons::render: ${_chart} holds more than one YAML document (lo stacks a chart.yaml with one document only)"
-    return 1
-  fi
-  if _bad="$(addons::_form_problem "${_chart}" strict)"; then
-    error "addons::render: ${_chart} holds ${_bad} (lo stacks a chart.yaml without them)"
+  if _bad="$(addons::_form_problem "${_chart}")"; then
+    error "addons::render: ${_chart} holds ${_bad}, which lo does not stack"
     return 1
   fi
   if ! _tag="$(yq -r '.valueFiles | tag' "${_chart}" 2>/dev/null)"; then
@@ -1239,21 +1305,20 @@ addons::render() {
         return 1
       fi
       # A values file of the stack, or the inline values, with a form that
-      # lo does not stack (addons::_form_problem: a YAML tag, an alias or an
-      # anchor on a key, a key that is not a scalar, a key twice in one
-      # mapping) stops the render too (the Go twin: StackFormError, then
-      # inlineFormError). Each check comes before the first mktemp and the
-      # first write, so a refusal writes no file at any time.
+      # is not on the allow-list (addons::_form_problem), also a file that
+      # yq cannot read, stops the render too (the Go twin: StackFormError,
+      # then inlineFormError). Each check comes before the first mktemp and
+      # the first write, so a refusal writes no file at any time.
       local _sf _tp
       for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
         [[ -n "${_sf}" ]] || continue
         if _tp="$(addons::_form_problem "${_sf}")"; then
-          error "addons::render: ${_sf} holds ${_tp} (lo stacks a values file without them)"
+          error "addons::render: ${_sf} holds ${_tp}, which lo does not stack"
           return 1
         fi
       done
       if [[ -n "${inline_values}" ]] && _tp="$(addons::_form_problem <(printf '%s\n' "${inline_values}"))"; then
-        error "addons::render: the inline values for ${addon_dir} hold ${_tp} (lo stacks values without them)"
+        error "addons::render: the inline values for ${addon_dir} hold ${_tp}, which lo does not stack"
         return 1
       fi
       # Copy to a mktemp build dir. A dry run copies the same way: khelm's
@@ -1296,6 +1361,14 @@ addons::render() {
       if ! _staged="$(addons::_merge_values "${value_files[@]}" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/values.merged.yaml"; then
         error "addons::render: failed to merge values for ${addon_dir}"
+        rm -rf "${build_dir}" ${_chart_values:+"${_chart_values}"}; return 1
+      fi
+      # lo reads the staged file again and compares it with the merged tree
+      # (addons::_reads_back; the Go twin: readsBack). A difference stops
+      # the render, and the copy is removed: khelm must not render values
+      # that lo did not merge.
+      if ! addons::_reads_back "${build_dir}/values.merged.yaml" "${value_files[@]}"; then
+        error "addons::render: the staged values.merged.yaml for ${addon_dir} is not the same as the merged values (lo read it again after the write)"
         rm -rf "${build_dir}" ${_chart_values:+"${_chart_values}"}; return 1
       fi
       [[ -z "${_chart_values}" ]] || rm -f "${_chart_values}"

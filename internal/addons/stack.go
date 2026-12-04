@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -91,36 +93,29 @@ var controlChar = regexp.MustCompile(`[\x00-\x1f\x7f-\x9f]`)
 //     a link to the file counts too.
 //
 // With no chart.yaml, the stack is own. The error names chart.yaml and what
-// lo cannot stack: more than one YAML document, a YAML anchor, alias or
-// merge key (<<) anywhere in the document, a YAML tag, an alias or an
-// anchor on a key, a key that is not a scalar, a key twice in one mapping
-// (yqsem.Forms.StrictProblem), a valueFiles that is not a list, an element
-// that is not a string, that holds a control character or that is empty, a
-// URL, a file that is not there or that is not a regular file, a values:
-// that is not a map. lo does not model what khelm makes of a second
-// document, of a merge key or of a tag: it refuses them. With a key twice,
-// the two implementations of lo and khelm can each read another values: or
-// valueFiles: key. The render prints the error after "addons::render: ".
-// The values files of the stack are not checked here: StackFormError does
-// that.
+// lo cannot stack: a form that is not on the allow-list (yqsem.Check, also
+// for the values: map in chart.yaml: FormError), a valueFiles that is not a
+// list, an element that is not a string, that holds a control character or
+// that is empty, a URL, a file that is not there or that is not a regular
+// file, a values: that is not a map. The render prints the error after
+// "addons::render: ". The values files of the stack are not checked here:
+// StackFormError does that.
 func ValueStack(addonDir string, own []string) ([]ValueLayer, error) {
 	chart := addonDir + "/chart.yaml"
 	raw, err := os.ReadFile(chart)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fileLayers(own), nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to read %s", chart)
+	p := yqsem.FormUnreadable
+	if err == nil {
+		p = yqsem.Check(raw)
+	}
+	if p != "" {
+		return nil, FormError(chart, p)
 	}
 	docs, err := yqsem.ParseDocs(raw)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read %s", chart)
-	}
-	if len(docs) > 1 {
-		return nil, fmt.Errorf("%s holds more than one YAML document (lo stacks a chart.yaml with one document only)", chart)
-	}
-	if p := yqsem.FormsOf(raw, docs).StrictProblem(); p != "" {
-		return nil, fmt.Errorf("%s holds %s (lo stacks a chart.yaml without them)", chart, p)
+		return nil, FormError(chart, yqsem.FormUnreadable)
 	}
 	var root *yaml.Node
 	if len(docs) == 1 {
@@ -213,43 +208,44 @@ func tagOf(n *yaml.Node) string {
 	return "!!str"
 }
 
+// FormError is the error for a file that holds form, a form that is not on
+// the allow-list of yqsem.Check (bash: the same text in addons::render,
+// addons::_value_stack and bootstrap::_parse_entry). The docs list each
+// form (docs/guide/addons.md, "The forms that lo does not stack").
+func FormError(file, form string) error {
+	return fmt.Errorf("%s holds %s, which lo does not stack", file, form)
+}
+
 // StackFormError returns the error for the first values file of layers
-// that holds a form that lo does not stack (yqsem.Forms.Problem: a YAML
-// tag, an alias or an anchor on a key, a key that is not a scalar, a key
-// twice in one mapping), or nil (bash: the loop after addons::_value_stack
-// in addons::render). A file that does not parse is no error here: the
-// merge reports it.
+// that holds a form that is not on the allow-list (yqsem.CheckFile: a YAML
+// anchor or alias, YAML that lo cannot read, more than one document, a
+// tag, a merge key, a key that is not a plain or quoted string or that
+// YAML can read as another type, a key twice in one mapping, a document
+// that is not a mapping), or nil (bash: the loop after
+// addons::_value_stack in addons::render). A file that does not parse is
+// refused too, before the first write.
 func StackFormError(layers []ValueLayer) error {
 	for _, l := range layers {
 		if l.File == "" {
 			continue
 		}
-		forms, err := yqsem.FileForms(l.File)
-		if err != nil {
-			continue
-		}
-		if p := forms.Problem(); p != "" {
-			return fmt.Errorf("%s holds %s (lo stacks a values file without them)", l.File, p)
+		if p := yqsem.CheckFile(l.File); p != "" {
+			return FormError(l.File, p)
 		}
 	}
 	return nil
 }
 
 // inlineFormError returns the error when the inline values of the render of
-// addonDir hold a form that lo does not stack (yqsem.Forms.Problem), or nil
+// addonDir hold a form that is not on the allow-list (yqsem.Check), or nil
 // (bash: the same check in addons::render). Inline values that do not
-// parse are no error here: the merge reports them.
+// parse are refused too.
 func inlineFormError(addonDir, inline string) error {
 	if inline == "" {
 		return nil
 	}
-	src := []byte(inline + "\n")
-	docs, err := yqsem.ParseDocs(src)
-	if err != nil {
-		return nil
-	}
-	if p := yqsem.FormsOf(src, docs).Problem(); p != "" {
-		return fmt.Errorf("the inline values for %s hold %s (lo stacks values without them)", addonDir, p)
+	if p := yqsem.Check([]byte(inline + "\n")); p != "" {
+		return fmt.Errorf("the inline values for %s hold %s, which lo does not stack", addonDir, p)
 	}
 	return nil
 }
@@ -280,6 +276,15 @@ func fileLayers(files []string) []ValueLayer {
 // idiom of MergeValueFiles. Each document of a file takes part; the values:
 // map of chart.yaml is one document.
 func MergeLayers(layers []ValueLayer) ([]byte, error) {
+	acc, err := mergeLayerNodes(layers)
+	if err != nil {
+		return nil, err
+	}
+	return marshalNode(acc)
+}
+
+// mergeLayerNodes is MergeLayers without the marshal: the merged tree.
+func mergeLayerNodes(layers []ValueLayer) (*yaml.Node, error) {
 	acc := emptyMap()
 	for _, l := range layers {
 		var err error
@@ -297,5 +302,70 @@ func MergeLayers(layers []ValueLayer) ([]byte, error) {
 			return nil, fmt.Errorf("%s: %w", l.File, err)
 		}
 	}
-	return marshalNode(acc)
+	return acc, nil
+}
+
+// readsBack reports whether the staged file at path reads back as merged,
+// the tree that lo merged and wrote there (bash: addons::_reads_back).
+// yaml.v3 decodes the file and the tree to plain Go values, and the two
+// must be the same (sameValue). A file that lo cannot read or parse does
+// not read back.
+func readsBack(path string, merged *yaml.Node) bool {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var got, want any
+	if err := yaml.Unmarshal(raw, &got); err != nil {
+		return false
+	}
+	if err := merged.Decode(&want); err != nil {
+		return false
+	}
+	return sameValue(got, want)
+}
+
+// sameValue reports whether a and b, two values that yaml.v3 decoded, are
+// the same. It is reflect.DeepEqual, but a NaN is the same as a NaN: a
+// values file can hold .nan, and DeepEqual finds two NaN values different.
+func sameValue(a, b any) bool {
+	switch x := a.(type) {
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			if w, ok := y[k]; !ok || !sameValue(v, w) {
+				return false
+			}
+		}
+		return true
+	case map[any]any:
+		y, ok := b.(map[any]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			if w, ok := y[k]; !ok || !sameValue(v, w) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameValue(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case float64:
+		y, ok := b.(float64)
+		return ok && (x == y || (math.IsNaN(x) && math.IsNaN(y)))
+	}
+	return reflect.DeepEqual(a, b)
 }

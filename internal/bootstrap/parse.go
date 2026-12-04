@@ -58,6 +58,25 @@ func parseError(stderr io.Writer, format string, a ...any) error {
 	return ui.Handled(fmt.Errorf(format, a...))
 }
 
+// SpecFormError prints and returns the error when spec.bootstrap of the
+// spec file holds a form that is not on the allow-list of the values that
+// lo stacks (yqsem.BootstrapProblem), or returns nil (bash: the same check
+// in bootstrap::apply and bootstrap::inline_values). The two
+// implementations give the inline values of an entry to the render as
+// compact JSON, which keeps no anchor and no tag, and they expand a merge
+// key in other ways: lo checks the entries as the spec file writes them.
+// A file that lo cannot read is no error here: the resolve reports it.
+func SpecFormError(stderr io.Writer, clusterYAML string) error {
+	raw, err := os.ReadFile(clusterYAML)
+	if err != nil {
+		return nil
+	}
+	if p := yqsem.BootstrapProblem(raw); p != "" {
+		return parseError(stderr, "bootstrap: %s spec.bootstrap holds %s, which lo does not stack", clusterYAML, p)
+	}
+	return nil
+}
+
 // yamlString renders a node as YAML (yq -r of a map — the inline-values
 // channel), without the line end of its last line: the render writes it
 // again. Only that one: the newlines before it belong to the value when the
@@ -209,6 +228,9 @@ func InlineValues(p *config.Paths, stderr io.Writer, domain, clusterYAML, addon 
 	}
 	var root yaml.Node
 	if err := yaml.Unmarshal(raw, &root); err != nil {
+		return "", err
+	}
+	if err := SpecFormError(stderr, clusterYAML); err != nil {
 		return "", err
 	}
 	bootstrapNode := yqsem.MapGet(yqsem.MapGet(yqsem.Deref(&root), "spec"), "bootstrap")

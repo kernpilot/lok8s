@@ -173,10 +173,10 @@ func TestParseMergeFailureMessage(t *testing.T) {
 	}
 }
 
-// A valueFiles file with a form that lo does not stack (yqsem.Forms.Problem)
-// fails the entry before the merge, with the text of the render. The failed
-// entry keeps its dir and its valueFiles: lo audit reads them. A file that
-// does not parse is the merge's to report. The bats twin is
+// A valueFiles file with a form that is not on the allow-list
+// (yqsem.CheckFile), also a file that does not parse, fails the entry
+// before the merge, with the text of the render. The failed entry keeps
+// its dir and its valueFiles: lo audit reads them. The bats twin is
 // "bootstrap::_parse_entry refuses a valueFiles file with a form that lo
 // does not stack" in tests/unit/bootstrap_test.bats.
 func TestParseRefusesAFormInAValueFilesFileBeforeTheMerge(t *testing.T) {
@@ -186,9 +186,17 @@ func TestParseRefusesAFormInAValueFilesFileBeforeTheMerge(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{"a tag", "a: ! 12\n", "a YAML tag"},
 		{"a core tag", "a: !!str 12\n", "a YAML tag"},
+		{"a tag on a key", "!!int 1: a\n", "a YAML tag"},
 		{"a key twice", "a: 1\na: 2\n", "a key twice in one mapping"},
-		{"an alias as a key", "a: &k b\n*k : 1\n", "an alias or an anchor on a mapping key"},
+		{"an alias as a key", "a: &k b\n*k : 1\n", "a YAML anchor or alias"},
+		{"an anchor and a merge key", "x: &x {a: 1}\nz:\n  <<: *x\n", "a YAML anchor or alias"},
+		{"an anchor name with a dot", "a: &a.b 1\n", "a YAML anchor or alias"},
+		{"a quoted merge key", "\"<<\": {a: 1}\n", "a merge key (<<)"},
 		{"a list key", "? [a]\n: 1\n", "a mapping key that is not a scalar"},
+		{"a plain int key", "1: a\n", "a plain mapping key that YAML can read as a number, a bool, a null or a date"},
+		{"a second document", "a: 1\n---\n", "more than one YAML document"},
+		{"a file that does not parse", "a: [\n", "YAML that lo cannot read"},
+		{"a list", "- a\n", "a document that is not a mapping"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "vf.yaml"), "x: 1\n")
@@ -207,7 +215,7 @@ func TestParseRefusesAFormInAValueFilesFileBeforeTheMerge(t *testing.T) {
 				t.Fatalf("ok=%v merged=%v, want a refusal before the merge", ok, merged)
 			}
 			bad := p.Clusters + "/d.dev/./bad.yaml"
-			want := "bootstrap: './targets/app' valueFiles: " + bad + " holds " + tc.want + " (lo stacks a values file without them)"
+			want := "bootstrap: './targets/app' valueFiles: " + bad + " holds " + tc.want + ", which lo does not stack"
 			if got != want {
 				t.Errorf("report = %q, want %q", got, want)
 			}
@@ -216,12 +224,11 @@ func TestParseRefusesAFormInAValueFilesFileBeforeTheMerge(t *testing.T) {
 			}
 		})
 	}
-	// An anchor, an alias and a merge key on a value stack as before, and
-	// a file that does not parse goes to the merge.
-	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "ok.yaml"), "x: &x {a: 1}\ny:\n  <<: *x\n")
-	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "broken.yaml"), "a: [\n")
-	item := Item{Raw: `{"./targets/app":{"valueFiles":["./ok.yaml","./broken.yaml"]}}`,
-		Node: parseDoc(t, "./targets/app: {valueFiles: [./ok.yaml, ./broken.yaml]}\n")}
+	// Files on the allow-list go to the merge.
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "ok.yaml"), "x: {a: 1}\n\"1\": one\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "d.dev", "ok2.yaml"), "z: [1, {b: c}]\n")
+	item := Item{Raw: `{"./targets/app":{"valueFiles":["./ok.yaml","./ok2.yaml"]}}`,
+		Node: parseDoc(t, "./targets/app: {valueFiles: [./ok.yaml, ./ok2.yaml]}\n")}
 	var files []string
 	parser := &Parser{Paths: p, MergeValueFiles: func(f []string, _ *yaml.Node) error { files = f; return nil }}
 	if _, ok := parser.Parse("d.dev", item); !ok || len(files) != 2 {

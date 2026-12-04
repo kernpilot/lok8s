@@ -364,18 +364,13 @@ func (p *Parser) parseValueFiles(e *Entry) bool {
 		files = append(files, v)
 	}
 	e.ValueFiles = files
-	// Each file is a values file that lo stacks: a form that lo does not
-	// stack (yqsem.Forms.Problem) fails the entry before the merge, with
-	// the text of the render (bash: the same check in
-	// bootstrap::_parse_entry). A file that does not parse is no error
-	// here: the merge reports it.
+	// Each file is a values file that lo stacks: a form that is not on the
+	// allow-list (yqsem.CheckFile), also a file that does not parse, fails
+	// the entry before the merge (bash: the same check in
+	// bootstrap::_parse_entry).
 	for _, f := range files {
-		forms, err := yqsem.FileForms(f)
-		if err != nil {
-			continue
-		}
-		if prob := forms.Problem(); prob != "" {
-			p.report("bootstrap: '%s' valueFiles: %s holds %s (lo stacks a values file without them)", e.Key, f, prob)
+		if prob := yqsem.CheckFile(f); prob != "" {
+			p.report("bootstrap: '%s' valueFiles: %s holds %s, which lo does not stack", e.Key, f, prob)
 			return false
 		}
 	}

@@ -298,25 +298,23 @@ audit::check_cilium() {
   # Is cilium deployed? Resolve spec.bootstrap through the SAME parser the apply
   # path uses, then find the entry whose resolved dir basename is 'cilium', as
   # Go reads it (spec::entry_base): a bare `cilium/.` counts, a path entry
-  # `./targets/cilium/.` does not. A cilium entry that fails the parse is
-  # found all the same when one of its valueFiles holds what the audit does
-  # not model (the parse refuses a form that lo does not stack): it is the
-  # unknown below, not a pass.
+  # `./targets/cilium/.` does not. A cilium entry that fails the parse after
+  # it read its valueFiles is found all the same: a valueFiles file that the
+  # allow-list refuses, or a merge that fails. It is an unknown below, never
+  # "not in spec.bootstrap".
   local -a entries=() lines=()
   mapfile -t entries < <(bootstrap::_resolve_entries "${spec_file}" "${kind}" 2>/dev/null)
-  local e nm dr inl ev wt dp ex key vfl cil_dir="" cil_inline="" cil_vfiles="" found=0 at=-1 cil_at=0
+  local e nm dr inl ev wt dp ex key vfl cil_dir="" cil_inline="" cil_vfiles="" found=0 parse_failed=0
   for e in "${entries[@]+"${entries[@]}"}"; do
-    at=$(( at + 1 ))
     [[ -n "${e}" ]] || continue
     nm=""; dr=""; inl=""; ev=""; wt=""; dp=""; ex=""; key=""; vfl=""
     if ! bootstrap::_parse_entry "${domain}" "${e}" nm dr inl ev wt dp ex key vfl 2>/dev/null; then
       [[ -n "${dr}" && -n "${vfl}" && "$(spec::entry_base "${key}" "${dr}")" == "cilium" ]] || continue
-      mapfile -t lines <<<"${vfl}"
-      audit::_first_read_problem "${lines[@]}" >/dev/null || continue
+      parse_failed=1
     elif [[ "$(spec::entry_base "${key}" "${dr}")" != "cilium" ]]; then
       continue
     fi
-    cil_dir="${dr}"; cil_inline="${inl}"; cil_vfiles="${vfl}"; cil_at="${at}"; found=1; break
+    cil_dir="${dr}"; cil_inline="${inl}"; cil_vfiles="${vfl}"; found=1; break
   done
   if (( ! found )); then
     audit::_emit "${id}" "${title}" high pass \
@@ -325,33 +323,39 @@ audit::check_cilium() {
     return 0
   fi
 
-  # A file that the audit reads and that holds what the audit does not model
-  # is unknown, with the file named, before the merge (the Go twin:
-  # entryReadProblem), in this order:
-  #   1. the spec file, when the cilium entry as it writes it holds a form
-  #      that lo stacks in no chart.yaml (addons::_form_problem with strict).
-  #      The render gets the inline values as compact JSON, which keeps no
-  #      tag, and the two implementations expand a merge key there in other
-  #      ways, so the audit reads the entry as YAML;
-  #   2. a valueFiles file of the entry (audit::_read_problem);
-  #   3. chart.yaml of the entry's folder, with a form that lo stacks in no
-  #      chart.yaml (addons::_form_problem with strict).
-  # A file that yq cannot read is no problem here: the parse or the merge
-  # reports it.
+  # A file that the audit reads and that the allow-list refuses is unknown,
+  # with the file named, before the merge (the Go twin: entryReadProblem), in
+  # this order:
+  #   1. the spec file, when spec.bootstrap as it writes it holds a form that
+  #      is not on the allow-list (addons::_form_problem with the root
+  #      .spec.bootstrap). The render gets the inline values as compact JSON,
+  #      which keeps no anchor and no tag, and lo bootstrap refuses such a
+  #      spec;
+  #   2. a valueFiles file of the entry (audit::_first_read_problem), also
+  #      one that yq cannot read;
+  #   3. chart.yaml of the entry's folder, when it is there.
   local read_file="" read_cause="" read_out=""
-  if read_cause="$(addons::_form_problem "${spec_file}" strict "([.spec.bootstrap[]?] | .[${cil_at}])")"; then
-    read_file="${spec_file}" read_cause="${read_cause} in the cilium entry of spec.bootstrap"
+  if read_cause="$(addons::_form_problem "${spec_file}" .spec.bootstrap)"; then
+    read_file="${spec_file}" read_cause="${read_cause} in spec.bootstrap"
   else
     lines=()
     [[ -z "${cil_vfiles}" ]] || mapfile -t lines <<<"${cil_vfiles}"
     if read_out="$(audit::_first_read_problem "${lines[@]+"${lines[@]}"}")"; then
       read_file="${read_out%$'\n'*}" read_cause="${read_out##*$'\n'}"
-    elif read_cause="$(addons::_form_problem "${cil_dir}/chart.yaml" strict)"; then
+    elif [[ -e "${cil_dir}/chart.yaml" ]] && read_cause="$(addons::_form_problem "${cil_dir}/chart.yaml")"; then
       read_file="${cil_dir}/chart.yaml"
     fi
   fi
   if [[ -n "${read_file}" ]]; then
     audit::_read_problem_emit "${id}" "${title}" "${read_file}" "${read_cause}"
+    return 0
+  fi
+  # A cilium entry that the parse refuses for another reason (a merge of its
+  # valueFiles that fails) is unknown too: lo bootstrap refuses it.
+  if (( parse_failed )); then
+    audit::_emit "${id}" "${title}" high unknown \
+      "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in ${spec_file} (lo bootstrap refuses it), so the enforcement state cannot be proven." \
+      "Fix the cilium entry of spec.bootstrap in ${spec_file} (run 'lo bootstrap --dry-run' to see the error), then re-run 'lo audit'."
     return 0
   fi
 
@@ -362,7 +366,7 @@ audit::check_cilium() {
   # below. The empty name stands for the values: map of chart.yaml in the
   # stack: the audit writes it to a temp file after its checks.
   local -a vfiles=() _ADDONS_OWN=() _ADDONS_STACK=()
-  local tmp_chart="" stack_ok=0 vf ndocs
+  local tmp_chart="" stack_ok=0 vf
   addons::_own_value_files "${cil_dir}" "${kind}" "${provider}"
   if addons::_value_stack "${cil_dir}" "" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}" 2>/dev/null; then
     stack_ok=1
@@ -372,27 +376,20 @@ audit::check_cilium() {
   # unknown below too (the Go twin: renderBranchError). When lo stacks (own
   # files or inline values), the render refuses a folder that holds a name
   # that it writes into its copy. When nothing stacks, khelm renders
-  # chart.yaml in place, and Helm reads the first document of each listed
-  # file only, while the audit merges each document: a listed file with more
-  # than one document is a form that the audit does not model.
+  # chart.yaml in place: a listed file with more than one document (Helm
+  # reads the first one only) is a form that the allow-list refuses, and the
+  # loop below names it.
   local inline_flag=""
   [[ -z "${cil_inline}" || "${cil_inline}" == "null" ]] || inline_flag=1
-  if (( stack_ok )) && [[ -f "${cil_dir}/chart.yaml" ]]; then
-    if [[ -n "${inline_flag}" ]] || (( ${#_ADDONS_OWN[@]} > 0 )); then
-      ! addons::_staged_name_in_use "${cil_dir}" "${inline_flag}" >/dev/null || stack_ok=0
-    else
-      for vf in "${vfiles[@]+"${vfiles[@]}"}"; do
-        [[ -n "${vf}" ]] || continue
-        ndocs="$(yq eval-all '[.] | length' "${vf}" 2>/dev/null)" || ndocs=""
-        [[ "${ndocs}" == 0 || "${ndocs}" == 1 ]] || { stack_ok=0; break; }
-      done
-    fi
+  if (( stack_ok )) && [[ -f "${cil_dir}/chart.yaml" ]] \
+     && { [[ -n "${inline_flag}" ]] || (( ${#_ADDONS_OWN[@]} > 0 )); }; then
+    ! addons::_staged_name_in_use "${cil_dir}" "${inline_flag}" >/dev/null || stack_ok=0
   fi
-  # A values file of the stack that holds what the audit does not model
-  # (audit::_read_problem) is unknown too, with the file named (the Go twin:
-  # layerReadProblem). It holds on both branches: lo merges the file, or
-  # khelm reads it in place. The values: map of chart.yaml (the empty name)
-  # is not a file: the checks above and addons::_value_stack check it.
+  # A values file of the stack that the allow-list refuses
+  # (audit::_first_read_problem) is unknown too, with the file named (the Go
+  # twin: layerReadProblem). It holds on both branches: lo merges the file,
+  # or khelm reads it in place. The values: map of chart.yaml (the empty
+  # name) is not a file: the checks above and addons::_value_stack check it.
   if (( stack_ok )); then
     lines=()
     for vf in "${vfiles[@]+"${vfiles[@]}"}"; do
@@ -464,50 +461,16 @@ audit::check_cilium() {
   return 0
 }
 
-# audit::_read_problem <file>
-# Prints what the values file holds that the audit does not model and
-# returns 0, or returns 1 when it holds none of it, or when yq cannot read
-# the file (the merge reports such a file). The Go twin is readProblem in
-# internal/audit/checks.go. In this order:
-#   1. a form that lo does not stack (addons::_form_problem): a YAML tag, an
-#      alias or an anchor on a key, a key that is not a scalar, a key twice
-#      in one mapping. Helm decodes a !!binary value, which the audit reads
-#      as its text, and Helm reads ! 12 as a string;
-#   2. a merge key (<<) in the top-level mapping of a document, where the
-#      audit reads its two keys. Helm applies it, and the Go audit does not
-#      follow it;
-#   3. an anchor or an alias on the path of the two values that the audit
-#      reads: the top-level node of a document is an alias or has an
-#      anchor, or the value of its key policyAuditMode or
-#      policyEnforcementMode is an alias or has an anchor. An anchor or an
-#      alias elsewhere in the file is no problem: lo stacks it.
-audit::_read_problem() {
-  local _p _n
-  if _p="$(addons::_form_problem "${1}")"; then
-    printf '%s\n' "${_p}"
-    return 0
-  fi
-  _n="$(yq ea '[select(kind == "map") | keys[] | select(tag == "!!merge")] | length' "${1}" 2>/dev/null)" || return 1
-  if [[ "${_n}" != 0 ]]; then
-    printf '%s\n' "a merge key (<<) in the top-level mapping"
-    return 0
-  fi
-  _n="$(yq ea '[(select(kind == "alias" or anchor != "")), (select(kind == "map") | to_entries[] | select(.key == "policyAuditMode" or .key == "policyEnforcementMode") | .value | select(kind == "alias" or anchor != ""))] | length' "${1}" 2>/dev/null)" || return 1
-  if [[ "${_n}" != 0 ]]; then
-    printf '%s\n' "a YAML anchor or alias where the audit reads policyAuditMode or policyEnforcementMode"
-    return 0
-  fi
-  return 1
-}
-
 # audit::_first_read_problem [file...]
-# Prints the first file that holds what the audit does not model
-# (audit::_read_problem), a line break and what it holds, and returns 0, or
-# returns 1 when no file holds it. The cause is the last line.
+# Prints the first file that the allow-list of the values that lo stacks
+# refuses (addons::_form_problem; the Go twin: readProblem), a line break
+# and the form that it holds, and returns 0, or returns 1 when it refuses no
+# file. A file that yq cannot read is refused too. The form is the last
+# line.
 audit::_first_read_problem() {
   local _f _p
   for _f in "$@"; do
-    if _p="$(audit::_read_problem "${_f}")"; then
+    if _p="$(addons::_form_problem "${_f}")"; then
       printf '%s\n%s\n' "${_f}" "${_p}"
       return 0
     fi
@@ -517,8 +480,8 @@ audit::_first_read_problem() {
 
 # audit::_read_problem_emit <id> <title> <file> <cause>
 # Emits the unknown of the cilium check for a file that it reads and that
-# holds cause, a form that the audit does not model (the Go twin:
-# emitReadProblem).
+# holds cause, a form that the allow-list of the values that lo stacks
+# refuses (the Go twin: emitReadProblem).
 audit::_read_problem_emit() {
   audit::_emit "${1}" "${2}" high unknown \
     "Could not read the effective Cilium values: ${3} holds ${4}, which the audit does not model, so the enforcement state cannot be proven." \

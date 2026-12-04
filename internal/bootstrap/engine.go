@@ -272,6 +272,12 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 		ui.DebugTo(stderr, "%s", nothingToApplyDebug(domain, kind))
 		return nil
 	}
+	// The entries give the inline values of the render, so they hold only
+	// the forms on the allow-list of the values that lo stacks
+	// (SpecFormError). The check comes before the first write.
+	if err := SpecFormError(stderr, clusterYAML); err != nil {
+		return err
+	}
 
 	// ── Hosted gate ─────────────────────────────────────────────────
 	// AFTER the empty-entries return on purpose: a spec with no bootstrap

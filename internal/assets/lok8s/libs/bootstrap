@@ -519,15 +519,14 @@ bootstrap::_parse_entry() {
       local _vf_lines=""
       (( ${#_vf_files[@]} == 0 )) || printf -v _vf_lines '%s\n' "${_vf_files[@]}"
       _o_vfiles="${_vf_lines%$'\n'}"
-      # Each file is a values file that lo stacks: a form that lo does not
-      # stack (addons::_form_problem) fails the entry before the merge, with
-      # the text of the render (the Go twin: the same check in
-      # bootstrapspec). A file that yq cannot read is no error here: the
-      # merge reports it.
+      # Each file is a values file that lo stacks: a form that is not on the
+      # allow-list (addons::_form_problem), also a file that yq cannot read,
+      # fails the entry before the merge (the Go twin: the same check in
+      # bootstrapspec).
       local _vf_form
       for _vf in "${_vf_files[@]+"${_vf_files[@]}"}"; do
         if _vf_form="$(addons::_form_problem "${_vf}")"; then
-          error "bootstrap: '${_raw}' valueFiles: ${_vf} holds ${_vf_form} (lo stacks a values file without them)"
+          error "bootstrap: '${_raw}' valueFiles: ${_vf} holds ${_vf_form}, which lo does not stack"
           return 1
         fi
       done
@@ -661,6 +660,7 @@ bootstrap::_block_yaml() {
 bootstrap::inline_values() {
   local domain="${1}" cluster_yaml="${2}" addon="${3}"
   [[ -f "${cluster_yaml}" ]] || { error "inline_values: cluster yaml not found: ${cluster_yaml}"; return 1; }
+  bootstrap::_spec_form_error "${cluster_yaml}" || return 1
   local entry name dir inline env wait deps
   while IFS= read -r entry; do
     bootstrap::_parse_entry "${domain}" "${entry}" name dir inline env wait deps || return 1
@@ -673,6 +673,24 @@ bootstrap::inline_values() {
       return 0
     fi
   done < <(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")
+  return 0
+}
+
+# bootstrap::_spec_form_error <cluster_yaml>
+# Prints the error and returns 1 when spec.bootstrap of the spec file holds
+# a form that is not on the allow-list of the values that lo stacks
+# (addons::_form_problem with the root .spec.bootstrap), or returns 0 (the Go
+# twin: bootstrap.SpecFormError). The two implementations give the inline
+# values of an entry to the render as compact JSON, which keeps no anchor
+# and no tag, and they expand a merge key in other ways: lo checks the
+# entries as the spec file writes them. A file that yq cannot read is no
+# error here: the resolve reports it.
+bootstrap::_spec_form_error() {
+  local _form
+  if _form="$(addons::_form_problem "${1}" .spec.bootstrap)"; then
+    error "bootstrap: ${1} spec.bootstrap holds ${_form}, which lo does not stack"
+    return 1
+  fi
   return 0
 }
 
@@ -2913,6 +2931,10 @@ bootstrap::apply() {
     debug "bootstrap: nothing to apply for ${domain} (kind=${kind})"
     return 0
   fi
+  # The entries give the inline values of the render, so they hold only the
+  # forms on the allow-list of the values that lo stacks
+  # (bootstrap::_spec_form_error). The check comes before the first write.
+  bootstrap::_spec_form_error "${cluster_yaml}" || return 1
 
   # ── Hosted gate ────────────────────────────────────────────────────────
   # AFTER the empty-entries return on purpose: a spec with no bootstrap

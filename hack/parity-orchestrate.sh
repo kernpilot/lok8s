@@ -1160,20 +1160,29 @@ printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: '"'"'on'"'"'\nkeep: "on"\n' > "${WOR
 parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.yaml" "a replaced value of the staged values.merged.yaml has the style of its layer" \
   || failures=$((failures + 1))
 # A chart.yaml that lo cannot stack: a valueFiles element with a line break,
-# a YAML anchor, an explicit tag (on a key, a local tag, the non-specific !,
-# a core tag), a key twice, and a key that is not a scalar. Both sides
-# refuse it before kustomize with the same streams (the refusal is a line of
-# the step output on stdout, exit 1), and stage nothing.
+# and each form that is not on the allow-list of the values that lo stacks:
+# an anchor and an alias (also an anchor name with a dot, which only yq
+# reads), an explicit tag (on a key, a local tag, the non-specific !, a core
+# tag), a merge key, a plain key that YAML 1.1 reads as a bool, a key twice,
+# a key that is not a scalar, a second document and a file that does not
+# parse. Both sides refuse it before kustomize with the same streams (the
+# refusal is a line of the step output on stdout, exit 1), and stage
+# nothing.
 chart_spec chartbad.dev 32
 printf 'a: 1\n' > "${PROJ}/clusters/chartbad.dev/targets/app/values.yaml"
 for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break or another control character' \
-  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor, alias or merge key (lo stacks a chart.yaml without them)' \
-  '!!binary dmFsdWVz: {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
-  'values: !custom {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
-  'values: ! {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
-  'values: !!map {x: 1}\n|holds a YAML tag (lo stacks a chart.yaml without them)' \
-  'values: {x: 1}\nvalues: {x: 2}\n|holds a key twice in one mapping (lo stacks a chart.yaml without them)' \
-  '? [values]\n: {x: 1}\n|holds a mapping key that is not a scalar (lo stacks a chart.yaml without them)'; do
+  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor or alias, which lo does not stack' \
+  'values: &v.x {x: 1}\n|holds a YAML anchor or alias, which lo does not stack' \
+  '!!binary dmFsdWVz: {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values: !custom {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values: ! {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values: !!map {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values:\n  <<: {x: 1}\n|holds a merge key (<<), which lo does not stack' \
+  'values:\n  on: 1\n|holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack' \
+  'values: {x: 1}\nvalues: {x: 2}\n|holds a key twice in one mapping, which lo does not stack' \
+  '? [values]\n: {x: 1}\n|holds a mapping key that is not a scalar, which lo does not stack' \
+  '---\nkind: Other\n|holds more than one YAML document, which lo does not stack' \
+  'values: [x\n|holds YAML that lo cannot read, which lo does not stack'; do
   printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n%b' "${bad%%|*}" \
     > "${PROJ}/clusters/chartbad.dev/targets/app/chart.yaml"
   chart_check chartbad.dev
@@ -1197,6 +1206,13 @@ done
 # a render gets to kustomize, so the check of the staged files alone does
 # not see such an order. As root, the file stays readable and the case
 # does not prove the order: the line below says so.
+# Each side also gets a staging parent folder of its own (TMPDIR) with an
+# old modification time, and the case compares its stamp (chart_stamp)
+# before and after the run: a file that the render makes and removes again
+# changes the stamp. The Go side must keep the stamp. The bash side makes
+# the temp folder of its scheduler in TMPDIR before the render, so its stamp
+# changes in any case: a note line says so, and the locked file is the
+# proof of the order for bash.
 chart_spec chartvals.dev 33
 printf '!!binary eA==: base\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.yaml"
 printf 'eA==: layer\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.lo.yaml"
@@ -1205,10 +1221,40 @@ printf 'x\n' > "${chartvals_locked}"
 chmod 000 "${chartvals_locked}"
 [[ ! -r "${chartvals_locked}" ]] \
   || echo "note: chartvals.dev: ${chartvals_locked#"${PROJ}/"} stays readable (root), so the case does not prove that the refusal comes before the copy"
-chart_check chartvals.dev
+# chart_stamp <folder>: the modification time and the ctime of the folder
+# (in nanoseconds, GNU stat), and the inode and the name of each entry (the
+# Go twin: folderStamp in internal/addons).
+chart_stamp() {
+  stat -c '%y|%z' -- "${1}"
+  find "${1}" -mindepth 1 -maxdepth 1 -printf '%i %P\n' | LC_ALL=C sort
+}
+chartvals_tmp="${WORK}/chartvals.tmp"
+chartvals_pre() {
+  chart_pre
+  rm -rf -- "${chartvals_tmp}"
+  mkdir -p -- "${chartvals_tmp}"
+  touch -d @946684800 -- "${chartvals_tmp}"
+  chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.before"
+  chartvals_had_tmp="${TMPDIR+1}" chartvals_saved_tmp="${TMPDIR-}"
+  export TMPDIR="${chartvals_tmp}"
+}
+chartvals_post() {
+  if [[ -n "${chartvals_had_tmp}" ]]; then export TMPDIR="${chartvals_saved_tmp}"; else unset TMPDIR; fi
+  chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.after.${1}"
+  mv -- "${WORK}/chartvals.before" "${WORK}/chartvals.before.${1}"
+  kept_post "${1}"
+}
+CHART_DOMAIN=chartvals.dev PARITY_PRE_EACH=chartvals_pre PARITY_POST_EACH=chartvals_post check - bootstrap --domain chartvals.dev
+if cmp -s "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go"; then
+  echo "ok: go: chartvals.dev wrote nothing in its staging parent folder before the refusal"
+else
+  fail "go: chartvals.dev changed its staging parent folder before the refusal (a write that the render removed again): $(diff "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go" | tr '\n' ' ')"
+fi
+cmp -s "${WORK}/chartvals.before.bash" "${WORK}/chartvals.after.bash" \
+  || echo "note: bash: chartvals.dev changed its TMPDIR (the scheduler of the bash side makes its temp folder there before the render), so the stamp does not prove the order for bash"
 for side in bash go; do
   side_rc="${side}_rc"
-  if grep -qF "[error] addons::render: PROJ/clusters/chartvals.dev/./targets/app/values.yaml holds a YAML tag (lo stacks a values file without them)" "${WORK}/${side}.out" \
+  if grep -qF "[error] addons::render: PROJ/clusters/chartvals.dev/./targets/app/values.yaml holds a YAML tag, which lo does not stack" "${WORK}/${side}.out" \
      && ! grep -qF "failed to copy" "${WORK}/${side}.out" "${WORK}/${side}.err" \
      && [[ "${!side_rc}" == 1 ]] && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
     echo "ok: ${side}: chartvals.dev is refused (a tagged key in values.yaml) before the copy, and stages nothing"

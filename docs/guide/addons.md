@@ -163,38 +163,37 @@ addon folder as it is, and khelm reads `chart.yaml` itself.
   error. A `values:` that is not a map is an error too.
 - A listed path with a line break or another control character is an
   error.
-- When lo merges, a `chart.yaml` with more than one YAML document, or
-  with a YAML anchor, alias or merge key (`<<`), is an error. lo does not
-  model what khelm makes of them. A quoted `"<<"` is an ordinary key.
 - If `chart.yaml` lists a file of step 2 to 4 (for example `values.yaml`),
   lo merges it once, at its listed place. lo looks for the same file, so
   `./values.yaml` or a link to `values.yaml` counts too.
-- lo merges each YAML document of a values file in turn, but helm reads
-  only the first one. Keep one document per values file.
-- When lo merges, these forms are an error in `chart.yaml`, in each
-  values file of the stack (a listed file and the files of step 2 to 4)
-  and in each file of the `valueFiles:` of a `spec.bootstrap` entry:
-  - An explicit YAML tag, on a key or on a value, at any depth. This
-    includes the core tags (`!!str`, `!!int`, `!!map` and the other tags
-    of YAML), a local tag such as `!custom`, and the non-specific tag `!`.
-    Helm decodes a `!!binary` value, and it reads `! 12` as a string where
-    lo reads a number. A value without a tag merges as before.
-  - An alias or an anchor on a mapping key (`*k: true`, `&k key: 1`).
-  - A mapping key that is not a scalar (`? [a]` or `? {a: 1}`).
-  - A key that comes twice in one mapping, at any depth (`"a"` and `a`,
-    or `1` and `"1"`, are the same key). lo and helm can keep a different
-    one of the two.
+- When lo merges, each file that it merges holds only the YAML forms on
+  which three YAML readers agree: yq (the bash implementation of lo),
+  yaml.v3 (the Go implementation) and the YAML reader of Helm. lo checks
+  `chart.yaml` (its `values:` map too), each values file of the stack (a
+  listed file and the files of step 2 to 4), the inline values, each file
+  of the `valueFiles:` of a `spec.bootstrap` entry, and `spec.bootstrap`
+  of the spec file. These files can hold:
+  - one YAML document;
+  - mappings, sequences and scalars;
+  - mapping keys that are plain, single-quoted or double-quoted scalars,
+    which each reader reads as the same string.
 
-  lo names the file and the form, and exits with code 1. It does all
-  these checks before it makes a temp file or copies the folder, so a
-  refusal writes no file.
+  All other forms are an error (see [the forms that lo does not
+  stack](#the-forms-that-lo-does-not-stack)). lo does all these checks
+  before it makes a temp file or copies the folder, so a refusal writes no
+  file.
 - The `values:` of a `spec.bootstrap` entry come to the render as JSON,
-  which keeps no tag and no anchor. So a tag there does not stop the
-  render. `lo audit` reads the cilium entry as YAML and reports unknown
-  for such a form (see [lo audit](./audit.md)).
-- In a values file of the stack, an anchor, an alias and a plain merge key
-  (`<<`) on a value merge as before. The merged file keeps them, and helm
-  applies the merge key there.
+  which keeps no tag and no anchor. So lo checks `spec.bootstrap` as the
+  spec file writes it, before it renders an entry: `lo bootstrap` stops on
+  a form that is not on the allow-list in any entry. `lo audit` reports
+  unknown for such a form (see [lo audit](./audit.md)).
+- After lo writes `values.merged.yaml` into the copy, it reads the file
+  again and compares it with the merged values. If they are not the same,
+  lo removes the copy, stops with this error and exits with code 1:
+
+  ```text
+  addons::render: the staged values.merged.yaml for <addon folder> is not the same as the merged values (lo read it again after the write)
+  ```
 - A value that a later layer sets gets the style of that layer. Helm
   reads values with YAML 1.1, where these plain words are
   bools: `y`, `Y`, `yes`, `Yes`, `YES`, `n`, `N`, `no`, `No`, `NO`, `on`,
@@ -211,6 +210,46 @@ addon folder as it is, and khelm reads `chart.yaml` itself.
   `valueFiles:` of a second chart file. The render then fails because it
   cannot find the file. Keep such a path inside the addon folder, or make
   it absolute.
+
+### The forms that lo does not stack
+
+lo names the file and the form, and exits with code 1. The error is one of
+these lines:
+
+```text
+addons::render: <file> holds <form>, which lo does not stack
+addons::render: the inline values for <addon folder> hold <form>, which lo does not stack
+bootstrap: '<entry>' valueFiles: <file> holds <form>, which lo does not stack
+bootstrap: <spec file> spec.bootstrap holds <form>, which lo does not stack
+```
+
+lo shows the first form that it finds, in the order of this table:
+
+| Form | Examples | Why lo refuses it |
+|------|----------|-------------------|
+| `a YAML anchor or alias` | `a: &x 1`, `b: *x`, `&k key: 1`, `*k : 1`, an anchor name with a dot (`&a.b`) | The readers expand an alias, and a merge can remove the anchor that an alias needs. yq reads an anchor name with a dot, and yaml.v3 does not. |
+| `YAML that lo cannot read` | `a: [` | The file does not parse. |
+| `more than one YAML document` | `a: 1` then `---`, also with an empty second document or `--- []` | Helm reads the first document only. |
+| `a YAML tag` | `!!str 1`, `!!binary eA==`, `!custom {}`, `! 12`, `!!int 1: a` | Helm decodes a `!!binary` value, and it reads `! 12` as a string where lo reads a number. This includes each tag on a key. |
+| `a merge key (<<)` | `<<: {a: 1}`, `"<<": {a: 1}`, `'<<': {a: 1}` | The readers apply a merge key in different ways, and a quoted one is a merge key for some of them. |
+| `a mapping key that is not a scalar` | `? [a]`, `? {a: 1}` | Helm and lo read such a key in different ways. |
+| `a mapping key that is not plain or quoted` | a key in a literal block or in a folded block | lo accepts plain, single-quoted and double-quoted keys only. |
+| `a plain mapping key that YAML can read as a number, a bool, a null or a date` | `1:`, `01:`, `0x1:`, `0o1:`, `1_000:`, `.5:`, `1e3:`, `.inf:`, `.nan:`, `yes:`, `no:`, `on:`, `off:`, `y:`, `n:`, `true:`, `~:`, `null:`, an empty key, `2001-12-14:` | YAML 1.1 (Helm) and YAML 1.2 (lo) read such a key as another type than a string, and not always as the same type. Quote the key: `"on":`, `"1":`. |
+| `a key twice in one mapping` | `a: 1` and `a: 2`, `a:` and `"a":` | The readers can keep a different one of the two. |
+| `a document that is not a mapping` | `- a`, `text` | A values file is a mapping. |
+
+A plain key that is only text, such as `a_b:`, `1.2.3:` or
+`10.0.0.0/8:`, is a string for each reader, and lo accepts it.
+
+When lo does not merge (the addon has no file of step 2 to 4 and the
+entry has no inline overrides), khelm renders `chart.yaml` in place and
+reads its files itself, and lo does not check them. In the platform repo
+of kubehz, one file holds forms that lo does not stack:
+`clusters/kubehz.in.net/targets/machinedeployment/chart/values.yaml`
+(anchors, aliases and merge keys). Its entry merges nothing, so khelm
+renders it in place. Before you add an own values file or inline
+overrides to that entry, remove the anchors, the aliases and the merge
+keys from the file.
 
 ### Why this order
 

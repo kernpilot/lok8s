@@ -321,13 +321,14 @@ func TestCheckCiliumChartListedValueSurvivesTheOwnFiles(t *testing.T) {
 	}
 }
 
-// The audit follows the branch of the render. When nothing stacks, khelm
-// renders chart.yaml in place and Helm reads the first document of a listed
-// file only: a listed file with more than one document is unknown. When lo
-// stacks (own files or inline values), the render merges each document,
-// and it refuses a folder that holds a name of its copy: values.merged.yaml,
-// and values.inline.yaml with inline values. The bats twin is "cilium: the
-// audit follows the branch of the render" in tests/unit/audit_test.bats.
+// The audit follows the branch of the render. A listed file with more than
+// one document is a form that the allow-list refuses on both branches (in
+// place, Helm reads the first document only; stacked, the render refuses
+// it): unknown, with the file named. When lo stacks (own files or inline
+// values), the render refuses a folder that holds a name of its copy:
+// values.merged.yaml, and values.inline.yaml with inline values. The bats
+// twin is "cilium: the audit follows the branch of the render" in
+// tests/unit/audit_test.bats.
 func TestCheckCiliumFollowsTheBranchOfTheRender(t *testing.T) {
 	const (
 		twoDocs    = "policyAuditMode: true\n---\npolicyAuditMode: false\n"
@@ -336,18 +337,19 @@ func TestCheckCiliumFollowsTheBranchOfTheRender(t *testing.T) {
 		withInline = "kind: Lo\nspec:\n  bootstrap:\n    - cilium:\n        values:\n          other: 1\n"
 		pass       = "Cilium enforces NetworkPolicies (policyAuditMode: false"
 		unknown    = "Could not parse/merge"
+		docs       = "Could not read the effective Cilium values: DIR/listed.yaml holds more than one YAML document,"
 	)
 	for _, tc := range []struct {
 		name, spec, status, detail string
 		files                      map[string]string
 	}{
-		{"in place, a listed file with two documents", plain, "unknown", unknown,
+		{"in place, a listed file with two documents", plain, "unknown", docs,
 			map[string]string{"listed.yaml": twoDocs}},
 		// Three documents: a check for exactly two would pass this file,
 		// whose last document turns the audit mode off.
-		{"in place, a listed file with three documents", plain, "unknown", unknown,
+		{"in place, a listed file with three documents", plain, "unknown", docs,
 			map[string]string{"listed.yaml": "policyAuditMode: true\n---\nother: 1\n---\npolicyAuditMode: false\n"}},
-		{"stacked, a listed file with two documents", plain, "pass", pass,
+		{"stacked, a listed file with two documents", plain, "unknown", docs,
 			map[string]string{"listed.yaml": twoDocs, "values.yaml": "other: 1\n"}},
 		{"own files and values.merged.yaml", plain, "unknown", unknown,
 			map[string]string{"listed.yaml": off, "values.yaml": "other: 1\n", "values.merged.yaml": "other: 2\n"}},
@@ -367,35 +369,32 @@ func TestCheckCiliumFollowsTheBranchOfTheRender(t *testing.T) {
 			}
 			setupDomain(t, a, "d.dev", tc.spec)
 			f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
-			if f.Status != tc.status || !strings.HasPrefix(f.Detail, tc.detail) {
-				t.Errorf("%+v", f)
+			if detail := strings.ReplaceAll(tc.detail, "DIR", dir); f.Status != tc.status || !strings.HasPrefix(f.Detail, detail) {
+				t.Errorf("%+v, want %s %q", f, tc.status, detail)
 			}
 		})
 	}
 }
 
-// A values file of the cilium stack that holds what the audit does not
-// model is unknown, with the file named, on both branches of the render
-// (in place: no own file; stacked: an own values.yaml). Helm decodes a
-// !!binary value (bmV2ZXI= is never), which the audit read as its text,
-// Helm reads ! false as a string, Helm applies a merge key (<<) in the
-// top-level mapping, which the Go read did not follow, and lo's merge and
-// Helm can keep other entries of a key twice. An anchor or an alias on the
-// path of the two values that the audit reads is unknown too. A merge key
-// below the top level and an alias elsewhere pass. The cilium entry is a
-// path (./targets/cilium), so the files are named with the ./ of the entry.
-// The bats twin is "cilium: a form that the audit does not model is
-// unknown, with the file named" in tests/unit/audit_test.bats.
+// A values file of the cilium stack that the allow-list refuses is
+// unknown, with the file named, on both branches of the render (in place:
+// no own file; stacked: an own values.yaml). Helm decodes a !!binary value
+// (bmV2ZXI= is never), Helm reads ! false as a string, Helm applies a merge
+// key (<<), Helm reads the plain key on as true, and lo's merge and Helm
+// can keep other entries of a key twice. Each anchor and alias, a second
+// document and a file that does not parse are unknown too. Plain values
+// pass. The cilium entry is a path (./targets/cilium), so the files are
+// named with the ./ of the entry. The bats twin is "cilium: a form that the
+// audit does not model is unknown, with the file named" in
+// tests/unit/audit_test.bats.
 func TestCheckCiliumAFormThatTheAuditDoesNotModelIsUnknown(t *testing.T) {
 	const (
-		spec     = "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium\n"
-		binary   = "policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n"
-		merge    = "policyAuditMode: false\n<<: {policyAuditMode: true}\n"
-		twice    = "policyAuditMode: true\npolicyAuditMode: false\n"
-		aliased  = "x: &f true\npolicyAuditMode: *f\n"
-		mergeKey = "a merge key (<<) in the top-level mapping"
-		readPath = "a YAML anchor or alias where the audit reads policyAuditMode or policyEnforcementMode"
-		pass     = "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
+		spec   = "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium\n"
+		binary = "policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n"
+		merge  = "policyAuditMode: false\n<<: {policyAuditMode: true}\n"
+		twice  = "policyAuditMode: true\npolicyAuditMode: false\n"
+		anchor = yqsem.FormAnchor
+		pass   = "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
 	)
 	for _, tc := range []struct {
 		name, listed, own, file, cause string
@@ -404,10 +403,12 @@ func TestCheckCiliumAFormThatTheAuditDoesNotModelIsUnknown(t *testing.T) {
 		{name: "stacked, a !!binary value in the listed file", listed: binary, own: "other: 1\n", file: "listed.yaml", cause: yqsem.FormTag},
 		{name: "in place, the non-specific tag in the listed file", listed: "policyAuditMode: ! false\n", file: "listed.yaml", cause: yqsem.FormTag},
 		{name: "in place, a core tag in the listed file", listed: "policyAuditMode: !!bool false\n", file: "listed.yaml", cause: yqsem.FormTag},
-		{name: "in place, a merge key in the listed file", listed: merge, file: "listed.yaml", cause: mergeKey},
-		{name: "stacked, a merge key in the listed file", listed: merge, own: "other: 1\n", file: "listed.yaml", cause: mergeKey},
+		{name: "in place, a merge key in the listed file", listed: merge, file: "listed.yaml", cause: yqsem.FormMergeKey},
+		{name: "stacked, a merge key in the listed file", listed: merge, own: "other: 1\n", file: "listed.yaml", cause: yqsem.FormMergeKey},
+		{name: "in place, a quoted merge key in the listed file", listed: "policyAuditMode: false\n\"<<\": {policyAuditMode: true}\n",
+			file: "listed.yaml", cause: yqsem.FormMergeKey},
 		{name: "stacked, a merge key in the second document", listed: "policyAuditMode: false\n---\n<<: {policyAuditMode: true}\n",
-			own: "other: 1\n", file: "listed.yaml", cause: mergeKey},
+			own: "other: 1\n", file: "listed.yaml", cause: yqsem.FormDocuments},
 		{name: "in place, a tagged key in the listed file", listed: "policyAuditMode: false\n!!binary cG9saWN5QXVkaXRNb2Rl: true\n",
 			file: "listed.yaml", cause: yqsem.FormTag},
 		{name: "stacked, a !!binary value in values.yaml", listed: "policyAuditMode: false\n",
@@ -415,18 +416,24 @@ func TestCheckCiliumAFormThatTheAuditDoesNotModelIsUnknown(t *testing.T) {
 		{name: "in place, a key twice in the listed file", listed: twice, file: "listed.yaml", cause: yqsem.FormRepeatedKey},
 		{name: "stacked, a key twice in values.yaml", listed: "policyAuditMode: false\n", own: twice,
 			file: "values.yaml", cause: yqsem.FormRepeatedKey},
-		{name: "in place, an alias as a key", listed: "a: &k policyAuditMode\n*k : true\n", file: "listed.yaml", cause: yqsem.FormKeyAlias},
-		{name: "in place, an anchor on a key", listed: "&k policyAuditMode: false\n", file: "listed.yaml", cause: yqsem.FormKeyAlias},
+		{name: "in place, an alias as a key", listed: "a: &k policyAuditMode\n*k : true\n", file: "listed.yaml", cause: anchor},
+		{name: "in place, an anchor on a key", listed: "&k policyAuditMode: false\n", file: "listed.yaml", cause: anchor},
 		{name: "in place, a list key", listed: "policyAuditMode: false\n? [a]\n: 1\n", file: "listed.yaml", cause: yqsem.FormComplexKey},
-		{name: "in place, an alias that the audit reads", listed: aliased, file: "listed.yaml", cause: readPath},
+		{name: "in place, an alias that the audit reads", listed: "x: &f true\npolicyAuditMode: *f\n", file: "listed.yaml", cause: anchor},
 		{name: "stacked, an alias that the audit reads", listed: "policyAuditMode: false\n",
-			own: "x: &e never\npolicyEnforcementMode: *e\n", file: "values.yaml", cause: readPath},
-		{name: "in place, an anchor on a value that the audit reads", listed: "policyAuditMode: &f false\ny: *f\n",
-			file: "listed.yaml", cause: readPath},
+			own: "x: &e never\npolicyEnforcementMode: *e\n", file: "values.yaml", cause: anchor},
+		{name: "in place, an anchor on a value that the audit reads", listed: "policyAuditMode: &f false\nz: *f\n",
+			file: "listed.yaml", cause: anchor},
 		{name: "stacked, an anchor on the top-level mapping", listed: "&r {policyAuditMode: false}\n", own: "other: 1\n",
-			file: "listed.yaml", cause: readPath},
-		{name: "in place, a merge key below the top level and an alias elsewhere pass",
-			listed: "policyAuditMode: false\nx: &x {a: 1}\ny:\n  <<: *x\nz: *x\n"},
+			file: "listed.yaml", cause: anchor},
+		{name: "in place, a merge key below the top level and an alias elsewhere",
+			listed: "policyAuditMode: false\nx: &x {a: 1}\nw:\n  <<: *x\nz: *x\n", file: "listed.yaml", cause: anchor},
+		{name: "in place, a plain bool key", listed: "policyAuditMode: false\nhubble:\n  on: true\n",
+			file: "listed.yaml", cause: yqsem.FormPlainKey},
+		{name: "stacked, values.yaml that does not parse", listed: "policyAuditMode: false\n", own: "a: [\n",
+			file: "values.yaml", cause: yqsem.FormUnreadable},
+		{name: "in place, a list as the listed file", listed: "- policyAuditMode\n", file: "listed.yaml", cause: yqsem.FormRoot},
+		{name: "in place, plain values pass", listed: "policyAuditMode: false\nx: {a: 1}\n\"on\": quoted\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newFixtureAuditor(t)
@@ -461,49 +468,59 @@ func wantReadProblem(t *testing.T, f Finding, file, cause string) {
 }
 
 // The audit reads each file that it merges for the cilium entry, before
-// the merge: the entry as the spec file writes it, the valueFiles of the
-// entry, and chart.yaml. The render gets the inline values of the entry as
-// compact JSON, which keeps no tag (`! false` and `!!binary` arrive as a
-// bool and a text), so the audit reads the entry as YAML and gives unknown
-// for each form that lo stacks in no chart.yaml, with the spec file named.
-// A valueFiles file with a form that lo does not stack fails the parse of
-// the entry: the audit gives unknown for it, not "not in spec.bootstrap".
-// The bats twin is "cilium: the spec entry, its valueFiles and chart.yaml
-// are read before the merge" in tests/unit/audit_test.bats.
+// the merge: spec.bootstrap as the spec file writes it, the valueFiles of
+// the entry, and chart.yaml. The render gets the inline values of the entry
+// as compact JSON, which keeps no tag and no anchor (`! false` and
+// `!!binary` arrive as a bool and a text), so the audit reads
+// spec.bootstrap as YAML and gives unknown for each form that the
+// allow-list refuses, with the spec file named; lo bootstrap refuses such a
+// spec. A valueFiles file that the allow-list refuses, or that does not
+// parse, fails the parse of the entry: the audit gives unknown for it, with
+// the file named, not "not in spec.bootstrap". A merge of the valueFiles
+// that fails is unknown too. The bats twin is "cilium: the spec entry, its
+// valueFiles and chart.yaml are read before the merge" in
+// tests/unit/audit_test.bats.
 func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 	const (
-		entry    = "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: "
-		vfEntry  = entry + "{valueFiles: [./vf.yaml]}\n"
-		inEntry  = " in the cilium entry of spec.bootstrap"
-		readPath = "a YAML anchor or alias where the audit reads policyAuditMode or policyEnforcementMode"
+		entry   = "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: "
+		vfEntry = entry + "{valueFiles: [./vf.yaml]}\n"
+		inSpec  = " in spec.bootstrap"
 	)
 	for _, tc := range []struct {
 		name, spec, vf, chart, file, cause string
 	}{
 		{name: "a !!binary value in the inline values", spec: entry + "{values: {policyEnforcementMode: !!binary bmV2ZXI=}}\n",
-			file: "SPEC", cause: yqsem.FormTag + inEntry},
+			file: "SPEC", cause: yqsem.FormTag + inSpec},
 		{name: "the non-specific tag in the inline values", spec: entry + "{values: {policyAuditMode: ! false}}\n",
-			file: "SPEC", cause: yqsem.FormTag + inEntry},
+			file: "SPEC", cause: yqsem.FormTag + inSpec},
 		{name: "an anchor on the inline values", spec: entry + "{values: &v {policyAuditMode: false}}\n",
-			file: "SPEC", cause: yqsem.FormAnchor + inEntry},
+			file: "SPEC", cause: yqsem.FormAnchor + inSpec},
 		{name: "a merge key in the inline values", spec: entry + "{values: {<<: {policyAuditMode: true}, other: 1}}\n",
-			file: "SPEC", cause: yqsem.FormAnchor + inEntry},
+			file: "SPEC", cause: yqsem.FormMergeKey + inSpec},
 		{name: "a key twice in the inline values", spec: entry + "{values: {policyAuditMode: true, policyAuditMode: false}}\n",
-			file: "SPEC", cause: yqsem.FormRepeatedKey + inEntry},
+			file: "SPEC", cause: yqsem.FormRepeatedKey + inSpec},
+		{name: "a plain bool key in the inline values", spec: entry + "{values: {hubble: {on: true}}}\n",
+			file: "SPEC", cause: yqsem.FormPlainKey + inSpec},
+		{name: "an anchor in another entry", spec: "kind: Lo\nspec:\n  bootstrap:\n    - x: {values: &v {a: 1}}\n    - ./targets/cilium: {}\n",
+			file: "SPEC", cause: yqsem.FormAnchor + inSpec},
 		{name: "a tag in a valueFiles file", spec: vfEntry, vf: "policyAuditMode: ! false\n",
 			file: "VF", cause: yqsem.FormTag},
 		{name: "a key twice in a valueFiles file", spec: vfEntry, vf: "policyAuditMode: true\npolicyAuditMode: false\n",
 			file: "VF", cause: yqsem.FormRepeatedKey},
 		{name: "a merge key in a valueFiles file", spec: vfEntry, vf: "<<: {policyAuditMode: true}\n",
-			file: "VF", cause: "a merge key (<<) in the top-level mapping"},
-		{name: "an alias that the audit reads in a valueFiles file", spec: vfEntry, vf: "x: &f true\npolicyAuditMode: *f\n",
-			file: "VF", cause: readPath},
+			file: "VF", cause: yqsem.FormMergeKey},
+		{name: "an alias in a valueFiles file", spec: vfEntry, vf: "x: &f true\npolicyAuditMode: *f\n",
+			file: "VF", cause: yqsem.FormAnchor},
+		{name: "a second document in a valueFiles file", spec: vfEntry, vf: "policyAuditMode: true\n---\npolicyAuditMode: false\n",
+			file: "VF", cause: yqsem.FormDocuments},
+		{name: "a valueFiles file that does not parse", spec: vfEntry, vf: "policyAuditMode: [\n",
+			file: "VF", cause: yqsem.FormUnreadable},
 		{name: "an anchor in chart.yaml", spec: entry + "{}\n", chart: "name: cilium\nmetadata: &m {a: 1}\n",
 			file: "CHART", cause: yqsem.FormAnchor},
 		{name: "a tag in chart.yaml", spec: entry + "{}\n", chart: "name: ! cilium\n",
 			file: "CHART", cause: yqsem.FormTag},
 		{name: "plain forms pass", spec: entry + "{values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n",
-			vf: "x: &v 1\ny: *v\n"},
+			vf: "x: 1\nz: [1, {\"on\": 2}]\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newFixtureAuditor(t)
@@ -532,12 +549,26 @@ func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 			wantReadProblem(t, f, file, tc.cause)
 		})
 	}
-	// A cilium entry that fails the parse for another reason stays
-	// skipped: "not in spec.bootstrap" (the bash `|| continue` quirk).
+	// A merge of the valueFiles of the cilium entry that fails (a list of
+	// inline values on a map) fails the parse of the entry: unknown, never
+	// "not in spec.bootstrap".
 	a := newFixtureAuditor(t)
-	dom := setupDomain(t, a, "d.dev", entry+"{valueFiles: [./missing.yaml]}\n")
+	dom := setupDomain(t, a, "d.dev", entry+"{valueFiles: [./vf.yaml], values: [1]}\n")
 	writeFileT(t, filepath.Join(dom, "targets", "cilium", "chart.yaml"), "name: cilium\n")
+	writeFileT(t, filepath.Join(dom, "vf.yaml"), "policyAuditMode: false\n")
+	spec := filepath.Join(dom, "cluster.lok8s.yaml")
 	f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+	wantDetail := "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in " +
+		spec + " (lo bootstrap refuses it), so the enforcement state cannot be proven."
+	if f.Status != "unknown" || f.Detail != wantDetail {
+		t.Errorf("a merge that fails: %+v, want unknown %q", f, wantDetail)
+	}
+	// A cilium entry that fails the parse before its valueFiles stays
+	// skipped: "not in spec.bootstrap" (the bash `|| continue` quirk).
+	a = newFixtureAuditor(t)
+	dom = setupDomain(t, a, "d.dev", entry+"{valueFiles: [./missing.yaml]}\n")
+	writeFileT(t, filepath.Join(dom, "targets", "cilium", "chart.yaml"), "name: cilium\n")
+	f = findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
 	if f.Status != "pass" || !strings.Contains(f.Detail, "not in spec.bootstrap") {
 		t.Errorf("%+v", f)
 	}
