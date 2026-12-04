@@ -699,6 +699,12 @@ lines come in the order of the run; only the `--render-dir` files carry the
   cause and the next action for each refused chart: the vendor advice only
   for a dependency that is not vendored, other text for a `file://`
   dependency, a chart that helm cannot load, or a missing helm v3.
+- `inconclusive (Helm hooks not diffed)`: the entry has a Helm hook that the
+  real run creates again, and the diff of the other objects finds no change.
+  The dry run does not read the live copies of the hooks. A live object with
+  the name of such a hook and without the annotation `helm.sh/hook` gets the
+  apply in place, and the dry run cannot see that change. The run exits 2.
+  See [Helm hooks](./addons.md#helm-hooks).
 - `(non-deterministic: N)`, with one `non-deterministic (regenerated on
   every apply)` line for each object: the two renders of the entry gave
   different content for these objects, or only one of the renders has the

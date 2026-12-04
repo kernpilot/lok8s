@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,7 +107,9 @@ const (
 	// landed in THIS read-only probe yet (a sequential dry run never
 	// establishes CRDs); "inconclusive (chart dependencies not vendored)" —
 	// the ChartRenderer gate refused a local chart whose dependencies khelm
-	// may build (internal/render/chartgate.go). It does NOT count as
+	// may build (internal/render/chartgate.go); "inconclusive (Helm hooks
+	// not diffed)" — the real run creates Helm hooks again, and the dry run
+	// does not read their live copies (helmhooks.go). It does NOT count as
 	// "differs": it is its own summary field, and it forces the run's exit
 	// to 2 (an assessment that could not be completed), like an error.
 	dryInconclusive dryRunStatus = "inconclusive"
@@ -145,12 +148,21 @@ type dryResult struct {
 	// out of the diff.
 	clientSide int
 	leftOut    bool
+	// hooksRecreated and hooksLeftOut count the Helm hooks that the real
+	// run creates again and leaves out (helmhooks.go): the dry run diffs
+	// the render without them.
+	hooksRecreated, hooksLeftOut int
 }
 
 // Inconclusive reasons.
 const (
 	reasonNeedsCRD        = "needs-crd"
 	reasonChartDepsVendor = "chart dependencies not vendored"
+	// reasonHooksNotDiffed: the real run creates Helm hooks again, and the
+	// dry run does not read their live copies (helmhooks.go). A live
+	// object without the annotation helm.sh/hook gets the apply in place,
+	// and the diff does not show it.
+	reasonHooksNotDiffed = "Helm hooks not diffed"
 )
 
 // selectOnly keeps the entries named in only (bash: bootstrap::_select_only).
@@ -350,7 +362,10 @@ func (e *Engine) runDryRun(ctx context.Context, nodes []*node, base Job, restore
 // marks: `(non-deterministic: N)` (objects regenerated on every apply,
 // listed on their own lines), `(client-side owned: N)` or `(client-side
 // owned, left out: N)` (live objects whose fields a client-side writer
-// owns, named on [warn] lines), `(non-repeatable)` (the render generated
+// owns, named on [warn] lines), `(Helm hooks: N re-created, M left out)`
+// (the hooks that the diff leaves out, helmhooks.go; not on "rendered"),
+// `(non-repeatable)`
+// (the render generated
 // secret material), `(partial: KRM function skipped)` or `(partial: a
 // reference outside the project was not inspected)`.
 func (r dryResult) render(s ui.Style) string {
@@ -381,6 +396,11 @@ func (r dryResult) render(s ui.Style) string {
 		word += fmt.Sprintf(" (client-side owned, left out: %d)", r.clientSide)
 	case r.clientSide > 0:
 		word += fmt.Sprintf(" (client-side owned: %d)", r.clientSide)
+	}
+	// No mark on "rendered" (--no-diff): a gate that renders each entry
+	// reads that word alone.
+	if r.hooksRecreated+r.hooksLeftOut > 0 && r.status != dryRendered {
+		word += fmt.Sprintf(" (Helm hooks: %d re-created, %d left out)", r.hooksRecreated, r.hooksLeftOut)
 	}
 	if r.nonRepeatable {
 		word += " (non-repeatable)"
@@ -413,6 +433,14 @@ func (r dryResult) render(s ui.Style) string {
 // does not show what the apply drops of these fields, so the entry counts
 // as "differs" when the diff finds no change. --skip-client-side-owned
 // diffs without these objects, as the real run applies without them.
+//
+// The diff leaves out the Helm hooks that the real run creates again or
+// leaves out (helmhooks.go), and the line of the entry counts them. The
+// dry run does not read the live copies of the hooks that the real run
+// creates again, so it cannot see a live object without the annotation
+// helm.sh/hook, which the real run applies in place: an entry with such
+// hooks is "inconclusive (Helm hooks not diffed)" when the diff finds no
+// other change.
 func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult {
 	stderr := e.stderr()
 	if reason, skip := e.skipReason(job); skip {
@@ -464,17 +492,36 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 		ui.ErrorTo(stderr, "bootstrap: %s: cannot compare the two renders: %v", job.Name, err)
 		return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
 	}
-	// One trailing newline, like the bash `printf '%s\n' "${rendered}"`
-	// of a command substitution: the files must match byte for byte.
-	rendered = strings.TrimRight(rendered, "\n") + "\n"
+	// The diff input holds the exact bytes of the render, as the apply
+	// sends them (applyOne): a last value in a block with the indicator |+
+	// keeps its final line breaks also at the end of the render. The file
+	// of --render-dir gets the render with one trailing newline, like the
+	// bash `printf '%s\n' "${rendered}"` of a command substitution: the
+	// files must match byte for byte.
 	diffInput := rendered
+	rendered = strings.TrimRight(rendered, "\n") + "\n"
 	var without []string
 	if e.Options.IgnoreNondeterministic && len(nondeterministic) > 0 {
-		if diffInput, err = withoutObjects(rendered, nondeterministic); err != nil {
+		if diffInput, err = withoutObjects(diffInput, nondeterministic); err != nil {
 			ui.ErrorTo(stderr, "bootstrap: %s: %v", job.Name, err)
 			return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
 		}
 		without = append(without, "its non-deterministic objects")
+	}
+	// The Helm hooks (helmhooks.go): the real run creates some of them
+	// again and leaves the others out, so the diff leaves both out. The dry
+	// run reads and deletes nothing for the hooks.
+	plan, ok := planHooks(stderr, job.Name, rendered)
+	if !ok {
+		return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
+	}
+	if drop := append(slices.Clone(plan.recreate), plan.leftOut...); len(drop) > 0 {
+		if diffInput, err = withoutObjects(diffInput, drop); err != nil {
+			// The error of the YAML decoder can quote a value: fixed text.
+			ui.ErrorTo(stderr, "bootstrap: %s: cannot take the Helm hooks out of the diff input", job.Name)
+			return dryResult{status: dryError, nonRepeatable: nonRepeatable, partial: partial}
+		}
+		without = append(without, "its Helm hooks")
 	}
 	// The check of the field managers reads the cluster: not with
 	// --no-diff, and not for an input with no object.
@@ -498,7 +545,11 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 	if len(csa.objects) > 0 && res.status == dryUnchanged {
 		res.status = dryDiffers
 	}
+	if len(plan.recreate) > 0 && res.status == dryUnchanged {
+		res.status, res.reason = dryInconclusive, reasonHooksNotDiffed
+	}
 	res.clientSide, res.leftOut = len(csa.objects)+csa.leftOut, csa.leftOut > 0
+	res.hooksRecreated, res.hooksLeftOut = len(plan.recreate), len(plan.leftOut)
 	res.nonRepeatable, res.partial, res.nondeterministic = nonRepeatable, partial, nondeterministic
 	return res
 }
@@ -506,17 +557,15 @@ func (e *Engine) dryRunOne(ctx context.Context, job Job, stem string) dryResult 
 // objectLabel names a rendered object: `<apiVersion> <kind> <namespace>/<name>`,
 // or `<apiVersion> <kind> <name>` for a cluster-scoped one (bash:
 // bootstrap::_nd_objects prints the same).
+// The metadata is read with mapField: a key that is not a string (1: x)
+// does not hide the name, as for scanHooks and the bash twin.
 func objectLabel(doc map[string]any) string {
-	str := func(v any) string {
-		s, _ := v.(string)
-		return s
-	}
-	meta, _ := doc["metadata"].(map[string]any)
-	name, ns := str(meta["name"]), str(meta["namespace"])
+	meta, _ := mapField(doc, "metadata")
+	name, ns := stringField(meta, "name"), stringField(meta, "namespace")
 	if ns != "" {
 		name = ns + "/" + name
 	}
-	return str(doc["apiVersion"]) + " " + str(doc["kind"]) + " " + name
+	return stringField(doc, "apiVersion") + " " + stringField(doc, "kind") + " " + name
 }
 
 // splitObjects decodes a rendered YAML stream into its objects, in order,
@@ -650,29 +699,45 @@ func nondeterministicObjects(first, second string) ([]string, error) {
 // withoutObjects is the rendered stream without the named objects (what
 // --ignore-nondeterministic diffs). Empty when nothing is left.
 func withoutObjects(stream string, drop []string) (string, error) {
-	skip := map[string]bool{}
-	for _, l := range drop {
-		skip[l] = true
+	return filterObjects(stream, drop, false)
+}
+
+// onlyObjects is the rendered stream with the named objects only (the
+// Helm hooks that lo reads; bash: bootstrap::_only_labels). Empty when
+// none is there.
+func onlyObjects(stream string, keep []string) (string, error) {
+	return filterObjects(stream, keep, true)
+}
+
+// filterObjects keeps the objects of the stream whose label is in labels
+// (keep), or the other objects (!keep), in the order of the stream. Each
+// object keeps the final line breaks of its YAML: a last value in a block
+// with the indicator |+ keeps its value (bash: the yq output, with the
+// sentinel of the caller).
+func filterObjects(stream string, labels []string, keep bool) (string, error) {
+	named := map[string]bool{}
+	for _, l := range labels {
+		named[l] = true
 	}
-	labels, _, docs, err := splitObjects(stream)
+	order, _, docs, err := splitObjects(stream)
 	if err != nil {
 		return "", err
 	}
 	var parts []string
-	for _, l := range labels {
-		if skip[l] {
+	for _, l := range order {
+		if named[l] != keep {
 			continue
 		}
 		raw, err := marshalYAML(docs[l])
 		if err != nil {
 			return "", err
 		}
-		parts = append(parts, strings.TrimRight(raw, "\n"))
+		if !strings.HasSuffix(raw, "\n") {
+			raw += "\n"
+		}
+		parts = append(parts, raw)
 	}
-	if len(parts) == 0 {
-		return "", nil
-	}
-	return strings.Join(parts, "\n---\n") + "\n", nil
+	return strings.Join(parts, "---\n"), nil
 }
 
 func marshalYAML(n *yaml.Node) (string, error) {
