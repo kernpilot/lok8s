@@ -57,14 +57,20 @@ alloy:
       drop: [ALL]
     seccompProfile:
       type: RuntimeDefault
+  # The informer of the source keeps each live Event in memory. A storm of
+  # Events can hold more than 100,000 live Events (they live one hour), and
+  # Events queue in memory while Loki refuses lines. The limit 1Gi is an
+  # estimate for about 110,000 live Events, not a measurement: measure the
+  # memory with that many Events, then set the limit from it.
   resources:
     requests:
       cpu: 20m
       memory: 96Mi
     limits:
-      memory: 384Mi
+      memory: 1Gi
   # The pipeline. The chart templates this string (tpl): no double curly
-  # braces in it.
+  # braces in it. Each expression is a raw string (backticks): its
+  # backslashes go to the regexp as they are.
   configMap:
     content: |
       // The Events of all namespaces. At its start the component lists the
@@ -82,7 +88,66 @@ alloy:
       // The lines for Loki. The stream labels are job, namespace (of the
       // object of the Event) and type (Normal or Warning). The component
       // also sets instance (its own name), which tells nothing: it goes.
+      //
+      // An Event message can hold a value, not only a name. The kubelet
+      // puts the output of a failed probe into the message, and the message
+      // of a container that does not start can quote its command line. The
+      // replace stages change such text into a fixed mark before the line
+      // leaves the pod. A stage replaces the text of its capture group at
+      // each match in the line. The line is logfmt: the message is quoted,
+      // and a quote in it is \". Names stay (of the object, a Secret, a
+      // volume). A value in a form that no stage knows also stays.
       loki.process "events" {
+        // The output of a probe: all text after "Liveness probe failed:"
+        // (also Readiness and Startup, "errored:" and "warning:") to the
+        // end of the message. This is also the text of an HTTP probe: the
+        // status code and the URL.
+        stage.replace {
+          expression = `(?:Liveness|Readiness|Startup) probe (?:failed|errored|warning): ((?:[^"\\]|\\.)*)`
+          replace    = "<probe output dropped>"
+        }
+        // The body of a PEM block, also of a block that the message cuts.
+        // The BEGIN and END lines stay.
+        stage.replace {
+          expression = `-----BEGIN [A-Z0-9 ]+-----((?:[A-Za-z0-9+/=]|\\[nr]|\s)+)`
+          replace    = "<redacted>"
+        }
+        // A JSON Web Token (a bearer token of Kubernetes or of OIDC).
+        stage.replace {
+          expression = `(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`
+          replace    = "<redacted>"
+        }
+        // The credentials of an Authorization header, after the scheme.
+        stage.replace {
+          expression = `(?i)authorization(?:\\?")?\s*[:=]\s*(?:\\?")?(?:(?:bearer|basic|digest|negotiate|token)\s+)?([^\s"\\,;]+)`
+          replace    = "<redacted>"
+        }
+        // The password of a URL (scheme://user:password@host). The user
+        // stays.
+        stage.replace {
+          expression = `[A-Za-z][A-Za-z0-9+.-]*://[^\s/@:"\\]+:([^\s/@"\\]+)@`
+          replace    = "<redacted>"
+        }
+        // The value of a key that ends with password, passwd, pwd, secret,
+        // token, api key, access key or private key: after "=", after ":"
+        // with no space, or in JSON. The key stays.
+        stage.replace {
+          expression = `(?i)[\w.-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?:\\?")?(?:\s*=\s*(?:\\?")?|:(?:\s*\\?")?)([^\s"\\,;&]+)`
+          replace    = "<redacted>"
+        }
+        // The same after ":" and a space, for the keys of a password or of
+        // a key only: "token: " and "secret: " start ordinary messages
+        // ("failed to fetch token: ...").
+        stage.replace {
+          expression = `(?i)[\w.-]*(?:password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key)(?:\\?")?:\s+(?:\\?")?([^\s"\\,;&]+)`
+          replace    = "<redacted>"
+        }
+        // A run of 32 or more base64 or hex characters after the word key,
+        // token, secret, password, passwd, credential or signature.
+        stage.replace {
+          expression = `(?i)\b(?:key|token|secret|password|passwd|credential|signature)s?\b[^A-Za-z0-9+/]{1,4}([A-Za-z0-9+/]{32,}={0,2})`
+          replace    = "<redacted>"
+        }
         stage.logfmt {
           mapping = { "type" = "" }
         }
@@ -102,8 +167,9 @@ alloy:
       // alert again for an Event that the old pod counted. A counter has
       // the labels of the entry: namespace and type, and on the Warning
       // counter also reason and kind (of the object). job and instance go:
-      // the scrape sets its own. The scrape renames namespace to
-      // exported_namespace, and the ServiceMonitor below puts it back.
+      // the scrape sets its own. The ServiceMonitor of the chart has
+      // honorLabels: true, so the namespace of a counter stays the namespace
+      // of the Event.
       loki.process "counters" {
         stage.drop {
           older_than          = "5m"
@@ -114,6 +180,15 @@ alloy:
         }
         stage.labels {
           values = { "type" = "" }
+        }
+        // An Event of an object with no namespace (a Node) has no namespace
+        // label, and the scrape would then add its own (monitoring). Such
+        // an Event gets the namespace _cluster: no namespace has that name.
+        stage.match {
+          selector = "{type=~\".+\", namespace=\"\"}"
+          stage.static_labels {
+            values = { "namespace" = "_cluster" }
+          }
         }
         stage.label_drop {
           values = ["job", "instance"]
@@ -151,18 +226,10 @@ alloy:
         }
       }
 
-# Scraped by the Prometheus Operator (monitoring addon). The counters carry
-# the namespace of the Event, and the scrape renames it to
-# exported_namespace (the target has its own namespace label). The first
-# rule puts the namespace of the Event back on the two counters. An Event of
-# an object with no namespace (a Node) gives no namespace label.
+# Scraped by the Prometheus Operator (monitoring addon). The ServiceMonitor
+# of the chart has honorLabels: true: the namespace label of a counter (the
+# namespace of the Event) wins over the namespace of the target. No relabel
+# rule may write or drop namespace. internal/addons/alloy_events_rbac_test.go
+# of lok8s checks the values and the render.
 serviceMonitor:
   enabled: true
-  metricRelabelings:
-    - sourceLabels: [__name__, exported_namespace]
-      regex: loki_process_custom_kube_events_[a-z_]+;(.*)
-      targetLabel: namespace
-      replacement: $1
-      action: replace
-    - regex: exported_namespace
-      action: labeldrop

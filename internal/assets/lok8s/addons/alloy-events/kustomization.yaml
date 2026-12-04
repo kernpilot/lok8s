@@ -6,13 +6,18 @@
 # component loki.source.kubernetes_events for all namespaces. The apiserver
 # keeps an Event for about one hour, so Loki holds the history that the
 # cluster forgets. The stream is {job="kubernetes-events", namespace, type};
-# the reason, the object and the message stay in the logfmt line. The
-# component also counts the events for Prometheus (values.yaml).
+# the reason, the object and the message stay in the logfmt line. Replace
+# stages change a probe output and the known forms of a credential in the
+# message into a fixed mark first (values.yaml). The component also counts
+# the events for Prometheus (values.yaml).
 #
 # Installs into the existing `monitoring` namespace (owned by the monitoring
 # addon: no namespace.yaml here, as loki and promtail). Bootstrap AFTER
-# `loki` (its push target). INTERNAL-ONLY: no Ingress; the only server is the
-# :12345 HTTP port of Alloy (metrics).
+# `loki` (its push target). INTERNAL-ONLY: no Ingress. The only server is
+# the HTTP server of Alloy on :12345. It serves /metrics, and also the UI,
+# the API of the components and the reload endpoint (/-/reload). This addon
+# does not turn them off: a network policy of the cluster must limit who
+# reaches :12345.
 #
 # RBAC: the ClusterRole of the chart grants get, list and watch on secrets
 # and configmaps in each namespace (for the remote.kubernetes.* components),

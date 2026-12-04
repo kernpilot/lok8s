@@ -7,10 +7,17 @@ package addons
 // only: values.yaml turns the RBAC of the chart off, and rbac.yaml grants
 // list and watch on the core Events to the ServiceAccount of the chart.
 //
+// It also checks the namespace label of the counters. The ServiceMonitor of
+// the chart has honorLabels: true, so a counter keeps the namespace of the
+// Event as Alloy sets it, and no relabel rule may change it. An Event of an
+// object with no namespace gets the namespace _cluster in Alloy, else the
+// scrape adds the namespace of the target.
+//
 // TestAlloyEventsRBAC is offline: it reads rbac.yaml, values.yaml,
 // chart.yaml and kustomization.yaml of the addon.
 // TestAlloyEventsRenderGrantsOnlyTheEvents renders the addon (khelm
 // downloads the pinned chart): it runs on CI, and with LOK8S_ONLINE_TESTS=1.
+// alloy_events_redact_test.go checks the replace stages of the messages.
 
 import (
 	"context"
@@ -158,6 +165,61 @@ func alloyBlock(text, head string) string {
 	return ""
 }
 
+// alloyBlockAt is a block of Alloy config and its offset in the text that
+// holds it.
+type alloyBlockAt struct {
+	at   int
+	text string
+}
+
+// alloyBlocks returns each block of text that starts with head, in their
+// order, with its offset. The search goes on after the end of each block,
+// so a block in a block is not in the list. It stops at a block with no
+// closing brace.
+func alloyBlocks(text, head string) []alloyBlockAt {
+	var out []alloyBlockAt
+	for at := 0; ; {
+		i := strings.Index(text[at:], head)
+		if i < 0 {
+			return out
+		}
+		b := alloyBlock(text[at+i:], head)
+		if b == "" {
+			return out
+		}
+		out = append(out, alloyBlockAt{at: at + i, text: b})
+		at += i + len(b)
+	}
+}
+
+// namespaceRelabelProblems lists each relabel rule of rules (the
+// metricRelabelings of a ServiceMonitor endpoint) that writes the label
+// namespace, drops it or does not keep it. Prometheus anchors the regex of
+// a rule, and its default is (.*).
+func namespaceRelabelProblems(rules any) []string {
+	list, _ := rules.([]any)
+	var out []string
+	for _, r := range list {
+		m, _ := r.(map[string]any)
+		action, _ := m["action"].(string)
+		expr, _ := m["regex"].(string)
+		if expr == "" {
+			expr = "(.*)"
+		}
+		matched, err := regexp.MatchString("^(?:"+expr+")$", "namespace")
+		matches := err == nil && matched
+		switch {
+		case m["targetLabel"] == "namespace" && action != "labeldrop" && action != "labelkeep":
+			out = append(out, fmt.Sprintf("the relabel rule %v writes namespace", m))
+		case action == "labeldrop" && matches:
+			out = append(out, fmt.Sprintf("the relabel rule %v drops namespace", m))
+		case action == "labelkeep" && !matches:
+			out = append(out, fmt.Sprintf("the relabel rule %v does not keep namespace", m))
+		}
+	}
+	return out
+}
+
 // containerArgs returns the args of the container name in a Deployment
 // document.
 func containerArgs(doc map[string]any, name string) []string {
@@ -236,6 +298,30 @@ func TestAlloyEventsRBAC(t *testing.T) {
 			t.Errorf("loki.process \"events\" must exist and drop nothing: after a gap Loki gets the Events that the apiserver still holds:\n%s", events)
 		}
 	})
+
+	t.Run("no relabel rule changes the namespace of the counters", func(t *testing.T) {
+		rules, _ := valueAt(values, "serviceMonitor", "metricRelabelings")
+		for _, p := range namespaceRelabelProblems(rules) {
+			t.Errorf("values.yaml serviceMonitor.metricRelabelings: %s. The ServiceMonitor has honorLabels: true, so namespace is the namespace of the Event", p)
+		}
+	})
+
+	t.Run("an Event with no namespace is counted in the namespace _cluster", func(t *testing.T) {
+		content, _ := valueAt(values, "alloy", "configMap", "content")
+		text, _ := content.(string)
+		counters := alloyBlock(text, `loki.process "counters" {`)
+		metrics := strings.Index(counters, "stage.metrics {")
+		found := false
+		for _, b := range alloyBlocks(counters, "stage.match {") {
+			if b.at < metrics && strings.Contains(b.text, `namespace=\"\"`) &&
+				strings.Contains(alloyBlock(b.text, "stage.static_labels {"), `"namespace" = "_cluster"`) {
+				found = true
+			}
+		}
+		if metrics < 0 || !found {
+			t.Errorf("loki.process \"counters\" must set the namespace _cluster on an Event with no namespace before its first stage.metrics: else the scrape adds the namespace of the target (honorLabels):\n%s", counters)
+		}
+	})
 }
 
 // TestAlloyEventsRenderGrantsOnlyTheEvents renders the pinned chart through
@@ -281,8 +367,25 @@ func TestAlloyEventsRenderGrantsOnlyTheEvents(t *testing.T) {
 			t.Errorf("the render holds %s: the addon installs no CRD", k)
 		}
 	}
-	if _, ok := objs[objKey("ServiceMonitor", alloyEventsNS, alloyEventsName)]; !ok {
+	if sm, ok := objs[objKey("ServiceMonitor", alloyEventsNS, alloyEventsName)]; !ok {
 		t.Errorf("no ServiceMonitor %s/%s in the render: have %v", alloyEventsNS, alloyEventsName, sortedKeys(objs))
+	} else {
+		// values.yaml depends on honorLabels: true. Without it the scrape
+		// renames the namespace of a counter to exported_namespace.
+		eps, _ := valueAt(sm.Doc, "spec", "endpoints")
+		list, _ := eps.([]any)
+		if len(list) == 0 {
+			t.Errorf("ServiceMonitor %s has no endpoint", alloyEventsName)
+		}
+		for _, e := range list {
+			m, _ := e.(map[string]any)
+			if m["honorLabels"] != true {
+				t.Errorf("ServiceMonitor %s: an endpoint has honorLabels %v, want true: the namespace of the counters (values.yaml) depends on it", alloyEventsName, m["honorLabels"])
+			}
+			for _, p := range namespaceRelabelProblems(m["metricRelabelings"]) {
+				t.Errorf("ServiceMonitor %s: %s", alloyEventsName, p)
+			}
+		}
 	}
 	dep, ok := objs[objKey("Deployment", alloyEventsNS, alloyEventsName)]
 	if !ok {
