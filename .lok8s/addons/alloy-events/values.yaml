@@ -203,7 +203,12 @@ alloy:
         // loses its message (the writers of the families write names, hosts
         // and controllers with no space). The counters read the decoded
         // fields: a client that can create Events can count a reason of a
-        // family with its own reason field too.
+        // family with its own reason field too. The shape proves the form
+        // of the line, not where each value came from: Alloy leaves out an
+        // empty field, so an Event with an empty reason and the source host
+        // "node-1 reason=FailedMount" gives a line of the writer's form with
+        // the reason FailedMount. Only a client that can create Events on
+        // the seed can write such an Event (a named residual).
         stage.match {
           selector = "{job=~\".+\", reason!=\"other\"}"
           stage.regex {
@@ -377,10 +382,16 @@ alloy:
         // with no "@" (the message cuts the URL). All of the authority goes.
         // Only two forms stay: a host with no ":" and then ":" and digits up
         // to the end of the authority (db.example:5432), and an IPv6
-        // address in brackets (hex digits, ":" and "."), alone or with ":"
-        // and digits after it ([fd00::1]:6443). So user:7pass, user:!pass,
-        // a user that starts with a bracket ([user:pass) and a bracket with
-        // no end ([dead:beef) go. A password of digits only stays, as it
+        // address in brackets, alone or with ":" and digits after it
+        // ([fd00::1]:6443). The content of the brackets counts as an IPv6
+        // address only when it has hex digits, ":" and "." only, at least
+        // two ":" and no run of five or more hex digits. So user:7pass,
+        // user:!pass, a user that starts with a bracket ([user:pass), a
+        // bracket with no end ([dead:beef), a bracket with one ":"
+        // ([dead:beef], user "[dead" and password "beef]") and [a] go. The
+        // cost: a scoped address ([fe80::1%eth0]:443) goes too. A bracket
+        // of hex groups with two or more ":" stays, also when it is not a
+        // valid IPv6 address ([dead:beef:1]). A password of digits only stays, as it
         // looks like a port (user:12345). The end of the authority is "/",
         // "?", "#", a space, a quote, a backslash (the escape \" of a quote
         // or \t, \n or \r: the stage of the escapes drops each other
@@ -388,7 +399,7 @@ alloy:
         // and two hex digits: the stage of the escapes drops all of such a
         // message.)
         stage.replace {
-          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*(?:[^0-9A-Fa-f:.\]/?#\s"@\\]|\](?:[^:/?#\s"@\\]|:[0-9]*[^0-9/?#\s"@\\]))[^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*)(?:[/?#\s"\\]|\z))`
+          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*(?:[^0-9A-Fa-f:.\]/?#\s"@\\]|\](?:[^:/?#\s"@\\]|:[0-9]*[^0-9/?#\s"@\\]))[^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*)(?:[/?#\s"\\]|\z)|(\[(?:[0-9A-Fa-f.]*(?::[0-9A-Fa-f.]*)?|[0-9A-Fa-f:.]*[0-9A-Fa-f]{5}[0-9A-Fa-f:.]*)\][^/?#\s"@\\]*))`
           replace    = "<redacted>"
         }
         // A run of 32 or more base64 or hex characters after the word key,
