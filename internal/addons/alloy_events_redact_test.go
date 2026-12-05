@@ -1245,6 +1245,9 @@ var alloyRedactCases = []struct {
 	{"a token as the user of a URL with no scheme", "FailedMount",
 		"Error: fetch //UserTok52@git.example/app: denied",
 		"Error: fetch //<redacted>@git.example/app: denied", "UserTok52"},
+	{"an empty user and a password in a URL", "FailedMount",
+		"Error: dial postgres://:Short7@db/app: denied",
+		"Error: dial postgres://<redacted>@db/app: denied", "Short7"},
 	{"a URL that the message cuts after the password", "FailedMount",
 		"Error: dial https://app:CutUrl51",
 		"Error: dial https://<redacted>", "CutUrl51"},
@@ -1253,6 +1256,9 @@ var alloyRedactCases = []struct {
 		"Error: fetch //<redacted>", "CutNs77"},
 	// A cut URL whose authority is not host:port or an IPv6 address in
 	// brackets with a port of digits.
+	{"a cut URL with an empty user", "FailedMount",
+		"Error: dial postgres://:Short7",
+		"Error: dial postgres://<redacted>", "Short7"},
 	{"a cut URL with a password that starts with a digit", "FailedMount",
 		"Error: dial postgres://app:7Cut90",
 		"Error: dial postgres://<redacted>", "Cut90"},
@@ -1271,6 +1277,23 @@ var alloyRedactCases = []struct {
 	{"an IPv6 address and then a letter", "FailedMount",
 		"Error: dial https://[fd00::1]Hex97:1/healthz: refused",
 		"Error: dial https://<redacted>/healthz: refused", "Hex97"},
+	// The content of a bracket is an IPv6 address only with hex digits, ":"
+	// and "." only, at least two ":" and no run of five or more hex digits.
+	{"a bracket with one colon", "FailedMount",
+		"Error: dial postgres://[dead:beef]",
+		"Error: dial postgres://<redacted>", "beef"},
+	{"a bracket with one colon and a port", "FailedMount",
+		"Error: dial postgres://[dead:beef]:5432/app: refused",
+		"Error: dial postgres://<redacted>/app: refused", "beef"},
+	{"a bracket with no colon", "FailedMount",
+		"Error: dial postgres://[a]",
+		"Error: dial postgres://<redacted>", "[a]"},
+	{"a bracket with a run of nine hex digits", "FailedMount",
+		"Error: dial postgres://[deadbeef1:1:1]",
+		"Error: dial postgres://<redacted>", "deadbeef1"},
+	{"a scoped IPv6 address with a port (the cost)", "FailedMount",
+		`Get "https://[fe80::1%eth0]:443/healthz": context deadline exceeded`,
+		`Get "https://<redacted>/healthz": context deadline exceeded`, ""},
 	{"a long key after a key word", "FailedMount",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 was rejected",
 		"Error: signing key <redacted> was rejected", "RunKey16"},
@@ -1302,6 +1325,16 @@ var alloyRedactCases = []struct {
 		`Get "https://[fd00::1]:6443/healthz": context deadline exceeded`, "", ""},
 	{"an IPv6 URL with no port", "FailedMount",
 		`Get "https://[fd00::1]/healthz": context deadline exceeded`, "", ""},
+	{"an IPv6 loopback URL with a port", "FailedMount",
+		"Error: dial postgres://[::1]:5432/app: connection refused", "", ""},
+	{"an IPv6 URL with no port at the end of the message", "FailedMount",
+		"Error: dial postgres://[2001:db8::1]", "", ""},
+	{"an IPv4-mapped IPv6 URL with a port", "FailedMount",
+		`Get "https://[::ffff:192.0.2.1]:443/healthz": context deadline exceeded`, "", ""},
+	// Hex groups with two ":" stay, also when they are not a valid IPv6
+	// address (the residual).
+	{"a bracket of hex groups with two colons (the residual)", "FailedMount",
+		"Error: dial postgres://[dead:beef:1]", "", ""},
 	// The escape \" of the quote after the port ends the authority.
 	{"a URL with a port and no path, in quotes", "FailedMount",
 		`Get "https://api.example:6443": dial tcp: lookup api.example: no such host`, "", ""},
@@ -1541,9 +1574,126 @@ func withInstance(line string) string {
 	return strings.Replace(line, "eventRV=200 ", "eventRV=200 reportinginstance=node-1 ", 1)
 }
 
+// eventProducer holds the fields that a writer of Events sets in each of its
+// Events. Alloy writes them between eventRV and the reason, and leaves out
+// an empty field. client-go (v0.36) has two recorders. The core/v1 recorder
+// (tools/record/event.go) sets the source (sourcecomponent and sourcehost),
+// reportingcontroller to the component, reportinginstance to the host, and
+// the count 1. The events/v1 recorder (tools/events) sets
+// reportingcontroller to the name of the controller, reportinginstance to
+// that name, "-" and the host name, and the action of each call. It sets no
+// source. A core/v1 client reads its deprecated count, which is 0, so the
+// line has no count (pkg/apis/events/v1/conversion.go of Kubernetes).
+type eventProducer struct {
+	// instance, controller, component and host are the fields
+	// reportinginstance, reportingcontroller, sourcecomponent and
+	// sourcehost.
+	instance, controller, component, host string
+	// count is true when the line has the field count=1.
+	count bool
+}
+
+// The producers of the Events of the families. The file references are of
+// the Kubernetes v1.36.0 source.
+var (
+	// The kubelet: the core/v1 recorder with the component kubelet and the
+	// node name as the host (cmd/kubelet/app/server.go:592).
+	kubeletProducer = eventProducer{instance: "node-1", controller: "kubelet", component: "kubelet", host: "node-1", count: true}
+	// The scheduler: the events/v1 recorder when the apiserver serves
+	// events.k8s.io/v1 (cmd/kube-scheduler/app/options/options.go:320). Its
+	// name is the name of the profile, default-scheduler.
+	schedulerProducer = eventProducer{instance: "default-scheduler-cp-0", controller: "default-scheduler"}
+	// The scheduler when the apiserver does not serve events.k8s.io/v1: the
+	// core/v1 recorder with the component default-scheduler and no host.
+	schedulerCoreProducer = eventProducer{controller: "default-scheduler", component: "default-scheduler", count: true}
+	// The attach-detach controller: the core/v1 recorder with no host
+	// (pkg/controller/volume/attachdetach/attach_detach_controller.go:153).
+	attachDetachProducer = eventProducer{controller: "attachdetach-controller", component: "attachdetach-controller", count: true}
+	// The persistent volume controller: no host
+	// (pkg/controller/volume/persistentvolume/pv_controller_base.go:78).
+	persistentVolumeProducer = eventProducer{controller: "persistentvolume-controller", component: "persistentvolume-controller", count: true}
+	// The expand controller of an in-tree volume: no host
+	// (pkg/controller/volume/expand/expand_controller.go:127).
+	expandProducer = eventProducer{controller: "volume_expand", component: "volume_expand", count: true}
+	// A CSI external provisioner (sig-storage-lib-external-provisioner): the
+	// core/v1 recorder with the component <provisioner>_<host name>_<UUID>
+	// and no host.
+	csiProvisionerProducer = eventProducer{controller: csiProvisionerComponent, component: csiProvisionerComponent, count: true}
+)
+
+const csiProvisionerComponent = "topolvm.io_topolvm-controller-7f9c8d6b5-x2k4p_3f2a9c1e-4b5d-4e5f-8a9b-0c1d2e3f4a5b"
+
+// producerLine is the line that Alloy writes for an Event of the producer p
+// with the action ("": none), about the object of the kind with the name.
+// It leaves out each empty field, as Alloy does.
+func producerLine(p eventProducer, action, kind, name, typ, reason, msg string) string {
+	var b strings.Builder
+	for _, f := range [][2]string{
+		{"name", name}, {"kind", kind}, {"action", action},
+		{"objectAPIversion", "v1"}, {"objectRV", "100"}, {"eventRV", "200"},
+		{"reportinginstance", p.instance}, {"reportingcontroller", p.controller},
+		{"sourcecomponent", p.component}, {"sourcehost", p.host},
+		{"reason", reason}, {"type", typ},
+	} {
+		if f[1] != "" {
+			b.WriteString(f[0] + "=" + f[1] + " ")
+		}
+	}
+	if p.count {
+		b.WriteString("count=1 ")
+	}
+	return b.String() + "msg=" + strconv.Quote(msg)
+}
+
+// alloyProducerCases are Events of each family with the fields of each of
+// its producers (eventProducer), and with the action of the call when the
+// producer writes one. The allow-list keeps each message, and the second
+// layer does not change it. eventLine writes the fields of the kubelet for
+// each Event, so only these cases have the fields of another producer: a
+// writer shape that knows only the fields of the kubelet drops their
+// messages.
+var alloyProducerCases = []struct {
+	name                                string
+	p                                   eventProducer
+	action, kind, obj, typ, reason, msg string
+}{
+	// The action of the scheduler: pkg/scheduler/schedule_one.go:1289 and
+	// pkg/scheduler/framework/preemption/executor.go:157.
+	{"FailedScheduling of the scheduler", schedulerProducer, "Scheduling", "Pod", "web-0", "Warning", "FailedScheduling",
+		"0/3 nodes are available: 3 Insufficient cpu. preemption: 0/3 nodes are available: 3 No preemption victims found for incoming pod."},
+	{"FailedScheduling of the scheduler with the core/v1 recorder", schedulerCoreProducer, "", "Pod", "web-0", "Warning", "FailedScheduling",
+		"0/3 nodes are available: 3 node(s) didn't match Pod's node affinity/selector. preemption: 0/3 nodes are available: 3 Preemption is not helpful for scheduling."},
+	{"Preempted of the scheduler", schedulerProducer, "Preempting", "Pod", "web-0", "Normal", "Preempted",
+		"Preempted by pod 3f2a9c1e-4b5d-4e5f-8a9b-0c1d2e3f4a5b on node node-2"},
+	{"Evicted of the kubelet", kubeletProducer, "", "Pod", "web-0", "Warning", "Evicted",
+		"The node was low on resource: memory. Threshold quantity: 100Mi, available: 91036Ki. Container app was using 1234567Ki, request is 0, has larger consumption of memory."},
+	{"FailedMount of the kubelet", kubeletProducer, "", "Pod", "web-0", "Warning", "FailedMount", keptMsg},
+	{"FailedMapVolume of the kubelet", kubeletProducer, "", "Pod", "web-0", "Warning", "FailedMapVolume",
+		`MapVolume.MapPodDevice failed for volume "pvc-1" : rpc error: code = Internal desc = device not found`},
+	{"FailedAttachVolume of the attach-detach controller", attachDetachProducer, "", "Pod", "web-0", "Warning", "FailedAttachVolume",
+		`Multi-Attach error for volume "pvc-1" Volume is already exclusively attached to one node and can't be attached to another`},
+	{"FailedAttachVolume of the kubelet", kubeletProducer, "", "Pod", "web-0", "Warning", "FailedAttachVolume",
+		`AttachVolume.Attach failed for volume "pvc-1" : rpc error: code = DeadlineExceeded desc = context deadline exceeded`},
+	{"FailedCreatePodSandBox of the kubelet", kubeletProducer, "", "Pod", "web-0", "Warning", "FailedCreatePodSandBox",
+		"Failed to create pod sandbox: rpc error: code = Unknown desc = failed to create containerd task: context deadline exceeded"},
+	{"FailedKillPod of the kubelet", kubeletProducer, "", "Pod", "web-0", "Warning", "FailedKillPod",
+		`error killing pod: failed to "KillPodSandbox" for "web-0" with KillPodSandboxError: "rpc error: code = DeadlineExceeded desc = context deadline exceeded"`},
+	{"ProvisioningFailed of the persistent volume controller", persistentVolumeProducer, "", "PersistentVolumeClaim", "data-web-0", "Warning", "ProvisioningFailed",
+		`storageclass.storage.k8s.io "fast" not found`},
+	{"ProvisioningFailed of a CSI external provisioner", csiProvisionerProducer, "", "PersistentVolumeClaim", "data-web-0", "Warning", "ProvisioningFailed",
+		`failed to provision volume with StorageClass "topolvm-nvme": rpc error: code = ResourceExhausted desc = no enough space left on VG: free=1234, requested=5678`},
+	// The kubelet writes VolumeResizeFailed on a Pod, the expand controller
+	// on a claim (pkg/volume/util/operationexecutor/operation_generator.go
+	// lines 1914, 1595 and 1640).
+	{"VolumeResizeFailed of the kubelet", kubeletProducer, "", "Pod", "web-0", "Warning", "VolumeResizeFailed",
+		`MountVolume.NodeExpandVolume failed for volume "pvc-1" : resize2fs: Device or resource busy`},
+	{"VolumeResizeFailed of the expand controller", expandProducer, "", "PersistentVolumeClaim", "data-web-0", "Warning", "VolumeResizeFailed",
+		`error expanding volume "default/data-web-0" of plugin "kubernetes.io/portworx-volume": rpc error: code = Unavailable`},
+}
+
 // redactLines returns the lines of alloyRedactCases, of each such case (but
-// a probe case) with the reason offListReason, of alloyGateCases and of
-// alloyLineCases.
+// a probe case) with the reason offListReason, of alloyGateCases, of
+// alloyProducerCases and of alloyLineCases.
 func redactLines() []redactLine {
 	var out []redactLine
 	for _, c := range alloyRedactCases {
@@ -1563,6 +1713,10 @@ func redactLines() []redactLine {
 			want = c.msg
 		}
 		out = append(out, redactLine{c.name, eventLine(c.kind, c.typ, c.reason, c.msg), eventLine(c.kind, c.typ, c.reason, want), c.leak})
+	}
+	for _, c := range alloyProducerCases {
+		line := producerLine(c.p, c.action, c.kind, c.obj, c.typ, c.reason, c.msg)
+		out = append(out, redactLine{c.name, line, line, ""})
 	}
 	return append(out, alloyLineCases...)
 }
@@ -1604,6 +1758,10 @@ func TestAlloyEventsRedact(t *testing.T) {
 		}
 		if len(bigMessage) < 9*1024 {
 			t.Errorf("bigMessage has %d bytes, want 9 KiB or more", len(bigMessage))
+		}
+		// producerLine writes the fields in the order of eventLine.
+		if got, want := producerLine(kubeletProducer, "", "Pod", "web-0", "Warning", "FailedMount", keptMsg), withInstance(eventLogLine("FailedMount", keptMsg)); got != want {
+			t.Errorf("the line of the kubelet producer is\n %s\nwant the line of eventLine with the field reportinginstance\n %s", got, want)
 		}
 	})
 
