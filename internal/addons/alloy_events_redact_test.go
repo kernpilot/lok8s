@@ -1730,8 +1730,11 @@ func TestAlloyEventsCommentedBlock(t *testing.T) {
 		if got := alloyBlock(mutated, head); got != live {
 			t.Errorf("%s: alloyBlock reads the copy in the comment, not the live block:\n%s", c.name, got)
 		}
-		if n := len(alloyBlocks(mutated, head)); n != 1 {
-			t.Errorf("%s: alloyBlocks finds %d blocks, want the live block only", c.name, n)
+		// The text of the block, not only the count: a search that starts in
+		// the comment finds one block too, from the copy's head to the end
+		// of the live block.
+		if bs := alloyBlocks(mutated, head); len(bs) != 1 || bs[0].text != live {
+			t.Errorf("%s: alloyBlocks finds %d blocks, want the live block only", c.name, len(bs))
 		}
 		if _, err := alloyStageListOf(mutated, head); err == nil {
 			t.Errorf("%s: the list of the stages accepts the gate with a source", c.name)
