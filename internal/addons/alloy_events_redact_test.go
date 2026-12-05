@@ -1318,6 +1318,46 @@ var alloyLineCases = []redactLine{
 		eventLine("Pod", "Warning", `Unhealthy type=Warning msg="x"`, probeMsg),
 		`name=web-0 kind=Pod objectAPIversion=v1 objectRV=100 eventRV=200 reportingcontroller=kubelet sourcecomponent=kubelet sourcehost=node-1 reason=Unhealthy type=Warning msg="` + allowMark + `"`,
 		probeLeak},
+	// The writer leaves out an empty field, so a genuine probe Event can
+	// come without a kind, a source host or a count. Each such line keeps
+	// the mark of the probe Events.
+	probeLineCase("a probe Event with no kind", "Unhealthy", "kind=Pod "),
+	probeLineCase("a probe Event with no source host", "Unhealthy", "sourcehost=node-1 "),
+	probeLineCase("a probe Event with no count", "Unhealthy", "count=1 "),
+	probeLineCase("a probe warning with no count", "ProbeWarning", "count=1 "),
+	probeLineCase("a probe Event with no kind, no source host and no count", "Unhealthy",
+		"kind=Pod ", "sourcehost=node-1 ", "count=1 "),
+	// The fields action and reportinginstance, which eventLine leaves out.
+	{"a probe Event with the fields action and reportinginstance",
+		withFields(eventLine("Pod", "Warning", "Unhealthy", probeMsg)),
+		withFields(eventLine("Pod", "Warning", "Unhealthy", "Liveness probe <message dropped>")),
+		probeLeak},
+}
+
+// probeLineCase is the case of a probe Event with the reason, and with no
+// field of fields (each a "key=value " text of eventLine).
+func probeLineCase(name, reason string, fields ...string) redactLine {
+	cut := func(line string) string {
+		for _, f := range fields {
+			if strings.Count(line, f) != 1 {
+				panic("eventLine has the field " + strconv.Quote(f) + " not once")
+			}
+			line = strings.Replace(line, f, "", 1)
+		}
+		return line
+	}
+	return redactLine{name,
+		cut(eventLine("Pod", "Warning", reason, probeMsg)),
+		cut(eventLine("Pod", "Warning", reason, "Liveness probe <message dropped>")),
+		probeLeak}
+}
+
+// withFields returns the line of eventLine with the fields action (after
+// the kind) and reportinginstance (after eventRV), in the order of the
+// writer.
+func withFields(line string) string {
+	line = strings.Replace(line, "kind=Pod ", "kind=Pod action=Killing ", 1)
+	return strings.Replace(line, "eventRV=200 ", "eventRV=200 reportinginstance=node-1 ", 1)
 }
 
 // redactLines returns the lines of alloyRedactCases, of each such case (but
