@@ -423,7 +423,10 @@ YAML
 # refuses such a spec. A valueFiles file that the allow-list refuses, or
 # that does not parse, fails the parse of the entry: the audit gives
 # unknown for it, with the file named, not "not in spec.bootstrap". A merge
-# of the valueFiles that fails is unknown too. The Go twin is
+# of the valueFiles that fails is unknown too. A plain .nan or .inf in
+# spec.bootstrap, also in another entry, does not hide the cilium entry
+# (JSON has no such number). A form in a spec with no spec.bootstrap is
+# unknown for the per-driver default entry (lo: cilium). The Go twin is
 # TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML, with the same rows.
 @test "cilium: the spec entry, its valueFiles and chart.yaml are read before the merge" {
   local dom="${PATH_CLUSTERS}/d.dev" i f spec_file
@@ -456,6 +459,8 @@ YAML
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, x: .nan}}\n' '' '' SPEC "${nonfinite}${in}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false,\n\xef\xbb\xbfx: 1}}\n' '' '' SPEC "${bom}${in}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '{name: cilium,\n\xef\xbb\xbfvalueFiles: []}\n' CHART "${bom}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {values: {a: .inf}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${nonfinite}${in}"
+    '\xef\xbb\xbfkind: Lo\nspec: {}\n' '' '' SPEC "${bom}${in}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n' 'x: 1\nz: [1, {"on": 2}]\n' '' '' ''
   )
   (( ${#rows[@]} % 5 == 0 )) || { echo "${#rows[@]} fields"; return 1; }

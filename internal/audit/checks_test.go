@@ -487,8 +487,11 @@ func wantReadProblem(t *testing.T, f Finding, file, cause string) {
 // spec. A valueFiles file that the allow-list refuses, or that does not
 // parse, fails the parse of the entry: the audit gives unknown for it, with
 // the file named, not "not in spec.bootstrap". A merge of the valueFiles
-// that fails is unknown too. The bats twin is "cilium: the spec entry, its
-// valueFiles and chart.yaml are read before the merge" in
+// that fails is unknown too. A plain .nan or .inf in spec.bootstrap, also
+// in another entry, does not hide the cilium entry (bash: JSON has no such
+// number). A form in a spec with no spec.bootstrap is unknown for the
+// per-driver default entry (lo: cilium). The bats twin is "cilium: the
+// spec entry, its valueFiles and chart.yaml are read before the merge" in
 // tests/unit/audit_test.bats.
 func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 	const (
@@ -535,6 +538,10 @@ func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 			file: "SPEC", cause: yqsem.FormBOM + inSpec},
 		{name: "a byte order mark in chart.yaml", spec: entry + "{}\n", chart: "{name: cilium,\n\xef\xbb\xbfvalueFiles: []}\n",
 			file: "CHART", cause: yqsem.FormBOM},
+		{name: "a plain .inf in another entry", spec: "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {values: {a: .inf}}\n    - ./targets/cilium: {}\n",
+			file: "SPEC", cause: yqsem.FormNonFinite + inSpec},
+		{name: "a byte order mark in a spec with no spec.bootstrap (the default entry of lo)", spec: "\xef\xbb\xbfkind: Lo\nspec: {}\n",
+			file: "SPEC", cause: yqsem.FormBOM + inSpec},
 		{name: "plain forms pass", spec: entry + "{values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n",
 			vf: "x: 1\nz: [1, {\"on\": 2}]\n"},
 	} {

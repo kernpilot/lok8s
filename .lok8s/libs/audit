@@ -302,8 +302,22 @@ audit::check_cilium() {
   # it read its valueFiles is found all the same: a valueFiles file that the
   # allow-list refuses, or a merge that fails. It is an unknown below, never
   # "not in spec.bootstrap".
+  # The resolve prints each entry as compact JSON, and JSON has no number
+  # for a plain .nan or .inf: yq cannot print an entry that holds one, and
+  # the search would read such a spec as one with no cilium entry (the Go
+  # twin reads the nodes). So when spec.bootstrap holds a form that the
+  # allow-list refuses (spec_form, the first check below), the search first
+  # reads the entries with each such float as 0. The audit then gives the
+  # unknown for that form and does not read the values. When that read
+  # gives no entry, the resolve reads the spec (also its per-driver
+  # default for a spec with no spec.bootstrap).
   local -a entries=() lines=()
-  mapfile -t entries < <(bootstrap::_resolve_entries "${spec_file}" "${kind}" 2>/dev/null)
+  local spec_form=""
+  spec_form="$(addons::_form_problem "${spec_file}" .spec.bootstrap)" || spec_form=""
+  if [[ -n "${spec_form}" ]]; then
+    mapfile -t entries < <(yq -o=json -I=0 '((.spec.bootstrap | .. | select(tag == "!!float" and (. | tostring | test("^[-+]?[.](inf|Inf|INF|nan|NaN|NAN)$")))) = 0) | .spec.bootstrap[]?' "${spec_file}" 2>/dev/null)
+  fi
+  (( ${#entries[@]} > 0 )) || mapfile -t entries < <(bootstrap::_resolve_entries "${spec_file}" "${kind}" 2>/dev/null)
   local e nm dr inl ev wt dp ex key vfl cil_dir="" cil_inline="" cil_vfiles="" found=0 parse_failed=0
   for e in "${entries[@]+"${entries[@]}"}"; do
     [[ -n "${e}" ]] || continue
@@ -335,8 +349,8 @@ audit::check_cilium() {
   #      one that yq cannot read;
   #   3. chart.yaml of the entry's folder, when it is there.
   local read_file="" read_cause="" read_out=""
-  if read_cause="$(addons::_form_problem "${spec_file}" .spec.bootstrap)"; then
-    read_file="${spec_file}" read_cause="${read_cause} in spec.bootstrap"
+  if [[ -n "${spec_form}" ]]; then
+    read_file="${spec_file}" read_cause="${spec_form} in spec.bootstrap"
   else
     lines=()
     [[ -z "${cil_vfiles}" ]] || mapfile -t lines <<<"${cil_vfiles}"

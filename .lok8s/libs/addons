@@ -1111,6 +1111,9 @@ addons::_form_problem() {
     printf '%s\n' "a YAML directive (a line that starts with %)"
     return 0
   fi
+  # In yq, a pipe binds more tightly than "and" and "or": `key | a and b`
+  # tests b on the node before the pipe. So each test after a pipe in a
+  # condition has its own parentheses.
   _q='([.] | length),
     ([ROOT | ... | select(kind == "alias" or anchor != "")] | length),
     ([ROOT | ... | select(tag == "!" or (style | test("^(double|single|literal|folded|flow)?$") | not))] | length),
@@ -1129,7 +1132,7 @@ addons::_form_problem() {
     ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](inf|Inf|INF|nan|NaN|NAN)$")))] | length),
     (ROOT | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "<unknown>"))
       | "d " + (line | tostring) + " " + (column | tostring)),
-    (ROOT | ... | select(kind == "map" and style == "flow") | .[] | select(tag != "!!null" and (key | kind == "scalar" and style == ""))
+    (ROOT | ... | select(kind == "map" and style == "flow") | .[] | select(tag != "!!null" and (key | (kind == "scalar" and style == "")))
       | "v " + (line | tostring) + " " + (column | tostring)),
     (ROOT | ... | select(kind == "map" and style != "flow") | keys[] | select(kind == "scalar") | "k " + (line | tostring) + " " + (column | tostring))'
   _q="${_q//ROOT/"${2:-.}"}"

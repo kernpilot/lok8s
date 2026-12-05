@@ -127,7 +127,10 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	// `parse_entry … 2>/dev/null || continue`. A cilium entry that fails
 	// the parse after it read its valueFiles is found all the same: a
 	// valueFiles file that the allow-list refuses, or a merge that fails.
-	// It is an unknown below, never "not in spec.bootstrap".
+	// It is an unknown below, never "not in spec.bootstrap". The search
+	// reads the nodes, so a plain .nan or .inf does not hide an entry (bash
+	// prints the entries as JSON, which has no such number: it reads each
+	// such float as 0 for the search when spec.bootstrap holds a form).
 	var cil bootstrapEntry
 	found, parseFailed := false, false
 	for _, entry := range resolveBootstrapEntries(specFile, kind) {
