@@ -778,7 +778,7 @@ var probeReasons = []string{"Unhealthy", "ProbeWarning"}
 // word of a credential. The comments of the two stages in values.yaml name
 // the same words.
 var (
-	credentialKeyWords = []string{"password", "passwd", "passphrase", "pwd", "secret", "token", "bearer", "authorization", "credential", "cookie", "session", "signature", "oauth", "apikey", "accesskey", "privatekey"}
+	credentialKeyWords = []string{"password", "passwd", "passphrase", "pwd", "secret", "token", "bearer", "auth", "credential", "cookie", "session", "signature", "apikey", "accesskey", "privatekey"}
 	credentialKeyParts = []string{"auth", "token", "secret", "passw", "pwd", "cred", "apikey", "api_key", "bearer", "session", "sig"}
 )
 
@@ -961,8 +961,8 @@ var alloyRedactCases = []struct {
 	{"a short value after oauth", "FailedMount",
 		"Error: mount: oauth=Demo48 was rejected",
 		credentialMark, "Demo48"},
-	// The stage of the keys below also finds oauth=: this case has no "="
-	// or ":" after the word.
+	// The word auth in oauth: this case has no "=" or ":" after the word,
+	// so only the stage of the key words finds it.
 	{"a short value after oauth and a space", "FailedMount",
 		"Error: mount: oauth Oa97xyz was rejected",
 		credentialMark, "Oa97xyz"},
@@ -1059,6 +1059,53 @@ var alloyRedactCases = []struct {
 	{"a path with a key word before a colon (the cost)", "FailedCreatePodSandBox",
 		`Failed to create pod sandbox: failed to pull image "registry.example/sig-storage/pause:v1": not found`,
 		credentialMark, ""},
+	{"quoted arguments after cred and before a colon (the cost)", "FailedMount",
+		`mount "cred" "" : invalid target`,
+		credentialMark, ""},
+	// The word auth anywhere: each key and path that holds it goes, also
+	// with quotes, brackets, a space or a tab in the key.
+	{"auth and a quoted key after a dot", "FailedMount",
+		`mount rejected auth."primary"=Short71`,
+		credentialMark, "Short71"},
+	{"auth and a quoted key in brackets", "FailedMount",
+		`mount rejected auth["primary"]=Short72`,
+		credentialMark, "Short72"},
+	{"auth and a key with a space in brackets", "FailedMount",
+		"mount rejected auth[primary key]=Short73",
+		credentialMark, "Short73"},
+	{"auth, a tab and a name", "FailedMount",
+		"mount rejected auth\x09name=Short74",
+		credentialMark, "Short74"},
+	{"auth as a part of a path", "FailedMount",
+		"mount rejected /auth/Short77",
+		credentialMark, "Short77"},
+	{"authentication failed, with no = or : after the word (the cost of auth)", "FailedMount",
+		`MountVolume.SetUp failed: authentication failed for volume "data"`,
+		credentialMark, ""},
+	{"auth and then another word before the colon (the cost of auth)", "FailedMount",
+		"Error: auth failed: retry in 5s",
+		credentialMark, ""},
+	{"the word author (the cost of auth)", "FailedMount",
+		"Error: author unknown",
+		credentialMark, ""},
+	// Escapes mixed with spaces between two letters of a word.
+	{"a tab and a space in the word token", "FailedMount",
+		"mount rejected to\x09 ken=Short75",
+		credentialMark, "Short75"},
+	{"a space and a tab in the word token", "FailedMount",
+		"mount rejected to \x09ken=Short76",
+		credentialMark, "Short76"},
+	// The key of the stage of the keys goes on over quotes, dots, brackets
+	// and the escapes of the line, up to a space.
+	{"cred and a quoted key after a dot", "FailedMount",
+		`mount rejected cred."primary"=Short78`,
+		credentialMark, "Short78"},
+	{"cred and a quoted key in brackets", "FailedMount",
+		`mount rejected cred["primary"]=Short79`,
+		credentialMark, "Short79"},
+	{"cred, a tab and a name", "FailedMount",
+		"mount rejected cred\x09name=Short80",
+		credentialMark, "Short80"},
 	// logfmt writes a tab, a newline and a carriage return as \t, \n and
 	// \r: two characters, the second a letter.
 	{"a tab between api and key", "FailedMount",
@@ -1160,8 +1207,8 @@ var alloyRedactCases = []struct {
 		"Error: failed to start: dial postgres://app:UriPass10@db.example:5432/app",
 		"Error: failed to start: dial postgres://<redacted>@db.example:5432/app", "UriPass10"},
 	{"a token as the user of a URL", "FailedMount",
-		"Error: clone https://UserTok26@git.example/app.git: authentication required",
-		"Error: clone https://<redacted>@git.example/app.git: authentication required", "UserTok26"},
+		"Error: clone https://UserTok26@git.example/app.git: login required",
+		"Error: clone https://<redacted>@git.example/app.git: login required", "UserTok26"},
 	{"an @ in the password of a URL", "FailedMount",
 		"Error: dial postgres://app:AtPass@Tail31@db.example/app",
 		"Error: dial postgres://<redacted>@db.example/app", "Tail31"},
@@ -1217,11 +1264,16 @@ var alloyRedactCases = []struct {
 	// message: the allow-list is the only layer for it.
 	{"a short value after a word that is not a key word", "FailedMount",
 		"Error: exec: /app --login admin --pin Pin83x: permission denied", "", ""},
-	// A word of a credential with no "=" or ":" after its key stays.
-	{"authentication failed, with no = or : after the word", "FailedMount",
-		`MountVolume.SetUp failed: authentication failed for volume "data"`, "", ""},
-	{"auth and then another word before the colon", "FailedMount",
-		"Error: auth failed: retry in 5s", "", ""},
+	// A word of the stage of the keys with no "=" or ":" after its key
+	// stays.
+	{"creds with no = or : after the word", "FailedMount",
+		`MountVolume.SetUp failed: creds expired for volume "data"`, "", ""},
+	// Spaces alone do not join two words: "to kennel" is no token, and
+	// "pods ignored:" no key sig.
+	{"spaces alone between to and ken", "FailedMount",
+		"Error: volume moved to kennel by node-1", "", ""},
+	{"spaces alone between s and ig, and a colon", "FailedCreatePodSandBox",
+		"Error: 3 pods ignored: retry in 5s", "", ""},
 }
 
 // alloyGateCases are Events with another type, kind or reason than the
@@ -1345,10 +1397,19 @@ var alloyLineCases = []redactLine{
 	probeLineCase("a probe warning with no count", "ProbeWarning", "count=1 "),
 	probeLineCase("a probe Event with no kind, no source host and no count", "Unhealthy",
 		"kind=Pod ", "sourcehost=node-1 ", "count=1 "),
-	// The fields action and reportinginstance, which eventLine leaves out.
+	// The fields action and reportinginstance, which eventLine leaves out:
+	// both, and each one alone.
 	{"a probe Event with the fields action and reportinginstance",
-		withFields(eventLine("Pod", "Warning", "Unhealthy", probeMsg)),
-		withFields(eventLine("Pod", "Warning", "Unhealthy", "Liveness probe <message dropped>")),
+		withInstance(withAction(eventLine("Pod", "Warning", "Unhealthy", probeMsg))),
+		withInstance(withAction(eventLine("Pod", "Warning", "Unhealthy", "Liveness probe <message dropped>"))),
+		probeLeak},
+	{"a probe Event with the field action only",
+		withAction(eventLine("Pod", "Warning", "Unhealthy", probeMsg)),
+		withAction(eventLine("Pod", "Warning", "Unhealthy", "Liveness probe <message dropped>")),
+		probeLeak},
+	{"a probe Event with the field reportinginstance only",
+		withInstance(eventLine("Pod", "Warning", "Unhealthy", probeMsg)),
+		withInstance(eventLine("Pod", "Warning", "Unhealthy", "Liveness probe <message dropped>")),
 		probeLeak},
 }
 
@@ -1370,11 +1431,14 @@ func probeLineCase(name, reason string, fields ...string) redactLine {
 		probeLeak}
 }
 
-// withFields returns the line of eventLine with the fields action (after
-// the kind) and reportinginstance (after eventRV), in the order of the
-// writer.
-func withFields(line string) string {
-	line = strings.Replace(line, "kind=Pod ", "kind=Pod action=Killing ", 1)
+// withAction returns the line of eventLine with the field action after the
+// kind, and withInstance the line with the field reportinginstance after
+// eventRV: the places of the writer.
+func withAction(line string) string {
+	return strings.Replace(line, "kind=Pod ", "kind=Pod action=Killing ", 1)
+}
+
+func withInstance(line string) string {
 	return strings.Replace(line, "eventRV=200 ", "eventRV=200 reportinginstance=node-1 ", 1)
 }
 
@@ -1506,7 +1570,7 @@ func TestAlloyEventsRedact(t *testing.T) {
 		} {
 			for _, w := range c.words {
 				for i := 1; i < len(w); i++ {
-					for _, e := range []string{"\x09", "\x0a", "\x0d", `"`, "\x09\x0a", `"` + "\x0d", `""`} {
+					for _, e := range []string{"\x09", "\x0a", "\x0d", `"`, "\x09\x0a", `"` + "\x0d", `""`, " \x09", "\x09 ", " \x0d ", "\x0a \x0d"} {
 						line := eventLogLine("FailedMount", "Error: config "+w[:i]+e+w[i:]+c.after)
 						if got := redactEventLine(stages, alloyMutant{stage: c.skip}, line); got != want {
 							t.Errorf("%s (stage.replace %d) does not find %q with %q after its letter %d:\n got: %s\nwant: %s", c.name, c.stage+1, w, e, i, got, want)
