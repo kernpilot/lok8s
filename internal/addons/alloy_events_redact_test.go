@@ -1603,13 +1603,24 @@ const (
 // a comment does not count.
 func alloyStageList(t *testing.T, text, head string) []string {
 	t.Helper()
-	block, err := alloyOnlyBlock(text, head)
+	out, err := alloyStageListOf(text, head)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return out
+}
+
+// alloyStageListOf returns the list of alloyStageList, or an error when the
+// block is not once in text, when its blocks cannot be read, or when a stage
+// holds an attribute that the run of the stages does not read.
+func alloyStageListOf(text, head string) ([]string, error) {
+	block, err := alloyOnlyBlock(text, head)
+	if err != nil {
+		return nil, err
+	}
 	heads, problems := alloyHeads(block)
 	if len(problems) != 0 || len(heads) == 0 {
-		t.Fatalf("cannot read the blocks of %q: %v", head, problems)
+		return nil, fmt.Errorf("cannot read the blocks of %q: %v", head, problems)
 	}
 	var out []string
 	for _, h := range heads[1:] {
@@ -1619,7 +1630,7 @@ func alloyStageList(t *testing.T, text, head string) []string {
 		if kind, ok := strings.CutPrefix(h.kind, "stage."); ok {
 			if _, known := alloyStageAttributes[kind]; known {
 				if _, problems := alloyStageAttrs(kind, block[h.start:h.end+1]); len(problems) != 0 {
-					t.Fatalf("the list of the stages of %q cannot show this stage.%s: %s", head, kind, strings.Join(problems, "; "))
+					return nil, fmt.Errorf("the list of the stages of %q cannot show this stage.%s: %s", head, kind, strings.Join(problems, "; "))
 				}
 			}
 		}
@@ -1639,7 +1650,7 @@ func alloyStageList(t *testing.T, text, head string) []string {
 		}
 		out = append(out, s)
 	}
-	return out
+	return out, nil
 }
 
 // alloyEventsConfig returns the Alloy config of values.yaml.
@@ -1719,10 +1730,18 @@ func TestAlloyEventsCommentedBlock(t *testing.T) {
 		if n := len(alloyBlocks(mutated, head)); n != 1 {
 			t.Errorf("%s: alloyBlocks finds %d blocks, want the live block only", c.name, n)
 		}
+		if _, err := alloyStageListOf(mutated, head); err == nil {
+			t.Errorf("%s: the list of the stages accepts the gate with a source", c.name)
+		}
 		found := gateOf(alloyBlock(mutated, head))
 		if _, problems := alloyStageAttrs("replace", found); !strings.Contains(found, "source") || len(problems) == 0 {
 			t.Errorf("%s: the run of the stages accepts the gate that it finds:\n%s", c.name, found)
 		}
+	}
+	// A brace in a comment or in a string of a block does not count.
+	const braces = "a {\n  // }\n  /* } */\n  b = \"}\"\n  c = `}`\n}"
+	if got := alloyBlock(braces+"\nd {\n}", "a {"); got != braces {
+		t.Errorf("alloyBlock counts a brace in a comment or a string:\n%s", got)
 	}
 	twice := strings.Replace(text, events, events+"\n"+events, 1)
 	if _, err := alloyOnlyBlock(twice, head); err == nil {
