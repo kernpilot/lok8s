@@ -1041,8 +1041,11 @@ var alloyRedactCases = []struct {
 	{"a tab and a quote in the word token, and =", "FailedMount",
 		"mount rejected to\x09\"ken=TwoEsc88",
 		credentialMark, "TwoEsc88"},
-	{"a newline and a tab in the word secret, with no = or :", "FailedMount",
-		"Error: config: sec\x0a\x09ret TwoEsc89",
+	// A carriage return, not a newline: the case with the newlines of the
+	// message unescaped (below) would split the word at a raw newline, which
+	// Alloy never writes. The generated gap cases hold a newline pair.
+	{"a carriage return and a tab in the word secret, with no = or :", "FailedMount",
+		"Error: config: sec\x0d\x09ret TwoEsc89",
 		credentialMark, "TwoEsc89"},
 	{"the word Unauthorized and a colon (the cost)", "FailedCreatePodSandBox",
 		"Error creating: Unauthorized: the request has no valid identity",
