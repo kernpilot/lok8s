@@ -200,8 +200,11 @@ alloy:
         // An Event of a kept reason on a line of another form gets the reason
         // other, so the gate drops all of its message. The cost: a genuine
         // Event of a family with a space or a quote in a field before msg
-        // loses its message (the writers of the families write names, hosts
-        // and controllers with no space). The counters read the decoded
+        // loses its message. The writers of the families write names, hosts
+        // and controllers with no space, with one known exception: the CSI
+        // external-resizer reports VolumeResizeFailed on a claim as the
+        // component "external-resizer <driver>", so that message goes. The
+        // counters read the decoded
         // fields: a client that can create Events can count a reason of a
         // family with its own reason field too. The shape proves the form
         // of the line, not where each value came from: Alloy leaves out an
@@ -506,9 +509,10 @@ alloy:
         //   ProvisioningFailed: the persistent volume controller (and a CSI
         //     provisioner), Warning, PersistentVolumeClaim
         //     (pkg/controller/volume/persistentvolume/pv_controller.go:1571).
-        //   VolumeResizeFailed: the kubelet (and a CSI resizer), Warning,
-        //     PersistentVolumeClaim or Pod (operation_generator.go:1595, 1640,
-        //     1914).
+        //   VolumeResizeFailed: the expand controller (volume_expand) on a
+        //     PersistentVolumeClaim (operation_generator.go:1595, 1640), the
+        //     kubelet on a Pod (:1914), and a CSI external-resizer on a claim
+        //     (its message goes, see the writer shape), Warning.
         stage.match {
           selector = "{event_reason=~\"FailedScheduling|Evicted|FailedMount|FailedMapVolume|FailedAttachVolume|FailedCreatePodSandBox|FailedKillPod\", type=\"Warning\", event_kind=\"Pod\"}"
           stage.labels {
