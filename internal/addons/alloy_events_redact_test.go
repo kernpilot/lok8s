@@ -127,12 +127,12 @@ var alloyStageAttributes = map[string][]string{
 }
 
 // alloyOnlyBlock returns the block of the Alloy config text that starts
-// with head. It fails when the head is not once outside comments (Alloy
-// runs each block it finds, and skips a copy in a comment), or when the
-// block has no closing brace.
+// with head. It fails when the head is not once outside comments and
+// strings (alloyHeadStarts: Alloy runs each block it finds, and skips a
+// copy in a comment or a string), or when the block has no closing brace.
 func alloyOnlyBlock(text, head string) (string, error) {
-	if n := strings.Count(alloyCode(text), head); n != 1 {
-		return "", fmt.Errorf("the Alloy config has the block %q %d times outside comments, want 1", head, n)
+	if n := len(alloyHeadStarts(text, head)); n != 1 {
+		return "", fmt.Errorf("the Alloy config has the block %q %d times outside comments and strings, want 1", head, n)
 	}
 	block := alloyBlock(text, head)
 	if block == "" {
@@ -1251,6 +1251,26 @@ var alloyRedactCases = []struct {
 	{"a URL with no scheme that the message cuts after the password", "FailedMount",
 		"Error: fetch //deploy:CutNs77",
 		"Error: fetch //<redacted>", "CutNs77"},
+	// A cut URL whose authority is not host:port or an IPv6 address in
+	// brackets with a port of digits.
+	{"a cut URL with a password that starts with a digit", "FailedMount",
+		"Error: dial postgres://app:7Cut90",
+		"Error: dial postgres://<redacted>", "Cut90"},
+	{"a cut URL with a password that starts with punctuation", "FailedMount",
+		"Error: dial postgres://app:!Cut91",
+		"Error: dial postgres://<redacted>", "Cut91"},
+	{"a cut URL whose user starts with a bracket", "FailedMount",
+		"Error: dial postgres://[app:Cut92",
+		"Error: dial postgres://<redacted>", "Cut92"},
+	{"a cut URL in a bracket with no end, of hex digits only", "FailedMount",
+		"Error: dial postgres://[dead:beef",
+		"Error: dial postgres://<redacted>", "beef"},
+	{"an IPv6 address with a port that is not a number", "FailedMount",
+		"Error: dial https://[fd00::1]:6x43/healthz: refused",
+		"Error: dial https://<redacted>/healthz: refused", "6x43"},
+	{"an IPv6 address and then a letter", "FailedMount",
+		"Error: dial https://[fd00::1]Hex97:1/healthz: refused",
+		"Error: dial https://<redacted>/healthz: refused", "Hex97"},
 	{"a long key after a key word", "FailedMount",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 was rejected",
 		"Error: signing key <redacted> was rejected", "RunKey16"},
@@ -1280,6 +1300,13 @@ var alloyRedactCases = []struct {
 		"Error: dial //registry.example:5000/v2/: i/o timeout", "", ""},
 	{"an IPv6 URL with a port", "FailedMount",
 		`Get "https://[fd00::1]:6443/healthz": context deadline exceeded`, "", ""},
+	{"an IPv6 URL with no port", "FailedMount",
+		`Get "https://[fd00::1]/healthz": context deadline exceeded`, "", ""},
+	// The escape \" of the quote after the port ends the authority.
+	{"a URL with a port and no path, in quotes", "FailedMount",
+		`Get "https://api.example:6443": dial tcp: lookup api.example: no such host`, "", ""},
+	{"an IPv6 URL with a port and no path, in quotes", "FailedMount",
+		`Get "https://[fd00::1]:6443": context deadline exceeded`, "", ""},
 	{"a message of three lines with no key word", "FailedKillPod",
 		"Back-off restarting failed container app in pod web-0\nexit code 1\nlast state: Terminated", "", ""},
 	// The escapes \n of the lines of the output stand between two letters:
@@ -1400,6 +1427,18 @@ var alloyGateCases = []struct {
 	// a field before the reason does not count.
 	{"the text of a probe reason in the kind, before an off-list reason", "Pod reason=Unhealthy", "Warning", offListReason,
 		probeMsg, allowMark, probeLeak},
+	// The decoded fields of a kept reason must be the fields of the writer
+	// (the stage.match alloyShape): a type that holds a second reason of a
+	// family, a field with a space, and a field that starts with a quote
+	// and has no end quote (the decoder then reads the pairs in the text of
+	// the message). Each such line gets the reason other, and its message
+	// the mark of the gate.
+	{"a probe Event whose type holds a second reason of a family", "Pod", "Warning reason=FailedMount", "Unhealthy",
+		"Liveness probe failed: exec: check --pin Inj87", allowMark, "Inj87"},
+	{"a reason of a family and a kind with a space", "Pod x", "Warning", "FailedMount",
+		`MountVolume.SetUp failed for volume "data" Spc88`, allowMark, "Spc88"},
+	{"a kind that starts with a quote, and the fields of a family in the message", `"Pod`, "Warning", offListReason,
+		" reason=FailedMount type=Warning kind=Pod Quo89 x", allowMark, "Quo89"},
 }
 
 // redactLine is a line of a case: its name, the line, the line that Loki
@@ -1438,6 +1477,23 @@ var alloyLineCases = []redactLine{
 		withInstance(eventLine("Pod", "Warning", "Unhealthy", probeMsg)),
 		withInstance(eventLine("Pod", "Warning", "Unhealthy", "Liveness probe <message dropped>")),
 		probeLeak},
+	// The count of the writer is a number, also a negative one.
+	{"a probe Event with a negative count",
+		strings.Replace(eventLine("Pod", "Warning", "Unhealthy", probeMsg), " count=1 ", " count=-1 ", 1),
+		strings.Replace(eventLine("Pod", "Warning", "Unhealthy", "Liveness probe <message dropped>"), " count=1 ", " count=-1 ", 1),
+		probeLeak},
+	// An Event of a family keeps its message on each line of the writer:
+	// with the fields action and reportinginstance, with no source host and
+	// no count, and with a negative count.
+	{"a family Event with the fields action and reportinginstance",
+		withInstance(withAction(eventLogLine("FailedMount", keptMsg))),
+		withInstance(withAction(eventLogLine("FailedMount", keptMsg))), ""},
+	{"a family Event with no source host and no count",
+		cutFields(eventLogLine("FailedMount", keptMsg), "sourcehost=node-1 ", "count=1 "),
+		cutFields(eventLogLine("FailedMount", keptMsg), "sourcehost=node-1 ", "count=1 "), ""},
+	{"a family Event with a negative count",
+		strings.Replace(eventLogLine("FailedMount", keptMsg), " count=1 ", " count=-1 ", 1),
+		strings.Replace(eventLogLine("FailedMount", keptMsg), " count=1 ", " count=-1 ", 1), ""},
 }
 
 // probeLineCase is the case of a probe Event with the reason, and with no
@@ -1456,6 +1512,22 @@ func probeLineCase(name, reason string, fields ...string) redactLine {
 		cut(eventLine("Pod", "Warning", reason, probeMsg)),
 		cut(eventLine("Pod", "Warning", reason, "Liveness probe <message dropped>")),
 		probeLeak}
+}
+
+// keptMsg is a message of a family with no credential form: it passes the
+// stages unchanged.
+const keptMsg = `MountVolume.SetUp failed for volume "data" : configmap Kept99 not found`
+
+// cutFields returns line with no field of fields (each a "key=value " text
+// of eventLine).
+func cutFields(line string, fields ...string) string {
+	for _, f := range fields {
+		if strings.Count(line, f) != 1 {
+			panic("the line has the field " + strconv.Quote(f) + " not once")
+		}
+		line = strings.Replace(line, f, "", 1)
+	}
+	return line
 }
 
 // withAction returns the line of eventLine with the field action after the
@@ -1597,7 +1669,7 @@ func TestAlloyEventsRedact(t *testing.T) {
 		} {
 			for _, w := range c.words {
 				for i := 1; i < len(w); i++ {
-					for _, e := range []string{"\x09", "\x0a", "\x0d", `"`, "\x09\x0a", `"` + "\x0d", `""`, " \x09", "\x09 ", " \x0d ", "\x0a \x0d", "\x09 \x09 \x09"} {
+					for _, e := range []string{"\x09", "\x0a", "\x0d", `"`, "\x09\x0a", `"` + "\x0d", `""`, " \x09", "\x09 ", " \x0d ", "\x0a \x0d", "\x09 \x09 \x09", "  \x09"} {
 						line := eventLogLine("FailedMount", "Error: config "+w[:i]+e+w[i:]+c.after)
 						if got := redactEventLine(stages, alloyMutant{stage: c.skip}, line); got != want {
 							t.Errorf("%s (stage.replace %d) does not find %q with %q after its letter %d:\n got: %s\nwant: %s", c.name, c.stage+1, w, e, i, got, want)
@@ -1639,6 +1711,10 @@ var alloyEventsStages = []string{
 	"stage.match " + alloyCounterReasons[1], "  stage.labels",
 	"stage.match " + alloyCounterReasons[2], "  stage.labels",
 	"stage.match " + alloyCounterReasons[3], "  stage.labels",
+	// The line of a kept reason is the line of the writer, else the reason
+	// other.
+	"stage.match " + alloyShape, "  stage.regex", "  stage.labels",
+	"stage.match " + alloyShapeReset, "  stage.static_labels",
 	// The label probe_reason, the stage of the probe Events and the gate.
 	"stage.match " + alloyProbeLabel, "  stage.regex", "  stage.labels",
 	"stage.match " + alloyProbe, "  stage.replace <message dropped>",
@@ -1781,6 +1857,44 @@ func TestAlloyEventsStageOrder(t *testing.T) {
 	}
 }
 
+// TestAlloyEventsWriterShape checks that the stage.regex of the label
+// writer_shape and the stage.regex of the label probe_reason read the same
+// fields before the reason, in the same order, and the same count. Both
+// are copies of the line that Alloy writes for an Event: a field that only
+// one of them knows makes the other drop the message of each Event with
+// that field.
+func TestAlloyEventsWriterShape(t *testing.T) {
+	t.Parallel()
+	events := alloyBlock(alloyEventsConfig(t), `loki.process "events" {`)
+	expr := regexp.MustCompile("expression\\s*=\\s*`([^`]*)`")
+	field := regexp.MustCompile(`\(\?: ([A-Za-z]+)=`)
+	fieldsOf := func(sel, group string) []string {
+		for _, m := range alloyBlocks(events, "stage.match {") {
+			if matchSelector(m.text) != sel {
+				continue
+			}
+			e := expr.FindStringSubmatch(alloyBlock(m.text, "stage.regex {"))
+			if e == nil || !strings.HasPrefix(e[1], `\Aname=`) || !strings.Contains(e[1], group) {
+				t.Fatalf("the stage.match %s has no stage.regex that reads the line from name= with %s", sel, group)
+			}
+			var out []string
+			for _, f := range field.FindAllStringSubmatch(e[1], -1) {
+				out = append(out, f[1])
+			}
+			if !strings.Contains(e[1], `(?: count=-?[0-9]+)?`) {
+				t.Errorf("the stage.regex of %s does not read a count of digits with an optional minus", sel)
+			}
+			return out
+		}
+		t.Fatalf("no stage.match %s", sel)
+		return nil
+	}
+	shape, probe := fieldsOf(alloyShape, "(?P<writer_shape>msg)"), fieldsOf(alloyProbeLabel, "(?P<probe_reason>")
+	if len(shape) < 9 || !slices.Equal(shape, probe) {
+		t.Errorf("the fields of the writer shape are\n %q\nand of the probe label\n %q\nwant the same list", shape, probe)
+	}
+}
+
 // TestAlloyEventsCommentedBlock puts an unchanged copy of loki.process
 // "events" in a comment before the block, and a source on the stage.replace
 // of the live gate. Alloy skips the copy and runs the live block: the gate
@@ -1810,10 +1924,12 @@ func TestAlloyEventsCommentedBlock(t *testing.T) {
 	for _, c := range []struct{ name, copy string }{
 		{"a block comment", "/*\n" + events + "\n*/\n"},
 		{"a line comment on each line", "// " + strings.ReplaceAll(events, "\n", "\n// ") + "\n"},
+		// A raw string of another block that holds the head: no block.
+		{"a raw string that holds the head", "local.file \"note\" {\n  filename = `" + head + " }`\n}\n"},
 	} {
 		mutated := strings.Replace(text, events, c.copy+live, 1)
-		if n := strings.Count(alloyCode(mutated), head); n != 1 {
-			t.Errorf("%s: the head is %d times outside comments, want 1", c.name, n)
+		if n := len(alloyHeadStarts(mutated, head)); n != 1 {
+			t.Errorf("%s: the head is %d times outside comments and strings, want 1", c.name, n)
 		}
 		if got, err := alloyOnlyBlock(mutated, head); err != nil || got != live {
 			t.Errorf("%s: the stage tests do not read the live block (%v):\n%s", c.name, err, got)
@@ -1839,6 +1955,11 @@ func TestAlloyEventsCommentedBlock(t *testing.T) {
 	const braces = "a {\n  // }\n  /* } */\n  b = \"}\"\n  c = `}`\n}"
 	if got := alloyBlock(braces+"\nd {\n}", "a {"); got != braces {
 		t.Errorf("alloyBlock counts a brace in a comment or a string:\n%s", got)
+	}
+	// A head with a line break before its brace is the head of the block.
+	split := strings.Replace(events, head, `loki.process "events"`+"\n"+`{`, 1)
+	if got, err := alloyOnlyBlock(strings.Replace(text, events, split, 1), head); err != nil || got != split {
+		t.Errorf("a head with a line break before its brace: the stage tests do not read the block (%v)", err)
 	}
 	twice := strings.Replace(text, events, events+"\n"+events, 1)
 	if _, err := alloyOnlyBlock(twice, head); err == nil {

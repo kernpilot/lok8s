@@ -203,6 +203,11 @@ func literalReceivers(s string) ([]string, bool) {
 
 // The selectors of the stage.match blocks of loki.process "events" after
 // the stage.match blocks that keep the reason:
+//   - alloyShape gives the label writer_shape (its stage.regex reads all of
+//     the line as the writer writes it) to an Event with a kept reason;
+//   - alloyShapeReset gives the reason other to an Event with a kept reason
+//     and no such label: its decoded fields are not the fields of the
+//     writer;
 //   - alloyProbeLabel gives the label probe_reason (its stage.regex reads
 //     the reason in the line) to an Event whose decoded reason is exactly
 //     a probe reason;
@@ -214,6 +219,8 @@ func literalReceivers(s string) ([]string, bool) {
 // alloyProbe and alloyGate read the same label with the same regexp, so
 // each Event with the reason other gets exactly one of them.
 const (
+	alloyShape      = `{job=~".+", reason!="other"}`
+	alloyShapeReset = `{job=~".+", reason!="other", writer_shape!="msg"}`
 	alloyProbeLabel = `{reason="other", event_reason=~"Unhealthy|ProbeWarning"}`
 	alloyProbe      = `{reason="other", probe_reason=~"Unhealthy|ProbeWarning"}`
 	alloyGate       = `{reason="other", probe_reason!~"Unhealthy|ProbeWarning"}`
@@ -226,9 +233,11 @@ const (
 // reason other, and then the stage.match blocks that keep the reason are
 // alloyCounterReasons in their order (alloyCounterProblems checks the
 // counters against the same list). After them come the stage.match
-// alloyProbeLabel with the stage.regex of the label probe_reason, then
-// alloyProbe with the mark of the probe Events and alloyGate with
-// allowMark.
+// alloyShape with the stage.regex of the label writer_shape and the
+// stage.match alloyShapeReset that sets the reason other, then the
+// stage.match alloyProbeLabel with the stage.regex of the label
+// probe_reason, then alloyProbe with the mark of the probe Events and
+// alloyGate with allowMark.
 func alloyGateProblems(text string) []string {
 	var out []string
 	events := alloyBlock(text, `loki.process "events" {`)
@@ -280,10 +289,15 @@ func alloyGateProblems(text string) []string {
 		}
 		return -1
 	}
+	shape := at(alloyShape, "stage.regex {", "(?P<writer_shape>msg)")
+	reset := at(alloyShapeReset, "stage.static_labels {", reasonOther)
+	if last < 0 || shape < last || reset < shape {
+		out = append(out, fmt.Sprintf("after the stage.match blocks that keep the reason, want the stage.match %s with the stage.regex of the label writer_shape, and after it %s that sets the reason other", alloyShape, alloyShapeReset))
+	}
 	label := at(alloyProbeLabel, "stage.regex {", "(?P<probe_reason>")
 	probe := at(alloyProbe, "stage.replace {", `"<message dropped>"`)
 	gate := at(alloyGate, "stage.replace {", `"`+allowMark+`"`)
-	if last < 0 || label < last || probe < label || gate < label {
+	if last < 0 || label < reset || probe < label || gate < label {
 		out = append(out, fmt.Sprintf("after the stage.match blocks that keep the reason, want the stage.match %s with the stage.regex of the label probe_reason, and after it %s that changes the message into the mark of the probe Events and %s that changes it into %s", alloyProbeLabel, alloyProbe, alloyGate, allowMark))
 	}
 	return out
@@ -487,15 +501,49 @@ func readYAMLMap(t *testing.T, path string) map[string]any {
 }
 
 // alloyBlock returns the text of the first Alloy block that starts with
-// head, up to its closing brace, or "" when text has no such block. A head
-// in a comment is no block: a commented copy of a block cannot stand in for
-// the block that Alloy runs. A brace in a string or a comment does not count.
+// head, up to its closing brace, or "" when text has no such block. The
+// head is found as alloyHeadStarts finds it: a head in a comment or in a
+// string is no block, so a copy of a block in a comment or a string cannot
+// stand in for the block that Alloy runs. A brace in a string or a comment
+// does not count.
 func alloyBlock(text, head string) string {
-	start := strings.Index(alloyCode(text), head)
-	if start < 0 {
+	starts := alloyHeadStarts(text, head)
+	if len(starts) == 0 {
 		return ""
 	}
-	return alloyBlockFrom(text, alloyMask(text), start)
+	return alloyBlockFrom(text, alloyMask(text), starts[0])
+}
+
+// alloyHeadStarts returns the offset of each head of a block in text that
+// reads as head, in their order. Between two words of head, the text can
+// hold any spaces and line breaks, also none (loki.process "events" and a
+// "{" on the next line). A head in a comment or in a string does not count:
+// Alloy runs neither. The character before a head is no letter, digit, "_"
+// or ".", so the head stage.match is not in xstage.match.
+func alloyHeadStarts(text, head string) []int {
+	words := strings.Fields(head)
+	for i, w := range words {
+		words[i] = regexp.QuoteMeta(w)
+	}
+	re := regexp.MustCompile(strings.Join(words, `\s*`))
+	code, mask := alloyCode(text), alloyMask(text)
+	var out []int
+	for _, m := range re.FindAllStringIndex(code, -1) {
+		at := m[0]
+		// alloyMask changes the content of a string into spaces, and
+		// alloyCode keeps it: a head whose first character differs in the
+		// two is in a string.
+		if code[at] != mask[at] {
+			continue
+		}
+		if at > 0 {
+			if c := code[at-1]; c == '_' || c == '.' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' {
+				continue
+			}
+		}
+		out = append(out, at)
+	}
+	return out
 }
 
 // alloyBlockFrom returns the text of the block that starts at the offset
@@ -525,24 +573,25 @@ type alloyBlockAt struct {
 }
 
 // alloyBlocks returns each block of text that starts with head, in their
-// order, with its offset. A head in a comment is no block, as in alloyBlock.
-// The search goes on after the end of each block, so a block in a block is
-// not in the list. It stops at a block with no closing brace.
+// order, with its offset. A head in a comment or in a string is no block, as
+// in alloyBlock. The search goes on after the end of each block, so a block
+// in a block is not in the list. It stops at a block with no closing brace.
 func alloyBlocks(text, head string) []alloyBlockAt {
-	code, mask := alloyCode(text), alloyMask(text)
+	mask := alloyMask(text)
 	var out []alloyBlockAt
-	for at := 0; ; {
-		i := strings.Index(code[at:], head)
-		if i < 0 {
-			return out
+	end := 0
+	for _, at := range alloyHeadStarts(text, head) {
+		if at < end {
+			continue
 		}
-		b := alloyBlockFrom(text, mask, at+i)
+		b := alloyBlockFrom(text, mask, at)
 		if b == "" {
 			return out
 		}
-		out = append(out, alloyBlockAt{at: at + i, text: b})
-		at += i + len(b)
+		out = append(out, alloyBlockAt{at: at, text: b})
+		end = at + len(b)
 	}
+	return out
 }
 
 // alloyMask returns text with the content of each string and each comment

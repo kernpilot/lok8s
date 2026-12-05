@@ -181,6 +181,44 @@ alloy:
             values = { "reason" = "" }
           }
         }
+        // The fields that stage.logfmt decoded for a kept reason must be the
+        // fields that the writer wrote. Alloy writes each field before msg
+        // with %s, and a client of core/v1 that can create Events writes the
+        // type, the reason and the kind as free text. A type "Warning
+        // reason=FailedMount" on an Event with the reason Unhealthy gives
+        // "reason=Unhealthy type=Warning reason=FailedMount", and the decoder
+        // takes the last pair: the message of a probe would be kept as a
+        // FailedMount. A value that starts with a quote and has no end quote
+        // makes the decoder read on into the message, and then the pairs in
+        // the text of the message. So this stage.regex reads all of the line
+        // as the writer writes it, as the stage of the probe Events below
+        // does: from its start, the fields before the reason in their order,
+        // each value with no space, no control character and no quote; then
+        // the reason, the type, the count (a number, also a negative one)
+        // and the msg in quotes up to the end of the line. On such a line,
+        // each key is once and the decoder reads the fields of the writer.
+        // An Event of a kept reason on a line of another form gets the reason
+        // other, so the gate drops all of its message. The cost: a genuine
+        // Event of a family with a space or a quote in a field before msg
+        // loses its message (the writers of the families write names, hosts
+        // and controllers with no space). The counters read the decoded
+        // fields: a client that can create Events can count a reason of a
+        // family with its own reason field too.
+        stage.match {
+          selector = "{job=~\".+\", reason!=\"other\"}"
+          stage.regex {
+            expression = `\Aname=[^\x00-\x20"]+(?: kind=[^\x00-\x20"]+)?(?: action=[^\x00-\x20"]+)?(?: objectAPIversion=[^\x00-\x20"]+)?(?: objectRV=[^\x00-\x20"]+)?(?: eventRV=[^\x00-\x20"]+)?(?: reportinginstance=[^\x00-\x20"]+)?(?: reportingcontroller=[^\x00-\x20"]+)?(?: sourcecomponent=[^\x00-\x20"]+)?(?: sourcehost=[^\x00-\x20"]+)? reason=[^\x00-\x20"]+ type=[^\x00-\x20"]+(?: count=-?[0-9]+)? (?P<writer_shape>msg)="(?:[^"\\]|\\.)*"\s*\z`
+          }
+          stage.labels {
+            values = { "writer_shape" = "" }
+          }
+        }
+        stage.match {
+          selector = "{job=~\".+\", reason!=\"other\", writer_shape!=\"msg\"}"
+          stage.static_labels {
+            values = { "reason" = "other" }
+          }
+        }
         // The probe Events. The kubelet writes the output of a probe into
         // the message of an Event with the reason Unhealthy ("<kind> probe
         // failed: <output>" and "<kind> probe errored and resulted in
@@ -202,12 +240,14 @@ alloy:
         // stage.regex reads all of the line: from its start, the fields
         // before the reason in their order, each value with no space and no
         // control character; then " reason=Unhealthy type=Warning" (or
-        // ProbeWarning), the count, and the msg in quotes up to the end of
-        // the line. Each other reason gets no label: a reason in quotes
+        // ProbeWarning), the count (a number, also a negative one), and the
+        // msg in quotes up to the end of the line. Each other reason gets no label: a reason in quotes
         // ("Unhealthy"), with a space, a backslash or a control character
         // (Unhealthy x, or Unhealthy reason="Unhealthy"), or in another
         // case. A probe reason with another type, or after a field with a
-        // space in its value, gets no label too. Two other Events give the
+        // space in its value, gets no label too. A field with an "=" in its
+        // value (sourcehost=node=1) stops the decoder before the reason: the
+        // reason is not decoded, and the gate drops all of the message. Two other Events give the
         // same line as the exact reason, so they get the label too: a reason
         // that holds the next fields of the writer (Unhealthy type=Warning)
         // on an Event that has no type, and an Event with no reason whose
@@ -221,7 +261,7 @@ alloy:
         stage.match {
           selector = "{reason=\"other\", event_reason=~\"Unhealthy|ProbeWarning\"}"
           stage.regex {
-            expression = `\Aname=[^\x00-\x20]+(?: kind=[^\x00-\x20]+)?(?: action=[^\x00-\x20]+)?(?: objectAPIversion=[^\x00-\x20]+)?(?: objectRV=[^\x00-\x20]+)?(?: eventRV=[^\x00-\x20]+)?(?: reportinginstance=[^\x00-\x20]+)?(?: reportingcontroller=[^\x00-\x20]+)?(?: sourcecomponent=[^\x00-\x20]+)?(?: sourcehost=[^\x00-\x20]+)? reason=(?P<probe_reason>Unhealthy|ProbeWarning) type=Warning(?: count=[0-9]+)? msg="(?:[^"\\]|\\.)*"\s*\z`
+            expression = `\Aname=[^\x00-\x20]+(?: kind=[^\x00-\x20]+)?(?: action=[^\x00-\x20]+)?(?: objectAPIversion=[^\x00-\x20]+)?(?: objectRV=[^\x00-\x20]+)?(?: eventRV=[^\x00-\x20]+)?(?: reportinginstance=[^\x00-\x20]+)?(?: reportingcontroller=[^\x00-\x20]+)?(?: sourcecomponent=[^\x00-\x20]+)?(?: sourcehost=[^\x00-\x20]+)? reason=(?P<probe_reason>Unhealthy|ProbeWarning) type=Warning(?: count=-?[0-9]+)? msg="(?:[^"\\]|\\.)*"\s*\z`
           }
           stage.labels {
             values = { "probe_reason" = "" }
@@ -333,13 +373,22 @@ alloy:
           expression = `//([^/?#\s"]*)@`
           replace    = "<redacted>"
         }
-        // An authority with ":" and then a character that is not a digit:
-        // user:password with no "@" (the message cuts the URL). All of the
-        // authority goes. host:port stays, and so does an IPv6 address in
-        // brackets. (An encoded ":" or "@" is "%" and two hex digits: the
-        // stage of the escapes drops all of such a message.)
+        // An authority with a ":" that is not host:port: user:password
+        // with no "@" (the message cuts the URL). All of the authority goes.
+        // Only two forms stay: a host with no ":" and then ":" and digits up
+        // to the end of the authority (db.example:5432), and an IPv6
+        // address in brackets (hex digits, ":" and "."), alone or with ":"
+        // and digits after it ([fd00::1]:6443). So user:7pass, user:!pass,
+        // a user that starts with a bracket ([user:pass) and a bracket with
+        // no end ([dead:beef) go. A password of digits only stays, as it
+        // looks like a port (user:12345). The end of the authority is "/",
+        // "?", "#", a space, a quote, a backslash (the escape \" of a quote
+        // or \t, \n or \r: the stage of the escapes drops each other
+        // backslash) or the end of the line. (An encoded ":" or "@" is "%"
+        // and two hex digits: the stage of the escapes drops all of such a
+        // message.)
         stage.replace {
-          expression = `//((?:[^/?#\s"@\[][^/?#\s"@]*)?:[^0-9/?#\s"@][^/?#\s"@]*)`
+          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*(?:[^0-9A-Fa-f:.\]/?#\s"@\\]|\](?:[^:/?#\s"@\\]|:[0-9]*[^0-9/?#\s"@\\]))[^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*)(?:[/?#\s"\\]|\z))`
           replace    = "<redacted>"
         }
         // A run of 32 or more base64 or hex characters after the word key,
@@ -384,8 +433,8 @@ alloy:
           }
         }
         // Only the labels job, namespace and type go to Loki. The labels
-        // reason, event_reason, event_kind, probe_reason and token_free of
-        // the stages above go.
+        // reason, event_reason, event_kind, writer_shape, probe_reason and
+        // token_free of the stages above go.
         stage.label_keep {
           values = ["job", "namespace", "type"]
         }
