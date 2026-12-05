@@ -1613,6 +1613,16 @@ func alloyStageList(t *testing.T, text, head string) []string {
 	}
 	var out []string
 	for _, h := range heads[1:] {
+		// A stage of a kind that the run of the stages reads holds only the
+		// attributes that the run reads: a source changes what the stage
+		// does, and the list does not show it.
+		if kind, ok := strings.CutPrefix(h.kind, "stage."); ok {
+			if _, known := alloyStageAttributes[kind]; known {
+				if _, problems := alloyStageAttrs(kind, block[h.start:h.end+1]); len(problems) != 0 {
+					t.Fatalf("the list of the stages of %q cannot show this stage.%s: %s", head, kind, strings.Join(problems, "; "))
+				}
+			}
+		}
 		s := strings.Repeat("  ", h.depth-1) + h.kind
 		attrs := alloyAttrTexts(block[h.start : h.end+1])
 		switch h.kind {
