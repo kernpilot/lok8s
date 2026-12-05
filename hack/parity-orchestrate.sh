@@ -2254,6 +2254,7 @@ done
 # again. An error that names the ConfigMap cilium, which is not in the
 # scope, recreates nothing, and the fixed line says so.
 hook_apply_err_tls='Error from server (Invalid): Secret "cilium-tls" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable'
+# shellcheck disable=SC2016 # the backquotes are part of the apiserver's error text, not a substitution
 hook_apply_err_cm='Error from server (Invalid): ConfigMap "cilium" is invalid: data: Forbidden: field is immutable when `immutable` is set'
 hook_replace=' replace --force -f -$'
 hook_unchecked='[warn] kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it'
