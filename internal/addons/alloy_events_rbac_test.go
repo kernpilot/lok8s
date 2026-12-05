@@ -486,17 +486,25 @@ func readYAMLMap(t *testing.T, path string) map[string]any {
 	return m
 }
 
-// alloyBlock returns the text of the Alloy block that starts with head, up
-// to its closing brace, or "" when text has no such block. A brace in a
-// string counts too, so each string of the block must hold balanced braces.
+// alloyBlock returns the text of the first Alloy block that starts with
+// head, up to its closing brace, or "" when text has no such block. A head
+// in a comment is no block: a commented copy of a block cannot stand in for
+// the block that Alloy runs. A brace in a string or a comment does not count.
 func alloyBlock(text, head string) string {
-	start := strings.Index(text, head)
+	start := strings.Index(alloyCode(text), head)
 	if start < 0 {
 		return ""
 	}
+	return alloyBlockFrom(text, alloyMask(text), start)
+}
+
+// alloyBlockFrom returns the text of the block that starts at the offset
+// start of text, up to its closing brace, or "" when the brace is not
+// closed. It counts the braces of mask, the alloyMask of text.
+func alloyBlockFrom(text, mask string, start int) string {
 	depth := 0
-	for i := start; i < len(text); i++ {
-		switch text[i] {
+	for i := start; i < len(mask); i++ {
+		switch mask[i] {
 		case '{':
 			depth++
 		case '}':
@@ -517,17 +525,18 @@ type alloyBlockAt struct {
 }
 
 // alloyBlocks returns each block of text that starts with head, in their
-// order, with its offset. The search goes on after the end of each block,
-// so a block in a block is not in the list. It stops at a block with no
-// closing brace.
+// order, with its offset. A head in a comment is no block, as in alloyBlock.
+// The search goes on after the end of each block, so a block in a block is
+// not in the list. It stops at a block with no closing brace.
 func alloyBlocks(text, head string) []alloyBlockAt {
+	code, mask := alloyCode(text), alloyMask(text)
 	var out []alloyBlockAt
 	for at := 0; ; {
-		i := strings.Index(text[at:], head)
+		i := strings.Index(code[at:], head)
 		if i < 0 {
 			return out
 		}
-		b := alloyBlock(text[at+i:], head)
+		b := alloyBlockFrom(text, mask, at+i)
 		if b == "" {
 			return out
 		}

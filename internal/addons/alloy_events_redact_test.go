@@ -126,13 +126,28 @@ var alloyStageAttributes = map[string][]string{
 	"label_keep":    {"values"},
 }
 
+// alloyOnlyBlock returns the block of the Alloy config text that starts
+// with head. It fails when the head is not once outside comments (Alloy
+// runs each block it finds, and skips a copy in a comment), or when the
+// block has no closing brace.
+func alloyOnlyBlock(text, head string) (string, error) {
+	if n := strings.Count(alloyCode(text), head); n != 1 {
+		return "", fmt.Errorf("the Alloy config has the block %q %d times outside comments, want 1", head, n)
+	}
+	block := alloyBlock(text, head)
+	if block == "" {
+		return "", fmt.Errorf("the block %q of the Alloy config has no closing brace", head)
+	}
+	return block, nil
+}
+
 // alloyStages returns the stages of the block of the Alloy config text that
 // starts with head, in their order.
 func alloyStages(t *testing.T, text, head string) []alloyStage {
 	t.Helper()
-	block := alloyBlock(text, head)
-	if block == "" {
-		t.Fatalf("the Alloy config has no block %q", head)
+	block, err := alloyOnlyBlock(text, head)
+	if err != nil {
+		t.Fatal(err)
 	}
 	heads, problems := alloyHeads(block)
 	if len(problems) != 0 || len(heads) == 0 {
@@ -1588,9 +1603,12 @@ const (
 // a comment does not count.
 func alloyStageList(t *testing.T, text, head string) []string {
 	t.Helper()
-	block := alloyBlock(text, head)
+	block, err := alloyOnlyBlock(text, head)
+	if err != nil {
+		t.Fatal(err)
+	}
 	heads, problems := alloyHeads(block)
-	if block == "" || len(problems) != 0 || len(heads) == 0 {
+	if len(problems) != 0 || len(heads) == 0 {
 		t.Fatalf("cannot read the blocks of %q: %v", head, problems)
 	}
 	var out []string
@@ -1645,6 +1663,60 @@ func TestAlloyEventsStageOrder(t *testing.T) {
 		if got := alloyStageList(t, text, c.head); !slices.Equal(got, c.want) {
 			t.Errorf("the stages of %s are\n %q\nwant\n %q\nChange the list with the stages, and the tests of the stages with it", c.head, got, c.want)
 		}
+	}
+}
+
+// TestAlloyEventsCommentedBlock puts an unchanged copy of loki.process
+// "events" in a comment before the block, and a source on the stage.replace
+// of the live gate. Alloy skips the copy and runs the live block: the gate
+// then reads the extracted reason, and the message of an Event that is not
+// on the allow-list reaches Loki. The stage tests must read the live block,
+// so the gate that they find holds the source and the run of the stages
+// refuses it. A second live copy of the block counts twice, and the stage
+// tests then fail.
+func TestAlloyEventsCommentedBlock(t *testing.T) {
+	t.Parallel()
+	text := alloyEventsConfig(t)
+	const head, replace = `loki.process "events" {`, "stage.replace {"
+	events := alloyBlock(text, head)
+	gateOf := func(block string) string {
+		for _, m := range alloyBlocks(block, "stage.match {") {
+			if matchSelector(m.text) == alloyGate {
+				return alloyBlock(m.text, replace)
+			}
+		}
+		return ""
+	}
+	gate := gateOf(events)
+	if gate == "" || strings.Count(events, gate) != 1 || strings.Contains(events, "*/") {
+		t.Fatalf("%s has no single stage.replace in the stage.match %s, or holds */", head, alloyGate)
+	}
+	live := strings.Replace(events, gate, strings.Replace(gate, replace, replace+"\n  source = \"reason\"", 1), 1)
+	for _, c := range []struct{ name, copy string }{
+		{"a block comment", "/*\n" + events + "\n*/\n"},
+		{"a line comment on each line", "// " + strings.ReplaceAll(events, "\n", "\n// ") + "\n"},
+	} {
+		mutated := strings.Replace(text, events, c.copy+live, 1)
+		if n := strings.Count(alloyCode(mutated), head); n != 1 {
+			t.Errorf("%s: the head is %d times outside comments, want 1", c.name, n)
+		}
+		if got, err := alloyOnlyBlock(mutated, head); err != nil || got != live {
+			t.Errorf("%s: the stage tests do not read the live block (%v):\n%s", c.name, err, got)
+		}
+		if got := alloyBlock(mutated, head); got != live {
+			t.Errorf("%s: alloyBlock reads the copy in the comment, not the live block:\n%s", c.name, got)
+		}
+		if n := len(alloyBlocks(mutated, head)); n != 1 {
+			t.Errorf("%s: alloyBlocks finds %d blocks, want the live block only", c.name, n)
+		}
+		found := gateOf(alloyBlock(mutated, head))
+		if _, problems := alloyStageAttrs("replace", found); !strings.Contains(found, "source") || len(problems) == 0 {
+			t.Errorf("%s: the run of the stages accepts the gate that it finds:\n%s", c.name, found)
+		}
+	}
+	twice := strings.Replace(text, events, events+"\n"+events, 1)
+	if _, err := alloyOnlyBlock(twice, head); err == nil {
+		t.Error("a second live copy of the block: the stage tests read the first copy, want a failure")
 	}
 }
 
