@@ -1106,6 +1106,15 @@ var alloyRedactCases = []struct {
 	{"cred, a tab and a name", "FailedMount",
 		"mount rejected cred\x09name=Short80",
 		credentialMark, "Short80"},
+	// A double quote of the message is always \" in the line, so only a
+	// single quote tests the quotes of the key class.
+	{"cred and a key in single quotes in brackets", "FailedMount",
+		"mount rejected cred['primary']=Short82",
+		credentialMark, "Short82"},
+	// The stage of the keys alone finds the key: no key word is in it.
+	{"an upper-case key of the stage of the keys", "FailedMount",
+		"mount rejected DB_CRED=Short81",
+		credentialMark, "Short81"},
 	// logfmt writes a tab, a newline and a carriage return as \t, \n and
 	// \r: two characters, the second a letter.
 	{"a tab between api and key", "FailedMount",
