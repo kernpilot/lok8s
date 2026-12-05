@@ -300,6 +300,40 @@ var healScopeManifest = healScopeDoc("a", "v1", "ConfigMap", "  name: c\n  names
 // namespace as a, explode and kubectl read the key as generateName.
 const aliasKeyDoc = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\n  labels: {id: k, key: &namespace generateName}\n  *namespace : a\nimmutable: true\n"
 
+// The stdin of replace --force has the bytes of the yq selection that the
+// bash twin sends (kapply::_heal_immutable): no "---" line before the
+// first document, one between two documents, and each document ends with
+// one line break. hack/parity-orchestrate.sh compares the stdin of both
+// trees (the scoped heal).
+func TestRecreateStdinHasTheSeparatorsOfYq(t *testing.T) {
+	a := healScopeDoc("a", "v1", "ConfigMap", "  name: c\n  namespace: a\n")
+	b := healScopeDoc("b", "v1", "ConfigMap", "  name: c\n  namespace: b\n")
+	for _, tc := range []struct{ name, manifest, want string }{
+		{"one document", a, a},
+		{"two documents with one kind and name", a + "---\n" + b, a + "---\n" + b},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeKubectl{applyRC: 1, applyOut: healScopeErr("ConfigMap")}
+			ap, _, _ := testApplier(f)
+			ap.ForceRecreate = true
+			ap.Apply(t.Context(), "resources", tc.manifest)
+			n := 0
+			for i, c := range f.calls {
+				if !strings.Contains(c, " replace --force -f -") {
+					continue
+				}
+				n++
+				if f.stdins[i] != tc.want {
+					t.Errorf("the stdin of replace --force:\n%q\nwant:\n%q", f.stdins[i], tc.want)
+				}
+			}
+			if n == 0 {
+				t.Fatalf("no replace --force:\n%s", f.log())
+			}
+		})
+	}
+}
+
 // healScopeErr is the immutable-field error of the object with the kind
 // kind (with its group) and the name c.
 func healScopeErr(kind string) string {

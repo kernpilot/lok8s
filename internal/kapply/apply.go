@@ -673,7 +673,9 @@ func (a *Applier) healImmutable(ctx context.Context, manifest, out string, kubec
 
 // recreate replaces the manifest objects sel (one kind and name) with
 // `replace --force`. Each printed line names the object from the manifest
-// values, escaped (EscapeText).
+// values, escaped (EscapeText). The stdin has the separators of yq, as the
+// bash twin sends the yq selection: a "---" line only between two
+// documents, none before the first.
 func (a *Applier) recreate(ctx context.Context, sel []manifestDoc, kubectlFlags []string) {
 	kind, name := EscapeText(sel[0].kind), EscapeText(sel[0].name)
 	// The crown-jewel confirm applies only to Secrets the manifest actually
@@ -685,8 +687,10 @@ func (a *Applier) recreate(ctx context.Context, sel []manifestDoc, kubectlFlags 
 	}
 	ui.WarnTo(a.Stderr, "  recreating immutable %s/%s", kind, name)
 	var b strings.Builder
-	for _, d := range sel {
-		b.WriteString("---\n")
+	for i, d := range sel {
+		if i > 0 {
+			b.WriteString("---\n")
+		}
 		b.WriteString(marshalDoc(d))
 	}
 	args := append(append([]string{}, kubectlFlags...), "replace", "--force", "-f", "-")
