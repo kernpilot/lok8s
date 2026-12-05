@@ -252,29 +252,31 @@ alloy:
         // authorization, credential, cookie, session, signature, oauth, or
         // api key, access key or private key. Between the two words of the
         // last three can stand any characters but letters and digits, and
-        // the escapes \t, \n and \r of the line: apikey, api_key, api-key,
-        // "api key", api<tab>key, the PRIVATE KEY of a PEM block. Any case,
-        // and any characters around the word: in a longer word
+        // the escapes \t, \n, \r and \" of the line: apikey, api_key,
+        // api-key, "api key", api<tab>key, the PRIVATE KEY of a PEM block.
+        // Any case, and any characters around the word: in a longer word
         // (db-password, client_secret, PGPASSWORD, sessionid, oauth2), in
         // escaped quotes (\"token\"), after a tab or a newline. A PEM
-        // private key thus goes too. The escapes \t, \n and \r can also
-        // stand between any two letters of a word: to<tab>ken and
-        // pass<newline>word go. Such an escape alone does not drop a
-        // message: the output of a mount of many lines keeps its text.
+        // private key thus goes too. The escapes \t, \n, \r and \" can
+        // also stand between any two letters of a word, one or more of
+        // them: to<tab>ken, pass<newline>word and to\"ken go. Such an
+        // escape alone does not drop a message: the output of a mount of
+        // many lines keeps its text.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*w(?:\\[tnr])*o(?:\\[tnr])*r(?:\\[tnr])*d|p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*w(?:\\[tnr])*d|p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*p(?:\\[tnr])*h(?:\\[tnr])*r(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*e|p(?:\\[tnr])*w(?:\\[tnr])*d|s(?:\\[tnr])*e(?:\\[tnr])*c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*t|t(?:\\[tnr])*o(?:\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*n|b(?:\\[tnr])*e(?:\\[tnr])*a(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*r|a(?:\\[tnr])*u(?:\\[tnr])*t(?:\\[tnr])*h(?:\\[tnr])*o(?:\\[tnr])*r(?:\\[tnr])*i(?:\\[tnr])*z(?:\\[tnr])*a(?:\\[tnr])*t(?:\\[tnr])*i(?:\\[tnr])*o(?:\\[tnr])*n|c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*d(?:\\[tnr])*e(?:\\[tnr])*n(?:\\[tnr])*t(?:\\[tnr])*i(?:\\[tnr])*a(?:\\[tnr])*l|c(?:\\[tnr])*o(?:\\[tnr])*o(?:\\[tnr])*k(?:\\[tnr])*i(?:\\[tnr])*e|s(?:\\[tnr])*e(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*i(?:\\[tnr])*o(?:\\[tnr])*n|s(?:\\[tnr])*i(?:\\[tnr])*g(?:\\[tnr])*n(?:\\[tnr])*a(?:\\[tnr])*t(?:\\[tnr])*u(?:\\[tnr])*r(?:\\[tnr])*e|o(?:\\[tnr])*a(?:\\[tnr])*u(?:\\[tnr])*t(?:\\[tnr])*h|a(?:\\[tnr])*p(?:\\[tnr])*i(?:[\W_]|\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*y|a(?:\\[tnr])*c(?:\\[tnr])*c(?:\\[tnr])*e(?:\\[tnr])*s(?:\\[tnr])*s(?:[\W_]|\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*y|p(?:\\[tnr])*r(?:\\[tnr])*i(?:\\[tnr])*v(?:\\[tnr])*a(?:\\[tnr])*t(?:\\[tnr])*e(?:[\W_]|\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*y).*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?(?:p(?:\\[tnr"])*a(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*w(?:\\[tnr"])*o(?:\\[tnr"])*r(?:\\[tnr"])*d|p(?:\\[tnr"])*a(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*w(?:\\[tnr"])*d|p(?:\\[tnr"])*a(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*p(?:\\[tnr"])*h(?:\\[tnr"])*r(?:\\[tnr"])*a(?:\\[tnr"])*s(?:\\[tnr"])*e|p(?:\\[tnr"])*w(?:\\[tnr"])*d|s(?:\\[tnr"])*e(?:\\[tnr"])*c(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*t|t(?:\\[tnr"])*o(?:\\[tnr"])*k(?:\\[tnr"])*e(?:\\[tnr"])*n|b(?:\\[tnr"])*e(?:\\[tnr"])*a(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*r|a(?:\\[tnr"])*u(?:\\[tnr"])*t(?:\\[tnr"])*h(?:\\[tnr"])*o(?:\\[tnr"])*r(?:\\[tnr"])*i(?:\\[tnr"])*z(?:\\[tnr"])*a(?:\\[tnr"])*t(?:\\[tnr"])*i(?:\\[tnr"])*o(?:\\[tnr"])*n|c(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*d(?:\\[tnr"])*e(?:\\[tnr"])*n(?:\\[tnr"])*t(?:\\[tnr"])*i(?:\\[tnr"])*a(?:\\[tnr"])*l|c(?:\\[tnr"])*o(?:\\[tnr"])*o(?:\\[tnr"])*k(?:\\[tnr"])*i(?:\\[tnr"])*e|s(?:\\[tnr"])*e(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*i(?:\\[tnr"])*o(?:\\[tnr"])*n|s(?:\\[tnr"])*i(?:\\[tnr"])*g(?:\\[tnr"])*n(?:\\[tnr"])*a(?:\\[tnr"])*t(?:\\[tnr"])*u(?:\\[tnr"])*r(?:\\[tnr"])*e|o(?:\\[tnr"])*a(?:\\[tnr"])*u(?:\\[tnr"])*t(?:\\[tnr"])*h|a(?:\\[tnr"])*p(?:\\[tnr"])*i(?:[\W_]|\\[tnr"])*k(?:\\[tnr"])*e(?:\\[tnr"])*y|a(?:\\[tnr"])*c(?:\\[tnr"])*c(?:\\[tnr"])*e(?:\\[tnr"])*s(?:\\[tnr"])*s(?:[\W_]|\\[tnr"])*k(?:\\[tnr"])*e(?:\\[tnr"])*y|p(?:\\[tnr"])*r(?:\\[tnr"])*i(?:\\[tnr"])*v(?:\\[tnr"])*a(?:\\[tnr"])*t(?:\\[tnr"])*e(?:[\W_]|\\[tnr"])*k(?:\\[tnr"])*e(?:\\[tnr"])*y).*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
         // All of a message with a key that holds a word of a credential,
         // and then "=" or ":": auth, token, secret, passw, pwd, cred,
         // apikey, api_key, bearer, session or sig (sig also finds
-        // signature). Any case. The escapes \t, \n and \r can stand between
-        // any two letters of the word (au<tab>th=). After the word, the key
+        // signature). Any case. The escapes \t, \n, \r and \" can stand
+        // between any two letters of the word, one or more of them
+        // (au<tab>th=, to\"ken=). After the word, the key
         // goes on up to a space, a "=", a ":", a quote or a backslash: any
         // other character can be in it (X-Auth-Token, db.auth,
         // auth[primary], auth+value, auth-id). The key can be in quotes as
-        // in JSON (\"auth\": or 'auth':). Spaces, or the escapes \t, \n and
-        // \r of the line, can stand before the "=" or the ":". So
+        // in JSON (\"auth\": or 'auth':). Spaces, or the escapes \t, \n,
+        // \r and \" of the line, can stand before the "=" or the ":". So
         // auth=<value> and "creds": <value> (JSON) go, also with a value
         // that no other stage finds (a UUID). A word with no "=" or ":"
         // after its key stays: "authentication failed for volume" keeps its
@@ -283,7 +285,7 @@ alloy:
         // or a path with such a word before a ":" (an image
         // registry.example/sig-storage/app:v1) drops all of its message too.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:a(?:\\[tnr])*u(?:\\[tnr])*t(?:\\[tnr])*h|t(?:\\[tnr])*o(?:\\[tnr])*k(?:\\[tnr])*e(?:\\[tnr])*n|s(?:\\[tnr])*e(?:\\[tnr])*c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*t|p(?:\\[tnr])*a(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*w|p(?:\\[tnr])*w(?:\\[tnr])*d|c(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*d|a(?:\\[tnr])*p(?:\\[tnr])*i(?:\\[tnr])*(?:_(?:\\[tnr])*)?k(?:\\[tnr])*e(?:\\[tnr])*y|b(?:\\[tnr])*e(?:\\[tnr])*a(?:\\[tnr])*r(?:\\[tnr])*e(?:\\[tnr])*r|s(?:\\[tnr])*e(?:\\[tnr])*s(?:\\[tnr])*s(?:\\[tnr])*i(?:\\[tnr])*o(?:\\[tnr])*n|s(?:\\[tnr])*i(?:\\[tnr])*g)[^\s=:"'\\]*(?:\\?["'])?(?:\s|\\[tnr])*[=:].*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?(?:a(?:\\[tnr"])*u(?:\\[tnr"])*t(?:\\[tnr"])*h|t(?:\\[tnr"])*o(?:\\[tnr"])*k(?:\\[tnr"])*e(?:\\[tnr"])*n|s(?:\\[tnr"])*e(?:\\[tnr"])*c(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*t|p(?:\\[tnr"])*a(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*w|p(?:\\[tnr"])*w(?:\\[tnr"])*d|c(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*d|a(?:\\[tnr"])*p(?:\\[tnr"])*i(?:\\[tnr"])*(?:_(?:\\[tnr"])*)?k(?:\\[tnr"])*e(?:\\[tnr"])*y|b(?:\\[tnr"])*e(?:\\[tnr"])*a(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*r|s(?:\\[tnr"])*e(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*i(?:\\[tnr"])*o(?:\\[tnr"])*n|s(?:\\[tnr"])*i(?:\\[tnr"])*g)[^\s=:"'\\]*(?:\\?["'])?(?:\s|\\[tnr"])*[=:].*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
         // All of a message that holds a character that is not printable

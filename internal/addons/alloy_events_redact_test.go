@@ -1011,6 +1011,24 @@ var alloyRedactCases = []struct {
 	{"a tab in the word token, with no = or :", "FailedMount",
 		"mount rejected to\x09ken Short7",
 		credentialMark, "Short7"},
+	// A quote of the message between two letters of a word: the line holds
+	// \" there, and the escape filter lets \" through.
+	{"a quote in the word token, and =", "FailedMount",
+		`mount rejected to"ken=Short7`,
+		credentialMark, "Short7"},
+	{"a quote in the word password, and a colon", "FailedMount",
+		`Error: config: pass"word: QtPw86`,
+		credentialMark, "QtPw86"},
+	{"a quote in the word token, with no = or :", "FailedMount",
+		`mount rejected to"ken QtTok87`,
+		credentialMark, "QtTok87"},
+	// Two escapes between two letters of a word.
+	{"a tab and a quote in the word token, and =", "FailedMount",
+		"mount rejected to\x09\"ken=TwoEsc88",
+		credentialMark, "TwoEsc88"},
+	{"a newline and a tab in the word secret, with no = or :", "FailedMount",
+		"Error: config: sec\x0a\x09ret TwoEsc89",
+		credentialMark, "TwoEsc89"},
 	{"the word Unauthorized and a colon (the cost)", "FailedCreatePodSandBox",
 		"Error creating: Unauthorized: the request has no valid identity",
 		credentialMark, ""},
@@ -1427,7 +1445,7 @@ func TestAlloyEventsRedact(t *testing.T) {
 		} {
 			for _, w := range c.words {
 				for i := 1; i < len(w); i++ {
-					for _, e := range []string{"\x09", "\x0a", "\x0d"} {
+					for _, e := range []string{"\x09", "\x0a", "\x0d", `"`, "\x09\x0a", `"` + "\x0d", `""`} {
 						line := eventLogLine("FailedMount", "Error: config "+w[:i]+e+w[i:]+c.after)
 						if got := redactEventLine(stages, alloyMutant{stage: c.skip}, line); got != want {
 							t.Errorf("%s (stage.replace %d) does not find %q with %q after its letter %d:\n got: %s\nwant: %s", c.name, c.stage+1, w, e, i, got, want)
