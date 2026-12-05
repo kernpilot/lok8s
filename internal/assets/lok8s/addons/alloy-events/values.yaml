@@ -207,10 +207,13 @@ alloy:
         // ("Unhealthy"), with a space, a backslash or a control character
         // (Unhealthy x, or Unhealthy reason="Unhealthy"), or in another
         // case. A probe reason with another type, or after a field with a
-        // space in its value, gets no label too. The one exception is a
-        // reason that holds the next fields of the writer (Unhealthy
-        // type=Warning) on an Event that has no type: Alloy writes the same
-        // line as for the exact reason. The two stage.match blocks after
+        // space in its value, gets no label too. Two other Events give the
+        // same line as the exact reason, so they get the label too: a reason
+        // that holds the next fields of the writer (Unhealthy type=Warning)
+        // on an Event that has no type, and an Event with no reason whose
+        // source host ends in " reason=Unhealthy" (the writer leaves out an
+        // empty field). Both get the stage of the probe Events, which drops
+        // all of the message. The two stage.match blocks after
         // this one read only the label probe_reason, so they are exact
         // opposites: each Event with the reason other gets the stage of the
         // probe Events or the gate, and both drop all of the text of the
