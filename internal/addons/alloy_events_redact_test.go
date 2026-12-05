@@ -775,11 +775,11 @@ var probeReasons = []string{"Unhealthy", "ProbeWarning"}
 // credentialKeyWords are the words of the stage of the credential key words
 // (api key, access key and private key with no character between the two
 // words), and credentialKeyParts the words of the stage of the keys with a
-// word of a credential. The comments of the two stages in values.yaml name
-// the same words.
+// word of a credential: only sig, as each other word is a key word. The
+// comments of the two stages in values.yaml name the same words.
 var (
-	credentialKeyWords = []string{"password", "passwd", "passphrase", "pwd", "secret", "token", "bearer", "auth", "credential", "cookie", "session", "signature", "apikey", "accesskey", "privatekey"}
-	credentialKeyParts = []string{"auth", "token", "secret", "passw", "pwd", "cred", "apikey", "api_key", "bearer", "session", "sig"}
+	credentialKeyWords = []string{"passw", "passphrase", "pwd", "secret", "token", "bearer", "auth", "cred", "cookie", "session", "signature", "apikey", "accesskey", "privatekey"}
+	credentialKeyParts = []string{"sig"}
 )
 
 // The cases build the lines of a PEM block and the parts of a token from
@@ -966,10 +966,8 @@ var alloyRedactCases = []struct {
 	{"a short value after oauth and a space", "FailedMount",
 		"Error: mount: oauth Oa97xyz was rejected",
 		credentialMark, "Oa97xyz"},
-	// A key that holds a word of a credential (auth, token, secret, passw,
-	// pwd, cred, apikey, api_key, bearer, session, sig), and then "=" or
-	// ":": all of the message goes, also with a value that no other stage
-	// finds. A word with no "=" or ":" after its key stays.
+	// A key that holds a word of a credential, and then "=" or ":": all of
+	// the message goes, also with a value that no other stage finds.
 	{"a UUID after auth=", "FailedMount",
 		"mount rejected auth=" + fakeUUID,
 		credentialMark, fakeUUID[24:]},
@@ -997,18 +995,27 @@ var alloyRedactCases = []struct {
 	{"a key in single quotes with a tab before the colon", "FailedMount",
 		"Error: bad config {'db_auth'\t: 'Sq95xyz'}",
 		credentialMark, "Sq95xyz"},
-	// The key goes on after the word up to a space, "=", ":", a quote or a
-	// backslash. Only the stage of the keys finds these keys: no key word
-	// is in them (X-Auth-Token holds the key word token).
-	{"a key with brackets after auth", "FailedMount",
-		"mount rejected auth[primary]=Short7",
+	// The stage of the keys: after sig, the key goes on up to a space, "=",
+	// ":" or a backslash that starts no escape of the line. Only that stage
+	// finds these keys: sig is no key word.
+	{"a key with brackets after sig", "FailedMount",
+		"mount rejected sig[primary]=Short7",
 		credentialMark, "Short7"},
-	{"a key with a plus after auth", "FailedMount",
-		"mount rejected auth+value=Short7",
+	{"a key with a plus after sig", "FailedMount",
+		"mount rejected sig+value=Short7",
 		credentialMark, "Short7"},
-	{"a key auth-id", "FailedMount",
-		"mount rejected auth-id=Short7",
+	{"a key sig-id", "FailedMount",
+		"mount rejected sig-id=Short7",
 		credentialMark, "Short7"},
+	{"a key sig in upper case, spaces and =", "FailedMount",
+		"Error: SIG = Sp90xyz",
+		credentialMark, "Sp90xyz"},
+	{"a key sig and a colon", "FailedMount",
+		"Error: webhook sig: Sc89xyz",
+		credentialMark, "Sc89xyz"},
+	{"a key sig, a space and a tab before =", "FailedMount",
+		"mount rejected sig \x09=Es91xyz",
+		credentialMark, "Es91xyz"},
 	// A tab, a newline or a carriage return of the message between two
 	// letters of a word: the line holds \t, \n or \r there (\x09 is a tab,
 	// \x0a a newline). The two stages of the credentials find such a word.
@@ -1018,10 +1025,10 @@ var alloyRedactCases = []struct {
 	{"a newline in the word password, and a colon", "FailedMount",
 		"Error: config: pass\x0aword: x",
 		credentialMark, ""},
-	// Only the stage of the keys finds this word (auth), and only the stage
+	// Only the stage of the keys finds this word (sig), and only the stage
 	// of the key words finds a word with no "=" or ":" after it.
-	{"a tab in the word auth, and =", "FailedMount",
-		"mount rejected au\x09th=Short7",
+	{"a tab in the word sig, and =", "FailedMount",
+		"mount rejected s\x09ig=Short7",
 		credentialMark, "Short7"},
 	{"a tab in the word token, with no = or :", "FailedMount",
 		"mount rejected to\x09ken Short7",
@@ -1059,11 +1066,17 @@ var alloyRedactCases = []struct {
 	{"a path with a key word before a colon (the cost)", "FailedCreatePodSandBox",
 		`Failed to create pod sandbox: failed to pull image "registry.example/sig-storage/pause:v1": not found`,
 		credentialMark, ""},
-	{"quoted arguments after cred and before a colon (the cost)", "FailedMount",
-		`mount "cred" "" : invalid target`,
+	{"quoted arguments after sig and before a colon (the cost)", "FailedMount",
+		`mount "sig" "" : invalid target`,
 		credentialMark, ""},
-	// The word auth anywhere: each key and path that holds it goes, also
-	// with quotes, brackets, a space or a tab in the key.
+	{"sig, a newline and the next field (the cost of the key)", "FailedMount",
+		"volume=sig\x0astatus=ready",
+		credentialMark, ""},
+	{"the word incredible (the cost of cred)", "FailedMount",
+		"Error: incredible volume count",
+		credentialMark, ""},
+	// The words auth, cred and passw anywhere: each key and path that holds
+	// one goes, also with quotes, brackets, a space or a tab in the key.
 	{"auth and a quoted key after a dot", "FailedMount",
 		`mount rejected auth."primary"=Short71`,
 		credentialMark, "Short71"},
@@ -1076,6 +1089,12 @@ var alloyRedactCases = []struct {
 	{"auth, a tab and a name", "FailedMount",
 		"mount rejected auth\x09name=Short74",
 		credentialMark, "Short74"},
+	{"cred and a key with a space in brackets", "FailedMount",
+		"mount rejected cred[primary key]=Short83",
+		credentialMark, "Short83"},
+	{"passw and a key with a space", "FailedMount",
+		"mount rejected passw name=Short84",
+		credentialMark, "Short84"},
 	{"auth as a part of a path", "FailedMount",
 		"mount rejected /auth/Short77",
 		credentialMark, "Short77"},
@@ -1097,23 +1116,22 @@ var alloyRedactCases = []struct {
 		credentialMark, "Short76"},
 	// The key of the stage of the keys goes on over quotes, dots, brackets
 	// and the escapes of the line, up to a space.
-	{"cred and a quoted key after a dot", "FailedMount",
-		`mount rejected cred."primary"=Short78`,
+	{"sig and a quoted key after a dot", "FailedMount",
+		`mount rejected sig."primary"=Short78`,
 		credentialMark, "Short78"},
-	{"cred and a quoted key in brackets", "FailedMount",
-		`mount rejected cred["primary"]=Short79`,
+	{"sig and a quoted key in brackets", "FailedMount",
+		`mount rejected sig["primary"]=Short79`,
 		credentialMark, "Short79"},
-	{"cred, a tab and a name", "FailedMount",
-		"mount rejected cred\x09name=Short80",
+	{"sig, a tab and a name", "FailedMount",
+		"mount rejected sig\x09name=Short80",
 		credentialMark, "Short80"},
 	// A double quote of the message is always \" in the line, so only a
 	// single quote tests the quotes of the key class.
-	{"cred and a key in single quotes in brackets", "FailedMount",
-		"mount rejected cred['primary']=Short82",
+	{"sig and a key in single quotes in brackets", "FailedMount",
+		"mount rejected sig['primary']=Short82",
 		credentialMark, "Short82"},
-	// The stage of the keys alone finds the key: no key word is in it.
 	{"an upper-case key of the stage of the keys", "FailedMount",
-		"mount rejected DB_CRED=Short81",
+		"mount rejected AZURE_SIG=Short81",
 		credentialMark, "Short81"},
 	// logfmt writes a tab, a newline and a carriage return as \t, \n and
 	// \r: two characters, the second a letter.
@@ -1273,10 +1291,10 @@ var alloyRedactCases = []struct {
 	// message: the allow-list is the only layer for it.
 	{"a short value after a word that is not a key word", "FailedMount",
 		"Error: exec: /app --login admin --pin Pin83x: permission denied", "", ""},
-	// A word of the stage of the keys with no "=" or ":" after its key
+	// The word of the stage of the keys with no "=" or ":" after its key
 	// stays.
-	{"creds with no = or : after the word", "FailedMount",
-		`MountVolume.SetUp failed: creds expired for volume "data"`, "", ""},
+	{"sig with no = or : after the word", "FailedMount",
+		`MountVolume.SetUp failed: sig expired for volume "data"`, "", ""},
 	// Spaces alone do not join two words: "to kennel" is no token, and
 	// "pods ignored:" no key sig.
 	{"spaces alone between to and ken", "FailedMount",
@@ -1579,7 +1597,7 @@ func TestAlloyEventsRedact(t *testing.T) {
 		} {
 			for _, w := range c.words {
 				for i := 1; i < len(w); i++ {
-					for _, e := range []string{"\x09", "\x0a", "\x0d", `"`, "\x09\x0a", `"` + "\x0d", `""`, " \x09", "\x09 ", " \x0d ", "\x0a \x0d"} {
+					for _, e := range []string{"\x09", "\x0a", "\x0d", `"`, "\x09\x0a", `"` + "\x0d", `""`, " \x09", "\x09 ", " \x0d ", "\x0a \x0d", "\x09 \x09 \x09"} {
 						line := eventLogLine("FailedMount", "Error: config "+w[:i]+e+w[i:]+c.after)
 						if got := redactEventLine(stages, alloyMutant{stage: c.skip}, line); got != want {
 							t.Errorf("%s (stage.replace %d) does not find %q with %q after its letter %d:\n got: %s\nwant: %s", c.name, c.stage+1, w, e, i, got, want)

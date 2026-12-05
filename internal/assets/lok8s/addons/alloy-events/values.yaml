@@ -248,12 +248,13 @@ alloy:
           }
         }
         // Layer 2. All of a message that holds a credential key word:
-        // password, passwd, passphrase, pwd, secret, token, bearer, auth,
-        // credential, cookie, session, signature, or api key, access key or
-        // private key. Between the two words of the last three can stand
-        // any characters but letters and digits, and the escapes \t, \n,
-        // \r and \" of the line: apikey, api_key, api-key, "api key",
-        // api<tab>key, the PRIVATE KEY of a PEM block. Any case, and any
+        // passw (password, passwd, passwort), passphrase, pwd, secret,
+        // token, bearer, auth, cred (credential, creds), cookie, session,
+        // signature, or api key, access key or private key. Between the
+        // two words of the last three can stand any characters but letters
+        // and digits, and the escapes \t, \n, \r and \" of the line:
+        // apikey, api_key, api-key, "api key", api<tab>key, the PRIVATE KEY
+        // of a PEM block. Any case, and any
         // characters around the word: in a longer word (db-password,
         // client_secret, PGPASSWORD, sessionid, oauth2, Authorization), in
         // escaped quotes (\"token\"), after a tab or a newline. A PEM
@@ -263,40 +264,39 @@ alloy:
         // pass<newline>word, to\"ken and to<tab> ken go. Spaces alone do
         // not join two words (to kennel stays), and such an escape alone
         // does not drop a message: the output of a mount of many lines
-        // keeps its text. The word auth takes each key and path that holds
-        // it (auth."primary"=, auth[primary key]=, /auth/<value>). The
-        // cost: each message with auth in it drops, also with no
-        // credential: authentication failed, Unauthorized, author, a URL
+        // keeps its text. The words auth, cred and passw take each key and
+        // path that holds them (auth."primary"=, cred[primary key]=,
+        // passw name=, /auth/<value>). The cost: each message with auth or
+        // cred in it drops, also with no credential: authentication failed,
+        // Unauthorized, author, incredible, credit, a URL
         // https://auth.example:443 or https://svc.example/auth?retry=3.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?w(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?d|p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?w(?: *\\[tnr"](?:\\[tnr"]| )*)?d|p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?p(?: *\\[tnr"](?:\\[tnr"]| )*)?h(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?e|p(?: *\\[tnr"](?:\\[tnr"]| )*)?w(?: *\\[tnr"](?:\\[tnr"]| )*)?d|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?t|t(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?n|b(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?r|a(?: *\\[tnr"](?:\\[tnr"]| )*)?u(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?h|c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?d(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?n(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?l|c(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?e|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?n|s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?g(?: *\\[tnr"](?:\\[tnr"]| )*)?n(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?u(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e|a(?: *\\[tnr"](?:\\[tnr"]| )*)?p(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y|a(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y|p(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?v(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y).*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?(?:p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?w|p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?p(?: *\\[tnr"](?:\\[tnr"]| )*)?h(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?e|p(?: *\\[tnr"](?:\\[tnr"]| )*)?w(?: *\\[tnr"](?:\\[tnr"]| )*)?d|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?t|t(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?n|b(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?r|a(?: *\\[tnr"](?:\\[tnr"]| )*)?u(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?h|c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?d|c(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?e|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?n|s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?g(?: *\\[tnr"](?:\\[tnr"]| )*)?n(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?u(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e|a(?: *\\[tnr"](?:\\[tnr"]| )*)?p(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y|a(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y|p(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?v(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y).*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
-        // All of a message with a key that holds a word of a credential,
-        // and then "=" or ":": auth, token, secret, passw, pwd, cred,
-        // apikey, api_key, bearer, session or sig (sig also finds
-        // signature). Any case. The gaps of the stage above can stand
-        // between any two letters of the word (au<tab>th=, to\"ken=,
-        // to<tab> ken=). After the word, the key goes on up to a space, a
-        // "=", a ":" or a backslash that does not start the escape \t,
-        // \n, \r or \" of the line: quotes, dots, brackets and those
-        // escapes can be in it (X-Auth-Token, db.cred, cred."primary",
-        // cred["primary"], cred+value, cred<tab>name). The key can be in
-        // quotes as in JSON (\"creds\": or 'creds':). Spaces, or the
-        // escapes \t, \n, \r and \" of the line, can stand before the
-        // "=" or the ":". So creds=<value> and "creds": <value> (JSON) go,
-        // also with a value that no other stage finds (a UUID). A word
-        // with no "=" or ":" after its key stays, and so does a key with a
-        // space in it (cred[primary key]=<value>). The cost: a key such as
-        // signal:, a URL with such a word in its host before the port
-        // (https://sig.example:443), a URL with such a word in its path
-        // and a later "=" or ":" (https://svc.example/sig?retry=3), a path
-        // with such a word before a ":" (an image
-        // registry.example/sig-storage/app:v1), or quoted arguments after
-        // such a word and before a ":" (mount \"cred\" \"\" : invalid
-        // target) drops all of its message too.
+        // All of a message with a key that holds sig, and then "=" or ":".
+        // sig is no key word above, because signal and assign hold it. Any
+        // case (AZURE_SIG=). The gaps of the stage above can stand between
+        // the letters (s<tab>ig=, s\"ig=). After sig, the key goes on up to
+        // a space, a "=", a ":" or a backslash that does not start the
+        // escape \t, \n, \r or \" of the line: quotes, dots, brackets, a
+        // "+" and those escapes can be in it (sig."primary"=, sig['a']=,
+        // sig+value=, sig<tab>name=). The key can be in quotes as in JSON
+        // (\"sig\": or 'sig':). Spaces, or the escapes \t, \n, \r and \"
+        // of the line, can stand before the "=" or the ":". So sig=<value>
+        // (the signature of a signed URL) goes, also with a value that no
+        // other stage finds. A sig with no "=" or ":" after its key stays,
+        // and so does a key with a space after sig (sig name=<value>). The
+        // cost: the key goes on over the escape of a line break into the
+        // next line (sig<newline>status=ready drops), and a key such as
+        // signal: or assign:, a URL with sig in its host before the port
+        // (https://sig.example:443), a URL with sig in its path and a later
+        // "=" or ":" (https://svc.example/sig?retry=3), a path with sig
+        // before a ":" (an image registry.example/sig-storage/app:v1), or
+        // quoted arguments after sig and before a ":" (mount \"sig\" \"\" :
+        // invalid target) drops all of its message too.
         stage.replace {
-          expression = `(?is)\bmsg="(.*?(?:a(?: *\\[tnr"](?:\\[tnr"]| )*)?u(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?h|t(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?n|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?t|p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?w|p(?: *\\[tnr"](?:\\[tnr"]| )*)?w(?: *\\[tnr"](?:\\[tnr"]| )*)?d|c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?d|a(?: *\\[tnr"](?:\\[tnr"]| )*)?p(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?(?:_(?: *\\[tnr"](?:\\[tnr"]| )*)?)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y|b(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?r|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?n|s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?g)(?:[^\s=:\\]|\\[tnr"])*(?:\s|\\[tnr"])*[=:].*?)"?\s*$`
+          expression = `(?is)\bmsg="(.*?s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?g(?:[^\s=:\\]|\\[tnr"])*(?:\s|\\[tnr"])*[=:].*?)"?\s*$`
           replace    = "<redacted: credential key word>"
         }
         // All of a message that holds a character that is not printable
