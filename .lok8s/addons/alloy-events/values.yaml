@@ -282,8 +282,10 @@ alloy:
         // after its key stays: "authentication failed for volume" keeps its
         // text. The cost: a key such as Unauthorized:, signal:, a URL with
         // such a word in its host before the port (https://auth.example:443),
-        // or a path with such a word before a ":" (an image
-        // registry.example/sig-storage/app:v1) drops all of its message too.
+        // a URL with such a word in its path and a later "=" or ":"
+        // (https://svc.example/auth?retry=3), or a path with such a word
+        // before a ":" (an image registry.example/sig-storage/app:v1) drops
+        // all of its message too.
         stage.replace {
           expression = `(?is)\bmsg="(.*?(?:a(?:\\[tnr"])*u(?:\\[tnr"])*t(?:\\[tnr"])*h|t(?:\\[tnr"])*o(?:\\[tnr"])*k(?:\\[tnr"])*e(?:\\[tnr"])*n|s(?:\\[tnr"])*e(?:\\[tnr"])*c(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*t|p(?:\\[tnr"])*a(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*w|p(?:\\[tnr"])*w(?:\\[tnr"])*d|c(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*d|a(?:\\[tnr"])*p(?:\\[tnr"])*i(?:\\[tnr"])*(?:_(?:\\[tnr"])*)?k(?:\\[tnr"])*e(?:\\[tnr"])*y|b(?:\\[tnr"])*e(?:\\[tnr"])*a(?:\\[tnr"])*r(?:\\[tnr"])*e(?:\\[tnr"])*r|s(?:\\[tnr"])*e(?:\\[tnr"])*s(?:\\[tnr"])*s(?:\\[tnr"])*i(?:\\[tnr"])*o(?:\\[tnr"])*n|s(?:\\[tnr"])*i(?:\\[tnr"])*g)[^\s=:"'\\]*(?:\\?["'])?(?:\s|\\[tnr"])*[=:].*?)"?\s*$`
           replace    = "<redacted: credential key word>"
