@@ -639,6 +639,44 @@ func TestParkedInteractiveAcceptRecreatesAndUnblocks(t *testing.T) {
 	}
 }
 
+// The re-apply of a parked entry gets the memory of the Helm hooks of its
+// first run (Job.hooksGone): the first run of b keeps a copy in it, and the
+// re-apply of b reads that copy. Each entry has its own memory. bats:
+// "bootstrap: a parked entry re-applies with the memory of the Helm hooks
+// of its first run".
+func TestParkedReapplyGetsTheHookMemory(t *testing.T) {
+	e, _, spec, kc, _ := schedEngine(t, "a", "b")
+	seen := make(chan string, 8)
+	e.ApplyOne = func(ctx context.Context, job Job, stdout, stderr io.Writer) int {
+		if job.hooksGone == nil {
+			seen <- fmt.Sprintf("%s force=%v no memory", job.Name, job.Force)
+			return 0
+		}
+		var names []string
+		for _, c := range *job.hooksGone {
+			names = append(names, c.name)
+		}
+		seen <- fmt.Sprintf("%s force=%v memory=%s", job.Name, job.Force, strings.Join(names, ","))
+		*job.hooksGone = append(*job.hooksGone, hookCopy{name: job.Name + "-copy"})
+		return immutableStub("b")(ctx, job, stdout, stderr)
+	}
+	e.Interactive = func() bool { return true }
+	e.Ask = func(string) bool { return true }
+	t.Setenv("LOK8S_FORCE_RECREATE", "")
+	if err := e.Apply(t.Context(), "test.lok8s.dev", spec, kc); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	close(seen)
+	var got []string
+	for s := range seen {
+		got = append(got, s)
+	}
+	slices.Sort(got)
+	if want := []string{"a force=false memory=", "b force=false memory=", "b force=true memory=b-copy"}; !slices.Equal(got, want) {
+		t.Errorf("the runs saw %q, want %q", got, want)
+	}
+}
+
 func TestRecreatePromptNamesEveryNamespace(t *testing.T) {
 	t.Parallel()
 	// The prompt IS the safety control: accepting re-applies under force,

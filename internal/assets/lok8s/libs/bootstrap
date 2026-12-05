@@ -915,10 +915,10 @@ bootstrap::_wait_asked() {
 # entry of the writer with no subresource: the fields of such an entry stay
 # on the object with no manager, so the apply does not drop them.
 #
-# The read gets no value of an object: only its apiVersion, kind, namespace
-# and name, and for each managedFields entry the manager, the operation, the
-# subresource, the apiVersion and the key names of its labels and
-# annotations. lo escapes each name before it prints it (as kapply::escape
+# The read gets no value of an object: only its apiVersion, kind, namespace,
+# name, uid and resourceVersion, and for each managedFields entry the
+# manager, the operation, the subresource, the apiVersion and the key names
+# of its labels and annotations. lo escapes each name before it prints it (as kapply::escape
 # does): a client can write any manager name and any key name into
 # managedFields.
 
@@ -1442,15 +1442,19 @@ else error("shape") end
 # the live copies (the input, one string), with $reqs (the hooks, a JSON
 # list of {a, k, s, n}), $res (for each hook its resource {kind, plural,
 # namespaced}, or null when the server does not serve its kind), $chk (true
-# under --skip-client-side-owned) and $snap (the read of the check of the
-# field managers, a JSON list of {g, k, s, n, u, r}). First the shape of each line,
+# under --skip-client-side-owned), $snap (the read of the check of the
+# field managers, a JSON list of {g, k, s, n, u, r}) and $gone (the copies
+# that lo deleted earlier in this run, a JSON list of {g, k, s, n, u}; the
+# Go twin: hookTarget.afterDelete). First the shape of each line,
 # as the Go twin checks the whole read first: a line of another shape, or
 # with no name that is not the line of an empty List, gives the one line
 # "E<TAB>shape". Then, for each live copy, in order: "W<TAB>name" for a copy
-# without the annotation, "D<TAB>name<TAB>path<TAB>body<TAB>document<TAB>
-# label" for a copy to delete (the DeleteOptions with the preconditions uid
-# and resourceVersion, the document of the wait, and the label of its
-# hook, as JSON). At the first failure a line "E<TAB>reason<TAB>name" ends
+# without the annotation, "K<TAB>name" for a copy in the place of a copy of
+# $gone with another uid (it came after that delete),
+# "D<TAB>name<TAB>path<TAB>body<TAB>document<TAB>label<TAB>gone" for a copy
+# to delete (the DeleteOptions with the preconditions uid and
+# resourceVersion, the document of the wait, the label of its hook, and its
+# entry of $gone, as JSON). At the first failure a line "E<TAB>reason<TAB>name" ends
 # the output: member (a copy that answers no hook), kept (a kind that lo
 # does not delete: the group of the copy and the kind that the server
 # gave), unchecked or changed (with $chk: $snap has no copy of the group,
@@ -1479,6 +1483,7 @@ reduce $lines[] as $line ({out: [], used: ($reqs | map(false)), stop: false};
             .used[$i] = true
             | $res[$i] as $x
             | if ($c.h | not) then .out += ["W\t" + $o]
+              elif any($gone[]; .g == ($c.a | group) and .k == $c.k and .s == $c.s and .n == $c.n and .u != $c.u) then .out += ["K\t" + $o]
               elif ($c.k | deletable($c.a | group) | not) then .out += ["E\tkept\t" + $o] | .stop = true
               elif $chk and $s == null then .out += ["E\tunchecked\t" + $o] | .stop = true
               elif $chk and ($s.u != $c.u or $s.r != $c.r) then .out += ["E\tchanged\t" + $o] | .stop = true
@@ -1491,7 +1496,8 @@ reduce $lines[] as $line ({out: [], used: ($reqs | map(false)), stop: false};
                       (($gv | apipath) + (if $x.namespaced then "/namespaces/" + $c.s else "" end) + "/" + $x.plural + "/" + $c.n),
                       ({kind: "DeleteOptions", apiVersion: "v1", preconditions: {uid: $c.u, resourceVersion: $c.r}, propagationPolicy: "Background"} | tojson),
                       ({apiVersion: $c.a, kind: $c.k, metadata: ({name: $c.n} + (if $c.s != "" then {namespace: $c.s} else {} end))} | tojson),
-                      ($reqs[$i].l | tojson)]
+                      ($reqs[$i].l | tojson),
+                      ({g: ($c.a | group), k: $c.k, s: $c.s, n: $c.n, u: $c.u} | tojson)]
                       | join("\t")]
                   end
               end
@@ -1501,6 +1507,14 @@ reduce $lines[] as $line ({out: [], used: ($reqs | map(false)), stop: false};
 | .out[]
 end
 '
+
+# The read of the memory of the Helm hooks (the file _BS_HOOK_GONE of
+# bootstrap::_hooks_recreate, read with jq -s): the list of its records,
+# or an error when a record is not an object with the strings g, k, s, n
+# and u, with k, n and u not empty. A record of another shape could make
+# lo keep a copy that it must delete: with no u, each live copy has
+# "another uid".
+_BOOTSTRAP_HOOK_GONE_JQ='if all(.[]; type == "object" and all(.g, .k, .s, .n, .u; type == "string") and .k != "" and .n != "" and .u != "") then . else error("a record of another shape") end'
 
 # bootstrap::_hook_objects <manifest>
 # The lines of _BOOTSTRAP_HOOK_JQ for <manifest> (the Go twin: scanHooks).
@@ -1690,7 +1704,9 @@ bootstrap::_hook_api() {
 #      --ignore-not-found -o go-template=<template>, these hooks on stdin).
 #      Each error of this read makes the entry fail.
 #   3. Each live copy must answer one hook. A copy without the annotation
-#      helm.sh/hook gets a [warn] line and stays. lo deletes no copy of a
+#      helm.sh/hook gets a [warn] line and stays, and so does a copy that
+#      came after a delete of lo earlier in this run (_BS_HOOK_GONE of the
+#      scheduler). lo deletes no copy of a
 #      kind that it does not delete (the group of the copy and the kind
 #      that the server gave). Under --skip-client-side-owned, lo deletes no
 #      copy that the check of the field managers (_csa_snapshot of
@@ -1712,6 +1728,11 @@ bootstrap::_hook_api() {
 #      gone is a cancel: lo sends no more deletes.
 #   6. It waits until these copies are gone (wait --for=delete -f -
 #      --timeout=120s).
+#   7. It adds these copies to the memory of the entry (_BS_HOOK_GONE,
+#      bootstrap::_hooks_remember). A write that fails makes the entry fail
+#      before its apply: without the memory, a re-apply of the entry would
+#      delete a copy that the apply creates, and a hook Job of it can run.
+#      The Go twin keeps the memory in a slice, and no write can fail.
 # Adds the name of each copy that is gone (deleted, or gone at the delete)
 # to _hk_gone, and of the copy that can be gone (a delete with another
 # result than a success, a NotFound or a Conflict: the answer can be lost
@@ -1726,8 +1747,8 @@ bootstrap::_hooks_recreate() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _get _lines _read _err _emsg _rc=0 _line _t _g _v _o _q _found _p _other _ver
-  local _reqs='' _res='' _labels='' _wait='' _nl=$'\n' _reqs_json _res_json _b _w _i _l
-  local -a _rq=() _versions=() _objs=() _paths=() _bodies=() _waits=() _dlabels=()
+  local _reqs='' _res='' _labels='' _wait='' _nl=$'\n' _reqs_json _res_json _b _w _i _l _m _gone='[]'
+  local -a _rq=() _versions=() _objs=() _paths=() _bodies=() _waits=() _dlabels=() _mems=()
   local -A _hk_api_state=() _hk_api_doc=()
   [[ "${_hk_recreate:-[]}" != '[]' ]] || return 0
   if ! _get="$(bootstrap::_only_labels "${3}" "${_hk_recreate}" && printf .)" || ! _lines="$(bootstrap::_hook_requests "${_get%.}")"; then
@@ -1794,17 +1815,27 @@ bootstrap::_hooks_recreate() {
     return 1
   fi
   # 3. Each live copy answers one hook; the checks before the first delete.
+  # The copies that lo deleted earlier in this run (the file _BS_HOOK_GONE
+  # of the scheduler, one JSON object on each line): a live copy in the
+  # place of one of them came after that delete, for example from the apply
+  # that failed before the entry parked, and lo does not delete it again.
+  if [[ -n "${_BS_HOOK_GONE:-}" && -s "${_BS_HOOK_GONE}" ]] && ! _gone="$(jq -s -c "${_BOOTSTRAP_HOOK_GONE_JQ}" "${_BS_HOOK_GONE}" 2>/dev/null)"; then
+    error "bootstrap: ${_entry}: lo cannot read the Helm hook copies that it deleted earlier in this run, so it does not apply the entry"
+    return 1
+  fi
   if ! _reqs_json="$(printf '%s' "${_reqs}" | jq -s -c . 2>/dev/null)" || ! _res_json="$(printf '%s' "${_res}" | jq -s -c . 2>/dev/null)" \
     || ! _lines="$(printf '%s' "${_read}" | jq -R -s -r --argjson reqs "${_reqs_json}" --argjson res "${_res_json}" \
       --argjson snap "${_csa_snapshot:-[]}" --argjson chk "$(if (( ${bootstrap_skip_csa:-0} )); then echo true; else echo false; fi)" \
+      --argjson gone "${_gone}" \
       "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}${_BOOTSTRAP_HOOK_LIVE_JQ}" 2>/dev/null)"; then
     error "bootstrap: ${_entry}: lo cannot read the live copies of the Helm hooks (jq failed), so it does not apply the entry"
     return 1
   fi
-  while IFS=$'\t' read -r _t _o _p _b _w _l; do
+  while IFS=$'\t' read -r _t _o _p _b _w _l _m; do
     case "${_t}" in
       W) warn "bootstrap: ${_entry}: ${_o}: the live object is not a Helm hook, so lo does not delete it before the apply" ;;
-      D) _objs+=("${_o}") _paths+=("${_p}") _bodies+=("${_b}") _waits+=("${_w}") _dlabels+=("${_l}") ;;
+      K) warn "bootstrap: ${_entry}: ${_o}: lo deleted the live copy earlier in this run, and this copy came after that delete (for example from the apply that failed), so lo does not delete it again and the apply updates it in place" ;;
+      D) _objs+=("${_o}") _paths+=("${_p}") _bodies+=("${_b}") _waits+=("${_w}") _dlabels+=("${_l}") _mems+=("${_m}") ;;
       E)
         case "${_o}" in
           member) error "bootstrap: ${_entry}: the read gave ${_p}, which lo did not ask for, so it does not apply the entry" ;;
@@ -1862,6 +1893,35 @@ bootstrap::_hooks_recreate() {
   for _o in "${_objs[@]}"; do
     debug "bootstrap: ${_entry}: Helm hook ${_o}: gone, the apply creates it again"
   done
+  # 7. The memory of the entry for this run: a re-apply of the entry (after
+  # it parked) reads these copies.
+  if [[ -n "${_BS_HOOK_GONE:-}" ]] && ! bootstrap::_hooks_remember "${_BS_HOOK_GONE}" "${_mems[@]}"; then
+    error "bootstrap: ${_entry}: lo cannot keep the Helm hook copies that it deleted for a re-apply of the entry, so it does not apply the entry"
+    return 1
+  fi
+  return 0
+}
+
+# bootstrap::_hooks_remember <file> <record>...
+# Adds the records (one JSON object each) to the memory of the Helm hooks
+# of an entry (the file _BS_HOOK_GONE, one record on each line). It writes
+# the old lines and the new ones to a new file in the same directory, then
+# renames that file over <file>: a write that fails leaves <file> as it
+# was, never a part of the new lines. Returns 1 when the read, the write or
+# the rename fails (also when <file> is a directory, or its directory is
+# gone after a cancel), and then removes the new file.
+bootstrap::_hooks_remember() {
+  local _file="${1}" _text=''
+  shift
+  if [[ -e "${_file}" || -L "${_file}" ]]; then
+    _text="$(cat -- "${_file}" 2>/dev/null && printf .)" || return 1
+    _text="${_text%.}"
+  fi
+  _text+="$(printf '%s\n' "$@")"$'\n'
+  if ! printf '%s' "${_text}" 2>/dev/null > "${_file}.new" || ! mv -f -- "${_file}.new" "${_file}" 2>/dev/null; then
+    rm -f -- "${_file}.new" 2>/dev/null
+    return 1
+  fi
   return 0
 }
 
@@ -2245,6 +2305,9 @@ bootstrap::_hooks_dry_other() {
         warn "bootstrap: ${_entry}: ${_o}: a field cannot change in place, and the apply recreates the object (--force-recreate): lo dry-runs a new copy under a temporary name"
         _dry_replace_objs+=("${_o}") _dry_replace_docs+=("${_doc}") ;;
       terminating)
+        # The entry does not park: a run with force does this dry run
+        # again and gets the same verdict, so the finalizer heal of the
+        # apply never runs for an entry with a hook to create again.
         bootstrap::_hooks_dry_failed "${_entry}" "bootstrap: ${_entry}: ${_o}: the object or its namespace is terminating (the server dry run): wait until it is gone, then run the entry again; ${_fail}" "${_emsg}"
         return 1 ;;
       webhook)
@@ -2723,6 +2786,8 @@ bootstrap::_resolve_parked() {
     if (( _accept )); then
       local _rc=0
       ( export LOK8S_FORCE_RECREATE=1
+        _BS_HOOK_GONE="${_BS_SCHED_DIR:+${_BS_SCHED_DIR}/${_pi}.gone}"
+        export -n _BS_HOOK_GONE
         bootstrap::_apply_one "${_names[_pi]}" "${_dirs[_pi]}" "${kind}" "${provider_name}" \
           "${kubeconfig}" "${_inlines[_pi]}" "${_wflag}" "${_envs[_pi]}" ${_rawkeys[_pi]+"${_rawkeys[_pi]}"} ) <&0 &
       _BS_INFLIGHT=("$!")
@@ -5397,9 +5462,13 @@ bootstrap::apply() {
       # counts from it and never prints it. Both are set in this shell, not
       # exported: kapply refuses a value from the environment and checks the
       # dir and the file (kapply::_private_ok).
+      # _BS_HOOK_GONE: the memory of the Helm hooks of the entry for this run
+      # (bootstrap::_hooks_recreate), one file for each entry, which the
+      # re-apply of a parked entry reads too (bootstrap::_resolve_parked).
       ( export LOK8S_NONINTERACTIVE=1
         KAPPLY_PRIVATE_DIR="${_rcdir}" KAPPLY_PRIVATE_LOG="${_rcdir}/${_seq}.priv"
-        export -n KAPPLY_PRIVATE_DIR KAPPLY_PRIVATE_LOG
+        _BS_HOOK_GONE="${_BS_SCHED_DIR:+${_BS_SCHED_DIR}/${_i2}.gone}"
+        export -n KAPPLY_PRIVATE_DIR KAPPLY_PRIVATE_LOG _BS_HOOK_GONE
         _arc=0
         bootstrap::_apply_one "${_names[_i2]}" "${_dirs[_i2]}" "${kind}" "${provider_name}" \
           "${kubeconfig}" "${_inlines[_i2]}" "${_wflag}" "${_envs[_i2]}" \

@@ -1327,7 +1327,10 @@ parity::stub "${PROJ}" kubectl <<'SH'
 # PARITY_HOOK_DELETE_CONFLICT_SA), and answers NotFound (404) with
 # PARITY_HOOK_DELETE_NOTFOUND; the wait fails with PARITY_HOOK_WAIT_FAIL.
 # The apply of the entry (its stdin has cilium-pre) fails with
-# PARITY_HOOK_APPLY_FAIL. get --raw /apis/rbac.authorization.k8s.io/v1
+# PARITY_HOOK_APPLY_FAIL. With PARITY_HOOK_APPLY_ERR, the first apply of the
+# entry prints that stderr (\n is a new line) and fails, and a
+# replace --force -f - (the heal of the apply) works; without it, a replace
+# exits 7. get --raw /apis/rbac.authorization.k8s.io/v1
 # answers the API of ClusterRoleBinding. A delete that the server did and
 # whose answer is lost fails with PARITY_HOOK_DELETE_LOST. get --raw
 # /apis/batch/v1 answers the API of Job. The server dry run before the
@@ -1373,6 +1376,7 @@ if [[ -n "${stdin_copy}" && -n "${PARITY_STDIN_LOG:-}" ]]; then
     *" --dry-run=server -f - ") stdin_head="${dry_kind} KUBERC=${KUBERC:-<unset>}" ;;
     *" -o go-template="*|*" delete --raw "*|*" wait --for=delete "*) stdin_head="${3:-} KUBERC=${KUBERC:-<unset>}" ;;
     *" diff "*|*" apply --server-side --force-conflicts -f - ") stdin_head="${3:-}" ;;
+    *" replace --force -f - ") stdin_head="replace KUBERC=${KUBERC:-<unset>}" ;;
   esac
   if [[ -n "${stdin_head}" ]]; then
     printf '== %s\n' "${stdin_head}" >> "${PARITY_STDIN_LOG}"
@@ -1516,9 +1520,16 @@ case " $* " in
     fi
     echo "configmap/cilium serverside-applied (server dry run) HOOK-STDOUT-CANARY"
     exit 0 ;;
+  *" replace --force -f - ")
+    [[ -z "${PARITY_HOOK_APPLY_ERR:-}" ]] || exit 0 ;;
   *" apply "*)
     if [[ -n "${PARITY_HOOK_APPLY_FAIL:-}" && "${manifest}" == *"name: cilium-pre"* ]]; then
       echo "Error from server (Forbidden): the parity stub refuses the apply of the entry" >&2
+      exit 1
+    fi
+    if [[ -n "${PARITY_HOOK_APPLY_ERR:-}" && "${manifest}" == *"name: cilium-pre"* ]] &&
+      (( $(grep -c -- ' apply --server-side --force-conflicts -f -$' "${PARITY_KUBECTL_LOG}") == 1 )); then
+      printf '%b\n' "${PARITY_HOOK_APPLY_ERR}" >&2
       exit 1
     fi
     if [[ -n "${PARITY_CSA_APPLY:-}" ]]; then
@@ -2234,6 +2245,38 @@ for side in bash go; do
   tls_pin    "${side}: an immutable field with force: the new copy keeps the type" "${WORK}/block.${side}" '^type: kubernetes\.io/tls$'
   hook_order "${side}" "an immutable field with force: the copy of the hook, the copy of the Secret, the delete" "${hook_tmp_get}" "${hook_delete}" "${hook_entry_apply}"
   csa_pin    "${side}: an immutable field with force: the counts" "${WORK}/${side}.both" "bootstrap: cilium: Helm hooks: 2 re-created, 5 left out"
+done
+# The scoped heal of the apply runs in both trees. The dry run gives the
+# scope (the Secret cilium-tls, whose new copy it checked), then the first
+# apply of the entry fails on an immutable field (the stub fails only the
+# first apply). An error that names the Secret recreates it
+# (replace --force, the same bytes on both sides), and the apply runs
+# again. An error that names the ConfigMap cilium, which is not in the
+# scope, recreates nothing, and the fixed line says so.
+hook_apply_err_tls='Error from server (Invalid): Secret "cilium-tls" is invalid: type: Invalid value: "kubernetes.io/tls": field is immutable'
+# shellcheck disable=SC2016 # the backquotes are part of the apiserver's error text, not a substitution
+hook_apply_err_cm='Error from server (Invalid): ConfigMap "cilium" is invalid: data: Forbidden: field is immutable when `immutable` is set'
+hook_replace=' replace --force -f -$'
+hook_unchecked='[warn] kapply: an immutable-field error named an object whose new copy no server dry run checked, so lo does not recreate it'
+hook_dry_case 0 immutable LOK8S_FORCE_RECREATE=1 "PARITY_HOOK_APPLY_ERR=${hook_apply_err_tls}"
+for side in bash go; do
+  csa_pin    "${side}: the scoped heal: the Secret of the scope is recreated" "${WORK}/${side}.both" "[warn]   recreating immutable Secret/cilium-tls"
+  hook_order "${side}" "the scoped heal: the apply of the entry, then the replace" "${hook_entry_apply}" "${hook_replace}"
+  if [[ "$(grep -c -- "${hook_entry_apply}" "${WORK}/kubectl.${side}.log")" == 2 ]]; then echo "ok: ${side}: the scoped heal: the apply runs again"; else
+    fail "${side}: the scoped heal: the apply of the entry did not run two times"
+  fi
+  hook_blocks "${side}" "== replace KUBERC=off"
+  if [[ "$(grep -c '^kind: ' "${WORK}/block.${side}")" == 1 ]] && grep -qx -- '  name: cilium-tls' "${WORK}/block.${side}"; then
+    echo "ok: ${side}: the scoped heal: the replace sends the Secret alone"
+  else
+    fail "${side}: the scoped heal: the replace does not send the Secret alone"; sed 's/^/  /' "${WORK}/block.${side}" | head -10
+  fi
+  tls_absent "${side}: the scoped heal: no fixed line of an object out of the scope" "${WORK}/${side}.both" 'no server dry run checked'
+done
+hook_dry_case 0 immutable LOK8S_FORCE_RECREATE=1 "PARITY_HOOK_APPLY_ERR=${hook_apply_err_cm}"
+for side in bash go; do
+  csa_pin    "${side}: an error out of the scope: the fixed line" "${WORK}/${side}.both" "${hook_unchecked}"
+  tls_absent "${side}: an error out of the scope: no replace" "${WORK}/kubectl.${side}.log" "${hook_replace}"
 done
 hook_dry_fail immutable "[error] bootstrap: cilium: Secret kube-system/cilium-tls: the server dry run of a new copy failed (kubectl apply exited 1), so ${hook_dry_no}${hook_no_msg}" \
   LOK8S_FORCE_RECREATE=1 PARITY_HOOK_COPY_FAIL=Secret/cili-lodry
