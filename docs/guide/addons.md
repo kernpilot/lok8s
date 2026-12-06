@@ -558,13 +558,11 @@ When lo does not merge (the addon has no file of step 2 to 4 and the
 entry has no inline overrides), khelm renders `chart.yaml` in place and
 reads its files itself, and lo does not check them. The check of the
 submodules still checks `chart.yaml` itself (see [the paths that an entry
-reads](./deployment.md#submodules-entry-inputs)). In the platform repo
-of kubehz, one file holds forms that lo does not stack:
-`clusters/kubehz.in.net/targets/machinedeployment/chart/values.yaml`
-(anchors, aliases and merge keys). Its entry merges nothing, so khelm
-renders it in place. Before you add an own values file or inline
-overrides to that entry, remove the anchors, the aliases and the merge
-keys from the file.
+reads](./deployment.md#submodules-entry-inputs)). So a values file of
+such a chart can hold forms that lo does not stack, for example anchors,
+aliases and merge keys. Before you add an own values file or inline
+overrides to such an entry, remove these forms from the files of its
+chart: lo then merges the files, and it stops on each such form.
 
 ### Why this order
 
