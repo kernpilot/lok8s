@@ -1056,11 +1056,12 @@ addons::_staged_name_in_use() {
 # Sets _ADDONS_OWN to lo's own value files of the addon that exist, in stack
 # order (the Go twin: addons.OwnValueFiles): values.yaml (the base) <
 # values.<kind>.yaml (the driver) < values.<provider>.yaml (the provider).
-# Facts (provider) beat preferences (driver) beat chart defaults (base).
+# Facts (provider) beat preferences (driver) beat chart defaults (base). An
+# empty kind or provider adds no file: values..yaml is not a layer.
 addons::_own_value_files() {
   _ADDONS_OWN=()
   [[ ! -f "${1}/values.yaml" ]] || _ADDONS_OWN+=("${1}/values.yaml")
-  [[ ! -f "${1}/values.${2}.yaml" ]] || _ADDONS_OWN+=("${1}/values.${2}.yaml")
+  [[ -z "${2}" || ! -f "${1}/values.${2}.yaml" ]] || _ADDONS_OWN+=("${1}/values.${2}.yaml")
   [[ -z "${3}" || ! -f "${1}/values.${3}.yaml" ]] || _ADDONS_OWN+=("${1}/values.${3}.yaml")
   return 0
 }

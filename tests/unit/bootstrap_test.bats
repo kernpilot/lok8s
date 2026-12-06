@@ -10614,6 +10614,23 @@ _yq_cut() {
   [ -z "$(ls -A "${b}/tmp")" ]
 }
 
+# An empty kind or provider adds no own values file: a file named
+# values..yaml is not a layer (the Go twin: addons.OwnValueFiles).
+@test "addons::_own_value_files skips an empty kind and an empty provider" {
+  local d="${BATS_TEST_TMPDIR}/own"
+  mkdir -p "${d}"
+  printf 'a: 1\n' > "${d}/values.yaml"
+  printf 'a: 2\n' > "${d}/values..yaml"
+  printf 'a: 3\n' > "${d}/values.lo.yaml"
+  printf 'a: 4\n' > "${d}/values.hetzner.yaml"
+  addons::_own_value_files "${d}" "" ""
+  assert_equal "${_ADDONS_OWN[*]}" "${d}/values.yaml"
+  addons::_own_value_files "${d}" lo ""
+  assert_equal "${_ADDONS_OWN[*]}" "${d}/values.yaml ${d}/values.lo.yaml"
+  addons::_own_value_files "${d}" "" hetzner
+  assert_equal "${_ADDONS_OWN[*]}" "${d}/values.yaml ${d}/values.hetzner.yaml"
+}
+
 # The entry arrives as compact JSON. _parse_entry gives its values as block
 # YAML that quotes a string only where YAML needs it, in both schemas, so
 # the merged file is block YAML too: the bytes of the Go twin (yamlString in
