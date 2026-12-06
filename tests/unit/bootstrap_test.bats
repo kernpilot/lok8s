@@ -9090,18 +9090,20 @@ _no_temp_left() {
 }
 
 # A read of the valueFiles list of chart.yaml that fails, or that ends
-# before the last element, is an error ("failed to read"), never a stack
-# with fewer files. The Go twin (addons.ValueStack) reads chart.yaml in one
-# parse and has no such read.
+# before the last element or before the end line (also with a cut path:
+# b.yam is on disk too), is an error ("failed to read"), never a stack with
+# fewer files or another file. The Go twin (addons.ValueStack) reads
+# chart.yaml in one parse and has no such read.
 @test "addons::_value_stack refuses a valueFiles list that yq does not read in full" {
   local dir="${PATH_LOK8S}/addons/app" mode
   mkdir -p "${dir}"
   printf 'kind: ChartRenderer\nvalueFiles:\n  - a.yaml\n  - b.yaml\n' > "${dir}/chart.yaml"
   printf 'a: 1\n' > "${dir}/a.yaml"
   printf 'b: 1\n' > "${dir}/b.yaml"
+  printf 'b: 2\n' > "${dir}/b.yam"
   addons::_value_stack "${dir}" "${BATS_TEST_TMPDIR}/chart-values"
   [[ "${#_ADDONS_STACK[@]}" == 2 && "${_ADDONS_STACK[1]}" == "${dir}/b.yaml" ]] || { declare -p _ADDONS_STACK; return 1; }
-  for mode in fail cut; do
+  for mode in fail cut chop; do
     _yq_cut '(.valueFiles | length), .valueFiles[]' "${mode}"
     run addons::_value_stack "${dir}" "${BATS_TEST_TMPDIR}/chart-values"
     unset -f yq
@@ -9112,8 +9114,9 @@ _no_temp_left() {
 }
 
 # A read of the valueFiles list of chart.yaml that fails, or that ends
-# before the last path, fails the walk of the inputs of the entry, with the
-# file and the field named: never fewer inputs. The Go twin
+# before the last path or before the end line (also with a cut path: b.yam
+# is on disk too), fails the walk of the inputs of the entry, with the file
+# and the field named: never fewer inputs or another input. The Go twin
 # (inputWalk.chartValueFiles) reads chart.yaml in one parse and has no such
 # read.
 @test "bootstrap::_in_chart_values fails the walk on a valueFiles list that yq does not read in full" {
@@ -9123,10 +9126,11 @@ _no_temp_left() {
   printf 'kind: ChartRenderer\nvalueFiles:\n  - a.yaml\n  - b.yaml\n' > "${dir}/chart.yaml"
   printf 'a: 1\n' > "${dir}/a.yaml"
   printf 'b: 1\n' > "${dir}/b.yaml"
+  printf 'b: 2\n' > "${dir}/b.yam"
   bootstrap::_in_chart_values "${dir}"
   [[ "${#_BS_INPUTS[@]}" == 2 && "${_BS_INPUTS[0]}" == */a.yaml && "${_BS_INPUTS[1]}" == */b.yaml ]] \
     || { declare -p _BS_INPUTS; return 1; }
-  for mode in fail cut; do
+  for mode in fail cut chop; do
     _BS_INPUTS=() _BS_INPUTS_ERR=""
     _yq_cut '] | (length, .[])' "${mode}"
     if bootstrap::_in_chart_values "${dir}"; then
@@ -9637,19 +9641,26 @@ _form_rows() {
   done
 }
 
-# _yq_cut <text> <mode>: defines yq, which runs the real yq, except for a
-# call with an argument that holds <text>. Such a call writes a line to
-# ${YQ_CUT_LOG}, then: mode fail returns 1 with no output; mode cut prints
-# the output of the real yq without its last line and returns 0; mode chop
-# prints that output without its last character (before the line end) and
-# returns 0. A test runs `unset -f yq` after the call that it checks.
+# _yq_cut <text> <mode> [n]: defines yq, which runs the real yq, except for
+# a call with an argument that holds <text> (a text that starts with ^ is
+# an extended regular expression that the argument must match). Such a call
+# writes a line to ${YQ_CUT_LOG}, then: mode fail returns 1 with no output;
+# mode cut prints the output of the real yq without its last line and
+# returns 0; mode chop prints that output without its last character
+# (before the line end) and returns 0; mode head prints the first n lines
+# of that output and returns 0. A test runs `unset -f yq` after the call
+# that it checks.
 _yq_cut() {
-  export YQ_CUT_TEXT="${1}" YQ_CUT_MODE="${2}" YQ_CUT_LOG="${BATS_TEST_TMPDIR}/yq-cut.log"
+  export YQ_CUT_TEXT="${1}" YQ_CUT_MODE="${2}" YQ_CUT_N="${3:-1}" YQ_CUT_LOG="${BATS_TEST_TMPDIR}/yq-cut.log"
   : > "${YQ_CUT_LOG}"
   yq() {
     local _a _hit=0 _out
     for _a in "$@"; do
-      [[ "${_a}" != *"${YQ_CUT_TEXT}"* ]] || _hit=1
+      if [[ "${YQ_CUT_TEXT}" == '^'* ]]; then
+        [[ ! "${_a}" =~ ${YQ_CUT_TEXT} ]] || _hit=1
+      else
+        [[ "${_a}" != *"${YQ_CUT_TEXT}"* ]] || _hit=1
+      fi
     done
     if (( ! _hit )); then
       command yq "$@"
@@ -9665,6 +9676,10 @@ _yq_cut() {
       chop)
         _out="$(command yq "$@")" || return
         printf '%s\n' "${_out%?}"
+        ;;
+      head)
+        _out="$(command yq "$@")" || return
+        printf '%s\n' "${_out}" | awk -v n="${YQ_CUT_N}" 'NR <= n'
         ;;
     esac
     return 0
@@ -9811,6 +9826,22 @@ _yq_cut() {
     "${unread}" 'k: [y?]\n'
     "${unread}" 'k: {a: b?c}\n'
     "${unread}" 'k: {a?: b}\n'
+    "${unread}" 'k: {"x # y": 1, ? # c\n a: b}\n'
+    "${unread}" "k: {\"x # y\": 1, ? # c\n $(printf 'a%.0s' {1..1025}): b}\n"
+    "${unread}" 'k: ["? # stuff",\n x]\n'
+    "${unread}" 'k: [a#b]\n'
+    "${unread}" 'k: ["]", # c\n  b]\n'
+    "${unread}" 'k: ["a\\"]", # c\n  b]\n'
+    "${unread}" 'k: ['\''a'\'''\'']'\'', # c\n  b]\n'
+    "${unread}" 'k: {a: [b, c], # c\n  e: f}\n'
+    '' 'k: [it'\''s]\nx: '\''a # b'\''\n'
+    '' 'k: {a: 1} # c\nx: "a # b"\n'
+    "${unread}" 'k: "x"# c\n'
+    "${unread}" 'k: '\''x'\''# c\n'
+    "${unread}" 'k: [a]# c\n'
+    "${unread}" 'k: {a: b}# c\n'
+    "${unread}" 'k: "x\n  y"# c\n'
+    '' 'k: "x" # c\nl: '\''y'\'' # c\nm: [a] # c\np: a"#b\nq: "a#b"\n'
     "${unread}" 'a:\n\tb: 1\n'
     "${unread}" 'a: [1,\n\t2]\n'
     "${unread}" 'a: |\n\tx\n'
@@ -9951,6 +9982,47 @@ _yq_cut() {
   _form_rows .spec.bootstrap "${rows[@]}"
 }
 
+# A run of the yq query of addons::_form_problem that ends early (rc 0, the
+# output cut before the end line) is YAML that lo cannot read: an output
+# with the thirteen counts only (the position line of the escape \/ is
+# lost), and a clean file whose output lost its last line. The Go twin
+# reads the file in memory and has no such read.
+@test "addons::_form_problem refuses a query output that ends early" {
+  local f="${BATS_TEST_TMPDIR}/values.yaml"
+  printf 'k: "\\/"\n' > "${f}"
+  _yq_cut '"d " + (line' head 13
+  run addons::_form_problem "${f}"
+  unset -f yq
+  assert_success
+  assert_output "YAML that lo cannot read"
+  [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  printf 'k: 1\n' > "${f}"
+  run addons::_form_problem "${f}"
+  assert_failure
+  assert_output ""
+  _yq_cut '"d " + (line' cut
+  run addons::_form_problem "${f}"
+  unset -f yq
+  assert_success
+  assert_output "YAML that lo cannot read"
+}
+
+# addons::_reads_back compares one canonical line of each read. Two reads
+# that end early (rc 0, the output cut before the end line) cannot pass as
+# the same text, also when both are empty. The Go twin (readsBack) reads
+# in memory and has no such read.
+@test "addons::_reads_back refuses two reads that end early" {
+  local a="${BATS_TEST_TMPDIR}/a.yaml" s="${BATS_TEST_TMPDIR}/staged.yaml"
+  printf 'a: 1\nb: [x]\n' > "${a}"
+  printf 'a: 1\nb: [x]\n' > "${s}"
+  addons::_reads_back "${s}" "${a}" || { echo "the same tree does not read back"; return 1; }
+  _yq_cut 'tag + " " + tostring' cut
+  run addons::_reads_back "${s}" "${a}"
+  unset -f yq
+  assert_failure
+  [[ "$(wc -l < "${YQ_CUT_LOG}")" == 2 ]] || { echo "the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+}
+
 # The two patterns of the text of a file (_ADDONS_QLINE_RE and
 # _ADDONS_TABIND_RE) find the line of an explicit key and a tab at the start
 # of a line (in the indentation or after a block indicator), and nothing
@@ -10043,6 +10115,44 @@ _yq_cut() {
   done
 }
 
+# addons::_token_end finds the end of a quoted scalar or a flow collection,
+# and fails on a # in a flow collection, also in a quoted scalar, and on a
+# token with no end. The test does not run yq. The Go twin is TestTokenEnd,
+# with the same rows.
+@test "addons::_token_end finds the end of a quoted scalar or a flow collection" {
+  local LC_ALL=C _ADDONS_EL=0 _ADDONS_EO=0
+  local i got
+  local -a _lines=()
+  # Rows of two: the want (the line and the byte offset after the end, both
+  # from 0, or "no"), the text through printf %b. The token starts at line
+  # 0, offset 0.
+  local -a rows=(
+    '0 3' '"x"# c'
+    '0 6' "'a''b' x"
+    '0 6' '"a\\"b"'
+    '0 11' '[a, "]", b]'
+    'no' '[a, # c\n b]'
+    'no' '["# x"]'
+    '0 7' '"a # b"'
+    '0 6' "[it's]"
+    '0 14' '{a: [b], c: d}'
+    '1 4' '"x\n  y" z'
+    'no' '[a'
+  )
+  for (( i = 0; i < ${#rows[@]}; i += 2 )); do
+    mapfile -t _lines < <(printf '%b\n' "${rows[i+1]}")
+    if addons::_token_end 0 0; then
+      got="${_ADDONS_EL} ${_ADDONS_EO}"
+    else
+      got=no
+    fi
+    if [[ "${got}" != "${rows[i]}" ]]; then
+      echo "row $(( i / 2 )) (${rows[i+1]}): ${got}, want ${rows[i]}"
+      return 1
+    fi
+  done
+}
+
 # A print of the inline values of an entry as block YAML that fails is an
 # error, never an entry without its inline values. The Go twin
 # (yamlString) prints the values in memory and has no such read.
@@ -10059,6 +10169,39 @@ _yq_cut() {
   assert_failure
   assert_output --partial "bootstrap: failed to parse entry value from ${entry}"
   [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+}
+
+# A print of the inline values that ends early (rc 0, the output cut before
+# the end line) is an error too: three fields of which the print keeps the
+# first line only, or loses its last line or its last character. The legacy
+# entry (the whole value map is the inline values) fails as the new schema
+# does, also when the print fails. The Go twin prints the values in memory
+# and has no such read.
+@test "bootstrap::_parse_entry refuses an entry whose print of the inline values ends early" {
+  local p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf mode
+  local entry='{"app":{"values":{"a":1,"b":2,"c":3}}}' legacy='{"cilium":{"policyAuditMode":true}}'
+  mkdir -p "${PATH_LOK8S}/addons/app"
+  printf 'kind: ChartRenderer\n' > "${PATH_LOK8S}/addons/app/chart.yaml"
+  bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+  [[ "${p_inline}" == $'a: 1\nb: 2\nc: 3' ]] || { echo "inline '${p_inline}'"; return 1; }
+  for mode in head cut chop; do
+    _yq_cut '.values | ... style' "${mode}" 1
+    run bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+    unset -f yq
+    assert_failure
+    assert_output --partial "bootstrap: failed to parse entry value from ${entry}"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
+  bootstrap::_parse_entry "test.lok8s.dev" "${legacy}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+  [[ "${p_inline}" == 'policyAuditMode: true' ]] || { echo "legacy inline '${p_inline}'"; return 1; }
+  for mode in fail head; do
+    _yq_cut '. | ... style' "${mode}" 1
+    run bootstrap::_parse_entry "test.lok8s.dev" "${legacy}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+    unset -f yq
+    assert_failure
+    assert_output --partial "bootstrap: failed to parse entry value from ${legacy}"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "legacy ${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
 }
 
 # A valueFiles file of an entry with a form that is not on the allow-list,
@@ -10214,6 +10357,54 @@ _yq_cut() {
   run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
   assert_success
   assert_output --partial "kubeProxyReplacement: true"
+}
+
+# A read of the entries of bootstrap::inline_values that ends early (rc 0,
+# the output cut before the end line) is the error of a file that lo cannot
+# read, never "no entry": here the cut loses the cilium entry, or the last
+# character of the end line. The Go twin reads the spec in one parse and
+# has no such read.
+@test "bootstrap::inline_values refuses a read of the entries that ends early" {
+  local mode
+  printf 'kind: KubeOne\nspec:\n  bootstrap:\n    - ccm: {values: {a: 1}}\n    - cilium: {values: {kubeProxyReplacement: true}}\n' > "${CLUSTER_YAML}"
+  run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
+  assert_success
+  assert_output "kubeProxyReplacement: true"
+  for mode in cut chop; do
+    _yq_cut '.spec.bootstrap[]?' "${mode}"
+    run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
+    unset -f yq
+    assert_failure
+    assert_output --partial "bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
+}
+
+# A read of the values: map of chart.yaml for the stack that ends early (rc
+# 0, the output cut before the end line) stops the render ("failed to
+# read"), never a layer with fewer or other values, and the render removes
+# its copy and its temp file. The Go twin reads chart.yaml in one parse and
+# has no such read.
+@test "addons::render refuses a read of the values: map of chart.yaml that ends early" {
+  local dir="${PATH_LOK8S}/addons/app" b="${BATS_TEST_TMPDIR}/boundary" mode
+  mkdir -p "${dir}" "${b}"
+  printf 'kind: ChartRenderer\nvalues:\n  only_map: map\n  last: map\n' > "${dir}/chart.yaml"
+  printf 'key: own\n' > "${dir}/values.yaml"
+  _stage_capture
+  addons::dry_run_boundary "${b}"
+  local bootstrap_dry_boundary="${b}" bootstrap_dry_run=1
+  run addons::render "${dir}" "lo" "" ""
+  assert_success
+  _merged_is last map
+  for mode in cut chop; do
+    _yq_cut '^\(?\.values\)?(, |$)' "${mode}"
+    run addons::render "${dir}" "lo" "" ""
+    unset -f yq
+    assert_failure
+    assert_output --partial "addons::render: failed to read ${dir}/chart.yaml"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+    [ -z "$(ls -A "${b}/tmp")" ] || { echo "${mode}:"; ls -A "${b}/tmp"; return 1; }
+  done
 }
 
 # A dry run stacks the same values as a real run, in a copy in its boundary,

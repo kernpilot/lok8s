@@ -653,8 +653,9 @@ bootstrap::_parse_entry() {
     fi
   else
     # LEGACY shim: the whole value map is the inline helm values, as block
-    # YAML (see values: above).
-    bootstrap::_block_yaml _o_inline '.' <<<"${_valjson}"
+    # YAML (see values: above). A print that fails is an error here too.
+    bootstrap::_block_yaml _o_inline '.' <<<"${_valjson}" \
+      || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
   fi
   return 0
 }
@@ -667,16 +668,16 @@ bootstrap::_parse_entry() {
 #   - a string that YAML 1.1 reads as a bool (y Y yes Yes YES n N no No NO
 #     on On ON off Off OFF) keeps double quotes. Helm reads its values with
 #     YAML 1.1 (sigs.k8s.io/yaml), so a plain `on` would be true there;
-#   - the `x` sentinel stops the command substitution from dropping the
-#     trailing newlines, which belong to the value when the last one is a
-#     keep-chomped block scalar (`|+`). The strip after it removes the line
-#     end of the last line only, which a reader prints again
-#     (`printf '%s\n'`).
+#   - the end line (addons::_read_end) comes after the YAML: a print that
+#     ends early fails. It also keeps the trailing newlines, which belong
+#     to the value when the last one is a keep-chomped block scalar (`|+`):
+#     the command substitution drops the line end of the end line only.
+#     addons::_read_end then removes the end line and the line end of the
+#     last line of the YAML, which a reader prints again (`printf '%s\n'`).
 bootstrap::_block_yaml() {
   local -n _by_out="${1}"
-  _by_out="$(yq -r "${2}"' | ... style = "" | (... | select(tag == "!!str" and test("^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$"))) style = "double"' && printf x)" || return 1
-  _by_out="${_by_out%x}"
-  _by_out="${_by_out%$'\n'}"
+  _by_out="$(yq -r "(${2}"' | ... style = "" | (... | select(tag == "!!str" and test("^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$"))) style = "double"), '"${_ADDONS_END_EXPR}")" || return 1
+  addons::_read_end _by_out
 }
 
 # bootstrap::inline_values — the cluster spec's merged inline values for ONE
@@ -695,8 +696,10 @@ bootstrap::inline_values() {
   [[ -f "${cluster_yaml}" ]] || { error "inline_values: cluster yaml not found: ${cluster_yaml}"; return 1; }
   bootstrap::_spec_form_error "${cluster_yaml}" || return 1
   local entry name dir inline env wait deps out=""
-  # A read of yq that fails is an error, never "no entry".
-  if ! out="$(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")"; then
+  # A read of yq that fails, or that ends before the end line
+  # (addons::_read_end), is an error, never "no entry".
+  if ! out="$(yq -o=json -I=0 "(.spec.bootstrap[]?), ${_ADDONS_END_EXPR}" "${cluster_yaml}")" \
+     || ! addons::_read_end out json; then
     error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
     return 1
   fi
@@ -5080,11 +5083,13 @@ bootstrap::_in_chart_values() {
   [[ -f "${_d}/chart.yaml" ]] || return 0
   bootstrap::_in_chart_form "${_d}/chart.yaml" || return 1
   # One read gives the number of the paths on its first line, then one line
-  # for each path. A read that fails, or that ends before the last path,
-  # fails the walk: never fewer inputs.
-  _list="$(yq -r '[.valueFiles | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. != "") | select(test("[\x00-\x1f\x7f-\x9f]") | not)] | (length, .[])' "${_d}/chart.yaml" 2>/dev/null && printf .)" \
+  # for each path, then the end line (addons::_read_end). A read that fails,
+  # or that ends before the end line or the last path, fails the walk:
+  # never fewer inputs or a cut path.
+  _list="$(yq -r '([.valueFiles | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. != "") | select(test("[\x00-\x1f\x7f-\x9f]") | not)] | (length, .[])), '"${_ADDONS_END_EXPR}" "${_d}/chart.yaml" 2>/dev/null)" \
     || { bootstrap::_in_fail "${_d}/chart.yaml" valueFiles; return 1; }
-  mapfile -t _items < <(printf '%s' "${_list%.}")
+  addons::_read_end _list || { bootstrap::_in_fail "${_d}/chart.yaml" valueFiles; return 1; }
+  mapfile -t _items < <(printf '%s\n' "${_list}")
   if (( ${#_items[@]} == 0 )) || [[ ! "${_items[0]}" =~ ^(0|[1-9][0-9]*)$ ]] \
      || (( ${#_items[@]} != _items[0] + 1 )); then
     bootstrap::_in_fail "${_d}/chart.yaml" valueFiles

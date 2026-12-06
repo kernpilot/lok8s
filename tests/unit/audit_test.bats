@@ -244,6 +244,39 @@ YAML
     "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: always)."
 }
 
+# A read of the values: map of the cilium chart.yaml that ends early (rc 0,
+# the output cut before the end line) is unknown, never a layer with fewer
+# values (here the cut drops policyEnforcementMode: never, and the check
+# would pass). The Go twin reads chart.yaml in one parse and has no such
+# read.
+@test "cilium: a read of the values: map of chart.yaml that ends early is unknown" {
+  local log="${BATS_TEST_TMPDIR}/yq-values.log"
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'name: cilium\nvalues:\n  a: 1\n  policyEnforcementMode: never\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  # The stub drops the last line of each read of the values: map.
+  : > "${log}"
+  yq() {
+    local out
+    if [[ "${1-}" =~ ^\(?\.values\)?(,\ |$) ]]; then
+      printf '%s\n' "${1}" >> "${log}"
+      out="$(command yq "$@")" || return 1
+      [[ "${out}" != *$'\n'* ]] || printf '%s\n' "${out%$'\n'*}"
+      return 0
+    fi
+    command yq "$@"
+  }
+  audit::run_domain chart-cilium
+  unset -f yq
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  [[ "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]]
+  [[ "$(wc -l < "${log}")" == 1 ]] || { echo "the stub ran $(wc -l < "${log}") times"; return 1; }
+}
+
 @test "cilium: with no own value file, the listed file of chart.yaml is the stack" {
   mkdir -p "${PATH_LOK8S}/addons/cilium"
   printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"

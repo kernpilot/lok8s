@@ -423,10 +423,15 @@ audit::check_cilium() {
       return 0
     fi
   fi
+  # The read of the values: map of chart.yaml ends with the end line
+  # (addons::_read_end): a read that ends early is unknown, never a layer
+  # with fewer values.
   if (( stack_ok )); then
+    local chart_vals
     for vf in "${!vfiles[@]}"; do
       [[ -z "${vfiles[vf]}" ]] || continue
-      if ! { tmp_chart=$(mktemp) && yq '.values' "${cil_dir}/chart.yaml" > "${tmp_chart}"; }; then
+      if ! { tmp_chart=$(mktemp) && chart_vals="$(yq "(.values), ${_ADDONS_END_EXPR}" "${cil_dir}/chart.yaml")" \
+             && addons::_read_end chart_vals && printf '%s\n' "${chart_vals}" > "${tmp_chart}"; }; then
         stack_ok=0
       fi
       vfiles[vf]="${tmp_chart}"

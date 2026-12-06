@@ -1246,10 +1246,13 @@ chartvals_sched="${WORK}/chartvals.sched"
 # TMPDIR (mktemp -p "${TMPDIR}" probe-XXXXXXXX, also a file that the
 # render makes and removes again) changes the stamp of TMPDIR. The log of
 # the bash side must hold a call (the stub ran) and no call of the render,
-# and the stamp of TMPDIR must stay the same. A call of the render in the
-# form of the scheduler (mktemp -p "${TMPDIR}" with no template) is not
-# seen here: the unit tests stub mktemp in the render itself (_copy_spy in
-# tests/unit/bootstrap_test.bats, stagingTemp in internal/addons).
+# and the stamp of TMPDIR must stay the same. The form of a call cannot show
+# who made it: the render can call mktemp in a form of the scheduler, which
+# the stub redirects. So BASH_ENV also gives each bash of the run a mktemp
+# function that writes the function stack of the call to a second log, then
+# runs the stub. The stack log of the bash side must hold a call of the
+# scheduler (the function ran in the bash tree) and no call from
+# addons::render, in any form.
 chartvals_real_mktemp="$(type -P mktemp)"
 chartvals_pre() {
   chart_pre
@@ -1282,13 +1285,24 @@ if (( \${#rest[@]} == 1 )) && [[ -z "\${dir}" ]]; then
 fi
 exec "${chartvals_real_mktemp}" "\${orig[@]}"
 SH
+  : > "${WORK}/chartvals.stack"
+  cat > "${WORK}/chartvals.env" <<SH
+mktemp() {
+  local IFS=' '
+  printf '%s\t%s\n' "\${FUNCNAME[*]:1}" "\$*" >> "${WORK}/chartvals.stack"
+  command mktemp "\$@"
+}
+SH
   chartvals_had_tmp="${TMPDIR+1}" chartvals_saved_tmp="${TMPDIR-}"
-  export TMPDIR="${chartvals_tmp}"
+  chartvals_had_env="${BASH_ENV+1}" chartvals_saved_env="${BASH_ENV-}"
+  export TMPDIR="${chartvals_tmp}" BASH_ENV="${WORK}/chartvals.env"
 }
 chartvals_post() {
   if [[ -n "${chartvals_had_tmp}" ]]; then export TMPDIR="${chartvals_saved_tmp}"; else unset TMPDIR; fi
+  if [[ -n "${chartvals_had_env}" ]]; then export BASH_ENV="${chartvals_saved_env}"; else unset BASH_ENV; fi
   rm -f -- "${PROJ}/.bin/mktemp"
   mv -- "${WORK}/chartvals.mktemp" "${WORK}/chartvals.mktemp.${1}"
+  mv -- "${WORK}/chartvals.stack" "${WORK}/chartvals.stack.${1}"
   chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.after.${1}"
   mv -- "${WORK}/chartvals.before" "${WORK}/chartvals.before.${1}"
   kept_post "${1}"
@@ -1304,6 +1318,13 @@ if [[ -s "${WORK}/chartvals.mktemp.bash" ]] && ! grep -qE 'lok8s-(addon|chart-va
   echo "ok: bash: chartvals.dev made no temp folder or file of the render, and wrote nothing in its staging parent folder, before the refusal"
 else
   fail "bash: chartvals.dev made a temp folder or file of the render, or wrote in its staging parent folder, before the refusal, or its mktemp stub did not run: $(diff "${WORK}/chartvals.before.bash" "${WORK}/chartvals.after.bash" | tr '\n' ' ') mktemp calls: $(tr '\n' ' ' < "${WORK}/chartvals.mktemp.bash")"
+fi
+chartvals_render_calls="$(awk -F'\t' 'index(" " $1 " ", " addons::render ") { print }' "${WORK}/chartvals.stack.bash")"
+if awk -F'\t' 'index($1, "bootstrap::") { f = 1 } END { exit !f }' "${WORK}/chartvals.stack.bash" \
+   && [[ -z "${chartvals_render_calls}" ]]; then
+  echo "ok: bash: addons::render of chartvals.dev called mktemp in no form before the refusal"
+else
+  fail "bash: addons::render of chartvals.dev called mktemp before the refusal, or the mktemp function of BASH_ENV did not run in the bash tree: render calls: $(tr '\n' ' ' <<<"${chartvals_render_calls}") stack log: $(tr '\n' ' ' < "${WORK}/chartvals.stack.bash")"
 fi
 for side in bash go; do
   side_rc="${side}_rc"

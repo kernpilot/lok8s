@@ -960,6 +960,34 @@ _ADDONS_MERGE='. as $item ireduce ({};
     | . * $item
     | ((.. | select(kind == "scalar" and (tag | test("^!!lok8s-kept-")))) tag |= (tag | sub("^!!lok8s-kept-", ""))))'
 
+# The end line of a read of yq whose output lo uses. The read prints it
+# after its records, once (_ADDONS_END_EXPR: [.] holds each document, also
+# in eval-all), and the caller refuses the output when its last line is not
+# the end line (addons::_read_end): a read that ends early, also with rc 0,
+# is a failed read. A line of the YAML of a mapping cannot be the end line
+# (it has no colon, no # and no indent). A JSON read prints it as a JSON
+# string.
+_ADDONS_END_LINE='lo-end-of-read'
+_ADDONS_END_EXPR="([.] | \"${_ADDONS_END_LINE}\")"
+
+# addons::_read_end <var> [json]
+# Returns 0 when the last line of the value of var is the end line
+# (_ADDONS_END_LINE; with json, the end line as a JSON string), and removes
+# that line and the line end before it from var. Returns 1 when it is not
+# (the read ended early). The value is the output of a command
+# substitution, which ends without a line end.
+addons::_read_end() {
+  local -n _re_out="${1}"
+  local _re_end="${_ADDONS_END_LINE}"
+  [[ -z "${2:-}" ]] || _re_end="\"${_re_end}\""
+  if [[ "${_re_out}" == "${_re_end}" ]]; then
+    _re_out=''
+    return 0
+  fi
+  [[ "${_re_out}" == *$'\n'"${_re_end}" ]] || return 1
+  _re_out="${_re_out%$'\n'"${_re_end}"}"
+}
+
 # The canonical form of a tree for addons::_reads_back: each scalar becomes
 # the string "<tag> <value>", so JSON can hold each scalar and two scalars of
 # another tag are not the same.
@@ -970,14 +998,18 @@ _ADDONS_CANON='(.. | select(kind == "scalar")) |= (tag + " " + tostring)'
 # the files (addons::_merge_values), or 1 (the Go twin: readsBack). The
 # merge runs again, and yq gives the canonical form of the merged tree
 # without a YAML print between; the staged file gets the same canonical
-# form. Both are JSON, and the two texts must be the same. The check writes
-# no file.
+# form. Both are JSON, and the two texts must be the same: one line each,
+# not empty. Each read ends with the end line (addons::_read_end), so two
+# reads that end early cannot pass as the same text. The check writes no
+# file.
 addons::_reads_back() {
   local _staged="${1}" _got _want
   shift
-  _got="$(yq -o=json -I=0 "${_ADDONS_CANON}" "${_staged}" 2>/dev/null)" || return 1
-  _want="$(yq eval-all -o=json -I=0 "(${_ADDONS_MERGE}) | ${_ADDONS_CANON}" "$@" 2>/dev/null)" || return 1
-  [[ "${_got}" == "${_want}" ]]
+  _got="$(yq -o=json -I=0 "(${_ADDONS_CANON}), ${_ADDONS_END_EXPR}" "${_staged}" 2>/dev/null)" || return 1
+  _want="$(yq eval-all -o=json -I=0 "((${_ADDONS_MERGE}) | ${_ADDONS_CANON}), ${_ADDONS_END_EXPR}" "$@" 2>/dev/null)" || return 1
+  addons::_read_end _got json || return 1
+  addons::_read_end _want json || return 1
+  [[ -n "${_got}" && "${_got}" != *$'\n'* && "${_got}" == "${_want}" ]]
 }
 
 # addons::_staged_name_in_use <addon_dir> [inline]
@@ -1056,9 +1088,13 @@ addons::_own_value_files() {
 #     anchor or alias name with a character other than a letter, a digit, _
 #     or - (yaml.v3 cannot read &a.b, and the pinned yq can), a key whose
 #     colon is more than 1024 characters after its start (yaml.v3 cannot
-#     read it), a key after the explicit key indicator ?, and a node of a
+#     read it), a key after the explicit key indicator ?, a node of a
 #     flow collection that starts with ? or : (yq reads {?a: b} and [:x] as
-#     plain scalars, and yaml.v3 reads the ? and the : as indicators);
+#     plain scalars, and yaml.v3 reads the ? and the : as indicators), a #
+#     in a flow collection, also in a quoted scalar (a quoted # can hide an
+#     explicit key from the check), and a # directly after the end quote of
+#     a quoted scalar or the end of a flow collection (yaml.v3 reads "x"# c
+#     as "x" and a comment, and the pinned yq cannot read it);
 #   - an anchor (&a) or an alias (*a) on any node, a key or a value ("a YAML
 #     anchor or alias");
 #   - more than one document, also an empty one (`---` at the end) ("more
@@ -1099,7 +1135,7 @@ addons::_own_value_files() {
 # pipe) and writes no file.
 addons::_form_problem() {
   local _q _out _l _src='' _p _pl _pc _bad=''
-  local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB=''
+  local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB='' _ADDONS_EL=0 _ADDONS_EO=0
   local -a _n=() _pos=() _lines=()
   if [[ -d "${1}" || ! -r "${1}" ]]; then
     printf '%s\n' "YAML that lo cannot read"
@@ -1152,19 +1188,22 @@ addons::_form_problem() {
     ([ALL | ... | select(kind == "map" and style == "flow") | .[] | select(kind == "scalar" and tag == "!!null")] | length),
     ([ALL | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
     ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](?i:inf|nan)$")))] | length),
-    (ALL | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "<unknown>"))
+    (ALL | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "single" or style == "<unknown>"))
       | "d " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select(kind == "map") | keys[] | "k " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
-      | "f " + (line | tostring) + " " + (column | tostring))'
+      | "f " + (line | tostring) + " " + (column | tostring)),
+    (ALL | ... | select(kind == "map" or kind == "seq") | "c " + (line | tostring) + " " + (column | tostring))'
   _q="${_q//ROOT/"${2:-.}"}"
   _q="${_q//ALL/.}"
+  _q+=", ${_ADDONS_END_EXPR}"
   # One run of yq over the bytes that the check read: the file can be a
   # pipe (the inline values), which a second read cannot read again. On a
   # success, the output is the thirteen counts, then a line for each
-  # position that the checks below read in the source, and yq can add a
-  # warning line, which is neither.
-  if ! _out="$(printf '%s' "${_src}" | yq ea "${_q}" - 2>&1)"; then
+  # position that the checks below read in the source, then the end line
+  # (addons::_read_end). A read that fails or ends early is YAML that lo
+  # cannot read.
+  if ! _out="$(printf '%s' "${_src}" | yq ea "${_q}" - 2>/dev/null)" || ! addons::_read_end _out; then
     printf '%s\n' "YAML that lo cannot read"
     return 0
   fi
@@ -1173,7 +1212,7 @@ addons::_form_problem() {
   while IFS= read -r _l; do
     if [[ "${_l}" =~ ^[0-9]+$ ]]; then
       _n+=("${_l}")
-    elif [[ "${_l}" =~ ^[dkf]\ [0-9]+\ [0-9]+$ ]]; then
+    elif [[ "${_l}" =~ ^[dkfc]\ [0-9]+\ [0-9]+$ ]]; then
       _pos+=("${_l}")
     fi
   done < <(printf '%s\n' "${_out}")
@@ -1254,9 +1293,16 @@ _ADDONS_TABIND_RE=$'\n( |[-?:] )*[-?:]?\t'
 # column, both from 1; the column counts characters) holds a form that the
 # readers read in other ways, or 1. It reads the lines in _lines and runs
 # with LC_ALL=C (both from addons::_form_problem). The kinds:
-#   - d: a double-quoted scalar (its first token, addons::_token_at) with an
-#     escape that is not in _ADDONS_DQ_ESCAPES (addons::_dq_bad; the Go
-#     twin: yqsem.badEscape);
+#   - d: a quoted scalar (its first token, addons::_token_at): a
+#     double-quoted one with an escape that is not in _ADDONS_DQ_ESCAPES
+#     (addons::_dq_bad; the Go twin: yqsem.badEscape), or one whose end
+#     quote a # follows with no blank between (addons::_token_end; the Go
+#     twin: yqsem.tokenEndProblem). yaml.v3 reads "x"# c as "x" and a
+#     comment, and the pinned yq cannot read it;
+#   - c: a flow collection (its first token is [ or {) that holds a #, also
+#     in a quoted scalar, or whose end a # follows with no blank between
+#     (addons::_token_end; the Go twin: yqsem.tokenEndProblem). A quoted #
+#     can hide an explicit key from the check of the kind f;
 #   - k: a key of a mapping after the explicit key indicator ? on its line
 #     (addons::_char_before; the Go twin: yqsem.indicatorProblem), or whose
 #     colon is more than 1024 characters after the start of the key
@@ -1267,13 +1313,26 @@ _ADDONS_TABIND_RE=$'\n( |[-?:] )*[-?:]?\t'
 #     line or on the lines before it (addons::_char_before; the Go twin:
 #     yqsem.indicatorProblem).
 addons::_position_problem() {
-  local _s="${_lines[${2}-1]-}"
+  local _s="${_lines[${2}-1]-}" _t
   case "${1}" in
-    d)
+    d|c)
       addons::_col_off "${_s}" "${3}"
       addons::_token_at "$(( ${2} - 1 ))" "${_ADDONS_OFF}" || return 1
-      [[ "${_lines[_ADDONS_TL]:_ADDONS_TO:1}" == '"' ]] || return 1
-      addons::_dq_bad "${_ADDONS_TL}" "${_ADDONS_TO}"
+      _t="${_lines[_ADDONS_TL]:_ADDONS_TO:1}"
+      case "${1}${_t}" in
+        'd"')
+          if addons::_dq_bad "${_ADDONS_TL}" "${_ADDONS_TO}"; then
+            return 0
+          fi
+          ;;
+        "d'"|'c['|'c{')
+          ;;
+        *)
+          return 1
+          ;;
+      esac
+      addons::_token_end "${_ADDONS_TL}" "${_ADDONS_TO}" || return 0
+      [[ "${_lines[_ADDONS_EL]:_ADDONS_EO:1}" == '#' ]]
       ;;
     k)
       addons::_col_off "${_s}" "${3}"
@@ -1309,6 +1368,9 @@ addons::_position_problem() {
 # not a blank of the line before. So it finds the ? of "{? # c", then the
 # key on the next line. A # after a blank in a quoted scalar also counts as
 # a comment: a ? before it can refuse a file that the readers agree on.
+# Each # in a flow collection refuses the file anyway (the kind c of
+# addons::_position_problem).
+# shellcheck disable=SC2295 # _ws is the blank class $' \t', set here: no text of the file is a pattern
 addons::_char_before() {
   local _tl="${1}" _s _ws=$' \t'
   _ADDONS_CB=''
@@ -1364,6 +1426,7 @@ addons::_col_off() {
 # node (a tag such as !x or an anchor such as &a, each up to the next
 # blank), as the scanner does between the start of a node and its value
 # (the Go twin: yqsem.tokenAt). Returns 1 at the end of _lines.
+# shellcheck disable=SC2295 # _ws is the blank class $' \t', set here: no text of the file is a pattern
 addons::_token_at() {
   local _tl="${1}" _to="${2}" _s _r _ws=$' \t'
   while (( _tl < ${#_lines[@]} )); do
@@ -1399,6 +1462,7 @@ addons::_token_at() {
 # followed by a character of _ADDONS_DQ_ESCAPES (a backslash at the end of
 # a line too), or has no end quote; returns 1 when it ends at its quote
 # (the Go twin: yqsem.badEscape).
+# shellcheck disable=SC2295 # _stop is the fixed pattern '[\\"]', set here: no text of the file is a pattern
 addons::_dq_bad() {
   local _tl="${1}" _to=$(( ${2} + 1 )) _s _r _p _e _stop='[\\"]'
   while (( _tl < ${#_lines[@]} )); do
@@ -1427,6 +1491,7 @@ addons::_dq_bad() {
 # scalar whose open quote (" or ') is at <offset> of <line>, or returns 1
 # when <line> holds no end quote. In double quotes a backslash escapes the
 # next character, and in single quotes '' is one quote.
+# shellcheck disable=SC2295 # _stop is the fixed pattern '[\\"]' or "'", set here: no text of the file is a pattern
 addons::_quote_end() {
   local _s="${1}" _o=$(( ${2} + 1 )) _q="${1:${2}:1}" _r _p _stop='[\\"]'
   [[ "${_q}" == '"' ]] || _stop="'"
@@ -1435,12 +1500,88 @@ addons::_quote_end() {
     _p="${_r%%${_stop}*}"
     (( ${#_p} < ${#_r} )) || return 1
     _o=$(( _o + ${#_p} ))
-    if [[ "${_q}" == '"' && "${_s:_o:1}" == '\' ]] || [[ "${_q}" == "'" && "${_s:_o+1:1}" == "'" ]]; then
+    if [[ "${_q}" == '"' && "${_s:_o:1}" == "\\" ]] || [[ "${_q}" == "'" && "${_s:_o+1:1}" == "'" ]]; then
       _o=$(( _o + 2 ))
     else
       _ADDONS_OFF=$(( _o + 1 ))
       return 0
     fi
+  done
+  return 1
+}
+
+# addons::_token_end <line> <offset>
+# The token at <offset> of the line <line> (from 0) of _lines is a quoted
+# scalar (" or ') or a flow collection ([ or {). Sets _ADDONS_EL and
+# _ADDONS_EO to the line and the byte offset after its end, and returns 0.
+# Returns 1 when the token has no end, or when a flow collection holds a #,
+# also in a quoted scalar (the Go twin: yqsem.tokenEnd). In a flow
+# collection, a quote starts a quoted scalar only as the first character of
+# a node: after [, {, a comma, : or ?, with blanks and line ends between. A
+# bracket in a quoted scalar does not count. In double quotes a backslash
+# escapes the next character, and in single quotes '' is one quote.
+# shellcheck disable=SC2295 # _stop is the fixed pattern "[#']" or '[#\\"]', set here: no text of the file is a pattern
+addons::_token_end() {
+  local _tl="${1}" _to="${2}" _s _r _j _c _q='' _p='' _d=0 _stop=''
+  while (( _tl < ${#_lines[@]} )); do
+    _s="${_lines[_tl]}"
+    while (( _to < ${#_s} )); do
+      if [[ -n "${_q}" ]]; then
+        # In a quoted scalar, jump to the next character that counts: a #,
+        # the quote, or a backslash in double quotes.
+        _r="${_s:_to}"
+        _j="${_r%%${_stop}*}"
+        _to=$(( _to + ${#_j} ))
+        (( _to < ${#_s} )) || break
+      fi
+      _c="${_s:_to:1}"
+      _to=$(( _to + 1 ))
+      if [[ -n "${_q}" ]]; then
+        if [[ "${_c}" == '#' ]]; then
+          (( _d == 0 )) || return 1
+        elif [[ "${_c}" == "\\" ]]; then
+          _to=$(( _to + 1 ))
+        elif [[ "${_q}" == "'" && "${_s:_to:1}" == "'" ]]; then
+          _to=$(( _to + 1 ))
+        else
+          _q='' _p="${_c}"
+          if (( _d == 0 )); then
+            _ADDONS_EL=${_tl} _ADDONS_EO=${_to}
+            return 0
+          fi
+        fi
+        continue
+      fi
+      case "${_c}" in
+        '#')
+          return 1
+          ;;
+        '['|'{')
+          _d=$(( _d + 1 ))
+          ;;
+        ']'|'}')
+          _d=$(( _d - 1 ))
+          if (( _d == 0 )); then
+            _ADDONS_EL=${_tl} _ADDONS_EO=${_to}
+            return 0
+          fi
+          ;;
+        '"'|"'")
+          case "${_p}" in
+            ''|'['|'{'|','|':'|'?')
+              _q="${_c}" _stop="[#${_c}]"
+              [[ "${_c}" == "'" ]] || _stop='[#\\"]'
+              continue
+              ;;
+          esac
+          ;;
+        ' '|$'\t')
+          continue
+          ;;
+      esac
+      _p="${_c}"
+    done
+    _tl=$(( _tl + 1 )) _to=0
   done
   return 1
 }
@@ -1455,6 +1596,7 @@ addons::_quote_end() {
 # first colon before a blank or the end of the line; a quoted key ends at
 # its end quote (addons::_quote_end), then blanks and the colon. A key
 # with no colon on its line (such as an explicit key after ?) is not one.
+# shellcheck disable=SC2295 # _ws is the blank class $' \t', set here: no text of the file is a pattern
 addons::_long_key() {
   local _tl=$(( ${1} - 1 )) _s _b _t _r _p _seg _cont _ws=$' \t'
   _s="${_lines[_tl]-}"
@@ -1550,11 +1692,13 @@ addons::_value_stack() {
       return 1
     fi
     # One read gives the length of the list on its first line, then one line
-    # for each element. A read that fails, or that ends before the last
-    # element, is an error: never a stack with fewer files.
-    _out="$(yq -r '(.valueFiles | length), .valueFiles[]' "${_chart}" && printf .)" \
+    # for each element, then the end line (addons::_read_end). A read that
+    # fails, or that ends before the end line or the last element, is an
+    # error: never a stack with fewer files or a cut path.
+    _out="$(yq -r "(.valueFiles | length), .valueFiles[], ${_ADDONS_END_EXPR}" "${_chart}")" \
       || { error "addons::render: failed to read ${_chart}"; return 1; }
-    mapfile -t _items < <(printf '%s' "${_out%.}")
+    addons::_read_end _out || { error "addons::render: failed to read ${_chart}"; return 1; }
+    mapfile -t _items < <(printf '%s\n' "${_out}")
     if (( ${#_items[@]} == 0 )) || [[ ! "${_items[0]}" =~ ^(0|[1-9][0-9]*)$ ]] \
        || (( ${#_items[@]} != _items[0] + 1 )); then
       error "addons::render: failed to read ${_chart}"
@@ -1713,13 +1857,20 @@ addons::render() {
         || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${build_dir}"; return 1; }
       # The values: map goes to a temp file outside the copy, so the stack
       # adds no file to the copy (whose names are the addon's).
-      local _chart_values=""
+      # The read of the values: map ends with the end line
+      # (addons::_read_end): a read that ends early is an error, never a
+      # layer with fewer values.
+      local _chart_values="" _cv
       for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
         if [[ -z "${_sf}" ]]; then
           _chart_values=$(mktemp -p "${_tmp_root}" lok8s-chart-values-XXXXXXXX) \
             || { error "addons::render: failed to create a temp file for ${addon_dir}"; rm -rf "${build_dir}"; return 1; }
-          yq '.values' "${addon_dir}/chart.yaml" > "${_chart_values}" \
-            || { error "addons::render: failed to read ${addon_dir}/chart.yaml"; rm -rf "${build_dir}" "${_chart_values}"; return 1; }
+          if ! _cv="$(yq "(.values), ${_ADDONS_END_EXPR}" "${addon_dir}/chart.yaml")" \
+             || ! addons::_read_end _cv || ! printf '%s\n' "${_cv}" > "${_chart_values}"; then
+            error "addons::render: failed to read ${addon_dir}/chart.yaml"
+            rm -rf "${build_dir}" "${_chart_values}"
+            return 1
+          fi
           _sf="${_chart_values}"
         fi
         value_files+=("${_sf}")

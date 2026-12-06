@@ -145,7 +145,12 @@ type Forms struct {
 	//     of a plain key ({a:[b]}): yq reads the pair a, and yaml.v3 and
 	//     yaml.v2 cannot read the file;
 	//   - an explicit key (?) or a node of a flow collection that starts
-	//     with ? or : (indicatorProblem).
+	//     with ? or : (indicatorProblem);
+	//   - a # in a flow collection, also in a quoted scalar (a quoted # can
+	//     hide an explicit key from indicatorProblem), and a # directly
+	//     after the end quote of a quoted scalar or the end of a flow
+	//     collection: yaml.v3 reads "x"# c as "x" and a comment, and the
+	//     pinned yq cannot read it (tokenEndProblem).
 	// The bash twin finds more forms that yaml.v3 cannot parse, so Go
 	// finds them as a parse error: an anchor or alias name with a
 	// character other than a letter, a digit, _ or - (&a.b), a key whose
@@ -423,8 +428,10 @@ func ParseDocs(src []byte) ([]*yaml.Node, error) {
 // each entry that the walk reaches, and at each item of a flow sequence.
 // The explicit key form of Unreadable (indicatorProblem) looks at each key
 // of each mapping, and at each such value and each item of a flow
-// collection. The escape form of Unreadable (badEscape) also looks at each
-// key of each mapping that the walk reaches.
+// collection. The quote forms of Unreadable (badEscape, and a # after the
+// end quote) also look at each key of each mapping that the walk reaches,
+// and the # forms of a flow collection look at each mapping and sequence
+// that the walk reaches (tokenEndProblem).
 func FormsOf(src []byte, roots []*yaml.Node) Forms {
 	w := &formWalk{lines: sourceLines(src), owners: startOwners(roots)}
 	for _, r := range roots {
@@ -465,8 +472,9 @@ func (w *formWalk) walk(n *yaml.Node) {
 	}
 }
 
-// node finds the forms of the node n itself: an anchor, a tag, and for a
-// scalar a bad escape (badEscape) and a non-finite value.
+// node finds the forms of the node n itself: an anchor, a tag, for a
+// mapping or a sequence a flow collection with a # (tokenEndProblem), and
+// for a scalar a quote form (quoted) and a non-finite value.
 func (w *formWalk) node(n *yaml.Node) {
 	if n.Anchor != "" {
 		w.f.Anchor = true
@@ -475,9 +483,12 @@ func (w *formWalk) node(n *yaml.Node) {
 		w.f.Tag = true
 	}
 	if n.Kind != yaml.ScalarNode {
+		if tokenEndProblem(w.lines, srcPos{n.Line, n.Column}, "[{") {
+			w.f.Unreadable = true
+		}
 		return
 	}
-	if w.badEscape(n) {
+	if w.quoted(n) {
 		w.f.Unreadable = true
 	}
 	if n.Style == 0 && nonFiniteRE.MatchString(n.Value) {
@@ -485,11 +496,18 @@ func (w *formWalk) node(n *yaml.Node) {
 	}
 }
 
-// badEscape reports a double-quoted scalar n with an escape that is not
-// in DoubleQuotedEscapes (the function badEscape).
-func (w *formWalk) badEscape(n *yaml.Node) bool {
-	return n.Kind == yaml.ScalarNode && n.Style&yaml.DoubleQuotedStyle != 0 &&
-		badEscape(w.lines, srcPos{n.Line, n.Column})
+// quoted reports a quoted scalar n with a form of Unreadable: in double
+// quotes an escape that is not in DoubleQuotedEscapes (badEscape), and in
+// both quotes a # directly after the end quote (tokenEndProblem).
+func (w *formWalk) quoted(n *yaml.Node) bool {
+	if n.Kind != yaml.ScalarNode || n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 {
+		return false
+	}
+	at := srcPos{n.Line, n.Column}
+	if n.Style&yaml.DoubleQuotedStyle != 0 && badEscape(w.lines, at) {
+		return true
+	}
+	return tokenEndProblem(w.lines, at, `"'`)
 }
 
 // sequence walks each item of the sequence n. In a flow sequence, an item
@@ -544,7 +562,7 @@ func (w *formWalk) key(k *yaml.Node, seen map[string]bool, flow bool) {
 		w.f.ComplexKey = true
 		return
 	}
-	if w.badEscape(k) {
+	if w.quoted(k) {
 		w.f.Unreadable = true
 	}
 	if k.Value == "<<" {
@@ -625,7 +643,8 @@ func charBefore(lines [][]rune, p srcPos, cross bool) rune {
 // dropComment returns s up to its first # at the start or after a blank:
 // the start of a comment (bash: the ${_s%%[ \t]#*} of
 // addons::_char_before). A # after a blank in a quoted scalar also counts,
-// so a ? before it can refuse a file that the readers agree on.
+// so a ? before it can refuse a file that the readers agree on. Each # in
+// a flow collection refuses the file anyway (tokenEndProblem).
 func dropComment(s string) string {
 	for i := 0; i < len(s); i++ {
 		if s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
@@ -722,6 +741,85 @@ func badEscape(lines [][]rune, p srcPos) bool {
 		}
 	}
 	return true
+}
+
+// tokenEndProblem reports the node at p whose first token (tokenAt) starts
+// with a character of open (`"'` for a quoted scalar, "[{" for a flow
+// collection) and has no end, holds a # in a flow collection, or has a #
+// directly after its end (tokenEnd; bash: the kinds d and c of
+// addons::_position_problem). yaml.v3 reads "x"# c as "x" and a comment,
+// and the pinned yq cannot read it. A quoted # in a flow collection can
+// hide an explicit key from indicatorProblem (charBefore drops it as a
+// comment), so each # there is FormUnreadable.
+func tokenEndProblem(lines [][]rune, p srcPos, open string) bool {
+	t, ok := tokenAt(lines, p)
+	if !ok || !strings.ContainsRune(open, charAt(lines, t)) {
+		return false
+	}
+	end, ok := tokenEnd(lines, t)
+	return !ok || charAt(lines, end) == '#'
+}
+
+// tokenEnd returns the position after the end of the quoted scalar (" or
+// ') or the flow collection ([ or {) whose first character is at p (bash:
+// addons::_token_end). ok is false when the token has no end, or when a
+// flow collection holds a #, also in a quoted scalar. In a flow
+// collection, a quote starts a quoted scalar only as the first character
+// of a node: after [, {, a comma, : or ?, with blanks and line ends
+// between. A bracket in a quoted scalar does not count. In double quotes a
+// backslash escapes the next character, and in single quotes a quote
+// written twice is one quote.
+func tokenEnd(lines [][]rune, p srcPos) (srcPos, bool) {
+	if p.line < 1 || p.col < 1 {
+		return srcPos{}, false
+	}
+	depth := 0
+	var quote, prev rune
+	for l, c := p.line-1, p.col-1; l < len(lines); l, c = l+1, 0 {
+		line := lines[l]
+		for c < len(line) {
+			r := line[c]
+			c++
+			if quote != 0 {
+				switch {
+				case r == '#':
+					if depth > 0 {
+						return srcPos{}, false
+					}
+				case r == '\\' && quote == '"':
+					c++
+				case r == '\'' && quote == '\'' && c < len(line) && line[c] == '\'':
+					c++
+				case r == quote:
+					quote, prev = 0, r
+					if depth == 0 {
+						return srcPos{l + 1, c + 1}, true
+					}
+				}
+				continue
+			}
+			switch r {
+			case '#':
+				return srcPos{}, false
+			case '[', '{':
+				depth++
+			case ']', '}':
+				depth--
+				if depth == 0 {
+					return srcPos{l + 1, c + 1}, true
+				}
+			case '"', '\'':
+				if prev == 0 || strings.ContainsRune("[{,:?", prev) {
+					quote = r
+					continue
+				}
+			case ' ', '\t':
+				continue
+			}
+			prev = r
+		}
+	}
+	return srcPos{}, false
 }
 
 // srcPos is the position of a node in its source: yaml.v3's Node.Line and

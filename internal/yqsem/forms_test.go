@@ -443,6 +443,34 @@ func TestCharBeforeSkipsAComment(t *testing.T) {
 	}
 }
 
+// tokenEnd finds the end of a quoted scalar or a flow collection, and fails
+// on a # in a flow collection, also in a quoted scalar, and on a token with
+// no end (bash: the test of addons::_token_end, with the same rows).
+func TestTokenEnd(t *testing.T) {
+	for _, tc := range []struct {
+		src string
+		end srcPos
+		ok  bool
+	}{
+		{`"x"# c`, srcPos{1, 4}, true},
+		{`'a''b' x`, srcPos{1, 7}, true},
+		{`"a\"b"`, srcPos{1, 7}, true},
+		{`[a, "]", b]`, srcPos{1, 12}, true},
+		{"[a, # c\n b]", srcPos{}, false},
+		{`["# x"]`, srcPos{}, false},
+		{`"a # b"`, srcPos{1, 8}, true},
+		{`[it's]`, srcPos{1, 7}, true},
+		{`{a: [b], c: d}`, srcPos{1, 15}, true},
+		{"\"x\n  y\" z", srcPos{2, 5}, true},
+		{`[a`, srcPos{}, false},
+	} {
+		end, ok := tokenEnd(sourceLines([]byte(tc.src)), srcPos{1, 1})
+		if end != tc.end || ok != tc.ok {
+			t.Errorf("tokenEnd(%q) = %v, %v; want %v, %v", tc.src, end, ok, tc.end, tc.ok)
+		}
+	}
+}
+
 // TestIndicatorProblemBeforeABlockKey calls the helper with a built key of a
 // block mapping. The text form ExplicitKeyLinePattern finds each such key
 // after an explicit key indicator in a file that yq reads, so no file gets to
@@ -545,6 +573,28 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"k: [y?]\n", FormUnreadable},
 		{"k: {a: b?c}\n", FormUnreadable},
 		{"k: {a?: b}\n", FormUnreadable},
+		// A # in a flow collection, also in a quoted scalar (so a quoted #
+		// cannot hide an explicit key), and a # directly after the end of a
+		// quoted scalar or a flow collection are FormUnreadable. A quote or a
+		// bracket in a quoted scalar does not end the collection, and a quote
+		// in a plain scalar starts no quoted scalar. A # after a blank
+		// outside a flow collection, and a # in a scalar of a block, pass.
+		{"k: {\"x # y\": 1, ? # c\n a: b}\n", FormUnreadable},
+		{"k: {\"x # y\": 1, ? # c\n " + strings.Repeat("a", 1025) + ": b}\n", FormUnreadable},
+		{"k: [\"? # stuff\",\n x]\n", FormUnreadable},
+		{"k: [a#b]\n", FormUnreadable},
+		{"k: [\"]\", # c\n  b]\n", FormUnreadable},
+		{"k: [\"a\\\"]\", # c\n  b]\n", FormUnreadable},
+		{"k: ['a'']', # c\n  b]\n", FormUnreadable},
+		{"k: {a: [b, c], # c\n  e: f}\n", FormUnreadable},
+		{"k: [it's]\nx: 'a # b'\n", ""},
+		{"k: {a: 1} # c\nx: \"a # b\"\n", ""},
+		{"k: \"x\"# c\n", FormUnreadable},
+		{"k: 'x'# c\n", FormUnreadable},
+		{"k: [a]# c\n", FormUnreadable},
+		{"k: {a: b}# c\n", FormUnreadable},
+		{"k: \"x\n  y\"# c\n", FormUnreadable},
+		{"k: \"x\" # c\nl: 'y' # c\nm: [a] # c\np: a\"#b\nq: \"a#b\"\n", ""},
 		// A tab at the start of a line (in the indentation or after a block
 		// indicator), also in a flow collection and in a block scalar. A tab
 		// after a value passes.
