@@ -114,17 +114,17 @@ domain::spec_driver() {
   # fallback or ErrNoDriver for such a document).
   #
   # When the read fails, a second run of yq, with its own rc, parses the
-  # same file: a file that parses means that the read of the kind failed
-  # (rc 3); a file that yq cannot read or parse is no kind, as in the Go
-  # twin. When both runs fail on a file that parses, the answer is no kind
-  # too.
+  # same file (domain::spec_parses): a file that parses means that the read
+  # of the kind failed (rc 3); a file that yq cannot read or parse is no
+  # kind, as in the Go twin. When both runs fail on a file that parses, the
+  # answer is no kind too.
   local kind nonce end
   nonce="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom 2>/dev/null)" || return 3
   nonce="${nonce//[[:space:]]/}"
   [[ "${nonce}" =~ ^[0-9a-f]{32}$ ]] || return 3
   end="lo-end-of-read-${nonce}"
   if ! kind=$(yq ea -r "(select(kind == \"map\") | .kind // \"\"), ([.] | \"${end}\")" "${spec}" 2>/dev/null); then
-    ! yq ea 'true' "${spec}" >/dev/null 2>&1 || return 3
+    ! domain::spec_parses "${spec}" || return 3
     kind=""
   else
     case "${kind}" in
@@ -141,6 +141,17 @@ domain::spec_driver() {
   fi
   [[ "${kind}" =~ ^[a-z][a-z0-9]*$ ]] || return 2
   echo "${kind}"
+}
+
+# domain::spec_parses <spec_file>
+#
+# Returns 0 when yq parses every document of the file, and 1 for a file that
+# yq cannot read or parse. Prints nothing (Go twin: domain.ParseSpec).
+# domain::spec_driver gives no kind for a file that does not parse (rc 1, or
+# the fallback), so a caller that must not act on the fallback runs this
+# check first.
+domain::spec_parses() {
+  yq ea 'true' "${1}" >/dev/null 2>&1
 }
 
 # domain::spec_layout <spec_file> — the document layout of a spec file (Go

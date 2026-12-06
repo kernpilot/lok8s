@@ -366,6 +366,42 @@ func TestBuildDefaultsMissingKindToLo(t *testing.T) {
 	}
 }
 
+// badSpec does not parse in yaml.v3 nor in yq (an unclosed flow mapping).
+const badSpec = "kind: KubeOne\nmetadata: { name: bad\nspec: {}\n"
+
+// bats: "build_json refuses a cluster spec that does not parse". On main
+// the fallback gave a CR with kind lo and no error.
+func TestBuildRefusesSpecThatDoesNotParse(t *testing.T) {
+	p := realPaths(t)
+	spec := writeSpec(t, p, "noparse", badSpec)
+	var errBuf bytes.Buffer
+	out, err := BuildJSON(p, &errBuf, "noparse", spec)
+	if err == nil {
+		t.Fatal("expected failure")
+	}
+	if strings.Contains(out, `"kind": "lo"`) {
+		t.Error("a spec that does not parse went into the CR as kind lo")
+	}
+	if want := "[error] inventory: cluster spec holds YAML that lo cannot read: " + spec + "\n"; errBuf.String() != want {
+		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+}
+
+// bats: "build_json refuses a spec.bootstrap that lo cannot read". The
+// spec parses, but JSON cannot hold the .nan of the entry, so the resolve
+// of the entries fails. On main the CR had no addons and no error.
+func TestBuildRefusesUnreadableBootstrap(t *testing.T) {
+	p := realPaths(t)
+	spec := writeSpec(t, p, "nan", "kind: KubeOne\nmetadata: { name: nan }\nspec:\n  bootstrap:\n    - cilium: { x: .nan }\n")
+	var errBuf bytes.Buffer
+	if _, err := BuildJSON(p, &errBuf, "nan", spec); err == nil {
+		t.Fatal("expected failure")
+	}
+	if want := "[error] inventory: failed to read spec.bootstrap of " + spec + "\n"; errBuf.String() != want {
+		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+}
+
 func TestBuildMissingSpec(t *testing.T) {
 	p := realPaths(t)
 	var errBuf bytes.Buffer
@@ -496,6 +532,30 @@ func TestPublishCRApplyFailureWarns(t *testing.T) {
 	Publish(t.Context(), p, f, &errBuf, "crfail", spec, kc)
 	if want := "[warn] inventory: failed to publish the ClusterInventory for crfail (provision/deploy unaffected)\n"; errBuf.String() != want {
 		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+}
+
+// bats: "publish applies no CR for a cluster spec that does not parse".
+// The CRD apply and the wait run before the build, then the build fails
+// and the publish stops with a warning. On main the third call applied a
+// CR with kind lo.
+func TestPublishSkipsSpecThatDoesNotParse(t *testing.T) {
+	p := realPaths(t)
+	spec := writeSpec(t, p, "noparse", badSpec)
+	kc := filepath.Join(p.Base, "kc.yaml")
+	if err := os.WriteFile(kc, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeRunner{}
+	var errBuf bytes.Buffer
+	Publish(t.Context(), p, f, &errBuf, "noparse", spec, kc)
+	if len(f.calls) != 2 {
+		t.Errorf("want the CRD apply and the wait only, got: %v", f.calls)
+	}
+	lines := strings.Split(strings.TrimSuffix(errBuf.String(), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != "[error] inventory: cluster spec holds YAML that lo cannot read: "+spec ||
+		!strings.HasPrefix(lines[1], "[warn] inventory: failed to build the ClusterInventory for noparse ") {
+		t.Errorf("stderr = %q, want the error line and the warning of the failed build", errBuf.String())
 	}
 }
 

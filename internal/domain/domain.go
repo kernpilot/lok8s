@@ -16,6 +16,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // DefaultDomain is the framework's terminal default slot. It lives HERE, at
@@ -39,6 +40,9 @@ var (
 	// (bash rc 2). NEVER defaulted: quietly replacing a crafted value with
 	// "lo" would hide the crafting.
 	ErrMalformedDriver = errors.New("malformed driver in spec")
+	// ErrSpecUnreadable: a spec file that does not parse (ParseSpec; bash:
+	// domain::spec_parses rc 1).
+	ErrSpecUnreadable = errors.New("the spec file holds " + yqsem.FormUnreadable)
 )
 
 // Resolve resolves the active domain with the canonical precedence:
@@ -110,6 +114,28 @@ func SpecDriver(specPath, fallback string) (string, error) {
 		return "", ErrMalformedDriver
 	}
 	return kind, nil
+}
+
+// ParseSpec parses every YAML document of a spec file with the reader of
+// bootstrap.ResolveEntries (yqsem.ParseDocs) and returns the first document
+// (nil for a file with no document). A file that does not parse gives an
+// error that wraps ErrSpecUnreadable, and a file that cannot be read gives
+// the read error. SpecDriver gives no kind for a file that does not parse
+// (the fallback or ErrNoDriver), so a caller that must not act on the
+// fallback calls ParseSpec first (bash: domain::spec_parses).
+func ParseSpec(specPath string) (*yaml.Node, error) {
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		return nil, err
+	}
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrSpecUnreadable, specPath, err)
+	}
+	if len(docs) == 0 {
+		return nil, nil
+	}
+	return docs[0], nil
 }
 
 // Driver reports the driver a domain's cluster spec declares (`kind: Lo` →

@@ -33,6 +33,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/tilt"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // ErrCheckFailed is the `--check` verdict: something would be ejected, or
@@ -142,7 +143,10 @@ func assetsEject(paths *config.Paths, rels []string, all, check bool, out, stder
 			}
 		}
 	case len(rels) == 0:
-		rels = referencedAssets(paths, stderr)
+		var err error
+		if rels, err = referencedAssets(paths, stderr); err != nil {
+			return err
+		}
 	}
 	if slices.Contains(rels, assets.BashRel) {
 		rels = append(rels, assets.MissingDataUnits(paths)...)
@@ -280,12 +284,18 @@ func writeAssetsJSON(w io.Writer, reports []assets.UnitReport) error {
 // referencedAssets is the set a project applies: for every cluster spec
 // under clusters/, its builtin spec.bootstrap addons and the driver's
 // cluster templates, plus the inventory CRD every provision publishes,
-// plus the Tilt extension when the project-root Tiltfile loads it.
-func referencedAssets(paths *config.Paths, stderr io.Writer) []string {
+// plus the Tilt extension when the project-root Tiltfile loads it. A
+// cluster spec that lo cannot read gives no set: each one prints its
+// errors (addReferenced), and after the check of every spec the error is
+// ErrHandled. A fallback would take the units of another driver and drop
+// the addons of the spec, so `eject --check` would pass for a project that
+// does not pin what it applies.
+func referencedAssets(paths *config.Paths, stderr io.Writer) ([]string, error) {
 	set := map[string]bool{"libs/inventory/manifests": true}
 	if raw, err := os.ReadFile(filepath.Join(paths.Base, "Tiltfile")); err == nil && tilt.LoadsExtension(raw) {
 		set["tilt"] = true
 	}
+	bad := false
 	entries, _ := os.ReadDir(paths.Clusters)
 	for _, e := range entries {
 		if !e.IsDir() || !domain.NameRe.MatchString(e.Name()) {
@@ -295,34 +305,74 @@ func referencedAssets(paths *config.Paths, stderr io.Writer) []string {
 		if !fsutil.FileExists(spec) {
 			continue
 		}
-		kind, err := domain.SpecDriver(spec, "lo")
-		if err != nil {
-			continue
+		if !addReferenced(paths, stderr, e.Name(), spec, set) {
+			bad = true
 		}
-		if _, ok := assets.UnitFor("drivers/" + kind + "/cluster"); ok {
-			set["drivers/"+kind+"/cluster"] = true
-		}
-		raw, _ := bootstrap.ResolveEntries(spec, kind)
-		for _, r := range raw {
-			if r == "" {
-				continue
-			}
-			parsed, err := bootstrap.ParseEntry(paths, io.Discard, e.Name(), r)
-			if err != nil || !parsed.Builtin {
-				continue
-			}
-			rel := "addons/" + filepath.Base(parsed.Dir)
-			if _, ok := assets.UnitFor(rel); ok {
-				set[rel] = true
-			}
-		}
+	}
+	if bad {
+		return nil, ErrHandled
 	}
 	rels := make([]string, 0, len(set))
 	for rel := range set {
 		rels = append(rels, rel)
 	}
 	sort.Strings(rels)
-	return rels
+	return rels, nil
+}
+
+// addReferenced adds the units that the cluster spec of domainName
+// references to set. It returns false for a spec that lo cannot read, after
+// one error line for each problem that names the file: a layout with more
+// than one document, YAML that does not parse, a malformed kind, a
+// spec.bootstrap that lo cannot read, or an entry that does not parse. lo
+// bootstrap refuses the same spec.
+func addReferenced(paths *config.Paths, stderr io.Writer, domainName, spec string, set map[string]bool) bool {
+	if domain.CheckSpecLayout(spec, stderr) != nil {
+		return false
+	}
+	if _, err := domain.ParseSpec(spec); err != nil {
+		ui.ErrorTo(stderr, "assets: cluster spec holds %s: %s", yqsem.FormUnreadable, spec)
+		return false
+	}
+	kind, err := domain.SpecDriver(spec, "lo")
+	if err != nil {
+		ui.ErrorTo(stderr, "assets: cluster spec declares a malformed kind: %s", spec)
+		return false
+	}
+	raw, err := bootstrap.ResolveEntries(spec, kind)
+	if err != nil {
+		ui.ErrorTo(stderr, "assets: failed to read spec.bootstrap of %s", spec)
+		return false
+	}
+	if _, ok := assets.UnitFor("drivers/" + kind + "/cluster"); ok {
+		set["drivers/"+kind+"/cluster"] = true
+	}
+	ok := true
+	for _, r := range raw {
+		if r == "" {
+			continue
+		}
+		// The parser writes to io.Discard: its messages can quote the
+		// inline values of an entry. The error line names the key only.
+		parsed, err := bootstrap.ParseEntry(paths, io.Discard, domainName, r)
+		if err != nil {
+			ui.ErrorTo(stderr, "assets: cannot parse the bootstrap entry '%s' of %s", bootstrap.EntryKey(r), spec)
+			ok = false
+			continue
+		}
+		// An entry that is not builtin (./targets/<x>, an absolute path)
+		// is a directory of the project, not an embedded asset.
+		if !parsed.Builtin {
+			continue
+		}
+		// A name that the binary does not ship (an addon of the project
+		// under .lok8s/addons) has no unit to eject.
+		rel := "addons/" + filepath.Base(parsed.Dir)
+		if _, found := assets.UnitFor(rel); found {
+			set[rel] = true
+		}
+	}
+	return ok
 }
 
 func dedupe(s []string) []string {
