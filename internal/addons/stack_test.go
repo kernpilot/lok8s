@@ -708,6 +708,19 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 			want:  "CHART valueFiles: file not found: DIR/missing.yaml"},
 		{name: "a name of the copy", files: map[string]string{"values.yaml": "a: 1\n", "values.merged.yaml": "b: 1\n"},
 			want: "DIR holds values.merged.yaml, and lo writes a file with this name in its copy of the folder. Rename the file"},
+		// Forms that the readers do not agree on: a colon before a value in a
+		// flow collection, a tab in the indent, a tab after a block indicator,
+		// and an explicit key in a flow sequence.
+		{name: "a colon before a value in a flow sequence", files: map[string]string{"values.yaml": "a: [:x]\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
+		{name: "a colon before a value in a flow mapping", files: map[string]string{"values.yaml": "k: {a: :x}\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
+		{name: "a tab in the indent", files: map[string]string{"values.yaml": "a:\n\tb: 1\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
+		{name: "a tab after a block indicator", files: map[string]string{"values.yaml": "k:\n  - \tx\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
+		{name: "an explicit key in a flow sequence", files: map[string]string{"values.yaml": "a: [?a]\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			made = nil

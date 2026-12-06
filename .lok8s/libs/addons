@@ -1036,9 +1036,11 @@ addons::_own_value_files() {
 #   - two forms of the text ("YAML that lo cannot read";
 #     _ADDONS_QLINE_RE and _ADDONS_TABIND_RE): a line whose first token,
 #     after blanks and the "- " of sequence items, is ? before a blank or
-#     the line end (an explicit key), and a line whose leading blanks hold
-#     a tab (yaml.v3 cannot read a tab in the indentation of a block). Both
-#     also take such a line in a block scalar or a flow collection;
+#     the line end (an explicit key), and a line whose start (spaces, and
+#     the block indicators -, ? and :, each before a blank) holds a tab
+#     (yaml.v3 cannot read a tab in the indentation of a block or after a
+#     block indicator). Both also take such a line in a block scalar or a
+#     flow collection;
 #   - a file that yq cannot read, and each form that the readers read in
 #     other ways or that yaml.v3 cannot read ("YAML that lo cannot read"):
 #     a double-quoted scalar with an escape other than \\, \", \n and \t
@@ -1048,7 +1050,9 @@ addons::_own_value_files() {
 #     the yaml.v2 of Helm end a plain scalar at a ? in a flow collection
 #     and cannot read the file; the pinned yq reads [a?]), in a flow
 #     mapping a null value or a value that starts directly after the
-#     colon of a plain key, an
+#     colon of a plain key (the pinned yq does not read a key and a value
+#     in {a:[b]}, and another count of the query below finds the map;
+#     yaml.v3 cannot read it), an
 #     anchor or alias name with a character other than a letter, a digit, _
 #     or - (yaml.v3 cannot read &a.b, and the pinned yq can), a key whose
 #     colon is more than 1024 characters after its start (yaml.v3 cannot
@@ -1150,8 +1154,6 @@ addons::_form_problem() {
     ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](?i:inf|nan)$")))] | length),
     (ALL | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "<unknown>"))
       | "d " + (line | tostring) + " " + (column | tostring)),
-    (ALL | ... | select(kind == "map" and style == "flow") | .[] | select(tag != "!!null" and (key | (kind == "scalar" and style == "")))
-      | "v " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select(kind == "map") | keys[] | "k " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
       | "f " + (line | tostring) + " " + (column | tostring))'
@@ -1171,7 +1173,7 @@ addons::_form_problem() {
   while IFS= read -r _l; do
     if [[ "${_l}" =~ ^[0-9]+$ ]]; then
       _n+=("${_l}")
-    elif [[ "${_l}" =~ ^[dvkf]\ [0-9]+\ [0-9]+$ ]]; then
+    elif [[ "${_l}" =~ ^[dkf]\ [0-9]+\ [0-9]+$ ]]; then
       _pos+=("${_l}")
     fi
   done < <(printf '%s\n' "${_out}")
@@ -1238,11 +1240,14 @@ _ADDONS_DQ_ESCAPES='\"nt'
 #     of sequence items, is ? before a blank or the line end: the explicit
 #     key of a block mapping (? a), which the pinned yq reads in other ways
 #     than yaml.v3 and the yaml.v2 of Helm;
-#   - _ADDONS_TABIND_RE: a line whose leading blanks hold a tab, which
-#     yaml.v3 and the yaml.v2 of Helm cannot read in a block and the pinned
-#     yq can.
+#   - _ADDONS_TABIND_RE: a line whose start (spaces, and the block
+#     indicators -, ? and :, each before a blank) holds a tab, in the
+#     indentation or after an indicator (-\tx, - \tx, ? \tx, :\tx). yaml.v3
+#     and the yaml.v2 of Helm cannot read it in a block, and the pinned yq
+#     reads -\tx as - x. A tab after the first character of a scalar
+#     (- x\ty) is not in the pattern.
 _ADDONS_QLINE_RE=$'\n[ \t]*(-[ \t]+)*[?]([ \t]|\n)'
-_ADDONS_TABIND_RE=$'\n *\t'
+_ADDONS_TABIND_RE=$'\n( |[-?:] )*[-?:]?\t'
 
 # addons::_position_problem <kind> <line> <column>
 # Returns 0 when the source at the position that yq gave (a line and a
@@ -1252,8 +1257,6 @@ _ADDONS_TABIND_RE=$'\n *\t'
 #   - d: a double-quoted scalar (its first token, addons::_token_at) with an
 #     escape that is not in _ADDONS_DQ_ESCAPES (addons::_dq_bad; the Go
 #     twin: yqsem.badEscape);
-#   - v: a value of a flow mapping with a plain key that starts directly
-#     after a colon (the Go twin: yqsem.flowValueProblem);
 #   - k: a key of a mapping after the explicit key indicator ? on its line
 #     (addons::_char_before; the Go twin: yqsem.indicatorProblem), or whose
 #     colon is more than 1024 characters after the start of the key
@@ -1271,10 +1274,6 @@ addons::_position_problem() {
       addons::_token_at "$(( ${2} - 1 ))" "${_ADDONS_OFF}" || return 1
       [[ "${_lines[_ADDONS_TL]:_ADDONS_TO:1}" == '"' ]] || return 1
       addons::_dq_bad "${_ADDONS_TL}" "${_ADDONS_TO}"
-      ;;
-    v)
-      addons::_col_off "${_s}" "${3}"
-      (( _ADDONS_OFF > 0 )) && [[ "${_s:_ADDONS_OFF-1:1}" == : ]]
       ;;
     k)
       addons::_col_off "${_s}" "${3}"
@@ -1304,11 +1303,14 @@ addons::_position_problem() {
 # Sets _ADDONS_CB to the last byte before <offset> of the line <line> (from
 # 0) of _lines that is not a blank, or to "" (the Go twin:
 # yqsem.charBefore). With cross, when the line holds only blanks before
-# <offset>, it also looks at the lines before: it skips each line that
-# holds only blanks or a comment (its first byte that is not a blank is #),
-# and takes the last byte that is not a blank of the line before.
+# <offset>, it also looks at the lines before: it removes the comment of
+# each line (from its first # at the line start or after a blank), skips
+# each line that then holds only blanks, and takes the last byte that is
+# not a blank of the line before. So it finds the ? of "{? # c", then the
+# key on the next line. A # after a blank in a quoted scalar also counts as
+# a comment: a ? before it can refuse a file that the readers agree on.
 addons::_char_before() {
-  local _tl="${1}" _s _t _ws=$' \t'
+  local _tl="${1}" _s _ws=$' \t'
   _ADDONS_CB=''
   _s="${_lines[_tl]-}"
   _s="${_s:0:${2}}"
@@ -1321,9 +1323,12 @@ addons::_char_before() {
   while (( _tl > 0 )); do
     _tl=$(( _tl - 1 ))
     _s="${_lines[_tl]}"
+    if [[ "${_s}" == '#'* ]]; then
+      continue
+    fi
+    _s="${_s%%[${_ws}]#*}"
     _s="${_s%"${_s##*[!${_ws}]}"}"
-    _t="${_s#"${_s%%[!${_ws}]*}"}"
-    if [[ -n "${_t}" && "${_t}" != '#'* ]]; then
+    if [[ -n "${_s}" ]]; then
       _ADDONS_CB="${_s: -1}"
       return 0
     fi
@@ -1507,12 +1512,13 @@ addons::_long_key() {
 # file that is not there or that is not a regular file, a values: that is
 # not a map. The loop below reads one line for each element, so a line
 # break in a path would make two paths: lo refuses each control character
-# first. The values files of the stack are not checked here: addons::render
+# first. A read of the list that fails, or that gives fewer elements than
+# the length of the list, is an error too ("failed to read"). The values files of the stack are not checked here: addons::render
 # checks them after this function.
 addons::_value_stack() {
-  local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen _n
+  local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen _n _out
   shift 2
-  local -a _listed=()
+  local -a _listed=() _items=()
   _ADDONS_STACK=()
   if [[ ! -e "${_chart}" ]]; then
     _ADDONS_STACK=("$@")
@@ -1543,7 +1549,18 @@ addons::_value_stack() {
       error "addons::render: ${_chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
       return 1
     fi
-    while IFS= read -r _vf; do
+    # One read gives the length of the list on its first line, then one line
+    # for each element. A read that fails, or that ends before the last
+    # element, is an error: never a stack with fewer files.
+    _out="$(yq -r '(.valueFiles | length), .valueFiles[]' "${_chart}" && printf .)" \
+      || { error "addons::render: failed to read ${_chart}"; return 1; }
+    mapfile -t _items < <(printf '%s' "${_out%.}")
+    if (( ${#_items[@]} == 0 )) || [[ ! "${_items[0]}" =~ ^(0|[1-9][0-9]*)$ ]] \
+       || (( ${#_items[@]} != _items[0] + 1 )); then
+      error "addons::render: failed to read ${_chart}"
+      return 1
+    fi
+    for _vf in "${_items[@]:1}"; do
       if [[ -z "${_vf}" ]]; then
         error "addons::render: ${_chart} valueFiles: empty element, each element must be a file path"
         return 1
@@ -1562,7 +1579,7 @@ addons::_value_stack() {
         return 1
       fi
       _listed+=("${_vf}")
-    done < <(yq -r '.valueFiles[]' "${_chart}")
+    done
   fi
   _ADDONS_STACK=("${_listed[@]+"${_listed[@]}"}")
   _tag="$(yq -r '.values | tag' "${_chart}")" || { error "addons::render: failed to read ${_chart}"; return 1; }

@@ -630,7 +630,8 @@ func TestInlineValuesMissingSpecIsHardError(t *testing.T) {
 // inline values to the render as compact JSON, which keeps no anchor and no
 // tag, so lo checks the entries as the spec file writes them. A spec file
 // that lo cannot read, and a key twice, an explicit key or an anchor in the
-// whole file, stop them too: such a form can change the entries that each
+// whole file (also an explicit key in the values of an entry, and in the
+// entry itself), stop them too: such a form can change the entries that each
 // implementation reads (yqsem.BootstrapProblem). The bats twin is
 // "bootstrap::_spec_form_error refuses a form in spec.bootstrap" in
 // tests/unit/bootstrap_test.bats.
@@ -653,6 +654,8 @@ func TestSpecFormErrorRefusesAFormInSpecBootstrap(t *testing.T) {
 		{head + "    - cilium:\n        values: {a: 1, a: 2}\n", yqsem.FormUnreadable},
 		{"kind: KubeOne\n? spec\n: {bootstrap: [cilium]}\n", yqsem.FormUnreadable},
 		{"kind: KubeOne\nspec: [\n", yqsem.FormUnreadable},
+		{head + "    - cilium:\n        values: {?policyAuditMode: true}\n", yqsem.FormUnreadable},
+		{head + "    - cilium: {?valueFiles: [./vf.yaml]}\n", yqsem.FormUnreadable},
 	} {
 		testutil.WriteFile(t, spec, tc.src)
 		want := "bootstrap: " + spec + " holds " + tc.form + ", which lo does not stack"

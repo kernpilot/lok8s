@@ -4,12 +4,11 @@ package audit
 // parsing rules as .lok8s/libs/bootstrap (bootstrap::_resolve_entries /
 // bootstrap::_parse_entry, shared through internal/bootstrapspec), scoped
 // to the fields the audit consumes: the entry's resolved addon DIR and its
-// inline helm-values override. Validation failures behave exactly like the
-// bash caller (`… 2>/dev/null || continue`): the entry is SKIPPED silently
-// (a nil Report) — which means a malformed cilium entry makes the cilium
-// check report "not in spec.bootstrap" (pass), a preserved quirk. A cilium
-// entry that fails the parse after it read its valueFiles is the exception:
-// checkCilium reports unknown for it.
+// inline helm-values override. A validation failure is reported to no one
+// (a nil Report), as the bash caller discards it (`2>/dev/null`).
+// checkCilium skips such an entry when it is not cilium, and reports
+// unknown for a cilium entry and for an entry whose parse failed before it
+// found the folder of the entry (it can be the cilium entry).
 
 import (
 	"gopkg.in/yaml.v3"
@@ -32,9 +31,9 @@ func resolveBootstrapEntries(specFile, kind string) []bootstrapspec.Item {
 }
 
 // parseBootstrapEntry parses one entry for the audit (name/dir/inline).
-// ok=false stands in for the bash `return 1` — the caller skips the entry,
-// except a cilium entry that fails after it read its valueFiles
-// (checkCilium). With
+// ok=false stands in for the bash `return 1`: checkCilium skips such an
+// entry when it is not cilium, and gives unknown for a cilium entry and for
+// an entry with no dir (the parse failed before it found the folder). With
 // ok=false, e holds the dir and the valueFiles that the parse read before
 // the failure (bootstrapspec.Parser.Parse), as the bash out-params do.
 // The full validation set runs even for fields the audit ignores

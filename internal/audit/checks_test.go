@@ -552,6 +552,20 @@ func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 			file: "SPEC", cause: yqsem.FormNonFinite},
 		{name: "a byte order mark in a spec with no spec.bootstrap (the default entry of lo)", spec: "\xef\xbb\xbfkind: Lo\nspec: {}\n",
 			file: "SPEC", cause: yqsem.FormBOM},
+		{name: "an explicit key in the inline values", spec: entry + "{values: {?policyAuditMode: true}}\n",
+			file: "SPEC", cause: yqsem.FormUnreadable},
+		{name: "an explicit key valueFiles in the entry", spec: entry + "{?valueFiles: [./vf.yaml]}\n", vf: "policyAuditMode: true\n",
+			file: "SPEC", cause: yqsem.FormUnreadable},
+		{name: "an explicit key in a valueFiles file", spec: vfEntry, vf: "? policyAuditMode\n: true\n",
+			file: "VF", cause: yqsem.FormUnreadable},
+		{name: "an explicit key valueFiles in chart.yaml", spec: entry + "{}\n", chart: "{name: cilium, ?valueFiles: [x.yaml]}\n",
+			file: "CHART", cause: yqsem.FormUnreadable},
+		{name: "a plain .nan key twice in the inline values", spec: entry + "{values: {.nan: 1, .nan: 2}}\n",
+			file: "SPEC", cause: yqsem.FormUnreadable},
+		{name: "an alias of a .nan outside spec.bootstrap", spec: "kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, a: *n}}\n",
+			file: "SPEC", cause: yqsem.FormAnchor},
+		{name: "the escape \\' in the inline values", spec: entry + "{values: {policyAuditMode: false, a: \"\\'\"}}\n",
+			file: "SPEC", cause: yqsem.FormUnreadable},
 		{name: "plain forms pass", spec: entry + "{values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n",
 			vf: "x: 1\nz: [1, {\"on\": 2}]\n"},
 	} {
@@ -596,14 +610,17 @@ func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 	if f.Status != "unknown" || f.Detail != wantDetail {
 		t.Errorf("a merge that fails: %+v, want unknown %q", f, wantDetail)
 	}
-	// A cilium entry that fails the parse before its valueFiles stays
-	// skipped: "not in spec.bootstrap" (the bash `|| continue` quirk).
+	// A cilium entry that fails the parse before its valueFiles is found
+	// all the same: unknown, never "not in spec.bootstrap".
 	a = newFixtureAuditor(t)
 	dom = setupDomain(t, a, "d.dev", entry+"{valueFiles: [./missing.yaml]}\n")
 	writeFileT(t, filepath.Join(dom, "targets", "cilium", "chart.yaml"), "name: cilium\n")
+	spec = filepath.Join(dom, "cluster.lok8s.yaml")
 	f = findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
-	if f.Status != "pass" || !strings.Contains(f.Detail, "not in spec.bootstrap") {
-		t.Errorf("%+v", f)
+	wantDetail = "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in " +
+		spec + " (lo bootstrap refuses it), so the enforcement state cannot be proven."
+	if f.Status != "unknown" || f.Detail != wantDetail {
+		t.Errorf("a valueFiles file that is not there: %+v, want unknown %q", f, wantDetail)
 	}
 }
 
@@ -617,20 +634,38 @@ func TestCheckCiliumNoValuesAtAll(t *testing.T) {
 	}
 }
 
-func TestCheckCiliumMalformedEntrySkipped(t *testing.T) {
-	a := newFixtureAuditor(t)
-	ciliumAddon(t, a, map[string]string{"values.yaml": "policyAuditMode: true\n"})
-	// Multi-key map entry is malformed → skipped silently → cilium "not in
-	// spec.bootstrap" (the preserved bash `|| continue` quirk).
-	setupDomain(t, a, "d.dev", `kind: Lo
-spec:
-  bootstrap:
-    - cilium: {}
-      other: {}
-`)
-	f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
-	if f.Status != "pass" || !strings.Contains(f.Detail, "not in spec.bootstrap") {
-		t.Errorf("%+v", f)
+// An entry that the parse refuses before it finds the folder of the entry
+// (a map with more than one key, a value that is not a map) can be the
+// cilium entry: with no other cilium entry, the check is unknown, never "not
+// in spec.bootstrap". With a cilium entry that parses, the audit reads that
+// entry. A failed entry that is not cilium is skipped. The bats twin is
+// "cilium: an entry that the parse cannot place is unknown" in
+// tests/unit/audit_test.bats.
+func TestCheckCiliumMalformedEntry(t *testing.T) {
+	const unplaced = "Could not read the effective Cilium values: lo cannot parse an entry of spec.bootstrap in %s (lo bootstrap refuses it), so the audit cannot tell whether it is the cilium entry."
+	for _, tc := range []struct {
+		name, spec, status, detail string
+	}{
+		{"a map with two keys", "kind: Lo\nspec:\n  bootstrap:\n    - cilium: {}\n      other: {}\n", "unknown", unplaced},
+		{"a value that is not a map", "kind: Lo\nspec:\n  bootstrap:\n    - cilium: [1]\n", "unknown", unplaced},
+		{"a map with two keys, then cilium", "kind: Lo\nspec:\n  bootstrap:\n    - a: {}\n      b: {}\n    - cilium\n", "fail", ""},
+		{"another entry that fails", "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {wait: maybe}\n", "pass", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newFixtureAuditor(t)
+			ciliumAddon(t, a, map[string]string{"values.yaml": "policyAuditMode: true\n"})
+			dom := setupDomain(t, a, "d.dev", tc.spec)
+			f := findingByID(t, a.RunDomain("d.dev"), "cilium-policy-enforcement")
+			if f.Status != tc.status {
+				t.Errorf("%+v, want %s", f, tc.status)
+			}
+			if tc.detail != "" && f.Detail != fmt.Sprintf(tc.detail, filepath.Join(dom, "cluster.lok8s.yaml")) {
+				t.Errorf("detail %q", f.Detail)
+			}
+			if tc.status == "pass" && !strings.Contains(f.Detail, "not in spec.bootstrap") {
+				t.Errorf("detail %q, want not in spec.bootstrap", f.Detail)
+			}
+		})
 	}
 }
 

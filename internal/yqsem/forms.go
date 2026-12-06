@@ -65,13 +65,17 @@ const NonFinitePattern = `^[-+]?[.](?i:inf|nan)$`
 //     is the explicit key of a block mapping (? a). The pinned yq reads
 //     such a key in other ways than yaml.v3 and the yaml.v2 of Helm. The
 //     pattern also takes such a line in a block scalar;
-//   - TabIndentPattern: a line whose leading blanks hold a tab. yaml.v3 and
-//     the yaml.v2 of Helm cannot read a tab in the indentation of a block,
-//     and the pinned yq can. The pattern also takes such a line in a flow
-//     collection or a block scalar, which the readers can read.
+//   - TabIndentPattern: a line whose start, made of spaces and the block
+//     indicators -, ? and : (each before a blank), holds a tab: in the
+//     indentation, or after an indicator (-\tx, - \tx, ? \tx, :\tx).
+//     yaml.v3 and the yaml.v2 of Helm cannot read such a tab in a block,
+//     and the pinned yq can (it reads -\tx as - x). The pattern also takes
+//     such a line in a flow collection or a block scalar, which the readers
+//     can read. A tab after the first character of a scalar (- x\ty) is not
+//     in the pattern.
 const (
 	ExplicitKeyLinePattern = "\n[ \t]*(-[ \t]+)*[?]([ \t]|\n)"
-	TabIndentPattern       = "\n *\t"
+	TabIndentPattern       = "\n( |[-?:] )*[-?:]?\t"
 )
 
 var (
@@ -521,7 +525,7 @@ func (w *formWalk) mapping(n *yaml.Node) {
 			continue
 		}
 		k, v := n.Content[i], n.Content[i+1]
-		if flow && (flowValueProblem(w.lines, k, v) || indicatorProblem(w.lines, v, true)) {
+		if flow && (flowValueProblem(v) || indicatorProblem(w.lines, v, true)) {
 			w.f.Unreadable = true
 		}
 		w.walk(k)
@@ -570,12 +574,10 @@ func (w *formWalk) key(k *yaml.Node, seen map[string]bool, flow bool) {
 //   - the last character before n that is not a blank is ?: n is the key
 //     after an explicit key indicator (yaml.v3 reads the key a of {?a: b}
 //     after the ?). The check looks back on the line of n, and for a node
-//     of a flow collection also on the lines before it: it skips each line
-//     that holds only blanks or a comment. An explicit key at the start of
-//     a line is a form of the text (ExplicitKeyLinePattern).
-//
-// A ? before a comment is not found (? # c, then the key on the next line):
-// the readers read such a ? as the same explicit key.
+//     of a flow collection also on the lines before it, each without its
+//     comment (charBefore): so it finds the ? of {? # c, then the key on
+//     the next line. An explicit key at the start of a line is a form of
+//     the text (ExplicitKeyLinePattern).
 func indicatorProblem(lines [][]rune, n *yaml.Node, flow bool) bool {
 	if n == nil || n.Line < 1 {
 		return false
@@ -593,9 +595,9 @@ func indicatorProblem(lines [][]rune, n *yaml.Node, flow bool) bool {
 
 // charBefore returns the last character before p that is not a blank, on
 // the line of p, or 0. With cross, it also looks at the lines before p: it
-// skips each line that holds only blanks or a comment (its first character
-// that is not a blank is #), and returns the last character that is not a
-// blank of the line before.
+// removes the comment of each line (dropComment), skips each line that then
+// holds only blanks, and returns the last character that is not a blank of
+// the line before.
 func charBefore(lines [][]rune, p srcPos, cross bool) rune {
 	if p.line < 1 || p.line > len(lines) {
 		return 0
@@ -610,14 +612,27 @@ func charBefore(lines [][]rune, p srcPos, cross bool) rune {
 		return 0
 	}
 	for i := p.line - 2; i >= 0; i-- {
-		s := strings.TrimRight(string(lines[i]), " \t")
-		if t := strings.TrimLeft(s, " \t"); t == "" || t[0] == '#' {
+		s := strings.TrimRight(dropComment(string(lines[i])), " \t")
+		if strings.TrimLeft(s, " \t") == "" {
 			continue
 		}
 		r := []rune(s)
 		return r[len(r)-1]
 	}
 	return 0
+}
+
+// dropComment returns s up to its first # at the start or after a blank:
+// the start of a comment (bash: the ${_s%%[ \t]#*} of
+// addons::_char_before). A # after a blank in a quoted scalar also counts,
+// so a ? before it can refuse a file that the readers agree on.
+func dropComment(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 // colonEnd reports a plain scalar that ends with a colon (bash: the ":$" of
@@ -630,19 +645,17 @@ func colonEnd(n *yaml.Node) bool {
 	return n.Kind == yaml.ScalarNode && n.Style == 0 && strings.HasSuffix(n.Value, ":")
 }
 
-// flowValueProblem reports the value v of the key k of a flow mapping that
-// the readers read in other ways: a plain value that ends with a colon
-// (colonEnd), a null ({a: }, {a: ~}), or a value that starts directly after
-// the colon of a plain key k ({a:[b]}: the pinned yq reads the pair a, and
-// yaml.v3 and the yaml.v2 of Helm cannot read it).
-func flowValueProblem(lines [][]rune, k, v *yaml.Node) bool {
+// flowValueProblem reports the value v of a flow mapping that the readers
+// read in other ways: a plain value that ends with a colon (colonEnd), or a
+// null ({a: }, {a: ~}). A value that starts directly after the colon of a
+// plain key ({a:[b]}) needs no check here: yaml.v3 cannot read such a file
+// (FormUnreadable), and the pinned yq does not read a key and a value there
+// (bash: another count of the query of addons::_form_problem).
+func flowValueProblem(v *yaml.Node) bool {
 	if colonEnd(v) {
 		return true
 	}
-	if v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null" {
-		return true
-	}
-	return k.Kind == yaml.ScalarNode && k.Style == 0 && charAt(lines, srcPos{v.Line, v.Column - 1}) == ':'
+	return v.Kind == yaml.ScalarNode && v.ShortTag() == "!!null"
 }
 
 // tokenAt returns the position of the first token at or after p: it skips

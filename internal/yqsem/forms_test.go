@@ -195,7 +195,8 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{".nan: 1\n", f{PlainKey: true, NonFinite: true}},
 		// The explicit key indicator ?: before a key of a block mapping on
 		// its line, and in a flow collection also on a line before (a line
-		// with a comment only is skipped). A ? in a scalar of a block, a
+		// with a comment only is skipped, and a comment after the ?, also
+		// with a key of more than 1024 characters). A ? in a scalar of a block, a
 		// block value that starts with ?, and a ? at the end of the line
 		// before a block key are not the indicator. yaml.v3 cannot parse a ?
 		// in a plain scalar of a flow collection ([a?]): TestCheckIsTheAllowList
@@ -206,6 +207,8 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"k: [?a]\n", f{Unreadable: true}},
 		{"k: {?\n  a: b}\n", f{Unreadable: true}},
 		{"k: {?\n  # c\n\n  a: b}\n", f{Unreadable: true}},
+		{"k: {? # c\n  a: b}\n", f{Unreadable: true}},
+		{"k: {? # c\n  " + strings.Repeat("a", 1025) + ": b}\n", f{Unreadable: true}},
 		{"a: x?y\n", f{}},
 		{"a: ?x\n", f{}},
 		{"a: b ?\nc: 1\n", f{}},
@@ -346,8 +349,9 @@ func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 }
 
 // The two patterns of the text of a file (textProblem) find the line of an
-// explicit key and a tab in the leading blanks of a line, after each line
-// break of YAML, and nothing else.
+// explicit key and a tab at the start of a line (in the indentation or
+// after a block indicator), after each line break of YAML, and nothing
+// else. A tab after the first character of a value is text.
 func TestTextProblem(t *testing.T) {
 	for _, tc := range []struct {
 		src  string
@@ -365,7 +369,17 @@ func TestTextProblem(t *testing.T) {
 		{"a:\n  \tb: 1\n", true},
 		{"\ta: 1\n", true},
 		{"a: [1,\n\t2]\n", true},
+		{"k:\n-\tx\n", true},
+		{"k:\n  - \tx\n", true},
+		{"k:\n  - - \tx\n", true},
+		{"k:\n  -\t- x\n", true},
+		{"? \tx\n", true},
+		{"k:\n  ? a\n  :\tx\n", true},
+		{"k: [a,\n  :\tx]\n", true},
+		{"k: [a,\n  : ?\tx]\n", true},
 		{"a: |\n  ? x\n", true},
+		{"k:\n  - x\ty\n", false},
+		{"k:\n  -x\ty\n", false},
 		{"a: ?x\n", false},
 		{"?a: 1\n", false},
 		{"a: 1 ?\n", false},
@@ -407,38 +421,24 @@ func TestCharBefore(t *testing.T) {
 	}
 }
 
-// The third case of flowValueProblem, a value directly after the colon of a
-// plain key ({a:[b]}), does not parse in yaml.v3, so FormsOf cannot reach
-// it through a file: the test calls the helper with nodes at the positions
-// of the text. A quoted key ({"a":1}, as in JSON) and a value after a blank
-// pass.
-func TestFlowValueProblemAfterTheColon(t *testing.T) {
+// charBefore with cross skips the comment of a line before (the ? of
+// {? # c, then the key on the next line). A # that does not follow a blank
+// starts no comment.
+func TestCharBeforeSkipsAComment(t *testing.T) {
 	for _, tc := range []struct {
-		src      string
-		kStyle   yaml.Style
-		kCol     int
-		vKind    yaml.Kind
-		vCol     int
-		vValue   string
-		want     bool
-		describe string
+		src  string
+		p    srcPos
+		want rune
 	}{
-		{"{a:[b]}", 0, 2, yaml.SequenceNode, 4, "", true, "a plain key, then a value directly after the colon"},
-		{"{a:b}", 0, 2, yaml.ScalarNode, 4, "b", true, "a plain key, then a scalar directly after the colon"},
-		{"{\"a\":1}", yaml.DoubleQuotedStyle, 2, yaml.ScalarNode, 6, "1", false, "a double-quoted key"},
-		{"{'a':1}", yaml.SingleQuotedStyle, 2, yaml.ScalarNode, 6, "1", false, "a single-quoted key"},
-		{"{a: [b]}", 0, 2, yaml.SequenceNode, 5, "", false, "a blank after the colon"},
-		{"{\xc3\xa9:[b]}", 0, 2, yaml.SequenceNode, 4, "", true, "the column counts characters, not bytes"},
-		{"x:", 0, 1, yaml.ScalarNode, 1, "x", false, "a value at the start of the line"},
+		{"k: {? # c\n  a: b}\n", srcPos{2, 3}, '?'},
+		{"k: {?\t# c\n  a: b}\n", srcPos{2, 3}, '?'},
+		{"k: {? # c\n  # d\n  a: b}\n", srcPos{3, 3}, '?'},
+		{"k: {x#?\n  a: b}\n", srcPos{2, 3}, '?'},
+		{"k: {x # ?\n  a: b}\n", srcPos{2, 3}, 'x'},
+		{"#?\n  a\n", srcPos{2, 3}, 0},
 	} {
-		lines := sourceLines([]byte(tc.src))
-		k := &yaml.Node{Kind: yaml.ScalarNode, Style: tc.kStyle, Tag: "!!str", Value: "a", Line: 1, Column: tc.kCol}
-		v := &yaml.Node{Kind: tc.vKind, Tag: "!!str", Value: tc.vValue, Line: 1, Column: tc.vCol}
-		if tc.vKind == yaml.SequenceNode {
-			v.Tag = "!!seq"
-		}
-		if got := flowValueProblem(lines, k, v); got != tc.want {
-			t.Errorf("%s (%q): flowValueProblem = %v, want %v", tc.describe, tc.src, got, tc.want)
+		if got := charBefore(sourceLines([]byte(tc.src)), tc.p, true); got != tc.want {
+			t.Errorf("charBefore(%q, %v) = %q, want %q", tc.src, tc.p, got, tc.want)
 		}
 	}
 }
@@ -518,7 +518,8 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"'<<': {a: 1}\n", FormMergeKey},
 		// A key that is not a scalar. An explicit key (? at the start of a
 		// line, also as the first token of a sequence item, a ? before the
-		// key on its line, or the ? in a flow collection) and a key in a
+		// key on its line, or the ? in a flow collection, also with a
+		// comment after it) and a key in a
 		// block style, which needs the explicit key, are FormUnreadable. Only
 		// the text finds the key on the line after the ?. A ? in a plain
 		// scalar of a block passes. In a flow collection, yaml.v3 and the
@@ -535,6 +536,8 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"k: {?a: b}\n", FormUnreadable},
 		{"k: [?a]\n", FormUnreadable},
 		{"k: {?\n  a: b}\n", FormUnreadable},
+		{"k: {? # c\n  a: b}\n", FormUnreadable},
+		{"k: {? # c\n  " + strings.Repeat("a", 1025) + ": b}\n", FormUnreadable},
 		{"k: [:x]\n", FormUnreadable},
 		{"k: {a: :x}\n", FormUnreadable},
 		{"a: ?x\nb: x?\nc: [\"y?\", 'z?']\n", ""},
@@ -542,12 +545,19 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"k: [y?]\n", FormUnreadable},
 		{"k: {a: b?c}\n", FormUnreadable},
 		{"k: {a?: b}\n", FormUnreadable},
-		// A tab in the leading blanks of a line, also in a flow collection
-		// and in a block scalar. A tab after a value passes.
+		// A tab at the start of a line (in the indentation or after a block
+		// indicator), also in a flow collection and in a block scalar. A tab
+		// after a value passes.
 		{"a:\n\tb: 1\n", FormUnreadable},
 		{"a: [1,\n\t2]\n", FormUnreadable},
 		{"a: |\n\tx\n", FormUnreadable},
+		{"k:\n-\tx\n", FormUnreadable},
+		{"k:\n  - \tx\n", FormUnreadable},
+		{"k:\n  - - \tx\n", FormUnreadable},
+		{"? \tx\n", FormUnreadable},
+		{"k:\n  ? a\n  :\tx\n", FormUnreadable},
 		{"a: 1\t# c\nb: \"x\ty\"\n", ""},
+		{"k:\n  - x\ty\n", ""},
 		// A plain key that YAML 1.1 or 1.2 does not read as a string.
 		{"1: a\n", FormPlainKey},
 		{"01: a\n", FormPlainKey},
@@ -653,6 +663,7 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		// the characters count, not the bytes.
 		{strings.Repeat("a", 1024) + ": 1\n", ""},
 		{strings.Repeat("a", 1025) + ": 1\n", FormUnreadable},
+		{"k: {" + strings.Repeat("a", 1025) + ": x}\n", FormUnreadable},
 		{"\"" + strings.Repeat("a", 1023) + "\": 1\n", FormUnreadable},
 		{strings.Repeat("\xc3\xa9", 1024) + ": 1\n", ""},
 		{strings.Repeat("\xc3\xa9", 1025) + ": 1\n", FormUnreadable},

@@ -123,11 +123,13 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 
 	// Is cilium deployed? Resolve spec.bootstrap through the SAME parser the
 	// apply path uses, then find the entry whose resolved dir basename is
-	// 'cilium'. A malformed entry is skipped silently, like the bash
-	// `parse_entry … 2>/dev/null || continue`. A cilium entry that fails
-	// the parse after it read its valueFiles is found all the same: a
-	// valueFiles file that the allow-list refuses, or a merge that fails.
-	// It is an unknown below, never "not in spec.bootstrap".
+	// 'cilium'. A cilium entry that fails the parse is found all the same
+	// (a valueFiles file that the allow-list refuses, a merge that fails, a
+	// field that the parse refuses): it is an unknown below, never "not in
+	// spec.bootstrap". An entry whose parse fails before it finds the folder
+	// of the entry can be the cilium entry: with no other cilium entry, the
+	// check is unknown. Another entry that fails the parse is skipped (bash:
+	// the same loop in audit::check_cilium).
 	//
 	// Before the search: a spec file that holds a form that lo does not
 	// stack (yqsem.BootstrapProblem), also a file that lo cannot read, is
@@ -140,18 +142,28 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 		return
 	}
 	var cil bootstrapEntry
-	found, parseFailed := false, false
+	found, parseFailed, unplaced := false, false, false
 	for _, entry := range resolveBootstrapEntries(specFile, kind) {
 		e, ok := a.parseBootstrapEntry(domainName, entry)
-		if e.dir == "" || filepath.Base(e.dir) != "cilium" {
+		// A parse that fails before it finds the folder of the entry (a map
+		// with more than one key, a value that is not a map) cannot tell
+		// whether the entry is cilium.
+		if e.dir == "" {
+			unplaced = unplaced || !ok
 			continue
 		}
-		if !ok && len(e.valueFiles) == 0 {
+		if filepath.Base(e.dir) != "cilium" {
 			continue
 		}
 		cil = e
 		found, parseFailed = true, !ok
 		break
+	}
+	if !found && unplaced {
+		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
+			Detail:      "Could not read the effective Cilium values: lo cannot parse an entry of spec.bootstrap in " + specFile + " (lo bootstrap refuses it), so the audit cannot tell whether it is the cilium entry.",
+			Remediation: "Fix the entries of spec.bootstrap in " + specFile + " (run 'lo bootstrap --dry-run' to see the error), then re-run 'lo audit'."})
+		return
 	}
 	if !found {
 		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "pass",

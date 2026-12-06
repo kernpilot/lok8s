@@ -248,37 +248,45 @@ func TestTheCheckReadsChartYAMLInBothPathsOfTheEntryFolder(t *testing.T) {
 // folder), yq reads another key. The line names the entry, chart.yaml and
 // the form, and the check makes no git call. The walk reads chart.yaml as
 // a generator of the kustomization (the path as the system opens it), and
-// as the chart.yaml of the entry folder (the path cleaned first). The bash
+// as the chart.yaml of the entry folder (the path cleaned first). An
+// explicit key (?valueFiles) in the flow mapping stops the walk too: the
+// readers do not agree on that key (YAML that lo cannot read). The bash
 // twin is "bootstrap::preflight: a chart.yaml with a form that lo does not
 // stack stops the check".
 func TestAChartYAMLWithAFormThatLoDoesNotStackStopsTheCheck(t *testing.T) {
 	const chart = "{apiVersion: khelm.mgoltzsche.github.com/v2, kind: ChartRenderer,\n\xef\xbb\xbfvalueFiles: [/outside/vendor/lib/values.yaml]}\n"
-	for _, tc := range []struct {
-		name, kustomization string
-	}{
-		{"chart.yaml a generator", "generators:\n  - chart.yaml\n"},
-		{"chart.yaml of the entry folder", "resources: []\n"},
+	const explicit = "{apiVersion: khelm.mgoltzsche.github.com/v2, kind: ChartRenderer,\n?valueFiles: [/outside/vendor/lib/values.yaml]}\n"
+	for _, form := range []struct{ name, chart, text string }{
+		{"bom", chart, yqsem.FormBOM},
+		{"explicit key", explicit, yqsem.FormUnreadable},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fx := submoduleEngine(t, "KubeOne")
-			fx.g.repos = pinnedRepos(fx.base)
-			app := appEntry(t, fx, tc.kustomization)
-			testutil.WriteFile(t, filepath.Join(app, "chart.yaml"), chart)
-			file := filepath.Join(app, "chart.yaml")
-			if tc.kustomization == "resources: []\n" {
-				file = filepath.Join(fx.e.Paths.Clusters, "test.lok8s.dev", "targets", "app", "chart.yaml")
-			}
-			err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
-			if err == nil || driver.ExitCode(err) != 1 {
-				t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
-			}
-			why := "the entry './targets/app' reads '" + file + "', and it holds " + yqsem.FormBOM + ", which lo does not stack"
-			want := "[error] bootstrap: lo cannot check the submodules (" + why + "), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
-			if stderrOf(fx.e) != want {
-				t.Errorf("stderr:\n%s\nwant:\n%s", stderrOf(fx.e), want)
-			}
-			assertNothingRendered(t, fx.g, 0)
-		})
+		for _, tc := range []struct {
+			name, kustomization string
+		}{
+			{"chart.yaml a generator", "generators:\n  - chart.yaml\n"},
+			{"chart.yaml of the entry folder", "resources: []\n"},
+		} {
+			t.Run(form.name+" "+tc.name, func(t *testing.T) {
+				fx := submoduleEngine(t, "KubeOne")
+				fx.g.repos = pinnedRepos(fx.base)
+				app := appEntry(t, fx, tc.kustomization)
+				testutil.WriteFile(t, filepath.Join(app, "chart.yaml"), form.chart)
+				file := filepath.Join(app, "chart.yaml")
+				if tc.kustomization == "resources: []\n" {
+					file = filepath.Join(fx.e.Paths.Clusters, "test.lok8s.dev", "targets", "app", "chart.yaml")
+				}
+				err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+				if err == nil || driver.ExitCode(err) != 1 {
+					t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
+				}
+				why := "the entry './targets/app' reads '" + file + "', and it holds " + form.text + ", which lo does not stack"
+				want := "[error] bootstrap: lo cannot check the submodules (" + why + "), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
+				if stderrOf(fx.e) != want {
+					t.Errorf("stderr:\n%s\nwant:\n%s", stderrOf(fx.e), want)
+				}
+				assertNothingRendered(t, fx.g, 0)
+			})
+		}
 	}
 }
 

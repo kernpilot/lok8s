@@ -1233,16 +1233,23 @@ chart_stamp() {
 }
 chartvals_tmp="${WORK}/chartvals.tmp"
 chartvals_sched="${WORK}/chartvals.sched"
-# The bash side: its scheduler makes its own temp files with mktemp before
-# the render (mktemp -d, mktemp -p "${TMPDIR}"). The render makes its copy
-# of the addon folder (lok8s-addon-*) and its file of the chart values
+# The bash side: its scheduler and its helpers make their own temp files
+# with mktemp before the render. The render makes its copy of the addon
+# folder (lok8s-addon-*) and its file of the chart values
 # (lok8s-chart-values-*) with mktemp, after its form checks. So for the run
 # of each side, the project .bin gets a mktemp that writes each call to a
-# log, then runs the real mktemp. A call that is not one of the render
-# makes its file in chartvals_sched instead of TMPDIR (its -p folder or the
-# folder of its template, and TMPDIR, point there). The log of the bash
-# side must hold a call (the stub ran) and no call of the render, and the
-# stamp of TMPDIR must stay the same.
+# log, then runs the real mktemp. Only the forms of the scheduler and of
+# the helpers make their file in chartvals_sched instead of TMPDIR: a call
+# with no template (mktemp, mktemp -d, mktemp -p "${TMPDIR}"), and a
+# template in TMPDIR with a name of a helper (lok8s-dryrun-, lo-yq.,
+# lo-kver.). Each other call runs as it is: a file with another name in
+# TMPDIR (mktemp -p "${TMPDIR}" probe-XXXXXXXX, also a file that the
+# render makes and removes again) changes the stamp of TMPDIR. The log of
+# the bash side must hold a call (the stub ran) and no call of the render,
+# and the stamp of TMPDIR must stay the same. A call of the render in the
+# form of the scheduler (mktemp -p "${TMPDIR}" with no template) is not
+# seen here: the unit tests stub mktemp in the render itself (_copy_spy in
+# tests/unit/bootstrap_test.bats, stagingTemp in internal/addons).
 chartvals_real_mktemp="$(type -P mktemp)"
 chartvals_pre() {
   chart_pre
@@ -1254,19 +1261,26 @@ chartvals_pre() {
   parity::stub "${PROJ}" mktemp <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "${WORK}/chartvals.mktemp"
-if [[ "\$*" == *lok8s-addon-* || "\$*" == *lok8s-chart-values-* ]]; then
-  exec "${chartvals_real_mktemp}" "\$@"
-fi
-args=()
-for a in "\$@"; do
-  if [[ "\${a}" == "${chartvals_tmp}" ]]; then
-    a="${chartvals_sched}"
-  elif [[ "\${a}" == "${chartvals_tmp}/"* ]]; then
-    a="${chartvals_sched}/\${a#"${chartvals_tmp}/"}"
-  fi
-  args+=("\${a}")
+orig=("\$@") opts=() rest=() dir=""
+while (( \$# )); do
+  case "\$1" in
+    -p) dir="\${2-}"; shift; [[ \$# == 0 ]] || shift ;;
+    -*) opts+=("\$1"); shift ;;
+    *) rest+=("\$1"); shift ;;
+  esac
 done
-TMPDIR="${chartvals_sched}" exec "${chartvals_real_mktemp}" "\${args[@]}"
+if (( \${#rest[@]} == 0 )) && [[ -z "\${dir}" || "\${dir}" == "${chartvals_tmp}" ]]; then
+  args=("\${opts[@]}")
+  [[ -z "\${dir}" ]] || args+=(-p "${chartvals_sched}")
+  TMPDIR="${chartvals_sched}" exec "${chartvals_real_mktemp}" "\${args[@]}"
+fi
+if (( \${#rest[@]} == 1 )) && [[ -z "\${dir}" ]]; then
+  case "\${rest[0]}" in
+    "${chartvals_tmp}"/lok8s-dryrun-*|"${chartvals_tmp}"/lo-yq.*|"${chartvals_tmp}"/lo-kver.*)
+      exec "${chartvals_real_mktemp}" "\${opts[@]}" "${chartvals_sched}/\${rest[0]#"${chartvals_tmp}/"}" ;;
+  esac
+fi
+exec "${chartvals_real_mktemp}" "\${orig[@]}"
 SH
   chartvals_had_tmp="${TMPDIR+1}" chartvals_saved_tmp="${TMPDIR-}"
   export TMPDIR="${chartvals_tmp}"

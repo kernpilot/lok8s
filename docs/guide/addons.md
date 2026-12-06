@@ -519,16 +519,21 @@ lo shows the first form that it finds, in the order of this table:
 These forms are `YAML that lo cannot read` too:
 
 - the character NEL (U+0085), LS (U+2028) or PS (U+2029) anywhere in the
-  file, also in a quoted scalar. YAML 1.1 ends a line there and YAML 1.2
-  does not;
+  file, also in a quoted scalar or in a comment. YAML 1.1 ends a line
+  there and YAML 1.2 does not;
 - a key twice in one mapping (`a: 1` and `a: 2`, `a:` and `"a":`). The
   readers can keep a different one of the two;
 - an explicit key: a line whose first token is `?`, also after the `- `
   of a sequence item (`? a` then `: 1`). In a flow collection, a node
-  that starts with `?` or `:`, or that comes after a `?`: `{?a: b}`,
-  `[?a]`, `[:x]`, `{a: :x}`;
-- a tab in the leading blanks of a line, also in a flow collection or a
-  block scalar;
+  that starts with `?` or `:`, or that comes after a `?` (also with a
+  comment between them): `{?a: b}`, `[?a]`, `[:x]`, `{a: :x}`,
+  `{? # c` then `a: b}`;
+- a tab at the start of a line: in the indentation, or after a block
+  indicator `-`, `?` or `:` (`-\tx`, `- \tx`, `? \tx`). A tab after the
+  first character of a value (`- x\ty`) is text;
+- a line `? x`, or a tab at the start of a line, in a block scalar
+  (`|` or `>`) or in a flow collection too. The readers agree on such a
+  line, but lo cannot tell it from the forms above, so it refuses it;
 - an alias with no anchor (`*b`), an anchor name with a dot (`&a.b`);
 - an escape other than `\\`, `\"`, `\n` and `\t` in a double-quoted
   scalar (`"\/"`, `"\'"`, `"\x41"`);

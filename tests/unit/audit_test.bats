@@ -469,6 +469,13 @@ YAML
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '{name: cilium,\n\xef\xbb\xbfvalueFiles: []}\n' CHART "${bom}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {values: {a: .inf}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${nonfinite}"
     '\xef\xbb\xbfkind: Lo\nspec: {}\n' '' '' SPEC "${bom}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {?policyAuditMode: true}}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {?valueFiles: [./vf.yaml]}\n' 'policyAuditMode: true\n' '' SPEC "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' '? policyAuditMode\n: true\n' '' VF "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '{name: cilium, ?valueFiles: [x.yaml]}\n' CHART "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {.nan: 1, .nan: 2}}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, a: *n}}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, a: "\\'\''"}}\n' '' '' SPEC "${unread}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n' 'x: 1\nz: [1, {"on": 2}]\n' '' '' ''
   )
   (( ${#rows[@]} % 5 == 0 )) || { echo "${#rows[@]} fields"; return 1; }
@@ -499,12 +506,62 @@ YAML
   assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
   assert_equal "$(_detail_of cilium-policy-enforcement)" \
     "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in ${spec_file} (lo bootstrap refuses it), so the enforcement state cannot be proven."
-  # A cilium entry that fails the parse before its valueFiles stays skipped:
-  # "not in spec.bootstrap" (the `|| continue` quirk).
+  # A cilium entry that fails the parse before its valueFiles is found all
+  # the same: unknown, never "not in spec.bootstrap".
   printf 'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./missing.yaml]}\n' | _spec d.dev
   audit::run_domain d.dev
-  assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
-  [[ "$(_detail_of cilium-policy-enforcement)" == *"not in spec.bootstrap"* ]]
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in ${spec_file} (lo bootstrap refuses it), so the enforcement state cannot be proven."
+}
+
+# An entry that the parse refuses before it finds the folder of the entry
+# (a map with more than one key, a value that is not a map, a read of yq
+# that fails) can be the cilium entry: with no other cilium entry, the check
+# is unknown, never "not in spec.bootstrap". With a cilium entry that
+# parses, the audit reads that entry. A failed entry that is not cilium is
+# skipped. The Go twin is TestCheckCiliumMalformedEntry, with the same rows
+# (a read of yq that fails is bash only).
+@test "cilium: an entry that the parse cannot place is unknown" {
+  local dom="${PATH_CLUSTERS}/d.dev" i spec_file
+  local unplaced="Could not read the effective Cilium values: lo cannot parse an entry of spec.bootstrap in %s (lo bootstrap refuses it), so the audit cannot tell whether it is the cilium entry."
+  spec_file="${dom}/cluster.lok8s.yaml"
+  mkdir -p "${PATH_LOK8S}/addons/cilium"
+  printf 'name: cilium\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium/values.yaml"
+  # Each row: the spec file, the status, the detail (empty: not checked;
+  # "not in" for the pass of no cilium entry).
+  local -a rows=(
+    'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {}\n      other: {}\n' unknown "${unplaced}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - cilium: [1]\n' unknown "${unplaced}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - a: {}\n      b: {}\n    - cilium\n' fail ''
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {wait: maybe}\n' pass 'not in'
+  )
+  for (( i = 0; i < ${#rows[@]}; i += 3 )); do
+    printf '%b' "${rows[i]}" | _spec d.dev
+    audit::run_domain d.dev
+    [[ "$(_status_of cilium-policy-enforcement)" == "${rows[i + 1]}" ]] \
+      || { echo "row $((i / 3)): $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+    case "${rows[i + 2]}" in
+      '') ;;
+      'not in') [[ "$(_detail_of cilium-policy-enforcement)" == *"not in spec.bootstrap"* ]] || { echo "row $((i / 3))"; return 1; } ;;
+      *) assert_equal "$(_detail_of cilium-policy-enforcement)" "$(printf "${rows[i + 2]}" "${spec_file}")" ;;
+    esac
+  done
+  # A read of yq in the parse that fails (here the read of the name of a map
+  # entry) leaves the entry without a folder: unknown, not "not in
+  # spec.bootstrap".
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {policyAuditMode: false}}\n' | _spec d.dev
+  yq() {
+    if [[ "$*" == *'keys | .[0]'* ]]; then
+      return 1
+    fi
+    command yq "$@"
+  }
+  audit::run_domain d.dev
+  unset -f yq
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" "$(printf "${unplaced}" "${spec_file}")"
 }
 
 @test "cilium: a listed file of chart.yaml that is not there is unknown, never a pass" {
@@ -1916,6 +1973,23 @@ YAML
   assert_equal "$(_status_of cluster-spec)" "unknown"
   assert_equal "$(_sev_of cluster-spec)" "high"
   assert_equal "$(_detail_of cluster-spec)" "${spec} holds more than one YAML document. Remove lines 5 to 6 (the '---' at line 5 and everything after it)."
+}
+
+@test "a spec file with a later document that does not parse yields one unknown and no other check" {
+  # The layout check reads lines, not YAML, so it runs before a check parses
+  # the spec: the cilium check does not read the cilium entry of the first
+  # document, and no cilium finding is made. Go twin:
+  # TestRunDomainLaterDocumentThatDoesNotParse.
+  local spec="${PATH_CLUSTERS}/bad/cluster.lok8s.yaml" id t s st d r
+  mkdir -p "${spec%/*}"
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n---\na: [\n' > "${spec}"
+  audit::run_domain bad
+  assert_equal "${#_AUDIT_FINDINGS[@]}" 1
+  assert_equal "$(_status_of cluster-spec)" "unknown"
+  assert_equal "$(_sev_of cluster-spec)" "high"
+  assert_equal "$(_detail_of cluster-spec)" "${spec} holds more than one YAML document. Remove lines 5 to 6 (the '---' at line 5 and everything after it)."
+  IFS=$'\t' read -r id t s st d r <<< "${_AUDIT_FINDINGS[0]}"
+  assert_equal "${r}" "Keep one YAML document in the spec file, then audit again."
 }
 
 @test "a high/critical unknown caps the grade — couldn't-check is not a perfect score" {
