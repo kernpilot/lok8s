@@ -1386,6 +1386,12 @@ var alloyRedactCases = []struct {
 	// The escapes \t, \n and \r go on the URL like other characters: in
 	// the tail of an authority, of an authority in brackets, after the
 	// digits of a port, and in the path after a port.
+	{"a cut password of letters and then a tab", "FailedMount",
+		"mount failed: dsn=postgres://user:abc\tShort7 x",
+		"mount failed: dsn=postgres://<redacted> x", "Short7"},
+	{"a cut password in brackets and then a tab", "FailedMount",
+		"mount failed: dsn=postgres://[user:abc\tShort7] x",
+		"mount failed: dsn=postgres://<redacted> x", "Short7"},
 	{"a cut password of letters and then a newline", "FailedMount",
 		"mount failed: dsn=postgres://user:abc\nShort7 x",
 		"mount failed: dsn=postgres://<redacted> x", "Short7"},
@@ -1456,14 +1462,22 @@ var alloyRedactCases = []struct {
 	// The escape \" of the quote after the port ends the authority.
 	{"a URL with a port and no path, in quotes", "FailedMount",
 		`Get "https://api.example:6443": dial tcp: lookup api.example: no such host`, "", ""},
-	// A "//" inside a path is no authority: a letter, a digit, "/", ".",
-	// "_", "~" or "-" before it. The path stays.
-	{"a URL with no port and a // after a letter in its path", "FailedMount",
-		`Get "https://api.example/a//v:1/detail": EOF`, "", ""},
-	{"a URL with no port and a // after a slash in its path", "FailedMount",
-		`Get "https://api.example/a///v:1/detail": EOF`, "", ""},
-	{"a URL with no port and a // after other path characters", "FailedMount",
-		`Get "https://api.example/a.//v:1/b_//w:2/c~//x:3/d-//y:4/e9//z:5/detail": EOF`, "", ""},
+	// Each "//" counts as the start of an authority, also a "//" after a
+	// letter, a digit, a slash or another path character: a cut password
+	// of digits can follow any of them.
+	{"a cut password of digits after a // that follows a letter", "FailedMount",
+		"mount failed: dsn=x//user:123/Short7",
+		"mount failed: dsn=x//user:123<redacted>", "Short7"},
+	{"a cut password of digits after three slashes", "FailedMount",
+		"mount failed: dsn=postgres:///user:123/Short7",
+		"mount failed: dsn=postgres:///user:123<redacted>", "Short7"},
+	{"a cut password of digits after a // that follows other path characters", "FailedMount",
+		"mount failed: a.//u:1/Short7 b9//u:2/Short7 c_//u:3/Short7 d~//u:4/Short7 e-//u:5/Short7 x",
+		"mount failed: a.//u:1<redacted> b9//u:2<redacted> c_//u:3<redacted> d~//u:4<redacted> e-//u:5<redacted> x", "Short7"},
+	// The cost: the rest of a path with a "//" and then host:port in it goes.
+	{"a URL with no port and a // and host:port in its path (the cost)", "FailedMount",
+		`Get "https://api.example/a//v:1/detail": EOF`,
+		`Get "https://api.example/a//v:1<redacted>": EOF`, "detail"},
 	// A single quote does not end the URL: the text after it up to the
 	// next space goes with the path (the cost).
 	{"a URL with a port in single quotes (the cost)", "FailedMount",
@@ -1910,18 +1924,40 @@ func TestAlloyEventsRedact(t *testing.T) {
 	// replace stages). A message whose newlines have no escape gives away
 	// no value either.
 	t.Run("the drop holds at another end of the line", func(t *testing.T) {
+		// A key word split by a newline with no escape (pass, a newline,
+		// word) is a named residual: the writer escapes each newline, so
+		// its lines never hold one. These cases keep the check of the leak.
+		rawNewlineResidual := map[string]bool{
+			"a newline in the word password, and a colon":             false,
+			"sig, a newline and the next field (the cost of the key)": false,
+		}
 		for _, l := range lines {
 			for _, end := range []string{" ", "\n"} {
 				if got := redactEventLine(stages, noMutant, l.line+end); got != l.want+end {
 					t.Errorf("%s, the line ends with %q:\n got: %q\nwant: %q", l.name, end, got, l.want+end)
 				}
 			}
-			if l.leak == "" {
+			// A newline with no escape counts like its escape \n: the line
+			// gets the same message, with each newline of it raw. A tail
+			// that takes more text after a raw newline fails here too.
+			v := strings.ReplaceAll(l.line, `\n`, "\n")
+			if v == l.line {
 				continue
 			}
-			v := strings.ReplaceAll(l.line, `\n`, "\n")
-			if got := redactEventLine(stages, noMutant, v); strings.Contains(got, l.leak) {
+			got := redactEventLine(stages, noMutant, v)
+			want := strings.ReplaceAll(l.want, `\n`, "\n")
+			if _, ok := rawNewlineResidual[l.name]; ok {
+				rawNewlineResidual[l.name] = true
+			} else if got != want {
+				t.Errorf("%s, the newlines have no escape:\n got: %q\nwant: %q", l.name, got, want)
+			}
+			if l.leak != "" && strings.Contains(got, l.leak) {
 				t.Errorf("%s: %q reaches Loki when the newlines have no escape: %q", l.name, l.leak, got)
+			}
+		}
+		for name, seen := range rawNewlineResidual {
+			if !seen {
+				t.Errorf("the residual %q names no case with a newline", name)
 			}
 		}
 	})

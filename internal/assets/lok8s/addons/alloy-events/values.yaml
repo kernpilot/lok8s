@@ -453,21 +453,22 @@ alloy:
         // The path, the query and the fragment of a URL whose authority is
         // host:port (one ":" and then digits only, or nothing), up to a
         // space, a double quote or a backslash that is not the escape \t, \n
-        // or \r (a newline with no escape does not end it either). The "//"
-        // of the authority comes after a character that is not a letter, a
-        // digit, "/", ".", "_", "~", "%" or "-" (the ":" of a scheme, a
-        // space, a quote, "="), or after an escape \t, \n or \r: a "//"
-        // inside a path (/a//v:1/detail) is no authority, and its path stays.
-        // The stage cannot tell host:port from a cut user:password with a
-        // password of digits that goes on with a "/", "?", "#", one of those
-        // escapes or a newline (//user:123/Pass): the part after the digits
-        // goes. The host and the port stay. The cost: the path of each URL
-        // with a port goes too (https://api.example:6443/healthz keeps
-        // https://api.example:6443), and so does the text after a URL with a
-        // port up to the next space over an escape \t, \n or \r, over a
-        // newline, or over a single quote.
+        // or \r (a newline with no escape does not end it either). Each "//"
+        // counts as the start of an authority, also a "//" inside a path or
+        // after a letter: a cut password can follow any of them
+        // (dsn=x//user:123/Pass, postgres:///user:123/Pass). The cost: the
+        // rest of a path with a "//" and then host:port in it goes
+        // (/a//v:1/detail keeps /a//v:1). The stage cannot tell host:port
+        // from a cut user:password with a password of digits that goes on
+        // with a "/", "?", "#", one of those escapes or a newline
+        // (//user:123/Pass): the part after the digits goes. The host and the
+        // port stay. The cost: the path of each URL with a port goes too
+        // (https://api.example:6443/healthz keeps https://api.example:6443),
+        // and so does the text after a URL with a port up to the next space
+        // over an escape \t, \n or \r, over a newline, or over a single
+        // quote.
         stage.replace {
-          expression = `(?:[^/A-Za-z0-9._~%-]|\\[tnr])//[^/?#\s"@\\\[:]*:[0-9]*((?:[/?#\n]|\\[tnr])(?:[^\s"\\]|\n|\\[tnr])*)`
+          expression = `//[^/?#\s"@\\\[:]*:[0-9]*((?:[/?#\n]|\\[tnr])(?:[^\s"\\]|\n|\\[tnr])*)`
           replace    = "<redacted>"
         }
         stage.match {
