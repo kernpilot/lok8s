@@ -1044,8 +1044,11 @@ addons::_own_value_files() {
 #     a double-quoted scalar with an escape other than \\, \", \n and \t
 #     (_ADDONS_DQ_ESCAPES; also a backslash at the end of a line), two
 #     scalar keys of the same text in one mapping, in a flow collection a
-#     plain scalar that ends with a colon, in a flow mapping a null value
-#     or a value that starts directly after the colon of a plain key, an
+#     plain scalar that ends with a colon or that holds a ? (yaml.v3 and
+#     the yaml.v2 of Helm end a plain scalar at a ? in a flow collection
+#     and cannot read the file; the pinned yq reads [a?]), in a flow
+#     mapping a null value or a value that starts directly after the
+#     colon of a plain key, an
 #     anchor or alias name with a character other than a letter, a digit, _
 #     or - (yaml.v3 cannot read &a.b, and the pinned yq can), a key whose
 #     colon is more than 1024 characters after its start (yaml.v3 cannot
@@ -1081,8 +1084,8 @@ addons::_own_value_files() {
 # value, also inside a key, and it does not follow an alias. Of the entries
 # of a mapping whose keys have the same text, it walks the last one only: a
 # key twice is "YAML that lo cannot read", which comes before each other
-# form of the walk, so the Go twin, which walks each entry, gives the same
-# text. The key forms look at each key of each mapping that the walk
+# form of the walk. The Go twin walks the last entry of each key text too.
+# The key forms look at each key of each mapping that the walk
 # reaches (yq's `keys`). With root (a yq path such as .spec.bootstrap), the
 # forms of the bytes and the text, a file that yq cannot read, each form of
 # "YAML that lo cannot read", an anchor or alias, and more than one
@@ -1141,7 +1144,7 @@ addons::_form_problem() {
       != ([keys[] | select(kind == "scalar") | (. | tostring)] | unique | length))] | length),
     ([select(kind != "map" and tag != "!!null")] | length),
     ([ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
-      | select(kind == "scalar" and style == "" and (. | tostring | test(":$")))] | length),
+      | select(kind == "scalar" and style == "" and (. | tostring | test(":$|[?]")))] | length),
     ([ALL | ... | select(kind == "map" and style == "flow") | .[] | select(kind == "scalar" and tag == "!!null")] | length),
     ([ALL | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
     ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](?i:inf|nan)$")))] | length),

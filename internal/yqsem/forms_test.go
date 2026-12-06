@@ -163,15 +163,14 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"\"<<\": {a: 1}\n", f{MergeKey: true}},
 		{"'<<': {a: 1}\n", f{MergeKey: true}},
 		// A key in a block style (after the explicit key indicator ?), a
-		// plain key that is not a string. The empty key of `? ` starts on the
-		// line of its colon: FormsOf does not find the ?, and Check finds the
-		// line (ExplicitKeyLinePattern).
+		// plain key that is not a string. yaml.v3 puts the empty key of `? `
+		// after the ? on its line, so FormsOf finds that explicit key too.
 		{"? |\n  k\n: v\n", f{KeyStyle: true, Unreadable: true}},
 		{"? >\n  k\n: v\n", f{KeyStyle: true, Unreadable: true}},
 		{"1: a\n", f{PlainKey: true}},
 		{"on: a\n", f{PlainKey: true}},
 		{"\"on\": a\n", f{}},
-		{"? \n: a\n", f{PlainKey: true}},
+		{"? \n: a\n", f{PlainKey: true, Unreadable: true}},
 		{"a:\n  2001-12-14: x\n", f{PlainKey: true}},
 		{"x: [{yes: 1}]\n", f{PlainKey: true}},
 		{"1.2.3: a\n", f{}},
@@ -196,16 +195,18 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{".nan: 1\n", f{PlainKey: true, NonFinite: true}},
 		// The explicit key indicator ?: before a key of a block mapping on
 		// its line, and in a flow collection also on a line before (a line
-		// with a comment only is skipped). A ? in a scalar, a block value
-		// that starts with ?, and a ? at the end of the line before a block
-		// key are not the indicator.
+		// with a comment only is skipped). A ? in a scalar of a block, a
+		// block value that starts with ?, and a ? at the end of the line
+		// before a block key are not the indicator. yaml.v3 cannot parse a ?
+		// in a plain scalar of a flow collection ([a?]): TestCheckIsTheAllowList
+		// holds those rows.
 		{"? a\n: 1\n", f{Unreadable: true}},
 		{"- ? a\n  : 1\n", f{Unreadable: true}},
 		{"k: {?a: b}\n", f{Unreadable: true}},
 		{"k: [?a]\n", f{Unreadable: true}},
 		{"k: {?\n  a: b}\n", f{Unreadable: true}},
 		{"k: {?\n  # c\n\n  a: b}\n", f{Unreadable: true}},
-		{"k: [a?, b]\n", f{}},
+		{"a: x?y\n", f{}},
 		{"a: ?x\n", f{}},
 		{"a: b ?\nc: 1\n", f{}},
 		// Nothing.
@@ -520,7 +521,9 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		// key on its line, or the ? in a flow collection) and a key in a
 		// block style, which needs the explicit key, are FormUnreadable. Only
 		// the text finds the key on the line after the ?. A ? in a plain
-		// scalar passes.
+		// scalar of a block passes. In a flow collection, yaml.v3 and the
+		// yaml.v2 of Helm end a plain scalar at a ? and cannot read the file,
+		// and the pinned yq reads it: FormUnreadable. A quoted ? passes.
 		{"[a]: 1\n", FormComplexKey},
 		{"k: {[a]: 1}\n", FormComplexKey},
 		{"? [a]\n: 1\n", FormUnreadable},
@@ -534,7 +537,11 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"k: {?\n  a: b}\n", FormUnreadable},
 		{"k: [:x]\n", FormUnreadable},
 		{"k: {a: :x}\n", FormUnreadable},
-		{"a: ?x\nb: x?\nc: [y?]\n", ""},
+		{"a: ?x\nb: x?\nc: [\"y?\", 'z?']\n", ""},
+		{"k: [a?, b]\n", FormUnreadable},
+		{"k: [y?]\n", FormUnreadable},
+		{"k: {a: b?c}\n", FormUnreadable},
+		{"k: {a?: b}\n", FormUnreadable},
 		// A tab in the leading blanks of a line, also in a flow collection
 		// and in a block scalar. A tab after a value passes.
 		{"a:\n\tb: 1\n", FormUnreadable},

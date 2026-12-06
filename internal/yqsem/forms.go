@@ -620,8 +620,10 @@ func charBefore(lines [][]rune, p srcPos, cross bool) rune {
 	return 0
 }
 
-// colonEnd reports a plain scalar that ends with a colon (bash: test(":$")
-// in addons::_form_problem). In a flow collection, a colon before ",",
+// colonEnd reports a plain scalar that ends with a colon (bash: the ":$" of
+// test(":$|[?]") in addons::_form_problem). The "[?]" of that test needs no
+// Go twin: yaml.v3 ends a plain scalar at a ? in a flow collection, so
+// ParseDocs cannot read such a file. In a flow collection, a colon before ",",
 // "]", "}", "[" or "{" ends a plain scalar for the pinned yq, and yaml.v3
 // and the yaml.v2 of Helm keep it in the scalar.
 func colonEnd(n *yaml.Node) bool {

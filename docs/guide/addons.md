@@ -533,14 +533,16 @@ These forms are `YAML that lo cannot read` too:
 - an escape other than `\\`, `\"`, `\n` and `\t` in a double-quoted
   scalar (`"\/"`, `"\'"`, `"\x41"`);
 - in a flow collection, a plain scalar that ends with a colon (`{a:}`,
-  `[a:]`), a null value in a flow mapping (`{a: }`, `{a: ~}`), and a
-  value directly after the colon of a plain key (`{a:[b]}`);
+  `[a:]`) or that holds a `?` (`[a?]`, `{a: b?c}`), a null value in a flow
+  mapping (`{a: }`, `{a: ~}`), and a value directly after the colon of a
+  plain key (`{a:[b]}`). yaml.v3 and the yaml.v2 of Helm end a plain
+  scalar at a `?` in a flow collection and cannot read the file;
 - a key of a block mapping whose colon is more than 1024 characters after
   the start of the key.
 
 A plain key that is only text, such as `a_b:`, `1.2.3:` or
 `10.0.0.0/8:`, is a string for each reader, and lo accepts it. A `?` in a
-plain scalar, such as `a: ?x` or `[y?]`, is text too.
+plain scalar of a block, such as `a: ?x` or `b: x?`, is text too.
 
 When lo does not merge (the addon has no file of step 2 to 4 and the
 entry has no inline overrides), khelm renders `chart.yaml` in place and
