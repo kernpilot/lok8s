@@ -381,30 +381,6 @@ alloy:
           expression = `//([^/?#\s"]*)@`
           replace    = "<redacted>"
         }
-        // An authority with a ":" that is not host:port: user:password
-        // with no "@" (the message cuts the URL). All of the authority goes.
-        // Only two forms stay: a host with no ":" and then ":" and digits up
-        // to the end of the authority (db.example:5432), and an IPv6
-        // address in brackets, alone or with ":" and digits after it
-        // ([fd00::1]:6443). The content of the brackets counts as an IPv6
-        // address only when it has hex digits, ":" and "." only, at least
-        // two ":" and no run of five or more hex digits. So user:7pass,
-        // user:!pass, a user that starts with a bracket ([user:pass), a
-        // bracket with no end ([dead:beef), a bracket with one ":"
-        // ([dead:beef], user "[dead" and password "beef]") and [a] go. The
-        // cost: a scoped address ([fe80::1%eth0]:443) goes too. A bracket
-        // of hex groups with two or more ":" stays, also when it is not a
-        // valid IPv6 address ([dead:beef:1]). A password of digits only stays, as it
-        // looks like a port (user:12345). The end of the authority is "/",
-        // "?", "#", a space, a quote, a backslash (the escape \" of a quote
-        // or \t, \n or \r: the stage of the escapes drops each other
-        // backslash) or the end of the line. (An encoded ":" or "@" is "%"
-        // and two hex digits: the stage of the escapes drops all of such a
-        // message.)
-        stage.replace {
-          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*(?:[^0-9A-Fa-f:.\]/?#\s"@\\]|\](?:[^:/?#\s"@\\]|:[0-9]*[^0-9/?#\s"@\\]))[^/?#\s"@\\]*)|(\[[0-9A-Fa-f:.]*)(?:[/?#\s"\\]|\z)|(\[(?:[0-9A-Fa-f.]*(?::[0-9A-Fa-f.]*)?|[0-9A-Fa-f:.]*[0-9A-Fa-f]{5}[0-9A-Fa-f:.]*)\][^/?#\s"@\\]*))`
-          replace    = "<redacted>"
-        }
         // A run of 32 or more base64 or hex characters after the word key,
         // token, secret, password, passwd, credential or signature.
         stage.replace {
@@ -420,15 +396,39 @@ alloy:
         // the label token_free the value "msg" only when each run of the
         // message has fewer than 20 characters, or has no digit, or has no
         // letter, or is a digest. Then the stage.match drops each other
-        // message. The stages that change a value come before this one, so
-        // their "<redacted>" stays in place of a JSON Web Token or of a
-        // long value after a key word. A run also counts the letter after a
+        // message. The JSON Web Token, the user info and the long value
+        // after a key word are replaced before this decision, so their
+        // "<redacted>" stays in place of the token. The authority stage
+        // comes after it (below). A run also counts the letter after a
         // backslash (the n of \n).
         stage.regex {
           expression = `(?s)\A.*?\b(?P<token_free>msg)="[^A-Za-z0-9+/_=]*(?:(?:[A-Za-z0-9+/_=]{1,19}|[A-Za-z+/_=]+|[0-9+/_=]+|sha256:[0-9a-f]{64})(?:[^A-Za-z0-9+/_=]+|\z))*\z`
         }
         stage.labels {
           values = { "token_free" = "" }
+        }
+        // An authority with a ":" that is not host:port, and each authority
+        // that starts with "[". All of the authority goes: user:password
+        // with no "@" (the message cuts the URL). Only one form with a ":"
+        // stays: a host with no ":" and then ":" and digits up to the end
+        // of the authority (db.example:5432). An authority in brackets goes
+        // whole, with its port, because the stage cannot tell an IPv6
+        // address from a cut user:password ([dead::beef] can be the user
+        // "[dead" and the password ":beef]"). The cost: each IPv6 address
+        // in a URL ([fd00::1]:6443, [::1], a scoped [fe80::1%eth0]) goes
+        // too. A password of digits only stays, as it looks like a port
+        // (user:12345). The end of the authority is "/", "?", "#", a space,
+        // a quote, a backslash (the escape \" of a quote or \t, \n or \r:
+        // the stage of the escapes drops each other backslash) or the end
+        // of the line. (An encoded ":" or "@" is "%" and two hex digits:
+        // the stage of the escapes drops all of such a message.) This stage
+        // comes after the long-token decision (the stage.regex and the
+        // stage.labels above it), so a long token in an authority still
+        // drops all of the message: the "<redacted>" of this stage cannot
+        // hide that token from the decision.
+        stage.replace {
+          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*)|(\[[^/?#\s"@\\]*))`
+          replace    = "<redacted>"
         }
         stage.match {
           selector = "{job=~\".+\", token_free!=\"msg\"}"

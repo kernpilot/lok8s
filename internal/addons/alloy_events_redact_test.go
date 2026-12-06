@@ -730,6 +730,14 @@ func eventLine(kind, typ, reason, msg string) string {
 		"sourcecomponent=kubelet sourcehost=node-1 reason=" + reason + " type=" + typ + " count=1 msg=" + strconv.Quote(msg)
 }
 
+// resizerLine is the line of a VolumeResizeFailed Event of a claim from the
+// CSI external-resizer of the driver topolvm.io, with the message msg.
+func resizerLine(msg string) string {
+	const c = `"external-resizer topolvm.io"`
+	return "name=data-web-0 kind=PersistentVolumeClaim objectAPIversion=v1 objectRV=100 eventRV=200 reportingcontroller=" + c +
+		" sourcecomponent=" + c + " reason=VolumeResizeFailed type=Warning count=1 msg=" + strconv.Quote(msg)
+}
+
 // eventLogLine is the line of a Warning Event of a Pod.
 func eventLogLine(reason, msg string) string {
 	return eventLine("Pod", "Warning", reason, msg)
@@ -1277,8 +1285,9 @@ var alloyRedactCases = []struct {
 	{"an IPv6 address and then a letter", "FailedMount",
 		"Error: dial https://[fd00::1]Hex97:1/healthz: refused",
 		"Error: dial https://<redacted>/healthz: refused", "Hex97"},
-	// The content of a bracket is an IPv6 address only with hex digits, ":"
-	// and "." only, at least two ":" and no run of five or more hex digits.
+	// Each authority that starts with "[" goes whole, with its port: the
+	// stage cannot tell an IPv6 address from a cut user:password in
+	// brackets.
 	{"a bracket with one colon", "FailedMount",
 		"Error: dial postgres://[dead:beef]",
 		"Error: dial postgres://<redacted>", "beef"},
@@ -1291,9 +1300,49 @@ var alloyRedactCases = []struct {
 	{"a bracket with a run of nine hex digits", "FailedMount",
 		"Error: dial postgres://[deadbeef1:1:1]",
 		"Error: dial postgres://<redacted>", "deadbeef1"},
+	{"a bracket with a run of five hex digits", "FailedMount",
+		"Error: dial postgres://[abcde:1:1]",
+		"Error: dial postgres://<redacted>", "abcde"},
+	{"a valid IPv6 shape that is a cut user:password", "FailedMount",
+		"Error: dial postgres://[dead::beef]",
+		"Error: dial postgres://<redacted>", "beef"},
+	{"a bracket of hex groups with two colons", "FailedMount",
+		"Error: dial postgres://[dead:beef:1]",
+		"Error: dial postgres://<redacted>", "beef"},
+	{"a scoped IPv6 address with a zone of one hex letter", "FailedMount",
+		"Error: dial postgres://[fe80::1%a]",
+		"Error: dial postgres://<redacted>", "%a"},
+	// The cost: each IPv6 address in a URL goes too.
 	{"a scoped IPv6 address with a port (the cost)", "FailedMount",
 		`Get "https://[fe80::1%eth0]:443/healthz": context deadline exceeded`,
 		`Get "https://<redacted>/healthz": context deadline exceeded`, ""},
+	{"an IPv6 URL with a port (the cost)", "FailedMount",
+		`Get "https://[fd00::1]:6443/healthz": context deadline exceeded`,
+		`Get "https://<redacted>/healthz": context deadline exceeded`, "fd00"},
+	{"an IPv6 URL with no port (the cost)", "FailedMount",
+		`Get "https://[fd00::1]/healthz": context deadline exceeded`,
+		`Get "https://<redacted>/healthz": context deadline exceeded`, "fd00"},
+	{"an IPv6 loopback URL with a port (the cost)", "FailedMount",
+		"Error: dial postgres://[::1]:5432/app: connection refused",
+		"Error: dial postgres://<redacted>/app: connection refused", "[::1]"},
+	{"an IPv6 URL with no port at the end of the message (the cost)", "FailedMount",
+		"Error: dial postgres://[2001:db8::1]",
+		"Error: dial postgres://<redacted>", "2001"},
+	{"an IPv4-mapped IPv6 URL with a port (the cost)", "FailedMount",
+		`Get "https://[::ffff:192.0.2.1]:443/healthz": context deadline exceeded`,
+		`Get "https://<redacted>/healthz": context deadline exceeded`, "ffff"},
+	{"an IPv6 URL with a port and no path, in quotes (the cost)", "FailedMount",
+		`Get "https://[fd00::1]:6443": context deadline exceeded`,
+		`Get "https://<redacted>": context deadline exceeded`, "fd00"},
+	// A long token in an authority drops all of the message: the authority
+	// stage runs after the decision, so its "<redacted>" cannot hide the
+	// token, and the short value after the URL goes with it.
+	{"a long token in brackets and a short value after the URL", "FailedMount",
+		"mount failed: dsn=postgres://[1234567890abcdef12345:1:1] pin=Short7",
+		tokenMark, "Short7"},
+	{"a cut user:password with a long password and a short value after it", "FailedMount",
+		"mount failed: dsn=postgres://user:Abcdef0123456789Ghijk pin=Short7",
+		tokenMark, "Short7"},
 	{"a long key after a key word", "FailedMount",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 was rejected",
 		"Error: signing key <redacted> was rejected", "RunKey16"},
@@ -1321,25 +1370,9 @@ var alloyRedactCases = []struct {
 		`Get "https://api.example:6443/healthz": dial tcp: lookup api.example: no such host`, "", ""},
 	{"a URL with no scheme and a port", "FailedMount",
 		"Error: dial //registry.example:5000/v2/: i/o timeout", "", ""},
-	{"an IPv6 URL with a port", "FailedMount",
-		`Get "https://[fd00::1]:6443/healthz": context deadline exceeded`, "", ""},
-	{"an IPv6 URL with no port", "FailedMount",
-		`Get "https://[fd00::1]/healthz": context deadline exceeded`, "", ""},
-	{"an IPv6 loopback URL with a port", "FailedMount",
-		"Error: dial postgres://[::1]:5432/app: connection refused", "", ""},
-	{"an IPv6 URL with no port at the end of the message", "FailedMount",
-		"Error: dial postgres://[2001:db8::1]", "", ""},
-	{"an IPv4-mapped IPv6 URL with a port", "FailedMount",
-		`Get "https://[::ffff:192.0.2.1]:443/healthz": context deadline exceeded`, "", ""},
-	// Hex groups with two ":" stay, also when they are not a valid IPv6
-	// address (the residual).
-	{"a bracket of hex groups with two colons (the residual)", "FailedMount",
-		"Error: dial postgres://[dead:beef:1]", "", ""},
 	// The escape \" of the quote after the port ends the authority.
 	{"a URL with a port and no path, in quotes", "FailedMount",
 		`Get "https://api.example:6443": dial tcp: lookup api.example: no such host`, "", ""},
-	{"an IPv6 URL with a port and no path, in quotes", "FailedMount",
-		`Get "https://[fd00::1]:6443": context deadline exceeded`, "", ""},
 	{"a message of three lines with no key word", "FailedKillPod",
 		"Back-off restarting failed container app in pod web-0\nexit code 1\nlast state: Terminated", "", ""},
 	// The escapes \n of the lines of the output stand between two letters:
@@ -1483,6 +1516,15 @@ type redactLine struct{ name, line, want, leak string }
 // message then drops all of the line after the first msg=". The line is not
 // the line of a probe Event, so it gets the mark of the gate.
 var alloyLineCases = []redactLine{
+	// The CSI external-resizer reports VolumeResizeFailed on a claim with
+	// the core/v1 recorder and the component "external-resizer <driver>"
+	// (a space, so Alloy writes the value in quotes), and no host. That line
+	// is not of the writer's form, so the gate drops its message: the named
+	// cost. The counters decode the fields with stage.logfmt, so they still
+	// count the reason.
+	{"VolumeResizeFailed of the CSI external-resizer (the named cost)",
+		resizerLine(`resize volume "pvc-1" by resizer "topolvm.io" failed: rpc error: code = Internal desc = no space`),
+		resizerLine(allowMark), "no space"},
 	{"a probe reason, the type and a message of its own",
 		eventLine("Pod", "Warning", `Unhealthy type=Warning msg="x"`, probeMsg),
 		`name=web-0 kind=Pod objectAPIversion=v1 objectRV=100 eventRV=200 reportingcontroller=kubelet sourcecomponent=kubelet sourcehost=node-1 reason=Unhealthy type=Warning msg="` + allowMark + `"`,
@@ -1879,8 +1921,7 @@ var alloyEventsStages = []string{
 	"stage.match " + alloyGate, "  stage.replace " + allowMark,
 	// Layer 2: the key words, the keys with a word of a credential, the
 	// characters that are not ASCII, the escapes and encodings, the JSON
-	// Web Token, the user info, the authority and the long value after a
-	// key word.
+	// Web Token, the user info and the long value after a key word.
 	"stage.replace " + credentialMark,
 	"stage.replace " + credentialMark,
 	"stage.replace " + escapeMark,
@@ -1888,10 +1929,12 @@ var alloyEventsStages = []string{
 	"stage.replace <redacted>",
 	"stage.replace <redacted>",
 	"stage.replace <redacted>",
-	"stage.replace <redacted>",
-	// The long tokens.
+	// The long tokens: the decision, then the authority (after the
+	// decision, so its "<redacted>" cannot hide a long token), then the
+	// drop.
 	"stage.regex",
 	"stage.labels",
+	"stage.replace <redacted>",
 	"stage.match " + alloyTokenGate, "  stage.replace " + tokenMark,
 	// The type other, and the labels that go to Loki.
 	"stage.match " + alloyTypeBound, "  stage.static_labels",
