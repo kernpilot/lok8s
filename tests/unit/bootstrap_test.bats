@@ -10442,6 +10442,15 @@ _yq_cut() {
   out="$(yq -r "(.a), ${_ADDONS_END_EXPR}" <<<'a: 1')"
   run addons::_read_end out
   assert_failure
+  # With no end line, a JSON read ends with the empty JSON string, and an
+  # output can be empty: each one fails too.
+  out="$(yq -o=json -I=0 "(.a), ${_ADDONS_END_EXPR}" <<<'a: 1')"
+  [[ "${out}" == $'1\n""' ]] || { echo "json out '${out}'"; return 1; }
+  run addons::_read_end out json
+  assert_failure
+  out=''
+  run addons::_read_end out
+  assert_failure
   od() { printf ' 0a 1b\n'; }
   source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   unset -f od
