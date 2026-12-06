@@ -172,6 +172,67 @@ func TestAssetsEjectDiffUpdateRoundTrip(t *testing.T) {
 	}
 }
 
+// A cluster spec that lo cannot read stops `assets eject` and `--check`
+// before any write, with one line that names the file. On main each of
+// these specs was skipped with no message, or read as kind lo (the spec
+// that does not parse: its lo cluster templates went into the set, and
+// its addons did not), and eject wrote the set without an error.
+func TestAssetsEjectRefusesSpecsThatLoCannotRead(t *testing.T) {
+	good := "kind: Lo\nspec:\n  bootstrap:\n    - cilium\n"
+	for _, tc := range []struct {
+		name, spec, want string
+	}{
+		{"does not parse", "kind: KubeOne\nmetadata: { name: bad\nspec: {}\n",
+			"[error] assets: cluster spec holds YAML that lo cannot read: %s\n"},
+		{"malformed kind", "kind: ../../evil\n",
+			"[error] assets: cluster spec declares a malformed kind: %s\n"},
+		{"second document", "kind: Lo\n---\nkind: KubeOne\n",
+			"[error] %s holds more than one YAML document. Remove lines 2 to 3 (the '---' at line 2 and everything after it).\n"},
+		{"spec.bootstrap that lo cannot read", "kind: KubeOne\nspec:\n  bootstrap:\n    - cilium: { x: .nan }\n",
+			"[error] assets: failed to read spec.bootstrap of %s\n"},
+		{"entry that does not parse", "kind: Lo\nspec:\n  bootstrap:\n    - cilium: { wait: maybe }\n",
+			"[error] assets: cannot parse the bootstrap entry 'cilium' of %s\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quietAssets(t)
+			p := synthProject(t)
+			testutil.WriteFile(t, filepath.Join(p.Clusters, "a.dev", "cluster.lok8s.yaml"), good)
+			bad := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+			testutil.WriteFile(t, bad, tc.spec)
+			want := fmt.Sprintf(tc.want, bad)
+			for _, args := range [][]string{{"assets", "eject", "--check"}, {"assets", "eject"}} {
+				stdout, stderr, err := runLo(t, NewRoot(p), args...)
+				if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+					!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 1 {
+					t.Errorf("%v: err=%v\nstdout=%q\nstderr=%q\nwant one error line %q", args, err, stdout, stderr, want)
+				}
+			}
+			for _, d := range []string{"addons", "drivers"} {
+				if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
+					t.Errorf("a refused eject wrote %s into the project", d)
+				}
+			}
+		})
+	}
+}
+
+// Every spec is checked before the refusal, so the error names each bad
+// spec, not only the first one.
+func TestAssetsEjectNamesEveryBadSpec(t *testing.T) {
+	quietAssets(t)
+	p := synthProject(t)
+	b := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+	c := filepath.Join(p.Clusters, "c.dev", "cluster.lok8s.yaml")
+	testutil.WriteFile(t, b, "kind: KubeOne\nmetadata: { name: bad\n")
+	testutil.WriteFile(t, c, "kind: ../../evil\n")
+	_, stderr, err := runLo(t, NewRoot(p), "assets", "eject", "--check")
+	want := "[error] assets: cluster spec holds YAML that lo cannot read: " + b + "\n" +
+		"[error] assets: cluster spec declares a malformed kind: " + c + "\n"
+	if !errors.Is(err, ErrHandled) || !strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 2 {
+		t.Errorf("err=%v\nstderr=%q\nwant the two error lines %q", err, stderr, want)
+	}
+}
+
 // The --no-eject flag on a flag-parsing command: the addon is served from
 // the binary, the project stays untouched.
 func TestNoEjectFlag(t *testing.T) {

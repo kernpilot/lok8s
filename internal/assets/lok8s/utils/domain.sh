@@ -146,6 +146,17 @@ domain::spec_driver() {
   echo "${kind}"
 }
 
+# domain::spec_parses <spec_file>
+#
+# Returns 0 when yq parses every document of the file, and 1 for a file that
+# yq cannot read or parse. Prints nothing (Go twin: domain.ParseSpec).
+# domain::spec_driver gives no kind for a file that does not parse (rc 1, or
+# the fallback), so a caller that must not act on the fallback runs this
+# check first.
+domain::spec_parses() {
+  yq ea 'true' "${1}" >/dev/null 2>&1
+}
+
 # domain::spec_layout <spec_file> — the document layout of a spec file (Go
 # twin: domain.SpecLayout in internal/domain/layout.go).
 #

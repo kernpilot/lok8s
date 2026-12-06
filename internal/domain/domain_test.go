@@ -199,3 +199,39 @@ func TestRequireDriverSpecIsADirectory(t *testing.T) {
 		}
 	}
 }
+
+// ParseSpec tells a spec that does not parse from a spec without a kind:
+// SpecDriver gives the fallback for both (bash twin: the domain::spec_parses
+// test in tests/unit/domain_driver_single_source_test.bats).
+func TestParseSpec(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	spec := filepath.Join(dir, "cluster.lok8s.yaml")
+
+	testutil.WriteFile(t, spec, "kind: KubeOne\nmetadata: { name: good }\n")
+	root, err := ParseSpec(spec)
+	if err != nil || root == nil {
+		t.Fatalf("good spec: root %v, err %v", root, err)
+	}
+
+	// No kind parses: SpecDriver gives the fallback, and that is correct.
+	testutil.WriteFile(t, spec, "metadata: { name: nokind }\n")
+	if _, err := ParseSpec(spec); err != nil {
+		t.Errorf("spec without a kind: err = %v, want nil", err)
+	}
+
+	// An unclosed flow mapping does not parse in yaml.v3 nor in yq.
+	testutil.WriteFile(t, spec, "kind: KubeOne\nmetadata: { name: bad\nspec: {}\n")
+	if _, err := ParseSpec(spec); !errors.Is(err, ErrSpecUnreadable) {
+		t.Errorf("spec that does not parse: err = %v, want ErrSpecUnreadable", err)
+	}
+	if got, err := SpecDriver(spec, "lo"); err != nil || got != "lo" {
+		t.Errorf("SpecDriver on a spec that does not parse: %q, %v (the fallback is why ParseSpec exists)", got, err)
+	}
+
+	// A file that cannot be read is the read error, not ErrSpecUnreadable.
+	_, err = ParseSpec(filepath.Join(dir, "nope.yaml"))
+	if err == nil || errors.Is(err, ErrSpecUnreadable) || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing file: err = %v, want the read error", err)
+	}
+}

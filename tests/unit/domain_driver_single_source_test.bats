@@ -210,6 +210,29 @@ teardown() { teardown_tmpdir; }
   done
 }
 
+# domain::spec_parses tells a spec that does not parse from a spec without a
+# kind: domain::spec_driver gives the fallback for both, and a caller that
+# must not act on the fallback runs this check first. Go twin: TestParseSpec
+# (internal/domain).
+@test "domain::spec_parses answers rc 0 for a spec that parses and rc 1 for one that does not, with no output" {
+  local src
+  for src in 'kind: KubeOne\n' 'metadata: { name: nokind }\n' '- kind\n- KubeOne\n' '' '# only a comment\n'; do
+    printf '%b' "${src}" > "${SPEC}"
+    run domain::spec_parses "${SPEC}"
+    [[ "${status}" == 0 && -z "${output}" ]] \
+      || { echo "'${src}': rc ${status}, output '${output}', want rc 0 and no output"; return 1; }
+  done
+  for src in 'kind: [unclosed\n' 'kind: KubeOne\nmetadata: { name: bad\nspec: {}\n' 'kind: KubeOne\n  bad: indent\n'; do
+    printf '%b' "${src}" > "${SPEC}"
+    run domain::spec_parses "${SPEC}"
+    [[ "${status}" == 1 && -z "${output}" ]] \
+      || { echo "'${src}': rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+  done
+  run domain::spec_parses "${BATS_TEST_TMPDIR}/missing.yaml"
+  [[ "${status}" == 1 && -z "${output}" ]] \
+    || { echo "a missing file: rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+}
+
 # ── domain::driver still answers for a whole domain ───────
 
 @test "domain::driver routes through the shared reader" {

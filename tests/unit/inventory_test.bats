@@ -112,9 +112,11 @@ spec:
   bootstrap: []
 YAML
   local spec="${PATH_CLUSTERS}/cut/cluster.lok8s.yaml" mode want
+  # The first call is the parse check of build_json (domain::spec_parses),
+  # which the stub answers with rc 0.
   for mode in fail cut; do
-    want=kind
-    [[ "${mode}" != fail ]] || want="kind parse"
+    want="parse kind"
+    [[ "${mode}" != fail ]] || want="parse kind parse"
     _kind_read_stub "${mode}"
     run inventory::build_json cut "${spec}"
     unset -f yq
@@ -333,4 +335,78 @@ YAML
   run inventory::build_json nokind "${PATH_CLUSTERS}/nokind/cluster.lok8s.yaml"
   assert_success
   assert_output --partial '"kind": "lo"'
+}
+
+@test "build_json refuses a cluster spec that does not parse" {
+  # domain::spec_driver gives the fallback lo for such a spec, so the CR
+  # would publish kind lo (as on main). An unclosed flow mapping: yq and
+  # yaml.v3 refuse it. Go twin: TestBuildRefusesSpecThatDoesNotParse.
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  printf 'kind: KubeOne\nmetadata: { name: bad\nspec: {}\n' | _spec noparse
+  run inventory::build_json noparse "${PATH_CLUSTERS}/noparse/cluster.lok8s.yaml"
+  assert_failure
+  assert_output "[error] inventory: cluster spec holds YAML that lo cannot read: ${PATH_CLUSTERS}/noparse/cluster.lok8s.yaml"
+}
+
+@test "build_json refuses a spec.bootstrap that lo cannot read" {
+  # The spec parses, but JSON cannot hold the .nan of the entry, so
+  # bootstrap::_resolve_entries fails. On main its status was lost in the
+  # process substitution, and the CR had no addons. Go twin:
+  # TestBuildRefusesUnreadableBootstrap.
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  printf 'kind: KubeOne\nmetadata: { name: nan }\nspec:\n  bootstrap:\n    - cilium: { x: .nan }\n' | _spec nan
+  run inventory::build_json nan "${PATH_CLUSTERS}/nan/cluster.lok8s.yaml"
+  assert_failure
+  assert_output "[error] inventory: failed to read spec.bootstrap of ${PATH_CLUSTERS}/nan/cluster.lok8s.yaml"
+}
+
+@test "build_json refuses a failed or cut read of the provider and the version" {
+  # On main the read had no rc check and no end line: the CR went out with
+  # no provider. bash only: the Go twin reads both from the parsed spec.
+  # _yq_cut is in tests/test_helper.bash.
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  _spec prov <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: prov }
+spec:
+  provider: { name: hetzner }
+  kubernetes: { version: "v1.31.10" }
+  bootstrap: []
+YAML
+  local spec="${PATH_CLUSTERS}/prov/cluster.lok8s.yaml" mode
+  for mode in fail cut; do
+    _yq_cut '.spec.provider.name' "${mode}"
+    run inventory::build_json prov "${spec}"
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] inventory: failed to read spec.provider.name and spec.kubernetes.version of ${spec}"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times, want 1"; return 1; }
+  done
+}
+
+@test "publish applies no CR for a cluster spec that does not parse" {
+  # The CRD apply and the wait run before the build; the build fails, and
+  # publish warns and returns 0. On main the third kubectl call applied a CR
+  # with kind lo. Go twin: TestPublishSkipsSpecThatDoesNotParse.
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  printf 'kind: KubeOne\nmetadata: { name: bad\nspec: {}\n' | _spec noparse
+  touch "${BATS_TEST_TMPDIR}/kc.yaml"
+  export _KUBECTL_LOG="${BATS_TEST_TMPDIR}/kubectl.log"
+  : > "${_KUBECTL_LOG}"
+  kubectl() {
+    echo "$*" >> "${_KUBECTL_LOG}"
+    [[ -t 0 ]] || cat > /dev/null
+    return 0
+  }
+  export -f kubectl
+  run inventory::publish noparse "${PATH_CLUSTERS}/noparse/cluster.lok8s.yaml" \
+    "${BATS_TEST_TMPDIR}/kc.yaml"
+  assert_success
+  assert_line --index 0 "[error] inventory: cluster spec holds YAML that lo cannot read: ${PATH_CLUSTERS}/noparse/cluster.lok8s.yaml"
+  assert_line --index 1 --partial "failed to build the ClusterInventory for noparse"
+  run cat "${_KUBECTL_LOG}"
+  assert_line --index 0 --partial "clusterinventory.crd.yaml"
+  assert_line --index 1 --partial "wait --for=condition=Established"
+  [[ "${#lines[@]}" == 2 ]] || { echo "kubectl ran ${#lines[@]} times, want 2: ${output}"; return 1; }
 }

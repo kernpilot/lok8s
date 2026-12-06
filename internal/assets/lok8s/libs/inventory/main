@@ -74,6 +74,13 @@ inventory::build_json() {
   # the agent, so defaulting it to "lo" would publish a false driver identity.
   # One YAML document (domain::spec_check), with its own message.
   domain::spec_check "${cluster_yaml}" || return 1
+  # A spec that does not parse has no kind for domain::spec_driver, so the
+  # fallback "lo" would go into the CR. lo refuses such a spec before the
+  # kind read (Go twin: domain.ParseSpec).
+  domain::spec_parses "${cluster_yaml}" || {
+    error "inventory: cluster spec holds YAML that lo cannot read: ${cluster_yaml}"
+    return 1
+  }
   local kind_rc=0
   kind=$(domain::spec_driver "${cluster_yaml}" lo) || kind_rc=$?
   if (( kind_rc == 3 )); then
@@ -84,8 +91,16 @@ inventory::build_json() {
     error "inventory: cluster spec declares a malformed kind: ${cluster_yaml}"
     return 1
   fi
-  provider=$(yq -r '.spec.provider.name // ""' "${cluster_yaml}")
-  k8s_version=$(yq -r '.spec.kubernetes.version // ""' "${cluster_yaml}")
+  # A read that fails or ends early (addons::_read_end) stops the build: an
+  # empty provider or version would go into the CR as "not set". The Go twin
+  # reads both from the parsed spec and has no such read.
+  if ! provider=$(yq -r "(.spec.provider.name // \"\"), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
+     || ! addons::_read_end provider \
+     || ! k8s_version=$(yq -r "(.spec.kubernetes.version // \"\"), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
+     || ! addons::_read_end k8s_version; then
+    error "inventory: failed to read spec.provider.name and spec.kubernetes.version of ${cluster_yaml}"
+    return 1
+  fi
   k8s_version="${k8s_version%%@*}"   # strip a kindest-node @sha256 digest suffix
   lok8s_version="dev"
   [[ -f "${PATH_LOK8S}/VERSION" ]] && lok8s_version="$(<"${PATH_LOK8S}/VERSION")"
@@ -93,8 +108,17 @@ inventory::build_json() {
   rendered_at=$(inventory::_now)
 
   local addons_dir="${PATH_LOK8S}/addons"
+  # A failed resolve (an entry that JSON cannot hold, or a file that changed
+  # after the parse) stops the build: an empty entry list would publish a
+  # cluster without its addons. An empty output is one empty line, which
+  # the loop skips.
+  local entries_raw
   local -a entries=()
-  mapfile -t entries < <(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}" 2>/dev/null)
+  entries_raw=$(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}" 2>/dev/null) || {
+    error "inventory: failed to read spec.bootstrap of ${cluster_yaml}"
+    return 1
+  }
+  mapfile -t entries <<<"${entries_raw}"
 
   # Build the addons array entry-by-entry with jq --arg (never string
   # interpolation), omitting unknown optional fields. appVersion is not
