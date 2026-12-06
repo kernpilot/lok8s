@@ -983,7 +983,9 @@ if [[ "${_ADDONS_END_NONCE}" =~ ^[0-9a-f]{32}$ ]]; then
   _ADDONS_END_LINE="lo-end-of-read-${_ADDONS_END_NONCE}"
 fi
 unset _ADDONS_END_NONCE
+# shellcheck disable=SC2089 # the quotes are part of the yq expression, not shell quoting
 _ADDONS_END_EXPR="([.] | \"${_ADDONS_END_LINE}\")"
+# shellcheck disable=SC2090 # export -n removes the export attribute, it does not expand the value
 export -n _ADDONS_END_LINE _ADDONS_END_EXPR
 
 # addons::_read_end <var> [json]
