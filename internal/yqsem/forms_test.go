@@ -193,6 +193,19 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"a: \"\\\\\"\n", f{}},
 		{"a: .inf\n", f{NonFinite: true}},
 		{".nan: 1\n", f{PlainKey: true, NonFinite: true}},
+		// A # directly after the header of a block scalar (the indicator,
+		// then the indentation and chomping indicators in either order):
+		// yaml.v3 reads it as a comment, and the pinned yq cannot read the
+		// file. Also after an anchor. With a blank before the #, each
+		// reader reads a comment, and a # in the text is text.
+		{"k: |# c\n  a\n", f{Unreadable: true}},
+		{"k: >-# c\n  a\n", f{Unreadable: true}},
+		{"k: |2+# c\n  a\n", f{Unreadable: true}},
+		{"k: >+2# c\n  a\n", f{Unreadable: true}},
+		{"k: &x |# c\n  a\n", f{Anchor: true, Unreadable: true}},
+		{"k: | # c\n  a\n", f{}},
+		{"k: >- # c\n  a\n", f{}},
+		{"k: |\n  x# c\n", f{}},
 		// The explicit key indicator ?: before a key of a block mapping on
 		// its line, and in a flow collection also on a line before (a line
 		// with a comment only is skipped, and a comment after the ?, also
@@ -595,6 +608,16 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"k: {a: b}# c\n", FormUnreadable},
 		{"k: \"x\n  y\"# c\n", FormUnreadable},
 		{"k: \"x\" # c\nl: 'y' # c\nm: [a] # c\np: a\"#b\nq: \"a#b\"\n", ""},
+		// A # directly after the header of a block scalar (the indicator,
+		// then the indentation and chomping indicators in either order),
+		// also after an anchor, is FormUnreadable. A # after a blank, and a
+		// # in the text of the scalar, pass.
+		{"k: |# c\n  a\n", FormUnreadable},
+		{"k: >-# c\n  a\n", FormUnreadable},
+		{"k: |2+# c\n  a\n", FormUnreadable},
+		{"k: >+2# c\n  a\n", FormUnreadable},
+		{"k: &x |# c\n  a\n", FormUnreadable},
+		{"k: | # c\n  a\nl: >- # c\n  b\nm: |\n  x# c\n", ""},
 		// A tab at the start of a line (in the indentation or after a block
 		// indicator), also in a flow collection and in a block scalar. A tab
 		// after a value passes.

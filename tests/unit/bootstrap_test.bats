@@ -9842,6 +9842,12 @@ _yq_cut() {
     "${unread}" 'k: {a: b}# c\n'
     "${unread}" 'k: "x\n  y"# c\n'
     '' 'k: "x" # c\nl: '\''y'\'' # c\nm: [a] # c\np: a"#b\nq: "a#b"\n'
+    "${unread}" 'k: |# c\n  a\n'
+    "${unread}" 'k: >-# c\n  a\n'
+    "${unread}" 'k: |2+# c\n  a\n'
+    "${unread}" 'k: >+2# c\n  a\n'
+    "${unread}" 'k: &x |# c\n  a\n'
+    '' 'k: | # c\n  a\nl: >- # c\n  b\nm: |\n  x# c\n'
     "${unread}" 'a:\n\tb: 1\n'
     "${unread}" 'a: [1,\n\t2]\n'
     "${unread}" 'a: |\n\tx\n'
@@ -10378,6 +10384,71 @@ _yq_cut() {
     assert_output --partial "bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack"
     [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
   done
+}
+
+# The end line of a read holds a nonce of the run, so a record of the file
+# is never the end line. Here the first entry of spec.bootstrap is the text
+# of an end line without the nonce, and the read keeps its first line only
+# (rc 0): the error of a file that lo cannot read, never "no entry", which
+# would drop the cilium values.
+@test "bootstrap::inline_values refuses a read that ends after an entry with the text of an end line" {
+  printf 'kind: KubeOne\nspec:\n  bootstrap:\n    - lo-end-of-read\n    - cilium:\n        values:\n          policyAuditMode: true\n' > "${CLUSTER_YAML}"
+  run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
+  assert_success
+  assert_output "policyAuditMode: true"
+  _yq_cut '.spec.bootstrap[]?' head 1
+  run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
+  unset -f yq
+  assert_failure
+  assert_output --partial "bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack"
+  [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+}
+
+# The same for values whose only record is the text of an end line without
+# the nonce: the print of the inline values keeps its first line only (rc
+# 0), and the entry fails, never an entry without its inline values.
+@test "bootstrap::_parse_entry refuses a print that ends after inline values with the text of an end line" {
+  local p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+  local entry='{"app":{"values":"lo-end-of-read"}}'
+  mkdir -p "${PATH_LOK8S}/addons/app"
+  printf 'kind: ChartRenderer\n' > "${PATH_LOK8S}/addons/app/chart.yaml"
+  bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+  [[ "${p_inline}" == 'lo-end-of-read' ]] || { echo "inline '${p_inline}'"; return 1; }
+  _yq_cut '.values | ... style' head 1
+  run bootstrap::_parse_entry "test.lok8s.dev" "${entry}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+  unset -f yq
+  assert_failure
+  assert_output --partial "bootstrap: failed to parse entry value from ${entry}"
+  [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+}
+
+# The end line is lo-end-of-read- and 32 hex characters of /dev/urandom,
+# new each time the lib is sourced. When the nonce cannot be read, or is not
+# 32 hex characters, the end line is empty and addons::_read_end refuses
+# each read, also one whose output is complete.
+@test "addons: the end line holds a nonce of the run, and with no nonce each read fails" {
+  local first out
+  [[ "${_ADDONS_END_LINE}" =~ ^lo-end-of-read-[0-9a-f]{32}$ ]] || { echo "end line '${_ADDONS_END_LINE}'"; return 1; }
+  first="${_ADDONS_END_LINE}"
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
+  [[ "${_ADDONS_END_LINE}" =~ ^lo-end-of-read-[0-9a-f]{32}$ && "${_ADDONS_END_LINE}" != "${first}" ]] \
+    || { echo "second end line '${_ADDONS_END_LINE}'"; return 1; }
+  out="$(yq -r "(.a), ${_ADDONS_END_EXPR}" <<<'a: 1')"
+  addons::_read_end out
+  [[ "${out}" == 1 ]] || { echo "out '${out}'"; return 1; }
+  od() { return 1; }
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
+  [[ -z "${_ADDONS_END_LINE}" ]] || { echo "od fails: end line '${_ADDONS_END_LINE}'"; return 1; }
+  out="$(yq -r "(.a), ${_ADDONS_END_EXPR}" <<<'a: 1')"
+  run addons::_read_end out
+  assert_failure
+  od() { printf ' 0a 1b\n'; }
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
+  unset -f od
+  [[ -z "${_ADDONS_END_LINE}" ]] || { echo "short nonce: end line '${_ADDONS_END_LINE}'"; return 1; }
+  out="$(yq -r "(.a), ${_ADDONS_END_EXPR}" <<<'a: 1')"
+  run addons::_read_end out
+  assert_failure
 }
 
 # A read of the values: map of chart.yaml for the stack that ends early (rc
