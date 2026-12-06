@@ -1010,8 +1010,15 @@ addons::_read_end() {
 
 # The canonical form of a tree for addons::_reads_back: each scalar becomes
 # the string "<tag> <value>", so JSON can hold each scalar and two scalars of
-# another tag are not the same.
-_ADDONS_CANON='(.. | select(kind == "scalar")) |= (tag + " " + tostring)'
+# another tag are not the same. First, a plain string value that YAML 1.1
+# reads as a bool (the list of bootstrap::_block_yaml) gets the tag
+# !!lok8s-yaml11-plain. Helm reads the values with YAML 1.1: a plain `on` is
+# true there and a quoted "on" is a string, and yq (YAML 1.2) reads both as
+# the string "on". So a staged file that drops or adds such quotes does not
+# read back (the Go twin: plainBools). A key is not checked (yq's ..): the
+# form check refuses a plain key that YAML 1.1 reads as a bool in each layer.
+_ADDONS_CANON='((.. | select(kind == "scalar" and tag == "!!str" and style == "" and test("^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$"))) tag = "!!lok8s-yaml11-plain")
+  | ((.. | select(kind == "scalar")) |= (tag + " " + tostring))'
 
 # addons::_reads_back <staged_file> <file>...
 # Returns 0 when yq reads the staged file as the same tree as the merge of

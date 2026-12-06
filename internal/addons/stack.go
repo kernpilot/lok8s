@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -305,10 +307,19 @@ func mergeLayerNodes(layers []ValueLayer) (*yaml.Node, error) {
 }
 
 // readsBack reports whether the staged file at path reads back as merged,
-// the tree that lo merged and wrote there (bash: addons::_reads_back).
-// yaml.v3 decodes the file and the tree to plain Go values, and the two
-// must be the same (sameValue). A file that lo cannot read or parse does
-// not read back.
+// the tree that lo merged and wrote there (bash: addons::_reads_back). Two
+// checks:
+//
+//  1. yaml.v3 decodes the file and the tree to plain Go values (YAML 1.2),
+//     and the two must be the same (sameValue);
+//  2. the plain string values that YAML 1.1 reads as a bool
+//     (yqsem.YAML11Bool) must be at the same places in both (plainBools).
+//     Helm reads the values with YAML 1.1: a plain `on` is true there and
+//     a quoted "on" is a string, and YAML 1.2 reads both as the string
+//     "on", so the first check cannot see a quote that the write dropped
+//     or added.
+//
+// A file that lo cannot read or parse does not read back.
 func readsBack(path string, merged *yaml.Node) bool {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -321,7 +332,46 @@ func readsBack(path string, merged *yaml.Node) bool {
 	if err := merged.Decode(&want); err != nil {
 		return false
 	}
-	return sameValue(got, want)
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	return sameValue(got, want) && slices.Equal(plainBools(&doc), plainBools(merged))
+}
+
+// plainBools returns the path of each plain string value under n that YAML
+// 1.1 reads as a bool, sorted (bash: the tag !!lok8s-yaml11-plain of
+// _ADDONS_CANON). A value in quotes, in a block scalar or with a tag is a
+// string for YAML 1.1 too. A key is not checked, as in bash (yq's ..): the
+// form check refuses a plain key that YAML 1.1 reads as a bool in each
+// layer of the stack.
+func plainBools(n *yaml.Node) []string {
+	var out []string
+	var walk func(n *yaml.Node, path string)
+	walk = func(n *yaml.Node, path string) {
+		n = yqsem.Deref(n)
+		if n == nil {
+			return
+		}
+		switch n.Kind {
+		case yaml.ScalarNode:
+			const quoted = yaml.DoubleQuotedStyle | yaml.SingleQuotedStyle | yaml.LiteralStyle | yaml.FoldedStyle | yaml.TaggedStyle
+			if n.ShortTag() == "!!str" && n.Style&quoted == 0 && yqsem.YAML11Bool(n.Value) {
+				out = append(out, path)
+			}
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				walk(n.Content[i+1], path+"."+strconv.Quote(n.Content[i].Value))
+			}
+		case yaml.SequenceNode:
+			for i, c := range n.Content {
+				walk(c, path+"["+strconv.Itoa(i)+"]")
+			}
+		}
+	}
+	walk(n, "")
+	slices.Sort(out)
+	return out
 }
 
 // sameValue reports whether a and b, two values that yaml.v3 decoded, are

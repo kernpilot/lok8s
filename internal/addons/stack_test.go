@@ -822,19 +822,25 @@ func agedFolder(t *testing.T) string {
 // render goes on. A staged file that is not the same stops the render,
 // names the addon folder, and the copy is removed: kustomize does not run.
 // The cases: the quotes of the string "1" are gone (the value is the number
-// 1), another value of another key, and one more key. The bats twin is
-// "addons::render reads the staged values.merged.yaml back" in
-// tests/unit/bootstrap_test.bats.
+// 1), the quotes of the string "on" are gone (YAML 1.2 reads the same
+// string, Helm with YAML 1.1 reads true), another value of another key, and
+// one more key. A plain `on` of a values file stays plain and reads back.
+// The bats twin is "addons::render reads the staged values.merged.yaml
+// back" in tests/unit/bootstrap_test.bats.
 func TestRenderReadsBackTheStagedValues(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "addons", "app")
 	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\n")
 	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"),
-		"d: 2001-12-14\ns: \"on\"\nq: \"1\"\nb: |+\n  x\n\nl: [1, \"2\", ~, {c: d}]\n")
+		"d: 2001-12-14\ns: \"on\"\np: on\nq: \"1\"\nb: |+\n  x\n\nl: [1, \"2\", ~, {c: d}]\n")
 	_, merged, _ := stagedFiles(t, dir, "i: 3")
-	wantMerged(t, merged, map[string]string{"s": "on", "q": "1", "i": "3", "b": "x\n\n"})
+	wantMerged(t, merged, map[string]string{"s": "on", "p": "on", "q": "1", "i": "3", "b": "x\n\n"})
+	if !strings.Contains(merged, "\np: on\n") || !strings.Contains(merged, "\ns: \"on\"\n") {
+		t.Errorf("the staged file does not keep the style of p and s:\n%s", merged)
+	}
 
 	for _, tc := range []struct{ name, old, new string }{
 		{"a quoted string that becomes a number", "q: \"1\"", "q: 1"},
+		{"a quoted string that YAML 1.1 reads as a bool", "s: \"on\"", "s: on"},
 		{"another value of another key", "i: 3", "i: 4"},
 		{"one more key", "i: 3", "i: 3\nz: 1"},
 	} {

@@ -315,9 +315,11 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 		return "", cleanup, fmt.Errorf("addons render: write merged values: %w", err)
 	}
 	// lo reads the staged file again and compares it with the merged tree
-	// (readsBack; bash: addons::_reads_back). A difference stops the
-	// render, and the cleanup removes the copy: khelm must not render
-	// values that lo did not merge.
+	// (readsBack; bash: addons::_reads_back): the same values in YAML 1.2,
+	// and the same plain string values that YAML 1.1 reads as a bool (Helm
+	// reads the values with YAML 1.1). A difference stops the render, and
+	// the cleanup removes the copy: khelm must not render values that lo
+	// did not merge.
 	if !readsBack(mergedFile, tree) {
 		ui.ErrorTo(stderr, "addons::render: the staged values.merged.yaml for %s is not the same as the merged values (lo read it again after the write)", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: %s: the staged values.merged.yaml does not read back", addonDir)

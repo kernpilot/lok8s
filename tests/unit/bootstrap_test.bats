@@ -10336,22 +10336,27 @@ _yq_cut() {
 # so the render goes on. A staged file that is not the same stops the
 # render, names the addon folder, and the copy is removed: kustomize does
 # not run. The cases (a sed expression on the staged file each): the quotes
-# of the string "1" are gone (the value is the number 1), another value of
-# another key, and one more key. The Go twin is
+# of the string "1" are gone (the value is the number 1), the quotes of the
+# string "on" are gone (YAML 1.2 reads the same string, Helm with YAML 1.1
+# reads true), another value of another key, and one more key. A plain `on`
+# of a values file stays plain and reads back. The Go twin is
 # TestRenderReadsBackTheStagedValues.
 @test "addons::render reads the staged values.merged.yaml back" {
   local dir="${PATH_LOK8S}/addons/app" sedexp
-  local -a seds=('s/^q: "1"$/q: 1/' 's/^i: 3$/i: 4/' 's/^i: 3$/i: 3\nz: 1/')
+  local -a seds=('s/^q: "1"$/q: 1/' 's/^s: "on"$/s: on/' 's/^i: 3$/i: 4/' 's/^i: 3$/i: 3\nz: 1/')
   mkdir -p "${dir}"
   printf 'kind: ChartRenderer\n' > "${dir}/chart.yaml"
-  printf 'd: 2001-12-14\ns: "on"\nq: "1"\nb: |+\n  x\n\nl: [1, "2", ~, {c: d}]\n' > "${dir}/values.yaml"
+  printf 'd: 2001-12-14\ns: "on"\np: on\nq: "1"\nb: |+\n  x\n\nl: [1, "2", ~, {c: d}]\n' > "${dir}/values.yaml"
   _stage_capture
   run addons::render "${dir}" "lo" "" "i: 3"
   assert_success
   _merged_is s on
+  _merged_is p on
   _merged_is q 1
   _merged_is i 3
   [ "$(yq -r '.q | tag' "${STAGED}/values.merged.yaml")" = "!!str" ]
+  grep -qx 'p: on' "${STAGED}/values.merged.yaml"
+  grep -qx 's: "on"' "${STAGED}/values.merged.yaml"
   eval "_orig_$(declare -f addons::_write_staged)"
   addons::_write_staged() {
     if [[ "${1}" == */values.merged.yaml ]]; then
