@@ -56,3 +56,30 @@ func TestPredicates(t *testing.T) {
 		}
 	}
 }
+
+// HasControlChar is true for U+0000 to U+001F and U+007F to U+009F only: a
+// character above them (an accented letter, a no-break space) is a plain
+// path.
+func TestHasControlChar(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		path string
+		want bool
+	}{
+		{"values/dev.yaml", false},
+		{"caf\u00e9\u00a0listed.yaml", false},
+		{"a b.yaml", false},
+		{"a\x00b", true},
+		{"a\nb.yaml", true},
+		{"a\tb.yaml", true},
+		{"a\x1fb", true},
+		{"a\u007fb", true},
+		{"a\u0085b", true},
+		{"a\u009fb", true},
+	}
+	for _, r := range rows {
+		if got := HasControlChar(r.path); got != r.want {
+			t.Errorf("HasControlChar(%q) = %v, want %v", r.path, got, r.want)
+		}
+	}
+}

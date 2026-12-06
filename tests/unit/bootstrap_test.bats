@@ -1805,6 +1805,22 @@ YAML
   assert_output --partial "valueFiles: empty element"
 }
 
+@test "_parse_entry: a valueFiles element with a line break or another control character is refused by name" {
+  # The read of the list prints one line per element, so a line break in an
+  # element would read as two paths. addons::render refuses such an element
+  # of the valueFiles of a chart with the same words. The check runs before
+  # the files are resolved, so ./ok.yaml does not have to exist. No C1 row:
+  # the entry passes through yq again, and yq reads a raw U+0085 as a line
+  # break of YAML and folds it to a space before the check.
+  local el want="[error] bootstrap: 'testcni' valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
+  for el in 'a\nb.yaml' 'a\tb.yaml' 'a\u007fb.yaml'; do
+    run bootstrap::_parse_entry "test.lok8s.dev" \
+      "{\"testcni\":{\"valueFiles\":[\"./ok.yaml\",\"${el}\"]}}" n d i e w x
+    [[ "${status}" == 1 && "${output}" == "${want}" ]] \
+      || { echo "${el}: rc ${status}, want 1; output: ${output}"; return 1; }
+  done
+}
+
 @test "_parse_entry: 'valueFiles:' on a non-chart (kustomize) target is an error" {
   # Same helm-only rule as values: — a ./targets/ dir with only a
   # kustomization.yaml has no chart to feed the values to.
