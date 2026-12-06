@@ -1809,11 +1809,12 @@ YAML
   # The read of the list prints one line per element, so a line break in an
   # element would read as two paths. addons::render refuses such an element
   # of the valueFiles of a chart with the same words. The check runs before
-  # the files are resolved, so ./ok.yaml does not have to exist. No C1 row:
-  # the entry passes through yq again, and yq reads a raw U+0085 as a line
-  # break of YAML and folds it to a space before the check.
+  # the files are resolved, so ./ok.yaml does not have to exist. U+0080 is
+  # the C1 row. No U+0085 row: the entry passes through yq again, and yq
+  # reads a raw U+0085 as a line break of YAML and folds it to a space before
+  # the check (the Go twin refuses it: a known difference, named in the PR).
   local el want="[error] bootstrap: 'testcni' valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
-  for el in 'a\nb.yaml' 'a\tb.yaml' 'a\u007fb.yaml'; do
+  for el in 'a\nb.yaml' 'a\tb.yaml' 'a\u007fb.yaml' 'a\u0080b.yaml'; do
     run bootstrap::_parse_entry "test.lok8s.dev" \
       "{\"testcni\":{\"valueFiles\":[\"./ok.yaml\",\"${el}\"]}}" n d i e w x
     [[ "${status}" == 1 && "${output}" == "${want}" ]] \
