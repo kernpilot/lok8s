@@ -192,6 +192,8 @@ _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: 
   _scan_case merge "cluster.lok8s.yaml=${_SPEC}    config: !cfg {<<: {cluster_name: prod}}\n"
   # a quoted << key (the rule of recover::_config_name)
   _scan_case merge 'hetzner.json={"<<": {"cluster_name": "prod"}, "cluster_name": "other"}'
+  # a << key with the tag !!null (yq's == is false for it, tostring is not)
+  _scan_case merge 'hetzner.json=!!null "<<": {cluster_name: prod}\ncluster_name: other\n'
   # on the path without a cluster_name
   _scan_case merge 'hetzner.json=base: &b {token: x}\n<<: *b\ncluster_name: other\n'
 }

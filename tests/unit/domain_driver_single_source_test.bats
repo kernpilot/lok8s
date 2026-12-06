@@ -256,10 +256,13 @@ _driver_cases() {
 }
 
 # yq's path .kind follows a merge key. The rule is DOMAIN_YQ_IS_MERGE: a
-# quoted "<<", the tag !!merge and an alias key that names "<<" count too.
+# quoted "<<", the tag !!merge and an alias key that names "<<" count too. A
+# key with the text "<<" and the tag !!null counts too: IsMergeKey reads its
+# text, and yq's == is false for it.
 @test "domain::spec_driver reports a merge key in the top mapping as rc 2" {
   _driver_cases malformed '<<: {kind: Lo}\n' 'base: &b {kind: Lo}\n<<: *b\n' '"<<": x\nkind: Lo\n' \
-    'kind: Lo\n!!merge extra: {a: b}\n' 'a: &m "<<"\n*m : x\nkind: Lo\n'
+    'kind: Lo\n!!merge extra: {a: b}\n' 'a: &m "<<"\n*m : x\nkind: Lo\n' \
+    '!!null "<<": {kind: X}\nkind: Lo\n' '!!null <<: {kind: X}\nkind: Lo\n'
 }
 
 # yq's path .kind matches an alias key by its own name, yaml.v3 by the key

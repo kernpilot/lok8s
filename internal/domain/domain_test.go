@@ -130,6 +130,10 @@ func TestSpecDriverKindShapes(t *testing.T) {
 		{"a quoted merge key", "\"<<\": x\nkind: Lo\n", malformed},
 		{"the tag !!merge", "kind: Lo\n!!merge extra: {a: b}\n", malformed},
 		{"an alias key that names <<", "a: &m \"<<\"\n*m : x\nkind: Lo\n", malformed},
+		// The text << with the tag !!null: IsMergeKey reads the text, and
+		// the bash twin compares the text with tostring.
+		{"a quoted << with the tag !!null", "!!null \"<<\": {kind: X}\nkind: Lo\n", malformed},
+		{"a plain << with the tag !!null", "!!null <<: {kind: X}\nkind: Lo\n", malformed},
 		// An alias as a key that names kind: yq's path matches the alias
 		// key by its own name, yaml.v3 by the key that it names.
 		{"an alias key that names the key kind", "a: &k kind\n*k : Lo\n", malformed},

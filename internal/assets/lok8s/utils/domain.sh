@@ -61,9 +61,12 @@ domain::resolve() {
 }
 
 # The merge-key rule in yq (Go twin: domain.IsMergeKey): a key whose text is
-# "<<", quoted or not, or whose tag is !!merge (yq merges such a key too). An
-# alias counts with the node that it names (DOMAIN_YQ_DEREF), as a node of a
-# path (the mapping) and as a key (the key). That node is the last anchor of
+# "<<", quoted or not, whatever its tag, or whose tag is !!merge (yq merges
+# such a key too). The text compare uses tostring: yq's == is false for a
+# node with the tag !!null, also for `!!null "<<"`, and IsMergeKey reads the
+# text of that key as "<<". An alias counts with the node that it names
+# (DOMAIN_YQ_DEREF), as a node of a path (the mapping) and as a key (the
+# key). That node is the last anchor of
 # that name before the alias, as yaml.v3 (the Go twin) resolves it. `...`
 # visits the map keys too, so an anchor on a key counts; `..` skips the keys.
 # yq's keys does not follow an alias, and explode(.) would apply the merge
@@ -72,7 +75,7 @@ domain::resolve() {
 # and recover::_config_name use them.
 # shellcheck disable=SC2016 # $doc, $a, $l and $c are yq variables, not shell ones
 DOMAIN_YQ_DEREF='alias as $a | line as $l | column as $c | [$doc | ... | select(anchor == $a and (line < $l or (line == $l and column < $c)))] | select(length > 0) | .[-1]'
-DOMAIN_YQ_IS_MERGE="(if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end) | select(. == \"<<\" or tag == \"!!merge\")"
+DOMAIN_YQ_IS_MERGE="(if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end) | select(((tostring) == \"<<\") or (tag == \"!!merge\"))"
 
 # The kind key in yq (Go twin: isKindKey in internal/domain): a scalar key
 # with the text kind that is not a null. An alias as a key is never the kind

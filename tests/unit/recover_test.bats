@@ -1057,6 +1057,7 @@ _guard_row() {
   _guard_row "a merge key after the name" merge $'base: &b {cluster_name: merged}\ncluster_name: a\n<<: *b\n'
   _guard_row "a merge key with a list" merge $'base: &b {x: 1}\n<<: [*b]\ncluster_name: a\n'
   _guard_row "a quoted << key" merge $'"<<": x\ncluster_name: a\n'
+  _guard_row "a << key with the tag !!null" merge $'!!null "<<": {cluster_name: merged}\ncluster_name: a\n'
   _guard_row "a key with the explicit tag !!merge" merge $'x: 1\n!!merge base: {cluster_name: merged}\n'
   _guard_row "an alias key that names a plain <<" merge $'x: &k <<\n*k : {cluster_name: merged}\ncluster_name: a\n'
   _guard_row "an alias key that names a quoted <<" merge $'x: &k \'<<\'\n*k : {cluster_name: merged}\ncluster_name: a\n'
