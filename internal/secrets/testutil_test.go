@@ -120,10 +120,7 @@ func testEnv(t *testing.T) (*Context, *bytes.Buffer, *bytes.Buffer) {
 // .sops.yaml, identity into SOPS_AGE_KEY.
 func testAgeIdentity(t *testing.T, c *Context) *age.X25519Identity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := newAgeIdentity(t)
 	sopsYAML := "creation_rules:\n  - path_regex: 'Secret\\..*'\n    age: '" + id.Recipient().String() + "'\n"
 	if err := os.WriteFile(c.sopsConfigPath(), []byte(sopsYAML), 0o644); err != nil {
 		t.Fatal(err)

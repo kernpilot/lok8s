@@ -10,8 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"filippo.io/age"
 )
 
 // entryStore encrypts one entry to recipient and drops the plaintext.
@@ -32,10 +30,7 @@ func entryStore(t *testing.T, c *Context, recipient string) string {
 func TestDecryptEntryIdentityChain(t *testing.T) {
 	t.Run("SOPS_AGE_KEY_FILE", func(t *testing.T) {
 		c, _, _ := testEnv(t)
-		id, err := age.GenerateX25519Identity()
-		if err != nil {
-			t.Fatal(err)
-		}
+		id := newAgeIdentity(t)
 		enc := entryStore(t, c, id.Recipient().String())
 		keyFile := filepath.Join(c.Paths.Base, "keys.txt")
 		write(t, keyFile, "# created: test\n"+id.String()+"\n")
@@ -72,16 +67,13 @@ func TestDecryptEntryIdentityChain(t *testing.T) {
 	})
 	t.Run("cause classes", func(t *testing.T) {
 		c, _, _ := testEnv(t)
-		id, err := age.GenerateX25519Identity()
-		if err != nil {
-			t.Fatal(err)
-		}
+		id := newAgeIdentity(t)
 		enc := entryStore(t, c, id.Recipient().String())
 		t.Setenv("LOK8S_SSH_KEY", filepath.Join(c.Paths.Base, "no-ssh-key"))
 		if _, err := DecryptEntry(enc); !errors.Is(err, ErrNoIdentity) {
 			t.Errorf("no identity: err = %v", err)
 		}
-		other, _ := age.GenerateX25519Identity()
+		other := newAgeIdentity(t)
 		t.Setenv("SOPS_AGE_KEY", other.String())
 		if _, err := DecryptEntry(enc); !errors.Is(err, ErrDecryptEnc) {
 			t.Errorf("another identity: err = %v", err)

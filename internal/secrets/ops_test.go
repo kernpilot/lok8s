@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
-
 	"github.com/kernpilot/lok8s/internal/fsutil"
 )
 
@@ -267,10 +265,7 @@ func TestAddKeySkipOrphansRekeys(t *testing.T) {
 	// The added recipient must be REAL: the re-key sweep re-encrypts to the
 	// updated recipient list, and sops rejects a recipient with a bad
 	// checksum (the keyB fixture is shape-valid only).
-	second, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := newAgeIdentity(t)
 	write(t, c.Paths.Clusters+"/a.dev/secrets/Secret.orphan.default.K.enc", "enc")
 	write(t, c.Paths.Clusters+"/a.dev/secrets/Secret.app.default.K", "v")
 
@@ -836,10 +831,7 @@ func TestDecryptSkipCompareFailsOnAnUnreadableEnc(t *testing.T) {
 	}
 	future := time.Now().Add(2 * time.Second)
 	os.Chtimes(store+"/Secret.app.default.K", future, future)
-	other, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := newAgeIdentity(t)
 	t.Setenv("SOPS_AGE_KEY", other.String())
 	if err := c.Decrypt("/nonexistent-ssh-key"); !errors.Is(err, ErrHandled) {
 		t.Fatalf("Decrypt = %v, want ErrHandled", err)
