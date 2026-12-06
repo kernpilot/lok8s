@@ -368,7 +368,33 @@ alloy:
           expression = `(?s)\bmsg="(.*?(?:\\[^"tnr]|%[0-9A-Fa-f]{2}|&(?:#|[A-Za-z]+;)).*?)"?\s*$`
           replace    = "<redacted: escape or non-ASCII character>"
         }
-        // A JSON Web Token (a bearer token of Kubernetes or of OIDC).
+        // All of a message that holds a long token: a run of 20 or more
+        // characters of [A-Za-z0-9+/_=] with a letter and a digit in it
+        // (base64, hex, a part of a JSON Web Token, a token of GitHub). The
+        // one exception is an image digest: exactly "sha256:" and 64
+        // lower-case hex digits. An RE2 expression cannot ask for two
+        // conditions on one run, so stage.regex finds the opposite: it gives
+        // the label token_free the value "msg" only when each run of the
+        // message has fewer than 20 characters, or has no digit, or has no
+        // letter, or is a digest. Then the stage.match drops each other
+        // message. This decision comes before each stage that replaces a
+        // part of the message (the JSON Web Token, the user info, the long
+        // value after a key word, the authority and the path after a port,
+        // below), so no "<redacted>" of those stages can hide a long token
+        // from it: a message with a long token loses all of its text, also
+        // a short value beside the token. A run also counts the letter
+        // after a backslash (the n of \n).
+        stage.regex {
+          expression = `(?s)\A.*?\b(?P<token_free>msg)="[^A-Za-z0-9+/_=]*(?:(?:[A-Za-z0-9+/_=]{1,19}|[A-Za-z+/_=]+|[0-9+/_=]+|sha256:[0-9a-f]{64})(?:[^A-Za-z0-9+/_=]+|\z))*\z`
+        }
+        stage.labels {
+          values = { "token_free" = "" }
+        }
+        // The stages below replace a part of a message that the long-token
+        // decision (above) kept.
+        // A JSON Web Token (a bearer token of Kubernetes or of OIDC) that the
+        // decision kept: each run of it has fewer than 20 characters (a "-"
+        // or a "." ends a run), or no letter, or no digit.
         stage.replace {
           expression = `(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`
           replace    = "<redacted>"
@@ -382,36 +408,23 @@ alloy:
           replace    = "<redacted>"
         }
         // A run of 32 or more base64 or hex characters after the word key,
-        // token, secret, password, passwd, credential or signature.
+        // token, secret, password, passwd, credential or signature. The
+        // decision drops all of a message with such a run that has a letter
+        // and a digit, so this stage replaces a run of letters only or of
+        // digits only.
         stage.replace {
           expression = `(?i)\b(?:key|token|secret|password|passwd|credential|signature)s?\b[^A-Za-z0-9+/]{1,4}([A-Za-z0-9+/]{32,}={0,2})`
           replace    = "<redacted>"
         }
-        // All of a message that holds a long token: a run of 20 or more
-        // characters of [A-Za-z0-9+/_=] with a letter and a digit in it
-        // (base64, hex, a part of a JSON Web Token, a token of GitHub). The
-        // one exception is an image digest: exactly "sha256:" and 64
-        // lower-case hex digits. An RE2 expression cannot ask for two
-        // conditions on one run, so stage.regex finds the opposite: it gives
-        // the label token_free the value "msg" only when each run of the
-        // message has fewer than 20 characters, or has no digit, or has no
-        // letter, or is a digest. Then the stage.match drops each other
-        // message. The JSON Web Token, the user info and the long value
-        // after a key word are replaced before this decision, so their
-        // "<redacted>" stays in place of the token. The authority stage
-        // comes after it (below). A run also counts the letter after a
-        // backslash (the n of \n).
-        stage.regex {
-          expression = `(?s)\A.*?\b(?P<token_free>msg)="[^A-Za-z0-9+/_=]*(?:(?:[A-Za-z0-9+/_=]{1,19}|[A-Za-z+/_=]+|[0-9+/_=]+|sha256:[0-9a-f]{64})(?:[^A-Za-z0-9+/_=]+|\z))*\z`
-        }
-        stage.labels {
-          values = { "token_free" = "" }
-        }
         // An authority with a ":" that is not host:port, and each authority
-        // that starts with "[". All of the authority goes: user:password
-        // with no "@" (the message cuts the URL). Only one form with a ":"
-        // stays: a host with no ":" and then ":" and digits up to the end
-        // of the authority (db.example:5432). An authority in brackets goes
+        // that starts with "[". All of the authority goes, and all of the
+        // URL after it (the path, the query and the fragment, up to a
+        // space, a quote or a backslash that is not the escape \t, \n or
+        // \r): user:password with no "@" (the message cuts the URL), and a
+        // cut password with a "/", "?" or "#" in it (user:abc/Pass). Only
+        // one form with a ":" stays: a host with no ":" and then ":" and
+        // digits up to the end of the authority (db.example:5432; the next
+        // stage removes its path). An authority in brackets goes
         // whole, with its port, because the stage cannot tell an IPv6
         // address from a cut user:password ([dead::beef] can be the user
         // "[dead" and the password ":beef]"). The cost: each IPv6 address
@@ -422,12 +435,24 @@ alloy:
         // the stage of the escapes drops each other backslash) or the end
         // of the line. (An encoded ":" or "@" is "%" and two hex digits:
         // the stage of the escapes drops all of such a message.) This stage
-        // comes after the long-token decision (the stage.regex and the
-        // stage.labels above it), so a long token in an authority still
-        // drops all of the message: the "<redacted>" of this stage cannot
-        // hide that token from the decision.
+        // comes after the long-token decision, so a long token in an
+        // authority still drops all of the message.
         stage.replace {
-          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*)|(\[[^/?#\s"@\\]*))`
+          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*(?:[^\s"\\]|\\[tnr])*)|(\[(?:[^\s"\\]|\\[tnr])*))`
+          replace    = "<redacted>"
+        }
+        // The path, the query and the fragment of a URL whose authority is
+        // host:port (one ":" and then digits only, or nothing), up to a
+        // space, a quote or a backslash that is not the escape \t, \n or
+        // \r. The stage cannot tell host:port from a cut user:password with
+        // a password of digits that goes on with a "/", "?", "#" or one of
+        // those escapes (//user:123/Pass): the part after the digits goes.
+        // The host and the port stay. The cost: the path of each URL with a
+        // port goes too (https://api.example:6443/healthz keeps
+        // https://api.example:6443), and so does the text after a URL with
+        // a port up to the next space over an escape \t, \n or \r.
+        stage.replace {
+          expression = `//[^/?#\s"@\\\[:]*:[0-9]*((?:[/?#]|\\[tnr])(?:[^\s"\\]|\\[tnr])*)`
           replace    = "<redacted>"
         }
         stage.match {

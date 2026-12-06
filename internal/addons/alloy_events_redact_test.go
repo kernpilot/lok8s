@@ -12,8 +12,9 @@ package addons
 // their message. The message of each other Event becomes allowMark. The
 // second layer runs on a kept message: a message with a credential key
 // word, a character that is not ASCII, an escape, an encoding or a long
-// token loses all of its text, and a JSON Web Token, the user info of a URL
-// and a long value after a key word become "<redacted>".
+// token loses all of its text. Then a JSON Web Token, the user info of a
+// URL, a long value after a key word, an authority that is not host:port
+// and the path after a port become "<redacted>".
 //
 // The test reads the stages from values.yaml (no second copy of an
 // expression or a selector) and runs them in their order, as loki.process
@@ -733,7 +734,7 @@ func eventLine(kind, typ, reason, msg string) string {
 // resizerLine is the line of a VolumeResizeFailed Event of a claim from the
 // CSI external-resizer of the driver topolvm.io, with the message msg.
 func resizerLine(msg string) string {
-	const c = `"external-resizer topolvm.io"`
+	const c = "external-resizer topolvm.io"
 	return "name=data-web-0 kind=PersistentVolumeClaim objectAPIversion=v1 objectRV=100 eventRV=200 reportingcontroller=" + c +
 		" sourcecomponent=" + c + " reason=VolumeResizeFailed type=Warning count=1 msg=" + strconv.Quote(msg)
 }
@@ -798,7 +799,9 @@ var (
 	fakePEMBeginRSA = "-----BEGIN RSA " + "PRIVATE KEY-----"
 	fakePEMEndRSA   = "-----END RSA " + "PRIVATE KEY-----"
 	fakePEMBegin    = "-----BEGIN " + "PRIVATE KEY-----"
-	fakeJWT         = "eyJhbGciOiJSUzI1NiJ9" + "." + "eyJzdWIiOiJzeXN0ZW06c2EifQ" + "." + "SigJwt7xyz"
+	// fakeJWT has runs of 20 characters with a letter and a digit, so the
+	// long-token decision drops all of its message.
+	fakeJWT = "eyJhbGciOiJSUzI1NiJ9" + "." + "eyJzdWIiOiJzeXN0ZW06c2EifQ" + "." + "SigJwt7xyz"
 	// fakeJWTShort has a "-" in its header and in its payload: each run of
 	// [A-Za-z0-9+/_=] has fewer than 20 characters, so only the stage of
 	// the JSON Web Tokens finds it.
@@ -1231,10 +1234,23 @@ var alloyRedactCases = []struct {
 	{"the sandbox ID of 64 hex characters (the cost)", "FailedCreatePodSandBox",
 		`Failed to create pod sandbox: rpc error: code = Unknown desc = failed to setup network for sandbox "` + strings.Repeat("3f9a1c2b", 8) + `": plugin type="cilium-cni" failed (add): unable to connect to Cilium daemon`,
 		tokenMark, ""},
-	// The value with no key word: only the value goes.
+	// The long-token decision comes before each stage that replaces a
+	// part of a message: a JSON Web Token, a user info or a long value
+	// after a key word with a long run drops all of its message, also a
+	// short value beside it.
 	{"a JSON Web Token", "FailedCreatePodSandBox",
 		"Error creating: rejected: " + fakeJWT,
-		"Error creating: rejected: <redacted>", "SigJwt7"},
+		tokenMark, "SigJwt7"},
+	{"a JSON Web Token and a short value after it", "FailedMount",
+		"mount failed: " + fakeJWT + " pin=Short7",
+		tokenMark, "Short7"},
+	{"a user info with a long password and a short value after it", "FailedMount",
+		"mount failed: postgres://user:Abcdef0123456789Ghijk@db pin=Short7",
+		tokenMark, "Short7"},
+	{"a long key after a key word and a short value after it", "FailedMount",
+		"mount failed: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 pin=Short7",
+		tokenMark, "Short7"},
+	// The value with no long run: only the value goes.
 	{"a JSON Web Token with no run of 20 characters", "FailedCreatePodSandBox",
 		"Error creating: rejected: " + fakeJWTShort,
 		"Error creating: rejected: <redacted>", "SigJwt8"},
@@ -1281,10 +1297,10 @@ var alloyRedactCases = []struct {
 		"Error: dial postgres://<redacted>", "beef"},
 	{"an IPv6 address with a port that is not a number", "FailedMount",
 		"Error: dial https://[fd00::1]:6x43/healthz: refused",
-		"Error: dial https://<redacted>/healthz: refused", "6x43"},
+		"Error: dial https://<redacted> refused", "6x43"},
 	{"an IPv6 address and then a letter", "FailedMount",
 		"Error: dial https://[fd00::1]Hex97:1/healthz: refused",
-		"Error: dial https://<redacted>/healthz: refused", "Hex97"},
+		"Error: dial https://<redacted> refused", "Hex97"},
 	// Each authority that starts with "[" goes whole, with its port: the
 	// stage cannot tell an IPv6 address from a cut user:password in
 	// brackets.
@@ -1293,7 +1309,7 @@ var alloyRedactCases = []struct {
 		"Error: dial postgres://<redacted>", "beef"},
 	{"a bracket with one colon and a port", "FailedMount",
 		"Error: dial postgres://[dead:beef]:5432/app: refused",
-		"Error: dial postgres://<redacted>/app: refused", "beef"},
+		"Error: dial postgres://<redacted> refused", "beef"},
 	{"a bracket with no colon", "FailedMount",
 		"Error: dial postgres://[a]",
 		"Error: dial postgres://<redacted>", "[a]"},
@@ -1315,22 +1331,22 @@ var alloyRedactCases = []struct {
 	// The cost: each IPv6 address in a URL goes too.
 	{"a scoped IPv6 address with a port (the cost)", "FailedMount",
 		`Get "https://[fe80::1%eth0]:443/healthz": context deadline exceeded`,
-		`Get "https://<redacted>/healthz": context deadline exceeded`, ""},
+		`Get "https://<redacted>": context deadline exceeded`, "healthz"},
 	{"an IPv6 URL with a port (the cost)", "FailedMount",
 		`Get "https://[fd00::1]:6443/healthz": context deadline exceeded`,
-		`Get "https://<redacted>/healthz": context deadline exceeded`, "fd00"},
+		`Get "https://<redacted>": context deadline exceeded`, "fd00"},
 	{"an IPv6 URL with no port (the cost)", "FailedMount",
 		`Get "https://[fd00::1]/healthz": context deadline exceeded`,
-		`Get "https://<redacted>/healthz": context deadline exceeded`, "fd00"},
+		`Get "https://<redacted>": context deadline exceeded`, "fd00"},
 	{"an IPv6 loopback URL with a port (the cost)", "FailedMount",
 		"Error: dial postgres://[::1]:5432/app: connection refused",
-		"Error: dial postgres://<redacted>/app: connection refused", "[::1]"},
+		"Error: dial postgres://<redacted> connection refused", "[::1]"},
 	{"an IPv6 URL with no port at the end of the message (the cost)", "FailedMount",
 		"Error: dial postgres://[2001:db8::1]",
 		"Error: dial postgres://<redacted>", "2001"},
 	{"an IPv4-mapped IPv6 URL with a port (the cost)", "FailedMount",
 		`Get "https://[::ffff:192.0.2.1]:443/healthz": context deadline exceeded`,
-		`Get "https://<redacted>/healthz": context deadline exceeded`, "ffff"},
+		`Get "https://<redacted>": context deadline exceeded`, "ffff"},
 	{"an IPv6 URL with a port and no path, in quotes (the cost)", "FailedMount",
 		`Get "https://[fd00::1]:6443": context deadline exceeded`,
 		`Get "https://<redacted>": context deadline exceeded`, "fd00"},
@@ -1343,9 +1359,36 @@ var alloyRedactCases = []struct {
 	{"a cut user:password with a long password and a short value after it", "FailedMount",
 		"mount failed: dsn=postgres://user:Abcdef0123456789Ghijk pin=Short7",
 		tokenMark, "Short7"},
+	// A cut password with a "/", "?", "#" or an escape \t, \n or \r in it:
+	// the rest of the URL goes. After host:port (a password of digits
+	// first) only the part after the digits goes.
+	{"a cut password of digits and then a slash", "FailedMount",
+		"mount failed: dsn=postgres://user:123/Short7",
+		"mount failed: dsn=postgres://user:123<redacted>", "Short7"},
+	{"a cut password of digits and then a question mark", "FailedMount",
+		"mount failed: dsn=postgres://user:123?Short7",
+		"mount failed: dsn=postgres://user:123<redacted>", "Short7"},
+	{"a cut password of digits and then a hash", "FailedMount",
+		"mount failed: dsn=postgres://user:123#Short7",
+		"mount failed: dsn=postgres://user:123<redacted>", "Short7"},
+	{"a cut password of digits and then a tab", "FailedMount",
+		"mount failed: dsn=postgres://user:123\tShort7 x",
+		"mount failed: dsn=postgres://user:123<redacted> x", "Short7"},
+	{"a cut password of letters with a slash", "FailedMount",
+		"mount failed: dsn=postgres://user:abc/Short7",
+		"mount failed: dsn=postgres://<redacted>", "Short7"},
+	{"a cut password in brackets with a slash", "FailedMount",
+		"mount failed: dsn=postgres://[user:123/Short7] x",
+		"mount failed: dsn=postgres://<redacted> x", "Short7"},
+	{"an empty password and then a slash", "FailedMount",
+		"mount failed: dial //user:/Short7 x",
+		"mount failed: dial //user:<redacted> x", "Short7"},
+	{"a long token in the path after a port and a short value after it", "FailedMount",
+		"mount failed: dsn=postgres://user:123/Abcdef0123456789Ghijk pin=Short7",
+		tokenMark, "Short7"},
 	{"a long key after a key word", "FailedMount",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYz0123456789RunKey16 was rejected",
-		"Error: signing key <redacted> was rejected", "RunKey16"},
+		tokenMark, "RunKey16"},
 	{"a long key of letters only after a key word", "FailedMount",
 		"Error: signing key AbCdEfGhIjKlMnOpQrStUvWxYzAbCdEfGhRunKeyQ was rejected",
 		"Error: signing key <redacted> was rejected", "RunKeyQ"},
@@ -1366,10 +1409,15 @@ var alloyRedactCases = []struct {
 	{"an image by digest", "FailedCreatePodSandBox",
 		`Failed to create pod sandbox: rpc error: code = Unknown desc = failed to get sandbox image "registry.example/pause@sha256:` + strings.Repeat("0123456789abcdef", 4) + `": not found`,
 		"", ""},
-	{"a URL with a port", "FailedMount",
-		`Get "https://api.example:6443/healthz": dial tcp: lookup api.example: no such host`, "", ""},
-	{"a URL with no scheme and a port", "FailedMount",
-		"Error: dial //registry.example:5000/v2/: i/o timeout", "", ""},
+	// The path after a port goes: the cost of the cut password of digits.
+	{"a URL with a port and a path (the cost)", "FailedMount",
+		`Get "https://api.example:6443/healthz": dial tcp: lookup api.example: no such host`,
+		`Get "https://api.example:6443<redacted>": dial tcp: lookup api.example: no such host`, "healthz"},
+	{"a URL with no scheme, a port and a path (the cost)", "FailedMount",
+		"Error: dial //registry.example:5000/v2/: i/o timeout",
+		"Error: dial //registry.example:5000<redacted> i/o timeout", "v2"},
+	{"a URL with no port keeps its path", "FailedMount",
+		"Error: dial //registry.example/v2/: i/o timeout", "", ""},
 	// The escape \" of the quote after the port ends the authority.
 	{"a URL with a port and no path, in quotes", "FailedMount",
 		`Get "https://api.example:6443": dial tcp: lookup api.example: no such host`, "", ""},
@@ -1517,8 +1565,9 @@ type redactLine struct{ name, line, want, leak string }
 // the line of a probe Event, so it gets the mark of the gate.
 var alloyLineCases = []redactLine{
 	// The CSI external-resizer reports VolumeResizeFailed on a claim with
-	// the core/v1 recorder and the component "external-resizer <driver>"
-	// (a space, so Alloy writes the value in quotes), and no host. That line
+	// the core/v1 recorder and the component "external-resizer <driver>",
+	// and no host. Alloy writes a field with %s, so the space of the
+	// component stands in the line with no quotes. That line
 	// is not of the writer's form, so the gate drops its message: the named
 	// cost. The counters decode the fields with stage.logfmt, so they still
 	// count the reason.
@@ -1920,20 +1969,21 @@ var alloyEventsStages = []string{
 	"stage.match " + alloyProbe, "  stage.replace <message dropped>",
 	"stage.match " + alloyGate, "  stage.replace " + allowMark,
 	// Layer 2: the key words, the keys with a word of a credential, the
-	// characters that are not ASCII, the escapes and encodings, the JSON
-	// Web Token, the user info and the long value after a key word.
+	// characters that are not ASCII, the escapes and encodings.
 	"stage.replace " + credentialMark,
 	"stage.replace " + credentialMark,
 	"stage.replace " + escapeMark,
 	"stage.replace " + escapeMark,
-	"stage.replace <redacted>",
-	"stage.replace <redacted>",
-	"stage.replace <redacted>",
-	// The long tokens: the decision, then the authority (after the
-	// decision, so its "<redacted>" cannot hide a long token), then the
-	// drop.
+	// The long tokens: the decision first, then the stages that replace a
+	// part (the JSON Web Token, the user info, the long value after a key
+	// word, the authority, the path after a port), so no "<redacted>" can
+	// hide a long token from the decision; then the drop.
 	"stage.regex",
 	"stage.labels",
+	"stage.replace <redacted>",
+	"stage.replace <redacted>",
+	"stage.replace <redacted>",
+	"stage.replace <redacted>",
 	"stage.replace <redacted>",
 	"stage.match " + alloyTokenGate, "  stage.replace " + tokenMark,
 	// The type other, and the labels that go to Loki.
