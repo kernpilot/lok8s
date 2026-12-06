@@ -162,6 +162,25 @@ teardown() { teardown_tmpdir; }
   [[ "$(_kind_stub_calls)" == "kind parse" ]] || { echo "fallback lo: the stub answered '$(_kind_stub_calls)'"; return 1; }
 }
 
+# Only rc 1 of the parse check means that yq cannot read or parse the file.
+# Any other failure of the parse check (yq missing, killed, or stopped by
+# another error) says nothing about the file: the read of the kind failed,
+# so the answer is rc 3, never the fallback.
+@test "domain::spec_driver answers rc 3 when the parse check fails with another code than 1" {
+  local rc fb
+  printf 'kind: KubeOne\nmetadata:\n  name: t\n' > "${SPEC}"
+  for rc in 2 126 127 137; do
+    for fb in "" lo; do
+      _kind_read_stub fail "parse-rc-${rc}"
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      unset -f yq
+      [[ "${status}" == 3 && -z "${output}" ]] \
+        || { echo "parse check rc ${rc} (fallback '${fb}'): rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+      [[ "$(_kind_stub_calls)" == "kind parse" ]] || { echo "parse check rc ${rc}: the stub answered '$(_kind_stub_calls)'"; return 1; }
+    done
+  done
+}
+
 # A spec that yq cannot parse, or whose document is not a mapping, is no
 # kind: the fallback, or rc 1 without one. That is the answer of the Go twin
 # (SpecDriver: an error of yaml.Unmarshal gives the fallback or ErrNoDriver).

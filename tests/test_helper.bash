@@ -549,15 +549,17 @@ _yq_cut() {
   }
 }
 
-# _kind_read_stub <fail|cut> [parse-fails]: defines yq, which runs the real
+# _kind_read_stub <fail|cut> [parse-fails|parse-rc-<n>]: defines yq, which runs the real
 # yq, except for two calls of domain::spec_driver:
 #   - a call with an argument that holds the program of the kind read
 #     (.kind // ""). It writes the line "kind" to ${KIND_STUB_LOG}, then:
 #     mode fail returns 1 with no output; mode cut prints the output of the
 #     real yq without its last line and returns 0.
 #   - the parse check (yq ea true <file>). It writes the line "parse" to
-#     ${KIND_STUB_LOG}. With parse-fails it returns 1 with no output, else
-#     it runs the real yq.
+#     ${KIND_STUB_LOG}. With parse-fails it returns 1 with no output (yq's
+#     answer for a file that it cannot read or parse); with parse-rc-<n> it
+#     returns <n> with no output (127: no yq, 137: killed); else it runs the
+#     real yq.
 # A test runs `unset -f yq` after the call that it checks, and reads the
 # calls with _kind_stub_calls. Requires setup_tmpdir.
 _kind_read_stub() {
@@ -567,7 +569,10 @@ _kind_read_stub() {
     local _a _hit=0 _out
     if [[ "${1-}" == ea && "${2-}" == true ]]; then
       echo parse >> "${KIND_STUB_LOG}"
-      [[ "${KIND_STUB_PARSE}" != parse-fails ]] || return 1
+      case "${KIND_STUB_PARSE}" in
+        parse-fails) return 1 ;;
+        parse-rc-*) return "${KIND_STUB_PARSE#parse-rc-}" ;;
+      esac
       command yq "$@"
       return
     fi
