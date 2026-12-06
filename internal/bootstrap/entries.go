@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
@@ -107,11 +108,7 @@ func nonFinite(n *yaml.Node) bool {
 			}
 		}
 	case yaml.SequenceNode:
-		for _, c := range n.Content {
-			if nonFinite(c) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(n.Content, nonFinite)
 	}
 	return false
 }
