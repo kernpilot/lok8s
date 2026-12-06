@@ -324,6 +324,27 @@ YAML
   done
 }
 
+# The same for a values file whose enforcement mode is the text of an end
+# line without the nonce: the read of the merged values keeps its first
+# line only (rc 0), so its output is that value of the file on disk. The
+# check is unknown, never the pass of the default mode.
+@test "cilium: a read of the enforcement mode that ends after a value with the text of an end line is unknown" {
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+policyEnforcementMode: lo-end-of-read
+YAML
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  [[ "$(_detail_of cilium-policy-enforcement)" == *"policyEnforcementMode: lo-end-of-read)"* ]] \
+    || { echo "full read: $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+  _yq_cut '.policyEnforcementMode' cut
+  audit::run_domain chart-cilium
+  unset -f yq
+  [[ "$(_status_of cilium-policy-enforcement)" == unknown && "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]] \
+    || { echo "cut: $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+  [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+}
+
 # A read of spec.provider.name that fails or ends early is not an empty
 # provider. Only the cilium check reads the provider (the values file of
 # the provider; here policyAuditMode: true of values.hetzner.yaml, so the
