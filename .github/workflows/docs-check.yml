@@ -14,7 +14,9 @@ on:
       - '.lok8s/addons/**'
       - '.lok8s/libs/addons'
       - '.lok8s/utils/verbose.sh'
+      - '.nvmrc'
       - '.github/workflows/docs-check.yml'
+      - '.github/workflows/docs.yml'
 
 permissions:
   contents: read
@@ -37,7 +39,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: yarn
 
       - name: Install deps
