@@ -1472,8 +1472,9 @@ var alloyRedactCases = []struct {
 		"mount failed: dsn=postgres:///user:123/Short7",
 		"mount failed: dsn=postgres:///user:123<redacted>", "Short7"},
 	{"a cut password of digits after a // that follows other path characters", "FailedMount",
-		"mount failed: a.//u:1/Short7 b9//u:2/Short7 c_//u:3/Short7 d~//u:4/Short7 e-//u:5/Short7 x",
-		"mount failed: a.//u:1<redacted> b9//u:2<redacted> c_//u:3<redacted> d~//u:4<redacted> e-//u:5<redacted> x", "Short7"},
+		"mount failed: a.//u:1/Short7 b9//u:2/Short7 c_//u:3/Short7 d~//u:4/Short7 e-//u:5/Short7 f%//u:6/Short7 x",
+		"mount failed: a.//u:1<redacted> b9//u:2<redacted> c_//u:3<redacted> d~//u:4<redacted> e-//u:5<redacted> f%//u:6<redacted> x",
+		"Short7"},
 	// The cost: the rest of a path with a "//" and then host:port in it goes.
 	{"a URL with no port and a // and host:port in its path (the cost)", "FailedMount",
 		`Get "https://api.example/a//v:1/detail": EOF`,
