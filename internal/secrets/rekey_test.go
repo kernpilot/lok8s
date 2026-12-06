@@ -18,17 +18,15 @@ import (
 	"filippo.io/age"
 
 	"github.com/kernpilot/lok8s/internal/fsutil"
+	"github.com/kernpilot/lok8s/internal/testutil"
 )
 
-// newAgeIdentity makes a throwaway age identity. Its private half stays in
-// the test: no output, name or message carries it.
+// newAgeIdentity makes a throwaway X25519 age identity (the shared helper of
+// testutil). Its private half stays in the test: no output, name or message
+// carries it.
 func newAgeIdentity(t *testing.T) *age.X25519Identity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
+	return testutil.NewX25519Identity(t)
 }
 
 // callerIdentity makes id the decrypt identity of the caller: an age keys

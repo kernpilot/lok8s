@@ -16,8 +16,6 @@ import (
 	"strings"
 	"testing"
 
-	"filippo.io/age"
-
 	"github.com/kernpilot/lok8s/internal/addons"
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -266,10 +264,7 @@ func TestDryRunRestoreDRealSops(t *testing.T) {
 		}
 		t.Skip("pinned sops CLI not installed under .bin (b install)")
 	}
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := testutil.NewX25519Identity(t)
 	e, f, spec, kc := dryEngine(t, "testcni")
 	e.SopsDecrypt = secrets.DecryptYAMLFile
 	rdir := filepath.Join(e.Paths.Clusters, "test.lok8s.dev", "restore.d")
@@ -306,10 +301,7 @@ func TestDryRunRestoreDRealSops(t *testing.T) {
 		t.Fatalf("restore.d was not decrypted and diffed:\n%s\n%s", stdoutOf(e), diffed)
 	}
 
-	other, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testutil.NewX25519Identity(t)
 	t.Setenv("SOPS_AGE_KEY", other.String())
 	e2, f2, spec2, kc2 := dryEngine(t, "testcni")
 	e2.SopsDecrypt = secrets.DecryptYAMLFile

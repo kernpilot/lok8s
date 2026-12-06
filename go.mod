@@ -7,7 +7,7 @@ require (
 	charm.land/bubbletea/v2 v2.1.3
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.1
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/Masterminds/semver/v3 v3.5.0
 	github.com/Mic92/ssh-to-age v1.3.0
 	github.com/getsops/sops/v3 v3.13.3

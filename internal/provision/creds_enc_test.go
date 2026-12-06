@@ -33,10 +33,7 @@ func encStore(t *testing.T, creds map[string]string) (*config.Paths, string, *ag
 	t.Setenv("LOK8S_SSH_KEY", filepath.Join(p.Base, "no-ssh-key"))
 	t.Setenv("SOPS_AGE_KEY", "")
 	os.Unsetenv("SOPS_AGE_KEY")
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := testutil.NewX25519Identity(t)
 	testutil.WriteFile(t, filepath.Join(p.Base, ".sops.yaml"),
 		"creation_rules:\n  - path_regex: 'Secret\\..*'\n    age: '"+id.Recipient().String()+"'\n")
 	store := filepath.Join(p.Clusters, "test.lok8s.dev", "secrets")
@@ -123,10 +120,7 @@ func TestLoadProviderCredsDecryptsAnEncOnlyStore(t *testing.T) {
 func TestLoadProviderCredsWarnsWithTheCause(t *testing.T) {
 	const entry = "Secret.hetzner.provisioning.HCLOUD_TOKEN"
 	identityHint := "Set HCLOUD_TOKEN, or set SOPS_AGE_KEY, SOPS_AGE_KEY_FILE or LOK8S_SSH_KEY to an identity of the store.\n"
-	other, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testutil.NewX25519Identity(t)
 	cases := []struct {
 		name, key, want string
 		unreadable      bool
