@@ -129,11 +129,25 @@ teardown() {
   teardown_secrets_home
 }
 
+# The read of the bootstrap entries (bootstrap::_resolve_entries) puts two
+# flags before the query: yq -o=json -I=0 '<query>' <file>. Each yq mock below
+# answers it with this helper first: the number of the entries, 0 (the
+# fixtures have no entry), and no entry line. lint counts a failed read of the
+# entries as an error, so a mock that gives this read an empty answer fails
+# the lint run. The helper returns 1 for any other call.
+_mock_yq_entries_read() {
+  [[ "${1-}" == "-o=json" && "${2-}" == "-I=0" \
+     && "${3-}" == '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' ]] || return 1
+  echo "0"
+}
+export -f _mock_yq_entries_read
+
 # Helper: create a yq mock that dispatches on the query argument.
 # yq is called as: yq -r '<query>' <file>
 # So $1=-r, $2=<query>, $3=<file>
 _mock_yq_valid() {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -336,6 +350,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -365,6 +380,7 @@ YAML
 
 @test "lint catches missing apiVersion" {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -406,6 +422,7 @@ YAML
   # nothing. An operator scanning a multi-domain `lo lint` sees the OK per
   # domain; the summary error is one line at the very end.
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -436,6 +453,7 @@ YAML
 
 @test "lint catches missing kind" {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -466,6 +484,7 @@ YAML
 
 @test "lint catches missing metadata.name" {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -522,6 +541,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -548,6 +568,7 @@ YAML
   rm -f "${BATS_TEST_TMPDIR}/clusters/test-domain/targets/platform/kustomization.yaml"
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -586,6 +607,7 @@ resources:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -628,6 +650,7 @@ resources:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -672,6 +695,7 @@ spec:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -795,6 +819,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -856,6 +881,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -917,6 +943,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
