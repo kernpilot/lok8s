@@ -549,10 +549,16 @@ _yq_cut() {
   }
 }
 
+# KIND_READ_TEXT: a text that only the program of the kind read of
+# domain::spec_driver holds (it reads the kind key through to_entries). The
+# kind stubs below, and the rows that cut the kind read with _yq_cut, find
+# that read by it.
+export KIND_READ_TEXT='to_entries[] | select(.key | '
+
 # _kind_read_stub <fail|cut> [parse-fails|parse-rc-<n>]: defines yq, which runs the real
 # yq, except for two calls of domain::spec_driver:
 #   - a call with an argument that holds the program of the kind read
-#     (.kind // ""). It writes the line "kind" to ${KIND_STUB_LOG}, then:
+#     (KIND_READ_TEXT). It writes the line "kind" to ${KIND_STUB_LOG}, then:
 #     mode fail returns 1 with no output; mode cut prints the output of the
 #     real yq without its last line and returns 0.
 #   - the parse check (yq ea true <file>). It writes the line "parse" to
@@ -577,7 +583,7 @@ _kind_read_stub() {
       return
     fi
     for _a in "$@"; do
-      [[ "${_a}" != *'.kind // ""'* ]] || _hit=1
+      [[ "${_a}" != *"${KIND_READ_TEXT}"* ]] || _hit=1
     done
     if (( ! _hit )); then
       command yq "$@"
@@ -601,9 +607,10 @@ _kind_stub_calls() {
 # _kind_read_reply <kind> <yq args...>: the answer of a yq stub (a function
 # that stands in for yq) to the two calls of domain::spec_driver. The first
 # line of such a stub is `_kind_read_reply <kind> "$@" && return`.
-#   - the kind read (an argument holds .kind // "" and the end line of the
-#     read): prints <kind> (no line for an empty <kind>), then the end line,
-#     and returns 0, as yq does for a spec with that kind;
+#   - the kind read (an argument holds KIND_READ_TEXT and the end line of
+#     the read): prints the lines of the read of a spec whose one kind key
+#     has the value <kind>, a bare name (no kind key for an empty <kind>),
+#     then the end line, and returns 0, as yq does for such a spec;
 #   - the parse check (yq ea true <file>): returns 0 with no output, as yq
 #     does for a file that parses;
 #   - any other call: returns 1 with no output.
@@ -615,12 +622,18 @@ _kind_read_reply() {
     return 0
   fi
   for a in "$@"; do
-    if [[ "${a}" == *'.kind // ""'* && "${a}" =~ (lo-end-of-read-[0-9a-f]{32}) ]]; then
+    if [[ "${a}" == *"${KIND_READ_TEXT}"* && "${a}" =~ (lo-end-of-read-[0-9a-f]{32}) ]]; then
       end="${BASH_REMATCH[1]}"
     fi
   done
   [[ -n "${end}" ]] || return 1
-  [[ -z "${kind}" ]] || printf '%s\n' "${kind}"
+  # The merge keys, the alias keys that name kind and the kind keys of the
+  # top mapping, then the node kind, the tag and the text of the value.
+  if [[ -z "${kind}" ]]; then
+    printf '0\n0\n0\n'
+  else
+    printf '0\n0\n1\nscalar\n!!str\n%s\n' "${kind}"
+  fi
   printf '%s\n' "${end}"
 }
 export -f _kind_read_reply

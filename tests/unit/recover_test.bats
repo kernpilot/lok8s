@@ -24,8 +24,9 @@ setup() {
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/libs/recover"
-  # The lib imports libs/provision (its merge-key rule, PROVISION_YQ_IS_MERGE,
-  # and its scan); import is a no-op here.
+  # The lib imports libs/provision (its scan) and uses the merge-key rule
+  # of utils/domain.sh (DOMAIN_YQ_IS_MERGE, which test_helper sources);
+  # import is a no-op here.
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/libs/provision"
 

@@ -60,6 +60,27 @@ domain::resolve() {
   echo "${active:-lok8s.dev}"
 }
 
+# The merge-key rule in yq (Go twin: domain.IsMergeKey): a key whose text is
+# "<<", quoted or not, or whose tag is !!merge (yq merges such a key too). An
+# alias counts with the node that it names (DOMAIN_YQ_DEREF), as a node of a
+# path (the mapping) and as a key (the key). That node is the last anchor of
+# that name before the alias, as yaml.v3 (the Go twin) resolves it. `...`
+# visits the map keys too, so an anchor on a key counts; `..` skips the keys.
+# yq's keys does not follow an alias, and explode(.) would apply the merge
+# keys that the scans count. Both expressions read $doc, the document: bind
+# it first (. as $doc). domain::spec_driver, provision::_cluster_name_users
+# and recover::_config_name use them.
+# shellcheck disable=SC2016 # $doc, $a, $l and $c are yq variables, not shell ones
+DOMAIN_YQ_DEREF='alias as $a | line as $l | column as $c | [$doc | ... | select(anchor == $a and (line < $l or (line == $l and column < $c)))] | select(length > 0) | .[-1]'
+DOMAIN_YQ_IS_MERGE="(if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end) | select(. == \"<<\" or tag == \"!!merge\")"
+
+# The kind key in yq (Go twin: isKindKey in internal/domain): a scalar key
+# with the text kind that is not a null. An alias as a key is never the kind
+# key: domain::spec_driver refuses one that names kind. The outer
+# parentheses are needed: yq's | binds tighter than its and, so
+# `.key | a and b` reads b on the input of .key.
+DOMAIN_YQ_KIND_KEY='((kind == "scalar") and (tag != "!!null") and (. == "kind"))'
+
 # domain::spec_driver <cluster_spec> [fallback]
 #
 # THE reader for "which driver does this cluster spec declare". Thirteen sites
@@ -76,16 +97,32 @@ domain::resolve() {
 #     unreadable spec and the caller reads an empty driver instead of an error.
 #
 # Echoes the lowercased kind and returns 0. Otherwise:
-#   rc 1: nothing to read: no file, a file that yq cannot read or parse,
-#         key absent or empty. With a fallback given, the fallback is echoed
-#         and the rc is 0. A file that does not parse is no kind as in the
-#         Go twin (SpecDriver: an error of yaml.Unmarshal gives the fallback
+#   rc 1: nothing to read: no file, a file that yq cannot read or parse, a
+#         document that is not a mapping, no kind key, or a kind that is
+#         null or empty (`kind:`, `kind: ~`, `kind: ""`). With a fallback
+#         given, the fallback is echoed and the rc is 0. A file that does not
+#         parse is no kind as in the Go twin (SpecDriver gives the fallback
 #         or ErrNoDriver).
-#   rc 2: `.kind` is present but is not a bare driver name. NEVER defaulted:
+#   rc 2: the kind is present but is not a bare driver name. NEVER defaulted:
 #         the value reaches a path we source, and quietly replacing a crafted
-#         one with "lo" would hide the crafting. A spec file with more than
-#         one YAML document (domain::spec_layout) is rc 2 too: it reads as two
-#         different specs in the two implementations (Go: ErrSpecLayout).
+#         one with "lo" would hide the crafting. The text must be a bare name
+#         before the lowercase too (ASCII letters and digits, a letter
+#         first): bash cannot hold a NUL, and the Kelvin sign lowercases to
+#         k in a UTF-8 locale only. These shapes are rc 2 too, because yq
+#         and yaml.v3 can read them as two different kinds, or a kind that
+#         is not text as text:
+#           - a merge key in the top mapping (DOMAIN_YQ_IS_MERGE);
+#           - an alias as a key, when its name or the key that it names is
+#             kind;
+#           - more than one kind key (DOMAIN_YQ_KIND_KEY);
+#           - a kind that is a mapping or a list;
+#           - a kind with another tag than !!str or !!null: a bool, a
+#             number, a custom tag, or the tag ! (yaml.v3 reads `! lo` as a
+#             string, yq keeps the tag !).
+#         An alias as the kind counts with the node that it names. A spec
+#         file with more than one YAML document (domain::spec_layout) is rc 2
+#         too: it reads as two different specs in the two implementations
+#         (Go: ErrSpecLayout).
 #   rc 3: the read of the kind failed on a file that yq can parse (a second
 #         run of yq parses it), or the read ended before its end line.
 #         NEVER defaulted, and never "no kind": an empty kind drops the
@@ -113,27 +150,73 @@ domain::spec_driver() {
   # list, a scalar) has no kind, as in the Go twin (SpecDriver gives the
   # fallback or ErrNoDriver for such a document).
   #
+  # For a mapping, the read prints one line for each of these, in order:
+  #   1. the number of merge keys in the top mapping;
+  #   2. the number of alias keys whose name, or the key that they name, is
+  #      kind;
+  #   3. the number of kind keys;
+  #   4. for each kind key: the node kind and the tag of its value (an alias
+  #      counts with the node that it names), then, for a !!str value that
+  #      is empty or a bare name, the text. A !!str value with another text
+  #      gets no text line, so a NUL never reaches bash.
+  # The read takes the value through to_entries and not through the path
+  # .kind: the path matches an alias key by its own name, follows a merge
+  # key, and gives the last of two kind keys.
+  #
   # When the read fails, a second run of yq, with its own rc, parses the
-  # same file. yq exits 1 when it cannot read or parse the file: that is no
-  # kind, as in the Go twin. Any other exit means that the read of the kind
-  # failed (rc 3): 0 (the file parses), 127 (no yq), 126 or 128 and up (yq
-  # did not run to its end). When both runs fail with rc 1 on a file that
-  # parses, the answer is no kind too.
-  local kind nonce end
+  # same file (domain::spec_parses). yq exits 1 when it cannot read or parse
+  # the file: that is no kind, as in the Go twin. Any other exit means that
+  # the read of the kind failed (rc 3): 0 (the file parses), 127 (no yq), 126
+  # or 128 and up (yq did not run to its end). When both runs fail with rc 1
+  # on a file that parses, the answer is no kind too. An output that does not
+  # have the shape above is rc 3 too.
+  local out kind="" nonce end prog parse_rc=0
+  local -a lines=()
+  local -r name_re='^[A-Za-z][A-Za-z0-9]*$'
   nonce="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom 2>/dev/null)" || return 3
   nonce="${nonce//[[:space:]]/}"
   [[ "${nonce}" =~ ^[0-9a-f]{32}$ ]] || return 3
   end="lo-end-of-read-${nonce}"
-  if ! kind=$(yq ea -r "(select(kind == \"map\") | .kind // \"\"), ([.] | \"${end}\")" "${spec}" 2>/dev/null); then
-    local parse_rc=0
-    yq ea 'true' "${spec}" >/dev/null 2>&1 || parse_rc=$?
+  prog="(select(kind == \"map\") | . as \$doc | ("
+  prog+="([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length), "
+  prog+="([(keys[] | select(kind == \"alias\") | select(alias == \"kind\")), (keys[] | select(kind == \"alias\") | (${DOMAIN_YQ_DEREF}) | select(${DOMAIN_YQ_KIND_KEY}))] | length), "
+  prog+="([keys[] | select(${DOMAIN_YQ_KIND_KEY})] | length), "
+  prog+="(to_entries[] | select(.key | ${DOMAIN_YQ_KIND_KEY}) | .value | (if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end)"
+  prog+=" | (kind, tag, (select((kind == \"scalar\") and (tag == \"!!str\")) | select((. == \"\") or test(\"${name_re}\")))))"
+  prog+=")), ([.] | \"${end}\")"
+  if ! out=$(yq ea -r "${prog}" "${spec}" 2>/dev/null); then
+    domain::spec_parses "${spec}" || parse_rc=$?
     [[ "${parse_rc}" == 1 ]] || return 3
-    kind=""
+    out=""
   else
-    case "${kind}" in
-      "${end}") kind="" ;;
-      *$'\n'"${end}") kind="${kind%$'\n'"${end}"}" ;;
+    case "${out}" in
+      "${end}") out="" ;;
+      *$'\n'"${end}") out="${out%$'\n'"${end}"}" ;;
       *) return 3 ;;
+    esac
+  fi
+  if [[ -n "${out}" ]]; then
+    mapfile -t lines <<<"${out}"
+    (( ${#lines[@]} >= 3 )) || return 3
+    [[ "${lines[0]}" =~ ^[0-9]+$ && "${lines[1]}" =~ ^[0-9]+$ && "${lines[2]}" =~ ^[0-9]+$ ]] || return 3
+    [[ "${lines[0]}" == 0 && "${lines[1]}" == 0 ]] || return 2
+    case "${lines[2]}" in
+      0) (( ${#lines[@]} == 3 )) || return 3 ;;
+      1)
+        (( ${#lines[@]} >= 5 )) || return 3
+        [[ "${lines[3]}" == scalar ]] || return 2
+        case "${lines[4]}" in
+          '!!null') (( ${#lines[@]} == 5 )) || return 3 ;;
+          '!!str')
+            # No text line: the text is not a bare name.
+            (( ${#lines[@]} != 5 )) || return 2
+            (( ${#lines[@]} == 6 )) || return 3
+            kind="${lines[5]}"
+            ;;
+          *) return 2 ;;
+        esac
+        ;;
+      *) return 2 ;;
     esac
   fi
   kind="${kind,,}"

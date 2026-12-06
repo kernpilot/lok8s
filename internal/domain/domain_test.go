@@ -100,6 +100,100 @@ func TestSpecDriver(t *testing.T) {
 	}
 }
 
+// TestSpecDriverKindShapes pins the shapes of the kind (specKind) that yq
+// and yaml.v3 can read in two ways. Each is malformed, never defaulted, in
+// both implementations; a null or empty kind is no kind. The bash twin has
+// the same rows in tests/unit/domain_driver_single_source_test.bats.
+func TestSpecDriverKindShapes(t *testing.T) {
+	t.Parallel()
+	const malformed = "malformed"
+	cases := []struct{ name, src, want string }{
+		// A kind that is not a scalar.
+		{"a list", "kind: [lo]\n", malformed},
+		{"a block list", "kind:\n  - lo\n", malformed},
+		{"a mapping", "kind: {name: lo}\n", malformed},
+		{"a block mapping", "kind:\n  name: lo\n", malformed},
+		// More than one kind key: yq's path gives the last one.
+		{"two kind keys", "kind: KubeOne\nkind: Lo\n", malformed},
+		{"a plain and a quoted kind key", "kind: KubeOne\n\"kind\": Lo\n", malformed},
+		// A scalar with another tag than !!str or !!null.
+		{"a bool", "kind: false\n", malformed},
+		{"a true bool", "kind: true\n", malformed},
+		{"an int", "kind: 1\n", malformed},
+		{"a float", "kind: 1.5\n", malformed},
+		{"a custom tag", "kind: !x lo\n", malformed},
+		{"the tag !", "kind: ! lo\n", malformed},
+		{"a binary", "kind: !!binary bG8=\n", malformed},
+		// A merge key in the top mapping: yq's path follows it.
+		{"a merge key", "<<: {kind: Lo}\n", malformed},
+		{"a merge key from an alias", "base: &b {kind: Lo}\n<<: *b\n", malformed},
+		{"a quoted merge key", "\"<<\": x\nkind: Lo\n", malformed},
+		{"the tag !!merge", "kind: Lo\n!!merge extra: {a: b}\n", malformed},
+		{"an alias key that names <<", "a: &m \"<<\"\n*m : x\nkind: Lo\n", malformed},
+		// An alias as a key that names kind: yq's path matches the alias
+		// key by its own name, yaml.v3 by the key that it names.
+		{"an alias key that names the key kind", "a: &k kind\n*k : Lo\n", malformed},
+		{"an alias key with the name kind", "a: &kind x\n*kind : Lo\n", malformed},
+		// A text that is not a bare name before the lowercase.
+		{"a NUL", "kind: \"lo\\0\"\n", malformed},
+		{"the Kelvin sign", "kind: \"\\u212Aubeone\"\n", malformed},
+		{"a text over two lines", "kind: |\n  lo\n  x\n", malformed},
+		// An alias as the kind counts with the node that it names: the last
+		// anchor of that name before the alias.
+		{"an alias to a name", "base: &d KubeOne\nkind: *d\n", "kubeone"},
+		{"an alias to the last anchor", "a: &d Lo\nkind: *d\nb: &d KubeOne\n", "lo"},
+		{"an alias to a list", "base: &d [lo]\nkind: *d\n", malformed},
+		{"an alias to a bool", "base: &d false\nkind: *d\n", malformed},
+		{"an alias to a custom tag", "base: &d !x lo\nkind: *d\n", malformed},
+		{"an alias to a null", "base: &d ~\nkind: *d\n", ""},
+		// A null or empty kind is no kind.
+		{"an empty kind", "kind:\nmetadata: {name: x}\n", ""},
+		{"a ~", "kind: ~\n", ""},
+		{"an empty text", "kind: \"\"\n", ""},
+		{"the tag !!null", "kind: !!null lo\n", ""},
+		{"an empty !!str", "kind: !!str\nmetadata: {name: x}\n", ""},
+		{"an empty kind before a key with the tag !", "kind:\n! x: y\n", ""},
+		// Shapes that read as the kind.
+		{"a quoted key", "\"kind\": KubeOne\n", "kubeone"},
+		{"a single-quoted key", "'kind': KubeOne\n", "kubeone"},
+		{"a key with the tag !!str", "!!str kind: KubeOne\n", "kubeone"},
+		{"a value with the tag !!str", "kind: !!str KubeOne\n", "kubeone"},
+		{"a quoted value", "kind: \"KubeOne\"\n", "kubeone"},
+		{"an anchor on the value", "kind: &k KubeOne\n", "kubeone"},
+		// A key kind with the tag !!null is not the kind key (yq's ==
+		// gives false for a null).
+		{"a key kind with the tag !!null", "!!null kind: KubeOne\nkind: Lo\n", "lo"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			spec := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+			testutil.WriteFile(t, spec, c.src)
+			for _, fallback := range []string{"", "lo"} {
+				got, err := SpecDriver(spec, fallback)
+				switch c.want {
+				case malformed:
+					if !errors.Is(err, ErrMalformedDriver) || got != "" {
+						t.Errorf("fallback %q: got %q, %v; want ErrMalformedDriver", fallback, got, err)
+					}
+				case "":
+					want, wantErr := fallback, error(nil)
+					if fallback == "" {
+						wantErr = ErrNoDriver
+					}
+					if got != want || !errors.Is(err, wantErr) {
+						t.Errorf("fallback %q: got %q, %v; want %q, %v", fallback, got, err, want, wantErr)
+					}
+				default:
+					if err != nil || got != c.want {
+						t.Errorf("fallback %q: got %q, %v; want %q", fallback, got, err, c.want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDriver(t *testing.T) {
 	t.Parallel()
 	clusters := t.TempDir()

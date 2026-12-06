@@ -2561,7 +2561,7 @@ YAML
   _write_fake_driver_with_export
   bootstrap::apply() { echo "apply must not run"; }
   local text mode
-  for text in '.metadata.name' '.kind // ""'; do
+  for text in '.metadata.name' "${KIND_READ_TEXT}"; do
     for mode in fail cut; do
       _yq_cut "${text}" "${mode}"
       run bootstrap::dispatch "test.lok8s.dev"
@@ -2580,7 +2580,7 @@ YAML
   write_cluster_spec "testcni"
   local mode
   for mode in fail cut; do
-    _yq_cut '.kind // ""' "${mode}"
+    _yq_cut "${KIND_READ_TEXT}" "${mode}"
     run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
     unset -f yq
     [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
@@ -10421,7 +10421,7 @@ _form_rows() {
   write_cluster_spec "testcni"
   for mode in fail cut; do
     : > "${CAPTURED_BUILD_DIR_FILE}"
-    _yq_cut '.kind // ""' "${mode}"
+    _yq_cut "${KIND_READ_TEXT}" "${mode}"
     run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
     unset -f yq
     [[ "${status}" == 1 && "${output}" == *"bootstrap: failed to read ${CLUSTER_YAML}"* ]] \

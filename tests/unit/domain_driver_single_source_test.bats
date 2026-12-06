@@ -210,6 +210,94 @@ teardown() { teardown_tmpdir; }
   done
 }
 
+# _driver_cases <want> <src>...: runs domain::spec_driver on each spec text
+# (printf %b), with no fallback and with the fallback lo. <want> is
+# malformed (rc 2 and no output, both times), none (rc 1 and no output, then
+# rc 0 and lo) or a kind (rc 0 and the kind, both times).
+_driver_cases() {
+  local want="${1}" src fb
+  shift
+  for src in "$@"; do
+    printf '%b' "${src}" > "${SPEC}"
+    for fb in "" lo; do
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      case "${want}" in
+        malformed) [[ "${status}" == 2 && -z "${output}" ]] ;;
+        none)
+          if [[ -z "${fb}" ]]; then
+            [[ "${status}" == 1 && -z "${output}" ]]
+          else
+            [[ "${status}" == 0 && "${output}" == lo ]]
+          fi
+          ;;
+        *) [[ "${status}" == 0 && "${output}" == "${want}" ]] ;;
+      esac || { echo "'${src}' (fallback '${fb}'): rc ${status}, output '${output}', want ${want}"; return 1; }
+    done
+  done
+}
+
+# The shapes of the kind that yq and yaml.v3 can read in two ways are rc 2
+# in both implementations, never defaulted. Go twin: TestSpecDriverKindShapes
+# (internal/domain), with the same specs.
+@test "domain::spec_driver reports a kind that is a list or a mapping as rc 2" {
+  _driver_cases malformed 'kind: [lo]\n' 'kind:\n  - lo\n' 'kind: {name: lo}\n' 'kind:\n  name: lo\n'
+}
+
+# yq's path .kind gives the last of two kind keys.
+@test "domain::spec_driver reports more than one kind key as rc 2" {
+  _driver_cases malformed 'kind: KubeOne\nkind: Lo\n' 'kind: KubeOne\n"kind": Lo\n'
+}
+
+# yq's // reads false as no kind, and yaml.v3 reads `! lo` as a string where
+# yq keeps the tag !.
+@test "domain::spec_driver reports a kind with another tag than !!str or !!null as rc 2" {
+  _driver_cases malformed 'kind: false\n' 'kind: true\n' 'kind: 1\n' 'kind: 1.5\n' \
+    'kind: !x lo\n' 'kind: ! lo\n' 'kind: !!binary bG8=\n'
+}
+
+# yq's path .kind follows a merge key. The rule is DOMAIN_YQ_IS_MERGE: a
+# quoted "<<", the tag !!merge and an alias key that names "<<" count too.
+@test "domain::spec_driver reports a merge key in the top mapping as rc 2" {
+  _driver_cases malformed '<<: {kind: Lo}\n' 'base: &b {kind: Lo}\n<<: *b\n' '"<<": x\nkind: Lo\n' \
+    'kind: Lo\n!!merge extra: {a: b}\n' 'a: &m "<<"\n*m : x\nkind: Lo\n'
+}
+
+# yq's path .kind matches an alias key by its own name, yaml.v3 by the key
+# that it names.
+@test "domain::spec_driver reports an alias key that names kind as rc 2" {
+  _driver_cases malformed 'a: &k kind\n*k : Lo\n' 'a: &kind x\n*kind : Lo\n'
+}
+
+# The text must be a bare name before the lowercase: bash cannot hold the
+# NUL, and the Kelvin sign lowercases to k in a UTF-8 locale only.
+@test "domain::spec_driver reports a kind text that is not a bare name before the lowercase as rc 2" {
+  _driver_cases malformed 'kind: "lo\\0"\n' 'kind: "\\u212Aubeone"\n' 'kind: |\n  lo\n  x\n'
+}
+
+# An alias as the kind counts with the node that it names: the last anchor
+# of that name before the alias, as yaml.v3 resolves it.
+@test "domain::spec_driver reads an alias as the kind as the node that it names" {
+  _driver_cases kubeone 'base: &d KubeOne\nkind: *d\n'
+  _driver_cases lo 'a: &d Lo\nkind: *d\nb: &d KubeOne\n'
+  _driver_cases malformed 'base: &d [lo]\nkind: *d\n' 'base: &d false\nkind: *d\n' 'base: &d !x lo\nkind: *d\n'
+  _driver_cases none 'base: &d ~\nkind: *d\n'
+}
+
+# A null or empty kind is no kind. The empty kind before a key with the tag
+# ! does not own that tag (it is the tag of the key).
+@test "domain::spec_driver reads a null or empty kind as no kind" {
+  _driver_cases none 'kind:\nmetadata: {name: x}\n' 'kind: ~\n' 'kind: ""\n' 'kind: !!null lo\n' \
+    'kind: !!str\nmetadata: {name: x}\n' 'kind:\n! x: y\n'
+}
+
+# A key kind with the tag !!null is not the kind key (yq's == gives false
+# for a null).
+@test "domain::spec_driver reads the kind in each form of the key and the value that both readers agree on" {
+  _driver_cases kubeone '"kind": KubeOne\n' "'kind': KubeOne\n" '!!str kind: KubeOne\n' \
+    'kind: !!str KubeOne\n' 'kind: "KubeOne"\n' 'kind: &k KubeOne\n'
+  _driver_cases lo '!!null kind: KubeOne\nkind: Lo\n'
+}
+
 # domain::spec_parses tells a spec that does not parse from a spec without a
 # kind: domain::spec_driver gives the fallback for both, and a caller that
 # must not act on the fallback runs this check first. Go twin: TestParseSpec
@@ -313,7 +401,8 @@ teardown() { teardown_tmpdir; }
 #   5. a driver read that never uses yq at all: `grep '^kind:' | cut -d: -f2`,
 #      jq over converted JSON, python;
 #   6. a root `kind` reached indirectly — `.. | select(…)`, `to_entries`,
-#      `with(.; .kind)`;
+#      `with(.; .kind)`. domain::spec_driver itself reads the kind key
+#      through to_entries, so the sweep does not see the reader;
 #   7. anything outside `.lok8s`, or in a file without a bash/argsh header
 #      (see shell_sources in tests/test_helper.bash);
 #   8. a grouped root read — `kind=$(yq -r '(.kind) // ""' …)` — because
@@ -368,7 +457,6 @@ _kind_reads() {
 # CLUSTER SPEC's .kind to pick a driver, it belongs in domain::spec_driver.
 _allowed_kind_reads() {
   cat <<'ALLOW'
-.lok8s/utils/domain.sh|kind=$(yq ea -r "(select(kind == \"map\") | .kind // \"\"), ([.] | \"${end}\")" "${spec}"
 .lok8s/libs/crds|kind=$(yq -r '.kind | downcase' "${schema}")
 .lok8s/libs/addons|kind=$(yq -r '.kind // ""' "${dir}/chart.yaml"
 .lok8s/libs/build|doc_count=$(yq -N '.kind' "${artifact}"
@@ -382,7 +470,6 @@ _allowed_kind_reads() {
 ALLOW
 }
 # Reasons, in the same order:
-#   utils/domain.sh   — the reader itself.
 #   libs/crds         — the kind of a CRD SCHEMA source, not a cluster spec.
 #   libs/addons       — a khelm chart.yaml's kind (ChartRenderer), not a driver.
 #   libs/build        — counts documents in a rendered artifact.
@@ -478,10 +565,12 @@ NOPE
 
 @test "every remaining .kind read is either the shared reader or allowlisted" {
   local hits; hits="$(_kind_reads)"
-  # ANTI-VACUITY: the sweep must find the reader itself. The canary test above
-  # proves the PATTERN; this proves it is still being pointed at the tree.
-  [[ "${hits}" == *"utils/domain.sh"* ]] || {
-    echo "the sweep did not even find domain::spec_driver's own read — the" >&2
+  # ANTI-VACUITY: the sweep must find a read that it can see. The canary test
+  # above proves the PATTERN; this proves it is still being pointed at the
+  # tree. The reader itself reads the kind key through to_entries (item 6),
+  # so the anchor is the raw kind read of lint::schema in libs/lint.
+  [[ "${hits}" == *".lok8s/libs/lint:"* ]] || {
+    echo "the sweep did not even find the kind read of lint::schema: the" >&2
     echo "grep in _kind_reads is stale, not the code." >&2
     echo "${hits}" >&2
     return 1

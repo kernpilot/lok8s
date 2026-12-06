@@ -183,9 +183,9 @@ provision::confirm_infra() {
 # --yaml-fix-merge-anchor-to-spec changes both, and yq says that this will
 # become its default. The Go twin does not merge at all. The path is the top
 # of each file, and the top, spec, spec.provider and spec.provider.config of
-# the spec; the rule is PROVISION_YQ_IS_MERGE, the one of
-# recover::_config_name too. Only the first document counts, as in the Go
-# twin, for the merge keys and the names.
+# the spec; the rule is DOMAIN_YQ_IS_MERGE (utils/domain.sh), the one of
+# recover::_config_name and domain::spec_driver too. Only the first
+# document counts, as in the Go twin, for the merge keys and the names.
 #
 # A provider file goes to yq on stdin, so yq parses it as YAML (JSON is
 # YAML too) whatever its extension, as the provider and the Go twin read it:
@@ -210,10 +210,10 @@ provision::_cluster_name_users() {
   # Each node of the path is its own term: a yq collect gives an array
   # also when its input is empty.
   for p in . .spec .spec.provider .spec.provider.config; do
-    terms+="${terms:+, }(${p} | select(kind == \"map\") | keys[]), (${p} | select(kind == \"alias\") | ${PROVISION_YQ_DEREF} | select(kind == \"map\") | keys[])"
+    terms+="${terms:+, }(${p} | select(kind == \"map\") | keys[]), (${p} | select(kind == \"alias\") | ${DOMAIN_YQ_DEREF} | select(kind == \"map\") | keys[])"
   done
-  local -r merge_spec="select(document_index == 0) | . as \$doc | [${terms}] | map(${PROVISION_YQ_IS_MERGE}) | length"
-  local -r merge_file="select(document_index == 0) | . as \$doc | [select(kind == \"map\") | keys[]] | map(${PROVISION_YQ_IS_MERGE}) | length"
+  local -r merge_spec="select(document_index == 0) | . as \$doc | [${terms}] | map(${DOMAIN_YQ_IS_MERGE}) | length"
+  local -r merge_file="select(document_index == 0) | . as \$doc | [select(kind == \"map\") | keys[]] | map(${DOMAIN_YQ_IS_MERGE}) | length"
   for entry in "${PATH_CLUSTERS}"/*; do
     other="${entry##*/}"
     [[ "${other}" != "${self}" && "${other}" != .* ]] || continue
@@ -269,21 +269,6 @@ provision::_cluster_name_users() {
   fi
   (( ${#users[@]} == 0 )) || printf '%s\n' "${users[@]}" | LC_ALL=C sort
 }
-
-# The merge-key rule of the cluster_name reads in yq (Go twin:
-# domain.IsMergeKey): a key whose text is "<<", quoted or not, or whose tag
-# is !!merge (yq merges such a key too). An alias counts with the node that
-# it names (PROVISION_YQ_DEREF), as a node of the path (the mapping) and as
-# a key (the key). That node is the last anchor of that name before the
-# alias, as yaml.v3 (the Go twin) resolves it. `...` visits the map keys
-# too, so an anchor on a key counts; `..` skips the keys. yq's keys does not
-# follow an alias, and explode(.) would apply the merge keys that the scans
-# count. Both expressions read $doc, the document: bind it first
-# (. as $doc). provision::_cluster_name_users and recover::_config_name use
-# them.
-# shellcheck disable=SC2016 # $doc, $a, $l and $c are yq variables, not shell ones
-PROVISION_YQ_DEREF='alias as $a | line as $l | column as $c | [$doc | ... | select(anchor == $a and (line < $l or (line == $l and column < $c)))] | select(length > 0) | .[-1]'
-PROVISION_YQ_IS_MERGE="(if kind == \"alias\" then (${PROVISION_YQ_DEREF}) else . end) | select(. == \"<<\" or tag == \"!!merge\")"
 
 # provision::_unsearchable <dir> <rel>: the first directory on the way from
 # <dir> (itself included) to the file <dir>/<rel> that exists but cannot be

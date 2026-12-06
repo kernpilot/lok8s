@@ -396,7 +396,7 @@ YAML
   assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
   n="${#_AUDIT_FINDINGS[@]}"
   for mode in fail cut; do
-    _yq_cut '.kind // ""' "${mode}"
+    _yq_cut "${KIND_READ_TEXT}" "${mode}"
     audit::run_domain knd
     unset -f yq
     [[ "${#_AUDIT_FINDINGS[@]}" == "${n}" && "$(_status_of cilium-policy-enforcement)" == unknown ]] \
