@@ -22,9 +22,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version-file: .nvmrc
           cache: yarn
 
       - name: Install deps
@@ -33,7 +33,7 @@ jobs:
       # Machine-readable addon index, served at /addons-index.json (docs/public/
       # is copied verbatim into the site root by VitePress). The kubehz platform
       # polls it to compute ClusterInventory availableUpdates — no git access
-      # needed. yq + jq are preinstalled on ubuntu-24.04 runners.
+      # needed. yq + jq come with the ubuntu-latest runner image.
       - name: Build addons index (served at /addons-index.json)
         run: |
           bash docs/.vitepress/build-addons-index.sh > docs/public/addons-index.json
