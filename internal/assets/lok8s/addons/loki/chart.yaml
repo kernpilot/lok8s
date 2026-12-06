@@ -9,8 +9,9 @@
 # The ChartRenderer `metadata.name` is used by khelm as the Helm RELEASE
 # name, so it prefixes every generated resource and is also the Service
 # name. We pin it to `loki` so the Service is deterministically
-# `loki.monitoring:3100` (the Grafana datasource URL and promtail's push
-# target). Do not rename without updating both consumers.
+# `loki.monitoring:3100` (the Grafana datasource URL, and the push target of
+# promtail and of the alloy-events addon). Do not rename without updating
+# these three consumers.
 #
 # TERMINAL LINEAGE — this pin is on a chart line we are not the audience for.
 # As of 2026-03-16 `charts/loki/` in grafana/helm-charts holds no chart at
