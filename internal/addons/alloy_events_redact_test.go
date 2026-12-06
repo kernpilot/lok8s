@@ -1383,6 +1383,41 @@ var alloyRedactCases = []struct {
 	{"an empty password and then a slash", "FailedMount",
 		"mount failed: dial //user:/Short7 x",
 		"mount failed: dial //user:<redacted> x", "Short7"},
+	// The escapes \t, \n and \r go on the URL like other characters: in
+	// the tail of an authority, of an authority in brackets, after the
+	// digits of a port, and in the path after a port.
+	{"a cut password of letters and then a newline", "FailedMount",
+		"mount failed: dsn=postgres://user:abc\nShort7 x",
+		"mount failed: dsn=postgres://<redacted> x", "Short7"},
+	{"a cut password of letters and then a carriage return", "FailedMount",
+		"mount failed: dsn=postgres://user:abc\rShort7 x",
+		"mount failed: dsn=postgres://<redacted> x", "Short7"},
+	{"a cut password in brackets and then a carriage return", "FailedMount",
+		"mount failed: dsn=postgres://[user:abc\rShort7] x",
+		"mount failed: dsn=postgres://<redacted> x", "Short7"},
+	{"a cut password in brackets and then a newline", "FailedMount",
+		"mount failed: dsn=postgres://[user:abc\nShort7] x",
+		"mount failed: dsn=postgres://<redacted> x", "Short7"},
+	{"a cut password of digits and then a newline", "FailedMount",
+		"mount failed: dsn=postgres://user:123\nShort7 x",
+		"mount failed: dsn=postgres://user:123<redacted> x", "Short7"},
+	{"a cut password of digits and then a carriage return", "FailedMount",
+		"mount failed: dsn=postgres://user:123\rShort7 x",
+		"mount failed: dsn=postgres://user:123<redacted> x", "Short7"},
+	{"a cut password of digits, a slash and a tab", "FailedMount",
+		"mount failed: dsn=postgres://user:123/a\tShort7 x",
+		"mount failed: dsn=postgres://user:123<redacted> x", "Short7"},
+	{"a cut password of digits, a slash and a newline", "FailedMount",
+		"mount failed: dsn=postgres://user:123/a\nShort7 x",
+		"mount failed: dsn=postgres://user:123<redacted> x", "Short7"},
+	{"a cut password of digits, a slash and a carriage return", "FailedMount",
+		"mount failed: dsn=postgres://user:123/a\rShort7 x",
+		"mount failed: dsn=postgres://user:123<redacted> x", "Short7"},
+	// An escape \t, \n or \r before the "//" of an authority: the path
+	// after the port still goes.
+	{"a URL with no scheme after a tab", "FailedMount",
+		"mount failed:\t//user:123/Short7 x",
+		"mount failed:\t//user:123<redacted> x", "Short7"},
 	{"a long token in the path after a port and a short value after it", "FailedMount",
 		"mount failed: dsn=postgres://user:123/Abcdef0123456789Ghijk pin=Short7",
 		tokenMark, "Short7"},
@@ -1421,6 +1456,19 @@ var alloyRedactCases = []struct {
 	// The escape \" of the quote after the port ends the authority.
 	{"a URL with a port and no path, in quotes", "FailedMount",
 		`Get "https://api.example:6443": dial tcp: lookup api.example: no such host`, "", ""},
+	// A "//" inside a path is no authority: a letter, a digit, "/", ".",
+	// "_", "~" or "-" before it. The path stays.
+	{"a URL with no port and a // after a letter in its path", "FailedMount",
+		`Get "https://api.example/a//v:1/detail": EOF`, "", ""},
+	{"a URL with no port and a // after a slash in its path", "FailedMount",
+		`Get "https://api.example/a///v:1/detail": EOF`, "", ""},
+	{"a URL with no port and a // after other path characters", "FailedMount",
+		`Get "https://api.example/a.//v:1/b_//w:2/c~//x:3/d-//y:4/e9//z:5/detail": EOF`, "", ""},
+	// A single quote does not end the URL: the text after it up to the
+	// next space goes with the path (the cost).
+	{"a URL with a port in single quotes (the cost)", "FailedMount",
+		"Error: Get 'https://api.example:443/x';status=failed now",
+		"Error: Get 'https://api.example:443<redacted> now", "status"},
 	{"a message of three lines with no key word", "FailedKillPod",
 		"Back-off restarting failed container app in pod web-0\nexit code 1\nlast state: Terminated", "", ""},
 	// The escapes \n of the lines of the output stand between two letters:

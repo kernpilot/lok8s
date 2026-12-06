@@ -407,7 +407,7 @@ alloy:
         // The user info of a URL authority, with or without a scheme
         // (postgres://user:password@host, //token@host): all of the text from
         // "//" to the last "@" before the end of the authority ("/", "?",
-        // "#", a space or a quote). The host stays.
+        // "#", a space or a double quote). The host stays.
         stage.replace {
           expression = `//([^/?#\s"]*)@`
           replace    = "<redacted>"
@@ -424,40 +424,49 @@ alloy:
         // An authority with a ":" that is not host:port, and each authority
         // that starts with "[". All of the authority goes, and all of the
         // URL after it (the path, the query and the fragment, up to a
-        // space, a quote or a backslash that is not the escape \t, \n or
-        // \r): user:password with no "@" (the message cuts the URL), and a
-        // cut password with a "/", "?" or "#" in it (user:abc/Pass). Only
-        // one form with a ":" stays: a host with no ":" and then ":" and
-        // digits up to the end of the authority (db.example:5432; the next
-        // stage removes its path). An authority in brackets goes
+        // space, a double quote or a backslash that is not the escape \t,
+        // \n or \r): user:password with no "@" (the message cuts the URL),
+        // and a cut password with a "/", "?" or "#" in it (user:abc/Pass).
+        // Only one form with a ":" stays: a host with no ":" and then ":"
+        // and digits up to the end of the authority (db.example:5432; the
+        // next stage removes its path). An authority in brackets goes
         // whole, with its port, because the stage cannot tell an IPv6
         // address from a cut user:password ([dead::beef] can be the user
         // "[dead" and the password ":beef]"). The cost: each IPv6 address
         // in a URL ([fd00::1]:6443, [::1], a scoped [fe80::1%eth0]) goes
         // too. A password of digits only stays, as it looks like a port
         // (user:12345). The end of the authority is "/", "?", "#", a space,
-        // a quote, a backslash (the escape \" of a quote or \t, \n or \r:
-        // the stage of the escapes drops each other backslash) or the end
-        // of the line. (An encoded ":" or "@" is "%" and two hex digits:
-        // the stage of the escapes drops all of such a message.) This stage
-        // comes after the long-token decision, so a long token in an
-        // authority still drops all of the message.
+        // a double quote, a backslash (the escape \" of a double quote or
+        // \t, \n or \r: the stage of the escapes drops each other
+        // backslash) or the end of the line. A single quote does not end
+        // the URL: the text after a URL in single quotes goes with it, up
+        // to the next space. A "//" inside a path (/a//v:abc) counts as an
+        // authority here too, so the rest of that path goes. (An encoded
+        // ":" or "@" is "%" and two hex digits: the stage of the escapes
+        // drops all of such a message.) This stage comes after the
+        // long-token decision, so a long token in an authority still drops
+        // all of the message.
         stage.replace {
           expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*(?:[^\s"\\]|\\[tnr])*)|(\[(?:[^\s"\\]|\\[tnr])*))`
           replace    = "<redacted>"
         }
         // The path, the query and the fragment of a URL whose authority is
         // host:port (one ":" and then digits only, or nothing), up to a
-        // space, a quote or a backslash that is not the escape \t, \n or
-        // \r. The stage cannot tell host:port from a cut user:password with
-        // a password of digits that goes on with a "/", "?", "#" or one of
-        // those escapes (//user:123/Pass): the part after the digits goes.
-        // The host and the port stay. The cost: the path of each URL with a
-        // port goes too (https://api.example:6443/healthz keeps
-        // https://api.example:6443), and so does the text after a URL with
-        // a port up to the next space over an escape \t, \n or \r.
+        // space, a double quote or a backslash that is not the escape \t,
+        // \n or \r. The "//" of the authority comes after a character that
+        // is not a letter, a digit, "/", ".", "_", "~", "%" or "-" (the ":"
+        // of a scheme, a space, a quote, "="), or after an escape \t, \n or
+        // \r: a "//" inside a path (/a//v:1/detail) is no authority, and its
+        // path stays. The stage cannot tell host:port from a cut
+        // user:password with a password of digits that goes on with a "/",
+        // "?", "#" or one of those escapes (//user:123/Pass): the part after
+        // the digits goes. The host and the port stay. The cost: the path of
+        // each URL with a port goes too (https://api.example:6443/healthz
+        // keeps https://api.example:6443), and so does the text after a URL
+        // with a port up to the next space over an escape \t, \n or \r, or
+        // over a single quote.
         stage.replace {
-          expression = `//[^/?#\s"@\\\[:]*:[0-9]*((?:[/?#]|\\[tnr])(?:[^\s"\\]|\\[tnr])*)`
+          expression = `(?:[^/A-Za-z0-9._~%-]|\\[tnr])//[^/?#\s"@\\\[:]*:[0-9]*((?:[/?#]|\\[tnr])(?:[^\s"\\]|\\[tnr])*)`
           replace    = "<redacted>"
         }
         stage.match {
