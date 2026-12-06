@@ -4692,24 +4692,30 @@ _nested_q() {
   done
 }
 
-# A chart.yaml with a form that lo does not stack stops the walk before it
-# reads its valueFiles: the readers can read such a file in other ways.
-# Here the flow mapping of chart.yaml has a byte order mark before the key
-# valueFiles: yaml.v3 reads the key valueFiles (and the path in another
-# folder), yq reads another key. The line names the entry, chart.yaml and
-# the form, and the check makes no git call. The walk reads chart.yaml as
-# a generator of the kustomization (the path as the system opens it), and
-# as the chart.yaml of the entry folder (the path cleaned first). An
-# explicit key (?valueFiles) in the flow mapping stops the walk too: the
-# readers do not agree on that key (YAML that lo cannot read). The Go twin
-# is TestAChartYAMLWithAFormThatLoDoesNotStackStopsTheCheck.
-@test "bootstrap::preflight: a chart.yaml with a form that lo does not stack stops the check" {
-  local tc file form want
+# A chart.yaml with a form that the form check refuses stops the walk
+# before it reads its valueFiles: the readers can read such a file in other
+# ways. Here the flow mapping of chart.yaml has a byte order mark before
+# the key valueFiles: yaml.v3 reads the key valueFiles (and the path in
+# another folder), yq reads another key. The line names the entry,
+# chart.yaml and the form, and the check makes no git call. The walk reads
+# chart.yaml as a generator of the kustomization (the path as the system
+# opens it), and as the chart.yaml of the entry folder (the path cleaned
+# first). An explicit key (?valueFiles) in the flow mapping stops the walk
+# too: the readers do not agree on that key (YAML that lo cannot read). The
+# line is the same when khelm renders the chart in place (no own values
+# file) and when lo stacks its values (a values.yaml in the entry folder):
+# it says that lo cannot list the files that the chart reads, not that lo
+# does not stack the file. The Go twin is
+# TestAChartYAMLWithAFormThatTheWalkCannotReadStopsTheCheck.
+@test "bootstrap::preflight: a chart.yaml with a form that the walk cannot read stops the check" {
+  local tc file form want stack
   local -a cases=($'generators:\n  - chart.yaml\n' $'resources: []\n')
   for form in bom explicit; do
   for tc in "${cases[@]}"; do
-    echo "case: ${form} ${tc}"
+  for stack in "in place" stacked; do
+    echo "case: ${form} ${stack} ${tc}"
     _app_entry "${tc}"
+    [[ "${stack}" != stacked ]] || printf 'a: 1\n' > "${APP}/values.yaml"
     printf '{apiVersion: khelm.mgoltzsche.github.com/v2, kind: ChartRenderer,\n\xef\xbb\xbfvalueFiles: [/outside/vendor/lib/values.yaml]}\n' > "${APP}/chart.yaml"
     want="a byte order mark (U+FEFF)"
     if [[ "${form}" == explicit ]]; then
@@ -4724,9 +4730,10 @@ _nested_q() {
     : > "${GIT_CALLS}"
     run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
     assert_failure 1
-    assert_output "[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '${file}', and it holds ${want}, which lo does not stack), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
+    assert_output "[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '${file}', and it holds ${want}, so lo cannot list the files that the chart reads), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules"
     run _git_calls
     assert_output 0
+  done
   done
   done
 }

@@ -4669,9 +4669,9 @@ bootstrap::_domain_inputs() {
 # in the same two ways, then the physical path of each of <value-files>, the
 # valueFiles of the entry (one per line), as the system opens it. A value
 # file that does not resolve adds nothing. Returns 1 when the walk cannot
-# parse a file or list a folder, or finds a chart.yaml with a form that lo
-# does not stack (bootstrap::_in_chart_form), with _BS_INPUTS_ERR set to the
-# reason.
+# parse a file or list a folder, or finds a chart.yaml with a form that the
+# readers of the walk can read in other ways (bootstrap::_in_chart_form),
+# with _BS_INPUTS_ERR set to the reason.
 bootstrap::_entry_inputs() {
   local _BS_IN_KEY="${1}" _f _raw="" _SUBMODULES_RS
   local -A _BS_IN_SEEN=()
@@ -4734,19 +4734,26 @@ bootstrap::_in_fail() {
 
 # bootstrap::_in_chart_form <file>
 # Returns 1 with _BS_INPUTS_ERR set when <file>, a chart.yaml, holds a form
-# that lo does not stack (addons::_form_problem; the Go twin:
-# inputWalk.chartForm), or 0. The render refuses such a chart.yaml before it
-# reads its valueFiles, and the readers of the walk can read such a file in
-# other ways (yaml.v3 reads a key <U+FEFF>valueFiles of a flow mapping as
-# valueFiles, and yq does not), so the walk stops before it reads it. It
-# returns 0 for a file with another name.
+# that the form check of lo refuses (addons::_form_problem; the Go twin:
+# inputWalk.chartForm), or 0. The readers of the walk can read such a file
+# in other ways (yaml.v3 reads a key <U+FEFF>valueFiles of a flow mapping as
+# valueFiles, and yq does not), and the walk needs one reading of the file
+# to list the files that the chart reads. So the walk stops before it reads
+# the file. The check is for each chart.yaml that the walk reads: the
+# chart.yaml of an entry whose values lo stacks (the render refuses the
+# form too), the chart.yaml of an entry that khelm renders in place (the
+# render does not check its form), and a chart.yaml that a kustomization
+# names in another folder. One error text is true for each of them, so the
+# walk does not decide which of them the file is: the text names the form
+# and says that lo cannot list the files that the chart reads. It returns 0
+# for a file with another name.
 bootstrap::_in_chart_form() {
   local _form _k _f
   [[ "${1##*/}" == chart.yaml ]] || return 0
   _form="$(addons::_form_problem "${1}")" || return 0
   _k="$(bootstrap::_sh_quote "$(submodules::printable "${_BS_IN_KEY}")")"
   _f="$(bootstrap::_sh_quote "$(submodules::printable "${1}")")"
-  _BS_INPUTS_ERR="the entry ${_k} reads ${_f}, and it holds ${_form}, which lo does not stack"
+  _BS_INPUTS_ERR="the entry ${_k} reads ${_f}, and it holds ${_form}, so lo cannot list the files that the chart reads"
   return 1
 }
 
@@ -5065,8 +5072,8 @@ bootstrap::_in_own() {
 # a path can leave the entry folder ("../x", an absolute path, or a link
 # before ".."), so the walk of the folder does not cover it. <dir> is
 # cleaned lexically first, as in bootstrap::_in_own. A chart.yaml with a
-# form that lo does not stack returns 1 (bootstrap::_in_chart_form): the
-# render refuses such a chart.yaml before it opens a value file. An element
+# form that the form check refuses returns 1 (bootstrap::_in_chart_form):
+# the readers of the walk can read another list from it. An element
 # that lo does not stack (not a string, empty, or with a control character)
 # adds nothing: the render refuses it. A path that is not on disk adds
 # nothing. A read of the list that fails, or that ends early, returns 1

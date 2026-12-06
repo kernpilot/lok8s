@@ -1098,11 +1098,14 @@ it checks the file for the forms that lo does not stack (see [the forms
 that lo does not stack](./addons.md#the-forms-that-lo-does-not-stack)).
 With such a form, the readers can read another list of files: for example,
 a byte order mark before `valueFiles:` in a flow mapping is part of the key
-for yq and not for Go and Helm. Such a file stops the run in the same way,
+for yq and not for Go and Helm. The check is for each such file, also for
+the `chart.yaml` of an entry that khelm renders in place (an entry with no
+own values file and no inline values: lo does not stack its values, and the
+render does not check the form). Such a file stops the run in the same way,
 and the line names the entry, the file and the form:
 
 ```
-[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/chart.yaml', and it holds a byte order mark (U+FEFF), which lo does not stack), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/chart.yaml', and it holds a byte order mark (U+FEFF), so lo cannot list the files that the chart reads), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
 ```
 
 When lo cannot list a folder of the walk (for example, a folder with no
