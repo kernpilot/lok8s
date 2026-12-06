@@ -1234,9 +1234,9 @@ chart_stamp() {
 chartvals_tmp="${WORK}/chartvals.tmp"
 chartvals_sched="${WORK}/chartvals.sched"
 # The bash side: its scheduler and its helpers make their own temp files
-# with mktemp before the render. The render makes its copy of the addon
-# folder (lok8s-addon-*) and its file of the chart values
-# (lok8s-chart-values-*) with mktemp, after its form checks. So for the run
+# with mktemp before the render. The render makes its folder (lok8s-addon-*,
+# which holds the copy of the addon folder and the file of the chart
+# values) with mktemp, after its form checks. So for the run
 # of each side, the project .bin gets a mktemp that writes each call to a
 # log, then runs the real mktemp. Only the forms of the scheduler and of
 # the helpers make their file in chartvals_sched instead of TMPDIR: a call

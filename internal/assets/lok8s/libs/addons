@@ -1882,7 +1882,7 @@ addons::render() {
     _home="$(build::_abs_plugin_home "${_home}")"
     build::_no_mint_capable "${_home}" "addons::render" || return 1
   fi
-  local build_dir="${addon_dir}" _cleanup=""
+  local build_dir="${addon_dir}" _cleanup="" _work=""
   if [[ -f "${addon_dir}/chart.yaml" ]]; then
     # lo's own files: base < driver < provider (addons::_own_value_files).
     # With none of them and no inline values, nothing stacks: khelm renders
@@ -1929,14 +1929,18 @@ addons::render() {
       # staging rewrites (values.inline.yaml, values.merged.yaml,
       # chart.yaml) is written as a new private file (addons::_write_staged),
       # never through a link to the addon's file or a file it shares.
-      build_dir=$(mktemp -d -p "${_tmp_root}" lok8s-addon-XXXXXXXX) \
+      # The copy is the folder addon in one mktemp folder (_work), which
+      # also holds the file of the values: map: one rm -rf removes both,
+      # also when the render stops between the two writes.
+      _work=$(mktemp -d -p "${_tmp_root}" lok8s-addon-XXXXXXXX) \
         || { error "addons::render: failed to create temp dir for ${addon_dir}"; return 1; }
-      _cleanup="${build_dir}"
+      _cleanup="${_work}"
+      build_dir="${_work}/addon"
       # `/.` (not `/*`) so dotfiles (.helmignore, kustomize overlays, …) come too —
       # a glob drops them and a chart referencing a dotfile would fail to render.
-      cp -r "${addon_dir}/." "${build_dir}/" \
-        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${build_dir}"; return 1; }
-      # The values: map goes to a temp file outside the copy, so the stack
+      { mkdir -m 700 "${build_dir}" && cp -r "${addon_dir}/." "${build_dir}/"; } \
+        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${_work}"; return 1; }
+      # The values: map goes to a file outside the copy, so the stack
       # adds no file to the copy (whose names are the addon's).
       # The read of the values: map ends with the end line
       # (addons::_read_end): a read that ends early is an error, never a
@@ -1944,12 +1948,11 @@ addons::render() {
       local _chart_values="" _cv
       for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
         if [[ -z "${_sf}" ]]; then
-          _chart_values=$(mktemp -p "${_tmp_root}" lok8s-chart-values-XXXXXXXX) \
-            || { error "addons::render: failed to create a temp file for ${addon_dir}"; rm -rf "${build_dir}"; return 1; }
+          _chart_values="${_work}/chart-values.yaml"
           if ! _cv="$(yq "(.values), ${_ADDONS_END_EXPR}" "${addon_dir}/chart.yaml")" \
              || ! addons::_read_end _cv || ! printf '%s\n' "${_cv}" > "${_chart_values}"; then
             error "addons::render: failed to read ${addon_dir}/chart.yaml"
-            rm -rf "${build_dir}" "${_chart_values}"
+            rm -rf "${_work}"
             return 1
           fi
           _sf="${_chart_values}"
@@ -1958,7 +1961,7 @@ addons::render() {
       done
       if [[ -n "${inline_values}" ]]; then
         printf '%s\n' "${inline_values}" | addons::_write_staged "${build_dir}/values.inline.yaml" \
-          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${build_dir}" ${_chart_values:+"${_chart_values}"}; return 1; }
+          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${_work}"; return 1; }
         value_files+=("${build_dir}/values.inline.yaml")
       fi
       # yq's output is kept byte for byte: the `x` sentinel stops the command
@@ -1970,7 +1973,7 @@ addons::render() {
       if ! _staged="$(addons::_merge_values "${value_files[@]}" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/values.merged.yaml"; then
         error "addons::render: failed to merge values for ${addon_dir}"
-        rm -rf "${build_dir}" ${_chart_values:+"${_chart_values}"}; return 1
+        rm -rf "${_work}"; return 1
       fi
       # lo reads the staged file again and compares it with the merged tree
       # (addons::_reads_back; the Go twin: readsBack). A difference stops
@@ -1978,7 +1981,7 @@ addons::render() {
       # that lo did not merge.
       if ! addons::_reads_back "${build_dir}/values.merged.yaml" "${value_files[@]}"; then
         error "addons::render: the staged values.merged.yaml for ${addon_dir} is not the same as the merged values (lo read it again after the write)"
-        rm -rf "${build_dir}" ${_chart_values:+"${_chart_values}"}; return 1
+        rm -rf "${_work}"; return 1
       fi
       [[ -z "${_chart_values}" ]] || rm -f "${_chart_values}"
       # The values: map is in the merged file now. khelm merges values:
@@ -1987,7 +1990,7 @@ addons::render() {
       if ! _staged="$(yq '.valueFiles = ["values.merged.yaml"] | del(.values)' "${build_dir}/chart.yaml" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/chart.yaml"; then
         error "addons::render: failed to set valueFiles in chart.yaml for ${addon_dir}"
-        rm -rf "${build_dir}"; return 1
+        rm -rf "${_work}"; return 1
       fi
     fi
   fi

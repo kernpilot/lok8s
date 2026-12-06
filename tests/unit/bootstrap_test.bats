@@ -10614,6 +10614,28 @@ _yq_cut() {
   [ -z "$(ls -A "${b}/tmp")" ]
 }
 
+# The copy of the addon folder and the file of the values: map are in one
+# temp folder of the render (lok8s-addon-*): a render that stops after both
+# writes (here in the read-back, before any removal) leaves that one folder,
+# and one rm -rf removes both. The Go twin keeps the values: map in memory.
+@test "addons::render keeps its copy and the file of the values: map in one temp folder" {
+  local dir="${PATH_LOK8S}/addons/app" b="${BATS_TEST_TMPDIR}/boundary"
+  local -a left=()
+  mkdir -p "${dir}" "${b}"
+  printf 'kind: ChartRenderer\nvalues:\n  only_map: map\n' > "${dir}/chart.yaml"
+  printf 'key: own\n' > "${dir}/values.yaml"
+  addons::dry_run_boundary "${b}"
+  local bootstrap_dry_boundary="${b}" bootstrap_dry_run=1
+  addons::_reads_back() { exit 143; }
+  run addons::render "${dir}" "lo" "" ""
+  assert_failure 143
+  mapfile -t left < <(ls -A "${b}/tmp")
+  [[ "${#left[@]}" -eq 1 && "${left[0]}" == lok8s-addon-* ]] || { ls -A "${b}/tmp"; return 1; }
+  [[ -d "${b}/tmp/${left[0]}/addon" && -f "${b}/tmp/${left[0]}/chart-values.yaml" ]] || { ls -AR "${b}/tmp"; return 1; }
+  [[ "$(stat -c %a "${b}/tmp/${left[0]}/addon")" == 700 ]]
+  rm -rf -- "${b}/tmp/${left[0]:?}"
+}
+
 # An empty kind or provider adds no own values file: a file named
 # values..yaml is not a layer (the Go twin: addons.OwnValueFiles).
 @test "addons::_own_value_files skips an empty kind and an empty provider" {
