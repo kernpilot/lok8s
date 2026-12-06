@@ -1658,6 +1658,14 @@ doctor::_sso_check() {
   if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null; then
     return 0
   fi
+  # The bash twin reads the entries of spec.bootstrap (the count check of
+  # bootstrap::_resolve_entries) and the CRD with jq; the Go twin needs no
+  # jq. Without jq, the read of the entries fails, so the check says why
+  # before that read, also for a spec without sso-gate.
+  if ! command -v jq >/dev/null 2>&1; then
+    doctor::_warn "${not_checked}jq not found"
+    return 0
+  fi
   # The addon counts only as a bare entry name, never as a path entry, as in
   # the RBAC migration check (Go: the Builtin flag of the parsed entry), also
   # with a trailing "/" or "/." (spec::is_addon).
@@ -1672,11 +1680,6 @@ doctor::_sso_check() {
     ! spec::is_addon "${dr}" sso-gate || enabled=1
   done
   (( enabled )) || return 0
-  # The bash twin reads the CRD with jq (the Go twin needs no jq).
-  if ! command -v jq >/dev/null 2>&1; then
-    doctor::_warn "${not_checked}jq not found"
-    return 0
-  fi
   local kubeconfig
   kubeconfig="$(doctor::_rbac_kubeconfig "${spec}")"
   if doctor::_rbac_has_control "${kubeconfig}"; then
@@ -1832,8 +1835,9 @@ doctor::_sso_state() {
 # driver, and no lint rule or schema requires the field there. The addon also
 # counts with a trailing "/" or "/." (spec::is_addon), as in Go. Without a
 # domain, with a deploy domain, without a cluster spec, with a spec whose kind
-# cannot be read, or without yq, it prints nothing: the RBAC migration check
-# above says it. Every line is advisory: it always returns 0.
+# cannot be read, or without yq or jq (the read of the entries needs both),
+# it prints nothing: the RBAC migration check above says it. Every line is
+# advisory: it always returns 0.
 doctor::_suc_check() {
   local domain="${1}" not_checked="system-upgrade-controller kubectl range not checked: "
   [[ "${domain}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || return 0
