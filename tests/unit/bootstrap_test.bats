@@ -484,6 +484,27 @@ YAML
   refute_output --partial '"cilium"'
 }
 
+# The same rows as the Go twin (TestResolveEntriesRefusesAValueThatJSONCannotHold):
+# each float that JSON cannot hold, also in a list, in a map, with a tag or
+# through an alias, fails the read. A quoted ".nan", a spelling that YAML
+# reads as a string, and a key .nan are strings and pass.
+@test "bootstrap::_resolve_entries fails on a value that JSON cannot hold" {
+  local v
+  for v in '.nan' '.NaN' '.inf' '-.Inf' '+.INF' '[1, .nan]' '{b: .inf}' '!!float .nan'; do
+    printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n' "${v}" > "${CLUSTER_YAML}"
+    run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+    [ "${status}" -eq 1 ] || { echo "${v}: rc ${status}: ${output}"; return 1; }
+  done
+  printf 'kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - cilium: {values: {a: *n}}\n' > "${CLUSTER_YAML}"
+  run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+  [ "${status}" -eq 1 ] || { echo "alias: rc ${status}: ${output}"; return 1; }
+  for v in '".nan"' '.Nan' '{.nan: 1}'; do
+    printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n' "${v}" > "${CLUSTER_YAML}"
+    run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+    [ "${status}" -eq 0 ] || { echo "${v}: rc ${status}: ${output}"; return 1; }
+  done
+}
+
 # --- entry parser (bootstrap::_parse_entry) ----------------------------------
 # Entries arrive as the compact JSON that _resolve_entries emits: a scalar
 # ("cilium", "./targets/x", "/abs/x") or a map {"<name-or-path>": <value>}.

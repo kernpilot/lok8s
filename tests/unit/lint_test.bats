@@ -248,6 +248,28 @@ YAML
   assert_output --partial "not found"
 }
 
+# The read of the entries fails on a plain .nan value: yq cannot write it as
+# JSON. bootstrap::_resolve_entries prints the error, and lint counts it as
+# one error (the Go twin: the error of bootstrap.ResolveEntries).
+@test "lint::bootstrap counts a failed read of the entries as one error" {
+  local domain_dir="${PATH_CLUSTERS}/nanboot"
+  mkdir -p "${domain_dir}" "${PATH_LOK8S}/addons/cilium"
+
+  cat > "${domain_dir}/cluster.lok8s.yaml" <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: Lo
+metadata:
+  name: nanboot
+spec:
+  bootstrap:
+    - cilium: {values: {a: .nan}}
+YAML
+
+  run lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+  assert_failure 1
+  assert_output --partial "bootstrap: ${domain_dir}/cluster.lok8s.yaml holds YAML that lo cannot read, which lo does not stack"
+}
+
 @test "lint::bootstrap rejects a malformed multi-key entry" {
   local domain_dir="${PATH_CLUSTERS}/malformed"
   mkdir -p "${domain_dir}" "${PATH_LOK8S}/addons/cilium"

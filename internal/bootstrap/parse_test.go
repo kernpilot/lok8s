@@ -7,6 +7,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,6 +116,42 @@ func TestResolveEntriesAbsentIsEmptyForManagedDrivers(t *testing.T) {
 	for _, kind := range []string{"kubeone", "capi", "kkp"} {
 		if got := resolveFromSpec(t, "kind: X\nspec:\n  provider: {name: hetzner}\n", kind); len(got) != 0 {
 			t.Errorf("kind %s: got %v, want empty", kind, got)
+		}
+	}
+}
+
+// TestResolveEntriesRefusesAValueThatJSONCannotHold: bash reads the entries
+// as JSON, and yq cannot write a .nan or .inf float there, so the read
+// fails (the bats twin: "bootstrap::_resolve_entries fails on a value that
+// JSON cannot hold"). A quoted ".nan", a spelling that YAML reads as a
+// string, and a key .nan are strings and pass.
+func TestResolveEntriesRefusesAValueThatJSONCannotHold(t *testing.T) {
+	t.Parallel()
+	const tmpl = "kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n"
+	write := func(spec string) string {
+		f := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+		testutil.WriteFile(t, f, spec)
+		return f
+	}
+	refused := []string{}
+	for _, v := range []string{".nan", ".NaN", ".inf", "-.Inf", "+.INF", "[1, .nan]", "{b: .inf}", "!!float .nan"} {
+		refused = append(refused, fmt.Sprintf(tmpl, v))
+	}
+	refused = append(refused, "kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - cilium: {values: {a: *n}}\n")
+	for _, spec := range refused {
+		f := write(spec)
+		_, err := ResolveEntries(f, "lo")
+		if err == nil {
+			t.Errorf("no error for:\n%s", spec)
+			continue
+		}
+		if want := f + " holds YAML that lo cannot read"; !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("error = %q, want the prefix %q", err, want)
+		}
+	}
+	for _, v := range []string{`".nan"`, ".Nan", "{.nan: 1}"} {
+		if _, err := ResolveEntries(write(fmt.Sprintf(tmpl, v)), "lo"); err != nil {
+			t.Errorf("value %s: %v", v, err)
 		}
 	}
 }

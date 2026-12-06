@@ -307,9 +307,9 @@ _inline_case() {
 # check treats the entry as a failed render, with no build and no read.
 @test "kms: an env name that the bootstrap refuses is a failed render" { _case render-reserved-env; }
 
-# bootstrap::_resolve_entries does not return the status of its yq: the
-# check reads the spec with yq first. Here the driver read passes and that
-# yq fails.
+# bootstrap::_resolve_entries returns 1 when yq cannot read the spec, and
+# the check stops. Here the driver read passes and the read of the entries
+# fails.
 @test "kms: a spec.bootstrap that yq cannot read stops the check" {
   _setup_case "${FIX}/cases/disabled-leftovers"
   printf 'kind: KubeOne\nspec: {bootstrap: [rook-ceph\n' > "${PATH_CLUSTERS}/rbac.example/cluster.lok8s.yaml"

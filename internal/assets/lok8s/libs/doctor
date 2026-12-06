@@ -1035,12 +1035,10 @@ doctor::_kms_check() {
   if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null; then
     return 0
   fi
-  # bootstrap::_resolve_entries does not return the status of its yq (it
-  # reads the yq through mapfile): the first yq here does (Go: the error of
-  # bootstrap.ResolveEntries).
+  # bootstrap::_resolve_entries returns 1 when yq cannot read the spec or
+  # when an entry is not JSON (Go: the error of bootstrap.ResolveEntries).
   local listed=""
-  if ! yq -o=json -I=0 '.spec.bootstrap[]?' "${spec}" >/dev/null 2>&1 \
-      || ! listed="$(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)"; then
+  if ! listed="$(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)"; then
     doctor::_warn "${not_checked}spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)"
     return 0
   fi
