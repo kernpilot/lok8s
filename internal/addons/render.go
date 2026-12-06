@@ -231,8 +231,9 @@ func renderAddon(ctx context.Context, paths *config.Paths, runner execx.Runner, 
 // stageBuildDir returns the directory kustomize builds for one addon and
 // the cleanup of anything it staged (bash: the build_dir half of
 // addons::render): the addon directory itself, or a temp copy when values
-// stack (inline values, values[.<kind>|.<provider>].yaml); a dry run keeps
-// the copy in the boundary's TMPDIR.
+// stack (inline values, values[.<kind>|.<provider>].yaml). The copy is the
+// folder addon in a temp folder lok8s-addon-*, which the cleanup removes; a
+// dry run keeps that folder in the boundary's TMPDIR.
 func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, providerName, inlineValues string, dry *DryRunBoundary) (buildDir string, cleanup func(), err error) {
 	buildDir, cleanup = addonDir, func() {}
 	if !fsutil.FileExists(filepath.Join(addonDir, "chart.yaml")) {
@@ -279,21 +280,29 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 	// (values.inline.yaml, values.merged.yaml, chart.yaml) is written as a
 	// new private file (writeStagedFile), never through a link to the
 	// addon's file or a file it shares.
-	tmp, err := stagingTemp(dryTempRoot(dry), "lok8s-addon-")
+	// The copy is the folder addon (mode 700) in one temp folder
+	// (lok8s-addon-*), as in bash, so kustomize builds the same path on
+	// both sides and its errors quote the same path. The cleanup removes
+	// the temp folder, at the end and on each error path.
+	work, err := stagingTemp(dryTempRoot(dry), "lok8s-addon-")
 	if err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to create temp dir for %s", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: temp dir: %w", err)
 	}
-	buildDir = tmp
-	cleanup = func() { _ = os.RemoveAll(tmp) }
+	cleanup = func() { _ = os.RemoveAll(work) }
+	buildDir = filepath.Join(work, "addon")
+	if err := os.Mkdir(buildDir, 0o700); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to copy %s to temp dir", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: copy: %w", err)
+	}
 	// Dotfiles too (bash: `cp -r dir/.`): a glob drops them, and a
 	// chart that reads a dotfile would fail to render.
-	if err := copyTree(addonDir, tmp); err != nil {
+	if err := copyTree(addonDir, buildDir); err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to copy %s to temp dir", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: copy: %w", err)
 	}
 	if inlineValues != "" {
-		inline := filepath.Join(tmp, "values.inline.yaml")
+		inline := filepath.Join(buildDir, "values.inline.yaml")
 		if err := stageWrite(inline, []byte(inlineValues+"\n")); err != nil {
 			ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
 			return "", cleanup, fmt.Errorf("addons render: write inline values: %w", err)
@@ -309,7 +318,7 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: merge values: %w", err)
 	}
-	mergedFile := filepath.Join(tmp, "values.merged.yaml")
+	mergedFile := filepath.Join(buildDir, "values.merged.yaml")
 	if err := stageWrite(mergedFile, merged); err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: write merged values: %w", err)
@@ -324,7 +333,7 @@ func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, provid
 		ui.ErrorTo(stderr, "addons::render: the staged values.merged.yaml for %s is not the same as the merged values (lo read it again after the write)", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: %s: the staged values.merged.yaml does not read back", addonDir)
 	}
-	if err := setChartValueFiles(filepath.Join(tmp, "chart.yaml")); err != nil {
+	if err := setChartValueFiles(filepath.Join(buildDir, "chart.yaml")); err != nil {
 		ui.ErrorTo(stderr, "addons::render: failed to set valueFiles in chart.yaml for %s", addonDir)
 		return "", cleanup, fmt.Errorf("addons render: chart.yaml valueFiles: %w", err)
 	}
@@ -344,9 +353,10 @@ func scopeEnv(key, value string) (restore func()) {
 	}
 }
 
-// stagingTemp makes the folder of the copy of an addon that stacks values
-// (stageBuildDir). Each file that the staging writes is in this folder. A
-// variable, so a test can see that a refusal comes before the copy.
+// stagingTemp makes the temp folder of an addon that stacks values
+// (stageBuildDir). The copy is its subfolder addon, and each file that the
+// staging writes is in that subfolder. A variable, so a test can see that a
+// refusal comes before the copy.
 var stagingTemp = os.MkdirTemp
 
 // stageWrite writes values.inline.yaml and values.merged.yaml of the copy

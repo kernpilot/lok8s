@@ -411,6 +411,83 @@ func TestStageBuildDirOfADryRunStacksTheListedFilesInTheBoundary(t *testing.T) {
 	}
 }
 
+// The copy is the folder addon (mode 700) in one temp folder lok8s-addon-*,
+// as in bash: kustomize builds the same path on both sides, and its errors
+// quote the same path. The cleanup removes the temp folder, at the end and
+// after an error (here the write of values.merged.yaml fails), so the
+// staging folder is empty again. The bats twin is "addons::render keeps its
+// copy and the file of the values: map in one temp folder" in
+// tests/unit/bootstrap_test.bats.
+func TestStageBuildDirCopiesIntoTheFolderAddonOfOneTempFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "addons", "app")
+	testutil.WriteFile(t, filepath.Join(dir, "chart.yaml"), "kind: ChartRenderer\nvalues:\n  only_map: map\n")
+	testutil.WriteFile(t, filepath.Join(dir, "values.yaml"), "key: own\n")
+	entryNames := func(folder string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	b := &DryRunBoundary{Tmp: t.TempDir()}
+	var errBuf strings.Builder
+	buildDir, cleanup, err := stageBuildDir(testPaths(t), &errBuf, dir, "lo", "", "", b)
+	if err != nil {
+		cleanup()
+		t.Fatalf("stageBuildDir: %v\n%s", err, errBuf.String())
+	}
+	left := entryNames(b.Tmp)
+	if len(left) != 1 || !strings.HasPrefix(left[0], "lok8s-addon-") {
+		cleanup()
+		t.Fatalf("the staging folder holds %v, want one lok8s-addon-* folder", left)
+	}
+	work := filepath.Join(b.Tmp, left[0])
+	if want := filepath.Join(work, "addon"); buildDir != want {
+		t.Errorf("the build folder is %s, want %s", buildDir, want)
+	}
+	if got := entryNames(work); len(got) != 1 || got[0] != "addon" {
+		t.Errorf("the temp folder holds %v, want the folder addon only", got)
+	}
+	if fi, err := os.Stat(filepath.Join(work, "addon")); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Errorf("the folder addon: %v, want a folder with mode 700 (%v)", fi, err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "addon", "values.merged.yaml")); err != nil {
+		t.Errorf("the copy has no values.merged.yaml: %v", err)
+	}
+	cleanup()
+	if got := entryNames(b.Tmp); len(got) != 0 {
+		t.Errorf("the staging folder holds %v after the cleanup, want nothing", got)
+	}
+
+	orig := stageWrite
+	t.Cleanup(func() { stageWrite = orig })
+	stageWrite = func(path string, data []byte) error {
+		if filepath.Base(path) == "values.merged.yaml" {
+			return errors.New("the test refuses the write")
+		}
+		return writeStagedFile(path, data)
+	}
+	b = &DryRunBoundary{Tmp: t.TempDir()}
+	errBuf.Reset()
+	if _, cleanup, err = stageBuildDir(testPaths(t), &errBuf, dir, "lo", "", "", b); err == nil {
+		cleanup()
+		t.Fatal("stageBuildDir: no error for a failed write of values.merged.yaml")
+	}
+	if got := entryNames(b.Tmp); len(got) != 1 {
+		t.Errorf("the staging folder holds %v before the cleanup, want one lok8s-addon-* folder", got)
+	}
+	cleanup()
+	if got := entryNames(b.Tmp); len(got) != 0 {
+		t.Errorf("the staging folder holds %v after the cleanup of the error, want nothing", got)
+	}
+}
+
 // lo writes values.merged.yaml into its copy, and values.inline.yaml when
 // there are inline values. When lo stacks and the addon folder holds a file
 // (or a link) of such a name, the render stops before kustomize. A name that
