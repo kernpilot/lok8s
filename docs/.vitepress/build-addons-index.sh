@@ -15,9 +15,8 @@
 # order; generatedAt honors SOURCE_DATE_EPOCH, falls back to the last git
 # commit touching .lok8s/addons (stable per commit), then to the wall clock.
 #
-# Needs only bash + yq (mikefarah v4) + jq — both preinstalled on GitHub
-# ubuntu-24.04 runners (verified: runner-images Ubuntu2404-Readme lists
-# jq 1.7 + yq 4.53.3).
+# Needs only bash, yq (mikefarah v4) and jq. Both tools come with the GitHub
+# ubuntu-latest runner image (its runner-images readme lists them).
 set -euo pipefail
 export LC_ALL=C
 
