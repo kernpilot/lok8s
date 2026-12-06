@@ -72,6 +72,9 @@ alloy:
   # braces in it. Each expression is a raw string (backticks): its
   # backslashes go to the regexp as they are.
   configMap:
+    # An expression cannot break over lines (RE2 has no verbose mode), so
+    # the line length is not checked in the pipeline.
+    # yamllint disable rule:line-length
     content: |
       // The Events of all namespaces. At its start the component lists the
       // Events, then it watches them. It keeps the time of the last Event
@@ -600,6 +603,7 @@ alloy:
         }
       }
 
+# yamllint enable rule:line-length
 # Scraped by the Prometheus Operator (monitoring addon). The ServiceMonitor
 # of the chart has honorLabels: true: the namespace label of a counter (the
 # namespace of the Event) wins over the namespace of the target. No relabel
