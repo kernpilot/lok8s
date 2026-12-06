@@ -120,8 +120,10 @@ alloy:
       //      before the match: a credential key word, a key with a word of
       //      a credential and "=" or ":" after it, a character that is not
       //      ASCII, an escape or an encoding, and a long token. The others
-      //      change only a value: a JSON Web Token, the user info of a URL,
-      //      and a long value after a key word.
+      //      change only a part, and run after the long-token decision: a
+      //      JSON Web Token, the user info of a URL, a long value after a
+      //      key word, an authority that is not host:port (with the rest of
+      //      its URL), and the path after a port.
       //
       // No stage reads the form of a value (its separator, quotes, escapes
       // or end), and no stage reads where a value starts. A character that
