@@ -27,7 +27,9 @@ setup() {
   source "${_PROJECT_ROOT}/.lok8s/libs/lint"
   # lint::bootstrap delegates entry resolution/parsing to bootstrap::_resolve_entries
   # + bootstrap::_parse_entry (the same functions `lo bootstrap` uses), which the
-  # `lo` entrypoint loads before lint — source them here too.
+  # `lo` entrypoint loads before lint: source them here too. libs/bootstrap
+  # imports ^libs/addons, whose form and read checks its reads need.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   # lint::secrets calls secrets::* helpers (check_unencrypted / check_flat_shadows),
   # which the `lo` entrypoint loads in production — source them here too.

@@ -10,6 +10,9 @@ setup() {
   load "../test_helper"
   setup_tmpdir
   import() { :; }
+  # libs/bootstrap imports ^libs/addons (a no-op under the stubbed import):
+  # its reads need the form and read checks of that lib.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   source "${_PROJECT_ROOT}/.lok8s/libs/build"
   unset -f import
@@ -1827,9 +1830,11 @@ ${e}/dom"
 # dependencies of the chart), the files that kustomize loads with the
 # loader of the root (the path of a patch, the files and envs of a
 # generator), the chart home of helmCharts with the folder of each chart,
-# the target of each link in it and its valuesFile, and the files of the
-# entry folder that lo reads itself (cleaned first, then as the system
-# opens the folder). A URL and a path that is not on disk add nothing.
+# the target of each link in it and its valuesFile, the files of the entry
+# folder that lo reads itself, and the valueFiles that its chart.yaml lists
+# (both cleaned first, then as the system opens the folder; the Go twin:
+# entryInputs). A file of the entry folder that chart.yaml also lists is in
+# both. A URL and a path that is not on disk add nothing.
 @test "bootstrap::_check_submodules checks each path that the kustomizations of an entry reach" {
   local PATH_BASE=/base d="${BATS_TEST_TMPDIR}/w" r
   mkdir -p "${d}/p/app" "${d}/p/base" "${d}/q/vendor/lib" "${d}/q/chart" "${d}/q/dep" "${d}/p/charts/x"
@@ -1873,8 +1878,10 @@ ${r}/p/app/hv.yaml
 ${r}/p/app/chart.yaml
 ${r}/p/app/values.yaml
 ${r}/p/app/values.extra.yaml
+${r}/p/app/values.extra.yaml
 ${r}/p/app/chart.yaml
 ${r}/p/app/values.yaml
+${r}/p/app/values.extra.yaml
 ${r}/p/app/values.extra.yaml"
 }
 

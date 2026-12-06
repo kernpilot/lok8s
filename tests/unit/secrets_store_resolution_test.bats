@@ -178,6 +178,9 @@ _build_setup() {
   kubectl() { : > "${KCALLED}"; }
   export -f kustomize kubectl
   source "${_PROJECT_ROOT}/.lok8s/utils/kapply.sh"
+  # libs/bootstrap imports ^libs/addons (a no-op under the stubbed import):
+  # its reads need the form and read checks of that lib.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   mkdir -p "${PATH_BASE}/.kubeconfig"
   : > "${PATH_BASE}/.kubeconfig/newc.yaml"
@@ -193,6 +196,10 @@ _build_setup() {
 
 _render_addons_setup() {
   command -v yq &>/dev/null || skip "yq not available"
+  # libs/bootstrap imports ^libs/addons (a no-op under the stubbed import):
+  # its reads need the form and read checks of that lib. Sourced before the
+  # stub of addons::render below, which it would replace.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   provider::detect() { echo "hetzner"; }
   export RCALLS="${BATS_TEST_TMPDIR}/render.calls"
   addons::render() {
