@@ -28,7 +28,9 @@ package bootstrap
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 
@@ -48,7 +50,9 @@ var PlatformOwned = []string{"cilium", "ccm"}
 // The cases and the per-driver default are bootstrapspec.Resolve's; the lo
 // default is the bare word `cilium`, matching the bash `echo "cilium"`. A
 // file that does not parse, also in a later document, is an error, never
-// "no entry" (bash: the status of the yq read).
+// "no entry" (bash: the status of the yq read). An entry that JSON cannot
+// hold (nonFinite) is the same error: bash reads the entries as JSON, and
+// that read fails there.
 func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
@@ -67,10 +71,46 @@ func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 		return nil, nil
 	}
 	entries := make([]string, 0, len(items))
-	for _, it := range items {
+	for i, it := range items {
+		if nonFinite(it.Node) {
+			return nil, fmt.Errorf("%s holds %s: entry %d holds a .nan or .inf value, which JSON cannot hold", clusterYAML, yqsem.FormUnreadable, i+1)
+		}
 		entries = append(entries, it.Raw)
 	}
 	return entries, nil
+}
+
+// nonFinite reports a value under n (aliases followed) that YAML reads as a
+// float that JSON cannot hold: .nan, .inf and -.inf in the spellings that
+// YAML reads as a float (.NaN, -.Inf and the others). The yq -o=json read
+// of bash fails on such a value. A key is not checked: yq writes a key of
+// a JSON object as a string. A quoted ".nan", or a spelling that YAML
+// reads as a string (.Nan), is a string.
+func nonFinite(n *yaml.Node) bool {
+	n = yqsem.Deref(n)
+	if n == nil {
+		return false
+	}
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.ShortTag() != "!!float" {
+			return false
+		}
+		var f float64
+		if err := n.Decode(&f); err != nil {
+			return false
+		}
+		return math.IsNaN(f) || math.IsInf(f, 0)
+	case yaml.MappingNode:
+		for i := 1; i < len(n.Content); i += 2 {
+			if nonFinite(n.Content[i]) {
+				return true
+			}
+		}
+	case yaml.SequenceNode:
+		return slices.ContainsFunc(n.Content, nonFinite)
+	}
+	return false
 }
 
 // nothingToApplyDebug is the shared debug line both empty-entry exits print

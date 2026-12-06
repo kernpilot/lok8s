@@ -1148,6 +1148,19 @@ kubeone::_clean_reinstalled_workers() {
   done
 }
 
+# kubeone::_inline_values <var> <domain> <cluster_yaml> <addon>
+# Sets var to the inline values of the bootstrap entry of the addon
+# (bootstrap::inline_values) in the form that addons::render takes: without
+# the line end of the last line, which the render prints again
+# (printf '%s\n'). The x after the output keeps the trailing newlines of a
+# keep-chomped last value (|+), which a command substitution would drop.
+kubeone::_inline_values() {
+  local -n _kiv_out="${1}"
+  _kiv_out="$(bootstrap::inline_values "${2}" "${3}" "${4}" && printf x)" || return 1
+  _kiv_out="${_kiv_out%x}"
+  _kiv_out="${_kiv_out%$'\n'}"
+}
+
 # Stage OUR cilium (CNI) + robot-ready hcloud CCM (+ its secret) into the kubeone
 # addons directory (<work_dir>/addons/), for `kubeone apply` to deploy at its
 # "ensure custom addons" step — BEFORE the CCM-init wait + worker join. This is
@@ -1232,7 +1245,7 @@ kubeone::render_addons() {
   export LOK8S_USER_API_HOST="${api_host}" LOK8S_USER_API_PORT="6443"
   local cilium_user_values=""
   if [[ -n "${cluster_yaml}" ]]; then
-    cilium_user_values="$(bootstrap::inline_values "${bootstrap_domain}" "${cluster_yaml}" cilium)" \
+    kubeone::_inline_values cilium_user_values "${bootstrap_domain}" "${cluster_yaml}" cilium \
       || { error "render_addons: reading cilium bootstrap values failed"; return 1; }
   fi
   addons::render "${PATH_LOK8S}/addons/cilium" kubeone hetzner "${cilium_user_values}" \
@@ -1288,17 +1301,22 @@ kubeone::render_addons() {
   [[ -n "${HCLOUD_TOKEN:-}" ]] \
     || { error "render_addons: HCLOUD_TOKEN not set (required for hcloud CCM credentials)"; return 1; }
   # The cluster's ccm bootstrap values merge ON TOP of the driver-derived
-  # inline (explicit cluster intent beats derived facts — the same precedence
-  # addons::render applies to its whole stack).
+  # inline (explicit cluster intent beats derived facts: the same precedence
+  # addons::render applies to its whole stack). The merge is the one of the
+  # render (addons::_merge_values): a value of the cluster keeps its own
+  # style, so its plain `on` over a quoted "false" of the driver stays plain
+  # (true for Helm, which reads YAML 1.1). The x keeps the trailing newlines
+  # of a keep-chomped last value.
   if [[ -n "${cluster_yaml}" ]]; then
-    local ccm_user_values
-    ccm_user_values="$(bootstrap::inline_values "${bootstrap_domain}" "${cluster_yaml}" ccm)" \
+    local ccm_user_values=""
+    kubeone::_inline_values ccm_user_values "${bootstrap_domain}" "${cluster_yaml}" ccm \
       || { error "render_addons: reading ccm bootstrap values failed"; return 1; }
     if [[ -n "${ccm_user_values}" ]]; then
       if [[ -n "${inline}" ]]; then
-        inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' \
-            <(printf '%s\n' "${inline}") <(printf '%s\n' "${ccm_user_values}"))" \
+        inline="$(addons::_merge_values <(printf '%s\n' "${inline}") <(printf '%s\n' "${ccm_user_values}") && printf x)" \
           || { error "render_addons: merging ccm bootstrap values failed"; return 1; }
+        inline="${inline%x}"
+        inline="${inline%$'\n'}"
       else
         inline="${ccm_user_values}"
       fi

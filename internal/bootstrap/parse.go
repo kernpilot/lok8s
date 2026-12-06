@@ -119,8 +119,8 @@ func yamlString(n *yaml.Node) string {
 }
 
 // clearStyles sets n and each node under it to the default style. A string
-// that YAML 1.1 reads as a bool (yaml11Bool) keeps double quotes: yaml.v3
-// would write it plain, and Helm reads its values with YAML 1.1
+// that YAML 1.1 reads as a bool (yqsem.YAML11Bool) keeps double quotes:
+// yaml.v3 would write it plain, and Helm reads its values with YAML 1.1
 // (sigs.k8s.io/yaml), where a plain `on` is true (bash: the same list in
 // bootstrap::_block_yaml).
 func clearStyles(n *yaml.Node) {
@@ -128,23 +128,12 @@ func clearStyles(n *yaml.Node) {
 		return
 	}
 	n.Style = 0
-	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && yaml11Bool(n.Value) {
+	if n.Kind == yaml.ScalarNode && n.Tag == "!!str" && yqsem.YAML11Bool(n.Value) {
 		n.Style = yaml.DoubleQuotedStyle
 	}
 	for _, c := range n.Content {
 		clearStyles(c)
 	}
-}
-
-// yaml11Bool reports a plain scalar that YAML 1.1 reads as a bool and
-// YAML 1.2 (yaml.v3, yq) reads as a string.
-func yaml11Bool(s string) bool {
-	switch s {
-	case "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
-		"on", "On", "ON", "off", "Off", "OFF":
-		return true
-	}
-	return false
 }
 
 // ParseEntry parses ONE spec.bootstrap entry — the compact JSON from

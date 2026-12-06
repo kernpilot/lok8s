@@ -80,7 +80,7 @@ var guideRepoAliases = map[string]string{
 // A new addon with a pinned chart needs a row or an entry here. An entry
 // that has a row, or that pins no chart, fails.
 var guideAddonsWithoutRow = []string{
-	"autoscaler", "ccm", "cnpg-operator", "fluxcd", "gatus", "loki",
+	"alloy-events", "autoscaler", "ccm", "cnpg-operator", "fluxcd", "gatus", "loki",
 	"metrics-server", "monitoring", "promtail", "reflector", "tempo",
 }
 

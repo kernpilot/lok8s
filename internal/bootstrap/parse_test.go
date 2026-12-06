@@ -7,6 +7,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,6 +116,42 @@ func TestResolveEntriesAbsentIsEmptyForManagedDrivers(t *testing.T) {
 	for _, kind := range []string{"kubeone", "capi", "kkp"} {
 		if got := resolveFromSpec(t, "kind: X\nspec:\n  provider: {name: hetzner}\n", kind); len(got) != 0 {
 			t.Errorf("kind %s: got %v, want empty", kind, got)
+		}
+	}
+}
+
+// TestResolveEntriesRefusesAValueThatJSONCannotHold: bash reads the entries
+// as JSON, and yq cannot write a .nan or .inf float there, so the read
+// fails (the bats twin: "bootstrap::_resolve_entries fails on a value that
+// JSON cannot hold"). A quoted ".nan", a spelling that YAML reads as a
+// string, and a key .nan are strings and pass.
+func TestResolveEntriesRefusesAValueThatJSONCannotHold(t *testing.T) {
+	t.Parallel()
+	const tmpl = "kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n"
+	write := func(spec string) string {
+		f := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+		testutil.WriteFile(t, f, spec)
+		return f
+	}
+	refused := []string{}
+	for _, v := range []string{".nan", ".NaN", ".inf", "-.Inf", "+.INF", "[1, .nan]", "{b: .inf}", "!!float .nan"} {
+		refused = append(refused, fmt.Sprintf(tmpl, v))
+	}
+	refused = append(refused, "kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - cilium: {values: {a: *n}}\n")
+	for _, spec := range refused {
+		f := write(spec)
+		_, err := ResolveEntries(f, "lo")
+		if err == nil {
+			t.Errorf("no error for:\n%s", spec)
+			continue
+		}
+		if want := f + " holds YAML that lo cannot read"; !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("error = %q, want the prefix %q", err, want)
+		}
+	}
+	for _, v := range []string{`".nan"`, ".Nan", "{.nan: 1}"} {
+		if _, err := ResolveEntries(write(fmt.Sprintf(tmpl, v)), "lo"); err != nil {
+			t.Errorf("value %s: %v", v, err)
 		}
 	}
 }
@@ -629,10 +666,13 @@ func TestInlineValuesMissingSpecIsHardError(t *testing.T) {
 // (bash: bootstrap::_spec_form_error). The two implementations give the
 // inline values to the render as compact JSON, which keeps no anchor and no
 // tag, so lo checks the entries as the spec file writes them. A spec file
-// that lo cannot read, and a key twice, an explicit key or an anchor in the
-// whole file (also an explicit key in the values of an entry, and in the
-// entry itself), stop them too: such a form can change the entries that each
-// implementation reads (yqsem.BootstrapProblem). The bats twin is
+// that lo cannot read, and a key twice or an explicit key in the whole file
+// (also an explicit key in the values of an entry, and in the entry
+// itself), stop them too: such a form can change the entries that each
+// implementation reads (yqsem.BootstrapProblem). An anchor, an alias or a
+// merge key stops them on the path to spec.bootstrap (spec: *x, a merge key
+// in spec) and under it (an alias there to an anchor outside). One
+// elsewhere, as under spec.kubeone, passes. The bats twin is
 // "bootstrap::_spec_form_error refuses a form in spec.bootstrap" in
 // tests/unit/bootstrap_test.bats.
 func TestSpecFormErrorRefusesAFormInSpecBootstrap(t *testing.T) {
@@ -649,7 +689,10 @@ func TestSpecFormErrorRefusesAFormInSpecBootstrap(t *testing.T) {
 		{head + "    - cilium:\n        values: {hubble: {on: true}}\n", yqsem.FormPlainKey},
 		{head + "    - x: {values: {a: !!str 1}}\n    - cilium\n", yqsem.FormTag},
 		{"kind: KubeOne\nb: &b [cilium]\nspec:\n  bootstrap: *b\n", yqsem.FormAnchor},
-		{"kind: KubeOne\nx: &k 1\n" + body + "    - cilium\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nx: &v {a: 1}\n" + body + "    - cilium: {values: *v}\n", yqsem.FormAnchor},
+		{head + "    - &c cilium\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nx: &x {bootstrap: [cilium]}\nspec: *x\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nspec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n", yqsem.FormMergeKey},
 		{"kind: KubeOne\nx: 1\nx: 2\n" + body + "    - cilium\n", yqsem.FormUnreadable},
 		{head + "    - cilium:\n        values: {a: 1, a: 2}\n", yqsem.FormUnreadable},
 		{"kind: KubeOne\n? spec\n: {bootstrap: [cilium]}\n", yqsem.FormUnreadable},
@@ -668,9 +711,10 @@ func TestSpecFormErrorRefusesAFormInSpecBootstrap(t *testing.T) {
 			t.Errorf("SpecFormError(%q): err %v, stderr %q, want %q", tc.src, err, errBuf.String(), want)
 		}
 	}
-	// A tag and a plain bool key outside spec.bootstrap, and a quoted key,
+	// A tag and a plain bool key outside spec.bootstrap, a quoted key, and an
+	// anchor and its aliases outside spec.bootstrap and off the path to it,
 	// pass.
-	testutil.WriteFile(t, spec, "kind: KubeOne\nx: !!str y\non: 1\nspec:\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, \"on\": 1}\n")
+	testutil.WriteFile(t, spec, "kind: KubeOne\nx: !!str y\non: 1\nk: &k 1\nspec:\n  kubeone: {a: &v 1, b: *v, c: *k}\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, \"on\": 1}\n")
 	var errBuf bytes.Buffer
 	got, err := InlineValues(p, &errBuf, "test.lok8s.dev", spec, "cilium")
 	if err != nil || !strings.Contains(got, "kubeProxyReplacement: true") {

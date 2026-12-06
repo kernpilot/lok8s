@@ -805,16 +805,38 @@ func TestPlainKeyNotString(t *testing.T) {
 // writes it, an alias of the whole list too. The forms that change the
 // path to spec.bootstrap or the nodes under it count for the whole file: a
 // file that lo cannot read, the forms of Unreadable (a key twice, an
-// explicit key, an escape), an anchor or an alias, and a second document.
-// Each other form counts under spec.bootstrap only.
+// explicit key, an escape) and a second document. An anchor, an alias and
+// a merge key count on the path (the root mapping, the value of spec, the
+// keys of both) and under spec.bootstrap; one elsewhere passes. A merge key
+// on the path comes first, also before an anchor under spec.bootstrap. A
+// mapping on the path with an anchor is an anchor, also when it holds a
+// merge key. Each other form counts under spec.bootstrap only. The bats
+// twin is "addons::_form_problem with a root reads an anchor, an alias and
+// a merge key on the path to it" in tests/unit/bootstrap_test.bats.
 func TestBootstrapProblem(t *testing.T) {
 	for _, tc := range []struct{ src, want string }{
 		{"spec:\n  bootstrap:\n    - cilium\n", ""},
 		{"kind: Lo\n", ""},
 		{"spec: [\n", FormUnreadable},
-		{"spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n", FormAnchor},
+		{"spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n", ""},
+		{"x: &k 1\nspec:\n  kubeone: {a: &v 1, b: *v, c: *k}\n  bootstrap:\n    - cilium\n", ""},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {a: &v 1}}\n", FormAnchor},
+		{"spec:\n  bootstrap:\n    - &c cilium\n", FormAnchor},
+		{"x: &v {a: 1}\nspec:\n  bootstrap:\n    - cilium: {values: *v}\n", FormAnchor},
 		{"x: &b [cilium]\nspec:\n  bootstrap: *b\n", FormAnchor},
+		{"x: &x {bootstrap: [cilium]}\nspec: *x\n", FormAnchor},
+		{"x: &x {<<: {a: 1}, bootstrap: [cilium]}\nspec: *x\n", FormAnchor},
+		{"spec: &s\n  bootstrap:\n    - cilium\n", FormAnchor},
+		{"&k spec:\n  bootstrap:\n    - cilium\n", FormAnchor},
+		{"spec:\n  &k bootstrap:\n    - cilium\n", FormAnchor},
+		{"spec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n", FormMergeKey},
+		{"x: &x {kubeone: {a: 1}}\nspec:\n  <<: *x\n  bootstrap:\n    - cilium\n", FormMergeKey},
+		{"<<: {x: 1}\nspec:\n  bootstrap:\n    - cilium\n", FormMergeKey},
+		{"spec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - &c cilium\n", FormMergeKey},
+		{"spec: &s\n  <<: {a: 1}\n  bootstrap:\n    - cilium\n", FormAnchor},
+		{"pinned: &pinned\n  version: v1.31.4\nspec:\n  kubernetes:\n    <<: *pinned\n", ""},
+		{"anchors:\n  one: &one corp.example.com\n  list: &list [*one, Example.TS.net., *one]\nspec:\n  network:\n    dnsSearch: *list\n", ""},
+		{"base: &base {x: 1}\nother: {<<: *base, y: 2}\ncyc: &cyc [x.example, *cyc]\nmore: *cyc\nselfm: &selfm {<<: *selfm}\nspec:\n  runtime: kind\n", ""},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {on: 1}}\n", FormPlainKey},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {<<: {z: 3}}}\n", FormMergeKey},
 		{"spec:\n  bootstrap:\n    - cilium: {values: !!map {a: 1}}\n", FormTag},

@@ -6,7 +6,8 @@
 # pass, spec-flag encryption fail, EOL/newer k8s versions, NodePort/privileged
 # /plaintext targets, SecurityPolicy deny + unmerged route override, identity-
 # only EncryptionConfiguration, deploy-only domain, invalid domain, a cilium
-# values file with a tag or a merge key that the audit does not model) and runs
+# values file with a tag or a merge key that the audit does not model, an
+# anchor and an alias outside spec.bootstrap that the audit passes) and runs
 # BOTH implementations (the Go binary, and the same binary routed to the frozen tree by the project file)
 # for every domain × {human, --json, --sarif}, diffing stdout, stderr, and
 # exit codes byte-for-byte. Absolute project paths in the output are
@@ -268,6 +269,11 @@ printf 'policyAuditMode: [\n' > "${PROJ}/clusters/vfbroken.dev/vf.yaml"
 cilium_domain mergefail.dev $'        valueFiles:\n          - vf.yaml\n        values: [1]\n'
 printf 'name: cilium\n' > "${PROJ}/clusters/mergefail.dev/targets/cilium/chart.yaml"
 printf 'policyAuditMode: false\n' > "${PROJ}/clusters/mergefail.dev/vf.yaml"
+# An anchor and its alias outside spec.bootstrap: they cannot change the
+# entries, so the audit reads the cilium entry and its inline values.
+cilium_domain anchorout.dev $'        values:\n          policyAuditMode: false\n'
+printf 'x: &a 1\ny: *a\n' >> "${PROJ}/clusters/anchorout.dev/cluster.lok8s.yaml"
+printf 'name: cilium\n' > "${PROJ}/clusters/anchorout.dev/targets/cilium/chart.yaml"
 
 # Every case diffs rc/stdout/stderr with the project dir normalized to PROJ
 # (findings embed absolute paths); expect_rc pins the exit-code contract on
@@ -341,6 +347,19 @@ for side in bash go; do
     echo "ok: ${side}: mergefail.dev is unknown, not \"not in spec.bootstrap\""
   else
     fail "${side}: mergefail.dev is not the unknown of a cilium entry that lo cannot parse"
+  fi
+done
+# anchorout.dev: an anchor and its alias outside spec.bootstrap do not stop
+# the check. Both sides read the inline values of the cilium entry and pass
+# (pinned).
+check - audit anchorout.dev
+check - audit anchorout.dev --json
+want="Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
+for side in bash go; do
+  if grep -qF "${want}" "${WORK}/${side}.out" && ! grep -qF "which the audit does not model" "${WORK}/${side}.out"; then
+    echo "ok: ${side}: anchorout.dev passes with the anchor outside spec.bootstrap"
+  else
+    fail "${side}: anchorout.dev does not pass with the anchor outside spec.bootstrap"
   fi
 done
 

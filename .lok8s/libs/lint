@@ -505,9 +505,14 @@ lint::bootstrap() {
   domain=$(basename "${domain_dir}")
 
   # _resolve_entries emits one compact-JSON entry per line (or the per-driver
-  # default when spec.bootstrap is absent) — so a map entry stays intact.
+  # default when spec.bootstrap is absent), so a map entry stays intact. When
+  # it cannot read the spec or an entry (for example a plain .nan value), it
+  # prints the error, and lint counts it as one error (Go: the error of
+  # bootstrap.ResolveEntries).
   local -a entries=()
-  mapfile -t entries < <(bootstrap::_resolve_entries "${spec_file}" "${kind}")
+  local listed=""
+  listed="$(bootstrap::_resolve_entries "${spec_file}" "${kind}")" || return 1
+  [[ -z "${listed}" ]] || mapfile -t entries <<< "${listed}"
 
   local entry b_name b_dir b_inline b_env b_wait b_deps b_explicit b_key suc=0
   for entry in "${entries[@]}"; do

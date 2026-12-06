@@ -1,0 +1,16 @@
+# khelm chart spec for alloy-events: one Grafana Alloy that reads the
+# Kubernetes Events of all namespaces and ships them to the loki addon's
+# Service (loki.monitoring:3100). The release name (metadata.name) is the
+# fullname of the chart, so it is also the name of the ServiceAccount that
+# rbac.yaml binds.
+apiVersion: khelm.mgoltzsche.github.com/v2
+kind: ChartRenderer
+metadata:
+  name: alloy-events
+  namespace: monitoring
+kubeVersion: "1.35.5"
+repository: https://grafana.github.io/helm-charts
+chart: alloy
+version: 1.16.0
+valueFiles:
+  - values.yaml

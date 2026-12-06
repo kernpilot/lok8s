@@ -140,7 +140,8 @@ func domainInputs(dir string) ([]string, error) {
 // An entry that lo serves from its temporary copy of the files of the
 // binary (Embedded) is in no checkout: only its valueFiles count. An error
 // is a file that the walk cannot parse, a folder that it cannot list, or a
-// chart.yaml with a form that lo does not stack (inputWalk.chartForm).
+// chart.yaml with a form that the readers of the walk can read in other
+// ways (inputWalk.chartForm).
 func entryInputs(entry *Entry) ([]string, error) {
 	w := &inputWalk{key: entry.Key, seen: map[string]bool{}}
 	if !entry.Embedded {
@@ -197,7 +198,7 @@ type inputError struct {
 
 func (e *inputError) Error() string {
 	if e.form != "" {
-		return fmt.Sprintf("the entry %s reads %s, and it holds %s, which lo does not stack", shQuote(submodules.Printable(e.key)), shQuote(submodules.Printable(e.file)), e.form)
+		return fmt.Sprintf("the entry %s reads %s, and it holds %s, so lo cannot list the files that the chart reads", shQuote(submodules.Printable(e.key)), shQuote(submodules.Printable(e.file)), e.form)
 	}
 	if e.field == "" {
 		return fmt.Sprintf("the entry %s reads %s, and lo cannot parse it", shQuote(submodules.Printable(e.key)), shQuote(submodules.Printable(e.file)))
@@ -210,13 +211,19 @@ func (w *inputWalk) fail(file, field string) error {
 }
 
 // chartForm returns an error when the file file, a chart.yaml, holds a form
-// that lo does not stack (yqsem.CheckFile; bash: the same check in
-// bootstrap::_in_config_file and bootstrap::_in_chart_values). The render
-// refuses such a chart.yaml before it reads its valueFiles, and the readers
-// of the walk can read such a file in other ways (yaml.v3 reads a key
-// <U+FEFF>valueFiles of a flow mapping as valueFiles, and yq does not), so
-// the walk stops before it reads it. It returns nil for a file with another
-// name.
+// that the form check of lo refuses (yqsem.CheckFile; bash: the same check
+// in bootstrap::_in_config_file and bootstrap::_in_chart_values). The
+// readers of the walk can read such a file in other ways (yaml.v3 reads a
+// key <U+FEFF>valueFiles of a flow mapping as valueFiles, and yq does not),
+// and the walk needs one reading of the file to list the files that the
+// chart reads. So the walk stops before it reads the file. The check is for
+// each chart.yaml that the walk reads: the chart.yaml of an entry whose
+// values lo stacks (the render refuses the form too), the chart.yaml of an
+// entry that khelm renders in place (the render does not check its form),
+// and a chart.yaml that a kustomization names in another folder. One error
+// text is true for each of them, so the walk does not decide which of them
+// the file is: the text names the form and says that lo cannot list the
+// files that the chart reads. It returns nil for a file with another name.
 func (w *inputWalk) chartForm(file string) error {
 	if filepath.Base(file) != "chart.yaml" {
 		return nil
@@ -693,9 +700,9 @@ func (w *inputWalk) ownFiles(dir string) {
 // path can leave the entry folder ("../x", an absolute path, or a link
 // before ".."), so the walk of the folder does not cover it. dir is cleaned
 // lexically first, as in ownFiles (entryInputs also passes the folder as
-// the system opens it). A chart.yaml with a form that lo does not stack is
-// an error (chartForm): the render refuses such a chart.yaml before it opens
-// a value file. An element that lo does not stack (not a string, empty, or
+// the system opens it). A chart.yaml with a form that the form check
+// refuses is an error (chartForm): the readers of the walk can read another
+// list from it. An element that lo does not stack (not a string, empty, or
 // with a control character) adds nothing: the render refuses it. A path
 // that is not on disk adds nothing.
 func (w *inputWalk) chartValueFiles(dir string) error {

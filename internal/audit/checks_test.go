@@ -485,9 +485,11 @@ func wantReadProblem(t *testing.T, f Finding, file, cause string) {
 // `!!binary` arrive as a bool and a text), so the audit reads
 // spec.bootstrap as YAML and gives unknown for each form that the
 // allow-list refuses (yqsem.BootstrapProblem), with the spec file named;
-// lo bootstrap refuses such a spec. A key twice, an explicit key and an
-// anchor count in the whole spec file, outside spec.bootstrap too: they can
-// change the entries that each implementation reads. A valueFiles file that
+// lo bootstrap refuses such a spec. A key twice and an explicit key count
+// in the whole spec file, outside spec.bootstrap too: they can change the
+// entries that each implementation reads. An anchor, an alias and a merge
+// key count on the path to spec.bootstrap (the root mapping, the value of
+// spec, their keys) and under it; one elsewhere passes. A valueFiles file that
 // the allow-list refuses, or that does not
 // parse, fails the parse of the entry: the audit gives unknown for it, with
 // the file named, not "not in spec.bootstrap". A merge of the valueFiles
@@ -521,8 +523,11 @@ func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 			file: "SPEC", cause: yqsem.FormAnchor},
 		{name: "a key twice outside spec.bootstrap", spec: "kind: Lo\nx: 1\nx: 2\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n",
 			file: "SPEC", cause: yqsem.FormUnreadable},
-		{name: "an anchor outside spec.bootstrap", spec: "kind: Lo\nx: &a 1\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n",
+		{name: "an anchor outside spec.bootstrap passes", spec: "kind: Lo\nx: &a 1\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n"},
+		{name: "an anchor on the path to spec.bootstrap", spec: "kind: Lo\nspec: &s\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n",
 			file: "SPEC", cause: yqsem.FormAnchor},
+		{name: "a merge key in spec", spec: "kind: Lo\nspec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n",
+			file: "SPEC", cause: yqsem.FormMergeKey},
 		{name: "an explicit key before spec.bootstrap", spec: "kind: Lo\n? spec\n: {bootstrap: [./targets/cilium]}\n",
 			file: "SPEC", cause: yqsem.FormUnreadable},
 		{name: "a tag outside spec.bootstrap passes", spec: "kind: Lo\nx: !!str y\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n"},

@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -298,6 +300,40 @@ var healScopeManifest = healScopeDoc("a", "v1", "ConfigMap", "  name: c\n  names
 // namespace as a, explode and kubectl read the key as generateName.
 const aliasKeyDoc = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: b\n  labels: {id: k, key: &namespace generateName}\n  *namespace : a\nimmutable: true\n"
 
+// The stdin of replace --force has the bytes of the yq selection that the
+// bash twin sends (kapply::_heal_immutable): no "---" line before the
+// first document, one between two documents, and each document ends with
+// one line break. hack/parity-orchestrate.sh compares the stdin of both
+// trees (the scoped heal).
+func TestRecreateStdinHasTheSeparatorsOfYq(t *testing.T) {
+	a := healScopeDoc("a", "v1", "ConfigMap", "  name: c\n  namespace: a\n")
+	b := healScopeDoc("b", "v1", "ConfigMap", "  name: c\n  namespace: b\n")
+	for _, tc := range []struct{ name, manifest, want string }{
+		{"one document", a, a},
+		{"two documents with one kind and name", a + "---\n" + b, a + "---\n" + b},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeKubectl{applyRC: 1, applyOut: healScopeErr("ConfigMap")}
+			ap, _, _ := testApplier(f)
+			ap.ForceRecreate = true
+			ap.Apply(t.Context(), "resources", tc.manifest)
+			n := 0
+			for i, c := range f.calls {
+				if !strings.Contains(c, " replace --force -f -") {
+					continue
+				}
+				n++
+				if f.stdins[i] != tc.want {
+					t.Errorf("the stdin of replace --force:\n%q\nwant:\n%q", f.stdins[i], tc.want)
+				}
+			}
+			if n == 0 {
+				t.Fatalf("no replace --force:\n%s", f.log())
+			}
+		})
+	}
+}
+
 // healScopeErr is the immutable-field error of the object with the kind
 // kind (with its group) and the name c.
 func healScopeErr(kind string) string {
@@ -389,10 +425,10 @@ func TestImmutableHealScopeRecreatesOnlyTheScope(t *testing.T) {
 // map, with a part that is not a string, or with a key that is not a
 // scalar (in the metadata or not), is not in the scope. bats:
 // "kapply: heal_scope keys each object as the Go twin does" (the same
-// documents).
+// documents, healKeyDocs).
 func TestNewHealScopeKeys(t *testing.T) {
 	t.Parallel()
-	s := NewHealScope(healKeyDocs,
+	s := NewHealScope(healKeyDocs(t),
 		"apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: d}\n")
 	want := HealScope{
 		{APIVersion: "v1", Kind: "ConfigMap", Namespace: "a", Name: "c"}:   true,
@@ -410,34 +446,40 @@ func TestNewHealScopeKeys(t *testing.T) {
 	if NewHealScope() == nil {
 		t.Error("NewHealScope() is nil, want an empty scope")
 	}
+	// Each document alone: the fixture holds 19 documents, the first 7 have
+	// one identity each, and the other 12 have none. A document that is not
+	// in the scope changes no key of the scope above, so this count is what
+	// keeps each of them in the fixture.
+	docs := strings.Split(healKeyDocs(t), "\n---\n")
+	if len(docs) != 19 {
+		t.Fatalf("the fixture holds %d documents, want 19", len(docs))
+	}
+	for i, doc := range docs {
+		ids := 0
+		if i < 7 {
+			ids = 1
+		}
+		if got := NewHealScope(strings.TrimSuffix(doc, "\n") + "\n"); len(got) != ids {
+			t.Errorf("document %d alone: NewHealScope = %v, want %d identities\n%s", i+1, got, ids, doc)
+		}
+	}
 }
 
 // healKeyDocs are the documents of TestNewHealScopeKeys and of its bats
-// twin: a plain object, an alias of the namespace and of the kind, a merge
-// key, a key of the map next to a merge key, a null namespace, no
-// apiVersion, and the documents with no identity (a name 7, a namespace
-// false or a map, an alias to false, a tag, metadata that is a number or
-// missing, a list, a scalar, an alias key in the metadata or in the data,
-// a list as a key).
-const healKeyDocs = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  namespace: a\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  labels: {id: &n b}\n  name: al\n  namespace: *n\n" +
-	"---\nx: &k ConfigMap\napiVersion: v1\nkind: *k\nmetadata:\n  name: ak\n  namespace: n\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: mg\n  <<: {namespace: b}\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  namespace: d\n  <<: {namespace: b}\n  name: own\n" +
-	"---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: nul\n  namespace: ~\n" +
-	"---\nkind: Namespace\nmetadata: {name: nov}\n" +
-	"---\nkind: Secret\nmetadata:\n  name: 7\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: f\n  namespace: false\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: m\n  namespace: {a: b}\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nx: &f false\nmetadata:\n  name: af\n  namespace: *f\n" +
-	"---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: !foo t\n" +
-	"---\napiVersion: v1\nkind: Namespace\nmetadata: 5\n" +
-	"---\napiVersion: v1\nkind: Namespace\n" +
-	"---\n- a\n" +
-	"---\nx\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ak\n  namespace: b\n  labels: {key: &namespace generateName}\n  *namespace : a\n" +
-	"---\nx: &k z\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: dk}\ndata:\n  *k : v\n" +
-	"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: lk\n  ? [x]\n  : y\n"
+// twin, in one file that both read (tests/fixtures/heal-key-docs.yaml): a
+// plain object, an alias of the namespace and of the kind, a merge key, a
+// key of the map next to a merge key, a null namespace, no apiVersion, and
+// the documents with no identity (a name 7, a namespace false or a map, an
+// alias to false, a tag, metadata that is a number or missing, a list, a
+// scalar, an alias key in the metadata or in the data, a list as a key).
+func healKeyDocs(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "tests", "fixtures", "heal-key-docs.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
 
 // NonScalarKey is true for a document with a key that is an alias, a map
 // or a list at any level (also outside the metadata, and in a map that a

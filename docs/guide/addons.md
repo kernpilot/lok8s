@@ -252,6 +252,28 @@ steps. Each kubectl call runs with `KUBERC=off`.
    Two of them are not an immutable field, so the entry fails, also with
    force. For each excused object, lo prints a `[warn]` line that names it.
 
+   For an object that is being deleted, the entry fails and does not wait
+   for a recreate at the end of the run, also with `--force-recreate`. The
+   heal of the apply (which removes the finalizers of such an object and
+   can finalize its namespace by force) does not run for an entry with a
+   hook to create again: a run with force does the same dry run first, and
+   that dry run fails in the same way. A finalizer holds the object until
+   its controller removes the finalizer. To fix it:
+
+   1. Read the finalizers of the object that the `[error]` line names
+      (`kubectl get <kind> <name> -n <namespace> -o jsonpath='{.metadata.finalizers}'`).
+      For a namespace that is being deleted, read its two lists:
+      `metadata.finalizers` and `spec.finalizers`
+      (`kubectl get namespace <namespace> -o jsonpath='{.metadata.finalizers} {.spec.finalizers}'`).
+      The namespace keeps the finalizer `kubernetes` in `spec.finalizers`
+      until each object in it is gone, so an object in it that a finalizer
+      holds also holds the namespace. Read the finalizers of those objects
+      too.
+   2. Let the controller of the finalizer finish. If that controller is
+      gone, remove the finalizer by hand. A finalizer guards data: read
+      what it does before you remove it.
+   3. Wait until the object is gone, then run the entry again.
+
    If a dry run fails, lo deletes nothing and the entry fails. The
    `[error]` line names the object (and the webhook). lo does not show the
    kubectl message, unless `LO_SHOW_SENSITIVE_OUTPUT=1`: the message can
@@ -333,6 +355,31 @@ create the copies. After a cancel (INT,
 TERM or HUP), lo sends no more deletes. A delete that started before the
 cancel can still end on the server. The `[error]` line can be missing
 after a cancel: the line of each delete names the copies.
+
+An entry whose apply fails on a field that is immutable (or on an object
+that is being deleted) waits for a recreate at the end of the run. With
+`--force-recreate`, or a yes at the prompt, lo runs the entry again. The
+apply that failed can have created the copies of the hooks again, and a
+hook Job of such a copy can run. In the second run, lo does not delete a
+live copy that came after its delete in the first run: a copy with the
+group, kind, namespace and name of a copy that lo deleted, and another
+`uid`. A `[warn]` line names the copy, and the apply updates it in place.
+Thus the deletes of the second run do not stop a hook Job that runs. lo
+cannot tell such a copy from a copy that another client created after the
+delete, and it keeps both. If lo cannot keep the copies that it deleted
+for the second run, the entry fails after the wait, before its apply.
+
+The heal of the apply can still recreate a kept copy. The second run has
+force. If a field of a kept copy is immutable (for example, another client
+created the copy with another Pod template), the heal deletes the kept
+copy and creates it again, and a hook Job of that copy then runs again:
+
+- If the second run deletes another copy, the dry run of step 5 sends the
+  kept copy with the other objects of the entry. The heal recreates the
+  kept copy only when the dry run of its new copy passed.
+- If the second run keeps each copy, it deletes nothing and runs no dry
+  run. Its heal recreates each object with the kind and the name of the
+  error, as for an entry with no live copy of a hook.
 
 The deletes and the apply are not one transaction. If a later delete
 fails, a cancel stops the entry, or the wait runs to its timeout, a hook
@@ -496,8 +543,13 @@ bootstrap: <spec file> holds <form>, which lo does not stack
 In the spec file, lo checks the entries of `spec.bootstrap` as the file
 writes them. Some forms count in the whole spec file, also outside
 `spec.bootstrap`, because they can change which entries a reader finds:
-the first three rows of the table, an anchor or an alias, and more than
-one document. Each other form counts under `spec.bootstrap` only.
+the first three rows of the table, and more than one document. An anchor,
+an alias and a merge key count in `spec.bootstrap` and on the path to it:
+on the root mapping, on the value of `spec`, and on a key of either
+(`spec: *x`, `&k spec:`, a merge key in `spec`). On the path, lo names a
+merge key before an anchor or an alias. One elsewhere, for example under
+`spec.kubeone` or in another field of the root mapping, changes no entry,
+and lo accepts it. Each other form counts under `spec.bootstrap` only.
 
 lo shows the first form that it finds, in the order of this table:
 
@@ -553,13 +605,11 @@ When lo does not merge (the addon has no file of step 2 to 4 and the
 entry has no inline overrides), khelm renders `chart.yaml` in place and
 reads its files itself, and lo does not check them. The check of the
 submodules still checks `chart.yaml` itself (see [the paths that an entry
-reads](./deployment.md#submodules-entry-inputs)). In the platform repo
-of kubehz, one file holds forms that lo does not stack:
-`clusters/kubehz.in.net/targets/machinedeployment/chart/values.yaml`
-(anchors, aliases and merge keys). Its entry merges nothing, so khelm
-renders it in place. Before you add an own values file or inline
-overrides to that entry, remove the anchors, the aliases and the merge
-keys from the file.
+reads](./deployment.md#submodules-entry-inputs)). So a values file of
+such a chart can hold forms that lo does not stack, for example anchors,
+aliases and merge keys. Before you add an own values file or inline
+overrides to such an entry, remove these forms from the files of its
+chart: lo then merges the files, and it stops on each such form.
 
 ### Why this order
 

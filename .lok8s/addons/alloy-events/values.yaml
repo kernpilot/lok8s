@@ -1,0 +1,624 @@
+# alloy-events (chart alloy 1.16.0, Grafana Alloy v1.22.0): the Kubernetes
+# Events of all namespaces into the loki addon, and a counter of them for
+# Prometheus.
+#
+# The release name is alloy-events (chart.yaml), so each object of the chart
+# has the name alloy-events.
+namespaceOverride: monitoring
+
+# The chart would install the CRD PodLogs (monitoring.grafana.com) for
+# loki.source.podlogs. This addon does not use it.
+crds:
+  create: false
+
+# The ClusterRole of the chart grants get, list and watch on secrets and
+# configmaps in each namespace, and on many other resources. rbac.yaml of
+# this addon grants list and watch on the Events only, to the ServiceAccount
+# that the chart makes (serviceAccount.create, with no name: the fullname).
+rbac:
+  create: false
+serviceAccount:
+  create: true
+
+# One reader of the Events: two would send each Event twice. Recreate stops
+# the old pod before the new one starts.
+controller:
+  type: deployment
+  replicas: 1
+  updateStrategy:
+    type: Recreate
+  volumes:
+    extra:
+      - name: storage
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
+
+alloy:
+  # Alloy sends anonymous usage data to Grafana Labs by default. Off: the
+  # pod needs no egress other than the apiserver and Loki.
+  enableReporting: false
+  # The position of the Events (the time of the last one sent) lives here.
+  # An emptyDir keeps it over a restart of the container, not of the pod.
+  storagePath: /var/lib/alloy
+  mounts:
+    extra:
+      - name: storage
+        mountPath: /var/lib/alloy
+      - name: tmp
+        mountPath: /tmp
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    capabilities:
+      drop: [ALL]
+    seccompProfile:
+      type: RuntimeDefault
+  # The informer of the source keeps each live Event in memory. A storm of
+  # Events can hold more than 100,000 live Events (they live one hour), and
+  # Events queue in memory while Loki refuses lines. The limit 1Gi is an
+  # estimate for about 110,000 live Events, not a measurement: measure the
+  # memory with that many Events, then set the limit from it.
+  resources:
+    requests:
+      cpu: 20m
+      memory: 96Mi
+    limits:
+      memory: 1Gi
+  # The pipeline. The chart templates this string (tpl): no double curly
+  # braces in it. Each expression is a raw string (backticks): its
+  # backslashes go to the regexp as they are.
+  configMap:
+    # An expression cannot break over lines (RE2 has no verbose mode), so
+    # the line length is not checked in the pipeline.
+    # yamllint disable rule:line-length
+    content: |
+      // The Events of all namespaces. At its start the component lists the
+      // Events, then it watches them. It keeps the time of the last Event
+      // that it sent in the storage path. A new pod (an empty storage path)
+      // sends again each Event that the apiserver still holds (about the
+      // last hour). Loki keeps one copy of a line with the same stream, time
+      // and text.
+      loki.source.kubernetes_events "events" {
+        job_name   = "kubernetes-events"
+        log_format = "logfmt"
+        forward_to = [loki.process.events.receiver, loki.process.counters.receiver]
+      }
+
+      // The lines for Loki. The stream labels are job, namespace (of the
+      // object of the Event) and type (Normal or Warning). The component
+      // also sets instance (its own name), which tells nothing: it goes.
+      //
+      // An Event message can hold a value, not only a name. The kubelet
+      // puts the output of a failed probe into the message, and the message
+      // of a container that does not start can quote its command line. The
+      // stages below change such text into a fixed mark before the line
+      // leaves the pod. A stage.replace replaces the text of each of its
+      // capture groups at each match in the line. The line is logfmt: msg
+      // is the last field and is quoted (Go's %q). In it, a quote of the
+      // message is \", a backslash is \\, a newline, a tab or a carriage
+      // return is \n, \t or \r, and another character that does not print
+      // is an escape of its code (\x7f, \a, and \u with four hex digits for
+      // a zero-width space). So the whole message is on one line. Alloy
+      // writes the fields before msg with no quotes and no escapes (%s): a
+      // value that a client wrote (a reason, a type) can hold a quote, a
+      // space or a control character.
+      //
+      // Two layers. A list of credential forms cannot name each credential,
+      // so the first layer is an allow-list:
+      //   1. Loki keeps the text of a message only for the Events that an
+      //      alert or a runbook reads: the reasons of the alert families,
+      //      with the type and the kind of object of their source (the
+      //      same list as the counters below). A probe Event (the reason
+      //      Unhealthy or ProbeWarning, exactly as the kubelet writes it)
+      //      keeps only the kind of the probe. The message of each other
+      //      Event becomes "<dropped: reason not on the allow-list>". Its
+      //      fields before msg stay: the reason, the type, the kind and the
+      //      name of the object, the count and the source.
+      //   2. On a kept message, the stages of the credential forms. Most
+      //      of them drop ALL of the text of the message, also the text
+      //      before the match: a credential key word, a key with a word of
+      //      a credential and "=" or ":" after it, a character that is not
+      //      ASCII, an escape or an encoding, and a long token. The others
+      //      change only a part, and run after the long-token decision: a
+      //      JSON Web Token, the user info of a URL, a long value after a
+      //      key word, an authority that is not host:port (with the rest of
+      //      its URL), and the path after a port.
+      //
+      // No stage reads the form of a value (its separator, quotes, escapes
+      // or end), and no stage reads where a value starts. A character that
+      // is not ASCII or an escape can hide a key word (a Cyrillic a in
+      // "password", a backslash or a zero-width space in it): such a
+      // message goes too. A drop does not need the closing quote: it also
+      // goes to the end of a line that ends with a space or a newline, or
+      // that holds a newline with no escape. The cost: each such message
+      // goes, also an ordinary one ("failed to fetch token: ...", a Secret
+      // that is not there, the sandbox ID of 64 hex characters in a
+      // FailedCreatePodSandBox message, a message with a letter of another
+      // language). In a kept message, these forms stay: a short value after
+      // a word that is not a key word, a short argument with no flag before
+      // it, user:password with no "//" before it, and the user info of a
+      // URL with a space or a quote in it.
+      loki.process "events" {
+        // Layer 1, the allow-list. These stages give the Event the label
+        // reason as the counters below do: the reason of an alert family
+        // when the Event has the type and the kind of object of the source
+        // of that reason, else other. They are a copy of the stages of the
+        // counters (the file and line of each source are there). The test
+        // internal/addons/alloy_events_rbac_test.go of lok8s fails when the
+        // two copies are not the same. stage.logfmt decodes the fields: a
+        // value in quotes loses its quotes and its escapes, a value with no
+        // quotes ends at a space or a control character, and when a key is
+        // in the line twice, the last pair wins.
+        stage.logfmt {
+          mapping = { "type" = "", "reason" = "", "kind" = "" }
+        }
+        stage.labels {
+          values = { "type" = "", "event_reason" = "reason", "event_kind" = "kind" }
+        }
+        stage.static_labels {
+          values = { "reason" = "other" }
+        }
+        stage.match {
+          selector = "{event_reason=~\"FailedScheduling|Evicted|FailedMount|FailedMapVolume|FailedAttachVolume|FailedCreatePodSandBox|FailedKillPod\", type=\"Warning\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"Preempted\", type=\"Normal\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"ProvisioningFailed\", type=\"Warning\", event_kind=\"PersistentVolumeClaim\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"VolumeResizeFailed\", type=\"Warning\", event_kind=~\"PersistentVolumeClaim|Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        // The fields that stage.logfmt decoded for a kept reason must be the
+        // fields that the writer wrote. Alloy writes each field before msg
+        // with %s, and a client of core/v1 that can create Events writes the
+        // type, the reason and the kind as free text. A type "Warning
+        // reason=FailedMount" on an Event with the reason Unhealthy gives
+        // "reason=Unhealthy type=Warning reason=FailedMount", and the decoder
+        // takes the last pair: the message of a probe would be kept as a
+        // FailedMount. A value that starts with a quote and has no end quote
+        // makes the decoder read on into the message, and then the pairs in
+        // the text of the message. So this stage.regex reads all of the line
+        // as the writer writes it, as the stage of the probe Events below
+        // does: from its start, the fields before the reason in their order,
+        // each value with no space, no control character and no quote; then
+        // the reason, the type, the count (a number, also a negative one)
+        // and the msg in quotes up to the end of the line. On such a line,
+        // each key is once and the decoder reads the fields of the writer.
+        // An Event of a kept reason on a line of another form gets the reason
+        // other, so the gate drops all of its message. The cost: a genuine
+        // Event of a family with a space or a quote in a field before msg
+        // loses its message. The writers of the families write names, hosts
+        // and controllers with no space, with one known exception: the CSI
+        // external-resizer reports VolumeResizeFailed on a claim as the
+        // component "external-resizer <driver>", so that message goes. The
+        // counters read the decoded
+        // fields: a client that can create Events can count a reason of a
+        // family with its own reason field too. The shape proves the form
+        // of the line, not where each value came from: Alloy leaves out an
+        // empty field, so an Event with an empty reason and the source host
+        // "node-1 reason=FailedMount" gives a line of the writer's form with
+        // the reason FailedMount. Only a client that can create Events on
+        // the seed can write such an Event (a named residual).
+        stage.match {
+          selector = "{job=~\".+\", reason!=\"other\"}"
+          stage.regex {
+            expression = `\Aname=[^\x00-\x20"]+(?: kind=[^\x00-\x20"]+)?(?: action=[^\x00-\x20"]+)?(?: objectAPIversion=[^\x00-\x20"]+)?(?: objectRV=[^\x00-\x20"]+)?(?: eventRV=[^\x00-\x20"]+)?(?: reportinginstance=[^\x00-\x20"]+)?(?: reportingcontroller=[^\x00-\x20"]+)?(?: sourcecomponent=[^\x00-\x20"]+)?(?: sourcehost=[^\x00-\x20"]+)? reason=[^\x00-\x20"]+ type=[^\x00-\x20"]+(?: count=-?[0-9]+)? (?P<writer_shape>msg)="(?:[^"\\]|\\.)*"\s*\z`
+          }
+          stage.labels {
+            values = { "writer_shape" = "" }
+          }
+        }
+        stage.match {
+          selector = "{job=~\".+\", reason!=\"other\", writer_shape!=\"msg\"}"
+          stage.static_labels {
+            values = { "reason" = "other" }
+          }
+        }
+        // The probe Events. The kubelet writes the output of a probe into
+        // the message of an Event with the reason Unhealthy ("<kind> probe
+        // failed: <output>" and "<kind> probe errored and resulted in
+        // <result> state: <error>") or ProbeWarning ("<kind> probe warning:
+        // <output>"): pkg/kubelet/prober/prober.go, lines 107, 117 and 123.
+        // The file and line references of this config are of the Kubernetes
+        // v1.36.0 source. chart.yaml renders for kubeVersion 1.35.5, and
+        // these lines were not read in 1.35. No other kubelet Event holds
+        // the output of a probe or a hook.
+        //
+        // An Event gets the label probe_reason only when two conditions are
+        // true: the reason that stage.logfmt decoded is exactly Unhealthy or
+        // ProbeWarning (a selector matches the whole value), and the line is
+        // the line that Alloy writes for an Event of the kubelet with that
+        // reason. Alloy writes each field before msg as key=value and one
+        // space, with no quotes and no escapes, and skips an empty field
+        // (internal/component/loki/source/kubernetes_events/
+        // event_controller.go of Alloy v1.22.0, lines 250 to 288). So the
+        // stage.regex reads all of the line: from its start, the fields
+        // before the reason in their order, each value with no space and no
+        // control character; then " reason=Unhealthy type=Warning" (or
+        // ProbeWarning), the count (a number, also a negative one), and the
+        // msg in quotes up to the end of the line. Each other reason gets no label: a reason in quotes
+        // ("Unhealthy"), with a space, a backslash or a control character
+        // (Unhealthy x, or Unhealthy reason="Unhealthy"), or in another
+        // case. A probe reason with another type, or after a field with a
+        // space in its value, gets no label too. A field with an "=" in its
+        // value (sourcehost=node=1) stops the decoder before the reason: the
+        // reason is not decoded, and the gate drops all of the message. Two other Events give the
+        // same line as the exact reason, so they get the label too: a reason
+        // that holds the next fields of the writer (Unhealthy type=Warning)
+        // on an Event that has no type, and an Event with no reason whose
+        // source host ends in " reason=Unhealthy" (the writer leaves out an
+        // empty field). Both get the stage of the probe Events, which drops
+        // all of the message. The two stage.match blocks after
+        // this one read only the label probe_reason, so they are exact
+        // opposites: each Event with the reason other gets the stage of the
+        // probe Events or the gate, and both drop all of the text of the
+        // message.
+        stage.match {
+          selector = "{reason=\"other\", event_reason=~\"Unhealthy|ProbeWarning\"}"
+          stage.regex {
+            expression = `\Aname=[^\x00-\x20]+(?: kind=[^\x00-\x20]+)?(?: action=[^\x00-\x20]+)?(?: objectAPIversion=[^\x00-\x20]+)?(?: objectRV=[^\x00-\x20]+)?(?: eventRV=[^\x00-\x20]+)?(?: reportinginstance=[^\x00-\x20]+)?(?: reportingcontroller=[^\x00-\x20]+)?(?: sourcecomponent=[^\x00-\x20]+)?(?: sourcehost=[^\x00-\x20]+)? reason=(?P<probe_reason>Unhealthy|ProbeWarning) type=Warning(?: count=-?[0-9]+)? msg="(?:[^"\\]|\\.)*"\s*\z`
+          }
+          stage.labels {
+            values = { "probe_reason" = "" }
+          }
+        }
+        // All of the message of a probe Event. The stage keeps only the
+        // kind of the probe (Liveness, Readiness or Startup), also for a
+        // message in another form.
+        stage.match {
+          selector = "{reason=\"other\", probe_reason=~\"Unhealthy|ProbeWarning\"}"
+          stage.replace {
+            expression = `(?s)\bmsg="(?:(?:Liveness|Readiness|Startup) probe )?(.*?)"?\s*$`
+            replace    = "<message dropped>"
+          }
+        }
+        // The gate: all of the message of each other Event with the reason
+        // other. The selector reads labels only, so a message that holds
+        // the text "reason=Unhealthy" does not change the result.
+        stage.match {
+          selector = "{reason=\"other\", probe_reason!~\"Unhealthy|ProbeWarning\"}"
+          stage.replace {
+            expression = `(?s)\bmsg="(.*?)"?\s*$`
+            replace    = "<dropped: reason not on the allow-list>"
+          }
+        }
+        // Layer 2. All of a message that holds a credential key word:
+        // passw (password, passwd, passwort), passphrase, pwd, secret,
+        // token, bearer, auth, cred (credential, creds), cookie, session,
+        // signature, or api key, access key or private key. Between the
+        // two words of the last three can stand any characters but letters
+        // and digits, and the escapes \t, \n, \r and \" of the line:
+        // apikey, api_key, api-key, "api key", api<tab>key, the PRIVATE KEY
+        // of a PEM block. Any case, and any
+        // characters around the word: in a longer word (db-password,
+        // client_secret, PGPASSWORD, sessionid, oauth2, Authorization), in
+        // escaped quotes (\"token\"), after a tab or a newline. A PEM
+        // private key thus goes too. Between any two letters of a word can
+        // stand one or more of the escapes \t, \n, \r and \", also with
+        // spaces before, between or after them: to<tab>ken,
+        // pass<newline>word, to\"ken and to<tab> ken go. Spaces alone do
+        // not join two words (to kennel stays), and such an escape alone
+        // does not drop a message: the output of a mount of many lines
+        // keeps its text. The words auth, cred and passw take each key and
+        // path that holds them (auth."primary"=, cred[primary key]=,
+        // passw name=, /auth/<value>). The cost: each message with auth or
+        // cred in it drops, also with no credential: authentication failed,
+        // Unauthorized, author, incredible, credit, a URL
+        // https://auth.example:443 or https://svc.example/auth?retry=3.
+        stage.replace {
+          expression = `(?is)\bmsg="(.*?(?:p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?w|p(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?p(?: *\\[tnr"](?:\\[tnr"]| )*)?h(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?e|p(?: *\\[tnr"](?:\\[tnr"]| )*)?w(?: *\\[tnr"](?:\\[tnr"]| )*)?d|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?t|t(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?n|b(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?r|a(?: *\\[tnr"](?:\\[tnr"]| )*)?u(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?h|c(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?d|c(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?k(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?e|s(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?o(?: *\\[tnr"](?:\\[tnr"]| )*)?n|s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?g(?: *\\[tnr"](?:\\[tnr"]| )*)?n(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?u(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?e|a(?: *\\[tnr"](?:\\[tnr"]| )*)?p(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y|a(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?c(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?: *\\[tnr"](?:\\[tnr"]| )*)?s(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y|p(?: *\\[tnr"](?:\\[tnr"]| )*)?r(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?v(?: *\\[tnr"](?:\\[tnr"]| )*)?a(?: *\\[tnr"](?:\\[tnr"]| )*)?t(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?:[\W_]|\\[tnr"])*k(?: *\\[tnr"](?:\\[tnr"]| )*)?e(?: *\\[tnr"](?:\\[tnr"]| )*)?y).*?)"?\s*$`
+          replace    = "<redacted: credential key word>"
+        }
+        // All of a message with a key that holds sig, and then "=" or ":".
+        // sig is no key word above, because signal and assign hold it. Any
+        // case (AZURE_SIG=). The gaps of the stage above can stand between
+        // the letters (s<tab>ig=, s\"ig=). After sig, the key goes on up to
+        // a space, a "=", a ":" or a backslash that does not start the
+        // escape \t, \n, \r or \" of the line: quotes, dots, brackets, a
+        // "+" and those escapes can be in it (sig."primary"=, sig['a']=,
+        // sig+value=, sig<tab>name=). The key can be in quotes as in JSON
+        // (\"sig\": or 'sig':). Spaces, or the escapes \t, \n, \r and \"
+        // of the line, can stand before the "=" or the ":". So sig=<value>
+        // (the signature of a signed URL) goes, also with a value that no
+        // other stage finds. A sig with no "=" or ":" after its key stays,
+        // and so does a key with a space after sig (sig name=<value>). The
+        // cost: the key goes on over the escape of a line break into the
+        // next line (sig<newline>status=ready drops), and a key such as
+        // signal: or assign:, a URL with sig in its host before the port
+        // (https://sig.example:443), a URL with sig in its path and a later
+        // "=" or ":" (https://svc.example/sig?retry=3), a path with sig
+        // before a ":" (an image registry.example/sig-storage/app:v1), or
+        // quoted arguments after sig and before a ":" (mount \"sig\" \"\" :
+        // invalid target) drops all of its message too.
+        stage.replace {
+          expression = `(?is)\bmsg="(.*?s(?: *\\[tnr"](?:\\[tnr"]| )*)?i(?: *\\[tnr"](?:\\[tnr"]| )*)?g(?:[^\s=:\\]|\\[tnr"])*(?:\s|\\[tnr"])*[=:].*?)"?\s*$`
+          replace    = "<redacted: credential key word>"
+        }
+        // All of a message that holds a character that is not printable
+        // ASCII (a letter of another alphabet, an emoji, DEL), or a control
+        // character with no escape. Such a character can hide a key word
+        // from the stage above: a Cyrillic a in "password". A tab, a
+        // newline and a carriage return with no escape stay.
+        stage.replace {
+          expression = `(?s)\bmsg="(.*?[^\t\n\r\x20-\x7e].*?)"?\s*$`
+          replace    = "<redacted: escape or non-ASCII character>"
+        }
+        // All of a message that holds a backslash escape other than \", \t,
+        // \n and \r: a backslash of the message (\\), and a character that
+        // does not print (\x7f, \a, a \u escape and more). Such an escape
+        // can hide a key word from the stage above: pass\\word, or a
+        // zero-width space in it. Also all of a message that holds an
+        // encoding: "%" and two hex digits (a URL encoding, also of a "%":
+        // user%253Apassword%2540host), "&#" (a numeric HTML entity: &#64;
+        // is "@") or a named HTML entity (&amp;).
+        stage.replace {
+          expression = `(?s)\bmsg="(.*?(?:\\[^"tnr]|%[0-9A-Fa-f]{2}|&(?:#|[A-Za-z]+;)).*?)"?\s*$`
+          replace    = "<redacted: escape or non-ASCII character>"
+        }
+        // All of a message that holds a long token: a run of 20 or more
+        // characters of [A-Za-z0-9+/_=] with a letter and a digit in it
+        // (base64, hex, a part of a JSON Web Token, a token of GitHub). The
+        // one exception is an image digest: exactly "sha256:" and 64
+        // lower-case hex digits. An RE2 expression cannot ask for two
+        // conditions on one run, so stage.regex finds the opposite: it gives
+        // the label token_free the value "msg" only when each run of the
+        // message has fewer than 20 characters, or has no digit, or has no
+        // letter, or is a digest. Then the stage.match drops each other
+        // message. This decision comes before each stage that replaces a
+        // part of the message (the JSON Web Token, the user info, the long
+        // value after a key word, the authority and the path after a port,
+        // below), so no "<redacted>" of those stages can hide a long token
+        // from it: a message with a long token loses all of its text, also
+        // a short value beside the token. A run also counts the letter
+        // after a backslash (the n of \n).
+        stage.regex {
+          expression = `(?s)\A.*?\b(?P<token_free>msg)="[^A-Za-z0-9+/_=]*(?:(?:[A-Za-z0-9+/_=]{1,19}|[A-Za-z+/_=]+|[0-9+/_=]+|sha256:[0-9a-f]{64})(?:[^A-Za-z0-9+/_=]+|\z))*\z`
+        }
+        stage.labels {
+          values = { "token_free" = "" }
+        }
+        // The stages below replace a part of a message that the long-token
+        // decision (above) kept.
+        // A JSON Web Token (a bearer token of Kubernetes or of OIDC) that the
+        // decision kept: each run of it has fewer than 20 characters (a "-"
+        // or a "." ends a run), or no letter, or no digit.
+        stage.replace {
+          expression = `(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*)`
+          replace    = "<redacted>"
+        }
+        // The user info of a URL authority, with or without a scheme
+        // (postgres://user:password@host, //token@host): all of the text from
+        // "//" to the last "@" before the end of the authority ("/", "?",
+        // "#", a space or a double quote). The host stays.
+        stage.replace {
+          expression = `//([^/?#\s"]*)@`
+          replace    = "<redacted>"
+        }
+        // A run of 32 or more base64 or hex characters after the word key,
+        // token, secret, password, passwd, credential or signature. The
+        // decision drops all of a message with such a run that has a letter
+        // and a digit, so this stage replaces a run of letters only or of
+        // digits only.
+        stage.replace {
+          expression = `(?i)\b(?:key|token|secret|password|passwd|credential|signature)s?\b[^A-Za-z0-9+/]{1,4}([A-Za-z0-9+/]{32,}={0,2})`
+          replace    = "<redacted>"
+        }
+        // An authority with a ":" that is not host:port, and each authority
+        // that starts with "[". All of the authority goes, and all of the URL
+        // after it (the path, the query and the fragment, up to a space, a
+        // double quote or a backslash that is not the escape \t, \n or \r; a
+        // newline with no escape does not end it either): user:password with
+        // no "@" (the message cuts the URL), and a cut password with a "/",
+        // "?" or "#" in it (user:abc/Pass). Only one form with a ":" stays: a
+        // host with no ":" and then ":" and digits up to the end of the
+        // authority (db.example:5432; the next stage removes its path). An
+        // authority in brackets goes whole, with its port, because the stage
+        // cannot tell an IPv6 address from a cut user:password ([dead::beef]
+        // can be the user "[dead" and the password ":beef]"). The cost: each
+        // IPv6 address in a URL ([fd00::1]:6443, [::1], a scoped
+        // [fe80::1%eth0]) goes too. A password of digits only stays, as it
+        // looks like a port (user:12345). The end of the authority is "/",
+        // "?", "#", a space, a double quote, a backslash (the escape \" of a
+        // double quote or \t, \n or \r: the stage of the escapes drops each
+        // other backslash) or the end of the line. A single quote does not
+        // end the URL: the text after a URL in single quotes goes with it, up
+        // to the next space. A "//" inside a path (/a//v:abc) counts as an
+        // authority here too, so the rest of that path goes. (An encoded ":"
+        // or "@" is "%" and two hex digits: the stage of the escapes drops
+        // all of such a message.) This stage comes after the long-token
+        // decision, so a long token in an authority still drops all of the
+        // message.
+        stage.replace {
+          expression = `//(?:((?:[^/?#\s"@\\\[][^/?#\s"@\\]*?)?:[^/?#\s"@\\]*?[^0-9/?#\s"@\\][^/?#\s"@\\]*(?:[^\s"\\]|\n|\\[tnr])*)|(\[(?:[^\s"\\]|\n|\\[tnr])*))`
+          replace    = "<redacted>"
+        }
+        // The path, the query and the fragment of a URL whose authority is
+        // host:port (one ":" and then digits only, or nothing), up to a
+        // space, a double quote or a backslash that is not the escape \t, \n
+        // or \r (a newline with no escape does not end it either). Each "//"
+        // counts as the start of an authority, also a "//" inside a path or
+        // after a letter: a cut password can follow any of them
+        // (dsn=x//user:123/Pass, postgres:///user:123/Pass). The cost: the
+        // rest of a path with a "//" and then host:port in it goes
+        // (/a//v:1/detail keeps /a//v:1). The stage cannot tell host:port
+        // from a cut user:password with a password of digits that goes on
+        // with a "/", "?", "#", one of those escapes or a newline
+        // (//user:123/Pass): the part after the digits goes. The host and the
+        // port stay. The cost: the path of each URL with a port goes too
+        // (https://api.example:6443/healthz keeps https://api.example:6443),
+        // and so does the text after a URL with a port up to the next space
+        // over an escape \t, \n or \r, over a newline, or over a single
+        // quote.
+        stage.replace {
+          expression = `//[^/?#\s"@\\\[:]*:[0-9]*((?:[/?#\n]|\\[tnr])(?:[^\s"\\]|\n|\\[tnr])*)`
+          replace    = "<redacted>"
+        }
+        stage.match {
+          selector = "{job=~\".+\", token_free!=\"msg\"}"
+          stage.replace {
+            expression = `(?s)\bmsg="(.*?)"?\s*$`
+            replace    = "<redacted: long token>"
+          }
+        }
+        // The type is free text for a client of core/v1 that can create
+        // Events. A type that is not Normal or Warning gets the label
+        // other, so the number of streams stays small.
+        stage.match {
+          selector = "{job=~\".+\", type!~\"Normal|Warning\"}"
+          stage.static_labels {
+            values = { "type" = "other" }
+          }
+        }
+        // Only the labels job, namespace and type go to Loki. The labels
+        // reason, event_reason, event_kind, writer_shape, probe_reason and
+        // token_free of the stages above go.
+        stage.label_keep {
+          values = ["job", "namespace", "type"]
+        }
+        forward_to = [loki.write.loki.receiver]
+      }
+
+      // The counters for Prometheus (Alloy adds the prefix
+      // loki_process_custom_). An Event older than 5 minutes is not
+      // counted: a new pod sends the last hour again, and the old pod
+      // counted it. So a pod that moves to another node does not fire an
+      // alert again for an Event that the old pod counted. The counter has
+      // the labels of the entry: namespace, type and reason. job and
+      // instance go: the scrape sets its own. The ServiceMonitor of the
+      // chart has honorLabels: true, so the namespace of a counter stays the
+      // namespace of the Event.
+      //
+      // A client of core/v1 that can create Events sets their type, reason
+      // and kind as free text: the apiserver checks only the length of the
+      // reason (pkg/apis/core/validation/events.go). So
+      // the counter keeps only known values, and the number of its series
+      // stays small: type is Normal or Warning, else other. reason is the
+      // reason of an alert family when the Event has the type and the kind
+      // of object that the source of that reason writes, else other. The
+      // kind is not kept. loki.process "events" has a copy of the stages
+      // that set the reason: they are its allow-list of the messages.
+      loki.process "counters" {
+        stage.drop {
+          older_than          = "5m"
+          drop_counter_reason = "kube_event_older_than_5m"
+        }
+        stage.logfmt {
+          mapping = { "type" = "", "reason" = "", "kind" = "" }
+        }
+        stage.labels {
+          values = { "type" = "", "event_reason" = "reason", "event_kind" = "kind" }
+        }
+        stage.static_labels {
+          values = { "reason" = "other" }
+        }
+        // The reasons that the alert rules on this counter read, in
+        // families, with the type and the kind of object that their sources
+        // write (files of the Kubernetes v1.36.0 source):
+        //   FailedScheduling: the scheduler, Warning, Pod
+        //     (pkg/scheduler/schedule_one.go:1289).
+        //   Evicted: the kubelet, Warning, Pod
+        //     (pkg/kubelet/eviction/eviction_manager.go:620).
+        //   FailedMount, FailedMapVolume: the kubelet, Warning, Pod
+        //     (pkg/volume/util/operationexecutor/operation_generator.go:651,
+        //     944, 952, 1147; pkg/kubelet/kubelet.go:2204).
+        //   FailedAttachVolume: the attach-detach controller and the
+        //     kubelet, Warning, Pod (pkg/controller/volume/attachdetach/
+        //     reconciler/reconciler.go:398, 433; operation_generator.go:316).
+        //   FailedCreatePodSandBox, FailedKillPod: the kubelet, Warning, Pod
+        //     (pkg/kubelet/kuberuntime/kuberuntime_manager.go:1619;
+        //     pkg/kubelet/kubelet.go:2327, 2440).
+        //   Preempted: the scheduler, Normal, Pod
+        //     (pkg/scheduler/framework/preemption/executor.go:157).
+        //   ProvisioningFailed: the persistent volume controller (and a CSI
+        //     provisioner), Warning, PersistentVolumeClaim
+        //     (pkg/controller/volume/persistentvolume/pv_controller.go:1571).
+        //   VolumeResizeFailed: the expand controller (volume_expand) on a
+        //     PersistentVolumeClaim (operation_generator.go:1595, 1640), the
+        //     kubelet on a Pod (:1914), and a CSI external-resizer on a claim
+        //     (its message goes, see the writer shape), Warning.
+        stage.match {
+          selector = "{event_reason=~\"FailedScheduling|Evicted|FailedMount|FailedMapVolume|FailedAttachVolume|FailedCreatePodSandBox|FailedKillPod\", type=\"Warning\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"Preempted\", type=\"Normal\", event_kind=\"Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"ProvisioningFailed\", type=\"Warning\", event_kind=\"PersistentVolumeClaim\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{event_reason=\"VolumeResizeFailed\", type=\"Warning\", event_kind=~\"PersistentVolumeClaim|Pod\"}"
+          stage.labels {
+            values = { "reason" = "" }
+          }
+        }
+        stage.match {
+          selector = "{job=~\".+\", type!~\"Normal|Warning\"}"
+          stage.static_labels {
+            values = { "type" = "other" }
+          }
+        }
+        // An Event of an object with no namespace (a Node) has no namespace
+        // label, and the scrape would then add its own (monitoring). Such
+        // an Event gets the namespace _cluster: no namespace has that name.
+        stage.match {
+          selector = "{type=~\".+\", namespace=\"\"}"
+          stage.static_labels {
+            values = { "namespace" = "_cluster" }
+          }
+        }
+        stage.label_drop {
+          values = ["job", "instance", "event_reason", "event_kind"]
+        }
+        stage.metrics {
+          metric.counter {
+            name              = "kube_events_read_total"
+            description       = "Kubernetes Events read, by the namespace of the object, the type (Normal, Warning or other) and the reason (of an alert family, or other)."
+            match_all         = true
+            action            = "inc"
+            max_idle_duration = "2h"
+          }
+        }
+        forward_to = []
+      }
+
+      loki.write "loki" {
+        endpoint {
+          url = "http://loki.monitoring:3100/loki/api/v1/push"
+        }
+      }
+
+# yamllint enable rule:line-length
+# Scraped by the Prometheus Operator (monitoring addon). The ServiceMonitor
+# of the chart has honorLabels: true: the namespace label of a counter (the
+# namespace of the Event) wins over the namespace of the target. No relabel
+# rule may write or drop namespace. internal/addons/alloy_events_rbac_test.go
+# of lok8s checks the values and the render.
+serviceMonitor:
+  enabled: true

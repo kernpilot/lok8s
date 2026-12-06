@@ -59,6 +59,25 @@ func TestBootstrapDefaultCilium(t *testing.T) {
 	}
 }
 
+// TestBootstrapFailedEntryReadIsOneError: the read of the entries fails on a
+// plain .nan value (bash: yq cannot write it as JSON). Lint prints the line
+// of bootstrap::_resolve_entries and counts one error (the bats twin: "lint::bootstrap
+// counts a failed read of the entries as one error" in lint_test.bats).
+func TestBootstrapFailedEntryReadIsOneError(t *testing.T) {
+	l, base, _, errOut := newLinter(t)
+	dir := filepath.Join(base, "clusters", "a.dev")
+	spec := filepath.Join(dir, "cluster.lok8s.yaml")
+	testutil.WriteFile(t, spec, "kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n")
+
+	if got := l.bootstrap(dir, spec, "a.dev"); got != 1 {
+		t.Fatalf("bootstrap errors = %d, want 1\nstderr:\n%s", got, errOut.String())
+	}
+	want := "bootstrap: " + spec + " holds YAML that lo cannot read, which lo does not stack"
+	if !strings.Contains(errOut.String(), want) {
+		t.Errorf("stderr missing %q; got:\n%s", want, errOut.String())
+	}
+}
+
 // TestBootstrapSUCKubectlCases runs the lint cases of the shared fixtures of
 // the doctor check (tests/fixtures/doctor-suc-kubectl, the cases with a
 // lint-want file; the bats twin is tests/unit/lint_test.bats): a minor out

@@ -241,19 +241,22 @@ func TestTheCheckReadsChartYAMLInBothPathsOfTheEntryFolder(t *testing.T) {
 	}
 }
 
-// A chart.yaml with a form that lo does not stack stops the walk before it
-// reads its valueFiles: the readers can read such a file in other ways.
-// Here the flow mapping of chart.yaml has a byte order mark before the key
-// valueFiles: yaml.v3 reads the key valueFiles (and the path in another
-// folder), yq reads another key. The line names the entry, chart.yaml and
-// the form, and the check makes no git call. The walk reads chart.yaml as
-// a generator of the kustomization (the path as the system opens it), and
-// as the chart.yaml of the entry folder (the path cleaned first). An
-// explicit key (?valueFiles) in the flow mapping stops the walk too: the
-// readers do not agree on that key (YAML that lo cannot read). The bash
-// twin is "bootstrap::preflight: a chart.yaml with a form that lo does not
-// stack stops the check".
-func TestAChartYAMLWithAFormThatLoDoesNotStackStopsTheCheck(t *testing.T) {
+// A chart.yaml with a form that the form check refuses stops the walk
+// before it reads its valueFiles: the readers can read such a file in other
+// ways. Here the flow mapping of chart.yaml has a byte order mark before
+// the key valueFiles: yaml.v3 reads the key valueFiles (and the path in
+// another folder), yq reads another key. The line names the entry,
+// chart.yaml and the form, and the check makes no git call. The walk reads
+// chart.yaml as a generator of the kustomization (the path as the system
+// opens it), and as the chart.yaml of the entry folder (the path cleaned
+// first). An explicit key (?valueFiles) in the flow mapping stops the walk
+// too: the readers do not agree on that key (YAML that lo cannot read). The
+// line is the same when khelm renders the chart in place (no own values
+// file) and when lo stacks its values (a values.yaml in the entry folder):
+// it says that lo cannot list the files that the chart reads, not that lo
+// does not stack the file. The bash twin is "bootstrap::preflight: a
+// chart.yaml with a form that the walk cannot read stops the check".
+func TestAChartYAMLWithAFormThatTheWalkCannotReadStopsTheCheck(t *testing.T) {
 	const chart = "{apiVersion: khelm.mgoltzsche.github.com/v2, kind: ChartRenderer,\n\xef\xbb\xbfvalueFiles: [/outside/vendor/lib/values.yaml]}\n"
 	const explicit = "{apiVersion: khelm.mgoltzsche.github.com/v2, kind: ChartRenderer,\n?valueFiles: [/outside/vendor/lib/values.yaml]}\n"
 	for _, form := range []struct{ name, chart, text string }{
@@ -266,26 +269,35 @@ func TestAChartYAMLWithAFormThatLoDoesNotStackStopsTheCheck(t *testing.T) {
 			{"chart.yaml a generator", "generators:\n  - chart.yaml\n"},
 			{"chart.yaml of the entry folder", "resources: []\n"},
 		} {
-			t.Run(form.name+" "+tc.name, func(t *testing.T) {
-				fx := submoduleEngine(t, "KubeOne")
-				fx.g.repos = pinnedRepos(fx.base)
-				app := appEntry(t, fx, tc.kustomization)
-				testutil.WriteFile(t, filepath.Join(app, "chart.yaml"), form.chart)
-				file := filepath.Join(app, "chart.yaml")
-				if tc.kustomization == "resources: []\n" {
-					file = filepath.Join(fx.e.Paths.Clusters, "test.lok8s.dev", "targets", "app", "chart.yaml")
+			for _, stacked := range []bool{false, true} {
+				name := form.name + " " + tc.name + " in place"
+				if stacked {
+					name = form.name + " " + tc.name + " stacked"
 				}
-				err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
-				if err == nil || driver.ExitCode(err) != 1 {
-					t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
-				}
-				why := "the entry './targets/app' reads '" + file + "', and it holds " + form.text + ", which lo does not stack"
-				want := "[error] bootstrap: lo cannot check the submodules (" + why + "), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
-				if stderrOf(fx.e) != want {
-					t.Errorf("stderr:\n%s\nwant:\n%s", stderrOf(fx.e), want)
-				}
-				assertNothingRendered(t, fx.g, 0)
-			})
+				t.Run(name, func(t *testing.T) {
+					fx := submoduleEngine(t, "KubeOne")
+					fx.g.repos = pinnedRepos(fx.base)
+					app := appEntry(t, fx, tc.kustomization)
+					testutil.WriteFile(t, filepath.Join(app, "chart.yaml"), form.chart)
+					if stacked {
+						testutil.WriteFile(t, filepath.Join(app, "values.yaml"), "a: 1\n")
+					}
+					file := filepath.Join(app, "chart.yaml")
+					if tc.kustomization == "resources: []\n" {
+						file = filepath.Join(fx.e.Paths.Clusters, "test.lok8s.dev", "targets", "app", "chart.yaml")
+					}
+					err := fx.e.Preflight(t.Context(), "test.lok8s.dev", fx.spec)
+					if err == nil || driver.ExitCode(err) != 1 {
+						t.Fatalf("Preflight = %v (rc %d), want the refusal (rc 1)", err, driver.ExitCode(err))
+					}
+					why := "the entry './targets/app' reads '" + file + "', and it holds " + form.text + ", so lo cannot list the files that the chart reads"
+					want := "[error] bootstrap: lo cannot check the submodules (" + why + "), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules\n"
+					if stderrOf(fx.e) != want {
+						t.Errorf("stderr:\n%s\nwant:\n%s", stderrOf(fx.e), want)
+					}
+					assertNothingRendered(t, fx.g, 0)
+				})
+			}
 		}
 	}
 }

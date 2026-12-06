@@ -403,6 +403,10 @@ _sso_setup() {
   :args() { shift; }
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
+  # libs/bootstrap imports ^libs/addons (a no-op under the stubbed import):
+  # its reads need the form and read checks of that lib.
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   if ! command -v jq &>/dev/null; then skip "jq not available"; fi
@@ -643,6 +647,10 @@ _suc_setup() {
   :args() { shift; }
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
+  # libs/bootstrap imports ^libs/addons (a no-op under the stubbed import):
+  # its reads need the form and read checks of that lib.
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   export SUC_FIX="${_PROJECT_ROOT}/tests/fixtures/doctor-suc-kubectl"
