@@ -9769,6 +9769,35 @@ _yq_cut() {
   _form_rows "" "${rows[@]}"
 }
 
+# A # directly after the header of a block scalar with a tag, outside the
+# root. The pinned yq cannot read such a file, and a yq of another version
+# can. The yq below reads it on each version: for a read of stdin, it puts a
+# blank between the header and the #, which keeps the line and the column
+# of each node. So the check of addons::_form_problem itself must find the
+# header. yq gives a block scalar with a tag the style <unknown>, and a tag
+# outside the root is not a form of the root.
+@test "addons::_form_problem refuses a # after the header of a block scalar with a tag outside the root" {
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
+  _form_texts
+  yq() {
+    if [[ "${*: -1}" == - ]]; then
+      sed -E 's/([|>][1-9+-]{0,2})#/\1 #/g' | command yq "$@"
+    else
+      command yq "$@"
+    fi
+  }
+  local -a rows=(
+    "${unread}" 'spec:\n  bootstrap:\n    - a\nother: !!str |# c\n  x\n'
+    "${unread}" 'spec:\n  bootstrap:\n    - a\nother: !local |# c\n  x\n'
+    "${unread}" 'spec:\n  bootstrap:\n    - a\nother: !!str >-2# c\n  x\n'
+    '' 'spec:\n  bootstrap:\n    - a\nother: !!str | # c\n  x\n'
+    '' 'spec:\n  bootstrap:\n    - a\nother: !local >-2 # c\n  x\n'
+    '' 'spec:\n  bootstrap:\n    - a\nother: !!str |\n  x# c\n'
+  )
+  _form_rows .spec.bootstrap "${rows[@]}"
+  unset -f yq
+}
+
 # The allow-list: one document of mappings, sequences and scalars, with keys
 # that are plain or quoted strings for YAML 1.1 and YAML 1.2. The Go twin is
 # TestCheckIsTheAllowList, with the same rows.
@@ -10541,6 +10570,22 @@ _yq_cut() {
   out="$(yq -r "(.a), ${_ADDONS_END_EXPR}" <<<'a: 1')"
   run addons::_read_end out
   assert_failure
+}
+
+# A child process gets neither the end line nor its expression in its
+# environment: the lib removes the export attribute of both names, also
+# when the caller exported them before, and when the caller sources the lib
+# with set -a. The awk line at the end shows that env ran, and that set -a
+# exported the other names of the lib.
+@test "addons: a child process gets neither the end line nor its expression" {
+  local names
+  export _ADDONS_END_LINE=old _ADDONS_END_EXPR=old _ADDONS_END_NONCE=old
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
+  [[ "${_ADDONS_END_LINE}" =~ ^lo-end-of-read-[0-9a-f]{32}$ ]] || { echo "end line '${_ADDONS_END_LINE}'"; return 1; }
+  names="$(env | awk -F= '/^_ADDONS_END_/ { print $1 } /^_ADDONS_MERGE=/ { m = 1 } END { print (m ? "merge exported" : "merge not exported") }')"
+  [[ "${names}" == "merge not exported" ]] || { echo "export: ${names}"; return 1; }
+  names="$(set -a && source "${_PROJECT_ROOT}/.lok8s/libs/addons" && env | awk -F= '/^_ADDONS_END_/ { print $1 } /^_ADDONS_MERGE=/ { m = 1 } END { print (m ? "merge exported" : "merge not exported") }')"
+  [[ "${names}" == "merge exported" ]] || { echo "set -a: ${names}"; return 1; }
 }
 
 # A read of the values: map of chart.yaml for the stack that ends early (rc

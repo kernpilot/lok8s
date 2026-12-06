@@ -970,8 +970,10 @@ _ADDONS_MERGE='. as $item ireduce ({};
 # run, so it cannot hold the nonce of the run: no record of the file (an
 # entry, a scalar, a line of a mapping) is the end line, and a read that
 # ends after such a record fails. The nonce is in the expression text: it
-# holds only hex characters, so it cannot end the string of yq, and no
-# child process gets it in its environment. When the nonce cannot be read,
+# holds only hex characters, so it cannot end the string of yq. No child
+# process gets the end line or the expression in its environment: the lib
+# removes the export attribute of both names, also when a caller exported
+# them before or sources the lib with set -a. When the nonce cannot be read,
 # or is not 32 hex characters, the end line is empty and addons::_read_end
 # refuses each read: there is no fixed end line to fall back to.
 _ADDONS_END_LINE=''
@@ -982,6 +984,7 @@ if [[ "${_ADDONS_END_NONCE}" =~ ^[0-9a-f]{32}$ ]]; then
 fi
 unset _ADDONS_END_NONCE
 _ADDONS_END_EXPR="([.] | \"${_ADDONS_END_LINE}\")"
+export -n _ADDONS_END_LINE _ADDONS_END_EXPR
 
 # addons::_read_end <var> [json]
 # Returns 0 when the last line of the value of var is the end line
@@ -1109,7 +1112,8 @@ addons::_own_value_files() {
 #     in a flow collection, also in a quoted scalar (a quoted # can hide an
 #     explicit key from the check), and a # directly after the end quote of
 #     a quoted scalar or the end of a flow collection (yaml.v3 reads "x"# c
-#     as "x" and a comment, and the pinned yq cannot read it);
+#     as "x" and a comment, and the pinned yq cannot read it), or after the
+#     header of a literal or folded scalar, also one with a tag (k: |# c);
 #   - an anchor (&a) or an alias (*a) on any node, a key or a value ("a YAML
 #     anchor or alias");
 #   - more than one document, also an empty one (`---` at the end) ("more
@@ -1209,7 +1213,7 @@ addons::_form_problem() {
     (ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
       | "f " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select(kind == "map" or kind == "seq") | "c " + (line | tostring) + " " + (column | tostring)),
-    (ALL | ... | select(kind == "scalar" and (style == "literal" or style == "folded"))
+    (ALL | ... | select(kind == "scalar" and (style == "literal" or style == "folded" or style == "<unknown>"))
       | "b " + (line | tostring) + " " + (column | tostring))'
   _q="${_q//ROOT/"${2:-.}"}"
   _q="${_q//ALL/.}"
@@ -1335,7 +1339,11 @@ _ADDONS_TABIND_RE=$'\n( |[-?:] )*[-?:]?\t'
 #     chomping (+ or -), then the # (the Go twin:
 #     yqsem.blockHeaderProblem). yaml.v3 reads `k: |# c` as a header and a
 #     comment, and the pinned yq cannot read it. A yq of another version
-#     can read it, so the check does not rest on the read of yq.
+#     can read it, so the check does not rest on the read of yq. yq gives a
+#     block scalar with a tag (k: !!str |) the style <unknown>, as it gives
+#     a quoted scalar with a tag, so addons::_form_problem takes the
+#     scalars of that style too: the check refuses only a | or > at the
+#     position.
 addons::_position_problem() {
   local _s="${_lines[${2}-1]-}" _t
   case "${1}" in
