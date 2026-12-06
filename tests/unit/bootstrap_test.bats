@@ -9980,10 +9980,11 @@ _yq_cut() {
 
 # With a root (.spec.bootstrap), addons::_form_problem checks that node of
 # each document for the most forms. A file that yq cannot read, the forms
-# of YAML that lo cannot read (a key twice, an explicit key, an escape), an
-# anchor or an alias, and more than one document count in the whole file:
-# they can change the entries that each implementation reads. The Go twin
-# is TestBootstrapProblem, with the same rows.
+# of YAML that lo cannot read (a key twice, an explicit key, an escape) and
+# more than one document count in the whole file: they can change the
+# entries that each implementation reads. An anchor, an alias and a merge
+# key count on the path to the root and under it (the next test). The Go
+# twin is TestBootstrapProblem, with the same rows.
 @test "addons::_form_problem with a root checks spec.bootstrap only" {
   local anchor unread docs tag merge complex style plain root bom directive nonfinite
   _form_texts
@@ -9991,7 +9992,7 @@ _yq_cut() {
     '' 'spec:\n  bootstrap:\n    - cilium\n'
     '' 'kind: Lo\n'
     "${unread}" 'spec: [\n'
-    "${anchor}" 'spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n'
+    '' 'spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n'
     "${anchor}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: &v 1}}\n'
     "${anchor}" 'x: &b [cilium]\nspec:\n  bootstrap: *b\n'
     "${plain}" 'spec:\n  bootstrap:\n    - cilium: {values: {on: 1}}\n'
@@ -10352,10 +10353,13 @@ _yq_cut() {
 # spec.bootstrap gives the inline values of each entry: a form that is not
 # on the allow-list in it, in any entry, stops bootstrap::inline_values (and
 # bootstrap::apply) before the first write, with an error that names the
-# spec file. A spec file that yq cannot read, and a key twice, an explicit
-# key or an anchor in the whole file, stop them too (also an explicit key in
-# the values of an entry, and in the entry itself). A tag and a plain bool
-# key outside spec.bootstrap, and a quoted key, pass. The Go twin is
+# spec file. A spec file that yq cannot read, and a key twice or an explicit
+# key in the whole file, stop them too (also an explicit key in the values
+# of an entry, and in the entry itself). An anchor, an alias or a merge key
+# stops them on the path to spec.bootstrap (spec: *x, a merge key in spec)
+# and under it (an alias there to an anchor outside). A tag and a plain bool
+# key outside spec.bootstrap, a quoted key, and an anchor and its aliases
+# off the path (under spec.kubeone), pass. The Go twin is
 # TestSpecFormErrorRefusesAFormInSpecBootstrap, with the same rows.
 @test "bootstrap::_spec_form_error refuses a form in spec.bootstrap" {
   local i
@@ -10367,7 +10371,10 @@ _yq_cut() {
     "${plain}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: {hubble: {on: true}}\n'
     "${tag}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - x: {values: {a: !!str 1}}\n    - cilium\n'
     "${anchor}" 'kind: KubeOne\nb: &b [cilium]\nspec:\n  bootstrap: *b\n'
-    "${anchor}" 'kind: KubeOne\nx: &k 1\nspec:\n  bootstrap:\n    - cilium\n'
+    "${anchor}" 'kind: KubeOne\nx: &v {a: 1}\nspec:\n  bootstrap:\n    - cilium: {values: *v}\n'
+    "${anchor}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - &c cilium\n'
+    "${anchor}" 'kind: KubeOne\nx: &x {bootstrap: [cilium]}\nspec: *x\n'
+    "${merge}" 'kind: KubeOne\nspec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n'
     "${unread}" 'kind: KubeOne\nx: 1\nx: 2\nspec:\n  bootstrap:\n    - cilium\n'
     "${unread}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: {a: 1, a: 2}\n'
     "${unread}" 'kind: KubeOne\n? spec\n: {bootstrap: [cilium]}\n'
@@ -10386,12 +10393,65 @@ _yq_cut() {
   done
   mkdir -p "${PATH_LOK8S}/addons/cilium"
   printf 'kind: ChartRenderer\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
-  printf 'kind: KubeOne\nx: !!str y\non: 1\nspec:\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, "on": 1}\n' > "${CLUSTER_YAML}"
+  printf 'kind: KubeOne\nx: !!str y\non: 1\nk: &k 1\nspec:\n  kubeone: {a: &v 1, b: *v, c: *k}\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, "on": 1}\n' > "${CLUSTER_YAML}"
   run bootstrap::_spec_form_error "${CLUSTER_YAML}"
   assert_success
   run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
   assert_success
   assert_output --partial "kubeProxyReplacement: true"
+}
+
+# With a root, an anchor, an alias and a merge key count on the path to the
+# root (the document, the value of spec, the keys of both) and under it. One
+# elsewhere passes: the three spec files of the parity harness of lo up and
+# lo provision (a merge key under spec.kubernetes, an aliased list under
+# spec.network, alias cycles and a merge of a map into itself in fields of
+# the document) pass. A merge key on the path comes first, also before an
+# anchor under the root. A mapping on the path with an anchor (or an alias
+# of it) is an anchor, also when it holds a merge key. The Go twin is
+# TestBootstrapProblem in internal/yqsem/forms_test.go, with the same rows.
+@test "addons::_form_problem with a root reads an anchor, an alias and a merge key on the path to it" {
+  local i f="${BATS_TEST_TMPDIR}/spec.yaml"
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
+  _form_texts
+  local -a rows=(
+    '' 'spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n'
+    '' 'x: &k 1\nspec:\n  kubeone: {a: &v 1, b: *v, c: *k}\n  bootstrap:\n    - cilium\n'
+    "${anchor}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: &v 1}}\n'
+    "${anchor}" 'spec:\n  bootstrap:\n    - &c cilium\n'
+    "${anchor}" 'x: &v {a: 1}\nspec:\n  bootstrap:\n    - cilium: {values: *v}\n'
+    "${anchor}" 'x: &b [cilium]\nspec:\n  bootstrap: *b\n'
+    "${anchor}" 'x: &x {bootstrap: [cilium]}\nspec: *x\n'
+    "${anchor}" 'x: &x {<<: {a: 1}, bootstrap: [cilium]}\nspec: *x\n'
+    "${anchor}" 'spec: &s\n  bootstrap:\n    - cilium\n'
+    "${anchor}" '&k spec:\n  bootstrap:\n    - cilium\n'
+    "${anchor}" 'spec:\n  &k bootstrap:\n    - cilium\n'
+    "${merge}" 'spec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n'
+    "${merge}" 'x: &x {kubeone: {a: 1}}\nspec:\n  <<: *x\n  bootstrap:\n    - cilium\n'
+    "${merge}" '<<: {x: 1}\nspec:\n  bootstrap:\n    - cilium\n'
+    "${merge}" 'spec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - &c cilium\n'
+    "${anchor}" 'spec: &s\n  <<: {a: 1}\n  bootstrap:\n    - cilium\n'
+    '' 'pinned: &pinned\n  version: v1.31.4\nspec:\n  kubernetes:\n    <<: *pinned\n'
+    '' 'anchors:\n  one: &one corp.example.com\n  list: &list [*one, Example.TS.net., *one]\nspec:\n  network:\n    dnsSearch: *list\n'
+    '' 'base: &base {x: 1}\nother: {<<: *base, y: 2}\ncyc: &cyc [x.example, *cyc]\nmore: *cyc\nselfm: &selfm {<<: *selfm}\nspec:\n  runtime: kind\n'
+  )
+  for (( i = 0; i < ${#rows[@]}; i += 2 )); do
+    echo "case: ${rows[i + 1]}"
+    printf '%b' "${rows[i + 1]}" > "${f}"
+    run addons::_form_problem "${f}" .spec.bootstrap
+    if [[ -z "${rows[i]}" ]]; then
+      assert_failure
+      assert_output ''
+    else
+      assert_success
+      assert_output "${rows[i]}"
+    fi
+  done
+  # Without a root, an anchor anywhere in the file counts.
+  printf 'x: &k 1\ny: *k\n' > "${f}"
+  run addons::_form_problem "${f}"
+  assert_success
+  assert_output "${anchor}"
 }
 
 # A read of the entries of bootstrap::inline_values that ends early (rc 0,

@@ -1149,13 +1149,21 @@ addons::_own_value_files() {
 # The key forms look at each key of each mapping that the walk
 # reaches (yq's `keys`). With root (a yq path such as .spec.bootstrap), the
 # forms of the bytes and the text, a file that yq cannot read, each form of
-# "YAML that lo cannot read", an anchor or alias, and more than one
-# document count for the whole file: they change the path to root or the
-# nodes under it. Each other form counts under root only, and the type of
-# a document does not count. The check reads the file once (it can be a
-# pipe) and writes no file.
+# "YAML that lo cannot read", and more than one document count for the
+# whole file: they change the path to root or the nodes under it. An anchor
+# or alias, and a merge key, count on the path to root and under root. The
+# path is each mapping before root on it (the document and .spec for
+# .spec.bootstrap), and the keys of these mappings. One elsewhere (under
+# .spec.kubeone, or in a field of the document) changes no node under root.
+# A merge key on the path comes first, after the forms of the whole file:
+# yq follows it to root, and the Go twin (yqsem.BootstrapProblem) does not.
+# A mapping on the path with an anchor (or an alias of it) is "a YAML anchor
+# or alias", and its merge keys do not count. Each other form counts under
+# root only, and the type of a document does not count. The check reads the
+# file once (it can be a pipe) and writes no file.
 addons::_form_problem() {
   local _q _out _l _src='' _p _pl _pc _bad=''
+  local _path_maps _path_rest _path_at _anchored='. | ...' _path_merge='[select(false)] | length'
   local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB='' _ADDONS_EL=0 _ADDONS_EO=0
   local -a _n=() _pos=() _lines=()
   if [[ -d "${1}" || ! -r "${1}" ]]; then
@@ -1189,11 +1197,31 @@ addons::_form_problem() {
     printf '%s\n' "YAML that lo cannot read"
     return 0
   fi
+  # With root, the mappings on the path to root: the document, then the
+  # value of each key of root but the last one (., .spec for
+  # .spec.bootstrap). ANCHORED is where an anchor or alias counts: the path,
+  # the keys of the path and root, or the whole file. PATH_MERGE counts the
+  # merge keys of the path, in a mapping on it with no anchor. Without root,
+  # it counts no node: a literal 0 gives one result for each document.
+  if [[ -n "${2:-}" ]]; then
+    _path_maps='.' _path_at='' _path_rest="${2#.}"
+    while [[ "${_path_rest}" == *.* ]]; do
+      _path_at+=".${_path_rest%%.*}"
+      _path_maps+=", ${_path_at}"
+      _path_rest="${_path_rest#*.}"
+    done
+    _anchored="(${_path_maps}), ((${_path_maps}) | select(kind == \"map\") | keys[]), (${2} | ...)"
+    _path_merge="[(${_path_maps}) | select(kind == \"map\" and anchor == \"\") | keys[] | select(kind == \"scalar\" and (. | tostring) == \"<<\")] | length"
+  fi
   # In yq, a pipe binds more tightly than "and" and "or": `key | a and b`
   # tests b on the node before the pipe. So each test after a pipe in a
   # condition has its own parentheses. ALL is the whole file, ROOT is root.
+  # `...` and `keys` do not follow a merge key, and `.[]` of a mapping does
+  # (a mapping that merges itself never ends). So the checks take the
+  # children of a flow collection by their parent, and the values of a flow
+  # mapping with to_entries, as the Go twin walks the nodes of the file.
   _q='([.] | length),
-    ([ALL | ... | select(kind == "alias" or anchor != "")] | length),
+    ([(ANCHORED) | select(kind == "alias" or anchor != "")] | length),
     ([ROOT | ... | select(tag == "!" or (style | test("^(double|single|literal|folded|flow)?$") | not))] | length),
     ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and (. | tostring) == "<<")] | length),
     ([ROOT | ... | select(kind == "map") | keys[] | select(kind != "scalar")] | length),
@@ -1204,25 +1232,28 @@ addons::_form_problem() {
     ([ALL | ... | select(kind == "map") | select(([keys[] | select(kind == "scalar") | (. | tostring)] | length)
       != ([keys[] | select(kind == "scalar") | (. | tostring)] | unique | length))] | length),
     ([select(kind != "map" and tag != "!!null")] | length),
-    ([ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
+    ([ALL | ... | select(parent | ((kind == "map" or kind == "seq") and style == "flow"))
       | select(kind == "scalar" and style == "" and (. | tostring | test(":$|[?]")))] | length),
-    ([ALL | ... | select(kind == "map" and style == "flow") | .[] | select(kind == "scalar" and tag == "!!null")] | length),
+    ([ALL | ... | select(kind == "map" and style == "flow") | to_entries[] | .value | select(kind == "scalar" and tag == "!!null")] | length),
     ([ALL | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
     ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](?i:inf|nan)$")))] | length),
+    (PATH_MERGE),
     (ALL | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "single" or style == "<unknown>"))
       | "d " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select(kind == "map") | keys[] | "k " + (line | tostring) + " " + (column | tostring)),
-    (ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
+    (ALL | ... | select(parent | ((kind == "map" or kind == "seq") and style == "flow"))
       | "f " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select(kind == "map" or kind == "seq") | "c " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select(kind == "scalar" and (style == "literal" or style == "folded" or style == "<unknown>"))
       | "b " + (line | tostring) + " " + (column | tostring))'
+  _q="${_q//ANCHORED/"${_anchored}"}"
+  _q="${_q//PATH_MERGE/"${_path_merge}"}"
   _q="${_q//ROOT/"${2:-.}"}"
   _q="${_q//ALL/.}"
   _q+=", ${_ADDONS_END_EXPR}"
   # One run of yq over the bytes that the check read: the file can be a
   # pipe (the inline values), which a second read cannot read again. On a
-  # success, the output is the thirteen counts, then a line for each
+  # success, the output is the fourteen counts, then a line for each
   # position that the checks below read in the source, then the end line
   # (addons::_read_end). A read that fails or ends early is YAML that lo
   # cannot read.
@@ -1239,7 +1270,7 @@ addons::_form_problem() {
       _pos+=("${_l}")
     fi
   done < <(printf '%s\n' "${_out}")
-  if (( ${#_n[@]} != 13 )); then
+  if (( ${#_n[@]} != 14 )); then
     printf '%s\n' "YAML that lo cannot read"
     return 0
   fi
@@ -1266,6 +1297,8 @@ addons::_form_problem() {
   fi
   if (( _n[7] + _n[9] + _n[10] + _n[11] != 0 )) || [[ -n "${_bad}" ]]; then
     printf '%s\n' "YAML that lo cannot read"
+  elif (( _n[13] != 0 )); then
+    printf '%s\n' "a merge key (<<)"
   elif (( _n[1] != 0 )); then
     printf '%s\n' "a YAML anchor or alias"
   elif (( _n[0] > 1 )); then

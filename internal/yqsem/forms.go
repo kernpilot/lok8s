@@ -285,31 +285,80 @@ func readDocs(src []byte) ([]*yaml.Node, string) {
 // implementations give them to the render as compact JSON, which keeps no
 // anchor and no tag: lo checks the entries as the spec file writes them.
 //
-// The forms of readDocs, the forms of Unreadable and Anchor, and more than
-// one document count for the whole file: they change the path to
-// spec.bootstrap or the nodes under it (a key twice, an alias to a node
-// outside spec.bootstrap, an explicit key ?spec), so the two
-// implementations would not read the same entries. Each other form of
-// Forms.Problem counts under spec.bootstrap of the document only. A file
-// that lo cannot read is FormUnreadable: the resolve of the entries stops
-// on it too.
+// The forms of readDocs, the forms of Unreadable and more than one document
+// count for the whole file: they change the path to spec.bootstrap or the
+// nodes under it (a key twice, an explicit key ?spec), so the two
+// implementations would not read the same entries. An anchor, an alias and
+// a merge key count on the path to spec.bootstrap (pathForms) and under it:
+// one elsewhere (under spec.kubeone, or in a field of the root mapping)
+// changes no entry, and a spec file can use them there. Each other form of
+// Forms.Problem counts under spec.bootstrap of the document only.
+//
+// A merge key on the path comes first, after the forms of the whole file:
+// yq follows it to spec.bootstrap, and Lookup does not, so the two
+// implementations can find other forms under it. A file that lo cannot read
+// is FormUnreadable: the resolve of the entries stops on it too.
 func BootstrapProblem(src []byte) string {
 	docs, p := readDocs(src)
 	if p != "" {
 		return p
 	}
-	whole := FormsOf(src, docs)
+	if FormsOf(src, docs).Unreadable {
+		return FormUnreadable
+	}
+	var path Forms
 	var roots []*yaml.Node
 	for _, d := range docs {
+		pathForms(d, &path)
 		if n := mapValue(Lookup(d, "spec"), "bootstrap"); n != nil {
 			roots = append(roots, n)
 		}
 	}
+	if path.MergeKey {
+		return FormMergeKey
+	}
 	f := FormsOf(src, roots)
-	f.Unreadable = f.Unreadable || whole.Unreadable
-	f.Anchor = f.Anchor || whole.Anchor
+	f.Anchor = f.Anchor || path.Anchor
 	f.Documents = len(docs) > 1
 	return f.Problem()
+}
+
+// pathForms adds the forms on the path from the document d to
+// spec.bootstrap to f (bash: the path of addons::_form_problem with a
+// root). The path is the root mapping and the value of its key spec, as
+// the file writes it (an alias stays an alias). An anchor or an alias on
+// one of the two, or on a key of one of them, is Anchor. A key << of one of
+// them is MergeKey, but not in a mapping with an anchor: the anchor comes
+// first there, and yq can read an alias of spec as the mapping it names.
+func pathForms(d *yaml.Node, f *Forms) {
+	n := d
+	if n != nil && n.Kind == yaml.DocumentNode {
+		if len(n.Content) == 0 {
+			return
+		}
+		n = n.Content[0]
+	}
+	for _, m := range []*yaml.Node{n, mapValue(n, "spec")} {
+		if m == nil {
+			continue
+		}
+		if m.Kind == yaml.AliasNode || m.Anchor != "" {
+			f.Anchor = true
+			continue
+		}
+		if m.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			k := m.Content[i]
+			if k.Kind == yaml.AliasNode || k.Anchor != "" {
+				f.Anchor = true
+			}
+			if k.Kind == yaml.ScalarNode && k.Value == "<<" {
+				f.MergeKey = true
+			}
+		}
+	}
 }
 
 // mapValue returns the value node of the first key key of the mapping n,

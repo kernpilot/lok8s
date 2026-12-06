@@ -496,8 +496,13 @@ bootstrap: <spec file> holds <form>, which lo does not stack
 In the spec file, lo checks the entries of `spec.bootstrap` as the file
 writes them. Some forms count in the whole spec file, also outside
 `spec.bootstrap`, because they can change which entries a reader finds:
-the first three rows of the table, an anchor or an alias, and more than
-one document. Each other form counts under `spec.bootstrap` only.
+the first three rows of the table, and more than one document. An anchor,
+an alias and a merge key count in `spec.bootstrap` and on the path to it:
+on the root mapping, on the value of `spec`, and on a key of either
+(`spec: *x`, `&k spec:`, a merge key in `spec`). On the path, lo names a
+merge key before an anchor or an alias. One elsewhere, for example under
+`spec.kubeone` or in another field of the root mapping, changes no entry,
+and lo accepts it. Each other form counts under `spec.bootstrap` only.
 
 lo shows the first form that it finds, in the order of this table:
 
