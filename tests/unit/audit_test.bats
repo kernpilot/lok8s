@@ -277,6 +277,87 @@ YAML
   [[ "$(wc -l < "${log}")" == 1 ]] || { echo "the stub ran $(wc -l < "${log}") times"; return 1; }
 }
 
+# _yq_cut <text> <mode>: defines yq, which runs the real yq, except for a
+# call with an argument that holds <text>. Such a call writes a line to
+# ${YQ_CUT_LOG}, then: mode fail returns 1 with no output; mode cut prints
+# the output of the real yq without its last line and returns 0. A test
+# runs `unset -f yq` after the call that it checks.
+_yq_cut() {
+  export YQ_CUT_TEXT="${1}" YQ_CUT_MODE="${2}" YQ_CUT_LOG="${BATS_TEST_TMPDIR}/yq-cut.log"
+  : > "${YQ_CUT_LOG}"
+  yq() {
+    local _a _hit=0 _out
+    for _a in "$@"; do
+      [[ "${_a}" != *"${YQ_CUT_TEXT}"* ]] || _hit=1
+    done
+    if (( ! _hit )); then
+      command yq "$@"
+      return
+    fi
+    echo x >> "${YQ_CUT_LOG}"
+    [[ "${YQ_CUT_MODE}" != fail ]] || return 1
+    _out="$(command yq "$@")" || return
+    [[ "${_out}" != *$'\n'* ]] || printf '%s\n' "${_out%$'\n'*}"
+    return 0
+  }
+}
+
+# A read of the enforcement mode of the merged values that fails or ends
+# early is unknown, never the pass of the default mode (the values here set
+# never). The Go twin reads the values in memory and has no such read.
+@test "cilium: a read of the enforcement mode that fails or ends early is unknown" {
+  local mode
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+policyEnforcementMode: never
+YAML
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  for mode in fail cut; do
+    _yq_cut '.policyEnforcementMode' "${mode}"
+    audit::run_domain chart-cilium
+    unset -f yq
+    [[ "$(_status_of cilium-policy-enforcement)" == unknown && "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]] \
+      || { echo "${mode}: $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+    [[ -s "${YQ_CUT_LOG}" ]] || { echo "${mode}: the stub did not run"; return 1; }
+  done
+}
+
+# A read of spec.provider.name that fails or ends early is one unknown for
+# the cluster spec, and no check runs: an empty provider drops the values
+# of the provider (here policyAuditMode: true of values.hetzner.yaml, so
+# the cilium check would pass). The Go twin reads the spec in memory and
+# has no such read.
+@test "a read of the provider that fails or ends early is unknown, and no check runs" {
+  local mode spec_file="${PATH_CLUSTERS}/prov/cluster.lok8s.yaml"
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium/values.hetzner.yaml"
+  _spec prov <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: c }
+spec:
+  kubernetes: { version: "v1.35.5" }
+  provider: { name: hetzner }
+  bootstrap: [ cilium ]
+YAML
+  audit::run_domain prov
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  for mode in fail cut; do
+    _yq_cut '.spec.provider.name' "${mode}"
+    audit::run_domain prov
+    unset -f yq
+    [[ "${#_AUDIT_FINDINGS[@]}" == 1 && "$(_status_of cluster-spec)" == unknown ]] \
+      || { echo "${mode}: ${#_AUDIT_FINDINGS[@]} findings, cluster-spec $(_status_of cluster-spec), cilium $(_status_of cilium-policy-enforcement)"; return 1; }
+    assert_equal "$(_detail_of cluster-spec)" \
+      "Could not read spec.provider.name in ${spec_file} (the read of yq failed or ended early), so the audit runs no check."
+    [[ -s "${YQ_CUT_LOG}" ]] || { echo "${mode}: the stub did not run"; return 1; }
+  done
+}
+
 @test "cilium: with no own value file, the listed file of chart.yaml is the stack" {
   mkdir -p "${PATH_LOK8S}/addons/cilium"
   printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"

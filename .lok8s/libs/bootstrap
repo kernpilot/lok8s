@@ -409,10 +409,16 @@ bootstrap::_parse_entry() {
       error "bootstrap: entry must be a single-key map, got ${_nkeys} keys: ${_entry}"
       return 1
     fi
-    _raw="$(yq -r 'keys | .[0]' <<<"${_entry}")" \
+    # The reads of the name and of the value end with the end line
+    # (bootstrap::_entry_read, addons::_read_end): a read that ends early is
+    # an error, never an entry with no name or no value.
+    bootstrap::_entry_read _raw 'keys | .[0]' <<<"${_entry}" \
       || { error "bootstrap: failed to parse addon name from ${_entry}"; return 1; }
-    _valjson="$(yq -o=json -I=0 '.[]' <<<"${_entry}")" \
-      || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
+    if ! _valjson="$(yq -o=json -I=0 "(.[]), ${_ADDONS_END_EXPR}" <<<"${_entry}")" \
+       || ! addons::_read_end _valjson json; then
+      error "bootstrap: failed to parse entry value from ${_entry}"
+      return 1
+    fi
     # The map VALUE must itself be a map (the {values,env,wait} schema, or the
     # legacy whole-map-is-helm-values form) or null/empty. A scalar or sequence
     # value — e.g. `- addon: true` → {"addon":true}, or `- addon: []` →
@@ -428,7 +434,7 @@ bootstrap::_parse_entry() {
     fi
   else
     # Scalar entry — decode the JSON string to its raw value.
-    _raw="$(yq -r '.' <<<"${_entry}")" \
+    bootstrap::_entry_read _raw '.' <<<"${_entry}" \
       || { error "bootstrap: failed to parse entry ${_entry}"; return 1; }
   fi
   _o_key="${_raw}"
@@ -447,11 +453,23 @@ bootstrap::_parse_entry() {
   # Scalar entry (or a map with an empty/null value): nothing more to parse.
   [[ -n "${_valjson}" && "${_valjson}" != "null" ]] || return 0
 
-  if [[ "$(yq -r 'has("values") or has("valueFiles") or has("env") or has("wait") or has("dependsOn") or has("name")' <<<"${_valjson}")" == "true" ]]; then
+  # The reserved keys of the value, in one read. Each read of the value below
+  # ends with the end line too (bootstrap::_entry_read): a read that fails
+  # or ends early refuses the entry, never reads as the legacy form, as a
+  # key that is not there or as a shorter list.
+  local _flags _has_values _has_vfiles _has_env _has_deps _has_name
+  bootstrap::_entry_read _flags '[has("values"), has("valueFiles"), has("env"), has("wait"), has("dependsOn"), has("name")] | map(tostring) | join(" ")' <<<"${_valjson}" \
+    || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
+  if [[ ! "${_flags}" =~ ^(true|false)(\ (true|false)){5}$ ]]; then
+    error "bootstrap: failed to parse entry value from ${_entry}"
+    return 1
+  fi
+  read -r _has_values _has_vfiles _has_env _ _has_deps _has_name <<<"${_flags}"
+  if [[ "${_flags}" == *true* ]]; then
     # NEW schema.
     # name: semantics documented in the function header. Validate as a non-empty
     # scalar in the entry-name charset (same fail-fast spirit as the env-key check).
-    if [[ "$(yq -r 'has("name")' <<<"${_valjson}")" == "true" ]]; then
+    if [[ "${_has_name}" == "true" ]]; then
       local _name_tag _oname
       _name_tag="$(yq -r '.name | tag' <<<"${_valjson}")"
       # name: must be a STRING scalar — reject any other tag (!!bool, !!int,
@@ -483,7 +501,7 @@ bootstrap::_parse_entry() {
       error "bootstrap: '${_raw}' has a non-boolean wait: '${_o_wait}' (use true or false)"
       return 1
     fi
-    if [[ "$(yq -r 'has("values")' <<<"${_valjson}")" == "true" ]]; then
+    if [[ "${_has_values}" == "true" ]]; then
       # Only flag a non-chart target when the dir EXISTS but lacks chart.yaml.
       # If the dir is missing entirely, stay silent here and let bootstrap::apply
       # surface the authoritative "addon not found" — otherwise a typo'd addon
@@ -501,7 +519,7 @@ bootstrap::_parse_entry() {
       bootstrap::_block_yaml _o_inline '.values' <<<"${_valjson}" \
         || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
     fi
-    if [[ "$(yq -r 'has("valueFiles")' <<<"${_valjson}")" == "true" ]]; then
+    if [[ "${_has_vfiles}" == "true" ]]; then
       # valueFiles: same helm-only rule as `values:` (a kustomize target has no
       # chart to feed); same missing-dir leniency (let bootstrap::apply surface
       # "addon not found"). Schema + precedence in the function header.
@@ -522,7 +540,8 @@ bootstrap::_parse_entry() {
       # element (`[~]` / a bare `-`), or a nested map/list is not a path (same
       # strictness as the name: tag check).
       local _vf_bad
-      _vf_bad="$(yq -r '[.valueFiles[] | tag | select(. != "!!str")] | .[0] // ""' <<<"${_valjson}")"
+      bootstrap::_entry_read _vf_bad '[.valueFiles[] | tag | select(. != "!!str")] | .[0] // ""' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
       if [[ -n "${_vf_bad}" ]]; then
         error "bootstrap: '${_raw}' valueFiles: each element must be a file path string (got ${_vf_bad#!!})"
         return 1
@@ -531,9 +550,19 @@ bootstrap::_parse_entry() {
       # cluster's lok8s yaml — the same base ./targets/... entries resolve
       # from); an absolute path passes through. A missing file is a hard error:
       # silently skipping it would render the addon with half its values.
-      local -a _vf_files=()
-      local _vf
-      while IFS= read -r _vf; do
+      # The read gives the number of the paths on its first line, then one
+      # line for each path: a read with another number of lines is an error,
+      # never fewer files.
+      local -a _vf_files=() _vf_items=()
+      local _vf _vf_out
+      bootstrap::_entry_read _vf_out '(.valueFiles | length), .valueFiles[]' lines <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
+      mapfile -t _vf_items < <(printf '%s\n' "${_vf_out}")
+      if [[ ! "${_vf_items[0]-}" =~ ^(0|[1-9][0-9]*)$ ]] || (( ${#_vf_items[@]} - 1 != _vf_items[0] )); then
+        error "bootstrap: failed to parse entry value from ${_entry}"
+        return 1
+      fi
+      for _vf in "${_vf_items[@]:1}"; do
         # An empty-string element ("") is !!str, so it survives the tag check
         # above — but it is not a path. Hard error (NOT a silent skip): the
         # fail-fast contract is "never render with half the values".
@@ -547,7 +576,7 @@ bootstrap::_parse_entry() {
           return 1
         fi
         _vf_files+=("${_vf}")
-      done < <(yq -r '.valueFiles[]' <<<"${_valjson}")
+      done
       local _vf_lines=""
       (( ${#_vf_files[@]} == 0 )) || printf -v _vf_lines '%s\n' "${_vf_files[@]}"
       _o_vfiles="${_vf_lines%$'\n'}"
@@ -583,7 +612,7 @@ bootstrap::_parse_entry() {
         _o_inline="${_o_inline%$'\n'}"
       fi
     fi
-    if [[ "$(yq -r 'has("env")' <<<"${_valjson}")" == "true" ]]; then
+    if [[ "${_has_env}" == "true" ]]; then
       # The env CONTAINER must itself be a map of KEY: scalar. A sequence or
       # scalar `.env` makes the `to_entries[]` flatten below error out or emit
       # bogus numeric keys (0=…, 1=…) — reject it up front. (A null/empty `env:`
@@ -599,7 +628,8 @@ bootstrap::_parse_entry() {
       # the reserved-key level instead of under values:) — reject it so the
       # mistake is loud, not silent.
       local _bad_env
-      _bad_env="$(yq -r '.env // {} | to_entries[] | select((.value | tag == "!!map") or (.value | tag == "!!seq")) | .key' <<<"${_valjson}")"
+      bootstrap::_entry_read _bad_env '.env // {} | to_entries[] | select((.value | tag == "!!map") or (.value | tag == "!!seq")) | .key' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
       if [[ -n "${_bad_env}" ]]; then
         error "bootstrap: '${_raw}' env: values must be scalars; non-scalar value for: ${_bad_env//$'\n'/, } (did you mean values:?)"
         return 1
@@ -608,19 +638,22 @@ bootstrap::_parse_entry() {
       # (addons::render), so it must be a valid POSIX shell variable name. A key containing '-'/'.' , starting with a
       # digit, or empty would make `export` fail or silently misbehave. Validate
       # here (fail fast at parse time, before any apply) with a clear message.
-      local _ek
+      local _ek _env_keys
+      bootstrap::_entry_read _env_keys '.env // {} | keys | .[]' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
       while IFS= read -r _ek; do
         [[ -n "${_ek}" ]] || continue
         if [[ ! "${_ek}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
           error "bootstrap: '${_raw}' env: key '${_ek}' is not a valid shell variable name (must match [A-Za-z_][A-Za-z0-9_]*)"
           return 1
         fi
-      done < <(yq -r '.env // {} | keys | .[]' <<<"${_valjson}")
+      done <<<"${_env_keys}"
       # Flatten env: {KEY: scalar} → newline-separated KEY=val lines (scalar
       # values, coerced to string). Passed to the render's processes only.
-      _o_env="$(yq -r '.env // {} | to_entries[] | .key + "=" + (.value | tostring)' <<<"${_valjson}")"
+      bootstrap::_entry_read _o_env '.env // {} | to_entries[] | .key + "=" + (.value | tostring)' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
     fi
-    if [[ "$(yq -r 'has("dependsOn")' <<<"${_valjson}")" == "true" ]]; then
+    if [[ "${_has_deps}" == "true" ]]; then
       # dependsOn: resolved to indices, edge-built, and cycle-checked in
       # bootstrap::apply (which alone knows every entry's name). Validate only the
       # SHAPE here, fail-fast at parse time (same style as the env CONTAINER
@@ -635,7 +668,10 @@ bootstrap::_parse_entry() {
       # per-element tag (one per line) and check in bash — yq's `==` precedence
       # inside select() makes a single-expression filter unreliable here.
       local -a _dep_tags=()
-      mapfile -t _dep_tags < <(yq -r '.dependsOn[] | tag' <<<"${_valjson}")
+      local _dep_out
+      bootstrap::_entry_read _dep_out '.dependsOn[] | tag' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
+      [[ -z "${_dep_out}" ]] || mapfile -t _dep_tags <<<"${_dep_out}"
       # A null element (`dependsOn: [~]` / a bare `-` list item) is NOT a name: it
       # would coerce to the literal string "null" via tostring below and then fail
       # downstream as a confusing "unknown entry 'null'". Reject it right here at
@@ -649,7 +685,8 @@ bootstrap::_parse_entry() {
         return 1
       fi
       # Flatten to newline-separated names (scalars coerced to string).
-      _o_deps="$(yq -r '.dependsOn[] | tostring' <<<"${_valjson}")"
+      bootstrap::_entry_read _o_deps '.dependsOn[] | tostring' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
     fi
   else
     # LEGACY shim: the whole value map is the inline helm values, as block
@@ -678,6 +715,25 @@ bootstrap::_block_yaml() {
   local -n _by_out="${1}"
   _by_out="$(yq -r "(${2}"' | ... style = "" | (... | select(tag == "!!str" and test("^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$"))) style = "double"), '"${_ADDONS_END_EXPR}")" || return 1
   addons::_read_end _by_out
+}
+
+# bootstrap::_entry_read <var> <expr> [lines]
+# Sets var to the output of `yq -r <expr>` on the JSON of an entry on stdin,
+# read up to the end line (addons::_read_end). Without lines, var loses its
+# trailing line ends, as a command substitution of the read gives them.
+# With lines, var keeps each line of the output, also an empty last line,
+# for a count check. Returns 1 when the read fails or ends before the end
+# line: the caller refuses the entry, never reads the value as not set.
+bootstrap::_entry_read() {
+  local -n _er_out="${1}"
+  _er_out="$(yq -r "(${2}), ${_ADDONS_END_EXPR}")" || return 1
+  addons::_read_end _er_out || return 1
+  if [[ -z "${3:-}" ]]; then
+    while [[ "${_er_out}" == *$'\n' ]]; do
+      _er_out="${_er_out%$'\n'}"
+    done
+  fi
+  return 0
 }
 
 # bootstrap::inline_values — the cluster spec's merged inline values for ONE
@@ -5169,10 +5225,18 @@ bootstrap::apply() {
   # Detect driver kind and provider for default policy + values resolution
   local kind provider_name hosting
   kind=$(domain::spec_driver "${cluster_yaml}") || kind=""
-  provider_name=$(yq -r '.spec.provider.name // ""' "${cluster_yaml}")
   # Hosted flag for the per-entry subshells (_apply_one): on a hosted cluster
   # the CNI-class addons are platform-owned and must never be bootstrapped.
-  hosting=$(yq -r '.spec.kubehz.hosting // "self"' "${cluster_yaml}")
+  # A read of the provider or of the hosting that fails or ends early
+  # (addons::_read_end) stops the run: an empty provider drops the values of
+  # the provider, and an empty hosting reads as self.
+  if ! provider_name=$(yq -r "(.spec.provider.name // \"\"), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
+     || ! addons::_read_end provider_name \
+     || ! hosting=$(yq -r "(.spec.kubehz.hosting // \"self\"), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
+     || ! addons::_read_end hosting; then
+    error "bootstrap: failed to read ${cluster_yaml}"
+    return 1
+  fi
   if [[ "${hosting}" == "hosted" ]]; then
     export LOK8S_BOOTSTRAP_HOSTED=true
   else

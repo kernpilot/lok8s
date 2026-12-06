@@ -179,7 +179,16 @@ audit::run_domain() {
 
   local kind provider
   kind=$(domain::spec_driver "${spec_file}") || kind=""
-  provider=$(yq -r '.spec.provider.name // ""' "${spec_file}" 2>/dev/null || echo "")
+  # A read of the provider that fails or ends early (addons::_read_end) is
+  # one unknown, and no check runs: an empty provider drops the values of
+  # the provider.
+  if ! provider=$(yq -r "(.spec.provider.name // \"\"), ${_ADDONS_END_EXPR}" "${spec_file}" 2>/dev/null) \
+     || ! addons::_read_end provider; then
+    audit::_emit "cluster-spec" "Cluster spec" high unknown \
+      "Could not read spec.provider.name in ${spec_file} (the read of yq failed or ended early), so the audit runs no check." \
+      "Make sure that yq can read ${spec_file}, then audit again."
+    return 0
+  fi
 
   audit::check_encryption   "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}"
   audit::check_cilium       "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}"
@@ -458,7 +467,13 @@ audit::check_cilium() {
   # "enforcing" further down.
   if [[ -n "${merged}" ]]; then
     audit_mode=$(yq -r '.policyAuditMode // false' <<<"${merged}" 2>/dev/null) || audit_mode=""
-    enforce_mode=$(yq -r '.policyEnforcementMode // ""' <<<"${merged}" 2>/dev/null) || enforce_mode=""
+    # A read of the enforcement mode that fails or ends early
+    # (addons::_read_end) is the unknown below, never the pass of the
+    # default mode.
+    if ! enforce_mode=$(yq -r "(.policyEnforcementMode // \"\"), ${_ADDONS_END_EXPR}" <<<"${merged}" 2>/dev/null) \
+       || ! addons::_read_end enforce_mode; then
+      audit_mode=""
+    fi
   fi
   # Merge/parse failure (e.g. an unparseable inline override in spec.bootstrap)
   # → UNKNOWN, never a fall-through pass and never a crash: values we cannot
