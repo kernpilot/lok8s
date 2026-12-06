@@ -10316,6 +10316,89 @@ _yq_cut() {
   done
 }
 
+# Each read of an entry that gives a name, a flag or a list fails the entry
+# when yq fails (rc 1, no output) or when the output ends early (rc 0, the
+# last line cut), never an entry without its name, its schema, its values,
+# its valueFiles, its env or its dependsOn. A list read that ends early
+# also never hides an element that the check refuses (an int path, a map
+# env value, a key that is not a shell name, a null dependsOn). The Go twin
+# reads the entry in memory and has no such read.
+@test "bootstrap::_parse_entry refuses an entry when a read of yq fails or ends early" {
+  local p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf i mode want
+  local dom="${PATH_CLUSTERS}/test.lok8s.dev"
+  mkdir -p "${PATH_LOK8S}/addons/app" "${dom}"
+  printf 'kind: ChartRenderer\n' > "${PATH_LOK8S}/addons/app/chart.yaml"
+  printf 'a: 1\n' > "${dom}/a.yaml"
+  printf 'b: 1\n' > "${dom}/b.yaml"
+  printf 'c: 1\n' > "${dom}/123"
+  # Each row: the entry, the text of the read (_yq_cut), the start of the
+  # error (name: the name of a map entry, scalar: a scalar entry, value:
+  # the value of a map entry), and the parse without the stub (ok, or
+  # refused for an entry that the check refuses).
+  local -a rows=(
+    '{"app":{"wait":true}}' 'keys | .[0]' name ok
+    '{"app":{"wait":true}}' '^\(?\.\[\]\)?(, |$)' value ok
+    '"app"' '^\(?\.\)?(, |$)' scalar ok
+    '{"app":{"wait":true}}' 'has("wait")' value ok
+    '{"app":{"name":"x"}}' 'has("name")' value ok
+    '{"app":{"values":{"a":1}}}' 'has("values")' value ok
+    '{"app":{"valueFiles":["a.yaml"]}}' 'has("valueFiles")' value ok
+    '{"app":{"env":{"A":"1"}}}' 'has("env")' value ok
+    '{"app":{"dependsOn":["x"]}}' 'has("dependsOn")' value ok
+    '{"app":{"valueFiles":[123]}}' 'select(. != "!!str")' value refused
+    '{"app":{"valueFiles":["a.yaml","b.yaml"]}}' '^(\.valueFiles\[\]$|\(\(\.valueFiles \| length\))' value ok
+    '{"app":{"env":{"A":{"x":1}}}}' 'select((.value | tag == "!!map")' value refused
+    '{"app":{"env":{"A":"1","b-c":"2"}}}' '| keys | .[]' value refused
+    '{"app":{"env":{"A":"1","B":"2"}}}' '.key + "="' value ok
+    '{"app":{"dependsOn":["x",null]}}' '.dependsOn[] | tag' value refused
+    '{"app":{"dependsOn":["x","y"]}}' '.dependsOn[] | tostring' value ok
+  )
+  (( ${#rows[@]} % 4 == 0 )) || { echo "${#rows[@]} fields"; return 1; }
+  for (( i = 0; i < ${#rows[@]}; i += 4 )); do
+    run bootstrap::_parse_entry "test.lok8s.dev" "${rows[i]}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+    if [[ "${rows[i + 3]}" == ok ]]; then
+      [[ "${status}" == 0 ]] || { echo "row $((i / 4)): the parse without the stub failed: ${output}"; return 1; }
+    else
+      [[ "${status}" == 1 ]] || { echo "row $((i / 4)): the parse without the stub passed"; return 1; }
+    fi
+    case "${rows[i + 2]}" in
+      name) want="bootstrap: failed to parse addon name from ${rows[i]}" ;;
+      scalar) want="bootstrap: failed to parse entry ${rows[i]}" ;;
+      value) want="bootstrap: failed to parse entry value from ${rows[i]}" ;;
+    esac
+    for mode in fail cut; do
+      _yq_cut "${rows[i + 1]}" "${mode}"
+      run bootstrap::_parse_entry "test.lok8s.dev" "${rows[i]}" p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf
+      unset -f yq
+      [[ "${status}" == 1 && "${output}" == *"${want}"* ]] \
+        || { echo "row $((i / 4)) ${mode} (${rows[i + 1]}): rc ${status}, output '${output}', want rc 1 and '${want}'"; return 1; }
+      [[ -s "${YQ_CUT_LOG}" ]] || { echo "row $((i / 4)) ${mode}: the stub did not run"; return 1; }
+    done
+  done
+}
+
+# A read of spec.provider.name or spec.kubehz.hosting in bootstrap::apply
+# that fails or ends early stops the run before any render: an empty
+# provider drops the values of the provider, and an empty hosting would
+# bootstrap the CNI-class addons of a hosted cluster. The Go twin reads the
+# spec in memory and has no such read.
+@test "bootstrap::apply stops on a read of the provider or the hosting that fails or ends early" {
+  local text mode
+  write_cluster_spec "testcni"
+  for text in '.spec.provider.name' '.spec.kubehz.hosting'; do
+    for mode in fail cut; do
+      : > "${CAPTURED_BUILD_DIR_FILE}"
+      _yq_cut "${text}" "${mode}"
+      run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+      unset -f yq
+      [[ "${status}" == 1 && "${output}" == *"bootstrap: failed to read ${CLUSTER_YAML}"* ]] \
+        || { echo "${text} ${mode}: rc ${status}, output '${output}'"; return 1; }
+      [[ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]] || { echo "${text} ${mode}: the entry was rendered"; return 1; }
+      [[ -s "${YQ_CUT_LOG}" ]] || { echo "${text} ${mode}: the stub did not run"; return 1; }
+    done
+  done
+}
+
 # A valueFiles file of an entry with a form that is not on the allow-list,
 # also a file that yq cannot read, fails the entry before the merge, with
 # the text of the render. The failed entry keeps its dir and its valueFiles

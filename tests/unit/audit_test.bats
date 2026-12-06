@@ -277,6 +277,122 @@ YAML
   [[ "$(wc -l < "${log}")" == 1 ]] || { echo "the stub ran $(wc -l < "${log}") times"; return 1; }
 }
 
+# _yq_cut <text> <mode>: defines yq, which runs the real yq, except for a
+# call with an argument that holds <text>. Such a call writes a line to
+# ${YQ_CUT_LOG}, then: mode fail returns 1 with no output; mode cut prints
+# the output of the real yq without its last line and returns 0. A test
+# runs `unset -f yq` after the call that it checks.
+_yq_cut() {
+  export YQ_CUT_TEXT="${1}" YQ_CUT_MODE="${2}" YQ_CUT_LOG="${BATS_TEST_TMPDIR}/yq-cut.log"
+  : > "${YQ_CUT_LOG}"
+  yq() {
+    local _a _hit=0 _out
+    for _a in "$@"; do
+      [[ "${_a}" != *"${YQ_CUT_TEXT}"* ]] || _hit=1
+    done
+    if (( ! _hit )); then
+      command yq "$@"
+      return
+    fi
+    echo x >> "${YQ_CUT_LOG}"
+    [[ "${YQ_CUT_MODE}" != fail ]] || return 1
+    _out="$(command yq "$@")" || return
+    [[ "${_out}" != *$'\n'* ]] || printf '%s\n' "${_out%$'\n'*}"
+    return 0
+  }
+}
+
+# A read of the enforcement mode of the merged values that fails or ends
+# early is unknown, never the pass of the default mode (the values here set
+# never). The Go twin reads the values in memory and has no such read.
+@test "cilium: a read of the enforcement mode that fails or ends early is unknown" {
+  local mode
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+policyEnforcementMode: never
+YAML
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  for mode in fail cut; do
+    _yq_cut '.policyEnforcementMode' "${mode}"
+    audit::run_domain chart-cilium
+    unset -f yq
+    [[ "$(_status_of cilium-policy-enforcement)" == unknown && "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]] \
+      || { echo "${mode}: $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+    [[ -s "${YQ_CUT_LOG}" ]] || { echo "${mode}: the stub did not run"; return 1; }
+  done
+}
+
+# The same for a values file whose enforcement mode is the text of an end
+# line without the nonce: the read of the merged values keeps its first
+# line only (rc 0), so its output is that value of the file on disk. The
+# check is unknown, never the pass of the default mode.
+@test "cilium: a read of the enforcement mode that ends after a value with the text of an end line is unknown" {
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+policyEnforcementMode: lo-end-of-read
+YAML
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  [[ "$(_detail_of cilium-policy-enforcement)" == *"policyEnforcementMode: lo-end-of-read)"* ]] \
+    || { echo "full read: $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+  _yq_cut '.policyEnforcementMode' cut
+  audit::run_domain chart-cilium
+  unset -f yq
+  [[ "$(_status_of cilium-policy-enforcement)" == unknown && "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]] \
+    || { echo "cut: $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+  [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+}
+
+# A read of spec.provider.name that fails or ends early is not an empty
+# provider. Only the cilium check reads the provider (the values file of
+# the provider; here policyAuditMode: true of values.hetzner.yaml, so the
+# check would pass without it): the cilium check is unknown, and the other
+# checks run. The cilium check gives that unknown after its checks of the
+# files that it reads, so a form of the spec file that the read of yq cannot
+# read (here a byte order mark in a flow mapping, which the pinned yq
+# refuses) is named, not hidden by the failed read. The Go twin reads the
+# spec in memory and has no such read.
+@test "a read of the provider that fails or ends early makes the cilium check unknown" {
+  local mode n spec_file="${PATH_CLUSTERS}/prov/cluster.lok8s.yaml"
+  local unread="Could not read the effective Cilium values: the read of spec.provider.name in ${spec_file} failed or ended early, so the values file of the provider and the enforcement state cannot be proven."
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium/values.hetzner.yaml"
+  _spec prov <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: c }
+spec:
+  kubernetes: { version: "v1.35.5" }
+  provider: { name: hetzner }
+  bootstrap: [ cilium ]
+YAML
+  audit::run_domain prov
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  n="${#_AUDIT_FINDINGS[@]}"
+  for mode in fail cut; do
+    _yq_cut '.spec.provider.name' "${mode}"
+    audit::run_domain prov
+    unset -f yq
+    [[ "${#_AUDIT_FINDINGS[@]}" == "${n}" && "$(_status_of cilium-policy-enforcement)" == unknown ]] \
+      || { echo "${mode}: ${#_AUDIT_FINDINGS[@]} findings (want ${n}), cilium $(_status_of cilium-policy-enforcement)"; return 1; }
+    assert_equal "$(_detail_of cilium-policy-enforcement)" "${unread}"
+    [[ -s "${YQ_CUT_LOG}" ]] || { echo "${mode}: the stub did not run"; return 1; }
+  done
+  # The form of the spec file wins over the failed read of the provider.
+  printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata: { name: c }\nspec:\n  provider: { name: hetzner }\n  bootstrap:\n    - cilium: {values: {policyAuditMode: false,\n\357\273\277x: 1}}\n' | _spec prov
+  _yq_cut '.spec.provider.name' fail
+  audit::run_domain prov
+  unset -f yq
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Could not read the effective Cilium values: ${spec_file} holds a byte order mark (U+FEFF), which the audit does not model, so the enforcement state cannot be proven."
+  [[ -s "${YQ_CUT_LOG}" ]] || { echo "the stub did not run"; return 1; }
+}
+
 @test "cilium: with no own value file, the listed file of chart.yaml is the stack" {
   mkdir -p "${PATH_LOK8S}/addons/cilium"
   printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"

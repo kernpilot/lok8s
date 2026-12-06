@@ -44,6 +44,11 @@ setup() {
   :args()  { shift; }; export -f :args
 
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
+  # libs/bootstrap imports ^libs/addons (a no-op under the stubbed import):
+  # the entry parser reads each entry up to the end line of that lib
+  # (addons::_read_end). Without it each entry fails to parse, and the check
+  # says that spec.bootstrap has no addon.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   source "${_PROJECT_ROOT}/.lok8s/libs/doctor"
 
@@ -316,6 +321,7 @@ _assert_group_signals() {
 @test "rbac: the User name of the token and the groups of the token count" { _case identity-forms; }
 @test "rbac: the new role and pods/exec count through the User name of the token" { _case user-form; }
 @test "rbac: SUC leftover before the new bindings exist says to apply first" { _case suc-new-bindings-missing; }
+@test "rbac: the SUC entry in the map form counts" { _case suc-map-entry; }
 @test "rbac: a narrowed cluster passes" { _case narrowed; }
 @test "rbac: no kubeconfig skips with the skip line" { _case no-kubeconfig; }
 @test "rbac: neither addon in spec.bootstrap skips" { _case addon-not-in-spec; }
@@ -410,6 +416,19 @@ _assert_group_signals() {
   PATH="${p}" run doctor::_rbac_check rbac.example
   assert_success
   assert_output "  ! RBAC migration leftovers not checked: kubectl not found"
+}
+
+# The entry parser reads each entry up to the end line of libs/addons
+# (addons::_read_end). Without that function each entry fails to parse: the
+# check must say that the parser is not loaded, not that spec.bootstrap has
+# no addon. Bash only: the Go twin has no such state.
+@test "rbac: an entry parser without the end-line read of libs/addons is not loaded, and reads nothing" {
+  _setup_case "${FIX}/cases/narrowed"
+  unset -f addons::_read_end
+  run doctor::_rbac_check rbac.example
+  assert_success
+  assert_output "  ℹ RBAC migration check skipped: the bootstrap entry parser is not loaded"
+  [[ ! -e "${CALLS}" ]] || fail "a read ran: $(cat "${CALLS}")"
 }
 
 # The bound stops a read that does not end (a credential plugin that waits

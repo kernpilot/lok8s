@@ -177,12 +177,21 @@ audit::run_domain() {
     return 0
   fi
 
-  local kind provider
+  local kind provider provider_read=1
   kind=$(domain::spec_driver "${spec_file}") || kind=""
-  provider=$(yq -r '.spec.provider.name // ""' "${spec_file}" 2>/dev/null || echo "")
+  # A read of the provider that fails or ends early (addons::_read_end) is
+  # not an empty provider: an empty provider drops the values file of the
+  # provider. Only audit::check_cilium reads the provider, and it gives
+  # unknown for such a read after its checks of the files that it reads, so
+  # a form of the spec file that yq cannot read is named. The other checks
+  # run.
+  if ! provider=$(yq -r "(.spec.provider.name // \"\"), ${_ADDONS_END_EXPR}" "${spec_file}" 2>/dev/null) \
+     || ! addons::_read_end provider; then
+    provider="" provider_read=0
+  fi
 
   audit::check_encryption   "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}"
-  audit::check_cilium       "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}"
+  audit::check_cilium       "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}" "${provider_read}"
   audit::check_exposed      "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}"
   audit::check_k8s_version  "${domain}" "${domain_dir}" "${spec_file}" "${kind}"
   audit::check_privileged   "${domain}" "${domain_dir}" "${spec_file}" "${kind}"
@@ -292,7 +301,7 @@ audit::check_encryption() {
 # (addons/cilium/values.kubeone.yaml: policyAuditMode: true), so it fires on the
 # stock pilot config — by design.
 audit::check_cilium() {
-  local domain="${1}" domain_dir="${2}" spec_file="${3}" kind="${4}" provider="${5}"
+  local domain="${1}" domain_dir="${2}" spec_file="${3}" kind="${4}" provider="${5}" provider_read="${6:-1}"
   local id="cilium-policy-enforcement" title="Cilium network-policy enforcement"
 
   # Is cilium deployed? Resolve spec.bootstrap through the SAME parser the apply
@@ -381,6 +390,16 @@ audit::check_cilium() {
       "Fix the cilium entry of spec.bootstrap in ${spec_file} (run 'lo bootstrap --dry-run' to see the error), then re-run 'lo audit'."
     return 0
   fi
+  # The read of spec.provider.name in audit::run_domain failed or ended
+  # early (provider_read 0): the stack cannot hold the values file of the
+  # provider, so the check is unknown. It comes after the checks of the
+  # files above, so a form of the spec file is named first.
+  if [[ "${provider_read}" != 1 ]]; then
+    audit::_emit "${id}" "${title}" high unknown \
+      "Could not read the effective Cilium values: the read of spec.provider.name in ${spec_file} failed or ended early, so the values file of the provider and the enforcement state cannot be proven." \
+      "Make sure that yq can read ${spec_file}, then re-run 'lo audit'."
+    return 0
+  fi
 
   # Effective values: the chart's own values < base < driver(kind) < provider
   # < inline (later wins), the stack of addons::_value_stack that
@@ -458,7 +477,13 @@ audit::check_cilium() {
   # "enforcing" further down.
   if [[ -n "${merged}" ]]; then
     audit_mode=$(yq -r '.policyAuditMode // false' <<<"${merged}" 2>/dev/null) || audit_mode=""
-    enforce_mode=$(yq -r '.policyEnforcementMode // ""' <<<"${merged}" 2>/dev/null) || enforce_mode=""
+    # A read of the enforcement mode that fails or ends early
+    # (addons::_read_end) is the unknown below, never the pass of the
+    # default mode.
+    if ! enforce_mode=$(yq -r "(.policyEnforcementMode // \"\"), ${_ADDONS_END_EXPR}" <<<"${merged}" 2>/dev/null) \
+       || ! addons::_read_end enforce_mode; then
+      audit_mode=""
+    fi
   fi
   # Merge/parse failure (e.g. an unparseable inline override in spec.bootstrap)
   # → UNKNOWN, never a fall-through pass and never a crash: values we cannot
