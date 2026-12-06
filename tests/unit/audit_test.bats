@@ -455,9 +455,11 @@ YAML
 # which keeps no tag and no anchor (yq's JSON gives `! false` as true), so
 # the audit reads spec.bootstrap as YAML and gives unknown for each form
 # that the allow-list refuses, with the spec file named; lo bootstrap
-# refuses such a spec. A key twice, an explicit key and an anchor count in
-# the whole spec file, outside spec.bootstrap too: they can change the
-# entries that each implementation reads. A valueFiles file that the
+# refuses such a spec. A key twice and an explicit key count in the whole
+# spec file, outside spec.bootstrap too: they can change the entries that
+# each implementation reads. An anchor, an alias and a merge key count on
+# the path to spec.bootstrap (the root mapping, the value of spec, their
+# keys) and under it; one elsewhere passes. A valueFiles file that the
 # allow-list refuses, or that does not parse, fails the parse of the entry:
 # the audit gives unknown for it, with the file named, not "not in
 # spec.bootstrap". A merge
@@ -486,7 +488,9 @@ YAML
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {hubble: {on: true}}}\n' '' '' SPEC "${plain}"
     'kind: Lo\nspec:\n  bootstrap:\n    - x: {values: &v {a: 1}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${anchor}"
     'kind: Lo\nx: 1\nx: 2\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '' SPEC "${unread}"
-    'kind: Lo\nx: &a 1\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nx: &a 1\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' '' ''
+    'kind: Lo\nspec: &s\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nspec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' SPEC "${merge}"
     'kind: Lo\n? spec\n: {bootstrap: [./targets/cilium]}\n' '' '' SPEC "${unread}"
     'kind: Lo\nx: !!str y\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' '' ''
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: ! false\n' '' VF "${tag}"
