@@ -2535,6 +2535,43 @@ YAML
   assert_output "[error] ${CLUSTER_YAML} holds more than one YAML document. Remove lines 8 to 9 (the '---' at line 8 and everything after it)."
 }
 
+# A read of the name or of the kind that fails or ends early stops `lo
+# bootstrap` before the driver export and the apply. The name gives the
+# kubeconfig of the run, and a cut name can be the name of another cluster.
+# A read of the kind that fails is not an invalid kind.
+@test "bootstrap::dispatch stops on a read of the name or the kind that fails or ends early" {
+  write_cluster_spec "testcni"
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply must not run"; }
+  local text mode
+  for text in '.metadata.name' '.kind // ""'; do
+    for mode in fail cut; do
+      _yq_cut "${text}" "${mode}"
+      run bootstrap::dispatch "test.lok8s.dev"
+      unset -f yq
+      [[ "${status}" == 1 ]] || { echo "${text} ${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+      assert_output "[error] bootstrap: failed to read ${CLUSTER_YAML}"
+      [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${text} ${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+    done
+  done
+}
+
+# bootstrap::preflight stops on a read of the kind that fails or ends early:
+# with an empty kind the plan has no default entry of the driver, and the
+# check of the submodules would not run before the driver step.
+@test "bootstrap::preflight stops on a read of the kind that fails or ends early" {
+  write_cluster_spec "testcni"
+  local mode
+  for mode in fail cut; do
+    _yq_cut '.kind // ""' "${mode}"
+    run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] bootstrap: failed to read ${CLUSTER_YAML}"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
+}
+
 @test "bootstrap::dispatch rejects a path-traversal domain (no filesystem access)" {
   run bootstrap::dispatch "../../../etc"
   assert_failure
@@ -9717,50 +9754,7 @@ _form_rows() {
   done
 }
 
-# _yq_cut <text> <mode> [n]: defines yq, which runs the real yq, except for
-# a call with an argument that holds <text> (a text that starts with ^ is
-# an extended regular expression that the argument must match). Such a call
-# writes a line to ${YQ_CUT_LOG}, then: mode fail returns 1 with no output;
-# mode cut prints the output of the real yq without its last line and
-# returns 0; mode chop prints that output without its last character
-# (before the line end) and returns 0; mode head prints the first n lines
-# of that output and returns 0. A test runs `unset -f yq` after the call
-# that it checks.
-_yq_cut() {
-  export YQ_CUT_TEXT="${1}" YQ_CUT_MODE="${2}" YQ_CUT_N="${3:-1}" YQ_CUT_LOG="${BATS_TEST_TMPDIR}/yq-cut.log"
-  : > "${YQ_CUT_LOG}"
-  yq() {
-    local _a _hit=0 _out
-    for _a in "$@"; do
-      if [[ "${YQ_CUT_TEXT}" == '^'* ]]; then
-        [[ ! "${_a}" =~ ${YQ_CUT_TEXT} ]] || _hit=1
-      else
-        [[ "${_a}" != *"${YQ_CUT_TEXT}"* ]] || _hit=1
-      fi
-    done
-    if (( ! _hit )); then
-      command yq "$@"
-      return
-    fi
-    echo x >> "${YQ_CUT_LOG}"
-    case "${YQ_CUT_MODE}" in
-      fail) return 1 ;;
-      cut)
-        _out="$(command yq "$@")" || return
-        printf '%s\n' "${_out}" | awk 'NR > 1 { print prev } { prev = $0 }'
-        ;;
-      chop)
-        _out="$(command yq "$@")" || return
-        printf '%s\n' "${_out%?}"
-        ;;
-      head)
-        _out="$(command yq "$@")" || return
-        printf '%s\n' "${_out}" | awk -v n="${YQ_CUT_N}" 'NR <= n'
-        ;;
-    esac
-    return 0
-  }
-}
+# _yq_cut is in tests/test_helper.bash.
 
 # addons::_form_problem finds the first form of a values file that is not
 # on the allow-list as yq's ... walks the file: each explicit tag, the core
@@ -10346,6 +10340,7 @@ _yq_cut() {
     '{"app":{"env":{"A":"1"}}}' 'has("env")' value ok
     '{"app":{"dependsOn":["x"]}}' 'has("dependsOn")' value ok
     '{"app":{"valueFiles":[123]}}' 'select(. != "!!str")' value refused
+    '{"app":{"valueFiles":["a.yaml","b.yaml"]}}' '^\(\[\.valueFiles\[\] [|] select\(test' value ok
     '{"app":{"valueFiles":["a.yaml","b.yaml"]}}' '^(\.valueFiles\[\]$|\(\(\.valueFiles \| length\))' value ok
     '{"app":{"env":{"A":{"x":1}}}}' 'select((.value | tag == "!!map")' value refused
     '{"app":{"env":{"A":"1","b-c":"2"}}}' '| keys | .[]' value refused
@@ -10372,7 +10367,7 @@ _yq_cut() {
       unset -f yq
       [[ "${status}" == 1 && "${output}" == *"${want}"* ]] \
         || { echo "row $((i / 4)) ${mode} (${rows[i + 1]}): rc ${status}, output '${output}', want rc 1 and '${want}'"; return 1; }
-      [[ -s "${YQ_CUT_LOG}" ]] || { echo "row $((i / 4)) ${mode}: the stub did not run"; return 1; }
+      [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "row $((i / 4)) ${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
     done
   done
 }
@@ -10396,6 +10391,26 @@ _yq_cut() {
       [[ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]] || { echo "${text} ${mode}: the entry was rendered"; return 1; }
       [[ -s "${YQ_CUT_LOG}" ]] || { echo "${text} ${mode}: the stub did not run"; return 1; }
     done
+  done
+}
+
+# A read of the kind that fails on a spec that yq can parse, or that ends
+# early (domain::spec_driver rc 3), stops bootstrap::apply before any
+# render, as a failed read of the provider does: an empty kind drops the
+# values and the default entries of the driver. The Go twin reads the spec
+# in memory and has no such read.
+@test "bootstrap::apply stops on a read of the kind that fails or ends early" {
+  local mode
+  write_cluster_spec "testcni"
+  for mode in fail cut; do
+    : > "${CAPTURED_BUILD_DIR_FILE}"
+    _yq_cut '.kind // ""' "${mode}"
+    run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+    unset -f yq
+    [[ "${status}" == 1 && "${output}" == *"bootstrap: failed to read ${CLUSTER_YAML}"* ]] \
+      || { echo "${mode}: rc ${status}, output '${output}'"; return 1; }
+    [[ ! -s "${CAPTURED_BUILD_DIR_FILE}" ]] || { echo "${mode}: the entry was rendered"; return 1; }
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
   done
 }
 

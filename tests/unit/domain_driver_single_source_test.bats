@@ -107,6 +107,90 @@ teardown() { teardown_tmpdir; }
   [ "${output}" = "" ]
 }
 
+# A read of the kind that fails on a spec that yq can parse, or that ends
+# before its end line, is rc 3: never the fallback, never "no kind" (rc 1).
+# An empty kind would drop the values file of the driver and its default
+# entries. The Go twin reads the spec in memory and has no such read.
+# A failed read runs the parse check once; a read that ends early runs no
+# parse check. _kind_read_stub is in test_helper.bash.
+@test "domain::spec_driver answers rc 3 for a read of the kind that fails or ends early" {
+  local mode fb want
+  printf 'kind: KubeOne\nmetadata:\n  name: t\n' > "${SPEC}"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    for fb in "" lo; do
+      _kind_read_stub "${mode}"
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      unset -f yq
+      [[ "${status}" == 3 && -z "${output}" ]] \
+        || { echo "${mode} (fallback '${fb}'): rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+      [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+    done
+  done
+}
+
+# A read that ends early is rc 3 also when the parse check would fail: the
+# parse check runs only after a read that fails.
+@test "domain::spec_driver runs no parse check for a read of the kind that ends early" {
+  local fb
+  printf 'kind: KubeOne\nmetadata:\n  name: t\n' > "${SPEC}"
+  for fb in "" lo; do
+    _kind_read_stub cut parse-fails
+    run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+    unset -f yq
+    [[ "${status}" == 3 && -z "${output}" ]] \
+      || { echo "fallback '${fb}': rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+    [[ "$(_kind_stub_calls)" == kind ]] || { echo "fallback '${fb}': the stub answered '$(_kind_stub_calls)', want 'kind'"; return 1; }
+  done
+}
+
+# The double fault: the read of the kind fails, then the parse check fails
+# on a file that parses. The answer is no kind, the answer of the Go twin for
+# a spec that does not parse: the fallback, or rc 1 without one.
+@test "domain::spec_driver reads a failed read of the kind and a failed parse check as no kind" {
+  printf 'kind: KubeOne\nmetadata:\n  name: t\n' > "${SPEC}"
+  _kind_read_stub fail parse-fails
+  run domain::spec_driver "${SPEC}"
+  unset -f yq
+  [[ "${status}" == 1 && -z "${output}" ]] || { echo "rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+  [[ "$(_kind_stub_calls)" == "kind parse" ]] || { echo "the stub answered '$(_kind_stub_calls)'"; return 1; }
+  _kind_read_stub fail parse-fails
+  run domain::spec_driver "${SPEC}" lo
+  unset -f yq
+  [[ "${status}" == 0 && "${output}" == lo ]] || { echo "fallback lo: rc ${status}, output '${output}', want rc 0 and 'lo'"; return 1; }
+  [[ "$(_kind_stub_calls)" == "kind parse" ]] || { echo "fallback lo: the stub answered '$(_kind_stub_calls)'"; return 1; }
+}
+
+# A spec that yq cannot parse, or whose document is not a mapping, is no
+# kind: the fallback, or rc 1 without one. That is the answer of the Go twin
+# (SpecDriver: an error of yaml.Unmarshal gives the fallback or ErrNoDriver).
+# The failed read runs a second yq on the file, and only a file that parses
+# makes it rc 3.
+@test "domain::spec_driver reads a spec that does not parse as no kind, as the Go twin does" {
+  local src
+  for src in 'kind: [unclosed\n' 'kind: KubeOne\n  bad: indent\n' '- kind\n- KubeOne\n' 'KubeOne\n'; do
+    printf '%b' "${src}" > "${SPEC}"
+    run domain::spec_driver "${SPEC}"
+    [[ "${status}" == 1 && -z "${output}" ]] \
+      || { echo "${src}: rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+    run domain::spec_driver "${SPEC}" lo
+    [[ "${status}" == 0 && "${output}" == lo ]] \
+      || { echo "${src} (fallback lo): rc ${status}, output '${output}', want rc 0 and 'lo'"; return 1; }
+  done
+}
+
+# A file of comments only, and an empty file, have no document: no kind.
+@test "domain::spec_driver reads a spec with no document as no kind" {
+  local src
+  for src in '' '# only a comment\n' '---\n'; do
+    printf '%b' "${src}" > "${SPEC}"
+    run domain::spec_driver "${SPEC}" lo
+    [[ "${status}" == 0 && "${output}" == lo ]] \
+      || { echo "'${src}': rc ${status}, output '${output}', want rc 0 and 'lo'"; return 1; }
+  done
+}
+
 # ── domain::driver still answers for a whole domain ───────
 
 @test "domain::driver routes through the shared reader" {
@@ -242,7 +326,7 @@ _kind_reads() {
 # CLUSTER SPEC's .kind to pick a driver, it belongs in domain::spec_driver.
 _allowed_kind_reads() {
   cat <<'ALLOW'
-.lok8s/utils/domain.sh|kind=$(yq -r '.kind // ""' "${spec}"
+.lok8s/utils/domain.sh|kind=$(yq ea -r "(select(kind == \"map\") | .kind // \"\"), ([.] | \"${end}\")" "${spec}"
 .lok8s/libs/crds|kind=$(yq -r '.kind | downcase' "${schema}")
 .lok8s/libs/addons|kind=$(yq -r '.kind // ""' "${dir}/chart.yaml"
 .lok8s/libs/build|doc_count=$(yq -N '.kind' "${artifact}"

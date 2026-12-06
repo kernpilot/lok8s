@@ -100,8 +100,8 @@ yq_space_field() {
 
 @test "validate_config: accepts hosting=shared with apiUrl and kind Kubehz" {
   yq() {
+    _kind_read_reply "Kubehz" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Kubehz" ;;
       *) echo "" ;;
     esac
   }
@@ -125,8 +125,8 @@ yq_space_field() {
 
 @test "validate_config: rejects hosting=shared with a non-Kubehz kind" {
   yq() {
+    _kind_read_reply "KubeOne" "$@" && return
     case "$2" in
-      '.kind // ""') echo "KubeOne" ;;
       *) echo "" ;;
     esac
   }
@@ -142,8 +142,8 @@ yq_space_field() {
 
 @test "validate_config: rejects kind Kubehz without hosting=shared" {
   yq() {
+    _kind_read_reply "Kubehz" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Kubehz" ;;
       *) echo "" ;;
     esac
   }

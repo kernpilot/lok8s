@@ -74,10 +74,16 @@ inventory::build_json() {
   # the agent, so defaulting it to "lo" would publish a false driver identity.
   # One YAML document (domain::spec_check), with its own message.
   domain::spec_check "${cluster_yaml}" || return 1
-  kind=$(domain::spec_driver "${cluster_yaml}" lo) || {
+  local kind_rc=0
+  kind=$(domain::spec_driver "${cluster_yaml}" lo) || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    error "inventory: failed to read the kind of ${cluster_yaml}"
+    return 1
+  fi
+  if (( kind_rc )); then
     error "inventory: cluster spec declares a malformed kind: ${cluster_yaml}"
     return 1
-  }
+  fi
   provider=$(yq -r '.spec.provider.name // ""' "${cluster_yaml}")
   k8s_version=$(yq -r '.spec.kubernetes.version // ""' "${cluster_yaml}")
   k8s_version="${k8s_version%%@*}"   # strip a kindest-node @sha256 digest suffix

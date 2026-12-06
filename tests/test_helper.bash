@@ -504,6 +504,122 @@ _path_without_yq() {
   echo "${1}"
 }
 
+# _yq_cut <text> <mode> [n]: defines yq, which runs the real yq, except for
+# a call with an argument that holds <text> (a text that starts with ^ is
+# an extended regular expression that the argument must match). Such a call
+# writes a line to ${YQ_CUT_LOG}, then: mode fail returns 1 with no output;
+# mode cut prints the output of the real yq without its last line and
+# returns 0; mode chop prints that output without its last character
+# (before the line end) and returns 0; mode head prints the first n lines
+# of that output and returns 0. A test runs `unset -f yq` after the call
+# that it checks. Requires setup_tmpdir.
+_yq_cut() {
+  export YQ_CUT_TEXT="${1}" YQ_CUT_MODE="${2}" YQ_CUT_N="${3:-1}" YQ_CUT_LOG="${BATS_TEST_TMPDIR}/yq-cut.log"
+  : > "${YQ_CUT_LOG}"
+  yq() {
+    local _a _hit=0 _out
+    for _a in "$@"; do
+      if [[ "${YQ_CUT_TEXT}" == '^'* ]]; then
+        [[ ! "${_a}" =~ ${YQ_CUT_TEXT} ]] || _hit=1
+      else
+        [[ "${_a}" != *"${YQ_CUT_TEXT}"* ]] || _hit=1
+      fi
+    done
+    if (( ! _hit )); then
+      command yq "$@"
+      return
+    fi
+    echo x >> "${YQ_CUT_LOG}"
+    case "${YQ_CUT_MODE}" in
+      fail) return 1 ;;
+      cut)
+        _out="$(command yq "$@")" || return
+        printf '%s\n' "${_out}" | awk 'NR > 1 { print prev } { prev = $0 }'
+        ;;
+      chop)
+        _out="$(command yq "$@")" || return
+        printf '%s\n' "${_out%?}"
+        ;;
+      head)
+        _out="$(command yq "$@")" || return
+        printf '%s\n' "${_out}" | awk -v n="${YQ_CUT_N}" 'NR <= n'
+        ;;
+    esac
+    return 0
+  }
+}
+
+# _kind_read_stub <fail|cut> [parse-fails]: defines yq, which runs the real
+# yq, except for two calls of domain::spec_driver:
+#   - a call with an argument that holds the program of the kind read
+#     (.kind // ""). It writes the line "kind" to ${KIND_STUB_LOG}, then:
+#     mode fail returns 1 with no output; mode cut prints the output of the
+#     real yq without its last line and returns 0.
+#   - the parse check (yq ea true <file>). It writes the line "parse" to
+#     ${KIND_STUB_LOG}. With parse-fails it returns 1 with no output, else
+#     it runs the real yq.
+# A test runs `unset -f yq` after the call that it checks, and reads the
+# calls with _kind_stub_calls. Requires setup_tmpdir.
+_kind_read_stub() {
+  export KIND_STUB_MODE="${1}" KIND_STUB_PARSE="${2-}" KIND_STUB_LOG="${BATS_TEST_TMPDIR}/kind-stub.log"
+  : > "${KIND_STUB_LOG}"
+  yq() {
+    local _a _hit=0 _out
+    if [[ "${1-}" == ea && "${2-}" == true ]]; then
+      echo parse >> "${KIND_STUB_LOG}"
+      [[ "${KIND_STUB_PARSE}" != parse-fails ]] || return 1
+      command yq "$@"
+      return
+    fi
+    for _a in "$@"; do
+      [[ "${_a}" != *'.kind // ""'* ]] || _hit=1
+    done
+    if (( ! _hit )); then
+      command yq "$@"
+      return
+    fi
+    echo kind >> "${KIND_STUB_LOG}"
+    [[ "${KIND_STUB_MODE}" != fail ]] || return 1
+    _out="$(command yq "$@")" || return
+    printf '%s\n' "${_out}" | awk 'NR > 1 { print prev } { prev = $0 }'
+  }
+}
+
+# _kind_stub_calls: the calls that _kind_read_stub answered, in their order,
+# joined by spaces ("kind parse", for example).
+_kind_stub_calls() {
+  local -a calls=()
+  mapfile -t calls < "${KIND_STUB_LOG}"
+  echo "${calls[*]}"
+}
+
+# _kind_read_reply <kind> <yq args...>: the answer of a yq stub (a function
+# that stands in for yq) to the two calls of domain::spec_driver. The first
+# line of such a stub is `_kind_read_reply <kind> "$@" && return`.
+#   - the kind read (an argument holds .kind // "" and the end line of the
+#     read): prints <kind> (no line for an empty <kind>), then the end line,
+#     and returns 0, as yq does for a spec with that kind;
+#   - the parse check (yq ea true <file>): returns 0 with no output, as yq
+#     does for a file that parses;
+#   - any other call: returns 1 with no output.
+# The stub needs no spec file: a stub stands in for yq.
+_kind_read_reply() {
+  local kind="${1}" a end=""
+  shift
+  if [[ "${1-}" == ea && "${2-}" == true ]]; then
+    return 0
+  fi
+  for a in "$@"; do
+    if [[ "${a}" == *'.kind // ""'* && "${a}" =~ (lo-end-of-read-[0-9a-f]{32}) ]]; then
+      end="${BASH_REMATCH[1]}"
+    fi
+  done
+  [[ -n "${end}" ]] || return 1
+  [[ -z "${kind}" ]] || printf '%s\n' "${kind}"
+  printf '%s\n' "${end}"
+}
+export -f _kind_read_reply
+
 # _ppid <pid> / _children <pid> — from /proc where it exists (the CI bats
 # container has no ps), else from ps (macOS).
 _ppid() {

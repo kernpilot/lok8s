@@ -142,11 +142,17 @@ _mock_yq_entries_read() {
 }
 export -f _mock_yq_entries_read
 
+# Each yq mock below also answers the read of the kind of
+# domain::spec_driver first, with _kind_read_reply (tests/test_helper.bash).
+# Its arm '.kind // ""' stays: lint::schema in libs/lint reads the kind
+# itself with that program (yq -r '.kind // ""'), to report a missing kind.
+
 # Helper: create a yq mock that dispatches on the query argument.
 # yq is called as: yq -r '<query>' <file>
 # So $1=-r, $2=<query>, $3=<file>
 _mock_yq_valid() {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -350,6 +356,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -380,6 +387,7 @@ YAML
 
 @test "lint catches missing apiVersion" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -422,6 +430,7 @@ YAML
   # nothing. An operator scanning a multi-domain `lo lint` sees the OK per
   # domain; the summary error is one line at the very end.
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -453,6 +462,7 @@ YAML
 
 @test "lint catches missing kind" {
   yq() {
+    _kind_read_reply "" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -484,6 +494,7 @@ YAML
 
 @test "lint catches missing metadata.name" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -541,6 +552,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -568,6 +580,7 @@ YAML
   rm -f "${BATS_TEST_TMPDIR}/clusters/test-domain/targets/platform/kustomization.yaml"
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -607,6 +620,7 @@ resources:
 YAML
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -650,6 +664,7 @@ resources:
 YAML
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -695,6 +710,7 @@ spec:
 YAML
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -819,6 +835,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -881,6 +898,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -943,6 +961,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"

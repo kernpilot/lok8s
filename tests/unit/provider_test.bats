@@ -333,8 +333,8 @@ SCRIPT
 
   # Mock yq for .kind resolution
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.gitops.provider // empty') echo "" ;;
       *) command yq "$@" ;;
     esac
@@ -384,8 +384,8 @@ driver::provision() { echo "provisioned"; }
 SCRIPT
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.gitops.provider // empty') echo "" ;;
       *) command yq "$@" ;;
     esac

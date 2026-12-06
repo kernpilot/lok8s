@@ -213,18 +213,30 @@ bootstrap::dispatch() {
   # different specs in the two implementations.
   domain::spec_check "${cluster_yaml}" || return 1
 
+  # The name gives the kubeconfig of the run. A read of the name that fails
+  # or ends early (addons::_read_end) stops the run: a cut name can be the
+  # name of another cluster, and the run would apply to the kubeconfig of
+  # that cluster.
   local cluster_name
-  cluster_name=$(yq -r '.metadata.name' "${cluster_yaml}")
+  if ! cluster_name=$(yq -r "(.metadata.name), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
+     || ! addons::_read_end cluster_name; then
+    error "bootstrap: failed to read ${cluster_yaml}"
+    return 1
+  fi
   local kubeconfig="${PATH_BASE}/.kubeconfig/${cluster_name}.yaml"
 
   # Source the driver (same resolution as provision::dispatch) so its
   # driver::export is available. Guard a missing driver the same way.
   # domain::spec_driver constrains the value to a bare driver name — it is
-  # untrusted YAML about to be interpolated into a path we `source`.
-  local kind
-  kind=$(domain::spec_driver "${cluster_yaml}") || {
-    error "invalid cluster kind in ${cluster_yaml}"; return 1
-  }
+  # untrusted YAML about to be interpolated into a path we `source`. A read
+  # of the kind that fails or ends early (rc 3) is not an invalid kind.
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${cluster_yaml}") || kind_rc=$?
+  case "${kind_rc}" in
+    0) ;;
+    3) error "bootstrap: failed to read ${cluster_yaml}"; return 1 ;;
+    *) error "invalid cluster kind in ${cluster_yaml}"; return 1 ;;
+  esac
   local kind_script="${PATH_LOK8S}/drivers/${kind}/main"
   if [[ ! -f "${kind_script}" ]]; then
     error "Unknown cluster kind: ${kind} (missing ${kind_script})"
@@ -544,6 +556,16 @@ bootstrap::_parse_entry() {
         || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
       if [[ -n "${_vf_bad}" ]]; then
         error "bootstrap: '${_raw}' valueFiles: each element must be a file path string (got ${_vf_bad#!!})"
+        return 1
+      fi
+      # The read below gives one line for each path, so a line break in a
+      # path would make two paths (its count check refuses that). lo refuses
+      # each control character first and names it, as addons::render does.
+      local _vf_ctl
+      bootstrap::_entry_read _vf_ctl '[.valueFiles[] | select(test("[\x00-\x1f\x7f-\x9f]"))] | length' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
+      if [[ "${_vf_ctl}" != 0 ]]; then
+        error "bootstrap: '${_raw}' valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
         return 1
       fi
       # Resolve each path against the CLUSTER DIR (the directory holding the
@@ -4330,10 +4352,17 @@ bootstrap::_only_unknown() {
 # the next bootstrap::apply, which checks again, prints no line again for
 # the same state. Returns 1 when the run stops.
 bootstrap::preflight() {
-  local _pf_domain="${1}" _pf_yaml="${2}" _pf_kind _pf_n=0
+  local _pf_domain="${1}" _pf_yaml="${2}" _pf_kind _pf_n=0 _pf_rc=0
   local -a _pf_ins=()
   _BS_SUBMODULES_SEEN=""
-  _pf_kind=$(domain::spec_driver "${_pf_yaml}" 2>/dev/null) || _pf_kind=""
+  _pf_kind=$(domain::spec_driver "${_pf_yaml}" 2>/dev/null) || _pf_rc=$?
+  # A read of the kind that fails or ends early (rc 3) stops the run: with
+  # an empty kind the plan has no default entry of the driver, and the check
+  # of the submodules would not run before the driver step.
+  if (( _pf_rc == 3 )); then
+    error "bootstrap: failed to read ${_pf_yaml}"
+    return 1
+  fi
   if ! bootstrap::_preflight_plan "${_pf_domain}" "${_pf_yaml}" "${_pf_kind}" 2>/dev/null; then
     bootstrap::_preflight_plan "${_pf_domain}" "${_pf_yaml}" "${_pf_kind}" > /dev/null || return 1
     # The second plan passed, and the first printed nothing.
@@ -5295,14 +5324,18 @@ bootstrap::apply() {
   }
 
   # Detect driver kind and provider for default policy + values resolution
-  local kind provider_name hosting
-  kind=$(domain::spec_driver "${cluster_yaml}") || kind=""
+  local kind provider_name hosting kind_rc=0
+  kind=$(domain::spec_driver "${cluster_yaml}") || kind_rc=$?
   # Hosted flag for the per-entry subshells (_apply_one): on a hosted cluster
   # the CNI-class addons are platform-owned and must never be bootstrapped.
-  # A read of the provider or of the hosting that fails or ends early
-  # (addons::_read_end) stops the run: an empty provider drops the values of
-  # the provider, and an empty hosting reads as self.
-  if ! provider_name=$(yq -r "(.spec.provider.name // \"\"), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
+  # A read of the kind (domain::spec_driver rc 3), of the provider or of the
+  # hosting that fails or ends early (addons::_read_end) stops the run: an
+  # empty kind drops the values and the default entries of the driver, an
+  # empty provider drops the values of the provider, and an empty hosting
+  # reads as self. No kind (rc 1) and a kind that is not a driver name
+  # (rc 2) keep the empty kind.
+  if (( kind_rc == 3 )) \
+     || ! provider_name=$(yq -r "(.spec.provider.name // \"\"), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
      || ! addons::_read_end provider_name \
      || ! hosting=$(yq -r "(.spec.kubehz.hosting // \"self\"), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
      || ! addons::_read_end hosting; then

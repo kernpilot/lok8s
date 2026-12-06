@@ -169,11 +169,11 @@ setup() {
   touch "${SPEC}"
   export DOMAIN_NAME="acme.example.org"
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
       '.spec.kubehz.hosting // "self"')   echo "${SPEC_HOSTING:-self}" ;;
       '.spec.kubehz.apiUrl // ""')        echo "https://api.example.test" ;;
       '.spec.kubehz.access')              echo "registered" ;;
-      '.kind // ""')                      echo "Lo" ;;
       '.spec.cluster.domain // ""')       echo "acme.example.org" ;;
       '.spec.kubernetes.version // ""')   echo "1.33.0" ;;
       *) echo "" ;;

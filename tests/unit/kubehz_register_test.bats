@@ -34,8 +34,8 @@ teardown() {
 
 @test "get_ssh_fingerprint: Lo kind returns lo:<domain>" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -53,8 +53,8 @@ teardown() {
 
 @test "get_ssh_fingerprint: KubeOne reads ssh key file" {
   yq() {
+    _kind_read_reply "KubeOne" "$@" && return
     case "$2" in
-      '.kind // ""') echo "KubeOne" ;;
       '.spec.hcloud.sshPublicKeyFile // .spec.ssh.publicKeyFile // "~/.ssh/id_ed25519.pub"')
         echo "${BATS_TEST_TMPDIR}/test_key.pub" ;;
       *) echo "" ;;
@@ -80,8 +80,8 @@ teardown() {
 
 @test "get_ssh_fingerprint: Capi queries hcloud for ssh key" {
   yq() {
+    _kind_read_reply "Capi" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Capi" ;;
       '.spec.hcloud.sshKeyName // ""') echo "my-key" ;;
       *) echo "" ;;
     esac
@@ -115,8 +115,8 @@ teardown() {
 
 @test "get_ssh_fingerprint: unknown kind returns error" {
   yq() {
+    _kind_read_reply "UnknownKind" "$@" && return
     case "$2" in
-      '.kind // ""') echo "UnknownKind" ;;
       *) echo "" ;;
     esac
   }
@@ -133,8 +133,8 @@ teardown() {
 
 @test "register_cluster: posts to /api/clusters/register and prints the claim fingerprint" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -173,8 +173,8 @@ teardown() {
 
 @test "register_cluster: access managed notes the Supporter+ gate and still registers" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -229,8 +229,8 @@ teardown() {
 
 @test "register_cluster: refuses a plain-HTTP apiUrl (no curl)" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -254,8 +254,8 @@ teardown() {
 
 @test "register_cluster: empty cluster id warns but returns 0" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -289,8 +289,8 @@ teardown() {
 
 @test "register_cluster: API unreachable warns but returns 0" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -315,8 +315,8 @@ teardown() {
 
 @test "register_cluster: fingerprint failure warns but returns 0" {
   yq() {
+    _kind_read_reply "UnknownKind" "$@" && return
     case "$2" in
-      '.kind // ""') echo "UnknownKind" ;;
       *) echo "" ;;
     esac
   }
@@ -761,6 +761,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 
 @test "register subcommand: rejects when access is none" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
       '.spec.kubehz.hosting // "self"') echo "self" ;;
       '.spec.kubehz.apiUrl // ""') echo "" ;;
@@ -813,8 +814,8 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 
 @test "direct_claim: registers with the bearer and reports the claimed cluster" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -855,7 +856,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 }
 
 @test "direct_claim: a non-claimed response fails (falls back)" {
-  yq() { case "$2" in '.kind // ""') echo "Lo" ;; '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
+  yq() { _kind_read_reply "Lo" "$@" && return; case "$2" in '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
   export -f yq
   curl() { echo '{"id":"cl-1","claimed":false}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
   export -f curl
@@ -870,7 +871,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 }
 
 @test "direct_claim: connectHcloudToken connects the hcloud token when writable" {
-  yq() { case "$2" in '.kind // ""') echo "Lo" ;; '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
+  yq() { _kind_read_reply "Lo" "$@" && return; case "$2" in '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
   export -f yq
 
   # Register → claimed; credentials POST → writable token. The bearer comes
@@ -909,7 +910,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 }
 
 @test "direct_claim: connectHcloudToken warns when a read-only token is connected" {
-  yq() { case "$2" in '.kind // ""') echo "Lo" ;; '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
+  yq() { _kind_read_reply "Lo" "$@" && return; case "$2" in '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
   export -f yq
   curl() {
     if [[ " $* " == *"/api/credentials"* ]]; then
@@ -942,8 +943,8 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 
 @test "register_cluster: stores the announce bind secret at clusters/<domain>/.kubehz-bind (0600, no newline)" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -988,8 +989,8 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 
 @test "register_cluster: a response with no bind secret writes no .kubehz-bind" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -1075,8 +1076,8 @@ _write_bind_fixture() {
 # environment to that file.
 _register_sandbox() {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -1515,8 +1516,8 @@ _persist_with_a_planted_link() {
 # call goes to STUB_CALLS, each wait to STUB_SLEEPS.
 _retry_sandbox() {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac
@@ -2344,8 +2345,8 @@ _ticket_shown() {
 # key.
 _kubehz_register_sandbox() {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       '.spec.kubehz.hosting // "self"') echo "self" ;;
       '.spec.kubehz.apiUrl // ""') echo "https://api.kubehz.dev" ;;
@@ -2569,8 +2570,8 @@ _TRACE_HCLOUD_TOKEN="hcloudTraceFixtureToken5b8e2d"
 # test can show that the tokens were in flight.
 _trace_sandbox() {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "${2:-}" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;;
       *) echo "" ;;
     esac

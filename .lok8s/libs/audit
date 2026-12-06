@@ -177,8 +177,17 @@ audit::run_domain() {
     return 0
   fi
 
-  local kind provider provider_read=1
-  kind=$(domain::spec_driver "${spec_file}") || kind=""
+  local kind provider provider_read=1 kind_rc=0 kind_read=1
+  # A read of the kind that fails or ends early (domain::spec_driver rc 3)
+  # is not an empty kind for audit::check_cilium: an empty kind drops the
+  # values file of the driver and its default entries, so the check gives
+  # unknown for such a read. The other checks keep the empty kind: it counts
+  # as production (audit::_prod_intent) and gives no default of a driver, so
+  # it can only make their verdict stricter, and an unknown would turn a
+  # fail into an unknown (the audit fails on a fail only). No kind (rc 1)
+  # and a kind that is not a driver name (rc 2) keep the empty kind.
+  kind=$(domain::spec_driver "${spec_file}") || kind_rc=$?
+  (( kind_rc != 3 )) || kind_read=0
   # A read of the provider that fails or ends early (addons::_read_end) is
   # not an empty provider: an empty provider drops the values file of the
   # provider. Only audit::check_cilium reads the provider, and it gives
@@ -191,7 +200,7 @@ audit::run_domain() {
   fi
 
   audit::check_encryption   "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}"
-  audit::check_cilium       "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}" "${provider_read}"
+  audit::check_cilium       "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}" "${provider_read}" "${kind_read}"
   audit::check_exposed      "${domain}" "${domain_dir}" "${spec_file}" "${kind}" "${provider}"
   audit::check_k8s_version  "${domain}" "${domain_dir}" "${spec_file}" "${kind}"
   audit::check_privileged   "${domain}" "${domain_dir}" "${spec_file}" "${kind}"
@@ -301,7 +310,7 @@ audit::check_encryption() {
 # (addons/cilium/values.kubeone.yaml: policyAuditMode: true), so it fires on the
 # stock pilot config — by design.
 audit::check_cilium() {
-  local domain="${1}" domain_dir="${2}" spec_file="${3}" kind="${4}" provider="${5}" provider_read="${6:-1}"
+  local domain="${1}" domain_dir="${2}" spec_file="${3}" kind="${4}" provider="${5}" provider_read="${6:-1}" kind_read="${7:-1}"
   local id="cilium-policy-enforcement" title="Cilium network-policy enforcement"
 
   # Is cilium deployed? Resolve spec.bootstrap through the SAME parser the apply
@@ -325,6 +334,17 @@ audit::check_cilium() {
   local spec_form="" resolved=""
   if spec_form="$(addons::_form_problem "${spec_file}" .spec.bootstrap)"; then
     audit::_read_problem_emit "${id}" "${title}" "${spec_file}" "${spec_form}"
+    return 0
+  fi
+  # The read of .kind in audit::run_domain failed or ended early (kind_read
+  # 0): the kind gives the default entries of the driver and its values
+  # file (values.kubeone.yaml sets policyAuditMode: true), so the check is
+  # unknown. It comes after the check of the form of the spec file, so a
+  # form that yq cannot read is named first.
+  if [[ "${kind_read}" != 1 ]]; then
+    audit::_emit "${id}" "${title}" high unknown \
+      "Could not read the effective Cilium values: the read of .kind in ${spec_file} failed or ended early, so the default entries and the values file of the driver and the enforcement state cannot be proven." \
+      "Make sure that yq can read ${spec_file}, then re-run 'lo audit'."
     return 0
   fi
   if ! resolved="$(bootstrap::_resolve_entries "${spec_file}" "${kind}" 2>/dev/null)"; then

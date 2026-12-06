@@ -1093,7 +1093,15 @@ doctor::_kms_check() {
   # command that shows them.
   local ids="[]" provider="" stream=""
   if (( enabled )); then
-    provider=$(yq -r '.spec.provider.name // ""' "${spec}" 2>/dev/null) || provider=""
+    # A read of the provider that fails or ends early (addons::_read_end) is
+    # not an empty provider: an empty provider drops the values file of the
+    # provider from the render, and a live object that only the provider
+    # values render would get a delete command.
+    if ! provider=$(yq -r "(.spec.provider.name // \"\"), ${_ADDONS_END_EXPR}" "${spec}" 2>/dev/null) \
+       || ! addons::_read_end provider; then
+      doctor::_warn "${not_checked}doctor cannot read spec.provider.name in ${spec#"${PATH_BASE}/"}"
+      return 0
+    fi
     for (( i = 0; i < ${#dirs[@]}; i++ )); do
       if ! declare -F addons::render >/dev/null \
           || bootstrap::_reserved_env_name "${envs[i]}" >/dev/null \

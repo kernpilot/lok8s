@@ -243,9 +243,15 @@ kubehz::validate_config() {
     http::require_https "${LOK8S_KUBEHZ_API_URL}" "spec.kubehz.apiUrl" || return 1
   fi
 
-  # Per-kind hosting constraints
-  local kind
-  kind=$(domain::spec_driver "${LOK8S_SPEC_FILE}") || kind=""
+  # Per-kind hosting constraints. A read of the kind that fails or ends
+  # early (domain::spec_driver rc 3) stops here: an empty kind skips each
+  # check of the pair of kind and hosting below.
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${LOK8S_SPEC_FILE}") || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    error "failed to read the kind of ${LOK8S_SPEC_FILE}"
+    return 1
+  fi
   if [[ "${LOK8S_KUBEHZ_HOSTING}" == "hosted" ]]; then
     case "${kind}" in
       lo)
