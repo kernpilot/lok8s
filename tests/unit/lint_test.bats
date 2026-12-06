@@ -1031,6 +1031,32 @@ _kver_spec() {  # <dir> <kind> [version line]
   } > "${1}/cluster.lok8s.yaml"
 }
 
+# A read of the kind that fails on a spec that parses (domain::spec_driver
+# rc 3) means that the check cannot run: an error, never a pass. No kind
+# (rc 1) means that the check does not apply: a pass. The Go twin reads the
+# spec in memory and has no such read.
+@test "lint: the checks that read the kind fail on a read of the kind that failed, and pass on no kind" {
+  local d="${PATH_CLUSTERS}/kver" check rc
+  _kver_spec "${d}" Lo 'version: v1.31.4'
+  for rc in 3 1; do
+    eval "domain::spec_driver() { return ${rc}; }"
+    for check in kubernetes_version dns_search bootstrap; do
+      if [[ "${check}" == dns_search ]]; then
+        run lint::dns_search "${d}/cluster.lok8s.yaml"
+      else
+        run "lint::${check}" "${d}" "${d}/cluster.lok8s.yaml"
+      fi
+      if [[ "${rc}" == 3 ]]; then
+        [[ "${status}" == 1 && "${output}" == *"cannot read the kind of ${d}/cluster.lok8s.yaml: yq failed or its output ended early. Make sure that yq runs, then run lo lint again."* ]] \
+          || { echo "${check}, spec_driver rc 3: rc ${status}, want 1 and the error; output: ${output}"; return 1; }
+      else
+        [[ "${status}" == 0 && -z "${output}" ]] \
+          || { echo "${check}, spec_driver rc 1: rc ${status}, want 0 and no output; output: ${output}"; return 1; }
+      fi
+    done
+  done
+}
+
 @test "lint::kubernetes_version reports a Lo version that is not an image tag" {
   local d="${PATH_CLUSTERS}/kver"
   _kver_spec "${d}" Lo 'version: kindest/node:v1.31.4'
