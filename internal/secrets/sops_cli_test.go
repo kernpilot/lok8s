@@ -69,10 +69,7 @@ func runSops(t *testing.T, bin, dir, identity string, args ...string) []byte {
 func crossToolFixture(t *testing.T) (string, *age.X25519Identity, string) {
 	t.Helper()
 	dir := t.TempDir()
-	id, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := newAgeIdentity(t)
 	cfg := filepath.Join(dir, ".sops.yaml")
 	write(t, cfg, "creation_rules:\n  - path_regex: 'Secret\\..*'\n    age: '"+id.Recipient().String()+"'\n")
 	return dir, id, cfg
