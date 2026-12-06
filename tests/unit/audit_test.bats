@@ -13,6 +13,9 @@ setup() {
   :args()  { shift; }; export -f :args
 
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
+  # The cilium check reads the value stack of libs/addons, which
+  # libs/bootstrap imports in a real run.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   # audit delegates spec.bootstrap resolution to the shared bootstrap parser
   # (same functions the apply path uses) — the `lo` entrypoint loads it first.
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
@@ -211,6 +214,402 @@ spec:
 YAML
   audit::run_domain badinline
   assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+}
+
+# The valueFiles and the values: map of the cilium chart.yaml go under the
+# own files, in the stack that the render uses (addons::_value_stack). The
+# Go twins are in internal/audit/checks_test.go.
+_chart_cilium_spec() {
+  _spec chart-cilium <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: c }
+spec:
+  kubernetes: { version: "v1.35.5" }
+  bootstrap: [ cilium ]
+YAML
+}
+
+@test "cilium: values.kubeone.yaml and the values: map of chart.yaml beat its listed file" {
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'policyAuditMode: true\npolicyEnforcementMode: never\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"
+  printf 'name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\nvalues:\n  policyEnforcementMode: always\n' \
+    > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: always)."
+}
+
+# A read of the values: map of the cilium chart.yaml that ends early (rc 0,
+# the output cut before the end line) is unknown, never a layer with fewer
+# values (here the cut drops policyEnforcementMode: never, and the check
+# would pass). The Go twin reads chart.yaml in one parse and has no such
+# read.
+@test "cilium: a read of the values: map of chart.yaml that ends early is unknown" {
+  local log="${BATS_TEST_TMPDIR}/yq-values.log"
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'name: cilium\nvalues:\n  a: 1\n  policyEnforcementMode: never\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  # The stub drops the last line of each read of the values: map.
+  : > "${log}"
+  yq() {
+    local out
+    if [[ "${1-}" =~ ^\(?\.values\)?(,\ |$) ]]; then
+      printf '%s\n' "${1}" >> "${log}"
+      out="$(command yq "$@")" || return 1
+      [[ "${out}" != *$'\n'* ]] || printf '%s\n' "${out%$'\n'*}"
+      return 0
+    fi
+    command yq "$@"
+  }
+  audit::run_domain chart-cilium
+  unset -f yq
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  [[ "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]]
+  [[ "$(wc -l < "${log}")" == 1 ]] || { echo "the stub ran $(wc -l < "${log}") times"; return 1; }
+}
+
+@test "cilium: with no own value file, the listed file of chart.yaml is the stack" {
+  mkdir -p "${PATH_LOK8S}/addons/cilium"
+  printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"
+  printf 'name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+}
+
+@test "cilium: a value that only the listed file of chart.yaml sets survives the own files" {
+  # The Go twin is TestCheckCiliumChartListedValueSurvivesTheOwnFiles.
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'policyEnforcementMode: never\n' > "${PATH_LOK8S}/addons/cilium-base.yaml"
+  printf 'name: cilium\nvalueFiles:\n  - ../cilium-base.yaml\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Cilium policyEnforcementMode: never — NetworkPolicy enforcement is disabled cluster-wide."
+}
+
+# _branch_case <inline 0|1> <status> <detail-prefix> [name=content...]: a
+# cilium chart addon whose chart.yaml lists listed.yaml, with the files next
+# to it (content goes through printf %b), audited with a spec whose cilium
+# entry has inline values when inline is 1. Checks the status and the start
+# of the detail.
+_branch_case() {
+  local dir="${PATH_LOK8S}/addons/cilium" kv
+  rm -rf "${dir}"
+  mkdir -p "${dir}"
+  printf 'name: cilium\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
+  if (( ${1} )); then
+    _spec chart-cilium <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: c }
+spec:
+  kubernetes: { version: "v1.35.5" }
+  bootstrap:
+    - cilium:
+        values:
+          other: 1
+YAML
+  else
+    _chart_cilium_spec
+  fi
+  local status="${2}" detail="${3}"
+  shift 3
+  for kv in "$@"; do
+    printf '%b' "${kv#*=}" > "${dir}/${kv%%=*}"
+  done
+  audit::run_domain chart-cilium
+  [[ "$(_status_of cilium-policy-enforcement)" == "${status}" && "$(_detail_of cilium-policy-enforcement)" == "${detail}"* ]] \
+    || { echo "files: $*"; echo "got: $(_status_of cilium-policy-enforcement) $(_detail_of cilium-policy-enforcement)"; return 1; }
+}
+
+@test "cilium: the audit follows the branch of the render" {
+  # The Go twin is TestCheckCiliumFollowsTheBranchOfTheRender. A listed
+  # file with more than one document is a form that the allow-list refuses
+  # on both branches (in place, Helm reads the first document only;
+  # stacked, the render refuses it): unknown, with the file named. When lo
+  # stacks, the render refuses a folder that holds a name of its copy.
+  local two='policyAuditMode: true\n---\npolicyAuditMode: false\n' off='policyAuditMode: false\n'
+  local pass="Cilium enforces NetworkPolicies (policyAuditMode: false" unknown="Could not parse/merge"
+  local docs="Could not read the effective Cilium values: ${PATH_LOK8S}/addons/cilium/listed.yaml holds more than one YAML document,"
+  _branch_case 0 unknown "${docs}" "listed.yaml=${two}"
+  _branch_case 0 unknown "${docs}" 'listed.yaml=policyAuditMode: true\n---\nother: 1\n---\npolicyAuditMode: false\n'
+  _branch_case 0 unknown "${docs}" "listed.yaml=${two}" 'values.yaml=other: 1\n'
+  _branch_case 0 unknown "${unknown}" "listed.yaml=${off}" 'values.yaml=other: 1\n' 'values.merged.yaml=other: 2\n'
+  _branch_case 1 unknown "${unknown}" "listed.yaml=${off}" 'values.inline.yaml=other: 2\n'
+  _branch_case 0 pass "${pass}" "listed.yaml=${off}" 'values.yaml=other: 1\n' 'values.inline.yaml=other: 2\n'
+  _branch_case 0 pass "${pass}" "listed.yaml=${off}" 'values.merged.yaml=other: 2\n'
+  # A link of such a name counts, also when its target is gone.
+  _branch_case 0 pass "${pass}" "listed.yaml=${off}" 'values.yaml=other: 1\n'
+  ln -s gone.yaml "${PATH_LOK8S}/addons/cilium/values.merged.yaml"
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+}
+
+# _read_problem_is <file> <cause>: the cilium finding is the unknown for
+# file, which holds cause, with its detail and its remediation.
+_read_problem_is() {
+  local line id t s st d r=""
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Could not read the effective Cilium values: ${1} holds ${2}, which the audit does not model, so the enforcement state cannot be proven."
+  for line in "${_AUDIT_FINDINGS[@]}"; do
+    IFS=$'\t' read -r id t s st d r <<< "${line}"
+    [[ "${id}" != cilium-policy-enforcement ]] || break
+  done
+  assert_equal "${r}" "Remove this form from ${1}, then re-run 'lo audit'."
+}
+
+# A values file of the stack that the allow-list refuses is unknown, with
+# the file named, in place (no own file) and stacked (an own values.yaml).
+# Helm decodes a !!binary value (bmV2ZXI= is never), Helm reads ! false as
+# a string, Helm applies a merge key (<<), Helm reads the plain key on as
+# true, and lo's merge and Helm can keep other entries of a key twice (YAML
+# that lo cannot read, as an explicit key). Each anchor and alias, a second
+# document and a file that does not parse are unknown too. Plain values
+# pass. The cilium entry is a path
+# (./targets/cilium), so the files are named with the ./ of the entry. The
+# Go twin is TestCheckCiliumAFormThatTheAuditDoesNotModelIsUnknown, with the
+# same rows.
+@test "cilium: a form that the audit does not model is unknown, with the file named" {
+  local dir="${PATH_CLUSTERS}/d.dev/./targets/cilium" i
+  local anchor="a YAML anchor or alias" unread="YAML that lo cannot read" docs="more than one YAML document"
+  local tag="a YAML tag" merge="a merge key (<<)" complex="a mapping key that is not a scalar"
+  local plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
+  local root="a document that is not a mapping"
+  local bom="a byte order mark (U+FEFF)" directive="a YAML directive (a line that starts with %)"
+  local nonfinite="a plain .nan or .inf value"
+  # Each row: listed.yaml, values.yaml (empty: no file), the file named, the
+  # form (empty: the check passes).
+  local -a rows=(
+    'policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n' '' listed.yaml "${tag}"
+    'policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n' 'other: 1\n' listed.yaml "${tag}"
+    'policyAuditMode: ! false\n' '' listed.yaml "${tag}"
+    'policyAuditMode: !!bool false\n' '' listed.yaml "${tag}"
+    'policyAuditMode: false\n<<: {policyAuditMode: true}\n' '' listed.yaml "${merge}"
+    'policyAuditMode: false\n<<: {policyAuditMode: true}\n' 'other: 1\n' listed.yaml "${merge}"
+    'policyAuditMode: false\n"<<": {policyAuditMode: true}\n' '' listed.yaml "${merge}"
+    'policyAuditMode: false\n---\n<<: {policyAuditMode: true}\n' 'other: 1\n' listed.yaml "${docs}"
+    'policyAuditMode: false\n!!binary cG9saWN5QXVkaXRNb2Rl: true\n' '' listed.yaml "${tag}"
+    'policyAuditMode: false\n' 'policyEnforcementMode: !!binary bmV2ZXI=\n' values.yaml "${tag}"
+    'policyAuditMode: true\npolicyAuditMode: false\n' '' listed.yaml "${unread}"
+    'policyAuditMode: false\n' 'policyAuditMode: true\npolicyAuditMode: false\n' values.yaml "${unread}"
+    'a: &k policyAuditMode\n*k : true\n' '' listed.yaml "${anchor}"
+    '&k policyAuditMode: false\n' '' listed.yaml "${anchor}"
+    'policyAuditMode: false\n[a]: 1\n' '' listed.yaml "${complex}"
+    '? policyAuditMode\n: true\n' '' listed.yaml "${unread}"
+    'x: &f true\npolicyAuditMode: *f\n' '' listed.yaml "${anchor}"
+    'policyAuditMode: false\n' 'x: &e never\npolicyEnforcementMode: *e\n' values.yaml "${anchor}"
+    'policyAuditMode: &f false\nz: *f\n' '' listed.yaml "${anchor}"
+    '&r {policyAuditMode: false}\n' 'other: 1\n' listed.yaml "${anchor}"
+    'policyAuditMode: false\nx: &x {a: 1}\nw:\n  <<: *x\nz: *x\n' '' listed.yaml "${anchor}"
+    'policyAuditMode: false\nhubble:\n  on: true\n' '' listed.yaml "${plain}"
+    'policyAuditMode: false\n' 'a: [\n' values.yaml "${unread}"
+    '- policyAuditMode\n' '' listed.yaml "${root}"
+    '{\n\xef\xbb\xbfpolicyAuditMode: true\n}\n' '' listed.yaml "${bom}"
+    'policyAuditMode: false\n' '%YAML 1.1\n---\nother: 1\n' values.yaml "${directive}"
+    'policyAuditMode: false\nx: .nan\n' '' listed.yaml "${nonfinite}"
+    'policyAuditMode: false\nx: {a:}\n' '' listed.yaml "${unread}"
+    'policyAuditMode: false\nx: "\\/"\n' '' listed.yaml "${unread}"
+    'policyAuditMode: false\nx: {a: 1}\n"on": quoted\n' '' '' ''
+  )
+  (( ${#rows[@]} % 4 == 0 )) || { echo "${#rows[@]} fields"; return 1; }
+  _spec d.dev <<'YAML'
+kind: Lo
+spec:
+  bootstrap:
+    - ./targets/cilium
+YAML
+  mkdir -p "${dir}"
+  printf 'name: cilium\nvalueFiles:\n  - listed.yaml\n' > "${dir}/chart.yaml"
+  for (( i = 0; i < ${#rows[@]}; i += 4 )); do
+    printf '%b' "${rows[i]}" > "${dir}/listed.yaml"
+    rm -f "${dir}/values.yaml"
+    [[ -z "${rows[i + 1]}" ]] || printf '%b' "${rows[i + 1]}" > "${dir}/values.yaml"
+    audit::run_domain d.dev
+    if [[ -z "${rows[i + 3]}" ]]; then
+      assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
+      assert_equal "$(_detail_of cilium-policy-enforcement)" \
+        "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
+      continue
+    fi
+    _read_problem_is "${dir}/${rows[i + 2]}" "${rows[i + 3]}" || { echo "row $((i / 4))"; return 1; }
+  done
+}
+
+# The audit reads each file that it merges for the cilium entry, before the
+# merge: spec.bootstrap as the spec file writes it, the valueFiles of the
+# entry, and chart.yaml. The render gets the inline values as compact JSON,
+# which keeps no tag and no anchor (yq's JSON gives `! false` as true), so
+# the audit reads spec.bootstrap as YAML and gives unknown for each form
+# that the allow-list refuses, with the spec file named; lo bootstrap
+# refuses such a spec. A key twice and an explicit key count in the whole
+# spec file, outside spec.bootstrap too: they can change the entries that
+# each implementation reads. An anchor, an alias and a merge key count on
+# the path to spec.bootstrap (the root mapping, the value of spec, their
+# keys) and under it; one elsewhere passes. A valueFiles file that the
+# allow-list refuses, or that does not parse, fails the parse of the entry:
+# the audit gives unknown for it, with the file named, not "not in
+# spec.bootstrap". A merge
+# of the valueFiles that fails is unknown too. A plain .nan or .inf in
+# spec.bootstrap, also in another entry, does not hide the cilium entry
+# (JSON has no such number). A form in a spec with no spec.bootstrap is
+# unknown for the per-driver default entry (lo: cilium). The Go twin is
+# TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML, with the same rows.
+@test "cilium: the spec entry, its valueFiles and chart.yaml are read before the merge" {
+  local dom="${PATH_CLUSTERS}/d.dev" i f spec_file
+  local dir="${dom}/targets/cilium"
+  local anchor="a YAML anchor or alias" unread="YAML that lo cannot read" docs="more than one YAML document"
+  local tag="a YAML tag" merge="a merge key (<<)"
+  local plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
+  local bom="a byte order mark (U+FEFF)" nonfinite="a plain .nan or .inf value"
+  spec_file="${dom}/cluster.lok8s.yaml"
+  # Each row: the spec file, vf.yaml (empty: no file), chart.yaml (empty:
+  # name: cilium), the file named (SPEC, VF or CHART), the form (empty: the
+  # check passes).
+  local -a rows=(
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyEnforcementMode: !!binary bmV2ZXI=}}\n' '' '' SPEC "${tag}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: ! false}}\n' '' '' SPEC "${tag}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: &v {policyAuditMode: false}}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {<<: {policyAuditMode: true}, other: 1}}\n' '' '' SPEC "${merge}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: true, policyAuditMode: false}}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {hubble: {on: true}}}\n' '' '' SPEC "${plain}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - x: {values: &v {a: 1}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nx: 1\nx: 2\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nx: &a 1\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' '' ''
+    'kind: Lo\nspec: &s\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nspec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' SPEC "${merge}"
+    'kind: Lo\n? spec\n: {bootstrap: [./targets/cilium]}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nx: !!str y\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' '' ''
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: ! false\n' '' VF "${tag}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: true\npolicyAuditMode: false\n' '' VF "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' '<<: {policyAuditMode: true}\n' '' VF "${merge}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'x: &f true\npolicyAuditMode: *f\n' '' VF "${anchor}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: true\n---\npolicyAuditMode: false\n' '' VF "${docs}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: [\n' '' VF "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' 'name: cilium\nmetadata: &m {a: 1}\n' CHART "${anchor}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' 'name: ! cilium\n' CHART "${tag}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, x: .nan}}\n' '' '' SPEC "${nonfinite}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false,\n\xef\xbb\xbfx: 1}}\n' '' '' SPEC "${bom}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '{name: cilium,\n\xef\xbb\xbfvalueFiles: []}\n' CHART "${bom}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {values: {a: .inf}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${nonfinite}"
+    '\xef\xbb\xbfkind: Lo\nspec: {}\n' '' '' SPEC "${bom}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {?policyAuditMode: true}}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {?valueFiles: [./vf.yaml]}\n' 'policyAuditMode: true\n' '' SPEC "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' '? policyAuditMode\n: true\n' '' VF "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '{name: cilium, ?valueFiles: [x.yaml]}\n' CHART "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {.nan: 1, .nan: 2}}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, a: *n}}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, a: "\\'\''"}}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n' 'x: 1\nz: [1, {"on": 2}]\n' '' '' ''
+  )
+  (( ${#rows[@]} % 5 == 0 )) || { echo "${#rows[@]} fields"; return 1; }
+  mkdir -p "${dir}"
+  printf 'policyAuditMode: false\n' > "${dir}/values.yaml"
+  for (( i = 0; i < ${#rows[@]}; i += 5 )); do
+    printf '%b' "${rows[i]}" | _spec d.dev
+    rm -f "${dom}/vf.yaml"
+    [[ -z "${rows[i + 1]}" ]] || printf '%b' "${rows[i + 1]}" > "${dom}/vf.yaml"
+    printf '%b' "${rows[i + 2]:-name: cilium\n}" > "${dir}/chart.yaml"
+    audit::run_domain d.dev
+    if [[ -z "${rows[i + 4]}" ]]; then
+      assert_equal "$(_status_of cilium-policy-enforcement)" "pass"
+      continue
+    fi
+    f="${rows[i + 3]/#SPEC/${spec_file}}"
+    f="${f/#VF/${dom}/./vf.yaml}"
+    f="${f/#CHART/${dom}/./targets/cilium/chart.yaml}"
+    _read_problem_is "${f}" "${rows[i + 4]}" || { echo "row $((i / 5))"; return 1; }
+  done
+  # A merge of the valueFiles of the cilium entry that fails (a list of
+  # inline values on a map) fails the parse of the entry: unknown, never
+  # "not in spec.bootstrap".
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml], values: [1]}\n' | _spec d.dev
+  printf 'name: cilium\n' > "${dir}/chart.yaml"
+  printf 'policyAuditMode: false\n' > "${dom}/vf.yaml"
+  audit::run_domain d.dev
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in ${spec_file} (lo bootstrap refuses it), so the enforcement state cannot be proven."
+  # A cilium entry that fails the parse before its valueFiles is found all
+  # the same: unknown, never "not in spec.bootstrap".
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./missing.yaml]}\n' | _spec d.dev
+  audit::run_domain d.dev
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" \
+    "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in ${spec_file} (lo bootstrap refuses it), so the enforcement state cannot be proven."
+}
+
+# An entry that the parse refuses before it finds the folder of the entry
+# (a map with more than one key, a value that is not a map, a read of yq
+# that fails) can be the cilium entry: with no other cilium entry, the check
+# is unknown, never "not in spec.bootstrap". With a cilium entry that
+# parses, the audit reads that entry. A failed entry that is not cilium is
+# skipped. The Go twin is TestCheckCiliumMalformedEntry, with the same rows
+# (a read of yq that fails is bash only).
+@test "cilium: an entry that the parse cannot place is unknown" {
+  local dom="${PATH_CLUSTERS}/d.dev" i spec_file
+  local unplaced="Could not read the effective Cilium values: lo cannot parse an entry of spec.bootstrap in %s (lo bootstrap refuses it), so the audit cannot tell whether it is the cilium entry."
+  spec_file="${dom}/cluster.lok8s.yaml"
+  mkdir -p "${PATH_LOK8S}/addons/cilium"
+  printf 'name: cilium\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  printf 'policyAuditMode: true\n' > "${PATH_LOK8S}/addons/cilium/values.yaml"
+  # Each row: the spec file, the status, the detail (empty: not checked;
+  # "not in" for the pass of no cilium entry).
+  local -a rows=(
+    'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {}\n      other: {}\n' unknown "${unplaced}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - cilium: [1]\n' unknown "${unplaced}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - a: {}\n      b: {}\n    - cilium\n' fail ''
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {wait: maybe}\n' pass 'not in'
+  )
+  for (( i = 0; i < ${#rows[@]}; i += 3 )); do
+    printf '%b' "${rows[i]}" | _spec d.dev
+    audit::run_domain d.dev
+    [[ "$(_status_of cilium-policy-enforcement)" == "${rows[i + 1]}" ]] \
+      || { echo "row $((i / 3)): $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+    case "${rows[i + 2]}" in
+      '') ;;
+      'not in') [[ "$(_detail_of cilium-policy-enforcement)" == *"not in spec.bootstrap"* ]] || { echo "row $((i / 3))"; return 1; } ;;
+      *) assert_equal "$(_detail_of cilium-policy-enforcement)" "$(printf "${rows[i + 2]}" "${spec_file}")" ;;
+    esac
+  done
+  # A read of yq in the parse that fails (here the read of the name of a map
+  # entry) leaves the entry without a folder: unknown, not "not in
+  # spec.bootstrap".
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {policyAuditMode: false}}\n' | _spec d.dev
+  yq() {
+    if [[ "$*" == *'keys | .[0]'* ]]; then
+      return 1
+    fi
+    command yq "$@"
+  }
+  audit::run_domain d.dev
+  unset -f yq
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  assert_equal "$(_detail_of cilium-policy-enforcement)" "$(printf "${unplaced}" "${spec_file}")"
+}
+
+@test "cilium: a listed file of chart.yaml that is not there is unknown, never a pass" {
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: false
+YAML
+  printf 'name: cilium\nvalueFiles:\n  - missing.yaml\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
+  _chart_cilium_spec
+  audit::run_domain chart-cilium
+  assert_equal "$(_status_of cilium-policy-enforcement)" "unknown"
+  [[ "$(_detail_of cilium-policy-enforcement)" == "Could not parse/merge"* ]]
 }
 
 @test "cilium not in spec.bootstrap → not-applicable pass" {
@@ -1611,6 +2010,23 @@ YAML
   assert_equal "$(_status_of cluster-spec)" "unknown"
   assert_equal "$(_sev_of cluster-spec)" "high"
   assert_equal "$(_detail_of cluster-spec)" "${spec} holds more than one YAML document. Remove lines 5 to 6 (the '---' at line 5 and everything after it)."
+}
+
+@test "a spec file with a later document that does not parse yields one unknown and no other check" {
+  # The layout check reads lines, not YAML, so it runs before a check parses
+  # the spec: the cilium check does not read the cilium entry of the first
+  # document, and no cilium finding is made. Go twin:
+  # TestRunDomainLaterDocumentThatDoesNotParse.
+  local spec="${PATH_CLUSTERS}/bad/cluster.lok8s.yaml" id t s st d r
+  mkdir -p "${spec%/*}"
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n---\na: [\n' > "${spec}"
+  audit::run_domain bad
+  assert_equal "${#_AUDIT_FINDINGS[@]}" 1
+  assert_equal "$(_status_of cluster-spec)" "unknown"
+  assert_equal "$(_sev_of cluster-spec)" "high"
+  assert_equal "$(_detail_of cluster-spec)" "${spec} holds more than one YAML document. Remove lines 5 to 6 (the '---' at line 5 and everything after it)."
+  IFS=$'\t' read -r id t s st d r <<< "${_AUDIT_FINDINGS[0]}"
+  assert_equal "${r}" "Keep one YAML document in the spec file, then audit again."
 }
 
 @test "a high/critical unknown caps the grade — couldn't-check is not a perfect score" {

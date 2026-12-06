@@ -85,6 +85,28 @@ func TestMergeNodesEmptyOverlayKeepsBase(t *testing.T) {
 	}
 }
 
+// A right scalar replaces the left one with its own style: Helm reads the
+// merged values with YAML 1.1, where the plain `on` of the right side is
+// true, and a quoted "on" left from the left side would be a string. A
+// scalar that the right side does not set keeps its style. The bats twin is
+// "addons::render gives a scalar of a later layer its own style" in
+// tests/unit/bootstrap_test.bats, which wants the same bytes. (lo refuses
+// a values file with an explicit tag before the merge, so no layer has
+// one.)
+func TestMergeNodesGivesAReplacedScalarTheStyleOfTheRightSide(t *testing.T) {
+	t.Parallel()
+	out, err := MergeYAML(
+		"a: \"off\"\nb: on\nc: |\n  yes\nd: 'x'\ne: \"x\"\nkeep: \"on\"\n",
+		"a: on\nb: \"off\"\nc: yes\nd: \"y\"\ne: 'on'\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "a: on\nb: \"off\"\nc: yes\nd: \"y\"\ne: 'on'\nkeep: \"on\"\n"
+	if string(out) != want {
+		t.Errorf("merged = %q, want %q", out, want)
+	}
+}
+
 // mergeCase is one `yq eval-all '. as $item ireduce ({}; . * $item)'` run
 // over the given streams, with the result that the pinned yq (.bin/b.yaml)
 // prints for it. want is compared as YAML data (yq and yaml.v3 format the

@@ -21,6 +21,9 @@ setup() {
   export -f import
   if ! command -v yq &>/dev/null; then skip "yq not available"; fi
 
+  # The valueFiles pre-merge of _parse_entry uses addons::_merge_values. Sourced
+  # before the stub below, which replaces addons::render.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   provider::detect() { echo "hetzner"; }
   addons::render() {
     # Record every call: dir|kind|provider|inline (inline may be multi-line —
@@ -180,6 +183,51 @@ _inline_of() {
   [ "${status}" -eq 0 ]
   local inline; inline=$(_inline_of ccm)
   [ "$(yq -r '.env.HCLOUD_NETWORK_ROUTES_ENABLED.value' <<<"${inline}")" = "true" ]
+}
+
+# The ccm merge is the merge of the render (addons::_merge_values): the plain
+# `on` of a values file of the cluster stays plain over the quoted "false" of
+# the driver, so Helm reads true (YAML 1.1). The yq idiom `. * $item` kept
+# the quotes of the driver, and Helm read the string "on".
+@test "render_addons: the ccm value of the cluster keeps its own style over the value of the driver" {
+  export HROBOT_USER="u" HROBOT_PASSWORD="p"
+  printf 'env:\n  HCLOUD_NETWORK_ROUTES_ENABLED:\n    value: on\n' > "${PATH_CLUSTERS}/test.lok8s.dev/ccm.yaml"
+  local cy; cy=$(_cluster_yaml '    - ccm:
+        valueFiles: [./ccm.yaml]')
+  run kubeone::render_addons "${work_dir}" "${cy}"
+  [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
+  local inline; inline=$(_inline_of ccm)
+  [ "$(yq -r '.env.HCLOUD_NETWORK_ROUTES_ENABLED.value' <<<"${inline}")" = "on" ]
+  [ -z "$(yq -r '.env.HCLOUD_NETWORK_ROUTES_ENABLED.value | style' <<<"${inline}")" ] || { echo "${inline}"; return 1; }
+  [ "$(yq -r '.env.ROBOT_ENABLED.value' <<<"${inline}")" = "true" ]
+}
+
+# A keep-chomped last value (|+) keeps its trailing newlines on each way to
+# the render: the cilium values, the ccm values alone, and the ccm values
+# merged over the inline values of the driver (with Robot credentials).
+# addons::render prints its inline values with printf '%s\n', as the file
+# below does.
+@test "render_addons: a keep-chomped last value keeps its trailing newlines" {
+  local f="${BATS_TEST_TMPDIR}/inline.yaml" addon robot
+  local cy; cy=$(_cluster_yaml '    - cilium:
+        values: {a: 1, extra: "x\n\n"}
+    - ccm:
+        values: {a: 1, extra: "x\n\n"}')
+  for robot in "" u; do
+    rm -f "${BATS_TEST_TMPDIR}/render.calls"
+    if [[ -n "${robot}" ]]; then
+      export HROBOT_USER=u HROBOT_PASSWORD=p
+    else
+      unset HROBOT_USER HROBOT_PASSWORD
+    fi
+    run kubeone::render_addons "${work_dir}" "${cy}"
+    [ "${status}" -eq 0 ] || { echo "robot=${robot}: ${output}"; return 1; }
+    for addon in cilium ccm; do
+      _inline_of "${addon}" > "${f}"
+      printf '\n' >> "${f}"
+      [ "$(yq -o=json '.extra' "${f}")" = '"x\n\n"' ] || { echo "robot=${robot} ${addon}:"; cat -A "${f}"; return 1; }
+    done
+  done
 }
 
 @test "bootstrap::inline_values: a same-named ./targets entry does not shadow the framework addon" {

@@ -985,13 +985,16 @@ func TestPreflightChecksEverySubmoduleWhateverOnlySelects(t *testing.T) {
 // A planning error stops the Preflight before the driver step, also with
 // --allow-unpinned-submodules: the submodules are not checked, nothing
 // renders, and the driver is not made. The error is printed once, as the
-// apply prints it (rc 1, and rc 2 in a dry run).
+// apply prints it (rc 1, and rc 2 in a dry run). A form in spec.bootstrap
+// that lo does not stack (SpecFormError) is such an error: the entry with
+// the anchor parses, so only the check of the forms stops the plan.
 func TestAPlanningErrorStopsThePreflightBeforeTheDriver(t *testing.T) {
 	for _, tc := range []struct {
 		name, entry, line string
 	}{
 		{"a wait that is not a boolean", "other: {wait: maybe}", "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"},
 		{"an addon that is not there", "nosuchaddon", "[error] bootstrap: addon not found: \"nosuchaddon\" (resolved to "},
+		{"a form in spec.bootstrap that lo does not stack", "testcni: {values: &v {a: 1}}", "/cluster.lok8s.yaml holds a YAML anchor or alias, which lo does not stack\n"},
 	} {
 		for _, mode := range []struct {
 			name          string
@@ -1025,19 +1028,34 @@ func TestAPlanningErrorStopsThePreflightBeforeTheDriver(t *testing.T) {
 	}
 }
 
-// The hook of `lo provision` and `lo up` stops on a planning error too.
+// The hook of `lo provision` and `lo up` stops on a planning error too,
+// also on a form in spec.bootstrap that lo does not stack.
 func TestAPlanningErrorStopsTheProvisionPreflight(t *testing.T) {
-	fx := submoduleEngine(t, "KubeOne", "testcni", "other: {wait: maybe}")
-	var errBuf bytes.Buffer
-	preflight, _ := ProvisionHooks(fx.e.Paths, fx.g, &bytes.Buffer{}, &errBuf, Options{AllowUnpinnedSubmodules: true})
-	if err := preflight(t.Context(), "test.lok8s.dev", fx.spec); err == nil || driver.ExitCode(err) != 1 {
-		t.Fatalf("preflight = %v, want the planning error (rc 1)", err)
-	}
-	if want := "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"; errBuf.String() != want {
-		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
-	}
-	if gitCalls(fx.g) != 0 {
-		t.Errorf("git ran: %s", fx.g.log())
+	for _, tc := range []struct {
+		name, entry string
+		want        func(spec string) string
+	}{
+		{"a wait that is not a boolean", "other: {wait: maybe}", func(string) string {
+			return "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"
+		}},
+		{"a form in spec.bootstrap that lo does not stack", "testcni: {values: &v {a: 1}}", func(spec string) string {
+			return "[error] bootstrap: " + spec + " holds a YAML anchor or alias, which lo does not stack\n"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := submoduleEngine(t, "KubeOne", "testcni", tc.entry)
+			var errBuf bytes.Buffer
+			preflight, _ := ProvisionHooks(fx.e.Paths, fx.g, &bytes.Buffer{}, &errBuf, Options{AllowUnpinnedSubmodules: true})
+			if err := preflight(t.Context(), "test.lok8s.dev", fx.spec); err == nil || driver.ExitCode(err) != 1 {
+				t.Fatalf("preflight = %v, want the planning error (rc 1)", err)
+			}
+			if want := tc.want(fx.spec); errBuf.String() != want {
+				t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+			}
+			if gitCalls(fx.g) != 0 {
+				t.Errorf("git ran: %s", fx.g.log())
+			}
+		})
 	}
 }
 

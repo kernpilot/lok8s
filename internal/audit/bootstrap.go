@@ -4,10 +4,11 @@ package audit
 // parsing rules as .lok8s/libs/bootstrap (bootstrap::_resolve_entries /
 // bootstrap::_parse_entry, shared through internal/bootstrapspec), scoped
 // to the fields the audit consumes: the entry's resolved addon DIR and its
-// inline helm-values override. Validation failures behave exactly like the
-// bash caller (`… 2>/dev/null || continue`): the entry is SKIPPED silently
-// (a nil Report) — which means a malformed cilium entry makes the cilium
-// check report "not in spec.bootstrap" (pass), a preserved quirk.
+// inline helm-values override. A validation failure is reported to no one
+// (a nil Report), as the bash caller discards it (`2>/dev/null`).
+// checkCilium skips such an entry when it is not cilium, and reports
+// unknown for a cilium entry and for an entry whose parse failed before it
+// found the folder of the entry (it can be the cilium entry).
 
 import (
 	"gopkg.in/yaml.v3"
@@ -20,6 +21,7 @@ type bootstrapEntry struct {
 	dir           string     // resolved addon directory
 	inline        *yaml.Node // inline helm values (values:/valueFiles:/legacy), nil when none
 	inlineInclude bool       // bash: [[ -n inline && inline != "null" ]]
+	valueFiles    []string   // the resolved valueFiles of the entry
 }
 
 // resolveBootstrapEntries is bootstrapspec.Resolve over the spec file's
@@ -29,7 +31,11 @@ func resolveBootstrapEntries(specFile, kind string) []bootstrapspec.Item {
 }
 
 // parseBootstrapEntry parses one entry for the audit (name/dir/inline).
-// ok=false stands in for the bash `return 1` — the caller skips the entry.
+// ok=false stands in for the bash `return 1`: checkCilium skips such an
+// entry when it is not cilium, and gives unknown for a cilium entry and for
+// an entry with no dir (the parse failed before it found the folder). With
+// ok=false, e holds the dir and the valueFiles that the parse read before
+// the failure (bootstrapspec.Parser.Parse), as the bash out-params do.
 // The full validation set runs even for fields the audit ignores
 // (env/wait/dependsOn/name), because a violation in ANY of them skips the
 // entry in bash too. valueFiles pre-merge (files in list order, inline
@@ -52,10 +58,12 @@ func (a *Auditor) parseBootstrapEntry(domainName string, item bootstrapspec.Item
 		},
 	}
 	spec, ok := parser.Parse(domainName, item)
+	if spec != nil {
+		e.dir, e.valueFiles = spec.Dir, spec.ValueFiles
+	}
 	if !ok {
 		return e, false
 	}
-	e.dir = spec.Dir
 	switch {
 	case spec.Legacy:
 		e.inline = spec.Value

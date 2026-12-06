@@ -134,10 +134,14 @@ func domainInputs(dir string) ([]string, error) {
 // walk finds and each folder and file that its kustomizations reach
 // (inputWalk.root), cleaned first and as the system opens it, the files of
 // the entry folder that lo reads itself (chart.yaml, values.yaml and each
-// values.<name>.yaml of a chart entry), in the same two ways, then the
-// valueFiles of the entry, as the system opens them (entryValueFiles). An
-// entry that lo serves from its temporary copy of the files of the binary
-// (Embedded) is in no checkout: only its valueFiles count.
+// values.<name>.yaml of a chart entry) and the valueFiles that its
+// chart.yaml lists (inputWalk.chartValueFiles), in the same two ways, then
+// the valueFiles of the entry, as the system opens them (entryValueFiles).
+// An entry that lo serves from its temporary copy of the files of the
+// binary (Embedded) is in no checkout: only its valueFiles count. An error
+// is a file that the walk cannot parse, a folder that it cannot list, or a
+// chart.yaml with a form that the readers of the walk can read in other
+// ways (inputWalk.chartForm).
 func entryInputs(entry *Entry) ([]string, error) {
 	w := &inputWalk{key: entry.Key, seen: map[string]bool{}}
 	if !entry.Embedded {
@@ -151,8 +155,14 @@ func entryInputs(entry *Entry) ([]string, error) {
 			}
 		}
 		w.ownFiles(entry.Dir)
+		if err := w.chartValueFiles(entry.Dir); err != nil {
+			return nil, err
+		}
 		if rawOK {
 			w.ownFiles(raw)
+			if err := w.chartValueFiles(raw); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return append(w.paths, entryValueFiles(entry)...), nil
@@ -180,12 +190,16 @@ type inputWalk struct {
 }
 
 // inputError is a file that the walk of the entry key cannot parse: the
-// whole file, or the field field of it.
+// whole file, or the field field of it; or a chart.yaml that holds the form
+// form (inputWalk.chartForm).
 type inputError struct {
-	key, file, field string
+	key, file, field, form string
 }
 
 func (e *inputError) Error() string {
+	if e.form != "" {
+		return fmt.Sprintf("the entry %s reads %s, and it holds %s, so lo cannot list the files that the chart reads", shQuote(submodules.Printable(e.key)), shQuote(submodules.Printable(e.file)), e.form)
+	}
 	if e.field == "" {
 		return fmt.Sprintf("the entry %s reads %s, and lo cannot parse it", shQuote(submodules.Printable(e.key)), shQuote(submodules.Printable(e.file)))
 	}
@@ -194,6 +208,30 @@ func (e *inputError) Error() string {
 
 func (w *inputWalk) fail(file, field string) error {
 	return &inputError{key: w.key, file: file, field: field}
+}
+
+// chartForm returns an error when the file file, a chart.yaml, holds a form
+// that the form check of lo refuses (yqsem.CheckFile; bash: the same check
+// in bootstrap::_in_config_file and bootstrap::_in_chart_values). The
+// readers of the walk can read such a file in other ways (yaml.v3 reads a
+// key <U+FEFF>valueFiles of a flow mapping as valueFiles, and yq does not),
+// and the walk needs one reading of the file to list the files that the
+// chart reads. So the walk stops before it reads the file. The check is for
+// each chart.yaml that the walk reads: the chart.yaml of an entry whose
+// values lo stacks (the render refuses the form too), the chart.yaml of an
+// entry that khelm renders in place (the render does not check its form),
+// and a chart.yaml that a kustomization names in another folder. One error
+// text is true for each of them, so the walk does not decide which of them
+// the file is: the text names the form and says that lo cannot list the
+// files that the chart reads. It returns nil for a file with another name.
+func (w *inputWalk) chartForm(file string) error {
+	if filepath.Base(file) != "chart.yaml" {
+		return nil
+	}
+	if p := yqsem.CheckFile(file); p != "" {
+		return &inputError{key: w.key, file: file, form: p}
+	}
+	return nil
 }
 
 // listError is a folder that the walk of a root folder cannot list (bash:
@@ -326,7 +364,11 @@ func (w *inputWalk) plugin(phys, item, file, field string) error {
 }
 
 // configFile reads the plugin configs of file, which resolve against base.
+// A chart.yaml must pass the form check first (chartForm).
 func (w *inputWalk) configFile(file, base string) error {
+	if err := w.chartForm(file); err != nil {
+		return err
+	}
 	docs, err := yqsem.LoadDocs(file)
 	if err != nil {
 		return w.fail(file, "")
@@ -649,6 +691,61 @@ func (w *inputWalk) ownFiles(dir string) {
 			w.paths = append(w.paths, filepath.Join(dir, name))
 		}
 	}
+}
+
+// chartValueFiles adds the valueFiles that chart.yaml of the entry folder
+// dir lists, as lo opens them when it stacks the values of the chart
+// (addons.ValueStack): a relative path joined to dir as text, an absolute
+// path as it is, then as the system opens that path (physicalRaw). Such a
+// path can leave the entry folder ("../x", an absolute path, or a link
+// before ".."), so the walk of the folder does not cover it. dir is cleaned
+// lexically first, as in ownFiles (entryInputs also passes the folder as
+// the system opens it). A chart.yaml with a form that the form check
+// refuses is an error (chartForm): the readers of the walk can read another
+// list from it. An element that lo does not stack (not a string, empty, or
+// with a control character) adds nothing: the render refuses it. A path
+// that is not on disk adds nothing.
+func (w *inputWalk) chartValueFiles(dir string) error {
+	dir = filepath.Clean(dir)
+	file := filepath.Join(dir, "chart.yaml")
+	if !isFile(file) {
+		return nil
+	}
+	if err := w.chartForm(file); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil || len(docs) != 1 {
+		return nil
+	}
+	vf := yqsem.Deref(yqsem.MapGet(yqsem.Deref(docs[0]), "valueFiles"))
+	if vf == nil || vf.Kind != yaml.SequenceNode {
+		return nil
+	}
+	for _, el := range vf.Content {
+		el = yqsem.Deref(el)
+		if el == nil || el.Kind != yaml.ScalarNode || el.ShortTag() != "!!str" || el.Value == "" || strings.ContainsFunc(el.Value, isControl) {
+			continue
+		}
+		p := el.Value
+		if !filepath.IsAbs(p) {
+			p = dir + string(filepath.Separator) + p
+		}
+		if target, ok := physicalRaw(p); ok {
+			w.paths = append(w.paths, target)
+		}
+	}
+	return nil
+}
+
+// isControl reports a control character: U+0000 to U+001F and U+007F to
+// U+009F (the class that lo refuses in a valueFiles element of chart.yaml).
+func isControl(r rune) bool {
+	return r <= 0x1f || (r >= 0x7f && r <= 0x9f)
 }
 
 // kustomizationRefs are the paths of a kustomization besides its

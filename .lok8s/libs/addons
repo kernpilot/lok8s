@@ -938,10 +938,906 @@ addons::_with_env() {
   "${@}"
 }
 
+# addons::_merge_values <file>...
+# Deep-merges the YAML files left to right (later wins) and prints the
+# result: the yq idiom `. as $item ireduce ({}; . * $item)` (maps merge,
+# lists and scalars replace; the Go twin: addons.MergeNodes), with one
+# change. A scalar that a later file sets gets the style and the tag of
+# that file. yq alone keeps the style of the earlier scalar when it has one
+# and the tags are the same: a quoted "on" under a plain `on` stayed "on",
+# a string for Helm, which reads values with YAML 1.1, where the plain `on`
+# of the later file is true. Before each step, each scalar of the result so
+# far that has a style gets a temporary tag (!!lok8s-kept-<tag>). yq gives
+# a scalar that it replaces the style of the new one when the tags differ,
+# and the tag of the new one; the step then sets the tag of each scalar
+# that kept it back. A custom tag (one without !!) stays as yq handles it.
+addons::_merge_values() {
+  yq eval-all "${_ADDONS_MERGE}" "$@"
+}
+
+# The yq merge of addons::_merge_values.
+_ADDONS_MERGE='. as $item ireduce ({};
+    ((.. | select(kind == "scalar" and style != "" and (tag | test("^!!")))) tag |= "!!lok8s-kept-" + tag)
+    | . * $item
+    | ((.. | select(kind == "scalar" and (tag | test("^!!lok8s-kept-")))) tag |= (tag | sub("^!!lok8s-kept-", ""))))'
+
+# The end line of a read of yq whose output lo uses. The read prints it
+# after its records, once (_ADDONS_END_EXPR: [.] holds each document, also
+# in eval-all), and the caller refuses the output when its last line is not
+# the end line (addons::_read_end): a read that ends early, also with rc 0,
+# is a failed read. A JSON read prints it as a JSON string.
+# The end line holds a nonce: 16 bytes of /dev/urandom in hex, read each
+# time the lib is sourced. A file that a read reads was written before the
+# run, so it cannot hold the nonce of the run: no record of the file (an
+# entry, a scalar, a line of a mapping) is the end line, and a read that
+# ends after such a record fails. The nonce is in the expression text: it
+# holds only hex characters, so it cannot end the string of yq. No child
+# process gets the end line or the expression in its environment: the lib
+# removes the export attribute of both names, also when a caller exported
+# them before or sources the lib with set -a. When the nonce cannot be read,
+# or is not 32 hex characters, the end line is empty and addons::_read_end
+# refuses each read: there is no fixed end line to fall back to.
+_ADDONS_END_LINE=''
+_ADDONS_END_NONCE="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom 2>/dev/null)" || _ADDONS_END_NONCE=''
+_ADDONS_END_NONCE="${_ADDONS_END_NONCE//[[:space:]]/}"
+if [[ "${_ADDONS_END_NONCE}" =~ ^[0-9a-f]{32}$ ]]; then
+  _ADDONS_END_LINE="lo-end-of-read-${_ADDONS_END_NONCE}"
+fi
+unset _ADDONS_END_NONCE
+# shellcheck disable=SC2089 # the quotes are part of the yq expression, not shell quoting
+_ADDONS_END_EXPR="([.] | \"${_ADDONS_END_LINE}\")"
+# shellcheck disable=SC2090 # export -n removes the export attribute, it does not expand the value
+export -n _ADDONS_END_LINE _ADDONS_END_EXPR
+
+# addons::_read_end <var> [json]
+# Returns 0 when the last line of the value of var is the end line
+# (_ADDONS_END_LINE; with json, the end line as a JSON string), and removes
+# that line and the line end before it from var. Returns 1 when it is not
+# (the read ended early), and when the lib has no end line (no nonce). The
+# value is the output of a command substitution, which ends without a line
+# end.
+addons::_read_end() {
+  local -n _re_out="${1}"
+  local _re_end="${_ADDONS_END_LINE}"
+  [[ -n "${_re_end}" ]] || return 1
+  [[ -z "${2:-}" ]] || _re_end="\"${_re_end}\""
+  if [[ "${_re_out}" == "${_re_end}" ]]; then
+    _re_out=''
+    return 0
+  fi
+  [[ "${_re_out}" == *$'\n'"${_re_end}" ]] || return 1
+  _re_out="${_re_out%$'\n'"${_re_end}"}"
+}
+
+# The canonical form of a tree for addons::_reads_back: each scalar becomes
+# the string "<tag> <value>", so JSON can hold each scalar and two scalars of
+# another tag are not the same. First, a plain string value that YAML 1.1
+# reads as a bool (the list of bootstrap::_block_yaml) gets the tag
+# !!lok8s-yaml11-plain. Helm reads the values with YAML 1.1: a plain `on` is
+# true there and a quoted "on" is a string, and yq (YAML 1.2) reads both as
+# the string "on". So a staged file that drops or adds such quotes does not
+# read back (the Go twin: plainBools). A key is not checked (yq's ..): the
+# form check refuses a plain key that YAML 1.1 reads as a bool in each layer.
+_ADDONS_CANON='((.. | select(kind == "scalar" and tag == "!!str" and style == "" and test("^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$"))) tag = "!!lok8s-yaml11-plain")
+  | ((.. | select(kind == "scalar")) |= (tag + " " + tostring))'
+
+# addons::_reads_back <staged_file> <file>...
+# Returns 0 when yq reads the staged file as the same tree as the merge of
+# the files (addons::_merge_values), or 1 (the Go twin: readsBack). The
+# merge runs again, and yq gives the canonical form of the merged tree
+# without a YAML print between; the staged file gets the same canonical
+# form. Both are JSON, and the two texts must be the same: one line each,
+# not empty. Each read ends with the end line (addons::_read_end), so two
+# reads that end early cannot pass as the same text. The check writes no
+# file.
+addons::_reads_back() {
+  local _staged="${1}" _got _want
+  shift
+  _got="$(yq -o=json -I=0 "(${_ADDONS_CANON}), ${_ADDONS_END_EXPR}" "${_staged}" 2>/dev/null)" || return 1
+  _want="$(yq eval-all -o=json -I=0 "((${_ADDONS_MERGE}) | ${_ADDONS_CANON}), ${_ADDONS_END_EXPR}" "$@" 2>/dev/null)" || return 1
+  addons::_read_end _got json || return 1
+  addons::_read_end _want json || return 1
+  [[ -n "${_got}" && "${_got}" != *$'\n'* && "${_got}" == "${_want}" ]]
+}
+
+# addons::_staged_name_in_use <addon_dir> [inline]
+# Prints the first name that addons::render writes into its copy of the
+# addon folder when it stacks and that the folder holds already, and
+# returns 0; returns 1 when the folder holds none (the Go twin:
+# addons.StagedNameInUse). The names are values.merged.yaml, then
+# values.inline.yaml when inline is not empty (the render has inline
+# values). A link counts, also when its target is gone.
+addons::_staged_name_in_use() {
+  local _name
+  local -a _names=(values.merged.yaml)
+  [[ -z "${2:-}" ]] || _names+=(values.inline.yaml)
+  for _name in "${_names[@]}"; do
+    if [[ -e "${1}/${_name}" || -L "${1}/${_name}" ]]; then
+      printf '%s\n' "${_name}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# addons::_own_value_files <addon_dir> <kind> <provider>
+# Sets _ADDONS_OWN to lo's own value files of the addon that exist, in stack
+# order (the Go twin: addons.OwnValueFiles): values.yaml (the base) <
+# values.<kind>.yaml (the driver) < values.<provider>.yaml (the provider).
+# Facts (provider) beat preferences (driver) beat chart defaults (base). An
+# empty kind or provider adds no file: values..yaml is not a layer.
+addons::_own_value_files() {
+  _ADDONS_OWN=()
+  [[ ! -f "${1}/values.yaml" ]] || _ADDONS_OWN+=("${1}/values.yaml")
+  [[ -z "${2}" || ! -f "${1}/values.${2}.yaml" ]] || _ADDONS_OWN+=("${1}/values.${2}.yaml")
+  [[ -z "${3}" || ! -f "${1}/values.${3}.yaml" ]] || _ADDONS_OWN+=("${1}/values.${3}.yaml")
+  return 0
+}
+
+# addons::_form_problem <file> [root]
+# Prints the first form of the YAML file that is not on the allow-list of
+# the values that lo stacks and returns 0, or returns 1 when the file holds
+# none (the Go twin: yqsem.Check, and yqsem.BootstrapProblem for the root
+# .spec.bootstrap). Three readers read a values file: yq (bash), yaml.v3
+# (Go) and the yaml.v2 of Helm. A file may hold only the forms on which the
+# three agree: one document, mappings, sequences and scalars, and keys that
+# are plain or quoted scalars that each reader reads as the same string.
+# The forms, in this order, each with its text:
+#   - a NUL byte, or a file that lo cannot open ("YAML that lo cannot
+#     read");
+#   - the bytes of a byte order mark (U+FEFF) anywhere, or a UTF-16 byte
+#     order mark at the start ("a byte order mark (U+FEFF)"). yaml.v3 and
+#     the yaml.v2 of Helm skip U+FEFF at the start of each line, and the
+#     pinned yq skips it at the start of the file only;
+#   - the bytes of NEL (U+0085), LS (U+2028) or PS (U+2029) anywhere, also
+#     in a quoted scalar ("YAML that lo cannot read"). YAML 1.1 ends a line
+#     there and YAML 1.2 does not;
+#   - a line that starts with % ("a YAML directive (a line that starts
+#     with %)"). A line ends at LF, at CR, or at CR LF;
+#   - two forms of the text ("YAML that lo cannot read";
+#     _ADDONS_QLINE_RE and _ADDONS_TABIND_RE): a line whose first token,
+#     after blanks and the "- " of sequence items, is ? before a blank or
+#     the line end (an explicit key), and a line whose start (spaces, and
+#     the block indicators -, ? and :, each before a blank) holds a tab
+#     (yaml.v3 cannot read a tab in the indentation of a block or after a
+#     block indicator). Both also take such a line in a block scalar or a
+#     flow collection;
+#   - a file that yq cannot read, and each form that the readers read in
+#     other ways or that yaml.v3 cannot read ("YAML that lo cannot read"):
+#     a double-quoted scalar with an escape other than \\, \", \n and \t
+#     (_ADDONS_DQ_ESCAPES; also a backslash at the end of a line), two
+#     scalar keys of the same text in one mapping, in a flow collection a
+#     plain scalar that ends with a colon or that holds a ? (yaml.v3 and
+#     the yaml.v2 of Helm end a plain scalar at a ? in a flow collection
+#     and cannot read the file; the pinned yq reads [a?]), in a flow
+#     mapping a null value or a value that starts directly after the
+#     colon of a plain key (the pinned yq does not read a key and a value
+#     in {a:[b]}, and another count of the query below finds the map;
+#     yaml.v3 cannot read it), an
+#     anchor or alias name with a character other than a letter, a digit, _
+#     or - (yaml.v3 cannot read &a.b, and the pinned yq can), a key whose
+#     colon is more than 1024 characters after its start (yaml.v3 cannot
+#     read it), a key after the explicit key indicator ?, a node of a
+#     flow collection that starts with ? or : (yq reads {?a: b} and [:x] as
+#     plain scalars, and yaml.v3 reads the ? and the : as indicators), a #
+#     in a flow collection, also in a quoted scalar (a quoted # can hide an
+#     explicit key from the check), and a # directly after the end quote of
+#     a quoted scalar or the end of a flow collection (yaml.v3 reads "x"# c
+#     as "x" and a comment, and the pinned yq cannot read it), or after the
+#     header of a literal or folded scalar, also one with a tag (k: |# c);
+#   - an anchor (&a) or an alias (*a) on any node, a key or a value ("a YAML
+#     anchor or alias");
+#   - more than one document, also an empty one (`---` at the end) ("more
+#     than one YAML document");
+#   - an explicit tag on a key or a value, the core tags (!!str) and the
+#     non-specific tag (!) included ("a YAML tag"). yq gives such a node the
+#     tag "!", or the style "tagged", or "<unknown>" when the node has a
+#     quote, block or flow style too. A tag that YAML resolves is not one: a
+#     plain 1 is !!int, a plain << is !!merge;
+#   - a key with the text <<, plain or quoted ("a merge key (<<)");
+#   - a key that is not a scalar, ? [a] or ? {a: 1} ("a mapping key that is
+#     not a scalar");
+#   - a scalar key that is not plain, single-quoted or double-quoted, such
+#     as a literal block ("a mapping key that is not plain or quoted");
+#   - a plain key that YAML 1.1 or YAML 1.2 reads as a number, a bool, a
+#     null or a date ("a plain mapping key that YAML can read as a number, a
+#     bool, a null or a date"). The two patterns are the patterns of
+#     yqsem.PlainKeyPattern and yqsem.PlainNumberPattern; the second one
+#     looks at a key that starts with a digit, a sign or a dot, without its
+#     underscores;
+#   - a plain scalar that YAML reads as .nan or .inf, in any case ("a plain
+#     .nan or .inf value"): Helm converts the values to JSON, which has no
+#     such number;
+#   - a document that is not a mapping and not null ("a document that is
+#     not a mapping").
+# The walk is yq's `...` (each document): it looks at each key and each
+# value, also inside a key, and it does not follow an alias. Of the entries
+# of a mapping whose keys have the same text, it walks the last one only: a
+# key twice is "YAML that lo cannot read", which comes before each other
+# form of the walk. The Go twin walks the last entry of each key text too.
+# The key forms look at each key of each mapping that the walk
+# reaches (yq's `keys`). With root (a yq path such as .spec.bootstrap), the
+# forms of the bytes and the text, a file that yq cannot read, each form of
+# "YAML that lo cannot read", and more than one document count for the
+# whole file: they change the path to root or the nodes under it. An anchor
+# or alias, and a merge key, count on the path to root and under root. The
+# path is each mapping before root on it (the document and .spec for
+# .spec.bootstrap), and the keys of these mappings. One elsewhere (under
+# .spec.kubeone, or in a field of the document) changes no node under root.
+# A merge key on the path comes first, after the forms of the whole file:
+# yq follows it to root, and the Go twin (yqsem.BootstrapProblem) does not.
+# A mapping on the path with an anchor (or an alias of it) is "a YAML anchor
+# or alias", and its merge keys do not count. Each other form counts under
+# root only, and the type of a document does not count. The check reads the
+# file once (it can be a pipe) and writes no file.
+addons::_form_problem() {
+  local _q _out _l _src='' _p _pl _pc _bad=''
+  local _path_maps _path_rest _path_at _anchored='. | ...' _path_merge='[select(false)] | length'
+  local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB='' _ADDONS_EL=0 _ADDONS_EO=0
+  local -a _n=() _pos=() _lines=()
+  if [[ -d "${1}" || ! -r "${1}" ]]; then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
+  # Bytes, not characters, in the checks below: a byte order mark is three
+  # bytes, and the columns of yq become byte offsets in addons::_col_off.
+  local LC_ALL=C
+  # read stops at a NUL byte and returns 0 there; at the end of the file it
+  # returns 1 with the whole file in _src.
+  if IFS= read -r -d '' _src < "${1}"; then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
+  if [[ "${_src}" == *$'\xef\xbb\xbf'* || "${_src}" == $'\xff\xfe'* || "${_src}" == $'\xfe\xff'* ]]; then
+    printf '%s\n' "a byte order mark (U+FEFF)"
+    return 0
+  fi
+  if [[ "${_src}" == *$'\xc2\x85'* || "${_src}" == *$'\xe2\x80\xa8'* || "${_src}" == *$'\xe2\x80\xa9'* ]]; then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
+  _l="${_src//$'\r'/$'\n'}"
+  if [[ "${_l}" == %* || "${_l}" == *$'\n%'* ]]; then
+    printf '%s\n' "a YAML directive (a line that starts with %)"
+    return 0
+  fi
+  _l=$'\n'"${_l}"$'\n'
+  if [[ "${_l}" =~ ${_ADDONS_QLINE_RE} || "${_l}" =~ ${_ADDONS_TABIND_RE} ]]; then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
+  # With root, the mappings on the path to root: the document, then the
+  # value of each key of root but the last one (., .spec for
+  # .spec.bootstrap). ANCHORED is where an anchor or alias counts: the path,
+  # the keys of the path and root, or the whole file. PATH_MERGE counts the
+  # merge keys of the path, in a mapping on it with no anchor. Without root,
+  # it counts no node: a literal 0 gives one result for each document.
+  if [[ -n "${2:-}" ]]; then
+    _path_maps='.' _path_at='' _path_rest="${2#.}"
+    while [[ "${_path_rest}" == *.* ]]; do
+      _path_at+=".${_path_rest%%.*}"
+      _path_maps+=", ${_path_at}"
+      _path_rest="${_path_rest#*.}"
+    done
+    _anchored="(${_path_maps}), ((${_path_maps}) | select(kind == \"map\") | keys[]), (${2} | ...)"
+    _path_merge="[(${_path_maps}) | select(kind == \"map\" and anchor == \"\") | keys[] | select(kind == \"scalar\" and (. | tostring) == \"<<\")] | length"
+  fi
+  # In yq, a pipe binds more tightly than "and" and "or": `key | a and b`
+  # tests b on the node before the pipe. So each test after a pipe in a
+  # condition has its own parentheses. ALL is the whole file, ROOT is root.
+  # `...` and `keys` do not follow a merge key, and `.[]` of a mapping does
+  # (a mapping that merges itself never ends). So the checks take the
+  # children of a flow collection by their parent, and the values of a flow
+  # mapping with to_entries, as the Go twin walks the nodes of the file.
+  _q='([.] | length),
+    ([(ANCHORED) | select(kind == "alias" or anchor != "")] | length),
+    ([ROOT | ... | select(tag == "!" or (style | test("^(double|single|literal|folded|flow)?$") | not))] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and (. | tostring) == "<<")] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind != "scalar")] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and (style | test("^(double|single)?$") | not))] | length),
+    ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and style == "") | (. | tostring)
+      | select(test("^$|^(?i:~|null|y|yes|n|no|true|false|on|off|[-+]?[.](inf|nan))$|^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt[:blank:]]|$)")
+        or (test("^[-+0-9.]") and (sub("_"; "") | test("^[-+]?(0[bB][01]+|0[oO][0-7]+|0[xX][0-9a-fA-F]+|[0-9]+([.][0-9]*)?([eE][-+]?[0-9]+)?|[.][0-9]+([eE][-+]?[0-9]+)?)$"))))] | length),
+    ([ALL | ... | select(kind == "map") | select(([keys[] | select(kind == "scalar") | (. | tostring)] | length)
+      != ([keys[] | select(kind == "scalar") | (. | tostring)] | unique | length))] | length),
+    ([select(kind != "map" and tag != "!!null")] | length),
+    ([ALL | ... | select(parent | ((kind == "map" or kind == "seq") and style == "flow"))
+      | select(kind == "scalar" and style == "" and (. | tostring | test(":$|[?]")))] | length),
+    ([ALL | ... | select(kind == "map" and style == "flow") | to_entries[] | .value | select(kind == "scalar" and tag == "!!null")] | length),
+    ([ALL | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
+    ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](?i:inf|nan)$")))] | length),
+    (PATH_MERGE),
+    (ALL | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "single" or style == "<unknown>"))
+      | "d " + (line | tostring) + " " + (column | tostring)),
+    (ALL | ... | select(kind == "map") | keys[] | "k " + (line | tostring) + " " + (column | tostring)),
+    (ALL | ... | select(parent | ((kind == "map" or kind == "seq") and style == "flow"))
+      | "f " + (line | tostring) + " " + (column | tostring)),
+    (ALL | ... | select(kind == "map" or kind == "seq") | "c " + (line | tostring) + " " + (column | tostring)),
+    (ALL | ... | select(kind == "scalar" and (style == "literal" or style == "folded" or style == "<unknown>"))
+      | "b " + (line | tostring) + " " + (column | tostring))'
+  _q="${_q//ANCHORED/"${_anchored}"}"
+  _q="${_q//PATH_MERGE/"${_path_merge}"}"
+  _q="${_q//ROOT/"${2:-.}"}"
+  _q="${_q//ALL/.}"
+  _q+=", ${_ADDONS_END_EXPR}"
+  # One run of yq over the bytes that the check read: the file can be a
+  # pipe (the inline values), which a second read cannot read again. On a
+  # success, the output is the fourteen counts, then a line for each
+  # position that the checks below read in the source, then the end line
+  # (addons::_read_end). A read that fails or ends early is YAML that lo
+  # cannot read.
+  if ! _out="$(printf '%s' "${_src}" | yq ea "${_q}" - 2>/dev/null)" || ! addons::_read_end _out; then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
+  # Process substitution, not a here-string: a here-string can be a
+  # temporary file, and the check writes no file.
+  while IFS= read -r _l; do
+    if [[ "${_l}" =~ ^[0-9]+$ ]]; then
+      _n+=("${_l}")
+    elif [[ "${_l}" =~ ^[dkfcb]\ [0-9]+\ [0-9]+$ ]]; then
+      _pos+=("${_l}")
+    fi
+  done < <(printf '%s\n' "${_out}")
+  if (( ${#_n[@]} != 14 )); then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
+  if [[ -n "${2:-}" ]]; then
+    _n[8]=0
+  fi
+  if (( _n[7] + _n[9] + _n[10] + _n[11] == 0 && ${#_pos[@]} > 0 )); then
+    # The lines as yq counts them: a line ends at LF, CR, CR LF, NEL, LS
+    # or PS (the Go twin: yqsem.sourceLines).
+    _l="${_src//$'\r\n'/$'\n'}"
+    _l="${_l//$'\r'/$'\n'}"
+    _l="${_l//$'\xc2\x85'/$'\n'}"
+    _l="${_l//$'\xe2\x80\xa8'/$'\n'}"
+    _l="${_l//$'\xe2\x80\xa9'/$'\n'}"
+    mapfile -t _lines < <(printf '%s\n' "${_l}")
+    for _p in "${_pos[@]}"; do
+      _l="${_p%% *}" _p="${_p#* }"
+      _pl="${_p%% *}" _pc="${_p#* }"
+      if addons::_position_problem "${_l}" "${_pl}" "${_pc}"; then
+        _bad=1
+        break
+      fi
+    done
+  fi
+  if (( _n[7] + _n[9] + _n[10] + _n[11] != 0 )) || [[ -n "${_bad}" ]]; then
+    printf '%s\n' "YAML that lo cannot read"
+  elif (( _n[13] != 0 )); then
+    printf '%s\n' "a merge key (<<)"
+  elif (( _n[1] != 0 )); then
+    printf '%s\n' "a YAML anchor or alias"
+  elif (( _n[0] > 1 )); then
+    printf '%s\n' "more than one YAML document"
+  elif (( _n[2] != 0 )); then
+    printf '%s\n' "a YAML tag"
+  elif (( _n[3] != 0 )); then
+    printf '%s\n' "a merge key (<<)"
+  elif (( _n[4] != 0 )); then
+    printf '%s\n' "a mapping key that is not a scalar"
+  elif (( _n[5] != 0 )); then
+    printf '%s\n' "a mapping key that is not plain or quoted"
+  elif (( _n[6] != 0 )); then
+    printf '%s\n' "a plain mapping key that YAML can read as a number, a bool, a null or a date"
+  elif (( _n[12] != 0 )); then
+    printf '%s\n' "a plain .nan or .inf value"
+  elif (( _n[8] != 0 )); then
+    printf '%s\n' "a document that is not a mapping"
+  else
+    return 1
+  fi
+}
+
+# The characters that may follow a backslash in a double-quoted scalar (the
+# Go twin: yqsem.DoubleQuotedEscapes): \\, \", \n and \t, which the three
+# readers decode in the same way.
+_ADDONS_DQ_ESCAPES='\"nt'
+
+# Two forms of the text of a file (the Go twin: yqsem.ExplicitKeyLinePattern
+# and yqsem.TabIndentPattern), each "YAML that lo cannot read". They run on
+# the text with each CR as LF, and with one LF before the first line and
+# one after the last line:
+#   - _ADDONS_QLINE_RE: a line whose first token, after blanks and the "- "
+#     of sequence items, is ? before a blank or the line end: the explicit
+#     key of a block mapping (? a), which the pinned yq reads in other ways
+#     than yaml.v3 and the yaml.v2 of Helm;
+#   - _ADDONS_TABIND_RE: a line whose start (spaces, and the block
+#     indicators -, ? and :, each before a blank) holds a tab, in the
+#     indentation or after an indicator (-\tx, - \tx, ? \tx, :\tx). yaml.v3
+#     and the yaml.v2 of Helm cannot read it in a block, and the pinned yq
+#     reads -\tx as - x. A tab after the first character of a scalar
+#     (- x\ty) is not in the pattern.
+_ADDONS_QLINE_RE=$'\n[ \t]*(-[ \t]+)*[?]([ \t]|\n)'
+_ADDONS_TABIND_RE=$'\n( |[-?:] )*[-?:]?\t'
+
+# addons::_position_problem <kind> <line> <column>
+# Returns 0 when the source at the position that yq gave (a line and a
+# column, both from 1; the column counts characters) holds a form that the
+# readers read in other ways, or 1. It reads the lines in _lines and runs
+# with LC_ALL=C (both from addons::_form_problem). The kinds:
+#   - d: a quoted scalar (its first token, addons::_token_at): a
+#     double-quoted one with an escape that is not in _ADDONS_DQ_ESCAPES
+#     (addons::_dq_bad; the Go twin: yqsem.badEscape), or one whose end
+#     quote a # follows with no blank between (addons::_token_end; the Go
+#     twin: yqsem.tokenEndProblem). yaml.v3 reads "x"# c as "x" and a
+#     comment, and the pinned yq cannot read it;
+#   - c: a flow collection (its first token is [ or {) that holds a #, also
+#     in a quoted scalar, or whose end a # follows with no blank between
+#     (addons::_token_end; the Go twin: yqsem.tokenEndProblem). A quoted #
+#     can hide an explicit key from the check of the kind f;
+#   - k: a key of a mapping after the explicit key indicator ? on its line
+#     (addons::_char_before; the Go twin: yqsem.indicatorProblem), or whose
+#     colon is more than 1024 characters after the start of the key
+#     (addons::_long_key). yaml.v3 and the yaml.v2 of Helm cannot read such
+#     a long key, so Go finds it as a parse error;
+#   - f: a key, a value or an item of a flow collection whose first token
+#     (addons::_token_at) is ? or :, or that follows the indicator ? on its
+#     line or on the lines before it (addons::_char_before; the Go twin:
+#     yqsem.indicatorProblem);
+#   - b: a literal or folded scalar (its first token, addons::_token_at, is
+#     | or >) whose header a # follows with no blank between: the
+#     indicator, at most two indicators of indentation (1 to 9) and
+#     chomping (+ or -), then the # (the Go twin:
+#     yqsem.blockHeaderProblem). yaml.v3 reads `k: |# c` as a header and a
+#     comment, and the pinned yq cannot read it. A yq of another version
+#     can read it, so the check does not rest on the read of yq. yq gives a
+#     block scalar with a tag (k: !!str |) the style <unknown>, as it gives
+#     a quoted scalar with a tag, so addons::_form_problem takes the
+#     scalars of that style too: the check refuses only a | or > at the
+#     position.
+addons::_position_problem() {
+  local _s="${_lines[${2}-1]-}" _t
+  case "${1}" in
+    d|c)
+      addons::_col_off "${_s}" "${3}"
+      addons::_token_at "$(( ${2} - 1 ))" "${_ADDONS_OFF}" || return 1
+      _t="${_lines[_ADDONS_TL]:_ADDONS_TO:1}"
+      case "${1}${_t}" in
+        'd"')
+          if addons::_dq_bad "${_ADDONS_TL}" "${_ADDONS_TO}"; then
+            return 0
+          fi
+          ;;
+        "d'"|'c['|'c{')
+          ;;
+        *)
+          return 1
+          ;;
+      esac
+      addons::_token_end "${_ADDONS_TL}" "${_ADDONS_TO}" || return 0
+      [[ "${_lines[_ADDONS_EL]:_ADDONS_EO:1}" == '#' ]]
+      ;;
+    k)
+      addons::_col_off "${_s}" "${3}"
+      addons::_char_before "$(( ${2} - 1 ))" "${_ADDONS_OFF}"
+      [[ "${_ADDONS_CB}" != '?' ]] || return 0
+      # A line of 1024 bytes or less cannot hold such a key.
+      (( ${#_s} > 1024 )) || return 1
+      addons::_long_key "${2}" "${3}"
+      ;;
+    f)
+      addons::_col_off "${_s}" "${3}"
+      if addons::_token_at "$(( ${2} - 1 ))" "${_ADDONS_OFF}"; then
+        case "${_lines[_ADDONS_TL]:_ADDONS_TO:1}" in
+          '?'|:) return 0 ;;
+        esac
+      fi
+      addons::_char_before "$(( ${2} - 1 ))" "${_ADDONS_OFF}" cross
+      [[ "${_ADDONS_CB}" == '?' ]]
+      ;;
+    b)
+      local _o _k
+      addons::_col_off "${_s}" "${3}"
+      addons::_token_at "$(( ${2} - 1 ))" "${_ADDONS_OFF}" || return 1
+      _s="${_lines[_ADDONS_TL]}"
+      _o="${_ADDONS_TO}"
+      [[ "${_s:_o:1}" == '|' || "${_s:_o:1}" == '>' ]] || return 1
+      _o=$(( _o + 1 )) _k=0
+      while (( _k < 2 )) && [[ "${_s:_o:1}" == [1-9+-] ]]; do
+        _o=$(( _o + 1 )) _k=$(( _k + 1 ))
+      done
+      [[ "${_s:_o:1}" == '#' ]]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# addons::_char_before <line> <offset> [cross]
+# Sets _ADDONS_CB to the last byte before <offset> of the line <line> (from
+# 0) of _lines that is not a blank, or to "" (the Go twin:
+# yqsem.charBefore). With cross, when the line holds only blanks before
+# <offset>, it also looks at the lines before: it removes the comment of
+# each line (from its first # at the line start or after a blank), skips
+# each line that then holds only blanks, and takes the last byte that is
+# not a blank of the line before. So it finds the ? of "{? # c", then the
+# key on the next line. A # after a blank in a quoted scalar also counts as
+# a comment: a ? before it can refuse a file that the readers agree on.
+# Each # in a flow collection refuses the file anyway (the kind c of
+# addons::_position_problem).
+# shellcheck disable=SC2295 # _ws is the blank class $' \t', set here: no text of the file is a pattern
+addons::_char_before() {
+  local _tl="${1}" _s _ws=$' \t'
+  _ADDONS_CB=''
+  _s="${_lines[_tl]-}"
+  _s="${_s:0:${2}}"
+  _s="${_s%"${_s##*[!${_ws}]}"}"
+  if [[ -n "${_s}" ]]; then
+    _ADDONS_CB="${_s: -1}"
+    return 0
+  fi
+  [[ -n "${3:-}" ]] || return 0
+  while (( _tl > 0 )); do
+    _tl=$(( _tl - 1 ))
+    _s="${_lines[_tl]}"
+    if [[ "${_s}" == '#'* ]]; then
+      continue
+    fi
+    _s="${_s%%[${_ws}]#*}"
+    _s="${_s%"${_s##*[!${_ws}]}"}"
+    if [[ -n "${_s}" ]]; then
+      _ADDONS_CB="${_s: -1}"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# addons::_col_off <line> <column>
+# Sets _ADDONS_OFF to the byte offset (from 0) of the character at
+# <column> (from 1) of <line>: yq counts a column in characters, and the
+# checks run with LC_ALL=C, so they count bytes. A byte from 0x80 to 0xBF
+# continues a UTF-8 character.
+addons::_col_off() {
+  local _s="${1}" _c="${2}" _i=0 _k=1
+  if [[ "${_s:0:_c-1}" != *[$'\x80'-$'\xff']* ]]; then
+    _ADDONS_OFF=$(( _c - 1 ))
+    return 0
+  fi
+  while (( _k < _c && _i < ${#_s} )); do
+    _i=$(( _i + 1 ))
+    while (( _i < ${#_s} )) && [[ "${_s:_i:1}" == [$'\x80'-$'\xbf'] ]]; do
+      _i=$(( _i + 1 ))
+    done
+    _k=$(( _k + 1 ))
+  done
+  _ADDONS_OFF=${_i}
+}
+
+# addons::_token_at <line> <offset>
+# Sets _ADDONS_TL and _ADDONS_TO to the line (from 0) and the byte offset
+# of the first token at or after <offset> of the line <line> (from 0) of
+# _lines: it skips blanks, comments, line ends and the properties of a
+# node (a tag such as !x or an anchor such as &a, each up to the next
+# blank), as the scanner does between the start of a node and its value
+# (the Go twin: yqsem.tokenAt). Returns 1 at the end of _lines.
+# shellcheck disable=SC2295 # _ws is the blank class $' \t', set here: no text of the file is a pattern
+addons::_token_at() {
+  local _tl="${1}" _to="${2}" _s _r _ws=$' \t'
+  while (( _tl < ${#_lines[@]} )); do
+    _s="${_lines[_tl]}"
+    if (( _to >= ${#_s} )); then
+      _tl=$(( _tl + 1 )) _to=0
+      continue
+    fi
+    case "${_s:_to:1}" in
+      ' '|$'\t')
+        _to=$(( _to + 1 ))
+        ;;
+      '#')
+        _to=${#_s}
+        ;;
+      '!'|'&')
+        _r="${_s:_to}"
+        _r="${_r%%[${_ws}]*}"
+        _to=$(( _to + ${#_r} ))
+        ;;
+      *)
+        _ADDONS_TL=${_tl} _ADDONS_TO=${_to}
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# addons::_dq_bad <line> <offset>
+# Returns 0 when the double-quoted scalar whose open quote is at <offset>
+# of the line <line> (from 0) of _lines holds a backslash that is not
+# followed by a character of _ADDONS_DQ_ESCAPES (a backslash at the end of
+# a line too), or has no end quote; returns 1 when it ends at its quote
+# (the Go twin: yqsem.badEscape).
+# shellcheck disable=SC2295 # _stop is the fixed pattern '[\\"]', set here: no text of the file is a pattern
+addons::_dq_bad() {
+  local _tl="${1}" _to=$(( ${2} + 1 )) _s _r _p _e _stop='[\\"]'
+  while (( _tl < ${#_lines[@]} )); do
+    _s="${_lines[_tl]}"
+    _r="${_s:_to}"
+    _p="${_r%%${_stop}*}"
+    if (( ${#_p} == ${#_r} )); then
+      _tl=$(( _tl + 1 )) _to=0
+      continue
+    fi
+    _to=$(( _to + ${#_p} ))
+    if [[ "${_s:_to:1}" == '"' ]]; then
+      return 1
+    fi
+    _e="${_s:_to+1:1}"
+    if [[ -z "${_e}" || "${_ADDONS_DQ_ESCAPES}" != *"${_e}"* ]]; then
+      return 0
+    fi
+    _to=$(( _to + 2 ))
+  done
+  return 0
+}
+
+# addons::_quote_end <line> <offset>
+# Sets _ADDONS_OFF to the byte offset after the end quote of the quoted
+# scalar whose open quote (" or ') is at <offset> of <line>, or returns 1
+# when <line> holds no end quote. In double quotes a backslash escapes the
+# next character, and in single quotes '' is one quote.
+# shellcheck disable=SC2295 # _stop is the fixed pattern '[\\"]' or "'", set here: no text of the file is a pattern
+addons::_quote_end() {
+  local _s="${1}" _o=$(( ${2} + 1 )) _q="${1:${2}:1}" _r _p _stop='[\\"]'
+  [[ "${_q}" == '"' ]] || _stop="'"
+  while (( _o < ${#_s} )); do
+    _r="${_s:_o}"
+    _p="${_r%%${_stop}*}"
+    (( ${#_p} < ${#_r} )) || return 1
+    _o=$(( _o + ${#_p} ))
+    if [[ "${_q}" == '"' && "${_s:_o:1}" == "\\" ]] || [[ "${_q}" == "'" && "${_s:_o+1:1}" == "'" ]]; then
+      _o=$(( _o + 2 ))
+    else
+      _ADDONS_OFF=$(( _o + 1 ))
+      return 0
+    fi
+  done
+  return 1
+}
+
+# addons::_token_end <line> <offset>
+# The token at <offset> of the line <line> (from 0) of _lines is a quoted
+# scalar (" or ') or a flow collection ([ or {). Sets _ADDONS_EL and
+# _ADDONS_EO to the line and the byte offset after its end, and returns 0.
+# Returns 1 when the token has no end, or when a flow collection holds a #,
+# also in a quoted scalar (the Go twin: yqsem.tokenEnd). In a flow
+# collection, a quote starts a quoted scalar only as the first character of
+# a node: after [, {, a comma, : or ?, with blanks and line ends between. A
+# bracket in a quoted scalar does not count. In double quotes a backslash
+# escapes the next character, and in single quotes '' is one quote.
+# shellcheck disable=SC2295 # _stop is the fixed pattern "[#']" or '[#\\"]', set here: no text of the file is a pattern
+addons::_token_end() {
+  local _tl="${1}" _to="${2}" _s _r _j _c _q='' _p='' _d=0 _stop=''
+  while (( _tl < ${#_lines[@]} )); do
+    _s="${_lines[_tl]}"
+    while (( _to < ${#_s} )); do
+      if [[ -n "${_q}" ]]; then
+        # In a quoted scalar, jump to the next character that counts: a #,
+        # the quote, or a backslash in double quotes.
+        _r="${_s:_to}"
+        _j="${_r%%${_stop}*}"
+        _to=$(( _to + ${#_j} ))
+        (( _to < ${#_s} )) || break
+      fi
+      _c="${_s:_to:1}"
+      _to=$(( _to + 1 ))
+      if [[ -n "${_q}" ]]; then
+        if [[ "${_c}" == '#' ]]; then
+          (( _d == 0 )) || return 1
+        elif [[ "${_c}" == "\\" ]]; then
+          _to=$(( _to + 1 ))
+        elif [[ "${_q}" == "'" && "${_s:_to:1}" == "'" ]]; then
+          _to=$(( _to + 1 ))
+        else
+          _q='' _p="${_c}"
+          if (( _d == 0 )); then
+            _ADDONS_EL=${_tl} _ADDONS_EO=${_to}
+            return 0
+          fi
+        fi
+        continue
+      fi
+      case "${_c}" in
+        '#')
+          return 1
+          ;;
+        '['|'{')
+          _d=$(( _d + 1 ))
+          ;;
+        ']'|'}')
+          _d=$(( _d - 1 ))
+          if (( _d == 0 )); then
+            _ADDONS_EL=${_tl} _ADDONS_EO=${_to}
+            return 0
+          fi
+          ;;
+        '"'|"'")
+          case "${_p}" in
+            ''|'['|'{'|','|':'|'?')
+              _q="${_c}" _stop="[#${_c}]"
+              [[ "${_c}" == "'" ]] || _stop='[#\\"]'
+              continue
+              ;;
+          esac
+          ;;
+        ' '|$'\t')
+          continue
+          ;;
+      esac
+      _p="${_c}"
+    done
+    _tl=$(( _tl + 1 )) _to=0
+  done
+  return 1
+}
+
+# addons::_long_key <line> <column>
+# Returns 0 when the key of a block mapping at <line> and <column> (from 1,
+# as yq gives them) ends with its colon more than 1024 characters after its
+# start, on the same line, or 1. yaml.v3 and the yaml.v2 of Helm stop the
+# parse at such a key (a simple key may not be longer than 1024 characters
+# up to its colon), and the pinned yq reads it. The key starts at its first
+# property; addons::_token_at finds its scalar. A plain key ends at the
+# first colon before a blank or the end of the line; a quoted key ends at
+# its end quote (addons::_quote_end), then blanks and the colon. A key
+# with no colon on its line (such as an explicit key after ?) is not one.
+# shellcheck disable=SC2295 # _ws is the blank class $' \t', set here: no text of the file is a pattern
+addons::_long_key() {
+  local _tl=$(( ${1} - 1 )) _s _b _t _r _p _seg _cont _ws=$' \t'
+  _s="${_lines[_tl]-}"
+  addons::_col_off "${_s}" "${2}"
+  _b=${_ADDONS_OFF}
+  (( ${#_s} - _b > 1024 )) || return 1
+  addons::_token_at "${_tl}" "${_b}" || return 1
+  (( _ADDONS_TL == _tl )) || return 1
+  _t=${_ADDONS_TO}
+  case "${_s:_t:1}" in
+    '"'|"'")
+      addons::_quote_end "${_s}" "${_t}" || return 1
+      _r="${_s:_ADDONS_OFF}"
+      _p="${_r%%[!${_ws}]*}"
+      _t=$(( _ADDONS_OFF + ${#_p} ))
+      [[ "${_s:_t:1}" == : ]] || return 1
+      ;;
+    *)
+      _r="${_s:_t}"
+      _p="${_r%%:[${_ws}]*}"
+      if (( ${#_p} == ${#_r} )); then
+        [[ "${_r}" == *: ]] || return 1
+        _p="${_r%:}"
+      fi
+      _t=$(( _t + ${#_p} ))
+      ;;
+  esac
+  _seg="${_s:_b:_t-_b}"
+  _cont="${_seg//[!$'\x80'-$'\xbf']/}"
+  (( ${#_seg} - ${#_cont} > 1024 ))
+}
+
+# addons::_value_stack <addon_dir> <values_name> [own_file...]
+# Sets _ADDONS_STACK to the value stack of the chart addon in addon_dir under
+# the inline values of the entry, lowest layer first (the Go twin:
+# addons.ValueStack):
+#   1. the valueFiles that chart.yaml lists, in their order. A relative path
+#      resolves against addon_dir (the folder of chart.yaml, before any
+#      copy), as khelm resolves it when it renders in place. An absolute
+#      path stays as it is;
+#   2. values_name, which stands for the values: map of chart.yaml (khelm
+#      merges values: after the listed files), when chart.yaml has one. This
+#      function writes no file: the caller writes the map (yq '.values'
+#      chart.yaml) to a file in place of values_name, after its checks;
+#   3. the own files (addons::_own_value_files) that chart.yaml does not
+#      list. A file that it lists is merged once, at its listed place. The
+#      check is for the same file (-ef), so another spelling of the path or a
+#      link to the file counts too.
+# With no chart.yaml, the stack is the own files. Prints the error and
+# returns 1 when chart.yaml holds what lo cannot stack: a form that is not
+# on the allow-list (addons::_form_problem, also for the values: map in
+# chart.yaml), a valueFiles that is not a list, an element that is not a
+# string, that holds a control character or that is empty, a URL
+# (<scheme>://; a path with a colon and no :// in it is a plain path), a
+# file that is not there or that is not a regular file, a values: that is
+# not a map. The loop below reads one line for each element, so a line
+# break in a path would make two paths: lo refuses each control character
+# first. A read of the list that fails, or that gives fewer elements than
+# the length of the list, is an error too ("failed to read"). The values files of the stack are not checked here: addons::render
+# checks them after this function.
+addons::_value_stack() {
+  local _dir="${1}" _vals="${2}" _chart="${1}/chart.yaml" _tag _bad _vf _o _l _seen _n _out
+  shift 2
+  local -a _listed=() _items=()
+  _ADDONS_STACK=()
+  if [[ ! -e "${_chart}" ]]; then
+    _ADDONS_STACK=("$@")
+    return 0
+  fi
+  if _bad="$(addons::_form_problem "${_chart}")"; then
+    error "addons::render: ${_chart} holds ${_bad}, which lo does not stack"
+    return 1
+  fi
+  if ! _tag="$(yq -r '.valueFiles | tag' "${_chart}" 2>/dev/null)"; then
+    error "addons::render: failed to read ${_chart}"
+    return 1
+  fi
+  if [[ "${_tag}" != '!!null' ]]; then
+    if [[ "${_tag}" != '!!seq' ]]; then
+      error "addons::render: ${_chart} valueFiles: must be a list of file paths (got ${_tag#!!})"
+      return 1
+    fi
+    _bad="$(yq -r '[.valueFiles[] | tag | select(. != "!!str")] | .[0] // ""' "${_chart}")" \
+      || { error "addons::render: failed to read ${_chart}"; return 1; }
+    if [[ -n "${_bad}" ]]; then
+      error "addons::render: ${_chart} valueFiles: each element must be a file path string (got ${_bad#!!})"
+      return 1
+    fi
+    _n="$(yq '[.valueFiles[] | select(test("[\x00-\x1f\x7f-\x9f]"))] | length' "${_chart}")" \
+      || { error "addons::render: failed to read ${_chart}"; return 1; }
+    if [[ "${_n}" != 0 ]]; then
+      error "addons::render: ${_chart} valueFiles: an element holds a line break or another control character (lo stacks a file path without them)"
+      return 1
+    fi
+    # One read gives the length of the list on its first line, then one line
+    # for each element, then the end line (addons::_read_end). A read that
+    # fails, or that ends before the end line or the last element, is an
+    # error: never a stack with fewer files or a cut path.
+    _out="$(yq -r "(.valueFiles | length), .valueFiles[], ${_ADDONS_END_EXPR}" "${_chart}")" \
+      || { error "addons::render: failed to read ${_chart}"; return 1; }
+    addons::_read_end _out || { error "addons::render: failed to read ${_chart}"; return 1; }
+    mapfile -t _items < <(printf '%s\n' "${_out}")
+    if (( ${#_items[@]} == 0 )) || [[ ! "${_items[0]}" =~ ^(0|[1-9][0-9]*)$ ]] \
+       || (( ${#_items[@]} != _items[0] + 1 )); then
+      error "addons::render: failed to read ${_chart}"
+      return 1
+    fi
+    for _vf in "${_items[@]:1}"; do
+      if [[ -z "${_vf}" ]]; then
+        error "addons::render: ${_chart} valueFiles: empty element, each element must be a file path"
+        return 1
+      fi
+      if [[ "${_vf}" =~ ^[A-Za-z][A-Za-z0-9+.-]*:// ]]; then
+        error "addons::render: ${_chart} valueFiles: not a local file: ${_vf} (lo stacks local files only)"
+        return 1
+      fi
+      [[ "${_vf}" == /* ]] || _vf="${_dir}/${_vf}"
+      if [[ ! -e "${_vf}" ]]; then
+        error "addons::render: ${_chart} valueFiles: file not found: ${_vf}"
+        return 1
+      fi
+      if [[ ! -f "${_vf}" ]]; then
+        error "addons::render: ${_chart} valueFiles: not a regular file: ${_vf}"
+        return 1
+      fi
+      _listed+=("${_vf}")
+    done
+  fi
+  _ADDONS_STACK=("${_listed[@]+"${_listed[@]}"}")
+  _tag="$(yq -r '.values | tag' "${_chart}")" || { error "addons::render: failed to read ${_chart}"; return 1; }
+  case "${_tag}" in
+    '!!null') ;;
+    '!!map') _ADDONS_STACK+=("${_vals}") ;;
+    *)
+      error "addons::render: ${_chart} values: must be a map (got ${_tag#!!})"
+      return 1 ;;
+  esac
+  for _o in "$@"; do
+    _seen=0
+    for _l in "${_listed[@]+"${_listed[@]}"}"; do
+      [[ ! "${_o}" -ef "${_l}" ]] || _seen=1
+    done
+    (( _seen )) || _ADDONS_STACK+=("${_o}")
+  done
+  return 0
+}
+
 # Render a framework addon to stdout via the canonical khelm path — the SINGLE
 # render shared by the bootstrap engine and the KubeOne driver's pre-apply addon
-# staging. Stacks values base < driver(kind) < provider < inline (later wins),
-# rewrites the chart's valueFiles to the merged set, then
+# staging. Stacks values base < driver(kind) < provider < inline (later wins)
+# on top of the chart's own values (addons::_value_stack), rewrites the
+# chart's valueFiles to the merged set, then
 # `kustomize build --enable-alpha-plugins` + envsubst (LOK8S_USER_* placeholders
 # the caller exported, e.g. cilium's k8sServiceHost).
 #
@@ -994,37 +1890,86 @@ addons::render() {
     _home="$(build::_abs_plugin_home "${_home}")"
     build::_no_mint_capable "${_home}" "addons::render" || return 1
   fi
-  local build_dir="${addon_dir}" _cleanup=""
+  local build_dir="${addon_dir}" _cleanup="" _work=""
   if [[ -f "${addon_dir}/chart.yaml" ]]; then
-    # Stack values: base < driver < provider < inline (later wins). Facts
-    # (provider env) beat preferences (driver flavor) beat chart defaults
-    # (base); explicit caller intent (inline) beats all.
-    local -a value_files=()
-    [[ ! -f "${addon_dir}/values.yaml" ]] || value_files+=("${addon_dir}/values.yaml")
-    [[ ! -f "${addon_dir}/values.${kind}.yaml" ]] || value_files+=("${addon_dir}/values.${kind}.yaml")
-    [[ -z "${provider_name}" ]] || [[ ! -f "${addon_dir}/values.${provider_name}.yaml" ]] \
-      || value_files+=("${addon_dir}/values.${provider_name}.yaml")
-    # Copy to a mktemp build dir ONLY when there's overlay stacking to do. A chart
-    # that pins its OWN chart.yaml valueFiles — e.g. a target referencing a
-    # cross-tree base `../../../../.lok8s/addons/<x>/values.yaml` (monitoring,
-    # gatus) — must render IN PLACE: a copy breaks those relative paths (they
-    # resolve from /tmp → /.lok8s, missing). Stacking addons carry no cross-tree refs.
-    # A dry run copies the same way: khelm's dependency builds are refused at
-    # the ChartRenderer gate, so nothing writes into the copy. The copy keeps
-    # symlinks, so every file the staging rewrites (values.inline.yaml,
-    # values.merged.yaml, chart.yaml) is written as a new private file
-    # (addons::_write_staged), never through a link to the addon's file or
-    # a file it shares.
-    if [[ -n "${inline_values}" ]] || (( ${#value_files[@]} > 0 )); then
-      build_dir=$(mktemp -d -p "${_tmp_root}" lok8s-addon-XXXXXXXX) || { error "addons::render: failed to create temp dir for ${addon_dir}"; return 1; }
-      _cleanup="${build_dir}"
+    # lo's own files: base < driver < provider (addons::_own_value_files).
+    # With none of them and no inline values, nothing stacks: khelm renders
+    # chart.yaml in place, with its own valueFiles and values: as they are.
+    local -a _ADDONS_OWN=() _ADDONS_STACK=() value_files=()
+    addons::_own_value_files "${addon_dir}" "${kind}" "${provider_name}"
+    if [[ -n "${inline_values}" ]] || (( ${#_ADDONS_OWN[@]} > 0 )); then
+      # A file in the addon folder with a name that the copy below gets
+      # would be replaced in the copy without a word, so lo stops
+      # (addons::_staged_name_in_use).
+      local _staged_name
+      if _staged_name="$(addons::_staged_name_in_use "${addon_dir}" "${inline_values:+1}")"; then
+        error "addons::render: ${addon_dir} holds ${_staged_name}, and lo writes a file with this name in its copy of the folder. Rename the file"
+        return 1
+      fi
+      # When lo stacks, the chart's own values (its valueFiles, then its
+      # values: map) go under lo's files (addons::_value_stack): the copy
+      # below breaks the relative paths of the valueFiles, and the
+      # chart.yaml of the copy names the merged file only. The empty name
+      # stands for the values: map in the stack.
+      if ! addons::_value_stack "${addon_dir}" "" "${_ADDONS_OWN[@]+"${_ADDONS_OWN[@]}"}"; then
+        return 1
+      fi
+      # A values file of the stack, or the inline values, with a form that
+      # is not on the allow-list (addons::_form_problem), also a file that
+      # yq cannot read, stops the render too (the Go twin: StackFormError,
+      # then inlineFormError). Each check comes before the first mktemp and
+      # the first write, so a refusal writes no file at any time.
+      local _sf _tp
+      for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
+        [[ -n "${_sf}" ]] || continue
+        if _tp="$(addons::_form_problem "${_sf}")"; then
+          error "addons::render: ${_sf} holds ${_tp}, which lo does not stack"
+          return 1
+        fi
+      done
+      if [[ -n "${inline_values}" ]] && _tp="$(addons::_form_problem <(printf '%s\n' "${inline_values}"))"; then
+        error "addons::render: the inline values for ${addon_dir} hold ${_tp}, which lo does not stack"
+        return 1
+      fi
+      # Copy to a mktemp build dir. A dry run copies the same way: khelm's
+      # dependency builds are refused at the ChartRenderer gate, so nothing
+      # writes into the copy. The copy keeps symlinks, so every file the
+      # staging rewrites (values.inline.yaml, values.merged.yaml,
+      # chart.yaml) is written as a new private file (addons::_write_staged),
+      # never through a link to the addon's file or a file it shares.
+      # The copy is the folder addon in one mktemp folder (_work), which
+      # also holds the file of the values: map: one rm -rf removes both,
+      # also when the render stops between the two writes.
+      _work=$(mktemp -d -p "${_tmp_root}" lok8s-addon-XXXXXXXX) \
+        || { error "addons::render: failed to create temp dir for ${addon_dir}"; return 1; }
+      _cleanup="${_work}"
+      build_dir="${_work}/addon"
       # `/.` (not `/*`) so dotfiles (.helmignore, kustomize overlays, …) come too —
       # a glob drops them and a chart referencing a dotfile would fail to render.
-      cp -r "${addon_dir}/." "${build_dir}/" \
-        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${build_dir}"; return 1; }
+      { mkdir -m 700 "${build_dir}" && cp -r "${addon_dir}/." "${build_dir}/"; } \
+        || { error "addons::render: failed to copy ${addon_dir} to temp dir"; rm -rf "${_work}"; return 1; }
+      # The values: map goes to a file outside the copy, so the stack
+      # adds no file to the copy (whose names are the addon's).
+      # The read of the values: map ends with the end line
+      # (addons::_read_end): a read that ends early is an error, never a
+      # layer with fewer values.
+      local _chart_values="" _cv
+      for _sf in "${_ADDONS_STACK[@]+"${_ADDONS_STACK[@]}"}"; do
+        if [[ -z "${_sf}" ]]; then
+          _chart_values="${_work}/chart-values.yaml"
+          if ! _cv="$(yq "(.values), ${_ADDONS_END_EXPR}" "${addon_dir}/chart.yaml")" \
+             || ! addons::_read_end _cv || ! printf '%s\n' "${_cv}" > "${_chart_values}"; then
+            error "addons::render: failed to read ${addon_dir}/chart.yaml"
+            rm -rf "${_work}"
+            return 1
+          fi
+          _sf="${_chart_values}"
+        fi
+        value_files+=("${_sf}")
+      done
       if [[ -n "${inline_values}" ]]; then
         printf '%s\n' "${inline_values}" | addons::_write_staged "${build_dir}/values.inline.yaml" \
-          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${build_dir}"; return 1; }
+          || { error "addons::render: failed to merge values for ${addon_dir}"; rm -rf "${_work}"; return 1; }
         value_files+=("${build_dir}/values.inline.yaml")
       fi
       # yq's output is kept byte for byte: the `x` sentinel stops the command
@@ -1033,15 +1978,27 @@ addons::render() {
       # output is captured before the write because chart.yaml is both the
       # input and the file the write replaces.
       local _staged
-      if ! _staged="$(yq eval-all '. as $item ireduce ({}; . * $item)' "${value_files[@]}" && printf x)" \
+      if ! _staged="$(addons::_merge_values "${value_files[@]}" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/values.merged.yaml"; then
         error "addons::render: failed to merge values for ${addon_dir}"
-        rm -rf "${build_dir}"; return 1
+        rm -rf "${_work}"; return 1
       fi
-      if ! _staged="$(yq '.valueFiles = ["values.merged.yaml"]' "${build_dir}/chart.yaml" && printf x)" \
+      # lo reads the staged file again and compares it with the merged tree
+      # (addons::_reads_back; the Go twin: readsBack). A difference stops
+      # the render, and the copy is removed: khelm must not render values
+      # that lo did not merge.
+      if ! addons::_reads_back "${build_dir}/values.merged.yaml" "${value_files[@]}"; then
+        error "addons::render: the staged values.merged.yaml for ${addon_dir} is not the same as the merged values (lo read it again after the write)"
+        rm -rf "${_work}"; return 1
+      fi
+      [[ -z "${_chart_values}" ]] || rm -f "${_chart_values}"
+      # The values: map is in the merged file now. khelm merges values:
+      # after the value files, so a values: key left in the copy would beat
+      # the inline values.
+      if ! _staged="$(yq '.valueFiles = ["values.merged.yaml"] | del(.values)' "${build_dir}/chart.yaml" && printf x)" \
            || ! printf '%s' "${_staged%x}" | addons::_write_staged "${build_dir}/chart.yaml"; then
         error "addons::render: failed to set valueFiles in chart.yaml for ${addon_dir}"
-        rm -rf "${build_dir}"; return 1
+        rm -rf "${_work}"; return 1
       fi
     fi
   fi

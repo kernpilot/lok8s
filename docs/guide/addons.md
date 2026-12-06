@@ -451,15 +451,172 @@ Later files override earlier ones. Deep-merge semantics: nested keys
 combine instead of replace. Lists do not merge: a list in a later layer
 replaces the whole list of an earlier layer.
 
-1. `values.yaml`: base (shared across all drivers and providers)
-2. `values.${kind}.yaml`: driver (`lo`, `kubeone`, `capi`, `kkp`)
-3. `values.${provider}.yaml`: provider (`hetzner`, `aws`, ...)
-4. Inline overrides from `spec.bootstrap` (per-cluster): `valueFiles:`
+1. The values of `chart.yaml`: the files that it lists in `valueFiles:`
+   (in list order), then its `values:` map. khelm uses this order too.
+2. `values.yaml`: base (shared across all drivers and providers)
+3. `values.${kind}.yaml`: driver (`lo`, `kubeone`, `capi`, `kkp`)
+4. `values.${provider}.yaml`: provider (`hetzner`, `aws`, ...)
+5. Inline overrides from `spec.bootstrap` (per-cluster): `valueFiles:`
    entries first (in list order), then the inline `values:` map on top
+
+lo merges only when the addon has a file of step 2 to 4, or when the
+entry has inline overrides (step 5). Then lo renders a copy of the addon
+folder. The `chart.yaml` of the copy lists only `values.merged.yaml`, the
+result of the merge, and has no `values:` map. Otherwise lo renders the
+addon folder as it is, and khelm reads `chart.yaml` itself.
+
+### The values of chart.yaml
+
+- A relative path in `valueFiles:` resolves against the addon folder, as
+  khelm resolves it. An absolute path stays as it is. A listed file can be
+  outside the project: lo reads the same file that khelm reads.
+- lo merges local files only. A path that starts with a URL scheme
+  (`https://`, `oci://`) is an error. A path with a colon but no `://`,
+  for example `a:b.yaml`, is a plain file path.
+- A listed file that is missing, or that is not a regular file, is an
+  error. A `values:` that is not a map is an error too.
+- A listed path with a line break or another control character is an
+  error.
+- If `chart.yaml` lists a file of step 2 to 4 (for example `values.yaml`),
+  lo merges it once, at its listed place. lo looks for the same file, so
+  `./values.yaml` or a link to `values.yaml` counts too.
+- When lo merges, each file that it merges holds only the YAML forms on
+  which three YAML readers agree: yq (the bash implementation of lo),
+  yaml.v3 (the Go implementation) and the YAML reader of Helm. lo checks
+  `chart.yaml` (its `values:` map too), each values file of the stack (a
+  listed file and the files of step 2 to 4), the inline values, each file
+  of the `valueFiles:` of a `spec.bootstrap` entry, and `spec.bootstrap`
+  of the spec file. These files can hold:
+  - one YAML document;
+  - mappings, sequences and scalars;
+  - mapping keys that are plain, single-quoted or double-quoted scalars,
+    which each reader reads as the same string;
+  - in a double-quoted scalar, the escapes `\\`, `\"`, `\n` and `\t` only.
+    Write each other character as it is, also a character outside ASCII
+    (`é`, not a `\u` escape).
+
+  All other forms are an error (see [the forms that lo does not
+  stack](#the-forms-that-lo-does-not-stack)). lo does all these checks
+  before it makes a temp file or copies the folder, so a refusal writes no
+  file.
+- The `values:` of a `spec.bootstrap` entry come to the render as JSON,
+  which keeps no tag and no anchor. So lo checks `spec.bootstrap` as the
+  spec file writes it, before it renders an entry: `lo bootstrap` stops on
+  a form that is not on the allow-list in any entry. `lo audit` reports
+  unknown for such a form (see [lo audit](./audit.md)).
+- After lo writes `values.merged.yaml` into the copy, it reads the file
+  again and compares it with the merged values. If they are not the same,
+  lo removes the copy, stops with this error and exits with code 1:
+
+  ```text
+  addons::render: the staged values.merged.yaml for <addon folder> is not the same as the merged values (lo read it again after the write)
+  ```
+- A value that a later layer sets gets the style of that layer. Helm
+  reads values with YAML 1.1, where these plain words are
+  bools: `y`, `Y`, `yes`, `Yes`, `YES`, `n`, `N`, `no`, `No`, `NO`, `on`,
+  `On`, `ON`, `off`, `Off`, `OFF`. A plain `on` in `values.lo.yaml` over
+  `"on"` in `values.yaml` is `true` for Helm, as it is in
+  `values.lo.yaml`. Quote such a string in each layer where it must stay
+  a string. lo writes the inline values of `spec.bootstrap` with such a
+  string in double quotes.
+- The copy holds `values.merged.yaml`, and `values.inline.yaml` when the
+  entry has inline overrides. When lo merges, an addon folder that holds a
+  file with one of these names is an error. Rename the file.
+- In the copy, other relative paths that leave the addon folder do not
+  resolve: a `chart: ../x`, a kustomization `resources: [../x]`, the
+  `valueFiles:` of a second chart file. The render then fails because it
+  cannot find the file. Keep such a path inside the addon folder, or make
+  it absolute.
+
+### The forms that lo does not stack
+
+lo names the file and the form, and exits with code 1. The error is one of
+these lines:
+
+```text
+addons::render: <file> holds <form>, which lo does not stack
+addons::render: the inline values for <addon folder> hold <form>, which lo does not stack
+bootstrap: '<entry>' valueFiles: <file> holds <form>, which lo does not stack
+bootstrap: <spec file> holds <form>, which lo does not stack
+```
+
+In the spec file, lo checks the entries of `spec.bootstrap` as the file
+writes them. Some forms count in the whole spec file, also outside
+`spec.bootstrap`, because they can change which entries a reader finds:
+the first three rows of the table, and more than one document. An anchor,
+an alias and a merge key count in `spec.bootstrap` and on the path to it:
+on the root mapping, on the value of `spec`, and on a key of either
+(`spec: *x`, `&k spec:`, a merge key in `spec`). On the path, lo names a
+merge key before an anchor or an alias. One elsewhere, for example under
+`spec.kubeone` or in another field of the root mapping, changes no entry,
+and lo accepts it. Each other form counts under `spec.bootstrap` only.
+
+lo shows the first form that it finds, in the order of this table:
+
+| Form | Examples | Why lo refuses it |
+|------|----------|-------------------|
+| `a byte order mark (U+FEFF)` | the character U+FEFF at the start of the file or in it | The readers remove it, keep it in a key or a value, or stop the parse, each at other places. |
+| `a YAML directive (a line that starts with %)` | `%YAML 1.1`, `%TAG ! tag:x,2000:` | A directive can change how a reader reads the rest of the file. |
+| `YAML that lo cannot read` | `a: [`, a NUL byte, and each form in the list below the table | The file does not parse, or one reader reads it in another way than the other readers, or cannot read it. |
+| `a YAML anchor or alias` | `a: &x 1`, `b: *x`, `&k key: 1`, `*k : 1` | The readers expand an alias, and a merge can remove the anchor that an alias needs. |
+| `more than one YAML document` | `a: 1` then `---`, also with an empty second document or `--- []` | Helm reads the first document only. |
+| `a YAML tag` | `!!str 1`, `!!binary eA==`, `!custom {}`, `! 12`, `!!int 1: a` | Helm decodes a `!!binary` value, and it reads `! 12` as a string where lo reads a number. This includes each tag on a key. |
+| `a merge key (<<)` | `<<: {a: 1}`, `"<<": {a: 1}`, `'<<': {a: 1}` | The readers apply a merge key in different ways, and a quoted one is a merge key for some of them. |
+| `a mapping key that is not a scalar` | `[a]: 1`, `{a: 1}: 1` | Helm and lo read such a key in different ways. |
+| `a mapping key that is not plain or quoted` | a key in a literal block or in a folded block | lo accepts plain, single-quoted and double-quoted keys only. Such a key needs the explicit key `?`, which is YAML that lo cannot read, so lo names that form first. |
+| `a plain mapping key that YAML can read as a number, a bool, a null or a date` | `1:`, `01:`, `0x1:`, `0o1:`, `1_000:`, `.5:`, `1e3:`, `.inf:`, `.nan:`, `yes:`, `no:`, `on:`, `off:`, `y:`, `n:`, `true:`, `~:`, `null:`, an empty key, `2001-12-14:` | YAML 1.1 (Helm) and YAML 1.2 (lo) read such a key as another type than a string, and not always as the same type. Quote the key: `"on":`, `"1":`. |
+| `a plain .nan or .inf value` | `a: .nan`, `a: .inf`, `a: -.Inf`, `a: +.INF`, `a: .Nan` (each case form) | Helm gives the values to the chart as JSON, which has no such number. Quote the value if it is a string. |
+| `a document that is not a mapping` | `- a`, `text` | A values file is a mapping. |
+
+These forms are `YAML that lo cannot read` too:
+
+- the character NEL (U+0085), LS (U+2028) or PS (U+2029) anywhere in the
+  file, also in a quoted scalar or in a comment. YAML 1.1 ends a line
+  there and YAML 1.2 does not;
+- a key twice in one mapping (`a: 1` and `a: 2`, `a:` and `"a":`). The
+  readers can keep a different one of the two;
+- an explicit key: a line whose first token is `?`, also after the `- `
+  of a sequence item (`? a` then `: 1`). In a flow collection, a node
+  that starts with `?` or `:`, or that comes after a `?` (also with a
+  comment between them): `{?a: b}`, `[?a]`, `[:x]`, `{a: :x}`,
+  `{? # c` then `a: b}`;
+- a tab at the start of a line: in the indentation, or after a block
+  indicator `-`, `?` or `:` (`-\tx`, `- \tx`, `? \tx`). A tab after the
+  first character of a value (`- x\ty`) is text;
+- a line `? x`, or a tab at the start of a line, in a block scalar
+  (`|` or `>`) or in a flow collection too. The readers agree on such a
+  line, but lo cannot tell it from the forms above, so it refuses it;
+- an alias with no anchor (`*b`), an anchor name with a dot (`&a.b`);
+- an escape other than `\\`, `\"`, `\n` and `\t` in a double-quoted
+  scalar (`"\/"`, `"\'"`, `"\x41"`);
+- in a flow collection, a plain scalar that ends with a colon (`{a:}`,
+  `[a:]`) or that holds a `?` (`[a?]`, `{a: b?c}`), a null value in a flow
+  mapping (`{a: }`, `{a: ~}`), and a value directly after the colon of a
+  plain key (`{a:[b]}`). yaml.v3 and the yaml.v2 of Helm end a plain
+  scalar at a `?` in a flow collection and cannot read the file;
+- a key of a block mapping whose colon is more than 1024 characters after
+  the start of the key.
+
+A plain key that is only text, such as `a_b:`, `1.2.3:` or
+`10.0.0.0/8:`, is a string for each reader, and lo accepts it. A `?` in a
+plain scalar of a block, such as `a: ?x` or `b: x?`, is text too.
+
+When lo does not merge (the addon has no file of step 2 to 4 and the
+entry has no inline overrides), khelm renders `chart.yaml` in place and
+reads its files itself, and lo does not check them. The check of the
+submodules still checks `chart.yaml` itself (see [the paths that an entry
+reads](./deployment.md#submodules-entry-inputs)). So a values file of
+such a chart can hold forms that lo does not stack, for example anchors,
+aliases and merge keys. Before you add an own values file or inline
+overrides to such an entry, remove these forms from the files of its
+chart: lo then merges the files, and it stops on each such form.
 
 ### Why this order
 
-The four layers are not a strict refinement hierarchy: driver and
+The values of `chart.yaml` come first because khelm renders them when lo
+does not merge. The layers of lo refine them.
+
+The four layers of lo are not a strict refinement hierarchy: driver and
 provider are **orthogonal axes** (the same driver runs on many
 providers, the same provider supports many drivers). When they
 disagree the framework has to pick a winner. The rule:
@@ -549,8 +706,9 @@ spec:
   `cluster.lok8s.yaml`, the same base `./targets/...` entries resolve from).
   Absolute paths pass through unchanged. The files merge in list order **between**
   the provider values and the inline `values:` map, so the full stack is
-  `values.yaml` < `values.${kind}.yaml` < `values.${provider}.yaml` <
-  `valueFiles:` (in order) < `values:`. The inline map stays the most explicit
+  the values of `chart.yaml` < `values.yaml` < `values.${kind}.yaml` <
+  `values.${provider}.yaml` < `valueFiles:` (in order) < `values:`. The
+  inline map stays the most explicit
   signal. Same deep-merge semantics as every other layer (nested maps combine,
   lists replace). It must be a YAML list of path strings. A missing file is a hard
   error (never silently skipped), and like `values:` it is chart-addons-only.

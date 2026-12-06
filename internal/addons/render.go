@@ -73,7 +73,8 @@ func IsProtectedEnv(name string) bool {
 
 // Render renders a framework addon via the canonical khelm path (bash:
 // addons::render). Stacks values base < driver(kind) < provider < inline
-// (later wins), rewrites the chart's valueFiles to the merged set, then
+// (later wins) on top of the chart's own values (ValueStack), rewrites the
+// chart's valueFiles to the merged set, then
 // `kustomize build --enable-alpha-plugins --enable-exec` (internal/render:
 // in-process, or the pinned binary under LO_RENDER=exec) + envsubst
 // (LOK8S_USER_*/LOK8S_SPEC_* placeholders) + the container-env tostring
@@ -230,73 +231,111 @@ func renderAddon(ctx context.Context, paths *config.Paths, runner execx.Runner, 
 // stageBuildDir returns the directory kustomize builds for one addon and
 // the cleanup of anything it staged (bash: the build_dir half of
 // addons::render): the addon directory itself, or a temp copy when values
-// stack (inline values, values[.<kind>|.<provider>].yaml); a dry run keeps
-// the copy in the boundary's TMPDIR.
+// stack (inline values, values[.<kind>|.<provider>].yaml). The copy is the
+// folder addon in a temp folder lok8s-addon-*, which the cleanup removes; a
+// dry run keeps that folder in the boundary's TMPDIR.
 func stageBuildDir(paths *config.Paths, stderr io.Writer, addonDir, kind, providerName, inlineValues string, dry *DryRunBoundary) (buildDir string, cleanup func(), err error) {
 	buildDir, cleanup = addonDir, func() {}
 	if !fsutil.FileExists(filepath.Join(addonDir, "chart.yaml")) {
 		return buildDir, cleanup, nil
 	}
-	// Stack values: base < driver < provider < inline (later wins).
-	// Facts (provider env) beat preferences (driver flavor) beat chart
-	// defaults (base); explicit caller intent (inline) beats all.
-	var valueFiles []string
-	if f := filepath.Join(addonDir, "values.yaml"); fsutil.FileExists(f) {
-		valueFiles = append(valueFiles, f)
+	// lo's own files: base < driver < provider (OwnValueFiles). With none
+	// of them and no inline values, nothing stacks: khelm renders
+	// chart.yaml in place, with its own valueFiles and values: as they are.
+	own := OwnValueFiles(addonDir, kind, providerName)
+	if inlineValues == "" && len(own) == 0 {
+		return buildDir, cleanup, nil
 	}
-	if f := filepath.Join(addonDir, "values."+kind+".yaml"); kind != "" && fsutil.FileExists(f) {
-		valueFiles = append(valueFiles, f)
+	// The copy below gets values.merged.yaml, and values.inline.yaml when
+	// there are inline values. A file of that name in the addon folder
+	// would be replaced in the copy without a word, so lo stops.
+	if name := StagedNameInUse(addonDir, inlineValues != ""); name != "" {
+		ui.ErrorTo(stderr, "addons::render: %s holds %s, and lo writes a file with this name in its copy of the folder. Rename the file", addonDir, name)
+		return "", cleanup, fmt.Errorf("addons render: %s holds %s, a name of the copy", addonDir, name)
 	}
-	if f := filepath.Join(addonDir, "values."+providerName+".yaml"); providerName != "" && fsutil.FileExists(f) {
-		valueFiles = append(valueFiles, f)
+	// When lo stacks, the chart's own values (its valueFiles, then its
+	// values: map) go under lo's files: the copy below breaks the relative
+	// paths of the valueFiles, and the chart.yaml of the copy names the
+	// merged file only. The values: map is merged from memory, so the
+	// stack adds no file to the copy (whose names are the addon's).
+	// chart.yaml, a values file of the stack, or the inline values, with a
+	// form that is not on the allow-list (yqsem.Check: one document,
+	// mappings, sequences, scalars, and keys that are plain or quoted
+	// strings) stops the render too. Each check comes before the first
+	// temp folder and the first write, so a refusal writes nothing.
+	layers, err := ValueStack(addonDir, own)
+	if err == nil {
+		err = StackFormError(layers)
 	}
-	// Copy to a temp build dir when there's overlay stacking to do (a dry
-	// run copies the same way: khelm's dependency builds are refused at the
-	// ChartRenderer gate). The copy keeps symlinks, so every file the
-	// staging rewrites (values.inline.yaml, values.merged.yaml, chart.yaml)
-	// is written as a new private file (writeStagedFile), never through a
-	// link to the addon's file or a file it shares.
-	if inlineValues != "" || len(valueFiles) > 0 {
-		// Copy to a temp build dir when there's overlay stacking to do.
-		// A chart that pins its OWN chart.yaml valueFiles — e.g. a
-		// target referencing a cross-tree base
-		// `../../../../.lok8s/addons/<x>/values.yaml` (monitoring,
-		// gatus) — must render IN PLACE: a copy breaks those relative
-		// paths. Stacking addons carry no cross-tree refs.
-		tmp, err := os.MkdirTemp(dryTempRoot(dry), "lok8s-addon-")
-		if err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to create temp dir for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: temp dir: %w", err)
-		}
-		buildDir = tmp
-		cleanup = func() { _ = os.RemoveAll(tmp) }
-		// Dotfiles too (bash: `cp -r dir/.`) — a glob drops them and a
-		// chart referencing a dotfile would fail to render.
-		if err := copyTree(addonDir, tmp); err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to copy %s to temp dir", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: copy: %w", err)
-		}
-		if inlineValues != "" {
-			inline := filepath.Join(tmp, "values.inline.yaml")
-			if err := writeStagedFile(inline, []byte(inlineValues+"\n")); err != nil {
-				ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
-				return "", cleanup, fmt.Errorf("addons render: write inline values: %w", err)
-			}
-			valueFiles = append(valueFiles, inline)
-		}
-		merged, err := MergeValueFiles(valueFiles...)
-		if err != nil {
+	if err == nil {
+		err = inlineFormError(addonDir, inlineValues)
+	}
+	if err != nil {
+		ui.ErrorTo(stderr, "addons::render: %s", err)
+		return "", cleanup, fmt.Errorf("addons render: %w", err)
+	}
+	// Copy to a temp build dir (a dry run copies the same way: khelm's
+	// dependency builds are refused at the ChartRenderer gate). The copy
+	// keeps symlinks, so every file the staging rewrites
+	// (values.inline.yaml, values.merged.yaml, chart.yaml) is written as a
+	// new private file (writeStagedFile), never through a link to the
+	// addon's file or a file it shares.
+	// The copy is the folder addon (mode 700) in one temp folder
+	// (lok8s-addon-*), as in bash, so kustomize builds the same path on
+	// both sides and its errors quote the same path. The cleanup removes
+	// the temp folder, at the end and on each error path.
+	work, err := stagingTemp(dryTempRoot(dry), "lok8s-addon-")
+	if err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to create temp dir for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: temp dir: %w", err)
+	}
+	cleanup = func() { _ = os.RemoveAll(work) }
+	buildDir = filepath.Join(work, "addon")
+	if err := os.Mkdir(buildDir, 0o700); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to copy %s to temp dir", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: copy: %w", err)
+	}
+	// Dotfiles too (bash: `cp -r dir/.`): a glob drops them, and a
+	// chart that reads a dotfile would fail to render.
+	if err := copyTree(addonDir, buildDir); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to copy %s to temp dir", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: copy: %w", err)
+	}
+	if inlineValues != "" {
+		inline := filepath.Join(buildDir, "values.inline.yaml")
+		if err := stageWrite(inline, []byte(inlineValues+"\n")); err != nil {
 			ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: merge values: %w", err)
+			return "", cleanup, fmt.Errorf("addons render: write inline values: %w", err)
 		}
-		if err := writeStagedFile(filepath.Join(tmp, "values.merged.yaml"), merged); err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: write merged values: %w", err)
-		}
-		if err := setChartValueFiles(filepath.Join(tmp, "chart.yaml")); err != nil {
-			ui.ErrorTo(stderr, "addons::render: failed to set valueFiles in chart.yaml for %s", addonDir)
-			return "", cleanup, fmt.Errorf("addons render: chart.yaml valueFiles: %w", err)
-		}
+		layers = append(layers, ValueLayer{File: inline})
+	}
+	tree, err := mergeLayerNodes(layers)
+	var merged []byte
+	if err == nil {
+		merged, err = marshalNode(tree)
+	}
+	if err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: merge values: %w", err)
+	}
+	mergedFile := filepath.Join(buildDir, "values.merged.yaml")
+	if err := stageWrite(mergedFile, merged); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to merge values for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: write merged values: %w", err)
+	}
+	// lo reads the staged file again and compares it with the merged tree
+	// (readsBack; bash: addons::_reads_back): the same values in YAML 1.2,
+	// and the same plain string values that YAML 1.1 reads as a bool (Helm
+	// reads the values with YAML 1.1). A difference stops the render, and
+	// the cleanup removes the copy: khelm must not render values that lo
+	// did not merge.
+	if !readsBack(mergedFile, tree) {
+		ui.ErrorTo(stderr, "addons::render: the staged values.merged.yaml for %s is not the same as the merged values (lo read it again after the write)", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: %s: the staged values.merged.yaml does not read back", addonDir)
+	}
+	if err := setChartValueFiles(filepath.Join(buildDir, "chart.yaml")); err != nil {
+		ui.ErrorTo(stderr, "addons::render: failed to set valueFiles in chart.yaml for %s", addonDir)
+		return "", cleanup, fmt.Errorf("addons render: chart.yaml valueFiles: %w", err)
 	}
 	return buildDir, cleanup, nil
 }
@@ -313,6 +352,17 @@ func scopeEnv(key, value string) (restore func()) {
 		}
 	}
 }
+
+// stagingTemp makes the temp folder of an addon that stacks values
+// (stageBuildDir). The copy is its subfolder addon, and each file that the
+// staging writes is in that subfolder. A variable, so a test can see that a
+// refusal comes before the copy.
+var stagingTemp = os.MkdirTemp
+
+// stageWrite writes values.inline.yaml and values.merged.yaml of the copy
+// (writeStagedFile). A variable, so a test can write other bytes and see
+// that the read-back stops the render.
+var stageWrite = writeStagedFile
 
 // dryTempRoot is where a dry run keeps its copies: inside the boundary, so
 // an interrupted run leaves nothing behind once the boundary is removed.
@@ -375,10 +425,13 @@ func writeStagedFile(path string, data []byte) error {
 	return f.Close()
 }
 
-// setChartValueFiles rewrites chart.yaml's valueFiles to the merged set
-// (bash: yq '.valueFiles = ["values.merged.yaml"]'). It reads chart.yaml
-// (through a link, when the copy kept one) and writes the result as a new
-// private file (writeStagedFile): the linked original stays as it is.
+// setChartValueFiles rewrites chart.yaml's valueFiles to the merged set and
+// removes its values: map, which the merged set holds already (bash:
+// yq '.valueFiles = ["values.merged.yaml"] | del(.values)'). khelm merges
+// values: after the value files, so a values: key left in the copy would
+// beat the inline values. It reads chart.yaml (through a link, when the copy
+// kept one) and writes the result as a new private file (writeStagedFile):
+// the linked original stays as it is.
 func setChartValueFiles(chartPath string) error {
 	raw, err := os.ReadFile(chartPath)
 	if err != nil {
@@ -406,6 +459,12 @@ func setChartValueFiles(chartPath string) error {
 	if !replaced {
 		doc.Content = append(doc.Content,
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "valueFiles"}, entry)
+	}
+	for i := 0; i+1 < len(doc.Content); i += 2 {
+		if doc.Content[i].Value == "values" {
+			doc.Content = append(doc.Content[:i], doc.Content[i+2:]...)
+			break
+		}
 	}
 	out, err := marshalNode(doc)
 	if err != nil {

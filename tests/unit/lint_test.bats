@@ -27,7 +27,9 @@ setup() {
   source "${_PROJECT_ROOT}/.lok8s/libs/lint"
   # lint::bootstrap delegates entry resolution/parsing to bootstrap::_resolve_entries
   # + bootstrap::_parse_entry (the same functions `lo bootstrap` uses), which the
-  # `lo` entrypoint loads before lint — source them here too.
+  # `lo` entrypoint loads before lint: source them here too. libs/bootstrap
+  # imports ^libs/addons, whose form and read checks its reads need.
+  source "${_PROJECT_ROOT}/.lok8s/libs/addons"
   source "${_PROJECT_ROOT}/.lok8s/libs/bootstrap"
   # lint::secrets calls secrets::* helpers (check_unencrypted / check_flat_shadows),
   # which the `lo` entrypoint loads in production — source them here too.
@@ -127,11 +129,25 @@ teardown() {
   teardown_secrets_home
 }
 
+# The read of the bootstrap entries (bootstrap::_resolve_entries) puts two
+# flags before the query: yq -o=json -I=0 '<query>' <file>. Each yq mock below
+# answers it with this helper first: the number of the entries, 0 (the
+# fixtures have no entry), and no entry line. lint counts a failed read of the
+# entries as an error, so a mock that gives this read an empty answer fails
+# the lint run. The helper returns 1 for any other call.
+_mock_yq_entries_read() {
+  [[ "${1-}" == "-o=json" && "${2-}" == "-I=0" \
+     && "${3-}" == '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' ]] || return 1
+  echo "0"
+}
+export -f _mock_yq_entries_read
+
 # Helper: create a yq mock that dispatches on the query argument.
 # yq is called as: yq -r '<query>' <file>
 # So $1=-r, $2=<query>, $3=<file>
 _mock_yq_valid() {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -246,6 +262,28 @@ YAML
   assert_output --partial "not found"
 }
 
+# The read of the entries fails on a plain .nan value: yq cannot write it as
+# JSON. bootstrap::_resolve_entries prints the error, and lint counts it as
+# one error (the Go twin: the error of bootstrap.ResolveEntries).
+@test "lint::bootstrap counts a failed read of the entries as one error" {
+  local domain_dir="${PATH_CLUSTERS}/nanboot"
+  mkdir -p "${domain_dir}" "${PATH_LOK8S}/addons/cilium"
+
+  cat > "${domain_dir}/cluster.lok8s.yaml" <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: Lo
+metadata:
+  name: nanboot
+spec:
+  bootstrap:
+    - cilium: {values: {a: .nan}}
+YAML
+
+  run lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+  assert_failure 1
+  assert_output --partial "bootstrap: ${domain_dir}/cluster.lok8s.yaml holds YAML that lo cannot read, which lo does not stack"
+}
+
 @test "lint::bootstrap rejects a malformed multi-key entry" {
   local domain_dir="${PATH_CLUSTERS}/malformed"
   mkdir -p "${domain_dir}" "${PATH_LOK8S}/addons/cilium"
@@ -312,6 +350,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -341,6 +380,7 @@ YAML
 
 @test "lint catches missing apiVersion" {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -382,6 +422,7 @@ YAML
   # nothing. An operator scanning a multi-domain `lo lint` sees the OK per
   # domain; the summary error is one line at the very end.
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -412,6 +453,7 @@ YAML
 
 @test "lint catches missing kind" {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -442,6 +484,7 @@ YAML
 
 @test "lint catches missing metadata.name" {
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -498,6 +541,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -524,6 +568,7 @@ YAML
   rm -f "${BATS_TEST_TMPDIR}/clusters/test-domain/targets/platform/kustomization.yaml"
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -562,6 +607,7 @@ resources:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -604,6 +650,7 @@ resources:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -648,6 +695,7 @@ spec:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -771,6 +819,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -832,6 +881,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -893,6 +943,7 @@ metadata:
 YAML
 
   yq() {
+    _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
     case "${query}" in

@@ -1063,6 +1063,279 @@ done
 printf 'base: 1\ndriver: 2\nkeep: |+\n  alpha\n\n\n' > "${WORK}/staged.want"
 parity::state_same "${WORK}/staged.want" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml keeps the trailing newlines of a |+ value" \
   || failures=$((failures + 1))
+# A chart whose chart.yaml lists its own value files (one of them in another
+# folder) and holds a values: map, plus a driver file and inline values. The
+# merge reads the listed files from the source folder in their order, then
+# the values: map, then the own files, then the inline values. The staged
+# chart.yaml lists only values.merged.yaml and has no values: map. The same
+# stub kustomize keeps the staged files.
+mkdir -p "${PROJ}/clusters/stack.dev/targets/stack" "${PROJ}/clusters/stack.dev/targets/shared"
+cat > "${PROJ}/clusters/stack.dev/cluster.lok8s.yaml" <<'YAML'
+kind: Lo
+metadata:
+  name: stackc
+spec:
+  runtime: kind
+  network:
+    name: stacknet
+    cidr: 10.99.20.0/24
+  registries:
+    tls: false
+  bootstrap:
+    - ./targets/stack:
+        values:
+          all: inline
+          inline: 3
+YAML
+printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: stack\nvalueFiles:\n  - ../shared/base.yaml\n  - overlay.yaml\nvalues:\n  all: chart\n  nested:\n    b: chart\n' \
+  > "${PROJ}/clusters/stack.dev/targets/stack/chart.yaml"
+printf 'from: shared\nall: shared\nnested:\n  a: shared\n  b: shared\n' > "${PROJ}/clusters/stack.dev/targets/shared/base.yaml"
+printf 'all: overlay\nnested:\n  a: overlay\n' > "${PROJ}/clusters/stack.dev/targets/stack/overlay.yaml"
+printf 'all: driver\ndriver: 2\n' > "${PROJ}/clusters/stack.dev/targets/stack/values.lo.yaml"
+: > "${PROJ}/.kubeconfig/stackc.yaml"
+stack_pre() { reset_fixtures; rm -rf "${PROJ}/clusters/stack.dev/.registries.json" "${PARITY_STAGED}"; mkdir -p "${PARITY_STAGED}"; }
+PARITY_PRE_EACH=stack_pre PARITY_POST_EACH=kept_post check - bootstrap --domain stack.dev
+for f in chart.yaml values.merged.yaml; do
+  parity::state_same "${WORK}/staged.bash/${f}" "${WORK}/staged.go/${f}" "the staged ${f} of a chart with its own value files" || failures=$((failures + 1))
+done
+printf 'from: shared\nall: inline\nnested:\n  a: overlay\n  b: chart\ndriver: 2\ninline: 3\n' > "${WORK}/stack.want"
+parity::state_same "${WORK}/stack.want" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml stacks the value files and the values: map of chart.yaml under the own files" \
+  || failures=$((failures + 1))
+printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: stack\nvalueFiles:\n  - values.merged.yaml\n' > "${WORK}/stack-chart.want"
+parity::state_same "${WORK}/stack-chart.want" "${WORK}/staged.go/chart.yaml" "the staged chart.yaml lists only values.merged.yaml and has no values: map" \
+  || failures=$((failures + 1))
+# The bytes and the meaning of the staged values, and the refusals of a
+# chart.yaml that lo cannot stack. Each domain has one entry,
+# ./targets/app, a chart; the same stub kustomize keeps the staged files.
+# chart_spec <domain> <cidr octet> [entry body]: the Lo spec of the domain,
+# with the entry body (the YAML under `- ./targets/app:`) when given.
+chart_spec() {
+  local d="${1}" n="${1%.dev}"
+  mkdir -p "${PROJ}/clusters/${d}/targets/app"
+  {
+    printf 'kind: Lo\nmetadata:\n  name: %sc\nspec:\n  runtime: kind\n  network:\n    name: %snet\n    cidr: 10.99.%s.0/24\n' "${n}" "${n}" "${2}"
+    printf '  registries:\n    tls: false\n  bootstrap:\n'
+    if [[ -n "${3:-}" ]]; then printf '    - ./targets/app:\n%s' "${3}"; else printf '    - ./targets/app\n'; fi
+  } > "${PROJ}/clusters/${d}/cluster.lok8s.yaml"
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n' \
+    > "${PROJ}/clusters/${d}/targets/app/chart.yaml"
+  : > "${PROJ}/.kubeconfig/${n}c.yaml"
+}
+chart_pre() { reset_fixtures; rm -rf "${PROJ}/clusters/${CHART_DOMAIN}/.registries.json" "${PARITY_STAGED}"; mkdir -p "${PARITY_STAGED}"; }
+chart_check() { CHART_DOMAIN="${1}" PARITY_PRE_EACH=chart_pre PARITY_POST_EACH=kept_post check - bootstrap --domain "${1}"; }
+# The inline values keep the trailing newlines of a multi-line last value.
+# Without a space before the line breaks, both sides write a literal block
+# and the bytes are the same. With a space, yq writes a literal block and
+# yaml.v3 a double-quoted string: the same value, compared as JSON.
+chart_spec chartnl.dev 30 $'        values:\n          a: 1\n          text: "alpha\\n\\n\\n"\n'
+chart_check chartnl.dev
+parity::state_same "${WORK}/staged.bash/values.merged.yaml" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml of inline values that end in newlines" \
+  || failures=$((failures + 1))
+printf 'a: 1\ntext: |+\n  alpha\n\n\n' > "${WORK}/chartnl.want"
+parity::state_same "${WORK}/chartnl.want" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml keeps the trailing newlines of the inline values" \
+  || failures=$((failures + 1))
+chart_spec chartnl.dev 30 $'        values:\n          a: 1\n          text: "alpha \\n\\n\\n"\n'
+chart_check chartnl.dev
+for side in bash go; do
+  "${ROOT}/.bin/yq" -o=json -I=0 '.' "${WORK}/staged.${side}/values.merged.yaml" > "${WORK}/chartnl.${side}.json" 2>&1
+done
+printf '%s\n' '{"a":1,"text":"alpha \n\n\n"}' > "${WORK}/chartnl.want"
+parity::state_same "${WORK}/chartnl.bash.json" "${WORK}/chartnl.go.json" "the staged inline value with a space before its trailing newlines" \
+  || failures=$((failures + 1))
+parity::state_same "${WORK}/chartnl.want" "${WORK}/chartnl.go.json" "the staged inline value keeps the space and the trailing newlines" \
+  || failures=$((failures + 1))
+# A value that a later layer sets gets the style of that layer: a quoted
+# base under a plain layer (a), a plain base under a quoted layer (b), a
+# literal block under a plain layer (c), a single-quoted base under a
+# double-quoted layer (d), a double-quoted base under a single-quoted layer
+# (e). Helm reads YAML 1.1, where a plain `on` or `yes` is true. (lo
+# refuses an explicit tag in a values file, see chartvals.dev below.)
+chart_spec chartstyle.dev 31
+printf 'a: "off"\nb: on\nc: |\n  yes\nd: '"'"'x'"'"'\ne: "x"\nkeep: "on"\n' > "${PROJ}/clusters/chartstyle.dev/targets/app/values.yaml"
+printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: '"'"'on'"'"'\n' > "${PROJ}/clusters/chartstyle.dev/targets/app/values.lo.yaml"
+chart_check chartstyle.dev
+parity::state_same "${WORK}/staged.bash/values.merged.yaml" "${WORK}/staged.go/values.merged.yaml" "the staged values.merged.yaml of values with other styles in each layer" \
+  || failures=$((failures + 1))
+printf 'a: on\nb: "off"\nc: yes\nd: "y"\ne: '"'"'on'"'"'\nkeep: "on"\n' > "${WORK}/chartstyle.want"
+parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.yaml" "a replaced value of the staged values.merged.yaml has the style of its layer" \
+  || failures=$((failures + 1))
+# A chart.yaml that lo cannot stack: a valueFiles element with a line break,
+# and each form that is not on the allow-list of the values that lo stacks:
+# an anchor and an alias, an explicit tag (on a key, a local tag, the
+# non-specific !, a core tag), a merge key, a plain key that YAML 1.1 reads
+# as a bool, a key that is not a scalar, a second document, a file that
+# does not parse, and YAML that lo cannot read: a key twice, an explicit
+# key, and an anchor name with a dot (only yq reads it; this form comes
+# before an anchor). Both sides refuse it before kustomize with the same streams (the
+# refusal is a line of the step output on stdout, exit 1), and stage
+# nothing.
+chart_spec chartbad.dev 32
+printf 'a: 1\n' > "${PROJ}/clusters/chartbad.dev/targets/app/values.yaml"
+for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break or another control character' \
+  'values:\n  x: &v 1\n  y: *v\n|holds a YAML anchor or alias, which lo does not stack' \
+  'values: &v.x {x: 1}\n|holds YAML that lo cannot read, which lo does not stack' \
+  '!!binary dmFsdWVz: {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values: !custom {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values: ! {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values: !!map {x: 1}\n|holds a YAML tag, which lo does not stack' \
+  'values:\n  <<: {x: 1}\n|holds a merge key (<<), which lo does not stack' \
+  'values:\n  on: 1\n|holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack' \
+  'values: {x: 1}\nvalues: {x: 2}\n|holds YAML that lo cannot read, which lo does not stack' \
+  '? values\n: {x: 1}\n|holds YAML that lo cannot read, which lo does not stack' \
+  '[values]: {x: 1}\n|holds a mapping key that is not a scalar, which lo does not stack' \
+  '---\nkind: Other\n|holds more than one YAML document, which lo does not stack' \
+  'values: [x\n|holds YAML that lo cannot read, which lo does not stack'; do
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n%b' "${bad%%|*}" \
+    > "${PROJ}/clusters/chartbad.dev/targets/app/chart.yaml"
+  chart_check chartbad.dev
+  for side in bash go; do
+    # The step output (stdout) carries the refusal; the run exits 1.
+    side_rc="${side}_rc"
+    if grep -qF "[error] addons::render: PROJ/clusters/chartbad.dev/./targets/app/chart.yaml ${bad#*|}" "${WORK}/${side}.out" \
+       && [[ "${!side_rc}" == 1 ]] && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
+      echo "ok: ${side}: chartbad.dev is refused (${bad#*|}) and stages nothing"
+    else fail "${side}: chartbad.dev not refused with '${bad#*|}' (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
+  done
+done
+# A values file of the stack with a form that lo does not stack: values.yaml
+# holds a !!binary key, and values.lo.yaml the same key text without the
+# tag. Both sides refuse values.yaml before kustomize, with the ./ of the
+# entry in the name, and stage nothing. The refusal must come before the
+# copy of the addon folder: the folder also holds a file that its owner
+# cannot read (mode 000), so a copy fails with another error ("failed to
+# copy"), and an order that copies, writes, checks and then removes the
+# copy fails this case. The stub kustomize keeps the staged files only when
+# a render gets to kustomize, so the check of the staged files alone does
+# not see such an order. As root, the file stays readable and the case
+# does not prove the order: the line below says so.
+# Each side also gets a staging parent folder of its own (TMPDIR) with an
+# old modification time, and the case compares its stamp (chart_stamp)
+# before and after the run: a file that the render makes and removes again
+# changes the stamp, also when the render makes it without mktemp. Both
+# sides must keep the stamp. The bash side makes the temp files of its
+# scheduler with mktemp before the render: a mktemp stub (below) makes each
+# such file in another folder, so that only a write of the render changes
+# the stamp.
+chart_spec chartvals.dev 33
+printf '!!binary eA==: base\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.yaml"
+printf 'eA==: layer\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.lo.yaml"
+chartvals_locked="${PROJ}/clusters/chartvals.dev/targets/app/locked.txt"
+printf 'x\n' > "${chartvals_locked}"
+chmod 000 "${chartvals_locked}"
+[[ ! -r "${chartvals_locked}" ]] \
+  || echo "note: chartvals.dev: ${chartvals_locked#"${PROJ}/"} stays readable (root), so the case does not prove that the refusal comes before the copy"
+# chart_stamp <folder>: the modification time and the ctime of the folder
+# (in nanoseconds, GNU stat), and the inode and the name of each entry (the
+# Go twin: folderStamp in internal/addons).
+chart_stamp() {
+  stat -c '%y|%z' -- "${1}"
+  find "${1}" -mindepth 1 -maxdepth 1 -printf '%i %P\n' | LC_ALL=C sort
+}
+chartvals_tmp="${WORK}/chartvals.tmp"
+chartvals_sched="${WORK}/chartvals.sched"
+# The bash side: its scheduler and its helpers make their own temp files
+# with mktemp before the render. The render makes its folder (lok8s-addon-*,
+# which holds the copy of the addon folder and the file of the chart
+# values) with mktemp, after its form checks. So for the run
+# of each side, the project .bin gets a mktemp that writes each call to a
+# log, then runs the real mktemp. Only the forms of the scheduler and of
+# the helpers make their file in chartvals_sched instead of TMPDIR: a call
+# with no template (mktemp, mktemp -d, mktemp -p "${TMPDIR}"), and a
+# template in TMPDIR with a name of a helper (lok8s-dryrun-, lo-yq.,
+# lo-kver.). Each other call runs as it is: a file with another name in
+# TMPDIR (mktemp -p "${TMPDIR}" probe-XXXXXXXX, also a file that the
+# render makes and removes again) changes the stamp of TMPDIR. The log of
+# the bash side must hold a call (the stub ran) and no call of the render,
+# and the stamp of TMPDIR must stay the same. The form of a call cannot show
+# who made it: the render can call mktemp in a form of the scheduler, which
+# the stub redirects. So BASH_ENV also gives each bash of the run a mktemp
+# function that writes the function stack of the call to a second log, then
+# runs the stub. The stack log of the bash side must hold a call of the
+# scheduler (the function ran in the bash tree) and no call from
+# addons::render, in any form.
+chartvals_real_mktemp="$(type -P mktemp)"
+chartvals_pre() {
+  chart_pre
+  rm -rf -- "${chartvals_tmp}" "${chartvals_sched}"
+  mkdir -p -- "${chartvals_tmp}" "${chartvals_sched}"
+  touch -d @946684800 -- "${chartvals_tmp}"
+  chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.before"
+  : > "${WORK}/chartvals.mktemp"
+  parity::stub "${PROJ}" mktemp <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${WORK}/chartvals.mktemp"
+orig=("\$@") opts=() rest=() dir=""
+while (( \$# )); do
+  case "\$1" in
+    -p) dir="\${2-}"; shift; [[ \$# == 0 ]] || shift ;;
+    -*) opts+=("\$1"); shift ;;
+    *) rest+=("\$1"); shift ;;
+  esac
+done
+if (( \${#rest[@]} == 0 )) && [[ -z "\${dir}" || "\${dir}" == "${chartvals_tmp}" ]]; then
+  args=("\${opts[@]}")
+  [[ -z "\${dir}" ]] || args+=(-p "${chartvals_sched}")
+  TMPDIR="${chartvals_sched}" exec "${chartvals_real_mktemp}" "\${args[@]}"
+fi
+if (( \${#rest[@]} == 1 )) && [[ -z "\${dir}" ]]; then
+  case "\${rest[0]}" in
+    "${chartvals_tmp}"/lok8s-dryrun-*|"${chartvals_tmp}"/lo-yq.*|"${chartvals_tmp}"/lo-kver.*)
+      exec "${chartvals_real_mktemp}" "\${opts[@]}" "${chartvals_sched}/\${rest[0]#"${chartvals_tmp}/"}" ;;
+  esac
+fi
+exec "${chartvals_real_mktemp}" "\${orig[@]}"
+SH
+  : > "${WORK}/chartvals.stack"
+  cat > "${WORK}/chartvals.env" <<SH
+mktemp() {
+  local IFS=' '
+  printf '%s\t%s\n' "\${FUNCNAME[*]:1}" "\$*" >> "${WORK}/chartvals.stack"
+  command mktemp "\$@"
+}
+SH
+  chartvals_had_tmp="${TMPDIR+1}" chartvals_saved_tmp="${TMPDIR-}"
+  chartvals_had_env="${BASH_ENV+1}" chartvals_saved_env="${BASH_ENV-}"
+  export TMPDIR="${chartvals_tmp}" BASH_ENV="${WORK}/chartvals.env"
+}
+chartvals_post() {
+  if [[ -n "${chartvals_had_tmp}" ]]; then export TMPDIR="${chartvals_saved_tmp}"; else unset TMPDIR; fi
+  if [[ -n "${chartvals_had_env}" ]]; then export BASH_ENV="${chartvals_saved_env}"; else unset BASH_ENV; fi
+  rm -f -- "${PROJ}/.bin/mktemp"
+  mv -- "${WORK}/chartvals.mktemp" "${WORK}/chartvals.mktemp.${1}"
+  mv -- "${WORK}/chartvals.stack" "${WORK}/chartvals.stack.${1}"
+  chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.after.${1}"
+  mv -- "${WORK}/chartvals.before" "${WORK}/chartvals.before.${1}"
+  kept_post "${1}"
+}
+CHART_DOMAIN=chartvals.dev PARITY_PRE_EACH=chartvals_pre PARITY_POST_EACH=chartvals_post check - bootstrap --domain chartvals.dev
+if cmp -s "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go"; then
+  echo "ok: go: chartvals.dev wrote nothing in its staging parent folder before the refusal"
+else
+  fail "go: chartvals.dev changed its staging parent folder before the refusal (a write that the render removed again): $(diff "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go" | tr '\n' ' ')"
+fi
+if [[ -s "${WORK}/chartvals.mktemp.bash" ]] && ! grep -qE 'lok8s-(addon|chart-values)-' "${WORK}/chartvals.mktemp.bash" \
+   && cmp -s "${WORK}/chartvals.before.bash" "${WORK}/chartvals.after.bash"; then
+  echo "ok: bash: chartvals.dev made no temp folder or file of the render, and wrote nothing in its staging parent folder, before the refusal"
+else
+  fail "bash: chartvals.dev made a temp folder or file of the render, or wrote in its staging parent folder, before the refusal, or its mktemp stub did not run: $(diff "${WORK}/chartvals.before.bash" "${WORK}/chartvals.after.bash" | tr '\n' ' ') mktemp calls: $(tr '\n' ' ' < "${WORK}/chartvals.mktemp.bash")"
+fi
+chartvals_render_calls="$(awk -F'\t' 'index(" " $1 " ", " addons::render ") { print }' "${WORK}/chartvals.stack.bash")"
+if awk -F'\t' 'index($1, "bootstrap::") { f = 1 } END { exit !f }' "${WORK}/chartvals.stack.bash" \
+   && [[ -z "${chartvals_render_calls}" ]]; then
+  echo "ok: bash: addons::render of chartvals.dev called mktemp in no form before the refusal"
+else
+  fail "bash: addons::render of chartvals.dev called mktemp before the refusal, or the mktemp function of BASH_ENV did not run in the bash tree: render calls: $(tr '\n' ' ' <<<"${chartvals_render_calls}") stack log: $(tr '\n' ' ' < "${WORK}/chartvals.stack.bash")"
+fi
+for side in bash go; do
+  side_rc="${side}_rc"
+  if grep -qF "[error] addons::render: PROJ/clusters/chartvals.dev/./targets/app/values.yaml holds a YAML tag, which lo does not stack" "${WORK}/${side}.out" \
+     && ! grep -qF "failed to copy" "${WORK}/${side}.out" "${WORK}/${side}.err" \
+     && [[ "${!side_rc}" == 1 ]] && [[ ! -e "${WORK}/staged.${side}/values.merged.yaml" ]]; then
+    echo "ok: ${side}: chartvals.dev is refused (a tagged key in values.yaml) before the copy, and stages nothing"
+  else fail "${side}: chartvals.dev not refused before the copy for the tagged key of values.yaml (rc ${!side_rc}, see ${WORK}/${side}.out)"; fi
+done
+chmod 600 "${chartvals_locked}"
+rm -f "${chartvals_locked}"
 unset PARITY_STAGED
 
 # ── lo bootstrap --dry-run / --only ──────────────────────────────────────────
@@ -2447,7 +2720,7 @@ for side in bash go; do
   if [[ "$(cat "${WORK}/registries.${side}")" == absent ]]; then echo "ok: ${side}: no .registries.json written"; else fail "${side}: the dry run wrote .registries.json"; fi
   tls_pin    "${side}: the registry value a real run reads back"  "${WORK}/render.${side}.log" "^BUILD_HOST=lok8s\.local DRYRUN=1 "
   tls_pin    "${side}: the boundary's plugin home and stubs"      "${WORK}/render.${side}.log" " HOME=[^ ]*/BOUNDARY/plugins PATH0=[^ ]*/BOUNDARY/bin "
-  tls_pin    "${side}: a dry run renders with --enable-alpha-plugins" "${WORK}/render.${side}.log" " ARGS=build --enable-alpha-plugins /[^ ]*BOUNDARY/tmp/COPY$"
+  tls_pin    "${side}: a dry run renders with --enable-alpha-plugins" "${WORK}/render.${side}.log" " ARGS=build --enable-alpha-plugins /[^ ]*BOUNDARY/tmp/COPY/addon$"
   tls_absent "${side}: no --enable-exec in a dry run (absent)"    "${WORK}/render.${side}.log" "--enable-exec"
   tls_pin    "${side}: the boundary's helm plugins, TMPDIR and run store" "${WORK}/render.${side}.log" " HELMP=[^ ]*/BOUNDARY/helm-plugins TMP=[^ ]*/BOUNDARY/tmp STORE=[^ ]*/BOUNDARY/store "
   tls_pin    "${side}: the plugin check runs once, as the render runs the plugin, in an empty probe directory" "${WORK}/probe.${side}.log" \

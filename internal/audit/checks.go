@@ -6,11 +6,13 @@ package audit
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/kernpilot/lok8s/internal/addons"
 	"github.com/kernpilot/lok8s/internal/assets"
 	lodriver "github.com/kernpilot/lok8s/internal/driver/lo"
 	"github.com/kernpilot/lok8s/internal/fsutil"
@@ -121,20 +123,47 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 
 	// Is cilium deployed? Resolve spec.bootstrap through the SAME parser the
 	// apply path uses, then find the entry whose resolved dir basename is
-	// 'cilium'. A malformed entry is skipped silently, like the bash
-	// `parse_entry … 2>/dev/null || continue`.
+	// 'cilium'. A cilium entry that fails the parse is found all the same
+	// (a valueFiles file that the allow-list refuses, a merge that fails, a
+	// field that the parse refuses): it is an unknown below, never "not in
+	// spec.bootstrap". An entry whose parse fails before it finds the folder
+	// of the entry can be the cilium entry: with no other cilium entry, the
+	// check is unknown. Another entry that fails the parse is skipped (bash:
+	// the same loop in audit::check_cilium).
+	//
+	// Before the search: a spec file that holds a form that lo does not
+	// stack (yqsem.BootstrapProblem), also a file that lo cannot read, is
+	// unknown, with the file named. Such a form can hide an entry from one
+	// implementation (an explicit key ?bootstrap, a key twice, a plain .nan
+	// that the JSON of the bash resolve cannot hold), and lo bootstrap
+	// refuses the spec (bash: the same check first in audit::check_cilium).
+	if p := specReadProblem(specFile); p != "" {
+		emitReadProblem(r, id, title, specFile, p)
+		return
+	}
 	var cil bootstrapEntry
-	found := false
+	found, parseFailed, unplaced := false, false, false
 	for _, entry := range resolveBootstrapEntries(specFile, kind) {
 		e, ok := a.parseBootstrapEntry(domainName, entry)
-		if !ok {
+		// A parse that fails before it finds the folder of the entry (a map
+		// with more than one key, a value that is not a map) cannot tell
+		// whether the entry is cilium.
+		if e.dir == "" {
+			unplaced = unplaced || !ok
 			continue
 		}
-		if filepath.Base(e.dir) == "cilium" {
-			cil = e
-			found = true
-			break
+		if filepath.Base(e.dir) != "cilium" {
+			continue
 		}
+		cil = e
+		found, parseFailed = true, !ok
+		break
+	}
+	if !found && unplaced {
+		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
+			Detail:      "Could not read the effective Cilium values: lo cannot parse an entry of spec.bootstrap in " + specFile + " (lo bootstrap refuses it), so the audit cannot tell whether it is the cilium entry.",
+			Remediation: "Fix the entries of spec.bootstrap in " + specFile + " (run 'lo bootstrap --dry-run' to see the error), then re-run 'lo audit'."})
+		return
 	}
 	if !found {
 		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "pass",
@@ -143,20 +172,46 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 		return
 	}
 
-	// Effective values: base < driver(kind) < provider < inline (later wins)
-	// — the same stacking addons::render uses, but a pure deep merge (no
-	// kustomize/network).
-	var vfiles []string
-	for _, name := range []string{"values.yaml", "values." + kind + ".yaml"} {
-		if fsutil.FileExists(filepath.Join(cil.dir, name)) {
-			vfiles = append(vfiles, filepath.Join(cil.dir, name))
+	// A file of the entry that the audit reads and that the allow-list
+	// refuses is unknown, with the file named, before the merge (bash: the
+	// same order in audit::check_cilium): the valueFiles of the entry, then
+	// chart.yaml.
+	if file, cause := entryReadProblem(cil); file != "" {
+		emitReadProblem(r, id, title, file, cause)
+		return
+	}
+	// A cilium entry that the parse refuses for another reason (a merge
+	// of its valueFiles that fails) is unknown too: lo bootstrap refuses
+	// it.
+	if parseFailed {
+		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
+			Detail:      "Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in " + specFile + " (lo bootstrap refuses it), so the enforcement state cannot be proven.",
+			Remediation: "Fix the cilium entry of spec.bootstrap in " + specFile + " (run 'lo bootstrap --dry-run' to see the error), then re-run 'lo audit'."})
+		return
+	}
+
+	// Effective values: the chart's own values < base < driver(kind) <
+	// provider < inline (later wins), the stack of addons.ValueStack that
+	// addons::render uses, but a pure deep merge (no kustomize/network). A
+	// stack that lo cannot read (a valueFiles entry that is not there), or
+	// that the render does not give khelm as the audit reads it
+	// (renderBranchError), is the unknown below.
+	own := addons.OwnValueFiles(cil.dir, kind, provider)
+	layers, stackErr := addons.ValueStack(cil.dir, own)
+	hasInline := cil.inlineInclude
+	if stackErr == nil {
+		stackErr = renderBranchError(cil.dir, len(own) > 0 || hasInline, hasInline)
+	}
+	// A values file of the stack that the allow-list refuses
+	// (layerReadProblem) is unknown too, with the file named. It holds on
+	// both branches: lo merges the file, or khelm reads it in place.
+	if stackErr == nil {
+		if file, cause := layerReadProblem(layers); file != "" {
+			emitReadProblem(r, id, title, file, cause)
+			return
 		}
 	}
-	if provider != "" && fsutil.FileExists(filepath.Join(cil.dir, "values."+provider+".yaml")) {
-		vfiles = append(vfiles, filepath.Join(cil.dir, "values."+provider+".yaml"))
-	}
-	hasInline := cil.inlineInclude
-	if len(vfiles) == 0 && !hasInline {
+	if stackErr == nil && len(layers) == 0 && !hasInline {
 		r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
 			Detail:      "Could not read Cilium values under " + cil.dir + ".",
 			Remediation: "Ensure the cilium addon ships values.yaml / values." + kind + ".yaml."})
@@ -167,7 +222,7 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 		inline = nil
 	}
 	auditMode, enforceMode := "", ""
-	if merged, err := mergeYAMLDocs(vfiles, inline); err == nil {
+	if merged, err := mergeValueLayers(layers, inline); stackErr == nil && err == nil {
 		auditMode = altNode(yqsem.MapGet(merged, "policyAuditMode"), "false")
 		enforceMode = altNode(yqsem.MapGet(merged, "policyEnforcementMode"), "")
 	}
@@ -201,6 +256,102 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "pass",
 		Detail:      "Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: " + enforceMode + ").",
 		Remediation: "No action — keep policyAuditMode off; add NetworkPolicies to restrict east-west traffic."})
+}
+
+// renderBranchError returns why the audit cannot read the values of the
+// chart addon in dir as its render gives them to khelm, or nil (bash: the
+// same check in audit::check_cilium). When lo stacks (stacks: own files or
+// inline values), the render refuses a folder that holds a name that it
+// writes into its copy (addons.StagedNameInUse). When nothing stacks,
+// khelm renders chart.yaml in place: a listed file with more than one
+// document (Helm reads the first one only) is a form that the allow-list
+// refuses, and layerReadProblem names it.
+func renderBranchError(dir string, stacks, inline bool) error {
+	if !stacks || !fsutil.FileExists(filepath.Join(dir, "chart.yaml")) {
+		return nil
+	}
+	if name := addons.StagedNameInUse(dir, inline); name != "" {
+		return fmt.Errorf("%s holds %s, a name of the copy of the render", dir, name)
+	}
+	return nil
+}
+
+// emitReadProblem emits the unknown for a file that the cilium check reads
+// and that holds cause, a form that the allow-list of the values that lo
+// stacks refuses (bash: audit::_read_problem_emit).
+func emitReadProblem(r *run, id, title, file, cause string) {
+	r.emit(Finding{ID: id, Title: title, Severity: "high", Status: "unknown",
+		Detail:      "Could not read the effective Cilium values: " + file + " holds " + cause + ", which the audit does not model, so the enforcement state cannot be proven.",
+		Remediation: "Remove this form from " + file + ", then re-run 'lo audit'."})
+}
+
+// specReadProblem returns the form of the spec file that lo does not stack
+// for spec.bootstrap (yqsem.BootstrapProblem), yqsem.FormUnreadable for a
+// file that lo cannot read, or "". The render gets the inline values as
+// compact JSON, which keeps no anchor and no tag, and lo bootstrap refuses
+// such a spec.
+func specReadProblem(specFile string) string {
+	raw, err := os.ReadFile(specFile)
+	if err != nil {
+		return yqsem.FormUnreadable
+	}
+	return yqsem.BootstrapProblem(raw)
+}
+
+// entryReadProblem returns the first file of the cilium entry cil that
+// the allow-list refuses, and the form that it holds, or "" (bash: the same
+// order in audit::check_cilium):
+//
+//  1. a valueFiles file of the entry (readProblem), also one that does not
+//     parse;
+//  2. chart.yaml of the entry's folder, when it is there (yqsem.CheckFile).
+func entryReadProblem(cil bootstrapEntry) (file, cause string) {
+	if file, cause := filesReadProblem(cil.valueFiles); file != "" {
+		return file, cause
+	}
+	chart := cil.dir + "/chart.yaml"
+	if _, err := os.Stat(chart); err == nil {
+		if p := yqsem.CheckFile(chart); p != "" {
+			return chart, p
+		}
+	}
+	return "", ""
+}
+
+// filesReadProblem returns the first of files that the allow-list refuses
+// (readProblem), and the form that it holds, or "".
+func filesReadProblem(files []string) (file, cause string) {
+	for _, f := range files {
+		if p := readProblem(f); p != "" {
+			return f, p
+		}
+	}
+	return "", ""
+}
+
+// layerReadProblem returns the first values file of the value stack layers
+// that the allow-list refuses (readProblem), and the form that it holds,
+// or "" (bash: the same loop in audit::check_cilium). The values:
+// map of chart.yaml is not a file: entryReadProblem and addons.ValueStack
+// check it.
+func layerReadProblem(layers []addons.ValueLayer) (file, cause string) {
+	for _, l := range layers {
+		if l.File == "" {
+			continue
+		}
+		if p := readProblem(l.File); p != "" {
+			return l.File, p
+		}
+	}
+	return "", ""
+}
+
+// readProblem returns the form of the values file at path that the
+// allow-list of the values that lo stacks refuses, or "" (yqsem.CheckFile;
+// bash: addons::_form_problem in audit::_first_read_problem). A file that
+// does not parse is refused too: the audit cannot read it as Helm does.
+func readProblem(path string) string {
+	return yqsem.CheckFile(path)
 }
 
 // checkExposed — NodePort Services (reachable on every node), LoadBalancer

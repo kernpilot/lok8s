@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"gopkg.in/yaml.v3"
 
@@ -21,17 +20,7 @@ import (
 // file takes part, in stream order (`eval-all` reads them all). Returns the
 // merged YAML.
 func MergeValueFiles(paths ...string) ([]byte, error) {
-	acc := emptyMap()
-	for _, p := range paths {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
-		}
-		if acc, err = mergeStream(acc, raw); err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
-		}
-	}
-	return marshalNode(acc)
+	return MergeLayers(fileLayers(paths))
 }
 
 // MergeYAML merges YAML streams given as strings, same semantics as
@@ -122,6 +111,13 @@ func documentTag(n *yaml.Node) string {
 // as it is. Whole documents go through mergeDocument, which adds the
 // top-level rules (a null document is a no-op, a non-map document is an
 // error).
+//
+// A right scalar replaces the left one with its own style and tag. yq's `*`
+// keeps the style of the left scalar when it has one and the tags are the
+// same, so a quoted "on" under a plain `on` stays a string. Helm reads the
+// merged values with YAML 1.1, where the plain `on` of the right side is
+// true: the right side must win as Helm reads it. The bash twin,
+// addons::_merge_values, gets the same result from yq.
 func MergeNodes(left, right *yaml.Node) *yaml.Node {
 	left, right = yqsem.Deref(left), yqsem.Deref(right)
 	if right == nil || right.Kind == 0 {

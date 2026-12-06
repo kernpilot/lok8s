@@ -804,7 +804,10 @@ An addon that stacks values renders from a copy (a dry run and a real run
 alike). The copy keeps symlinks, and lo writes the files it changes in the
 copy (`chart.yaml`, `values.inline.yaml`, `values.merged.yaml`) as new
 private files. It never writes through a symlink to a file of the addon or
-to a file the addon shares.
+to a file the addon shares. lo writes no other file into the copy. An addon
+folder that holds `values.merged.yaml`, or `values.inline.yaml` when the
+entry has inline values, is an error (see
+[merge order](./addons.md#merge-order)).
 
 The render writes its temporary files into a private directory of the run
 (`TMPDIR`), which lo removes at the end of the run, also on SIGTERM. A Secret
@@ -1087,6 +1090,22 @@ file and the field:
 
 ```
 [error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/kustomization.yaml', and lo cannot parse its field resources), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
+```
+
+Before lo reads the `valueFiles` of a file named `chart.yaml` (the
+`chart.yaml` of the entry folder, or a config of the walk with that name),
+it checks the file for the forms that lo does not stack (see [the forms
+that lo does not stack](./addons.md#the-forms-that-lo-does-not-stack)).
+With such a form, the readers can read another list of files: for example,
+a byte order mark before `valueFiles:` in a flow mapping is part of the key
+for yq and not for Go and Helm. The check is for each such file, also for
+the `chart.yaml` of an entry that khelm renders in place (an entry with no
+own values file and no inline values: lo does not stack its values, and the
+render does not check the form). Such a file stops the run in the same way,
+and the line names the entry, the file and the form:
+
+```
+[error] bootstrap: lo cannot check the submodules (the entry './targets/app' reads '/work/project/clusters/prod.example.com/targets/app/chart.yaml', and it holds a byte order mark (U+FEFF), so lo cannot list the files that the chart reads), so it stops before the render. To render them as they are on disk, pass --allow-unpinned-submodules
 ```
 
 When lo cannot list a folder of the walk (for example, a folder with no

@@ -45,6 +45,20 @@ func Deref(n *yaml.Node) *yaml.Node {
 	return n
 }
 
+// YAML11Bool reports a plain scalar text that YAML 1.1 reads as a bool and
+// YAML 1.2 (yaml.v3, yq) reads as a string. Helm reads its values with YAML
+// 1.1 (sigs.k8s.io/yaml), so a plain `on` is true there and a quoted "on" is
+// a string (bash: the same list in bootstrap::_block_yaml and
+// _ADDONS_CANON in libs/addons).
+func YAML11Bool(s string) bool {
+	switch s {
+	case "y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
+		"on", "On", "ON", "off", "Off", "OFF":
+		return true
+	}
+	return false
+}
+
 // MapGet returns the (dereferenced) value for key in a mapping node — first
 // match, document order — or nil when the key is absent or n is not a
 // mapping. Keys are dereferenced too, so an aliased key matches by its

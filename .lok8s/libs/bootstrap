@@ -292,27 +292,46 @@ bootstrap::dispatch() {
 # management cluster / addon set. Defaulting those to [cilium] caused a stray
 # cilium apply on managed clusters.
 bootstrap::_resolve_entries() {
-  local cluster_yaml="${1}" kind="${2}"
-  local -a entries
+  local cluster_yaml="${1}" kind="${2}" out="" has=""
   # Emit each entry as compact JSON, one per line: a scalar ("cilium",
   # "./targets/x") or a map ({"ccm":{<chart values>}}). JSON keeps a map on a
   # single line (so mapfile doesn't shatter it) and omits YAML comments — so the
   # apply loop reads structured entries instead of string-splitting them.
-  mapfile -t entries < <(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")
-  if (( ${#entries[@]} > 0 )); then
-    printf '%s\n' "${entries[@]}"
+  # A read of yq that fails (a file that yq cannot read, also in a later
+  # document, or an entry that JSON cannot hold) is the error of
+  # bootstrap::_spec_form_error and rc 1, never "no entry" (the Go twin:
+  # ResolveEntries). The read gives the number of the entries on its first
+  # line, then one line for each entry. A read that ends early, an entry
+  # that is not one complete JSON value, or a has() that is not true or
+  # false is the same error.
+  local _n
+  local -a _lines=()
+  if ! out="$(yq -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" && printf .)" \
+     || ! has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}")"; then
+    error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
+    return 1
+  fi
+  mapfile -t _lines < <(printf '%s' "${out%.}")
+  _n="${_lines[0]-}"
+  if [[ ! "${_n}" =~ ^(0|[1-9][0-9]*)$ || ( "${has}" != true && "${has}" != false ) ]] \
+     || ! printf '%s\n' "${_lines[@]:1}" | jq -e -s --argjson n "${_n}" 'length == $n' > /dev/null 2>&1; then
+    error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
+    return 1
+  fi
+  if (( _n > 0 )); then
+    printf '%s\n' "${_lines[@]:1}"
     return 0
   fi
   # Empty result — distinguish a *defined* empty list (opt out) from an
   # *absent* key (fall back to the per-driver default).
-  if [[ "$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}")" == "true" ]]; then
+  if [[ "${has}" == "true" ]]; then
     return 0
   fi
   [[ "${kind}" == "lo" ]] && echo "cilium"
   return 0
 }
 
-# bootstrap::_parse_entry <domain> <entry-json> <name> <dir> <inline> <env> <wait> <deps> [explicit] [key]
+# bootstrap::_parse_entry <domain> <entry-json> <name> <dir> <inline> <env> <wait> <deps> [explicit] [key] [value-files]
 # Parse ONE spec.bootstrap entry (the compact JSON from _resolve_entries) into the
 # fields the apply path needs — passed back through namerefs (the trailing args
 # are caller variable NAMES). The 9th (explicit) is OPTIONAL: set to "true" iff
@@ -321,6 +340,10 @@ bootstrap::_resolve_entries() {
 # throwaway local is used instead (so existing six-out-param callers still work).
 # The 10th (key) is OPTIONAL too: the <name-or-path> as written in spec.bootstrap
 # (`cilium`, `./targets/flux`), which --only accepts.
+# The 11th (value-files) is OPTIONAL too: the resolved valueFiles of the entry,
+# one for each line. On a failure, the out-params keep what the parse read
+# before it (the key, the dir, and the valueFiles when the parse resolved
+# them): lo audit reads them (the Go twin: bootstrapspec.Parser.Parse).
 # Returns 1 (after printing an error) on a malformed entry or on `values:` set
 # against a non-chart target. Pure apart from that one filesystem touch (the
 # chart.yaml check).
@@ -367,9 +390,9 @@ bootstrap::_resolve_entries() {
 bootstrap::_parse_entry() {
   local _domain="${1}" _entry="${2}"
   local -n _o_name="${3}" _o_dir="${4}" _o_inline="${5}" _o_env="${6}" _o_wait="${7}" _o_deps="${8}"
-  local _bs_discard_explicit="" _bs_discard_key=""
-  local -n _o_explicit="${9:-_bs_discard_explicit}" _o_key="${10:-_bs_discard_key}"
-  _o_name=""; _o_dir=""; _o_inline=""; _o_env=""; _o_wait="false"; _o_deps=""; _o_explicit="false"; _o_key=""
+  local _bs_discard_explicit="" _bs_discard_key="" _bs_discard_vfiles=""
+  local -n _o_explicit="${9:-_bs_discard_explicit}" _o_key="${10:-_bs_discard_key}" _o_vfiles="${11:-_bs_discard_vfiles}"
+  _o_name=""; _o_dir=""; _o_inline=""; _o_env=""; _o_wait="false"; _o_deps=""; _o_explicit="false"; _o_key=""; _o_vfiles=""
   # The resolved valueFiles of the entry, one per line (the check of the
   # submodules reads their checkouts; the Go twin: Entry.ValueFiles).
   _BS_VALUE_FILES=""
@@ -469,7 +492,14 @@ bootstrap::_parse_entry() {
         error "bootstrap: '${_raw}' sets 'values:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'values:' is helm-only"
         return 1
       fi
-      _o_inline="$(yq -r '.values' <<<"${_valjson}")"
+      # The entry is compact JSON, so yq keeps its flow style and its quoted
+      # keys and strings, and the merge of addons::render then prints the
+      # merged file in that style. bootstrap::_block_yaml prints the values
+      # as block YAML that quotes a string only where YAML needs it: the YAML
+      # of the Go twin (yamlString in internal/bootstrap/parse.go). A print
+      # that fails is an error: never an entry without its inline values.
+      bootstrap::_block_yaml _o_inline '.values' <<<"${_valjson}" \
+        || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
     fi
     if [[ "$(yq -r 'has("valueFiles")' <<<"${_valjson}")" == "true" ]]; then
       # valueFiles: same helm-only rule as `values:` (a kustomize target has no
@@ -518,20 +548,39 @@ bootstrap::_parse_entry() {
         fi
         _vf_files+=("${_vf}")
       done < <(yq -r '.valueFiles[]' <<<"${_valjson}")
+      local _vf_lines=""
+      (( ${#_vf_files[@]} == 0 )) || printf -v _vf_lines '%s\n' "${_vf_files[@]}"
+      _o_vfiles="${_vf_lines%$'\n'}"
+      # Each file is a values file that lo stacks: a form that is not on the
+      # allow-list (addons::_form_problem), also a file that yq cannot read,
+      # fails the entry before the merge (the Go twin: the same check in
+      # bootstrapspec).
+      local _vf_form
+      for _vf in "${_vf_files[@]+"${_vf_files[@]}"}"; do
+        if _vf_form="$(addons::_form_problem "${_vf}")"; then
+          error "bootstrap: '${_raw}' valueFiles: ${_vf} holds ${_vf_form}, which lo does not stack"
+          return 1
+        fi
+      done
       if (( ${#_vf_files[@]} > 0 )); then
         printf -v _BS_VALUE_FILES '%s\n' "${_vf_files[@]}"
         # Pre-merge (files in list order, inline `values:` on top) with the SAME
-        # deep-merge idiom addons::render stacks values with (maps deep-merge,
-        # lists REPLACE); the result rides render's existing inline-values arg,
-        # so addons::render needs no signature change.
+        # deep merge addons::render stacks values with (addons::_merge_values:
+        # maps deep-merge, lists REPLACE, a scalar of a later layer keeps its
+        # style and tag); the result rides render's existing inline-values
+        # arg, so addons::render needs no signature change.
+        # The `x` sentinel keeps the trailing newlines of the output, as in
+        # bootstrap::_block_yaml; the strip after it removes the line end of
+        # the last line only.
         if [[ -n "${_o_inline}" && "${_o_inline}" != "null" ]]; then
-          _o_inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' \
-              "${_vf_files[@]}" <(printf '%s\n' "${_o_inline}"))" \
+          _o_inline="$(addons::_merge_values "${_vf_files[@]}" <(printf '%s\n' "${_o_inline}") && printf x)" \
             || { error "bootstrap: '${_raw}' valueFiles: failed to merge (${_vf_files[*]})"; return 1; }
         else
-          _o_inline="$(yq eval-all '. as $item ireduce ({}; . * $item)' "${_vf_files[@]}")" \
+          _o_inline="$(addons::_merge_values "${_vf_files[@]}" && printf x)" \
             || { error "bootstrap: '${_raw}' valueFiles: failed to merge (${_vf_files[*]})"; return 1; }
         fi
+        _o_inline="${_o_inline%x}"
+        _o_inline="${_o_inline%$'\n'}"
       fi
     fi
     if [[ "$(yq -r 'has("env")' <<<"${_valjson}")" == "true" ]]; then
@@ -603,10 +652,32 @@ bootstrap::_parse_entry() {
       _o_deps="$(yq -r '.dependsOn[] | tostring' <<<"${_valjson}")"
     fi
   else
-    # LEGACY shim: the whole value map is the inline helm values.
-    _o_inline="$(yq -r '.' <<<"${_valjson}")"
+    # LEGACY shim: the whole value map is the inline helm values, as block
+    # YAML (see values: above). A print that fails is an error here too.
+    bootstrap::_block_yaml _o_inline '.' <<<"${_valjson}" \
+      || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
   fi
   return 0
+}
+
+# bootstrap::_block_yaml <var> <path>
+# Sets var to the node at path of the JSON on stdin, printed by yq -r as
+# block YAML (the Go twin: yamlString in internal/bootstrap/parse.go):
+#   - `... style = ""` drops the flow style and the quotes of the JSON. yq
+#     then quotes a string only where YAML 1.2 needs it ("true", "007");
+#   - a string that YAML 1.1 reads as a bool (y Y yes Yes YES n N no No NO
+#     on On ON off Off OFF) keeps double quotes. Helm reads its values with
+#     YAML 1.1 (sigs.k8s.io/yaml), so a plain `on` would be true there;
+#   - the end line (addons::_read_end) comes after the YAML: a print that
+#     ends early fails. It also keeps the trailing newlines, which belong
+#     to the value when the last one is a keep-chomped block scalar (`|+`):
+#     the command substitution drops the line end of the end line only.
+#     addons::_read_end then removes the end line and the line end of the
+#     last line of the YAML, which a reader prints again (`printf '%s\n'`).
+bootstrap::_block_yaml() {
+  local -n _by_out="${1}"
+  _by_out="$(yq -r "(${2}"' | ... style = "" | (... | select(tag == "!!str" and test("^(y|Y|yes|Yes|YES|n|N|no|No|NO|on|On|ON|off|Off|OFF)$"))) style = "double"), '"${_ADDONS_END_EXPR}")" || return 1
+  addons::_read_end _by_out
 }
 
 # bootstrap::inline_values — the cluster spec's merged inline values for ONE
@@ -623,8 +694,17 @@ bootstrap::_parse_entry() {
 bootstrap::inline_values() {
   local domain="${1}" cluster_yaml="${2}" addon="${3}"
   [[ -f "${cluster_yaml}" ]] || { error "inline_values: cluster yaml not found: ${cluster_yaml}"; return 1; }
-  local entry name dir inline env wait deps
+  bootstrap::_spec_form_error "${cluster_yaml}" || return 1
+  local entry name dir inline env wait deps out=""
+  # A read of yq that fails, or that ends before the end line
+  # (addons::_read_end), is an error, never "no entry".
+  if ! out="$(yq -o=json -I=0 "(.spec.bootstrap[]?), ${_ADDONS_END_EXPR}" "${cluster_yaml}")" \
+     || ! addons::_read_end out json; then
+    error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
+    return 1
+  fi
   while IFS= read -r entry; do
+    [[ -n "${entry}" ]] || continue
     bootstrap::_parse_entry "${domain}" "${entry}" name dir inline env wait deps || return 1
     # Match name AND the FRAMEWORK addon dir: a cluster-local target that
     # happens to share the basename (`./targets/cilium`) must not shadow the
@@ -634,7 +714,25 @@ bootstrap::inline_values() {
       [[ -z "${inline}" || "${inline}" == "null" ]] || printf '%s\n' "${inline}"
       return 0
     fi
-  done < <(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")
+  done <<< "${out}"
+  return 0
+}
+
+# bootstrap::_spec_form_error <cluster_yaml>
+# Prints the error and returns 1 when the spec file holds a form that is not
+# on the allow-list for spec.bootstrap (addons::_form_problem with the root
+# .spec.bootstrap), or returns 0 (the Go twin: bootstrap.SpecFormError). The
+# two implementations give the inline values of an entry to the render as
+# compact JSON, which keeps no anchor and no tag, and they expand a merge
+# key in other ways: lo checks the entries as the spec file writes them. A
+# file that yq cannot read is an error too ("YAML that lo cannot read"),
+# never a spec with no entry.
+bootstrap::_spec_form_error() {
+  local _form
+  if _form="$(addons::_form_problem "${1}" .spec.bootstrap)"; then
+    error "bootstrap: ${1} holds ${_form}, which lo does not stack"
+    return 1
+  fi
   return 0
 }
 
@@ -4163,10 +4261,11 @@ bootstrap::_only_unknown() {
 # twin: Engine.Preflight): provision::dispatch calls it before the gate and
 # the driver (`lo provision`, `lo up`), and bootstrap::dispatch before
 # driver::export. It plans the entries as bootstrap::apply does, without a
-# line and without a write. A planning error (an entry that does not parse
-# or whose directory is not there, an --only value that names no entry)
-# stops the run here, before the driver step: the preflight plans again
-# with the lines, so that the run prints the error as bootstrap::apply
+# line and without a write. A planning error (a form in spec.bootstrap that
+# lo does not stack (bootstrap::_spec_form_error), an entry that does not
+# parse or whose directory is not there, an --only value that names no
+# entry) stops the run here, before the driver step: the preflight plans
+# again with the lines, so that the run prints the error as bootstrap::apply
 # prints it, and returns 1 (rc 2 in a dry run, as for each error of the
 # run); --allow-unpinned-submodules does not change that. The checks of the
 # graph (names, dependsOn, cycles) stay with bootstrap::apply: the plan
@@ -4191,16 +4290,22 @@ bootstrap::preflight() {
 }
 
 # bootstrap::_preflight_plan <domain> <cluster_yaml> <kind>
-# The plan of bootstrap::preflight (the Go twin: Engine.plan): parses the
-# entries and applies --only, as bootstrap::apply does, with its lines on
-# stderr. Sets _pf_n, the number of the selected entries, and _pf_ins, three
-# items for each one: its key, its folder and its valueFiles (variables of
-# bootstrap::preflight, dynamic scoping). Returns 1 on a planning error.
+# The plan of bootstrap::preflight (the Go twin: Engine.plan): checks the
+# forms of spec.bootstrap, parses the entries and applies --only, as
+# bootstrap::apply does, with its lines on stderr. Sets _pf_n, the number of
+# the selected entries, and _pf_ins, three items for each one: its key, its
+# folder and its valueFiles (variables of bootstrap::preflight, dynamic
+# scoping). Returns 1 on a planning error.
 bootstrap::_preflight_plan() {
   local _pp_out _pp_entry _pp_want _pp_k _pp_hit
   local _nm _dr _in _ev _wt _dp _ex _ky
   local -a _pp_entries=() _pp_names=() _pp_keys=() _pp_dirs=() _pp_vfiles=() _pp_wants=() _pp_keep=()
   _pf_n=0 _pf_ins=()
+  # The entries give the inline values of the render: a form of the spec
+  # file that lo does not stack, also a file that yq cannot read, stops the
+  # plan before the resolve, as it stops bootstrap::apply
+  # (bootstrap::_spec_form_error).
+  bootstrap::_spec_form_error "${2}" || return 1
   _pp_out="$(bootstrap::_resolve_entries "${2}" "${3}")" || return 1
   mapfile -t _pp_entries <<< "${_pp_out}"
   for _pp_entry in "${_pp_entries[@]+"${_pp_entries[@]}"}"; do
@@ -4624,11 +4729,14 @@ bootstrap::_domain_inputs() {
 # (the Go twin: entryInputs): the folder <dir> of the entry, the paths that
 # its walk finds and each folder and file that its kustomizations reach
 # (bootstrap::_in_root), cleaned first and as the system opens it, the
-# files of the entry folder that lo reads itself (bootstrap::_in_own), in
-# the same two ways, then the physical path of each of <value-files>, the
+# files of the entry folder that lo reads itself (bootstrap::_in_own) and
+# the valueFiles that its chart.yaml lists (bootstrap::_in_chart_values),
+# in the same two ways, then the physical path of each of <value-files>, the
 # valueFiles of the entry (one per line), as the system opens it. A value
 # file that does not resolve adds nothing. Returns 1 when the walk cannot
-# parse a file or list a folder, with _BS_INPUTS_ERR set to the reason.
+# parse a file or list a folder, or finds a chart.yaml with a form that the
+# readers of the walk can read in other ways (bootstrap::_in_chart_form),
+# with _BS_INPUTS_ERR set to the reason.
 bootstrap::_entry_inputs() {
   local _BS_IN_KEY="${1}" _f _raw="" _SUBMODULES_RS
   local -A _BS_IN_SEEN=()
@@ -4641,7 +4749,11 @@ bootstrap::_entry_inputs() {
     bootstrap::_in_root "${_raw}" "" || return 1
   fi
   bootstrap::_in_own "${2}"
-  [[ -z "${_raw}" ]] || bootstrap::_in_own "${_raw}"
+  bootstrap::_in_chart_values "${2}" || return 1
+  if [[ -n "${_raw}" ]]; then
+    bootstrap::_in_own "${_raw}"
+    bootstrap::_in_chart_values "${_raw}" || return 1
+  fi
   while IFS= read -r _f; do
     [[ -n "${_f}" ]] || continue
     if submodules::_resolve "${_f}" 1; then
@@ -4683,6 +4795,31 @@ bootstrap::_in_fail() {
     _BS_INPUTS_ERR="the entry ${_k} reads ${_f}, and lo cannot parse its field ${2}"
   fi
   return 0
+}
+
+# bootstrap::_in_chart_form <file>
+# Returns 1 with _BS_INPUTS_ERR set when <file>, a chart.yaml, holds a form
+# that the form check of lo refuses (addons::_form_problem; the Go twin:
+# inputWalk.chartForm), or 0. The readers of the walk can read such a file
+# in other ways (yaml.v3 reads a key <U+FEFF>valueFiles of a flow mapping as
+# valueFiles, and yq does not), and the walk needs one reading of the file
+# to list the files that the chart reads. So the walk stops before it reads
+# the file. The check is for each chart.yaml that the walk reads: the
+# chart.yaml of an entry whose values lo stacks (the render refuses the
+# form too), the chart.yaml of an entry that khelm renders in place (the
+# render does not check its form), and a chart.yaml that a kustomization
+# names in another folder. One error text is true for each of them, so the
+# walk does not decide which of them the file is: the text names the form
+# and says that lo cannot list the files that the chart reads. It returns 0
+# for a file with another name.
+bootstrap::_in_chart_form() {
+  local _form _k _f
+  [[ "${1##*/}" == chart.yaml ]] || return 0
+  _form="$(addons::_form_problem "${1}")" || return 0
+  _k="$(bootstrap::_sh_quote "$(submodules::printable "${_BS_IN_KEY}")")"
+  _f="$(bootstrap::_sh_quote "$(submodules::printable "${1}")")"
+  _BS_INPUTS_ERR="the entry ${_k} reads ${_f}, and it holds ${_form}, so lo cannot list the files that the chart reads"
+  return 1
 }
 
 # bootstrap::_in_join <base> <path>
@@ -4810,8 +4947,10 @@ bootstrap::_in_plugin() {
 }
 
 # bootstrap::_in_config_file <file> <base>
-# Follows the plugin configs of <file>, which resolve against <base>.
+# Follows the plugin configs of <file>, which resolve against <base>. A
+# chart.yaml must pass the form check first (bootstrap::_in_chart_form).
 bootstrap::_in_config_file() {
+  bootstrap::_in_chart_form "${1}" || return 1
   if ! bootstrap::_in_records "${_BS_IN_JQ_CONFIG}" "${1}"; then
     bootstrap::_in_fail "${1}" ""
     return 1
@@ -4990,6 +5129,54 @@ bootstrap::_in_own() {
   return 0
 }
 
+# bootstrap::_in_chart_values <dir>
+# Adds the valueFiles that chart.yaml of the entry folder <dir> lists, as lo
+# opens them when it stacks the values of the chart (addons::_value_stack):
+# a relative path after <dir> as text, an absolute path as it is, then as
+# the system opens that path (the Go twin: inputWalk.chartValueFiles). Such
+# a path can leave the entry folder ("../x", an absolute path, or a link
+# before ".."), so the walk of the folder does not cover it. <dir> is
+# cleaned lexically first, as in bootstrap::_in_own. A chart.yaml with a
+# form that the form check refuses returns 1 (bootstrap::_in_chart_form):
+# the readers of the walk can read another list from it. An element
+# that lo does not stack (not a string, empty, or with a control character)
+# adds nothing: the render refuses it. A path that is not on disk adds
+# nothing. A read of the list that fails, or that ends early, returns 1
+# with _BS_INPUTS_ERR set (bootstrap::_in_fail, the field valueFiles).
+bootstrap::_in_chart_values() {
+  local _d _vf _list _SUBMODULES_CLEAN _SUBMODULES_RS
+  local -a _items=()
+  if [[ "${1}" == /* ]]; then
+    submodules::_clean "${1}"
+  else
+    submodules::_clean "${PWD%/}/${1}"
+  fi
+  _d="${_SUBMODULES_CLEAN%/}"
+  [[ -f "${_d}/chart.yaml" ]] || return 0
+  bootstrap::_in_chart_form "${_d}/chart.yaml" || return 1
+  # One read gives the number of the paths on its first line, then one line
+  # for each path, then the end line (addons::_read_end). A read that fails,
+  # or that ends before the end line or the last path, fails the walk:
+  # never fewer inputs or a cut path.
+  _list="$(yq -r '([.valueFiles | select(tag == "!!seq") | .[] | select(tag == "!!str") | select(. != "") | select(test("[\x00-\x1f\x7f-\x9f]") | not)] | (length, .[])), '"${_ADDONS_END_EXPR}" "${_d}/chart.yaml" 2>/dev/null)" \
+    || { bootstrap::_in_fail "${_d}/chart.yaml" valueFiles; return 1; }
+  addons::_read_end _list || { bootstrap::_in_fail "${_d}/chart.yaml" valueFiles; return 1; }
+  mapfile -t _items < <(printf '%s\n' "${_list}")
+  if (( ${#_items[@]} == 0 )) || [[ ! "${_items[0]}" =~ ^(0|[1-9][0-9]*)$ ]] \
+     || (( ${#_items[@]} != _items[0] + 1 )); then
+    bootstrap::_in_fail "${_d}/chart.yaml" valueFiles
+    return 1
+  fi
+  for _vf in "${_items[@]:1}"; do
+    [[ -n "${_vf}" ]] || continue
+    [[ "${_vf}" == /* ]] || _vf="${_d}/${_vf}"
+    if submodules::_resolve "${_vf}" 1; then
+      _BS_INPUTS+=("${_SUBMODULES_RS}")
+    fi
+  done
+  return 0
+}
+
 # bootstrap::_sched_stop: sends TERM to each worker of the scheduler
 # (_BS_INFLIGHT), then waits for each. A worker is a background subshell:
 # TERM has its default action there, so it stops at once.
@@ -5074,8 +5261,18 @@ bootstrap::apply() {
   # trigger a spurious re-apply that races `kubeone apply` for SSA field ownership.
   export LOK8S_BOOTSTRAP_ONLY="${LOK8S_BOOTSTRAP_ONLY:-0}"
 
-  local -a bootstrap_entries
-  mapfile -t bootstrap_entries < <(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}")
+  # The entries give the inline values of the render, so the spec file holds
+  # only the forms on the allow-list for spec.bootstrap
+  # (bootstrap::_spec_form_error), also a spec with no entry: a form outside
+  # spec.bootstrap (an explicit key ?bootstrap, a key twice) can hide its
+  # entries from one implementation. A file that yq cannot read stops the
+  # run here, and a resolve that fails stops it too. The check comes before
+  # the first write.
+  bootstrap::_spec_form_error "${cluster_yaml}" || return 1
+  local -a bootstrap_entries=()
+  local bootstrap_out=""
+  bootstrap_out="$(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}")" || return 1
+  [[ -z "${bootstrap_out}" ]] || mapfile -t bootstrap_entries <<< "${bootstrap_out}"
 
   if (( ${#bootstrap_entries[@]} == 0 )); then
     debug "bootstrap: nothing to apply for ${domain} (kind=${kind})"

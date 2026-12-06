@@ -5,7 +5,9 @@
 # Builds a synthetic project whose domains exercise every check family (clean
 # pass, spec-flag encryption fail, EOL/newer k8s versions, NodePort/privileged
 # /plaintext targets, SecurityPolicy deny + unmerged route override, identity-
-# only EncryptionConfiguration, deploy-only domain, invalid domain) and runs
+# only EncryptionConfiguration, deploy-only domain, invalid domain, a cilium
+# values file with a tag or a merge key that the audit does not model, an
+# anchor and an alias outside spec.bootstrap that the audit passes) and runs
 # BOTH implementations (the Go binary, and the same binary routed to the frozen tree by the project file)
 # for every domain × {human, --json, --sarif}, diffing stdout, stderr, and
 # exit codes byte-for-byte. Absolute project paths in the output are
@@ -215,6 +217,64 @@ mkdir -p "${PROJ}/clusters/mergever.cloud"
 printf 'pinned: &pinned\n  version: v1.33.2\nkind: KubeOne\nmetadata:\n  name: mergever\nspec:\n  kubernetes:\n    <<: *pinned\n' \
   > "${PROJ}/clusters/mergever.cloud/cluster.lok8s.yaml"
 
+# ── tagged.dev, merged.dev, aliasread.dev, aliaskey.dev, entryvf.dev,
+# inlinetag.dev — a cilium chart (a path entry, ./targets/cilium) that the
+# audit cannot read, each in one way. The audit does not model the form, so
+# the check is unknown, with the file named:
+#   tagged.dev: nothing stacks, and listed.yaml (listed by chart.yaml) holds
+#     a !!binary value. Helm decodes it, the audit would read its text;
+#   merged.dev: an own values.yaml stacks, and listed.yaml holds a merge key
+#     (<<) in its top-level mapping. Helm applies it;
+#   aliasread.dev: nothing stacks, and listed.yaml holds an anchor on the
+#     value of policyAuditMode;
+#   aliaskey.dev: an own values.yaml stacks, and listed.yaml holds an alias
+#     as a key (*k, which Helm reads as policyAuditMode);
+#   entryvf.dev: the entry lists vf.yaml in its valueFiles, and vf.yaml
+#     holds the non-specific tag ! (Helm reads ! false as a string);
+#   inlinetag.dev: the inline values of the entry hold ! false.
+cilium_domain() {  # <domain> [entry body under `- ./targets/cilium:`]
+  mkdir -p "${PROJ}/clusters/${1}/targets/cilium"
+  {
+    printf 'kind: Lo\nmetadata:\n  name: %s\nspec:\n  kubernetes:\n    version: v1.35.2\n  bootstrap:\n' "${1%.dev}"
+    if [[ -n "${2:-}" ]]; then printf '    - ./targets/cilium:\n%s' "${2}"; else printf '    - ./targets/cilium\n'; fi
+  } > "${PROJ}/clusters/${1}/cluster.lok8s.yaml"
+}
+for d in tagged.dev merged.dev aliasread.dev aliaskey.dev plainkey.dev; do
+  cilium_domain "${d}"
+  printf 'name: cilium\nvalueFiles:\n  - listed.yaml\n' > "${PROJ}/clusters/${d}/targets/cilium/chart.yaml"
+done
+printf 'policyAuditMode: false\npolicyEnforcementMode: !!binary bmV2ZXI=\n' > "${PROJ}/clusters/tagged.dev/targets/cilium/listed.yaml"
+printf 'policyAuditMode: false\n<<: {policyAuditMode: true}\n' > "${PROJ}/clusters/merged.dev/targets/cilium/listed.yaml"
+printf 'other: 1\n' > "${PROJ}/clusters/merged.dev/targets/cilium/values.yaml"
+printf 'policyAuditMode: &a false\npolicyEnforcementMode: default\n' > "${PROJ}/clusters/aliasread.dev/targets/cilium/listed.yaml"
+printf 'x: &k policyAuditMode\n*k : false\npolicyEnforcementMode: default\n' > "${PROJ}/clusters/aliaskey.dev/targets/cilium/listed.yaml"
+printf 'other: 1\n' > "${PROJ}/clusters/aliaskey.dev/targets/cilium/values.yaml"
+printf 'policyAuditMode: false\nhubble:\n  on: true\n' > "${PROJ}/clusters/plainkey.dev/targets/cilium/listed.yaml"
+cilium_domain entryvf.dev $'        valueFiles:\n          - vf.yaml\n'
+printf 'name: cilium\n' > "${PROJ}/clusters/entryvf.dev/targets/cilium/chart.yaml"
+printf 'policyAuditMode: ! false\npolicyEnforcementMode: default\n' > "${PROJ}/clusters/entryvf.dev/vf.yaml"
+cilium_domain inlinetag.dev $'        values:\n          policyAuditMode: ! false\n          policyEnforcementMode: default\n'
+printf 'name: cilium\n' > "${PROJ}/clusters/inlinetag.dev/targets/cilium/chart.yaml"
+# A valueFiles file with a second document, and one that does not parse:
+# the allow-list refuses both, and the parse of the entry fails.
+for d in vfdocs.dev vfbroken.dev; do
+  cilium_domain "${d}" $'        valueFiles:\n          - vf.yaml\n'
+  printf 'name: cilium\n' > "${PROJ}/clusters/${d}/targets/cilium/chart.yaml"
+done
+printf 'policyAuditMode: true\n---\npolicyAuditMode: false\n' > "${PROJ}/clusters/vfdocs.dev/vf.yaml"
+printf 'policyAuditMode: [\n' > "${PROJ}/clusters/vfbroken.dev/vf.yaml"
+# A merge of the valueFiles of the entry that fails (a list of inline values
+# on a map): the parse of the entry fails, and the check is unknown, never
+# "not in spec.bootstrap".
+cilium_domain mergefail.dev $'        valueFiles:\n          - vf.yaml\n        values: [1]\n'
+printf 'name: cilium\n' > "${PROJ}/clusters/mergefail.dev/targets/cilium/chart.yaml"
+printf 'policyAuditMode: false\n' > "${PROJ}/clusters/mergefail.dev/vf.yaml"
+# An anchor and its alias outside spec.bootstrap: they cannot change the
+# entries, so the audit reads the cilium entry and its inline values.
+cilium_domain anchorout.dev $'        values:\n          policyAuditMode: false\n'
+printf 'x: &a 1\ny: *a\n' >> "${PROJ}/clusters/anchorout.dev/cluster.lok8s.yaml"
+printf 'name: cilium\n' > "${PROJ}/clusters/anchorout.dev/targets/cilium/chart.yaml"
+
 # Every case diffs rc/stdout/stderr with the project dir normalized to PROJ
 # (findings embed absolute paths); expect_rc pins the exit-code contract on
 # the Go binary alone.
@@ -246,6 +306,60 @@ for side in bash go; do
     echo "ok: ${side}: mergever.cloud reads the merged version"
   else
     fail "${side}: mergever.cloud does not read the merged version"
+  fi
+done
+
+# tagged.dev, merged.dev, aliasread.dev, aliaskey.dev, plainkey.dev,
+# entryvf.dev, vfdocs.dev, vfbroken.dev, inlinetag.dev: the check is
+# unknown on both sides, with the file and the form named, and the
+# remediation names the file (pinned).
+for c in "tagged.dev|./targets/cilium/listed.yaml|a YAML tag" \
+  "merged.dev|./targets/cilium/listed.yaml|a merge key (<<)" \
+  "aliasread.dev|./targets/cilium/listed.yaml|a YAML anchor or alias" \
+  "aliaskey.dev|./targets/cilium/listed.yaml|a YAML anchor or alias" \
+  "plainkey.dev|./targets/cilium/listed.yaml|a plain mapping key that YAML can read as a number, a bool, a null or a date" \
+  "entryvf.dev|vf.yaml|a YAML tag" \
+  "vfdocs.dev|vf.yaml|more than one YAML document" \
+  "vfbroken.dev|vf.yaml|YAML that lo cannot read" \
+  "inlinetag.dev|cluster.lok8s.yaml|a YAML tag"; do
+  d="${c%%|*}" rest="${c#*|}"
+  file="PROJ/clusters/${d}/${rest%%|*}" cause="${rest#*|}"
+  check - audit "${d}"
+  check - audit "${d}" --sarif
+  check - audit "${d}" --json
+  want="Could not read the effective Cilium values: ${file} holds ${cause}, which the audit does not model, so the enforcement state cannot be proven."
+  fix="Remove this form from ${file}, then re-run 'lo audit'."
+  for side in bash go; do
+    if grep -qF "${want}" "${WORK}/${side}.out" && grep -qF "${fix}" "${WORK}/${side}.out"; then
+      echo "ok: ${side}: ${d} is unknown, with ${rest%%|*} named"
+    else
+      fail "${side}: ${d} does not name ${rest%%|*} as a file with ${cause}"
+    fi
+  done
+done
+# mergefail.dev: the merge of the valueFiles of the cilium entry fails. The
+# check is unknown on both sides and names the spec file (pinned).
+check - audit mergefail.dev
+check - audit mergefail.dev --json
+want="Could not read the effective Cilium values: lo cannot parse the cilium entry of spec.bootstrap in PROJ/clusters/mergefail.dev/cluster.lok8s.yaml (lo bootstrap refuses it), so the enforcement state cannot be proven."
+for side in bash go; do
+  if grep -qF "${want}" "${WORK}/${side}.out" && ! grep -qF "not in spec.bootstrap" "${WORK}/${side}.out"; then
+    echo "ok: ${side}: mergefail.dev is unknown, not \"not in spec.bootstrap\""
+  else
+    fail "${side}: mergefail.dev is not the unknown of a cilium entry that lo cannot parse"
+  fi
+done
+# anchorout.dev: an anchor and its alias outside spec.bootstrap do not stop
+# the check. Both sides read the inline values of the cilium entry and pass
+# (pinned).
+check - audit anchorout.dev
+check - audit anchorout.dev --json
+want="Cilium enforces NetworkPolicies (policyAuditMode: false, policyEnforcementMode: default)."
+for side in bash go; do
+  if grep -qF "${want}" "${WORK}/${side}.out" && ! grep -qF "which the audit does not model" "${WORK}/${side}.out"; then
+    echo "ok: ${side}: anchorout.dev passes with the anchor outside spec.bootstrap"
+  else
+    fail "${side}: anchorout.dev does not pass with the anchor outside spec.bootstrap"
   fi
 done
 

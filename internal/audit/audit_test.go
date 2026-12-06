@@ -140,6 +140,28 @@ func TestRunDomainSecondDocument(t *testing.T) {
 	}
 }
 
+// A later document that does not parse gives the same finding. The layout
+// check reads lines, not YAML, so it runs before a check parses the spec:
+// the cilium check does not read the cilium entry of the first document,
+// and no cilium finding is made. Bash twin: "a spec file with a later
+// document that does not parse yields one unknown and no other check".
+func TestRunDomainLaterDocumentThatDoesNotParse(t *testing.T) {
+	a := newFixtureAuditor(t)
+	spec := filepath.Join(a.Paths.Clusters, "bad.dev", "cluster.lok8s.yaml")
+	writeFileT(t, spec, "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n---\na: [\n")
+	findings := a.RunDomain("bad.dev")
+	if len(findings) != 1 || findings[0].ID != "cluster-spec" || findings[0].Status != "unknown" || findings[0].Severity != "high" {
+		t.Fatalf("want single high cluster-spec unknown, got %+v", findings)
+	}
+	wantDetail := spec + " holds more than one YAML document. Remove lines 5 to 6 (the '---' at line 5 and everything after it)."
+	if findings[0].Detail != wantDetail {
+		t.Errorf("detail = %q, want %q", findings[0].Detail, wantDetail)
+	}
+	if findings[0].Remediation != "Keep one YAML document in the spec file, then audit again." {
+		t.Errorf("remediation = %q", findings[0].Remediation)
+	}
+}
+
 func TestRunDomainOrderAndCount(t *testing.T) {
 	a := newFixtureAuditor(t)
 	writeFileT(t, filepath.Join(a.Paths.Clusters, "d.dev", "cluster.lok8s.yaml"),

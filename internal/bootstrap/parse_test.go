@@ -7,6 +7,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 func testPaths(t *testing.T) *config.Paths {
@@ -114,6 +116,42 @@ func TestResolveEntriesAbsentIsEmptyForManagedDrivers(t *testing.T) {
 	for _, kind := range []string{"kubeone", "capi", "kkp"} {
 		if got := resolveFromSpec(t, "kind: X\nspec:\n  provider: {name: hetzner}\n", kind); len(got) != 0 {
 			t.Errorf("kind %s: got %v, want empty", kind, got)
+		}
+	}
+}
+
+// TestResolveEntriesRefusesAValueThatJSONCannotHold: bash reads the entries
+// as JSON, and yq cannot write a .nan or .inf float there, so the read
+// fails (the bats twin: "bootstrap::_resolve_entries fails on a value that
+// JSON cannot hold"). A quoted ".nan", a spelling that YAML reads as a
+// string, and a key .nan are strings and pass.
+func TestResolveEntriesRefusesAValueThatJSONCannotHold(t *testing.T) {
+	t.Parallel()
+	const tmpl = "kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n"
+	write := func(spec string) string {
+		f := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+		testutil.WriteFile(t, f, spec)
+		return f
+	}
+	refused := []string{}
+	for _, v := range []string{".nan", ".NaN", ".inf", "-.Inf", "+.INF", "[1, .nan]", "{b: .inf}", "!!float .nan"} {
+		refused = append(refused, fmt.Sprintf(tmpl, v))
+	}
+	refused = append(refused, "kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - cilium: {values: {a: *n}}\n")
+	for _, spec := range refused {
+		f := write(spec)
+		_, err := ResolveEntries(f, "lo")
+		if err == nil {
+			t.Errorf("no error for:\n%s", spec)
+			continue
+		}
+		if want := f + " holds YAML that lo cannot read"; !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("error = %q, want the prefix %q", err, want)
+		}
+	}
+	for _, v := range []string{`".nan"`, ".Nan", "{.nan: 1}"} {
+		if _, err := ResolveEntries(write(fmt.Sprintf(tmpl, v)), "lo"); err != nil {
+			t.Errorf("value %s: %v", v, err)
 		}
 	}
 }
@@ -251,6 +289,58 @@ func TestParseEntryLegacyWholeMapIsHelmValues(t *testing.T) {
 	}
 	if e.EnvLines != "" || e.Wait || len(e.Deps) != 0 {
 		t.Errorf("unexpected fields: %+v", e)
+	}
+}
+
+// The inline values lose only the line end of their last line, which the
+// render writes again: the newlines before it belong to a keep-chomped last
+// value (`|+`). The bats twin is "_parse_entry keeps the trailing newlines
+// of a multi-line last value" in tests/unit/bootstrap_test.bats.
+func TestParseEntryInlineValuesKeepTheTrailingNewlinesOfTheLastValue(t *testing.T) {
+	p := testPaths(t)
+	mkChartAddon(t, p, "testcni")
+	writeValueFile(t, p, "vf/base.yaml", "base: 1\n")
+	for _, tc := range []struct{ name, entry, inline, text string }{
+		{"a literal block", `{"testcni":{"values":{"a":1,"text":"alpha\n\n\n"}}}`,
+			"a: 1\ntext: |+\n  alpha\n\n", "alpha\n\n\n"},
+		// yaml.v3 writes a string with a space before a line break in
+		// double quotes; yq writes a literal block (the same value).
+		{"a space before the line breaks", `{"testcni":{"values":{"a":1,"text":"alpha \n\n\n"}}}`,
+			"a: 1\ntext: \"alpha \\n\\n\\n\"", "alpha \n\n\n"},
+		{"the legacy form", `{"testcni":{"a":1,"text":"alpha\n\n\n"}}`,
+			"a: 1\ntext: |+\n  alpha\n\n", "alpha\n\n\n"},
+		{"the pre-merge of the valueFiles", `{"testcni":{"valueFiles":["./vf/base.yaml"],"values":{"text":"alpha\n\n\n"}}}`,
+			"base: 1\ntext: |+\n  alpha\n\n", "alpha\n\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := mustParse(t, p, tc.entry)
+			if e.Inline != tc.inline {
+				t.Errorf("inline = %q, want %q", e.Inline, tc.inline)
+			}
+			// The render writes the inline values with one line end.
+			if got := yamlPath(t, e.Inline+"\n", "text"); got != tc.text {
+				t.Errorf("text = %q, want %q", got, tc.text)
+			}
+		})
+	}
+}
+
+// A string of the inline values that YAML 1.1 reads as a bool keeps double
+// quotes, also as a key: Helm reads values with YAML 1.1, where a plain
+// `on` is true. Other strings lose their quotes where YAML 1.2 lets them.
+// The bats twin is "_parse_entry quotes a string that YAML 1.1 reads as a
+// bool" in tests/unit/bootstrap_test.bats.
+func TestParseEntryInlineValuesQuoteTheStringsThatYAML11ReadsAsBools(t *testing.T) {
+	p := testPaths(t)
+	mkChartAddon(t, p, "testcni")
+	const want = "\"on\": \"on\"\nmode: \"off\"\nlist:\n  - \"yes\"\n  - \"N\"\n  - 2\nplain: onion\nb: true\nt: \"true\""
+	for _, entry := range []string{
+		`{"testcni":{"values":{"on":"on","mode":"off","list":["yes","N",2],"plain":"onion","b":true,"t":"true"}}}`,
+		`{"testcni":{"on":"on","mode":"off","list":["yes","N",2],"plain":"onion","b":true,"t":"true"}}`,
+	} {
+		if e := mustParse(t, p, entry); e.Inline != want {
+			t.Errorf("%s: inline = %q, want %q", entry, e.Inline, want)
+		}
 	}
 }
 
@@ -568,6 +658,67 @@ func TestInlineValuesMissingSpecIsHardError(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "inline_values: cluster yaml not found") {
 		t.Errorf("stderr = %q", errBuf.String())
+	}
+}
+
+// A form in spec.bootstrap that is not on the allow-list stops
+// InlineValues and the apply (SpecFormError), with the spec file named
+// (bash: bootstrap::_spec_form_error). The two implementations give the
+// inline values to the render as compact JSON, which keeps no anchor and no
+// tag, so lo checks the entries as the spec file writes them. A spec file
+// that lo cannot read, and a key twice or an explicit key in the whole file
+// (also an explicit key in the values of an entry, and in the entry
+// itself), stop them too: such a form can change the entries that each
+// implementation reads (yqsem.BootstrapProblem). An anchor, an alias or a
+// merge key stops them on the path to spec.bootstrap (spec: *x, a merge key
+// in spec) and under it (an alias there to an anchor outside). One
+// elsewhere, as under spec.kubeone, passes. The bats twin is
+// "bootstrap::_spec_form_error refuses a form in spec.bootstrap" in
+// tests/unit/bootstrap_test.bats.
+func TestSpecFormErrorRefusesAFormInSpecBootstrap(t *testing.T) {
+	p := testPaths(t)
+	mkChartAddon(t, p, "cilium")
+	spec := filepath.Join(p.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml")
+	const (
+		body = "spec:\n  bootstrap:\n"
+		head = "kind: KubeOne\n" + body
+	)
+	for _, tc := range []struct{ src, form string }{
+		{head + "    - cilium:\n        values: &v {kubeProxyReplacement: true}\n", yqsem.FormAnchor},
+		{head + "    - cilium:\n        values: {<<: {kubeProxyReplacement: true}}\n", yqsem.FormMergeKey},
+		{head + "    - cilium:\n        values: {hubble: {on: true}}\n", yqsem.FormPlainKey},
+		{head + "    - x: {values: {a: !!str 1}}\n    - cilium\n", yqsem.FormTag},
+		{"kind: KubeOne\nb: &b [cilium]\nspec:\n  bootstrap: *b\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nx: &v {a: 1}\n" + body + "    - cilium: {values: *v}\n", yqsem.FormAnchor},
+		{head + "    - &c cilium\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nx: &x {bootstrap: [cilium]}\nspec: *x\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nspec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n", yqsem.FormMergeKey},
+		{"kind: KubeOne\nx: 1\nx: 2\n" + body + "    - cilium\n", yqsem.FormUnreadable},
+		{head + "    - cilium:\n        values: {a: 1, a: 2}\n", yqsem.FormUnreadable},
+		{"kind: KubeOne\n? spec\n: {bootstrap: [cilium]}\n", yqsem.FormUnreadable},
+		{"kind: KubeOne\nspec: [\n", yqsem.FormUnreadable},
+		{head + "    - cilium:\n        values: {?policyAuditMode: true}\n", yqsem.FormUnreadable},
+		{head + "    - cilium: {?valueFiles: [./vf.yaml]}\n", yqsem.FormUnreadable},
+	} {
+		testutil.WriteFile(t, spec, tc.src)
+		want := "bootstrap: " + spec + " holds " + tc.form + ", which lo does not stack"
+		var errBuf bytes.Buffer
+		if _, err := InlineValues(p, &errBuf, "test.lok8s.dev", spec, "cilium"); err == nil || !strings.Contains(errBuf.String(), want) {
+			t.Errorf("InlineValues(%q): err %v, stderr %q, want %q", tc.src, err, errBuf.String(), want)
+		}
+		errBuf.Reset()
+		if err := SpecFormError(&errBuf, spec); err == nil || !strings.Contains(errBuf.String(), want) {
+			t.Errorf("SpecFormError(%q): err %v, stderr %q, want %q", tc.src, err, errBuf.String(), want)
+		}
+	}
+	// A tag and a plain bool key outside spec.bootstrap, a quoted key, and an
+	// anchor and its aliases outside spec.bootstrap and off the path to it,
+	// pass.
+	testutil.WriteFile(t, spec, "kind: KubeOne\nx: !!str y\non: 1\nk: &k 1\nspec:\n  kubeone: {a: &v 1, b: *v, c: *k}\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, \"on\": 1}\n")
+	var errBuf bytes.Buffer
+	got, err := InlineValues(p, &errBuf, "test.lok8s.dev", spec, "cilium")
+	if err != nil || !strings.Contains(got, "kubeProxyReplacement: true") {
+		t.Errorf("InlineValues: %q, %v\n%s", got, err, errBuf.String())
 	}
 }
 
