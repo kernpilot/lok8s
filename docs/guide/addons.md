@@ -490,8 +490,14 @@ these lines:
 addons::render: <file> holds <form>, which lo does not stack
 addons::render: the inline values for <addon folder> hold <form>, which lo does not stack
 bootstrap: '<entry>' valueFiles: <file> holds <form>, which lo does not stack
-bootstrap: <spec file> spec.bootstrap holds <form>, which lo does not stack
+bootstrap: <spec file> holds <form>, which lo does not stack
 ```
+
+In the spec file, lo checks the entries of `spec.bootstrap` as the file
+writes them. Some forms count in the whole spec file, also outside
+`spec.bootstrap`, because they can change which entries a reader finds:
+the first three rows of the table, an anchor or an alias, and more than
+one document. Each other form counts under `spec.bootstrap` only.
 
 lo shows the first form that it finds, in the order of this table:
 
@@ -499,20 +505,42 @@ lo shows the first form that it finds, in the order of this table:
 |------|----------|-------------------|
 | `a byte order mark (U+FEFF)` | the character U+FEFF at the start of the file or in it | The readers remove it, keep it in a key or a value, or stop the parse, each at other places. |
 | `a YAML directive (a line that starts with %)` | `%YAML 1.1`, `%TAG ! tag:x,2000:` | A directive can change how a reader reads the rest of the file. |
-| `YAML that lo cannot read` | `a: [`, a NUL byte, an alias with no anchor (`*b`), an anchor name with a dot (`&a.b`), an escape other than `\\`, `\"`, `\n` and `\t` in a double-quoted scalar (`"\/"`, `"\'"`, `"\x41"`), a plain scalar that ends with a colon in a flow collection (`{a:}`, `[a:]`), a null value in a flow mapping (`{a: }`, `{a: ~}`), a value directly after the colon of a plain key in a flow mapping (`{a:[b]}`), a key of a block mapping whose colon is more than 1024 characters after the start of the key | The file does not parse, or one reader reads it in another way than the other readers, or cannot read it. |
+| `YAML that lo cannot read` | `a: [`, a NUL byte, and each form in the list below the table | The file does not parse, or one reader reads it in another way than the other readers, or cannot read it. |
 | `a YAML anchor or alias` | `a: &x 1`, `b: *x`, `&k key: 1`, `*k : 1` | The readers expand an alias, and a merge can remove the anchor that an alias needs. |
 | `more than one YAML document` | `a: 1` then `---`, also with an empty second document or `--- []` | Helm reads the first document only. |
 | `a YAML tag` | `!!str 1`, `!!binary eA==`, `!custom {}`, `! 12`, `!!int 1: a` | Helm decodes a `!!binary` value, and it reads `! 12` as a string where lo reads a number. This includes each tag on a key. |
 | `a merge key (<<)` | `<<: {a: 1}`, `"<<": {a: 1}`, `'<<': {a: 1}` | The readers apply a merge key in different ways, and a quoted one is a merge key for some of them. |
-| `a mapping key that is not a scalar` | `? [a]`, `? {a: 1}` | Helm and lo read such a key in different ways. |
-| `a mapping key that is not plain or quoted` | a key in a literal block or in a folded block | lo accepts plain, single-quoted and double-quoted keys only. |
+| `a mapping key that is not a scalar` | `[a]: 1`, `{a: 1}: 1` | Helm and lo read such a key in different ways. |
+| `a mapping key that is not plain or quoted` | a key in a literal block or in a folded block | lo accepts plain, single-quoted and double-quoted keys only. Such a key needs the explicit key `?`, which is YAML that lo cannot read, so lo names that form first. |
 | `a plain mapping key that YAML can read as a number, a bool, a null or a date` | `1:`, `01:`, `0x1:`, `0o1:`, `1_000:`, `.5:`, `1e3:`, `.inf:`, `.nan:`, `yes:`, `no:`, `on:`, `off:`, `y:`, `n:`, `true:`, `~:`, `null:`, an empty key, `2001-12-14:` | YAML 1.1 (Helm) and YAML 1.2 (lo) read such a key as another type than a string, and not always as the same type. Quote the key: `"on":`, `"1":`. |
-| `a key twice in one mapping` | `a: 1` and `a: 2`, `a:` and `"a":` | The readers can keep a different one of the two. |
-| `a plain .nan or .inf value` | `a: .nan`, `a: .inf`, `a: -.Inf`, `a: +.INF` | Helm gives the values to the chart as JSON, which has no such number. Quote the value if it is a string. |
+| `a plain .nan or .inf value` | `a: .nan`, `a: .inf`, `a: -.Inf`, `a: +.INF`, `a: .Nan` (each case form) | Helm gives the values to the chart as JSON, which has no such number. Quote the value if it is a string. |
 | `a document that is not a mapping` | `- a`, `text` | A values file is a mapping. |
 
+These forms are `YAML that lo cannot read` too:
+
+- the character NEL (U+0085), LS (U+2028) or PS (U+2029) anywhere in the
+  file, also in a quoted scalar. YAML 1.1 ends a line there and YAML 1.2
+  does not;
+- a key twice in one mapping (`a: 1` and `a: 2`, `a:` and `"a":`). The
+  readers can keep a different one of the two;
+- an explicit key: a line whose first token is `?`, also after the `- `
+  of a sequence item (`? a` then `: 1`). In a flow collection, a node
+  that starts with `?` or `:`, or that comes after a `?`: `{?a: b}`,
+  `[?a]`, `[:x]`, `{a: :x}`;
+- a tab in the leading blanks of a line, also in a flow collection or a
+  block scalar;
+- an alias with no anchor (`*b`), an anchor name with a dot (`&a.b`);
+- an escape other than `\\`, `\"`, `\n` and `\t` in a double-quoted
+  scalar (`"\/"`, `"\'"`, `"\x41"`);
+- in a flow collection, a plain scalar that ends with a colon (`{a:}`,
+  `[a:]`), a null value in a flow mapping (`{a: }`, `{a: ~}`), and a
+  value directly after the colon of a plain key (`{a:[b]}`);
+- a key of a block mapping whose colon is more than 1024 characters after
+  the start of the key.
+
 A plain key that is only text, such as `a_b:`, `1.2.3:` or
-`10.0.0.0/8:`, is a string for each reader, and lo accepts it.
+`10.0.0.0/8:`, is a string for each reader, and lo accepts it. A `?` in a
+plain scalar, such as `a: ?x` or `[y?]`, is text too.
 
 When lo does not merge (the addon has no file of step 2 to 4 and the
 entry has no inline overrides), khelm renders `chart.yaml` in place and

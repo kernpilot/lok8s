@@ -413,12 +413,13 @@ func TestCheckCiliumAFormThatTheAuditDoesNotModelIsUnknown(t *testing.T) {
 			file: "listed.yaml", cause: yqsem.FormTag},
 		{name: "stacked, a !!binary value in values.yaml", listed: "policyAuditMode: false\n",
 			own: "policyEnforcementMode: !!binary bmV2ZXI=\n", file: "values.yaml", cause: yqsem.FormTag},
-		{name: "in place, a key twice in the listed file", listed: twice, file: "listed.yaml", cause: yqsem.FormRepeatedKey},
+		{name: "in place, a key twice in the listed file", listed: twice, file: "listed.yaml", cause: yqsem.FormUnreadable},
 		{name: "stacked, a key twice in values.yaml", listed: "policyAuditMode: false\n", own: twice,
-			file: "values.yaml", cause: yqsem.FormRepeatedKey},
+			file: "values.yaml", cause: yqsem.FormUnreadable},
 		{name: "in place, an alias as a key", listed: "a: &k policyAuditMode\n*k : true\n", file: "listed.yaml", cause: anchor},
 		{name: "in place, an anchor on a key", listed: "&k policyAuditMode: false\n", file: "listed.yaml", cause: anchor},
-		{name: "in place, a list key", listed: "policyAuditMode: false\n? [a]\n: 1\n", file: "listed.yaml", cause: yqsem.FormComplexKey},
+		{name: "in place, a list key", listed: "policyAuditMode: false\n[a]: 1\n", file: "listed.yaml", cause: yqsem.FormComplexKey},
+		{name: "in place, an explicit key", listed: "? policyAuditMode\n: true\n", file: "listed.yaml", cause: yqsem.FormUnreadable},
 		{name: "in place, an alias that the audit reads", listed: "x: &f true\npolicyAuditMode: *f\n", file: "listed.yaml", cause: anchor},
 		{name: "stacked, an alias that the audit reads", listed: "policyAuditMode: false\n",
 			own: "x: &e never\npolicyEnforcementMode: *e\n", file: "values.yaml", cause: anchor},
@@ -483,8 +484,11 @@ func wantReadProblem(t *testing.T, f Finding, file, cause string) {
 // as compact JSON, which keeps no tag and no anchor (`! false` and
 // `!!binary` arrive as a bool and a text), so the audit reads
 // spec.bootstrap as YAML and gives unknown for each form that the
-// allow-list refuses, with the spec file named; lo bootstrap refuses such a
-// spec. A valueFiles file that the allow-list refuses, or that does not
+// allow-list refuses (yqsem.BootstrapProblem), with the spec file named;
+// lo bootstrap refuses such a spec. A key twice, an explicit key and an
+// anchor count in the whole spec file, outside spec.bootstrap too: they can
+// change the entries that each implementation reads. A valueFiles file that
+// the allow-list refuses, or that does not
 // parse, fails the parse of the entry: the audit gives unknown for it, with
 // the file named, not "not in spec.bootstrap". A merge of the valueFiles
 // that fails is unknown too. A plain .nan or .inf in spec.bootstrap, also
@@ -497,29 +501,35 @@ func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 	const (
 		entry   = "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: "
 		vfEntry = entry + "{valueFiles: [./vf.yaml]}\n"
-		inSpec  = " in spec.bootstrap"
 	)
 	for _, tc := range []struct {
 		name, spec, vf, chart, file, cause string
 	}{
 		{name: "a !!binary value in the inline values", spec: entry + "{values: {policyEnforcementMode: !!binary bmV2ZXI=}}\n",
-			file: "SPEC", cause: yqsem.FormTag + inSpec},
+			file: "SPEC", cause: yqsem.FormTag},
 		{name: "the non-specific tag in the inline values", spec: entry + "{values: {policyAuditMode: ! false}}\n",
-			file: "SPEC", cause: yqsem.FormTag + inSpec},
+			file: "SPEC", cause: yqsem.FormTag},
 		{name: "an anchor on the inline values", spec: entry + "{values: &v {policyAuditMode: false}}\n",
-			file: "SPEC", cause: yqsem.FormAnchor + inSpec},
+			file: "SPEC", cause: yqsem.FormAnchor},
 		{name: "a merge key in the inline values", spec: entry + "{values: {<<: {policyAuditMode: true}, other: 1}}\n",
-			file: "SPEC", cause: yqsem.FormMergeKey + inSpec},
+			file: "SPEC", cause: yqsem.FormMergeKey},
 		{name: "a key twice in the inline values", spec: entry + "{values: {policyAuditMode: true, policyAuditMode: false}}\n",
-			file: "SPEC", cause: yqsem.FormRepeatedKey + inSpec},
+			file: "SPEC", cause: yqsem.FormUnreadable},
 		{name: "a plain bool key in the inline values", spec: entry + "{values: {hubble: {on: true}}}\n",
-			file: "SPEC", cause: yqsem.FormPlainKey + inSpec},
+			file: "SPEC", cause: yqsem.FormPlainKey},
 		{name: "an anchor in another entry", spec: "kind: Lo\nspec:\n  bootstrap:\n    - x: {values: &v {a: 1}}\n    - ./targets/cilium: {}\n",
-			file: "SPEC", cause: yqsem.FormAnchor + inSpec},
+			file: "SPEC", cause: yqsem.FormAnchor},
+		{name: "a key twice outside spec.bootstrap", spec: "kind: Lo\nx: 1\nx: 2\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n",
+			file: "SPEC", cause: yqsem.FormUnreadable},
+		{name: "an anchor outside spec.bootstrap", spec: "kind: Lo\nx: &a 1\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n",
+			file: "SPEC", cause: yqsem.FormAnchor},
+		{name: "an explicit key before spec.bootstrap", spec: "kind: Lo\n? spec\n: {bootstrap: [./targets/cilium]}\n",
+			file: "SPEC", cause: yqsem.FormUnreadable},
+		{name: "a tag outside spec.bootstrap passes", spec: "kind: Lo\nx: !!str y\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n"},
 		{name: "a tag in a valueFiles file", spec: vfEntry, vf: "policyAuditMode: ! false\n",
 			file: "VF", cause: yqsem.FormTag},
 		{name: "a key twice in a valueFiles file", spec: vfEntry, vf: "policyAuditMode: true\npolicyAuditMode: false\n",
-			file: "VF", cause: yqsem.FormRepeatedKey},
+			file: "VF", cause: yqsem.FormUnreadable},
 		{name: "a merge key in a valueFiles file", spec: vfEntry, vf: "<<: {policyAuditMode: true}\n",
 			file: "VF", cause: yqsem.FormMergeKey},
 		{name: "an alias in a valueFiles file", spec: vfEntry, vf: "x: &f true\npolicyAuditMode: *f\n",
@@ -533,15 +543,15 @@ func TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML(t *testing.T) {
 		{name: "a tag in chart.yaml", spec: entry + "{}\n", chart: "name: ! cilium\n",
 			file: "CHART", cause: yqsem.FormTag},
 		{name: "a plain .nan in the inline values", spec: entry + "{values: {policyAuditMode: false, x: .nan}}\n",
-			file: "SPEC", cause: yqsem.FormNonFinite + inSpec},
+			file: "SPEC", cause: yqsem.FormNonFinite},
 		{name: "a byte order mark in the inline values", spec: entry + "{values: {policyAuditMode: false,\n\xef\xbb\xbfx: 1}}\n",
-			file: "SPEC", cause: yqsem.FormBOM + inSpec},
+			file: "SPEC", cause: yqsem.FormBOM},
 		{name: "a byte order mark in chart.yaml", spec: entry + "{}\n", chart: "{name: cilium,\n\xef\xbb\xbfvalueFiles: []}\n",
 			file: "CHART", cause: yqsem.FormBOM},
 		{name: "a plain .inf in another entry", spec: "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {values: {a: .inf}}\n    - ./targets/cilium: {}\n",
-			file: "SPEC", cause: yqsem.FormNonFinite + inSpec},
+			file: "SPEC", cause: yqsem.FormNonFinite},
 		{name: "a byte order mark in a spec with no spec.bootstrap (the default entry of lo)", spec: "\xef\xbb\xbfkind: Lo\nspec: {}\n",
-			file: "SPEC", cause: yqsem.FormBOM + inSpec},
+			file: "SPEC", cause: yqsem.FormBOM},
 		{name: "plain forms pass", spec: entry + "{values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n",
 			vf: "x: 1\nz: [1, {\"on\": 2}]\n"},
 	} {

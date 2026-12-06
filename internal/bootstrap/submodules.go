@@ -23,8 +23,9 @@ const kindClusterDriver = "lo"
 // `lo provision` and `lo up` call it before the gate and the driver
 // (provision.Hooks.Preflight), and `lo bootstrap` calls it before the
 // export of the driver. It plans the entries as apply does, without a
-// line. A planning error (the entry list, a form in spec.bootstrap that lo
-// does not stack (SpecFormError), an entry that does not parse or whose
+// line. A planning error (a form of the spec file that lo does not stack,
+// also a file that lo cannot read (SpecFormError), the entry list, an
+// entry that does not parse or whose
 // directory is not there, an --only value that names no entry) stops the
 // run here, before the driver step: Preflight plans again with the
 // lines, so the run prints the error as the apply prints it (rc 1, and rc 2
@@ -65,17 +66,15 @@ func (e *Engine) preflight(ctx context.Context, domain, clusterYAML string) erro
 // the binary, and is not ejected. An entry whose directory is not there is
 // an error, as in apply.
 func (e *Engine) plan(w io.Writer, domain, kind, clusterYAML string) ([]*node, error) {
+	// The entries give the inline values of the render: a form of the spec
+	// file that lo does not stack, also a file that lo cannot read, stops
+	// the plan before the resolve, as it stops the apply (SpecFormError).
+	if err := SpecFormError(w, clusterYAML); err != nil {
+		return nil, err
+	}
 	entries, err := ResolveEntries(clusterYAML, kind)
 	if err != nil {
 		return nil, err
-	}
-	// The entries give the inline values of the render: a form in
-	// spec.bootstrap that lo does not stack stops the plan, as it stops
-	// the apply (SpecFormError).
-	if len(entries) > 0 {
-		if err := SpecFormError(w, clusterYAML); err != nil {
-			return nil, err
-		}
 	}
 	var nodes []*node
 	for _, entry := range entries {

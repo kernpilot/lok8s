@@ -19,20 +19,23 @@ import (
 	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
-// firstDocNode parses the FIRST document of path, nil on any read/parse
-// error. Spec files are read first-document-only (they are single-document in
-// practice; a multi-document spec would make the bash yq emit one line per
-// document and fail its numeric/equality guards anyway).
+// firstDocNode parses each document of path and returns the first one, nil
+// on a read or parse error, also an error in a later document: lo never
+// reads the first documents of a file that does not parse (bash: the read
+// of yq fails, and the audit checks its status). Spec files are read
+// first-document-only (they are single-document in practice; a
+// multi-document spec would make the bash yq emit one line per document and
+// fail its numeric/equality guards anyway).
 func firstDocNode(path string) *yaml.Node {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
-	var doc yaml.Node
-	if yaml.Unmarshal(raw, &doc) != nil {
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil || len(docs) == 0 {
 		return nil
 	}
-	return yqsem.Deref(&doc)
+	return yqsem.Deref(docs[0])
 }
 
 // decodeDocs parses every document of path. partial=true keeps the documents

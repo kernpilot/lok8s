@@ -127,10 +127,18 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 	// `parse_entry … 2>/dev/null || continue`. A cilium entry that fails
 	// the parse after it read its valueFiles is found all the same: a
 	// valueFiles file that the allow-list refuses, or a merge that fails.
-	// It is an unknown below, never "not in spec.bootstrap". The search
-	// reads the nodes, so a plain .nan or .inf does not hide an entry (bash
-	// prints the entries as JSON, which has no such number: it reads each
-	// such float as 0 for the search when spec.bootstrap holds a form).
+	// It is an unknown below, never "not in spec.bootstrap".
+	//
+	// Before the search: a spec file that holds a form that lo does not
+	// stack (yqsem.BootstrapProblem), also a file that lo cannot read, is
+	// unknown, with the file named. Such a form can hide an entry from one
+	// implementation (an explicit key ?bootstrap, a key twice, a plain .nan
+	// that the JSON of the bash resolve cannot hold), and lo bootstrap
+	// refuses the spec (bash: the same check first in audit::check_cilium).
+	if p := specReadProblem(specFile); p != "" {
+		emitReadProblem(r, id, title, specFile, p)
+		return
+	}
 	var cil bootstrapEntry
 	found, parseFailed := false, false
 	for _, entry := range resolveBootstrapEntries(specFile, kind) {
@@ -152,13 +160,11 @@ func (a *Auditor) checkCilium(r *run, domainName, specFile, kind, provider strin
 		return
 	}
 
-	// A file that the audit reads and that the allow-list refuses is
-	// unknown, with the file named, before the merge (bash: the same order
-	// in audit::check_cilium): spec.bootstrap as the spec file writes it
-	// (the render gets the inline values as compact JSON, which keeps no
-	// anchor and no tag, so the audit reads the entries as YAML), the
-	// valueFiles of the entry, then chart.yaml.
-	if file, cause := entryReadProblem(specFile, cil); file != "" {
+	// A file of the entry that the audit reads and that the allow-list
+	// refuses is unknown, with the file named, before the merge (bash: the
+	// same order in audit::check_cilium): the valueFiles of the entry, then
+	// chart.yaml.
+	if file, cause := entryReadProblem(cil); file != "" {
 		emitReadProblem(r, id, title, file, cause)
 		return
 	}
@@ -267,23 +273,27 @@ func emitReadProblem(r *run, id, title, file, cause string) {
 		Remediation: "Remove this form from " + file + ", then re-run 'lo audit'."})
 }
 
+// specReadProblem returns the form of the spec file that lo does not stack
+// for spec.bootstrap (yqsem.BootstrapProblem), yqsem.FormUnreadable for a
+// file that lo cannot read, or "". The render gets the inline values as
+// compact JSON, which keeps no anchor and no tag, and lo bootstrap refuses
+// such a spec.
+func specReadProblem(specFile string) string {
+	raw, err := os.ReadFile(specFile)
+	if err != nil {
+		return yqsem.FormUnreadable
+	}
+	return yqsem.BootstrapProblem(raw)
+}
+
 // entryReadProblem returns the first file of the cilium entry cil that
 // the allow-list refuses, and the form that it holds, or "" (bash: the same
 // order in audit::check_cilium):
 //
-//  1. the spec file, when spec.bootstrap as it writes it holds a form that
-//     is not on the allow-list (yqsem.BootstrapProblem). The render gets
-//     the inline values as compact JSON, which keeps no anchor and no tag,
-//     and lo bootstrap refuses such a spec;
-//  2. a valueFiles file of the entry (readProblem), also one that does not
+//  1. a valueFiles file of the entry (readProblem), also one that does not
 //     parse;
-//  3. chart.yaml of the entry's folder, when it is there (yqsem.CheckFile).
-func entryReadProblem(specFile string, cil bootstrapEntry) (file, cause string) {
-	if raw, err := os.ReadFile(specFile); err == nil {
-		if p := yqsem.BootstrapProblem(raw); p != "" {
-			return specFile, p + " in spec.bootstrap"
-		}
-	}
+//  2. chart.yaml of the entry's folder, when it is there (yqsem.CheckFile).
+func entryReadProblem(cil bootstrapEntry) (file, cause string) {
 	if file, cause := filesReadProblem(cil.valueFiles); file != "" {
 		return file, cause
 	}

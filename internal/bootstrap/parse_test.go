@@ -628,23 +628,34 @@ func TestInlineValuesMissingSpecIsHardError(t *testing.T) {
 // InlineValues and the apply (SpecFormError), with the spec file named
 // (bash: bootstrap::_spec_form_error). The two implementations give the
 // inline values to the render as compact JSON, which keeps no anchor and no
-// tag, so lo checks the entries as the spec file writes them. The bats twin
-// is "bootstrap::_spec_form_error refuses a form in spec.bootstrap" in
+// tag, so lo checks the entries as the spec file writes them. A spec file
+// that lo cannot read, and a key twice, an explicit key or an anchor in the
+// whole file, stop them too: such a form can change the entries that each
+// implementation reads (yqsem.BootstrapProblem). The bats twin is
+// "bootstrap::_spec_form_error refuses a form in spec.bootstrap" in
 // tests/unit/bootstrap_test.bats.
 func TestSpecFormErrorRefusesAFormInSpecBootstrap(t *testing.T) {
 	p := testPaths(t)
 	mkChartAddon(t, p, "cilium")
 	spec := filepath.Join(p.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml")
-	const head = "kind: KubeOne\nspec:\n  bootstrap:\n"
+	const (
+		body = "spec:\n  bootstrap:\n"
+		head = "kind: KubeOne\n" + body
+	)
 	for _, tc := range []struct{ src, form string }{
 		{head + "    - cilium:\n        values: &v {kubeProxyReplacement: true}\n", yqsem.FormAnchor},
 		{head + "    - cilium:\n        values: {<<: {kubeProxyReplacement: true}}\n", yqsem.FormMergeKey},
 		{head + "    - cilium:\n        values: {hubble: {on: true}}\n", yqsem.FormPlainKey},
 		{head + "    - x: {values: {a: !!str 1}}\n    - cilium\n", yqsem.FormTag},
 		{"kind: KubeOne\nb: &b [cilium]\nspec:\n  bootstrap: *b\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nx: &k 1\n" + body + "    - cilium\n", yqsem.FormAnchor},
+		{"kind: KubeOne\nx: 1\nx: 2\n" + body + "    - cilium\n", yqsem.FormUnreadable},
+		{head + "    - cilium:\n        values: {a: 1, a: 2}\n", yqsem.FormUnreadable},
+		{"kind: KubeOne\n? spec\n: {bootstrap: [cilium]}\n", yqsem.FormUnreadable},
+		{"kind: KubeOne\nspec: [\n", yqsem.FormUnreadable},
 	} {
 		testutil.WriteFile(t, spec, tc.src)
-		want := "bootstrap: " + spec + " spec.bootstrap holds " + tc.form + ", which lo does not stack"
+		want := "bootstrap: " + spec + " holds " + tc.form + ", which lo does not stack"
 		var errBuf bytes.Buffer
 		if _, err := InlineValues(p, &errBuf, "test.lok8s.dev", spec, "cilium"); err == nil || !strings.Contains(errBuf.String(), want) {
 			t.Errorf("InlineValues(%q): err %v, stderr %q, want %q", tc.src, err, errBuf.String(), want)
@@ -654,8 +665,9 @@ func TestSpecFormErrorRefusesAFormInSpecBootstrap(t *testing.T) {
 			t.Errorf("SpecFormError(%q): err %v, stderr %q, want %q", tc.src, err, errBuf.String(), want)
 		}
 	}
-	// An anchor outside spec.bootstrap and a quoted key pass.
-	testutil.WriteFile(t, spec, "kind: KubeOne\nx: &k 1\nspec:\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, \"on\": 1}\n")
+	// A tag and a plain bool key outside spec.bootstrap, and a quoted key,
+	// pass.
+	testutil.WriteFile(t, spec, "kind: KubeOne\nx: !!str y\non: 1\nspec:\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, \"on\": 1}\n")
 	var errBuf bytes.Buffer
 	got, err := InlineValues(p, &errBuf, "test.lok8s.dev", spec, "cilium")
 	if err != nil || !strings.Contains(got, "kubeProxyReplacement: true") {

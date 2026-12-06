@@ -343,9 +343,10 @@ _read_problem_is() {
 # the file named, in place (no own file) and stacked (an own values.yaml).
 # Helm decodes a !!binary value (bmV2ZXI= is never), Helm reads ! false as
 # a string, Helm applies a merge key (<<), Helm reads the plain key on as
-# true, and lo's merge and Helm can keep other entries of a key twice. Each
-# anchor and alias, a second document and a file that does not parse are
-# unknown too. Plain values pass. The cilium entry is a path
+# true, and lo's merge and Helm can keep other entries of a key twice (YAML
+# that lo cannot read, as an explicit key). Each anchor and alias, a second
+# document and a file that does not parse are unknown too. Plain values
+# pass. The cilium entry is a path
 # (./targets/cilium), so the files are named with the ./ of the entry. The
 # Go twin is TestCheckCiliumAFormThatTheAuditDoesNotModelIsUnknown, with the
 # same rows.
@@ -354,7 +355,7 @@ _read_problem_is() {
   local anchor="a YAML anchor or alias" unread="YAML that lo cannot read" docs="more than one YAML document"
   local tag="a YAML tag" merge="a merge key (<<)" complex="a mapping key that is not a scalar"
   local plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
-  local twice="a key twice in one mapping" root="a document that is not a mapping"
+  local root="a document that is not a mapping"
   local bom="a byte order mark (U+FEFF)" directive="a YAML directive (a line that starts with %)"
   local nonfinite="a plain .nan or .inf value"
   # Each row: listed.yaml, values.yaml (empty: no file), the file named, the
@@ -370,11 +371,12 @@ _read_problem_is() {
     'policyAuditMode: false\n---\n<<: {policyAuditMode: true}\n' 'other: 1\n' listed.yaml "${docs}"
     'policyAuditMode: false\n!!binary cG9saWN5QXVkaXRNb2Rl: true\n' '' listed.yaml "${tag}"
     'policyAuditMode: false\n' 'policyEnforcementMode: !!binary bmV2ZXI=\n' values.yaml "${tag}"
-    'policyAuditMode: true\npolicyAuditMode: false\n' '' listed.yaml "${twice}"
-    'policyAuditMode: false\n' 'policyAuditMode: true\npolicyAuditMode: false\n' values.yaml "${twice}"
+    'policyAuditMode: true\npolicyAuditMode: false\n' '' listed.yaml "${unread}"
+    'policyAuditMode: false\n' 'policyAuditMode: true\npolicyAuditMode: false\n' values.yaml "${unread}"
     'a: &k policyAuditMode\n*k : true\n' '' listed.yaml "${anchor}"
     '&k policyAuditMode: false\n' '' listed.yaml "${anchor}"
-    'policyAuditMode: false\n? [a]\n: 1\n' '' listed.yaml "${complex}"
+    'policyAuditMode: false\n[a]: 1\n' '' listed.yaml "${complex}"
+    '? policyAuditMode\n: true\n' '' listed.yaml "${unread}"
     'x: &f true\npolicyAuditMode: *f\n' '' listed.yaml "${anchor}"
     'policyAuditMode: false\n' 'x: &e never\npolicyEnforcementMode: *e\n' values.yaml "${anchor}"
     'policyAuditMode: &f false\nz: *f\n' '' listed.yaml "${anchor}"
@@ -420,9 +422,12 @@ YAML
 # which keeps no tag and no anchor (yq's JSON gives `! false` as true), so
 # the audit reads spec.bootstrap as YAML and gives unknown for each form
 # that the allow-list refuses, with the spec file named; lo bootstrap
-# refuses such a spec. A valueFiles file that the allow-list refuses, or
-# that does not parse, fails the parse of the entry: the audit gives
-# unknown for it, with the file named, not "not in spec.bootstrap". A merge
+# refuses such a spec. A key twice, an explicit key and an anchor count in
+# the whole spec file, outside spec.bootstrap too: they can change the
+# entries that each implementation reads. A valueFiles file that the
+# allow-list refuses, or that does not parse, fails the parse of the entry:
+# the audit gives unknown for it, with the file named, not "not in
+# spec.bootstrap". A merge
 # of the valueFiles that fails is unknown too. A plain .nan or .inf in
 # spec.bootstrap, also in another entry, does not hide the cilium entry
 # (JSON has no such number). A form in a spec with no spec.bootstrap is
@@ -430,37 +435,40 @@ YAML
 # TestCheckCiliumReadsTheEntryItsValueFilesAndChartYAML, with the same rows.
 @test "cilium: the spec entry, its valueFiles and chart.yaml are read before the merge" {
   local dom="${PATH_CLUSTERS}/d.dev" i f spec_file
-  local dir="${dom}/targets/cilium" in=" in spec.bootstrap"
+  local dir="${dom}/targets/cilium"
   local anchor="a YAML anchor or alias" unread="YAML that lo cannot read" docs="more than one YAML document"
-  local tag="a YAML tag" merge="a merge key (<<)" complex="a mapping key that is not a scalar"
+  local tag="a YAML tag" merge="a merge key (<<)"
   local plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
-  local twice="a key twice in one mapping" root="a document that is not a mapping"
   local bom="a byte order mark (U+FEFF)" nonfinite="a plain .nan or .inf value"
   spec_file="${dom}/cluster.lok8s.yaml"
   # Each row: the spec file, vf.yaml (empty: no file), chart.yaml (empty:
   # name: cilium), the file named (SPEC, VF or CHART), the form (empty: the
   # check passes).
   local -a rows=(
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyEnforcementMode: !!binary bmV2ZXI=}}\n' '' '' SPEC "${tag}${in}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: ! false}}\n' '' '' SPEC "${tag}${in}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: &v {policyAuditMode: false}}\n' '' '' SPEC "${anchor}${in}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {<<: {policyAuditMode: true}, other: 1}}\n' '' '' SPEC "${merge}${in}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: true, policyAuditMode: false}}\n' '' '' SPEC "${twice}${in}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {hubble: {on: true}}}\n' '' '' SPEC "${plain}${in}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - x: {values: &v {a: 1}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${anchor}${in}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyEnforcementMode: !!binary bmV2ZXI=}}\n' '' '' SPEC "${tag}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: ! false}}\n' '' '' SPEC "${tag}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: &v {policyAuditMode: false}}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {<<: {policyAuditMode: true}, other: 1}}\n' '' '' SPEC "${merge}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: true, policyAuditMode: false}}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {hubble: {on: true}}}\n' '' '' SPEC "${plain}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - x: {values: &v {a: 1}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\nx: 1\nx: 2\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nx: &a 1\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '' SPEC "${anchor}"
+    'kind: Lo\n? spec\n: {bootstrap: [./targets/cilium]}\n' '' '' SPEC "${unread}"
+    'kind: Lo\nx: !!str y\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}}\n' '' '' '' ''
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: ! false\n' '' VF "${tag}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: true\npolicyAuditMode: false\n' '' VF "${twice}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: true\npolicyAuditMode: false\n' '' VF "${unread}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' '<<: {policyAuditMode: true}\n' '' VF "${merge}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'x: &f true\npolicyAuditMode: *f\n' '' VF "${anchor}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: true\n---\npolicyAuditMode: false\n' '' VF "${docs}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {valueFiles: [./vf.yaml]}\n' 'policyAuditMode: [\n' '' VF "${unread}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' 'name: cilium\nmetadata: &m {a: 1}\n' CHART "${anchor}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' 'name: ! cilium\n' CHART "${tag}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, x: .nan}}\n' '' '' SPEC "${nonfinite}${in}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false,\n\xef\xbb\xbfx: 1}}\n' '' '' SPEC "${bom}${in}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false, x: .nan}}\n' '' '' SPEC "${nonfinite}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false,\n\xef\xbb\xbfx: 1}}\n' '' '' SPEC "${bom}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {}\n' '' '{name: cilium,\n\xef\xbb\xbfvalueFiles: []}\n' CHART "${bom}"
-    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {values: {a: .inf}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${nonfinite}${in}"
-    '\xef\xbb\xbfkind: Lo\nspec: {}\n' '' '' SPEC "${bom}${in}"
+    'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/x: {values: {a: .inf}}\n    - ./targets/cilium: {}\n' '' '' SPEC "${nonfinite}"
+    '\xef\xbb\xbfkind: Lo\nspec: {}\n' '' '' SPEC "${bom}"
     'kind: Lo\nspec:\n  bootstrap:\n    - ./targets/cilium: {values: {policyAuditMode: false}, valueFiles: [./vf.yaml]}\n' 'x: 1\nz: [1, {"on": 2}]\n' '' '' ''
   )
   (( ${#rows[@]} % 5 == 0 )) || { echo "${#rows[@]} fields"; return 1; }

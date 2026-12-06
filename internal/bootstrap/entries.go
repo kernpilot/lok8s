@@ -46,17 +46,23 @@ var PlatformOwned = []string{"cilium", "ccm"}
 // exact `yq -o=json -I=0 '.spec.bootstrap[]?'` stream shape, so map entries
 // stay one element and YAML comments are gone). Pure (no cluster access).
 // The cases and the per-driver default are bootstrapspec.Resolve's; the lo
-// default is the bare word `cilium`, matching the bash `echo "cilium"`.
+// default is the bare word `cilium`, matching the bash `echo "cilium"`. A
+// file that does not parse, also in a later document, is an error, never
+// "no entry" (bash: the status of the yq read).
 func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
 		return nil, err
 	}
-	var root yaml.Node
-	if err := yaml.Unmarshal(raw, &root); err != nil {
-		return nil, err
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s holds %s: %w", clusterYAML, yqsem.FormUnreadable, err)
 	}
-	items := bootstrapspec.Resolve(yqsem.Deref(&root), kind)
+	var root *yaml.Node
+	if len(docs) > 0 {
+		root = yqsem.Deref(docs[0])
+	}
+	items := bootstrapspec.Resolve(root, kind)
 	if len(items) == 0 {
 		return nil, nil
 	}

@@ -302,22 +302,24 @@ audit::check_cilium() {
   # it read its valueFiles is found all the same: a valueFiles file that the
   # allow-list refuses, or a merge that fails. It is an unknown below, never
   # "not in spec.bootstrap".
-  # The resolve prints each entry as compact JSON, and JSON has no number
-  # for a plain .nan or .inf: yq cannot print an entry that holds one, and
-  # the search would read such a spec as one with no cilium entry (the Go
-  # twin reads the nodes). So when spec.bootstrap holds a form that the
-  # allow-list refuses (spec_form, the first check below), the search first
-  # reads the entries with each such float as 0. The audit then gives the
-  # unknown for that form and does not read the values. When that read
-  # gives no entry, the resolve reads the spec (also its per-driver
-  # default for a spec with no spec.bootstrap).
+  # Before the search: a spec file that holds a form that lo does not stack
+  # (addons::_form_problem with the root .spec.bootstrap), also a file that
+  # lo cannot read, is unknown, with the file named (the Go twin:
+  # specReadProblem). Such a form can hide an entry from one implementation
+  # (an explicit key ?bootstrap, a key twice, a plain .nan that the JSON of
+  # the resolve cannot hold), and lo bootstrap refuses the spec. A resolve
+  # that fails is the same unknown, never a spec with no cilium entry.
   local -a entries=() lines=()
-  local spec_form=""
-  spec_form="$(addons::_form_problem "${spec_file}" .spec.bootstrap)" || spec_form=""
-  if [[ -n "${spec_form}" ]]; then
-    mapfile -t entries < <(yq -o=json -I=0 '((.spec.bootstrap | .. | select(tag == "!!float" and (. | tostring | test("^[-+]?[.](inf|Inf|INF|nan|NaN|NAN)$")))) = 0) | .spec.bootstrap[]?' "${spec_file}" 2>/dev/null)
+  local spec_form="" resolved=""
+  if spec_form="$(addons::_form_problem "${spec_file}" .spec.bootstrap)"; then
+    audit::_read_problem_emit "${id}" "${title}" "${spec_file}" "${spec_form}"
+    return 0
   fi
-  (( ${#entries[@]} > 0 )) || mapfile -t entries < <(bootstrap::_resolve_entries "${spec_file}" "${kind}" 2>/dev/null)
+  if ! resolved="$(bootstrap::_resolve_entries "${spec_file}" "${kind}" 2>/dev/null)"; then
+    audit::_read_problem_emit "${id}" "${title}" "${spec_file}" "YAML that lo cannot read"
+    return 0
+  fi
+  [[ -z "${resolved}" ]] || mapfile -t entries <<<"${resolved}"
   local e nm dr inl ev wt dp ex key vfl cil_dir="" cil_inline="" cil_vfiles="" found=0 parse_failed=0
   for e in "${entries[@]+"${entries[@]}"}"; do
     [[ -n "${e}" ]] || continue
@@ -337,28 +339,19 @@ audit::check_cilium() {
     return 0
   fi
 
-  # A file that the audit reads and that the allow-list refuses is unknown,
-  # with the file named, before the merge (the Go twin: entryReadProblem), in
-  # this order:
-  #   1. the spec file, when spec.bootstrap as it writes it holds a form that
-  #      is not on the allow-list (addons::_form_problem with the root
-  #      .spec.bootstrap). The render gets the inline values as compact JSON,
-  #      which keeps no anchor and no tag, and lo bootstrap refuses such a
-  #      spec;
-  #   2. a valueFiles file of the entry (audit::_first_read_problem), also
+  # A file of the entry that the audit reads and that the allow-list refuses
+  # is unknown, with the file named, before the merge (the Go twin:
+  # entryReadProblem), in this order:
+  #   1. a valueFiles file of the entry (audit::_first_read_problem), also
   #      one that yq cannot read;
-  #   3. chart.yaml of the entry's folder, when it is there.
+  #   2. chart.yaml of the entry's folder, when it is there.
   local read_file="" read_cause="" read_out=""
-  if [[ -n "${spec_form}" ]]; then
-    read_file="${spec_file}" read_cause="${spec_form} in spec.bootstrap"
-  else
-    lines=()
-    [[ -z "${cil_vfiles}" ]] || mapfile -t lines <<<"${cil_vfiles}"
-    if read_out="$(audit::_first_read_problem "${lines[@]+"${lines[@]}"}")"; then
-      read_file="${read_out%$'\n'*}" read_cause="${read_out##*$'\n'}"
-    elif [[ -e "${cil_dir}/chart.yaml" ]] && read_cause="$(addons::_form_problem "${cil_dir}/chart.yaml")"; then
-      read_file="${cil_dir}/chart.yaml"
-    fi
+  lines=()
+  [[ -z "${cil_vfiles}" ]] || mapfile -t lines <<<"${cil_vfiles}"
+  if read_out="$(audit::_first_read_problem "${lines[@]+"${lines[@]}"}")"; then
+    read_file="${read_out%$'\n'*}" read_cause="${read_out##*$'\n'}"
+  elif [[ -e "${cil_dir}/chart.yaml" ]] && read_cause="$(addons::_form_problem "${cil_dir}/chart.yaml")"; then
+    read_file="${cil_dir}/chart.yaml"
   fi
   if [[ -n "${read_file}" ]]; then
     audit::_read_problem_emit "${id}" "${title}" "${read_file}" "${read_cause}"

@@ -217,10 +217,10 @@ func FormError(file, form string) error {
 
 // StackFormError returns the error for the first values file of layers
 // that holds a form that is not on the allow-list (yqsem.CheckFile: a YAML
-// anchor or alias, YAML that lo cannot read, more than one document, a
-// tag, a merge key, a key that is not a plain or quoted string or that
-// YAML can read as another type, a key twice in one mapping, a document
-// that is not a mapping), or nil (bash: the loop after
+// anchor or alias, YAML that lo cannot read (also a key twice in one
+// mapping and an explicit key), more than one document, a tag, a merge
+// key, a key that is not a plain or quoted string or that YAML can read as
+// another type, a document that is not a mapping), or nil (bash: the loop after
 // addons::_value_stack in addons::render). A file that does not parse is
 // refused too, before the first write.
 func StackFormError(layers []ValueLayer) error {

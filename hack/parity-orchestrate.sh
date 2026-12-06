@@ -1163,10 +1163,10 @@ parity::state_same "${WORK}/chartstyle.want" "${WORK}/staged.go/values.merged.ya
 # and each form that is not on the allow-list of the values that lo stacks:
 # an anchor and an alias, an explicit tag (on a key, a local tag, the
 # non-specific !, a core tag), a merge key, a plain key that YAML 1.1 reads
-# as a bool, a key twice, a key that is not a scalar, a second document, a
-# file that does not parse, and an anchor name with a dot (only yq reads
-# it, so it is YAML that lo cannot read, and that form comes before an
-# anchor). Both sides refuse it before kustomize with the same streams (the
+# as a bool, a key that is not a scalar, a second document, a file that
+# does not parse, and YAML that lo cannot read: a key twice, an explicit
+# key, and an anchor name with a dot (only yq reads it; this form comes
+# before an anchor). Both sides refuse it before kustomize with the same streams (the
 # refusal is a line of the step output on stdout, exit 1), and stage
 # nothing.
 chart_spec chartbad.dev 32
@@ -1180,8 +1180,9 @@ for bad in 'valueFiles:\n  - "a\\nb"\n|valueFiles: an element holds a line break
   'values: !!map {x: 1}\n|holds a YAML tag, which lo does not stack' \
   'values:\n  <<: {x: 1}\n|holds a merge key (<<), which lo does not stack' \
   'values:\n  on: 1\n|holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack' \
-  'values: {x: 1}\nvalues: {x: 2}\n|holds a key twice in one mapping, which lo does not stack' \
-  '? [values]\n: {x: 1}\n|holds a mapping key that is not a scalar, which lo does not stack' \
+  'values: {x: 1}\nvalues: {x: 2}\n|holds YAML that lo cannot read, which lo does not stack' \
+  '? values\n: {x: 1}\n|holds YAML that lo cannot read, which lo does not stack' \
+  '[values]: {x: 1}\n|holds a mapping key that is not a scalar, which lo does not stack' \
   '---\nkind: Other\n|holds more than one YAML document, which lo does not stack' \
   'values: [x\n|holds YAML that lo cannot read, which lo does not stack'; do
   printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: app\n%b' "${bad%%|*}" \
@@ -1210,10 +1211,11 @@ done
 # Each side also gets a staging parent folder of its own (TMPDIR) with an
 # old modification time, and the case compares its stamp (chart_stamp)
 # before and after the run: a file that the render makes and removes again
-# changes the stamp. The Go side must keep the stamp. The bash side makes
-# the temp folder of its scheduler in TMPDIR before the render, so its stamp
-# changes in any case: for bash, the log of a mktemp stub (below) and the
-# locked file are the proof of the order.
+# changes the stamp, also when the render makes it without mktemp. Both
+# sides must keep the stamp. The bash side makes the temp files of its
+# scheduler with mktemp before the render: a mktemp stub (below) makes each
+# such file in another folder, so that only a write of the render changes
+# the stamp.
 chart_spec chartvals.dev 33
 printf '!!binary eA==: base\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.yaml"
 printf 'eA==: layer\n' > "${PROJ}/clusters/chartvals.dev/targets/app/values.lo.yaml"
@@ -1230,25 +1232,41 @@ chart_stamp() {
   find "${1}" -mindepth 1 -maxdepth 1 -printf '%i %P\n' | LC_ALL=C sort
 }
 chartvals_tmp="${WORK}/chartvals.tmp"
-# The bash side: its scheduler makes its own temp folder in TMPDIR before
-# the render, so the stamp of TMPDIR changes in each run. The render makes
-# its copy of the addon folder (lok8s-addon-*) and its file of the chart
-# values (lok8s-chart-values-*) with mktemp, after its form checks. So for
-# the run of each side, the project .bin gets a mktemp that writes each
-# call to a log, then runs the real mktemp; the log of the bash side must
-# hold a call (the stub ran) and no call of the render.
+chartvals_sched="${WORK}/chartvals.sched"
+# The bash side: its scheduler makes its own temp files with mktemp before
+# the render (mktemp -d, mktemp -p "${TMPDIR}"). The render makes its copy
+# of the addon folder (lok8s-addon-*) and its file of the chart values
+# (lok8s-chart-values-*) with mktemp, after its form checks. So for the run
+# of each side, the project .bin gets a mktemp that writes each call to a
+# log, then runs the real mktemp. A call that is not one of the render
+# makes its file in chartvals_sched instead of TMPDIR (its -p folder or the
+# folder of its template, and TMPDIR, point there). The log of the bash
+# side must hold a call (the stub ran) and no call of the render, and the
+# stamp of TMPDIR must stay the same.
 chartvals_real_mktemp="$(type -P mktemp)"
 chartvals_pre() {
   chart_pre
-  rm -rf -- "${chartvals_tmp}"
-  mkdir -p -- "${chartvals_tmp}"
+  rm -rf -- "${chartvals_tmp}" "${chartvals_sched}"
+  mkdir -p -- "${chartvals_tmp}" "${chartvals_sched}"
   touch -d @946684800 -- "${chartvals_tmp}"
   chart_stamp "${chartvals_tmp}" > "${WORK}/chartvals.before"
   : > "${WORK}/chartvals.mktemp"
   parity::stub "${PROJ}" mktemp <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "${WORK}/chartvals.mktemp"
-exec "${chartvals_real_mktemp}" "\$@"
+if [[ "\$*" == *lok8s-addon-* || "\$*" == *lok8s-chart-values-* ]]; then
+  exec "${chartvals_real_mktemp}" "\$@"
+fi
+args=()
+for a in "\$@"; do
+  if [[ "\${a}" == "${chartvals_tmp}" ]]; then
+    a="${chartvals_sched}"
+  elif [[ "\${a}" == "${chartvals_tmp}/"* ]]; then
+    a="${chartvals_sched}/\${a#"${chartvals_tmp}/"}"
+  fi
+  args+=("\${a}")
+done
+TMPDIR="${chartvals_sched}" exec "${chartvals_real_mktemp}" "\${args[@]}"
 SH
   chartvals_had_tmp="${TMPDIR+1}" chartvals_saved_tmp="${TMPDIR-}"
   export TMPDIR="${chartvals_tmp}"
@@ -1267,10 +1285,11 @@ if cmp -s "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go"; then
 else
   fail "go: chartvals.dev changed its staging parent folder before the refusal (a write that the render removed again): $(diff "${WORK}/chartvals.before.go" "${WORK}/chartvals.after.go" | tr '\n' ' ')"
 fi
-if [[ -s "${WORK}/chartvals.mktemp.bash" ]] && ! grep -qE 'lok8s-(addon|chart-values)-' "${WORK}/chartvals.mktemp.bash"; then
-  echo "ok: bash: chartvals.dev made no temp folder or file of the render before the refusal"
+if [[ -s "${WORK}/chartvals.mktemp.bash" ]] && ! grep -qE 'lok8s-(addon|chart-values)-' "${WORK}/chartvals.mktemp.bash" \
+   && cmp -s "${WORK}/chartvals.before.bash" "${WORK}/chartvals.after.bash"; then
+  echo "ok: bash: chartvals.dev made no temp folder or file of the render, and wrote nothing in its staging parent folder, before the refusal"
 else
-  fail "bash: chartvals.dev made a temp folder or file of the render before the refusal, or its mktemp stub did not run: $(tr '\n' ' ' < "${WORK}/chartvals.mktemp.bash")"
+  fail "bash: chartvals.dev made a temp folder or file of the render, or wrote in its staging parent folder, before the refusal, or its mktemp stub did not run: $(diff "${WORK}/chartvals.before.bash" "${WORK}/chartvals.after.bash" | tr '\n' ' ') mktemp calls: $(tr '\n' ' ' < "${WORK}/chartvals.mktemp.bash")"
 fi
 for side in bash go; do
   side_rc="${side}_rc"

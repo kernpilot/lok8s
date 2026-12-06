@@ -71,10 +71,11 @@ func TestYAMLv3FactsThatFormsOfUses(t *testing.T) {
 
 // FormsOf finds what the bash twin finds. The want of each row is the
 // answer of the pinned yq (v4.54.3) to the queries of
-// addons::_form_problem: a count above 0 is true. The rows hold each form,
-// the walk of yq's `...` (it walks the last of two equal keys only, and it
-// walks into a key), the non-specific tag ! in each place where yaml.v3
-// hides it, and the line breaks of YAML.
+// addons::_form_problem (a count above 0 is true), with the position checks
+// of addons::_position_problem for an explicit key. The rows hold each
+// form, the walk of yq's `...` (it walks the last of two equal keys only,
+// and it walks into a key), the non-specific tag ! in each place where
+// yaml.v3 hides it, and the line breaks of YAML.
 func TestFormsOfMatchesYq(t *testing.T) {
 	type f = Forms
 	for _, tc := range []struct {
@@ -108,7 +109,7 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"! k: v\n", f{Tag: true}},
 		{"! a: 1\nb: 2\n", f{Tag: true}},
 		{"!!str k: v\n", f{Tag: true, KeyStyle: true}},
-		{"? !!str a\n: 1\n", f{Tag: true, KeyStyle: true}},
+		{"? !!str a\n: 1\n", f{Tag: true, KeyStyle: true, Unreadable: true}},
 		{"- ! a\n", f{Tag: true}},
 		{"! [a]\n", f{Tag: true}},
 		{"a: {b: ! 1}\n", f{Tag: true}},
@@ -120,29 +121,34 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"a: \"! x\"\n", f{}},
 		{"a: |\n  ! x\n", f{}},
 		{"a: 'x'\nb: \"y\"\nc: >\n  z\nd: {e: 1}\nf: [1, 2]\n", f{}},
-		// A key twice; yq walks the last entry only.
-		{"a: 1\na: 2\n", f{RepeatedKey: true}},
-		{"a: 1\n\"a\": 2\n", f{RepeatedKey: true}},
-		{"true: 1\n\"true\": 2\n", f{PlainKey: true, RepeatedKey: true}},
+		// A key twice is Unreadable; yq walks the last entry only, so a form
+		// of the first entry only is not found.
+		{"a: 1\na: 2\n", f{Unreadable: true}},
+		{"a: 1\n\"a\": 2\n", f{Unreadable: true}},
+		{"true: 1\n\"true\": 2\n", f{PlainKey: true, Unreadable: true}},
 		{"~: 1\nnull: 2\n", f{PlainKey: true}},
-		{"x: {a: 1, a: 2}\n", f{RepeatedKey: true}},
-		{"a: 1\n---\nb: 2\nb: 3\n", f{RepeatedKey: true}},
-		{"a: 1\na: ! 2\n", f{Tag: true, RepeatedKey: true}},
-		{"a: ! 1\na: 2\n", f{RepeatedKey: true}},
-		{"a: &x 1\na: 2\n", f{RepeatedKey: true}},
+		{"x: {a: 1, a: 2}\n", f{Unreadable: true}},
+		{"a: 1\n---\nb: 2\nb: 3\n", f{Unreadable: true}},
+		{"a: 1\na: ! 2\n", f{Tag: true, Unreadable: true}},
+		{"a: ! 1\na: 2\n", f{Unreadable: true}},
+		{"a: &x 1\na: 2\n", f{Unreadable: true}},
+		{"a: .nan\na: 1\n", f{Unreadable: true}},
 		// The mapping of m starts at the tag of its first key. The tag is
 		// the key's (startOwners), and yq does not walk that key.
-		{"m:\n  ! k: 1\n  k: 2\n", f{RepeatedKey: true}},
-		// A key that is not a scalar; yq walks into it.
-		{"? [a]\n: 1\n", f{ComplexKey: true}},
-		{"? {a: 1}\n: 1\n", f{ComplexKey: true}},
-		{"? [a]\n: 1\n? [b]\n: 2\n", f{ComplexKey: true}},
-		{"? [! a]\n: 1\n", f{Tag: true, ComplexKey: true}},
-		{"? [! a]\n: 1\n\"\": 2\n", f{ComplexKey: true}},
+		{"m:\n  ! k: 1\n  k: 2\n", f{Unreadable: true}},
+		// A key that is not a scalar; yq walks into it. A key after the
+		// explicit key indicator ? is Unreadable.
+		{"[a]: 1\n", f{ComplexKey: true}},
+		{"k: {[a]: 1}\n", f{ComplexKey: true}},
+		{"? [a]\n: 1\n", f{ComplexKey: true, Unreadable: true}},
+		{"? {a: 1}\n: 1\n", f{ComplexKey: true, Unreadable: true}},
+		{"? [a]\n: 1\n? [b]\n: 2\n", f{ComplexKey: true, Unreadable: true}},
+		{"? [! a]\n: 1\n", f{Tag: true, ComplexKey: true, Unreadable: true}},
+		{"? [! a]\n: 1\n\"\": 2\n", f{ComplexKey: true, Unreadable: true}},
 		// An alias as a key, an anchor on a key. yq takes the anchor name
 		// as the text of an alias key.
 		{"&a k: 1\n", f{Anchor: true}},
-		{"? &q a\n: 1\n", f{Anchor: true}},
+		{"? &q a\n: 1\n", f{Anchor: true, Unreadable: true}},
 		{"a: &k b\n*k : 1\n", f{ComplexKey: true, Anchor: true}},
 		{"a: &k b\nb: ! 1\n*k : 2\n", f{Tag: true, ComplexKey: true, Anchor: true}},
 		{"a: &k k\nk: ! 1\n*k : 2\n", f{ComplexKey: true, Anchor: true}},
@@ -156,9 +162,12 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"x: &m {a: 1}\ny:\n  <<: *m\n", f{Anchor: true, MergeKey: true, PlainKey: true}},
 		{"\"<<\": {a: 1}\n", f{MergeKey: true}},
 		{"'<<': {a: 1}\n", f{MergeKey: true}},
-		// A key in a block style, a plain key that is not a string.
-		{"? |\n  k\n: v\n", f{KeyStyle: true}},
-		{"? >\n  k\n: v\n", f{KeyStyle: true}},
+		// A key in a block style (after the explicit key indicator ?), a
+		// plain key that is not a string. The empty key of `? ` starts on the
+		// line of its colon: FormsOf does not find the ?, and Check finds the
+		// line (ExplicitKeyLinePattern).
+		{"? |\n  k\n: v\n", f{KeyStyle: true, Unreadable: true}},
+		{"? >\n  k\n: v\n", f{KeyStyle: true, Unreadable: true}},
 		{"1: a\n", f{PlainKey: true}},
 		{"on: a\n", f{PlainKey: true}},
 		{"\"on\": a\n", f{}},
@@ -176,8 +185,7 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"\xff\xfeb\x00:\x00 \x00!\x00 \x002\x00\n\x00", f{Tag: true}},
 		{"x: \"\xc3\xa9\xc3\xa9\"\nb: [\xc3\xa9, ! 2]\n", f{Tag: true}},
 		// The forms that the readers read in other ways, and a plain .nan
-		// or .inf, also as a key. Of a key twice, yq walks the last entry
-		// only.
+		// or .inf, also as a key.
 		{"a: {b:}\n", f{Unreadable: true}},
 		{"a: [b:]\n", f{Unreadable: true}},
 		{"a: {b: ~}\n", f{Unreadable: true}},
@@ -186,7 +194,20 @@ func TestFormsOfMatchesYq(t *testing.T) {
 		{"a: \"\\\\\"\n", f{}},
 		{"a: .inf\n", f{NonFinite: true}},
 		{".nan: 1\n", f{PlainKey: true, NonFinite: true}},
-		{"a: .nan\na: 1\n", f{RepeatedKey: true}},
+		// The explicit key indicator ?: before a key of a block mapping on
+		// its line, and in a flow collection also on a line before (a line
+		// with a comment only is skipped). A ? in a scalar, a block value
+		// that starts with ?, and a ? at the end of the line before a block
+		// key are not the indicator.
+		{"? a\n: 1\n", f{Unreadable: true}},
+		{"- ? a\n  : 1\n", f{Unreadable: true}},
+		{"k: {?a: b}\n", f{Unreadable: true}},
+		{"k: [?a]\n", f{Unreadable: true}},
+		{"k: {?\n  a: b}\n", f{Unreadable: true}},
+		{"k: {?\n  # c\n\n  a: b}\n", f{Unreadable: true}},
+		{"k: [a?, b]\n", f{}},
+		{"a: ?x\n", f{}},
+		{"a: b ?\nc: 1\n", f{}},
 		// Nothing.
 		{"", f{}},
 		{"# only a comment\n", f{}},
@@ -239,7 +260,7 @@ func TestNonSpecificTagFindsTheBangOnly(t *testing.T) {
 // (addons::_form_problem), and each form has its own text.
 func TestFormsProblemOrder(t *testing.T) {
 	all := Forms{Unreadable: true, Anchor: true, Documents: true, Tag: true, MergeKey: true, ComplexKey: true,
-		KeyStyle: true, PlainKey: true, RepeatedKey: true, NonFinite: true, Root: true}
+		KeyStyle: true, PlainKey: true, NonFinite: true, Root: true}
 	steps := []struct {
 		drop func(*Forms)
 		text string
@@ -252,7 +273,6 @@ func TestFormsProblemOrder(t *testing.T) {
 		{func(f *Forms) { f.ComplexKey = false }, FormComplexKey},
 		{func(f *Forms) { f.KeyStyle = false }, FormKeyStyle},
 		{func(f *Forms) { f.PlainKey = false }, FormPlainKey},
-		{func(f *Forms) { f.RepeatedKey = false }, FormRepeatedKey},
 		{func(f *Forms) { f.NonFinite = false }, FormNonFinite},
 		{func(f *Forms) { f.Root = false }, FormRoot},
 	}
@@ -271,26 +291,26 @@ func TestFormsProblemOrder(t *testing.T) {
 // The texts of the forms, as the errors of both implementations print
 // them. The bash twin (addons::_form_problem in .lok8s/libs/addons) holds
 // each text, the two patterns of a plain key that is not a string, the
-// pattern of a plain .nan or .inf, and the set of the escapes of a
+// pattern of a plain .nan or .inf, the two patterns of the text of a file
+// (_ADDONS_QLINE_RE, _ADDONS_TABIND_RE), and the set of the escapes of a
 // double-quoted scalar (_ADDONS_DQ_ESCAPES): a change on one side only
 // fails here.
 func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 	texts := map[string]string{
-		FormAnchor:      "a YAML anchor or alias",
-		FormUnreadable:  "YAML that lo cannot read",
-		FormBOM:         "a byte order mark (U+FEFF)",
-		FormDirective:   "a YAML directive (a line that starts with %)",
-		FormDocuments:   "more than one YAML document",
-		FormTag:         "a YAML tag",
-		FormMergeKey:    "a merge key (<<)",
-		FormComplexKey:  "a mapping key that is not a scalar",
-		FormKeyStyle:    "a mapping key that is not plain or quoted",
-		FormPlainKey:    "a plain mapping key that YAML can read as a number, a bool, a null or a date",
-		FormRepeatedKey: "a key twice in one mapping",
-		FormNonFinite:   "a plain .nan or .inf value",
-		FormRoot:        "a document that is not a mapping",
+		FormAnchor:     "a YAML anchor or alias",
+		FormUnreadable: "YAML that lo cannot read",
+		FormBOM:        "a byte order mark (U+FEFF)",
+		FormDirective:  "a YAML directive (a line that starts with %)",
+		FormDocuments:  "more than one YAML document",
+		FormTag:        "a YAML tag",
+		FormMergeKey:   "a merge key (<<)",
+		FormComplexKey: "a mapping key that is not a scalar",
+		FormKeyStyle:   "a mapping key that is not plain or quoted",
+		FormPlainKey:   "a plain mapping key that YAML can read as a number, a bool, a null or a date",
+		FormNonFinite:  "a plain .nan or .inf value",
+		FormRoot:       "a document that is not a mapping",
 	}
-	if len(texts) != 13 {
+	if len(texts) != 12 {
 		t.Fatalf("two forms have the same text: %d texts", len(texts))
 	}
 	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), ".lok8s", "libs", "addons"))
@@ -313,6 +333,135 @@ func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 	}
 	if set := "_ADDONS_DQ_ESCAPES='" + DoubleQuotedEscapes + "'\n"; !strings.Contains(bash, set) {
 		t.Errorf("the bash twin does not hold %q", set)
+	}
+	// The bash twin writes the line break and the tab of a text pattern as
+	// the escapes \n and \t of a $'...' string.
+	esc := strings.NewReplacer("\n", `\n`, "\t", `\t`)
+	for name, pat := range map[string]string{"_ADDONS_QLINE_RE": ExplicitKeyLinePattern, "_ADDONS_TABIND_RE": TabIndentPattern} {
+		if set := name + "=$'" + esc.Replace(pat) + "'\n"; !strings.Contains(bash, set) {
+			t.Errorf("the bash twin does not hold %q", set)
+		}
+	}
+}
+
+// The two patterns of the text of a file (textProblem) find the line of an
+// explicit key and a tab in the leading blanks of a line, after each line
+// break of YAML, and nothing else.
+func TestTextProblem(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want bool
+	}{
+		{"? a\n: 1\n", true},
+		{"?\n: 1\n", true},
+		{"a: 1\n? b\n: 2\n", true},
+		{"a: 1\r? b\r: 2\r", true},
+		{"a: 1\r\n? b\r\n: 2\r\n", true},
+		{"- ? a\n  : 1\n", true},
+		{"-\t? a\n", true},
+		{"x:\n  ?\tb\n  : 1\n", true},
+		{"a:\n\tb: 1\n", true},
+		{"a:\n  \tb: 1\n", true},
+		{"\ta: 1\n", true},
+		{"a: [1,\n\t2]\n", true},
+		{"a: |\n  ? x\n", true},
+		{"a: ?x\n", false},
+		{"?a: 1\n", false},
+		{"a: 1 ?\n", false},
+		{"-? a\n", false},
+		{"a: 1\t# c\n", false},
+		{"a: \"x\ty\"\n", false},
+		{"a: 1\n", false},
+		{"", false},
+	} {
+		if got := textProblem([]byte(tc.src)); got != tc.want {
+			t.Errorf("textProblem(%q) = %v, want %v", tc.src, got, tc.want)
+		}
+	}
+}
+
+// charBefore finds the last character that is not a blank before a
+// position: on its line, and with cross on a line before too, past lines
+// with blanks or a comment only.
+func TestCharBefore(t *testing.T) {
+	lines := sourceLines([]byte("k: {?\n  # c\n\n  a: b}\nx ?\n  y\n"))
+	for _, tc := range []struct {
+		p     srcPos
+		cross bool
+		want  rune
+	}{
+		{srcPos{4, 3}, true, '?'},
+		{srcPos{4, 3}, false, 0},
+		{srcPos{4, 6}, false, ':'},
+		{srcPos{1, 5}, false, '{'},
+		{srcPos{1, 1}, true, 0},
+		{srcPos{6, 3}, true, '?'},
+		{srcPos{6, 3}, false, 0},
+		{srcPos{0, 1}, true, 0},
+		{srcPos{99, 1}, true, 0},
+	} {
+		if got := charBefore(lines, tc.p, tc.cross); got != tc.want {
+			t.Errorf("charBefore(%v, %v) = %q, want %q", tc.p, tc.cross, got, tc.want)
+		}
+	}
+}
+
+// The third case of flowValueProblem, a value directly after the colon of a
+// plain key ({a:[b]}), does not parse in yaml.v3, so FormsOf cannot reach
+// it through a file: the test calls the helper with nodes at the positions
+// of the text. A quoted key ({"a":1}, as in JSON) and a value after a blank
+// pass.
+func TestFlowValueProblemAfterTheColon(t *testing.T) {
+	for _, tc := range []struct {
+		src      string
+		kStyle   yaml.Style
+		kCol     int
+		vKind    yaml.Kind
+		vCol     int
+		vValue   string
+		want     bool
+		describe string
+	}{
+		{"{a:[b]}", 0, 2, yaml.SequenceNode, 4, "", true, "a plain key, then a value directly after the colon"},
+		{"{a:b}", 0, 2, yaml.ScalarNode, 4, "b", true, "a plain key, then a scalar directly after the colon"},
+		{"{\"a\":1}", yaml.DoubleQuotedStyle, 2, yaml.ScalarNode, 6, "1", false, "a double-quoted key"},
+		{"{'a':1}", yaml.SingleQuotedStyle, 2, yaml.ScalarNode, 6, "1", false, "a single-quoted key"},
+		{"{a: [b]}", 0, 2, yaml.SequenceNode, 5, "", false, "a blank after the colon"},
+		{"{\xc3\xa9:[b]}", 0, 2, yaml.SequenceNode, 4, "", true, "the column counts characters, not bytes"},
+		{"x:", 0, 1, yaml.ScalarNode, 1, "x", false, "a value at the start of the line"},
+	} {
+		lines := sourceLines([]byte(tc.src))
+		k := &yaml.Node{Kind: yaml.ScalarNode, Style: tc.kStyle, Tag: "!!str", Value: "a", Line: 1, Column: tc.kCol}
+		v := &yaml.Node{Kind: tc.vKind, Tag: "!!str", Value: tc.vValue, Line: 1, Column: tc.vCol}
+		if tc.vKind == yaml.SequenceNode {
+			v.Tag = "!!seq"
+		}
+		if got := flowValueProblem(lines, k, v); got != tc.want {
+			t.Errorf("%s (%q): flowValueProblem = %v, want %v", tc.describe, tc.src, got, tc.want)
+		}
+	}
+}
+
+// TestIndicatorProblemBeforeABlockKey calls the helper with a built key of a
+// block mapping. The text form ExplicitKeyLinePattern finds each such key
+// after an explicit key indicator in a file that yq reads, so no file gets to
+// this case of the helper alone (bash: the k rows of the test of
+// addons::_position_problem).
+func TestIndicatorProblemBeforeABlockKey(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		col  int
+		want bool
+	}{
+		{"? a", 3, true},
+		{"- ? a", 5, true},
+		{"a: 1", 1, false},
+		{"b: a", 4, false},
+	} {
+		n := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "a", Line: 1, Column: tc.col}
+		if got := indicatorProblem(sourceLines([]byte(tc.src)), n, false); got != tc.want {
+			t.Errorf("%q, column %d: indicatorProblem = %v, want %v", tc.src, tc.col, got, tc.want)
+		}
 	}
 }
 
@@ -366,9 +515,32 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"<<: {a: 1}\n", FormMergeKey},
 		{"\"<<\": {a: 1}\n", FormMergeKey},
 		{"'<<': {a: 1}\n", FormMergeKey},
-		// A key that is not a scalar, a key in a block style.
-		{"? [a]\n: 1\n", FormComplexKey},
-		{"? |\n  k\n: v\n", FormKeyStyle},
+		// A key that is not a scalar. An explicit key (? at the start of a
+		// line, also as the first token of a sequence item, a ? before the
+		// key on its line, or the ? in a flow collection) and a key in a
+		// block style, which needs the explicit key, are FormUnreadable. Only
+		// the text finds the key on the line after the ?. A ? in a plain
+		// scalar passes.
+		{"[a]: 1\n", FormComplexKey},
+		{"k: {[a]: 1}\n", FormComplexKey},
+		{"? [a]\n: 1\n", FormUnreadable},
+		{"? |\n  k\n: v\n", FormUnreadable},
+		{"? a\n: 1\n", FormUnreadable},
+		{"x:\n  - ? a\n    : 1\n", FormUnreadable},
+		{"a: 1\r? b\r: 2\r", FormUnreadable},
+		{"?\n  a\n: 1\n", FormUnreadable},
+		{"k: {?a: b}\n", FormUnreadable},
+		{"k: [?a]\n", FormUnreadable},
+		{"k: {?\n  a: b}\n", FormUnreadable},
+		{"k: [:x]\n", FormUnreadable},
+		{"k: {a: :x}\n", FormUnreadable},
+		{"a: ?x\nb: x?\nc: [y?]\n", ""},
+		// A tab in the leading blanks of a line, also in a flow collection
+		// and in a block scalar. A tab after a value passes.
+		{"a:\n\tb: 1\n", FormUnreadable},
+		{"a: [1,\n\t2]\n", FormUnreadable},
+		{"a: |\n\tx\n", FormUnreadable},
+		{"a: 1\t# c\nb: \"x\ty\"\n", ""},
 		// A plain key that YAML 1.1 or 1.2 does not read as a string.
 		{"1: a\n", FormPlainKey},
 		{"01: a\n", FormPlainKey},
@@ -390,15 +562,21 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"True: a\n", FormPlainKey},
 		{"~: a\n", FormPlainKey},
 		{"null: a\n", FormPlainKey},
-		{"? \n: a\n", FormPlainKey},
+		{"? \n: a\n", FormUnreadable},
+		{"\"\": a\n", ""},
 		{"2001-12-14: a\n", FormPlainKey},
 		{"2001-12-14t21:59:43.10-05:00: a\n", FormPlainKey},
 		{"2001-1-1 1:1:1: a\n", FormPlainKey},
-		// Two keys that the readers read as the same string. The escape \x41
-		// is not in DoubleQuotedEscapes: it counts also in a key that a
-		// later key repeats, in a block and in a flow mapping.
-		{"a: 1\na: 2\n", FormRepeatedKey},
-		{"\"a\": 1\na: 2\n", FormRepeatedKey},
+		// Two keys that the readers read as the same string, also when a form
+		// that comes before FormUnreadable is in the first entry only (yq
+		// keeps the last entry). The escape \x41 is not in
+		// DoubleQuotedEscapes: it counts also in a key that a later key
+		// repeats, in a block and in a flow mapping.
+		{"a: 1\na: 2\n", FormUnreadable},
+		{"\"a\": 1\na: 2\n", FormUnreadable},
+		{"a: &x 1\na: 2\n", FormUnreadable},
+		{"a: ! 1\na: 2\n", FormUnreadable},
+		{"k: {a: 1, a: 2}\n", FormUnreadable},
 		{"\"\\x41\": 1\nA: 2\n", FormUnreadable},
 		{"k: {\"\\x41\": 1, A: 2}\n", FormUnreadable},
 		// A document that is not a mapping.
@@ -419,6 +597,14 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"%YAML 1.2\n---\na: 1\n", FormDirective},
 		{"%TAG ! tag:example.com,2000:\n---\na: 1\n", FormDirective},
 		{"a: 1\r%YAML 1.1\n", FormDirective},
+		// NEL, LS or PS anywhere, also in a quoted scalar and before a %: the
+		// readers end a line there in other ways. A byte order mark comes
+		// first.
+		{"a: 1\xc2\x85b: 2\n", FormUnreadable},
+		{"a: \"x\xe2\x80\xa8y\"\n", FormUnreadable},
+		{"a: 1\xe2\x80\xa9", FormUnreadable},
+		{"a: 1\xc2\x85%YAML 1.1\n", FormUnreadable},
+		{"\xef\xbb\xbfa: 1\xc2\x85", FormBOM},
 		// In a flow collection: a plain scalar that ends with a colon, a null
 		// value of a mapping, a value directly after the colon of a plain
 		// key. A JSON key and a null item of a list pass.
@@ -429,6 +615,10 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"k: {a: }\n", FormUnreadable},
 		{"k: {a}\n", FormUnreadable},
 		{"k: {a:[b]}\n", FormUnreadable},
+		{"k: {a:{b: 1}}\n", FormUnreadable},
+		{"k: {a: 1, c:[d]}\n", FormUnreadable},
+		{"k: {a:b}\n", FormUnreadable},
+		{"k: {a:\"b\"}\n", FormUnreadable},
 		{"k: {\"a\":1}\n", ""},
 		{"k: [1, ~, {a: b}]\n", ""},
 		// An escape that is not in DoubleQuotedEscapes, also in a key and
@@ -449,7 +639,9 @@ func TestCheckIsTheAllowList(t *testing.T) {
 		{"a: -.Inf\n", FormNonFinite},
 		{"a: .INF\n", FormNonFinite},
 		{"a: [1, .inf]\n", FormNonFinite},
-		{"a: \".nan\"\nb: .Nan\nc: inf\n", ""},
+		{"a: .Nan\n", FormNonFinite},
+		{"a: -.iNf\n", FormNonFinite},
+		{"a: \".nan\"\nb: .nan1\nc: inf\n", ""},
 		// A key whose colon is more than 1024 characters after its start;
 		// the characters count, not the bytes.
 		{strings.Repeat("a", 1024) + ": 1\n", ""},
@@ -519,28 +711,38 @@ func TestPlainKeyNotString(t *testing.T) {
 }
 
 // BootstrapProblem checks spec.bootstrap of each document as the spec file
-// writes it, an alias of the whole list too, and nothing outside it.
+// writes it, an alias of the whole list too. The forms that change the
+// path to spec.bootstrap or the nodes under it count for the whole file: a
+// file that lo cannot read, the forms of Unreadable (a key twice, an
+// explicit key, an escape), an anchor or an alias, and a second document.
+// Each other form counts under spec.bootstrap only.
 func TestBootstrapProblem(t *testing.T) {
 	for _, tc := range []struct{ src, want string }{
 		{"spec:\n  bootstrap:\n    - cilium\n", ""},
 		{"kind: Lo\n", ""},
-		{"spec: [\n", ""},
-		{"spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n", ""},
+		{"spec: [\n", FormUnreadable},
+		{"spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n", FormAnchor},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {a: &v 1}}\n", FormAnchor},
 		{"x: &b [cilium]\nspec:\n  bootstrap: *b\n", FormAnchor},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {on: 1}}\n", FormPlainKey},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {<<: {z: 3}}}\n", FormMergeKey},
 		{"spec:\n  bootstrap:\n    - cilium: {values: !!map {a: 1}}\n", FormTag},
-		{"spec:\n  bootstrap:\n    - cilium\n---\nspec:\n  bootstrap:\n    - x: {values: {a: ! 1}}\n", FormTag},
-		{"spec:\n  bootstrap:\n    - cilium: {values: [1]}\n---\n", ""},
+		{"spec:\n  x: !!str y\n  bootstrap:\n    - cilium\n", ""},
+		{"spec:\n  bootstrap:\n    - cilium\n---\nspec:\n  bootstrap:\n    - x: {values: {a: ! 1}}\n", FormDocuments},
+		{"spec:\n  bootstrap:\n    - cilium: {values: [1]}\n---\n", FormDocuments},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n", FormNonFinite},
 		{"x: .inf\nspec:\n  bootstrap:\n    - cilium\n", ""},
+		{"on: 1\nspec:\n  bootstrap:\n    - cilium\n", ""},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {a: }}\n", FormUnreadable},
 		{"spec:\n  bootstrap:\n    - cilium: {values: {a: \"\\x41\"}}\n", FormUnreadable},
-		{"x: \"\\x41\"\nspec:\n  bootstrap:\n    - cilium\n", ""},
+		{"spec:\n  bootstrap:\n    - cilium: {values: {a: 1, a: 2}}\n", FormUnreadable},
+		{"x: \"\\x41\"\nspec:\n  bootstrap:\n    - cilium\n", FormUnreadable},
+		{"spec:\n  bootstrap:\n    - cilium\nspec:\n  bootstrap: []\n", FormUnreadable},
+		{"? spec\n: {bootstrap: [cilium]}\n", FormUnreadable},
+		{"spec:\n  bootstrap:\n\t- cilium\n", FormUnreadable},
 		{"x: \xef\xbb\xbf1\nspec:\n  bootstrap:\n    - cilium\n", FormBOM},
 		{"spec:\n  bootstrap:\n    - cilium\n%x\n", FormDirective},
-		{"spec:\n  bootstrap:\n    - cilium\n\x00", ""},
+		{"spec:\n  bootstrap:\n    - cilium\n\x00", FormUnreadable},
 	} {
 		if got := BootstrapProblem([]byte(tc.src)); got != tc.want {
 			t.Errorf("BootstrapProblem(%q) = %q, want %q", tc.src, got, tc.want)
@@ -579,7 +781,7 @@ func TestCheckFile(t *testing.T) {
 	if got := CheckFile(dir); got != FormUnreadable {
 		t.Errorf("a folder: %q", got)
 	}
-	for src, want := range map[string]string{"a: [\n": FormUnreadable, "a: 1\na: ! 2\n": FormTag, "a: 1\n": ""} {
+	for src, want := range map[string]string{"a: [\n": FormUnreadable, "a: 1\nb: ! 2\n": FormTag, "a: 1\na: 2\n": FormUnreadable, "a: 1\n": ""} {
 		f := filepath.Join(dir, "f.yaml")
 		if err := os.WriteFile(f, []byte(src), 0o644); err != nil {
 			t.Fatal(err)

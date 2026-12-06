@@ -281,35 +281,43 @@ func TestValueStackRefusesWhatLoCannotStack(t *testing.T) {
 			"CHART holds a YAML tag, which lo does not stack"},
 		{"a core tag on valueFiles", "valueFiles: !!map [listed.yaml]\n",
 			"CHART holds a YAML tag, which lo does not stack"},
-		{"a tag in a list key", "? [! a]\n: 1\n",
+		{"a tag in a list key", "[! a]: 1\n",
 			"CHART holds a YAML tag, which lo does not stack"},
 		// A key that is not a scalar.
-		{"a list key", "? [values]\n: {a: 1}\n",
+		{"a list key", "[values]: {a: 1}\n",
 			"CHART holds a mapping key that is not a scalar, which lo does not stack"},
-		{"a map key", "values:\n  ? {a: 1}\n  : 1\n",
+		{"a map key", "values: {{a: 1}: 1}\n",
 			"CHART holds a mapping key that is not a scalar, which lo does not stack"},
 		// An alias as a key is an alias.
 		{"an alias key", "a: &k values\n*k : {a: 1}\n",
 			"CHART holds a YAML anchor or alias, which lo does not stack"},
-		// A key in a block style, a plain key that YAML 1.1 reads as a bool,
-		// a document that is not a mapping.
+		// An explicit key (? at the start of a line), also of a key in a
+		// block style or of a key that is not a scalar, is YAML that lo
+		// cannot read.
+		{"an explicit key", "? values\n: {a: 1}\n",
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 		{"a literal key", "? |\n  values\n: {a: 1}\n",
-			"CHART holds a mapping key that is not plain or quoted, which lo does not stack"},
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
+		{"an explicit list key", "? [values]\n: {a: 1}\n",
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
+		// A plain key that YAML 1.1 reads as a bool, a document that is not a
+		// mapping.
 		{"a plain bool key in the values map", "values:\n  on: 1\n",
 			"CHART holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"},
 		{"a list as the document", "- values\n",
 			"CHART holds a document that is not a mapping, which lo does not stack"},
-		// A key twice: the two implementations and khelm can each read
-		// another values: map. Of the two entries, the walk reads the
-		// last one only, so a tag in the first one is not found.
+		// A key twice is YAML that lo cannot read: the two implementations
+		// and khelm can each read another values: map. It comes before each
+		// other form, also before a form in the first entry only, which yq
+		// does not walk.
 		{"values twice", "values: {a: 1}\nvalues: {a: 2}\n",
-			"CHART holds a key twice in one mapping, which lo does not stack"},
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 		{"a key twice in a nested map", "metadata:\n  name: a\n  name: b\n",
-			"CHART holds a key twice in one mapping, which lo does not stack"},
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 		{"a key twice with a tag in the first entry", "values: {a: ! 1}\nvalues: {a: 2}\n",
-			"CHART holds a key twice in one mapping, which lo does not stack"},
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 		{"a key twice with a tag in the last entry", "values: {a: 1}\nvalues: {a: ! 2}\n",
-			"CHART holds a YAML tag, which lo does not stack"},
+			"CHART holds YAML that lo cannot read, which lo does not stack"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "addons", "app")
@@ -460,15 +468,16 @@ func TestRenderRefusesAnAddonFolderThatHoldsANameOfTheCopy(t *testing.T) {
 // the bash twin, addons::_form_problem, with the pinned yq (v4.54.3): each
 // explicit tag, the core tags and ! included (a tag that YAML resolves is
 // not one), each anchor and alias, each merge key, a second document, a
-// file that does not parse, a walk into a key but not into an alias, and of
-// a key that a mapping holds twice, the last entry only. The bats twin is
-// "addons::_form_problem finds each form as yq's ... walks a values file" in
+// file that does not parse, a walk into a key but not into an alias, a key
+// that a mapping holds twice and an explicit key (both YAML that lo cannot
+// read, before each other form). The bats twin is "addons::_form_problem
+// finds each form as yq's ... walks a values file" in
 // tests/unit/bootstrap_test.bats.
 func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 	const (
 		anchor    = yqsem.FormAnchor
 		tag       = yqsem.FormTag
-		twice     = yqsem.FormRepeatedKey
+		unread    = yqsem.FormUnreadable
 		merge     = yqsem.FormMergeKey
 		nonScalar = yqsem.FormComplexKey
 	)
@@ -501,15 +510,16 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 		{"a !!binary key", "!!binary dmFsdWVz: {policyAuditMode: true}\n", tag},
 		{"an explicit merge key", "!!merge <<: {a: 1}\n", tag},
 		{"a core tag on a quoted key", "!!str \"a\": 1\n", tag},
-		{"a tagged key that a later key repeats", "!!str a: 1\na: 2\n", yqsem.FormKeyStyle},
-		{"a tag in an entry that a later key repeats", "a: !!binary eA==\na: 1\n", twice},
-		{"a quoted key that a later key repeats", "\"a\": !!binary eA==\na: 1\n", twice},
-		{"a tag under an entry that a later key repeats", "a: {b: !!binary eA==}\na: 1\n", twice},
-		{"a tag in the last entry of a repeated key", "a: 1\na: !!binary eA==\n", tag},
-		{"a tag in a list key", "? [!!binary eA==]\n: x\n", tag},
-		{"a key twice", "a: 1\na: 2\n", twice},
-		{"a key twice, once quoted", "\"a\": 1\na: 2\n", twice},
-		{"a key twice, once with an escape that lo does not stack", "\"\\x41\": 1\nA: 2\n", yqsem.FormUnreadable},
+		{"a tagged key that a later key repeats", "!!str a: 1\na: 2\n", unread},
+		{"a tag in an entry that a later key repeats", "a: !!binary eA==\na: 1\n", unread},
+		{"a quoted key that a later key repeats", "\"a\": !!binary eA==\na: 1\n", unread},
+		{"a tag under an entry that a later key repeats", "a: {b: !!binary eA==}\na: 1\n", unread},
+		{"a tag in the last entry of a repeated key", "a: 1\na: !!binary eA==\n", unread},
+		{"a tag in a list key", "[!!binary eA==]: x\n", tag},
+		{"a tag in an explicit list key", "? [!!binary eA==]\n: x\n", unread},
+		{"a key twice", "a: 1\na: 2\n", unread},
+		{"a key twice, once quoted", "\"a\": 1\na: 2\n", unread},
+		{"a key twice, once with an escape that lo does not stack", "\"\\x41\": 1\nA: 2\n", unread},
 		// Each anchor and alias. An anchor name that only the pinned yq
 		// reads and an alias with no anchor do not parse.
 		{"an anchor, an alias and a plain merge key", "x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n", anchor},
@@ -522,11 +532,11 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 		{"a merge key and a key that it sets", "x: &x {a: 1}\nz: {<<: *x, a: 2}\n", anchor},
 		{"an alias as a key", "a: &k b\n*k : 1\n", anchor},
 		{"an anchor on a key", "&a k: 1\n", anchor},
-		// Each merge key: plain, quoted, twice.
+		// Each merge key: plain, quoted, twice (a key twice).
 		{"a plain merge key", "<<: {a: 1}\n", merge},
 		{"a double-quoted merge key", "\"<<\": {a: 1}\n", merge},
 		{"a single-quoted merge key", "'<<': {a: 1}\n", merge},
-		{"a merge key twice", "<<: {a: 1}\n<<: {b: 2}\n", merge},
+		{"a merge key twice", "<<: {a: 1}\n<<: {b: 2}\n", unread},
 		// A second document, also an empty one; it comes before a tag.
 		{"a second document", "a: 1\n---\nb: 2\n", yqsem.FormDocuments},
 		{"an empty second document", "a: 1\n---\n", yqsem.FormDocuments},
@@ -534,10 +544,13 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 		{"a tag in the second document", "a: 1\n---\nb: !!str c\n", yqsem.FormDocuments},
 		// A file that does not parse.
 		{"a list that does not end", "a: [\n", yqsem.FormUnreadable},
-		// A key that is not a scalar or not plain or quoted.
-		{"a list key", "? [a]\n: 1\n", nonScalar},
-		{"a map key", "? {a: 1}\n: 1\n", nonScalar},
-		{"a folded key", "? >\n  k\n: v\n", yqsem.FormKeyStyle},
+		// A key that is not a scalar. An explicit key, also of a key in a
+		// block style, is YAML that lo cannot read.
+		{"a list key", "[a]: 1\n", nonScalar},
+		{"a map key", "{a: 1}: 1\n", nonScalar},
+		{"an explicit list key", "? [a]\n: 1\n", unread},
+		{"an explicit map key", "? {a: 1}\n: 1\n", unread},
+		{"a folded key", "? >\n  k\n: v\n", unread},
 		// A plain key that YAML 1.1 or 1.2 reads as another type.
 		{"an int key", "replicas:\n  1: a\n", yqsem.FormPlainKey},
 		{"a bool key of YAML 1.1", "on: a\n", yqsem.FormPlainKey},
@@ -642,14 +655,17 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 		{name: "a bool key of YAML 1.1 in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
 			files: map[string]string{"listed.yaml": "yes: 1\n", "values.yaml": "b: 1\n"},
 			want:  "DIR/listed.yaml holds " + yqsem.FormPlainKey + which},
-		// A key twice: Go's merge and yq's merge can keep another entry.
+		// A key twice is YAML that lo cannot read: Go's merge and yq's merge
+		// can keep another entry.
 		{name: "a key twice in values.yaml", files: map[string]string{"values.yaml": "a: {x: 1}\na: {z: 2}\n"},
-			want: "DIR/values.yaml holds " + yqsem.FormRepeatedKey + which},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
 		{name: "a key twice, once quoted, in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
 			files: map[string]string{"listed.yaml": "\"a\": 1\na: 2\n", "values.yaml": "b: 1\n"},
-			want:  "DIR/listed.yaml holds " + yqsem.FormRepeatedKey + which},
-		{name: "a list key in values.yaml", files: map[string]string{"values.yaml": "? [a]\n: 1\n"},
+			want:  "DIR/listed.yaml holds " + yqsem.FormUnreadable + which},
+		{name: "a list key in values.yaml", files: map[string]string{"values.yaml": "[a]: 1\n"},
 			want: "DIR/values.yaml holds " + yqsem.FormComplexKey + which},
+		{name: "an explicit key in values.yaml", files: map[string]string{"values.yaml": "? a\n: 1\n"},
+			want: "DIR/values.yaml holds " + yqsem.FormUnreadable + which},
 		// A second document, also an empty one, and a file that does not
 		// parse.
 		{name: "two documents in a listed file", chart: "valueFiles:\n  - listed.yaml\n",
@@ -667,7 +683,7 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 		{name: "a tag in the inline values", inline: "a: !!binary eA==",
 			want: "the inline values for DIR hold " + tag + which},
 		{name: "a key twice in the inline values", inline: "a: 1\na: 2",
-			want: "the inline values for DIR hold " + yqsem.FormRepeatedKey + which},
+			want: "the inline values for DIR hold " + yqsem.FormUnreadable + which},
 		{name: "an anchor in the inline values", inline: "a: &x 1\nb: *x",
 			want: "the inline values for DIR hold " + yqsem.FormAnchor + which},
 		{name: "inline values that do not parse", inline: "a: [",
@@ -680,7 +696,7 @@ func TestRenderRefusesAFormThatLoDoesNotStackBeforeAnyWrite(t *testing.T) {
 			want:  "CHART holds " + tag + which},
 		{name: "a key twice in chart.yaml", chart: "values: {a: 1}\nvalues: {a: 2}\n",
 			files: map[string]string{"values.yaml": "a: 1\n"},
-			want:  "CHART holds a key twice in one mapping" + which},
+			want:  "CHART holds YAML that lo cannot read" + which},
 		{name: "an anchor in chart.yaml", chart: "metadata: &m {name: app}\n",
 			files: map[string]string{"values.yaml": "a: 1\n"},
 			want:  "CHART holds a YAML anchor or alias" + which},

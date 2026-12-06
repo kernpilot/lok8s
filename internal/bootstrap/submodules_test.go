@@ -994,7 +994,7 @@ func TestAPlanningErrorStopsThePreflightBeforeTheDriver(t *testing.T) {
 	}{
 		{"a wait that is not a boolean", "other: {wait: maybe}", "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"},
 		{"an addon that is not there", "nosuchaddon", "[error] bootstrap: addon not found: \"nosuchaddon\" (resolved to "},
-		{"a form in spec.bootstrap that lo does not stack", "testcni: {values: &v {a: 1}}", " spec.bootstrap holds a YAML anchor or alias, which lo does not stack\n"},
+		{"a form in spec.bootstrap that lo does not stack", "testcni: {values: &v {a: 1}}", "/cluster.lok8s.yaml holds a YAML anchor or alias, which lo does not stack\n"},
 	} {
 		for _, mode := range []struct {
 			name          string
@@ -1039,7 +1039,7 @@ func TestAPlanningErrorStopsTheProvisionPreflight(t *testing.T) {
 			return "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"
 		}},
 		{"a form in spec.bootstrap that lo does not stack", "testcni: {values: &v {a: 1}}", func(spec string) string {
-			return "[error] bootstrap: " + spec + " spec.bootstrap holds a YAML anchor or alias, which lo does not stack\n"
+			return "[error] bootstrap: " + spec + " holds a YAML anchor or alias, which lo does not stack\n"
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

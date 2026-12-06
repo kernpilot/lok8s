@@ -315,7 +315,7 @@ for c in "tagged.dev|./targets/cilium/listed.yaml|a YAML tag" \
   "entryvf.dev|vf.yaml|a YAML tag" \
   "vfdocs.dev|vf.yaml|more than one YAML document" \
   "vfbroken.dev|vf.yaml|YAML that lo cannot read" \
-  "inlinetag.dev|cluster.lok8s.yaml|a YAML tag in spec.bootstrap"; do
+  "inlinetag.dev|cluster.lok8s.yaml|a YAML tag"; do
   d="${c%%|*}" rest="${c#*|}"
   file="PROJ/clusters/${d}/${rest%%|*}" cause="${rest#*|}"
   check - audit "${d}"

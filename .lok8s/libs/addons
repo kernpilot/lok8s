@@ -1028,18 +1028,30 @@ addons::_own_value_files() {
 #     order mark at the start ("a byte order mark (U+FEFF)"). yaml.v3 and
 #     the yaml.v2 of Helm skip U+FEFF at the start of each line, and the
 #     pinned yq skips it at the start of the file only;
+#   - the bytes of NEL (U+0085), LS (U+2028) or PS (U+2029) anywhere, also
+#     in a quoted scalar ("YAML that lo cannot read"). YAML 1.1 ends a line
+#     there and YAML 1.2 does not;
 #   - a line that starts with % ("a YAML directive (a line that starts
 #     with %)"). A line ends at LF, at CR, or at CR LF;
+#   - two forms of the text ("YAML that lo cannot read";
+#     _ADDONS_QLINE_RE and _ADDONS_TABIND_RE): a line whose first token,
+#     after blanks and the "- " of sequence items, is ? before a blank or
+#     the line end (an explicit key), and a line whose leading blanks hold
+#     a tab (yaml.v3 cannot read a tab in the indentation of a block). Both
+#     also take such a line in a block scalar or a flow collection;
 #   - a file that yq cannot read, and each form that the readers read in
 #     other ways or that yaml.v3 cannot read ("YAML that lo cannot read"):
 #     a double-quoted scalar with an escape other than \\, \", \n and \t
-#     (_ADDONS_DQ_ESCAPES; also a backslash at the end of a line), in a
-#     flow collection a plain scalar that ends with a colon, in a flow
-#     mapping a null value or a value that starts directly after the colon
-#     of a plain key, an anchor or alias name with a character other than
-#     a letter, a digit, _ or - (yaml.v3 cannot read &a.b, and the pinned
-#     yq can), and a key of a block mapping whose colon is more than 1024
-#     characters after its start (yaml.v3 cannot read it);
+#     (_ADDONS_DQ_ESCAPES; also a backslash at the end of a line), two
+#     scalar keys of the same text in one mapping, in a flow collection a
+#     plain scalar that ends with a colon, in a flow mapping a null value
+#     or a value that starts directly after the colon of a plain key, an
+#     anchor or alias name with a character other than a letter, a digit, _
+#     or - (yaml.v3 cannot read &a.b, and the pinned yq can), a key whose
+#     colon is more than 1024 characters after its start (yaml.v3 cannot
+#     read it), a key after the explicit key indicator ?, and a node of a
+#     flow collection that starts with ? or : (yq reads {?a: b} and [:x] as
+#     plain scalars, and yaml.v3 reads the ? and the : as indicators);
 #   - an anchor (&a) or an alias (*a) on any node, a key or a value ("a YAML
 #     anchor or alias");
 #   - more than one document, also an empty one (`---` at the end) ("more
@@ -1060,35 +1072,29 @@ addons::_own_value_files() {
 #     yqsem.PlainKeyPattern and yqsem.PlainNumberPattern; the second one
 #     looks at a key that starts with a digit, a sign or a dot, without its
 #     underscores;
-#   - two scalar keys of the same text in one mapping ("a key twice in one
-#     mapping");
-#   - a plain scalar that YAML reads as .nan or .inf ("a plain .nan or .inf
-#     value"): Helm converts the values to JSON, which has no such number;
+#   - a plain scalar that YAML reads as .nan or .inf, in any case ("a plain
+#     .nan or .inf value"): Helm converts the values to JSON, which has no
+#     such number;
 #   - a document that is not a mapping and not null ("a document that is
 #     not a mapping").
-# The walk is yq's `...` from root (default: each document): it looks at
-# each key and each value, also inside a key, and it does not follow an
-# alias. Of the entries of a mapping whose keys have the same text, it
-# walks the last one only. The key forms look at each key of each mapping
-# that the walk reaches (yq's `keys`). The escape check looks at each node
-# that the walk reaches and at each of these keys: a key that a later key
-# repeats can hold an escape, and the readers can then read the two keys
-# as one key or as two keys. With root (a yq path such as
-# .spec.bootstrap), the check does not count the documents and does not
-# look at the type of a document, and a file with a NUL byte or that yq
-# cannot read returns 1: the caller reads that file. The byte order mark
-# and the directive count for the whole file also with root. A form under
-# root that yq reads and yaml.v3 cannot (the escape \/, an anchor name
-# &a.b, a long key) is "YAML that lo cannot read" also with root; the Go
-# twin returns "" for that file, and its read of the spec stops with the
-# parse error. The check reads the file once (it can be a pipe) and writes
-# no file.
+# The walk is yq's `...` (each document): it looks at each key and each
+# value, also inside a key, and it does not follow an alias. Of the entries
+# of a mapping whose keys have the same text, it walks the last one only: a
+# key twice is "YAML that lo cannot read", which comes before each other
+# form of the walk, so the Go twin, which walks each entry, gives the same
+# text. The key forms look at each key of each mapping that the walk
+# reaches (yq's `keys`). With root (a yq path such as .spec.bootstrap), the
+# forms of the bytes and the text, a file that yq cannot read, each form of
+# "YAML that lo cannot read", an anchor or alias, and more than one
+# document count for the whole file: they change the path to root or the
+# nodes under it. Each other form counts under root only, and the type of
+# a document does not count. The check reads the file once (it can be a
+# pipe) and writes no file.
 addons::_form_problem() {
   local _q _out _l _src='' _p _pl _pc _bad=''
-  local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0
+  local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB=''
   local -a _n=() _pos=() _lines=()
   if [[ -d "${1}" || ! -r "${1}" ]]; then
-    [[ -z "${2:-}" ]] || return 1
     printf '%s\n' "YAML that lo cannot read"
     return 0
   fi
@@ -1098,7 +1104,6 @@ addons::_form_problem() {
   # read stops at a NUL byte and returns 0 there; at the end of the file it
   # returns 1 with the whole file in _src.
   if IFS= read -r -d '' _src < "${1}"; then
-    [[ -z "${2:-}" ]] || return 1
     printf '%s\n' "YAML that lo cannot read"
     return 0
   fi
@@ -1106,16 +1111,25 @@ addons::_form_problem() {
     printf '%s\n' "a byte order mark (U+FEFF)"
     return 0
   fi
+  if [[ "${_src}" == *$'\xc2\x85'* || "${_src}" == *$'\xe2\x80\xa8'* || "${_src}" == *$'\xe2\x80\xa9'* ]]; then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
   _l="${_src//$'\r'/$'\n'}"
   if [[ "${_l}" == %* || "${_l}" == *$'\n%'* ]]; then
     printf '%s\n' "a YAML directive (a line that starts with %)"
     return 0
   fi
+  _l=$'\n'"${_l}"$'\n'
+  if [[ "${_l}" =~ ${_ADDONS_QLINE_RE} || "${_l}" =~ ${_ADDONS_TABIND_RE} ]]; then
+    printf '%s\n' "YAML that lo cannot read"
+    return 0
+  fi
   # In yq, a pipe binds more tightly than "and" and "or": `key | a and b`
   # tests b on the node before the pipe. So each test after a pipe in a
-  # condition has its own parentheses.
+  # condition has its own parentheses. ALL is the whole file, ROOT is root.
   _q='([.] | length),
-    ([ROOT | ... | select(kind == "alias" or anchor != "")] | length),
+    ([ALL | ... | select(kind == "alias" or anchor != "")] | length),
     ([ROOT | ... | select(tag == "!" or (style | test("^(double|single|literal|folded|flow)?$") | not))] | length),
     ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and (. | tostring) == "<<")] | length),
     ([ROOT | ... | select(kind == "map") | keys[] | select(kind != "scalar")] | length),
@@ -1123,26 +1137,29 @@ addons::_form_problem() {
     ([ROOT | ... | select(kind == "map") | keys[] | select(kind == "scalar" and style == "") | (. | tostring)
       | select(test("^$|^(?i:~|null|y|yes|n|no|true|false|on|off|[-+]?[.](inf|nan))$|^[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}([Tt[:blank:]]|$)")
         or (test("^[-+0-9.]") and (sub("_"; "") | test("^[-+]?(0[bB][01]+|0[oO][0-7]+|0[xX][0-9a-fA-F]+|[0-9]+([.][0-9]*)?([eE][-+]?[0-9]+)?|[.][0-9]+([eE][-+]?[0-9]+)?)$"))))] | length),
-    ([ROOT | ... | select(kind == "map") | select(([keys[] | select(kind == "scalar")] | length) != ([keys[] | select(kind == "scalar")] | unique | length))] | length),
+    ([ALL | ... | select(kind == "map") | select(([keys[] | select(kind == "scalar") | (. | tostring)] | length)
+      != ([keys[] | select(kind == "scalar") | (. | tostring)] | unique | length))] | length),
     ([select(kind != "map" and tag != "!!null")] | length),
-    ([ROOT | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
+    ([ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
       | select(kind == "scalar" and style == "" and (. | tostring | test(":$")))] | length),
-    ([ROOT | ... | select(kind == "map" and style == "flow") | .[] | select(kind == "scalar" and tag == "!!null")] | length),
-    ([ROOT | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
-    ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](inf|Inf|INF|nan|NaN|NAN)$")))] | length),
-    (ROOT | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "<unknown>"))
+    ([ALL | ... | select(kind == "map" and style == "flow") | .[] | select(kind == "scalar" and tag == "!!null")] | length),
+    ([ALL | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
+    ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](?i:inf|nan)$")))] | length),
+    (ALL | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "<unknown>"))
       | "d " + (line | tostring) + " " + (column | tostring)),
-    (ROOT | ... | select(kind == "map" and style == "flow") | .[] | select(tag != "!!null" and (key | (kind == "scalar" and style == "")))
+    (ALL | ... | select(kind == "map" and style == "flow") | .[] | select(tag != "!!null" and (key | (kind == "scalar" and style == "")))
       | "v " + (line | tostring) + " " + (column | tostring)),
-    (ROOT | ... | select(kind == "map" and style != "flow") | keys[] | select(kind == "scalar") | "k " + (line | tostring) + " " + (column | tostring))'
+    (ALL | ... | select(kind == "map") | keys[] | "k " + (line | tostring) + " " + (column | tostring)),
+    (ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
+      | "f " + (line | tostring) + " " + (column | tostring))'
   _q="${_q//ROOT/"${2:-.}"}"
+  _q="${_q//ALL/.}"
   # One run of yq over the bytes that the check read: the file can be a
   # pipe (the inline values), which a second read cannot read again. On a
   # success, the output is the thirteen counts, then a line for each
   # position that the checks below read in the source, and yq can add a
   # warning line, which is neither.
   if ! _out="$(printf '%s' "${_src}" | yq ea "${_q}" - 2>&1)"; then
-    [[ -z "${2:-}" ]] || return 1
     printf '%s\n' "YAML that lo cannot read"
     return 0
   fi
@@ -1151,19 +1168,18 @@ addons::_form_problem() {
   while IFS= read -r _l; do
     if [[ "${_l}" =~ ^[0-9]+$ ]]; then
       _n+=("${_l}")
-    elif [[ "${_l}" =~ ^[dvk]\ [0-9]+\ [0-9]+$ ]]; then
+    elif [[ "${_l}" =~ ^[dvkf]\ [0-9]+\ [0-9]+$ ]]; then
       _pos+=("${_l}")
     fi
   done < <(printf '%s\n' "${_out}")
   if (( ${#_n[@]} != 13 )); then
-    [[ -z "${2:-}" ]] || return 1
     printf '%s\n' "YAML that lo cannot read"
     return 0
   fi
   if [[ -n "${2:-}" ]]; then
-    _n[0]=1 _n[8]=0
+    _n[8]=0
   fi
-  if (( _n[9] + _n[10] + _n[11] == 0 && ${#_pos[@]} > 0 )); then
+  if (( _n[7] + _n[9] + _n[10] + _n[11] == 0 && ${#_pos[@]} > 0 )); then
     # The lines as yq counts them: a line ends at LF, CR, CR LF, NEL, LS
     # or PS (the Go twin: yqsem.sourceLines).
     _l="${_src//$'\r\n'/$'\n'}"
@@ -1181,7 +1197,7 @@ addons::_form_problem() {
       fi
     done
   fi
-  if (( _n[9] + _n[10] + _n[11] != 0 )) || [[ -n "${_bad}" ]]; then
+  if (( _n[7] + _n[9] + _n[10] + _n[11] != 0 )) || [[ -n "${_bad}" ]]; then
     printf '%s\n' "YAML that lo cannot read"
   elif (( _n[1] != 0 )); then
     printf '%s\n' "a YAML anchor or alias"
@@ -1197,8 +1213,6 @@ addons::_form_problem() {
     printf '%s\n' "a mapping key that is not plain or quoted"
   elif (( _n[6] != 0 )); then
     printf '%s\n' "a plain mapping key that YAML can read as a number, a bool, a null or a date"
-  elif (( _n[7] != 0 )); then
-    printf '%s\n' "a key twice in one mapping"
   elif (( _n[12] != 0 )); then
     printf '%s\n' "a plain .nan or .inf value"
   elif (( _n[8] != 0 )); then
@@ -1213,6 +1227,20 @@ addons::_form_problem() {
 # readers decode in the same way.
 _ADDONS_DQ_ESCAPES='\"nt'
 
+# Two forms of the text of a file (the Go twin: yqsem.ExplicitKeyLinePattern
+# and yqsem.TabIndentPattern), each "YAML that lo cannot read". They run on
+# the text with each CR as LF, and with one LF before the first line and
+# one after the last line:
+#   - _ADDONS_QLINE_RE: a line whose first token, after blanks and the "- "
+#     of sequence items, is ? before a blank or the line end: the explicit
+#     key of a block mapping (? a), which the pinned yq reads in other ways
+#     than yaml.v3 and the yaml.v2 of Helm;
+#   - _ADDONS_TABIND_RE: a line whose leading blanks hold a tab, which
+#     yaml.v3 and the yaml.v2 of Helm cannot read in a block and the pinned
+#     yq can.
+_ADDONS_QLINE_RE=$'\n[ \t]*(-[ \t]+)*[?]([ \t]|\n)'
+_ADDONS_TABIND_RE=$'\n *\t'
+
 # addons::_position_problem <kind> <line> <column>
 # Returns 0 when the source at the position that yq gave (a line and a
 # column, both from 1; the column counts characters) holds a form that the
@@ -1223,10 +1251,15 @@ _ADDONS_DQ_ESCAPES='\"nt'
 #     twin: yqsem.badEscape);
 #   - v: a value of a flow mapping with a plain key that starts directly
 #     after a colon (the Go twin: yqsem.flowValueProblem);
-#   - k: a key of a block mapping whose colon is more than 1024 characters
-#     after the start of the key (addons::_long_key). yaml.v3 and the
-#     yaml.v2 of Helm cannot read such a key, so Go finds it as a parse
-#     error.
+#   - k: a key of a mapping after the explicit key indicator ? on its line
+#     (addons::_char_before; the Go twin: yqsem.indicatorProblem), or whose
+#     colon is more than 1024 characters after the start of the key
+#     (addons::_long_key). yaml.v3 and the yaml.v2 of Helm cannot read such
+#     a long key, so Go finds it as a parse error;
+#   - f: a key, a value or an item of a flow collection whose first token
+#     (addons::_token_at) is ? or :, or that follows the indicator ? on its
+#     line or on the lines before it (addons::_char_before; the Go twin:
+#     yqsem.indicatorProblem).
 addons::_position_problem() {
   local _s="${_lines[${2}-1]-}"
   case "${1}" in
@@ -1241,14 +1274,58 @@ addons::_position_problem() {
       (( _ADDONS_OFF > 0 )) && [[ "${_s:_ADDONS_OFF-1:1}" == : ]]
       ;;
     k)
+      addons::_col_off "${_s}" "${3}"
+      addons::_char_before "$(( ${2} - 1 ))" "${_ADDONS_OFF}"
+      [[ "${_ADDONS_CB}" != '?' ]] || return 0
       # A line of 1024 bytes or less cannot hold such a key.
       (( ${#_s} > 1024 )) || return 1
       addons::_long_key "${2}" "${3}"
+      ;;
+    f)
+      addons::_col_off "${_s}" "${3}"
+      if addons::_token_at "$(( ${2} - 1 ))" "${_ADDONS_OFF}"; then
+        case "${_lines[_ADDONS_TL]:_ADDONS_TO:1}" in
+          '?'|:) return 0 ;;
+        esac
+      fi
+      addons::_char_before "$(( ${2} - 1 ))" "${_ADDONS_OFF}" cross
+      [[ "${_ADDONS_CB}" == '?' ]]
       ;;
     *)
       return 1
       ;;
   esac
+}
+
+# addons::_char_before <line> <offset> [cross]
+# Sets _ADDONS_CB to the last byte before <offset> of the line <line> (from
+# 0) of _lines that is not a blank, or to "" (the Go twin:
+# yqsem.charBefore). With cross, when the line holds only blanks before
+# <offset>, it also looks at the lines before: it skips each line that
+# holds only blanks or a comment (its first byte that is not a blank is #),
+# and takes the last byte that is not a blank of the line before.
+addons::_char_before() {
+  local _tl="${1}" _s _t _ws=$' \t'
+  _ADDONS_CB=''
+  _s="${_lines[_tl]-}"
+  _s="${_s:0:${2}}"
+  _s="${_s%"${_s##*[!${_ws}]}"}"
+  if [[ -n "${_s}" ]]; then
+    _ADDONS_CB="${_s: -1}"
+    return 0
+  fi
+  [[ -n "${3:-}" ]] || return 0
+  while (( _tl > 0 )); do
+    _tl=$(( _tl - 1 ))
+    _s="${_lines[_tl]}"
+    _s="${_s%"${_s##*[!${_ws}]}"}"
+    _t="${_s#"${_s%%[!${_ws}]*}"}"
+    if [[ -n "${_t}" && "${_t}" != '#'* ]]; then
+      _ADDONS_CB="${_s: -1}"
+      return 0
+    fi
+  done
+  return 0
 }
 
 # addons::_col_off <line> <column>

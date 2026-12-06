@@ -281,6 +281,15 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 		Hosted: hosting == "hosted", BootstrapOnly: bootstrapOnly == "1",
 	}
 
+	// The entries give the inline values of the render, so the spec file
+	// holds only the forms on the allow-list for spec.bootstrap
+	// (SpecFormError), also a spec with no entry: a form outside
+	// spec.bootstrap (an explicit key ?bootstrap, a key twice) can hide its
+	// entries from one implementation. A file that lo cannot read stops the
+	// run here. The check comes before the first write.
+	if err := SpecFormError(stderr, clusterYAML); err != nil {
+		return err
+	}
 	entries, err := ResolveEntries(clusterYAML, kind)
 	if err != nil {
 		return err
@@ -288,12 +297,6 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 	if len(entries) == 0 {
 		ui.DebugTo(stderr, "%s", nothingToApplyDebug(domain, kind))
 		return nil
-	}
-	// The entries give the inline values of the render, so they hold only
-	// the forms on the allow-list of the values that lo stacks
-	// (SpecFormError). The check comes before the first write.
-	if err := SpecFormError(stderr, clusterYAML); err != nil {
-		return err
 	}
 
 	// ── Hosted gate ─────────────────────────────────────────────────

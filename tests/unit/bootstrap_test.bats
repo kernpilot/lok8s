@@ -5261,7 +5261,7 @@ _dispatch_at_the_boundary() {
   for second in "other: {wait: maybe}" nosuchaddon "testcni: {values: &v {a: 1}}"; do
     line="[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)"
     [[ "${second}" != nosuchaddon ]] || line='[error] bootstrap: addon not found: "nosuchaddon" (resolved to '
-    [[ "${second}" != testcni:* ]] || line="[error] bootstrap: ${CLUSTER_YAML} spec.bootstrap holds a YAML anchor or alias, which lo does not stack"
+    [[ "${second}" != testcni:* ]] || line="[error] bootstrap: ${CLUSTER_YAML} holds a YAML anchor or alias, which lo does not stack"
     for mode in real dry flag; do
       _submodules_project KubeOne testcni "${second}"
       : > "${log}"
@@ -9143,13 +9143,18 @@ _no_temp_left() {
     'values: {a: !<tag:yaml.org,2002:str> x}\n'
     'values: !!str {x: 1}\n'
     'valueFiles: !!map [listed.yaml]\n'
-    '? [! a]\n: 1\n'
-    '? [values]\n: {a: 1}\n'
-    'values:\n  ? {a: 1}\n  : 1\n'
+    '[! a]: 1\n'
+    '[values]: {a: 1}\n'
+    'values: {{a: 1}: 1}\n'
     'a: &k values\n*k : {a: 1}\n'
+    # An explicit key (? at the start of a line), also of a key in a block
+    # style or of a key that is not a scalar, is YAML that lo cannot read.
+    '? values\n: {a: 1}\n'
     '? |\n  values\n: {a: 1}\n'
+    '? [values]\n: {a: 1}\n'
     'values:\n  on: 1\n'
     '- values\n'
+    # A key twice is YAML that lo cannot read, before each other form.
     'values: {a: 1}\nvalues: {a: 2}\n'
     'metadata:\n  name: a\n  name: b\n'
     'values: {a: ! 1}\nvalues: {a: 2}\n'
@@ -9194,13 +9199,15 @@ _no_temp_left() {
     "${chart} holds a mapping key that is not a scalar, which lo does not stack"
     "${chart} holds a mapping key that is not a scalar, which lo does not stack"
     "${chart} holds a YAML anchor or alias, which lo does not stack"
-    "${chart} holds a mapping key that is not plain or quoted, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
     "${chart} holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
     "${chart} holds a document that is not a mapping, which lo does not stack"
-    "${chart} holds a key twice in one mapping, which lo does not stack"
-    "${chart} holds a key twice in one mapping, which lo does not stack"
-    "${chart} holds a key twice in one mapping, which lo does not stack"
-    "${chart} holds a YAML tag, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
+    "${chart} holds YAML that lo cannot read, which lo does not stack"
   )
   [[ "${#charts[@]}" == "${#wants[@]}" ]] || { echo "${#charts[@]} charts, ${#wants[@]} wants"; return 1; }
   export KCALLS="${BATS_TEST_TMPDIR}/kustomize.calls" TMPDIR="${BATS_TEST_TMPDIR}/tmp"
@@ -9305,6 +9312,7 @@ _stamp() {
     ''
     'valueFiles:\n  - listed.yaml\n'
     ''
+    ''
     'valueFiles:\n  - listed.yaml\n'
     ''
     ''
@@ -9340,7 +9348,8 @@ _stamp() {
     'listed.yaml=yes: 1\n|values.yaml=b: 1\n'
     'values.yaml=a: {x: 1}\na: {z: 2}\n'
     'listed.yaml="a": 1\na: 2\n|values.yaml=b: 1\n'
-    'values.yaml=? [a]\n: 1\n'
+    'values.yaml=[a]: 1\n'
+    'values.yaml=? a\n: 1\n'
     'listed.yaml=first: 1\n---\nsecond: 2\n|values.yaml=b: 1\n'
     'values.yaml=a: 1\n---\n'
     'values.yaml=a: 1\n--- []\n'
@@ -9382,6 +9391,7 @@ _stamp() {
     ''
     ''
     ''
+    ''
     'a: !!binary eA=='
     $'a: 1\na: 2'
     $'a: &x 1\nb: *x'
@@ -9394,7 +9404,7 @@ _stamp() {
     ''
     ''
   )
-  local -a dry=(0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
+  local -a dry=(0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)
   local -a wants=(
     "DIR/values.yaml holds a YAML tag, which lo does not stack"
     "DIR/values.yaml holds a YAML tag, which lo does not stack"
@@ -9411,21 +9421,22 @@ _stamp() {
     "DIR/values.yaml holds a merge key (<<), which lo does not stack"
     "DIR/values.yaml holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
     "DIR/listed.yaml holds a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
-    "DIR/values.yaml holds a key twice in one mapping, which lo does not stack"
-    "DIR/listed.yaml holds a key twice in one mapping, which lo does not stack"
+    "DIR/values.yaml holds YAML that lo cannot read, which lo does not stack"
+    "DIR/listed.yaml holds YAML that lo cannot read, which lo does not stack"
     "DIR/values.yaml holds a mapping key that is not a scalar, which lo does not stack"
+    "DIR/values.yaml holds YAML that lo cannot read, which lo does not stack"
     "DIR/listed.yaml holds more than one YAML document, which lo does not stack"
     "DIR/values.yaml holds more than one YAML document, which lo does not stack"
     "DIR/values.yaml holds more than one YAML document, which lo does not stack"
     "DIR/values.yaml holds YAML that lo cannot read, which lo does not stack"
     "DIR/values.yaml holds a document that is not a mapping, which lo does not stack"
     "the inline values for DIR hold a YAML tag, which lo does not stack"
-    "the inline values for DIR hold a key twice in one mapping, which lo does not stack"
+    "the inline values for DIR hold YAML that lo cannot read, which lo does not stack"
     "the inline values for DIR hold a YAML anchor or alias, which lo does not stack"
     "the inline values for DIR hold YAML that lo cannot read, which lo does not stack"
     "the inline values for DIR hold a plain mapping key that YAML can read as a number, a bool, a null or a date, which lo does not stack"
     "CHART holds a YAML tag, which lo does not stack"
-    "CHART holds a key twice in one mapping, which lo does not stack"
+    "CHART holds YAML that lo cannot read, which lo does not stack"
     "CHART holds a YAML anchor or alias, which lo does not stack"
     "CHART holds a merge key (<<), which lo does not stack"
     "CHART valueFiles: file not found: DIR/missing.yaml"
@@ -9476,7 +9487,7 @@ _form_texts() {
   tag="a YAML tag" merge="a merge key (<<)" complex="a mapping key that is not a scalar"
   style="a mapping key that is not plain or quoted"
   plain="a plain mapping key that YAML can read as a number, a bool, a null or a date"
-  twice="a key twice in one mapping" root="a document that is not a mapping"
+  root="a document that is not a mapping"
   bom="a byte order mark (U+FEFF)" directive="a YAML directive (a line that starts with %)"
   nonfinite="a plain .nan or .inf value"
 }
@@ -9508,10 +9519,11 @@ _form_rows() {
 # on the allow-list as yq's ... walks the file: each explicit tag, the core
 # tags and ! included, each anchor and alias, each merge key, a second
 # document, a file that does not parse, a walk into a key but not into an
-# alias, and of a key that a mapping holds twice, the last entry only. The
-# Go twin is TestStackFormErrorNamesTheFormOfAValuesFile, with the same rows.
+# alias, a key that a mapping holds twice and an explicit key (both YAML
+# that lo cannot read, before each other form). The Go twin is
+# TestStackFormErrorNamesTheFormOfAValuesFile, with the same rows.
 @test "addons::_form_problem finds each form as yq's ... walks a values file" {
-  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
   _form_texts
   local -a rows=(
     '' 'a: 1\nb: [x, {c: d}]\n'
@@ -9540,14 +9552,15 @@ _form_rows() {
     "${tag}" '!!binary dmFsdWVz: {policyAuditMode: true}\n'
     "${tag}" '!!merge <<: {a: 1}\n'
     "${tag}" '!!str "a": 1\n'
-    "${style}" '!!str a: 1\na: 2\n'
-    "${twice}" 'a: !!binary eA==\na: 1\n'
-    "${twice}" '"a": !!binary eA==\na: 1\n'
-    "${twice}" 'a: {b: !!binary eA==}\na: 1\n'
-    "${tag}" 'a: 1\na: !!binary eA==\n'
-    "${tag}" '? [!!binary eA==]\n: x\n'
-    "${twice}" 'a: 1\na: 2\n'
-    "${twice}" '"a": 1\na: 2\n'
+    "${unread}" '!!str a: 1\na: 2\n'
+    "${unread}" 'a: !!binary eA==\na: 1\n'
+    "${unread}" '"a": !!binary eA==\na: 1\n'
+    "${unread}" 'a: {b: !!binary eA==}\na: 1\n'
+    "${unread}" 'a: 1\na: !!binary eA==\n'
+    "${tag}" '[!!binary eA==]: x\n'
+    "${unread}" '? [!!binary eA==]\n: x\n'
+    "${unread}" 'a: 1\na: 2\n'
+    "${unread}" '"a": 1\na: 2\n'
     "${unread}" '"\\x41": 1\nA: 2\n'
     "${anchor}" 'x-l: &l {k: v}\np:\n  <<: *l\n  o: 1\n'
     "${anchor}" 'a: &x 1\n'
@@ -9562,15 +9575,17 @@ _form_rows() {
     "${merge}" '<<: {a: 1}\n'
     "${merge}" '"<<": {a: 1}\n'
     "${merge}" ''\''<<'\'': {a: 1}\n'
-    "${merge}" '<<: {a: 1}\n<<: {b: 2}\n'
+    "${unread}" '<<: {a: 1}\n<<: {b: 2}\n'
     "${docs}" 'a: 1\n---\nb: 2\n'
     "${docs}" 'a: 1\n---\n'
     "${docs}" 'a: 1\n--- []\n'
     "${docs}" 'a: 1\n---\nb: !!str c\n'
     "${unread}" 'a: [\n'
-    "${complex}" '? [a]\n: 1\n'
-    "${complex}" '? {a: 1}\n: 1\n'
-    "${style}" '? >\n  k\n: v\n'
+    "${complex}" '[a]: 1\n'
+    "${complex}" '{a: 1}: 1\n'
+    "${unread}" '? [a]\n: 1\n'
+    "${unread}" '? {a: 1}\n: 1\n'
+    "${unread}" '? >\n  k\n: v\n'
     "${plain}" 'replicas:\n  1: a\n'
     "${plain}" 'on: a\n'
     "${plain}" '~: a\n'
@@ -9587,7 +9602,7 @@ _form_rows() {
 # that are plain or quoted strings for YAML 1.1 and YAML 1.2. The Go twin is
 # TestCheckIsTheAllowList, with the same rows.
 @test "addons::_form_problem refuses each form that is not on the allow-list" {
-  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
   _form_texts
   local -a rows=(
     '' 'a: 1\nb: [x, {c: d}]\n"q": '\''v'\''\n'
@@ -9620,8 +9635,24 @@ _form_rows() {
     "${merge}" '<<: {a: 1}\n'
     "${merge}" '"<<": {a: 1}\n'
     "${merge}" ''\''<<'\'': {a: 1}\n'
-    "${complex}" '? [a]\n: 1\n'
-    "${style}" '? |\n  k\n: v\n'
+    "${complex}" '[a]: 1\n'
+    "${complex}" 'k: {[a]: 1}\n'
+    "${unread}" '? [a]\n: 1\n'
+    "${unread}" '? |\n  k\n: v\n'
+    "${unread}" '? a\n: 1\n'
+    "${unread}" 'x:\n  - ? a\n    : 1\n'
+    "${unread}" 'a: 1\r? b\r: 2\r'
+    "${unread}" '?\n  a\n: 1\n'
+    "${unread}" 'k: {?a: b}\n'
+    "${unread}" 'k: [?a]\n'
+    "${unread}" 'k: {?\n  a: b}\n'
+    "${unread}" 'k: [:x]\n'
+    "${unread}" 'k: {a: :x}\n'
+    '' 'a: ?x\nb: x?\nc: [y?]\n'
+    "${unread}" 'a:\n\tb: 1\n'
+    "${unread}" 'a: [1,\n\t2]\n'
+    "${unread}" 'a: |\n\tx\n'
+    '' 'a: 1\t# c\nb: "x\ty"\n'
     "${plain}" '1: a\n'
     "${plain}" '01: a\n'
     "${plain}" '0x1: a\n'
@@ -9642,12 +9673,16 @@ _form_rows() {
     "${plain}" 'True: a\n'
     "${plain}" '~: a\n'
     "${plain}" 'null: a\n'
-    "${plain}" '? \n: a\n'
+    "${unread}" '? \n: a\n'
+    '' '"": a\n'
     "${plain}" '2001-12-14: a\n'
     "${plain}" '2001-12-14t21:59:43.10-05:00: a\n'
     "${plain}" '2001-1-1 1:1:1: a\n'
-    "${twice}" 'a: 1\na: 2\n'
-    "${twice}" '"a": 1\na: 2\n'
+    "${unread}" 'a: 1\na: 2\n'
+    "${unread}" '"a": 1\na: 2\n'
+    "${unread}" 'a: &x 1\na: 2\n'
+    "${unread}" 'a: ! 1\na: 2\n'
+    "${unread}" 'k: {a: 1, a: 2}\n'
     "${unread}" '"\\x41": 1\nA: 2\n'
     "${unread}" 'k: {"\\x41": 1, A: 2}\n'
     "${root}" '[1, 2]\n'
@@ -9663,6 +9698,11 @@ _form_rows() {
     "${directive}" '%YAML 1.2\n---\na: 1\n'
     "${directive}" '%TAG ! tag:example.com,2000:\n---\na: 1\n'
     "${directive}" 'a: 1\r%YAML 1.1\n'
+    "${unread}" 'a: 1\xc2\x85b: 2\n'
+    "${unread}" 'a: "x\xe2\x80\xa8y"\n'
+    "${unread}" 'a: 1\xe2\x80\xa9'
+    "${unread}" 'a: 1\xc2\x85%YAML 1.1\n'
+    "${bom}" '\xef\xbb\xbfa: 1\xc2\x85'
     "${unread}" 'k: {a:}\n'
     "${unread}" 'k: [a:]\n'
     "${unread}" 'k: [x, a:]\n'
@@ -9670,6 +9710,10 @@ _form_rows() {
     "${unread}" 'k: {a: }\n'
     "${unread}" 'k: {a}\n'
     "${unread}" 'k: {a:[b]}\n'
+    "${unread}" 'k: {a:{b: 1}}\n'
+    "${unread}" 'k: {a: 1, c:[d]}\n'
+    "${unread}" 'k: {a:b}\n'
+    "${unread}" 'k: {a:"b"}\n'
     '' 'k: {"a":1}\n'
     '' 'k: [1, ~, {a: b}]\n'
     "${unread}" 'k: "\\/"\n'
@@ -9687,7 +9731,9 @@ _form_rows() {
     "${nonfinite}" 'a: -.Inf\n'
     "${nonfinite}" 'a: .INF\n'
     "${nonfinite}" 'a: [1, .inf]\n'
-    '' 'a: ".nan"\nb: .Nan\nc: inf\n'
+    "${nonfinite}" 'a: .Nan\n'
+    "${nonfinite}" 'a: -.iNf\n'
+    '' 'a: ".nan"\nb: .nan1\nc: inf\n'
     '' "$(printf 'a%.0s' {1..1024}): 1\n"
     "${unread}" "$(printf 'a%.0s' {1..1025}): 1\n"
     "${unread}" "\"$(printf 'a%.0s' {1..1023})\": 1\n"
@@ -9698,34 +9744,109 @@ _form_rows() {
 }
 
 # With a root (.spec.bootstrap), addons::_form_problem checks that node of
-# each document only. It does not count the documents, and it returns 1 for
-# a file that yq cannot read. The Go twin is TestBootstrapProblem, with the
-# same rows.
+# each document for the most forms. A file that yq cannot read, the forms
+# of YAML that lo cannot read (a key twice, an explicit key, an escape), an
+# anchor or an alias, and more than one document count in the whole file:
+# they can change the entries that each implementation reads. The Go twin
+# is TestBootstrapProblem, with the same rows.
 @test "addons::_form_problem with a root checks spec.bootstrap only" {
-  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
   _form_texts
   local -a rows=(
     '' 'spec:\n  bootstrap:\n    - cilium\n'
     '' 'kind: Lo\n'
-    '' 'spec: [\n'
-    '' 'spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n'
+    "${unread}" 'spec: [\n'
+    "${anchor}" 'spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n'
     "${anchor}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: &v 1}}\n'
     "${anchor}" 'x: &b [cilium]\nspec:\n  bootstrap: *b\n'
     "${plain}" 'spec:\n  bootstrap:\n    - cilium: {values: {on: 1}}\n'
     "${merge}" 'spec:\n  bootstrap:\n    - cilium: {values: {<<: {z: 3}}}\n'
     "${tag}" 'spec:\n  bootstrap:\n    - cilium: {values: !!map {a: 1}}\n'
-    "${tag}" 'spec:\n  bootstrap:\n    - cilium\n---\nspec:\n  bootstrap:\n    - x: {values: {a: ! 1}}\n'
-    '' 'spec:\n  bootstrap:\n    - cilium: {values: [1]}\n---\n'
+    '' 'spec:\n  x: !!str y\n  bootstrap:\n    - cilium\n'
+    "${docs}" 'spec:\n  bootstrap:\n    - cilium\n---\nspec:\n  bootstrap:\n    - x: {values: {a: ! 1}}\n'
+    "${docs}" 'spec:\n  bootstrap:\n    - cilium: {values: [1]}\n---\n'
     "${nonfinite}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n'
     '' 'x: .inf\nspec:\n  bootstrap:\n    - cilium\n'
+    '' 'on: 1\nspec:\n  bootstrap:\n    - cilium\n'
     "${unread}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: }}\n'
     "${unread}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: "\\x41"}}\n'
-    '' 'x: "\\x41"\nspec:\n  bootstrap:\n    - cilium\n'
+    "${unread}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: 1, a: 2}}\n'
+    "${unread}" 'x: "\\x41"\nspec:\n  bootstrap:\n    - cilium\n'
+    "${unread}" 'spec:\n  bootstrap:\n    - cilium\nspec:\n  bootstrap: []\n'
+    "${unread}" '? spec\n: {bootstrap: [cilium]}\n'
+    "${unread}" 'spec:\n  bootstrap:\n\t- cilium\n'
     "${bom}" 'x: \xef\xbb\xbf1\nspec:\n  bootstrap:\n    - cilium\n'
     "${directive}" 'spec:\n  bootstrap:\n    - cilium\n%x\n'
-    '' 'spec:\n  bootstrap:\n    - cilium\n\0'
+    "${unread}" 'spec:\n  bootstrap:\n    - cilium\n\0'
   )
   _form_rows .spec.bootstrap "${rows[@]}"
+}
+
+# addons::_position_problem v finds a value of a flow mapping that starts
+# directly after the colon of its plain key. No file that the pinned yq
+# reads gets to this check alone: yq reads such a key and its value as one
+# plain scalar, and other forms refuse that file first. So the test sets
+# the line and the position as yq gives them. The yq query of
+# addons::_form_problem selects the plain keys, so the rows hold no quoted
+# key. The Go twin is TestFlowValueProblemAfterTheColon.
+@test "addons::_position_problem v finds a value directly after the colon" {
+  local LC_ALL=C _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB=''
+  local i got want
+  local -a _lines=()
+  # Rows of three: the want (0 = a problem), the line, the column of the
+  # value (from 1, in characters).
+  local -a rows=(
+    0 '{a:[b]}' 4
+    0 '{a:b}' 4
+    0 $'{\xc3\xa9:[b]}' 4
+    1 '{a: [b]}' 5
+    1 'x:' 1
+  )
+  for (( i = 0; i < ${#rows[@]}; i += 3 )); do
+    _lines=("${rows[i+1]}")
+    want="${rows[i]}"
+    if addons::_position_problem v 1 "${rows[i+2]}"; then
+      got=0
+    else
+      got=1
+    fi
+    if [[ "${got}" != "${want}" ]]; then
+      echo "row $(( i / 3 )) (${rows[i+1]}, column ${rows[i+2]}): rc ${got}, want ${want}"
+      return 1
+    fi
+  done
+}
+
+# addons::_position_problem k finds a key of a block mapping after the
+# explicit key indicator ? on its line. _ADDONS_QLINE_RE finds each such key
+# in a file that yq reads, so no file gets to this check alone, and the test
+# sets the line and the position as yq gives them. The Go twin is
+# TestIndicatorProblemBeforeABlockKey.
+@test "addons::_position_problem k finds a key after the explicit key indicator" {
+  local LC_ALL=C _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB=''
+  local i got want
+  local -a _lines=()
+  # Rows of three: the want (0 = a problem), the line, the column of the
+  # key (from 1, in characters).
+  local -a rows=(
+    0 '? a' 3
+    0 '- ? a' 5
+    1 'a: 1' 1
+    1 'b: a' 4
+  )
+  for (( i = 0; i < ${#rows[@]}; i += 3 )); do
+    _lines=("${rows[i+1]}")
+    want="${rows[i]}"
+    if addons::_position_problem k 1 "${rows[i+2]}"; then
+      got=0
+    else
+      got=1
+    fi
+    if [[ "${got}" != "${want}" ]]; then
+      echo "row $(( i / 3 )) (${rows[i+1]}, column ${rows[i+2]}): rc ${got}, want ${want}"
+      return 1
+    fi
+  done
 }
 
 # A valueFiles file of an entry with a form that is not on the allow-list,
@@ -9736,7 +9857,7 @@ _form_rows() {
 # TestParseRefusesAFormInAValueFilesFileBeforeTheMerge, with the same rows.
 @test "bootstrap::_parse_entry refuses a valueFiles file with a form that lo does not stack" {
   local p_name p_dir p_inline p_env p_wait p_deps p_ex p_key p_vf i
-  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
   _form_texts
   local entry='{"app":{"valueFiles":["./vf.yaml","./bad.yaml"]}}'
   local vf="${PATH_CLUSTERS}/test.lok8s.dev/./vf.yaml" bad="${PATH_CLUSTERS}/test.lok8s.dev/./bad.yaml"
@@ -9747,12 +9868,15 @@ _form_rows() {
     "${tag}" 'a: ! 12\n'
     "${tag}" 'a: !!str 12\n'
     "${tag}" '!!int 1: a\n'
-    "${twice}" 'a: 1\na: 2\n'
+    "${unread}" 'a: 1\na: 2\n'
     "${anchor}" 'a: &k b\n*k : 1\n'
     "${anchor}" 'x: &x {a: 1}\nz:\n  <<: *x\n'
     "${unread}" 'a: &a.b 1\n'
     "${merge}" '"<<": {a: 1}\n'
-    "${complex}" '? [a]\n: 1\n'
+    "${complex}" '[a]: 1\n'
+    "${unread}" '? a\n: 1\n'
+    "${unread}" 'a:\n\tb: 1\n'
+    "${unread}" 'a: 1\xe2\x80\xa8b: 2\n'
     "${plain}" '1: a\n'
     "${docs}" 'a: 1\n---\n'
     "${unread}" 'a: [\n'
@@ -9838,11 +9962,13 @@ _form_rows() {
 # spec.bootstrap gives the inline values of each entry: a form that is not
 # on the allow-list in it, in any entry, stops bootstrap::inline_values (and
 # bootstrap::apply) before the first write, with an error that names the
-# spec file. An anchor outside spec.bootstrap and a quoted key pass. The Go
-# twin is TestSpecFormErrorRefusesAFormInSpecBootstrap, with the same rows.
+# spec file. A spec file that yq cannot read, and a key twice, an explicit
+# key or an anchor in the whole file, stop them too. A tag and a plain bool
+# key outside spec.bootstrap, and a quoted key, pass. The Go twin is
+# TestSpecFormErrorRefusesAFormInSpecBootstrap, with the same rows.
 @test "bootstrap::_spec_form_error refuses a form in spec.bootstrap" {
   local i
-  local anchor unread docs tag merge complex style plain twice root bom directive nonfinite
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
   _form_texts
   local -a rows=(
     "${anchor}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: &v {kubeProxyReplacement: true}\n'
@@ -9850,19 +9976,24 @@ _form_rows() {
     "${plain}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: {hubble: {on: true}}\n'
     "${tag}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - x: {values: {a: !!str 1}}\n    - cilium\n'
     "${anchor}" 'kind: KubeOne\nb: &b [cilium]\nspec:\n  bootstrap: *b\n'
+    "${anchor}" 'kind: KubeOne\nx: &k 1\nspec:\n  bootstrap:\n    - cilium\n'
+    "${unread}" 'kind: KubeOne\nx: 1\nx: 2\nspec:\n  bootstrap:\n    - cilium\n'
+    "${unread}" 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium:\n        values: {a: 1, a: 2}\n'
+    "${unread}" 'kind: KubeOne\n? spec\n: {bootstrap: [cilium]}\n'
+    "${unread}" 'kind: KubeOne\nspec: [\n'
   )
   for (( i = 0; i < ${#rows[@]}; i += 2 )); do
     printf '%b' "${rows[i + 1]}" > "${CLUSTER_YAML}"
     run bootstrap::_spec_form_error "${CLUSTER_YAML}"
     assert_failure
-    assert_output --partial "bootstrap: ${CLUSTER_YAML} spec.bootstrap holds ${rows[i]}, which lo does not stack"
+    assert_output --partial "bootstrap: ${CLUSTER_YAML} holds ${rows[i]}, which lo does not stack"
     run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium
     assert_failure
-    assert_output --partial "bootstrap: ${CLUSTER_YAML} spec.bootstrap holds ${rows[i]}, which lo does not stack"
+    assert_output --partial "bootstrap: ${CLUSTER_YAML} holds ${rows[i]}, which lo does not stack"
   done
   mkdir -p "${PATH_LOK8S}/addons/cilium"
   printf 'kind: ChartRenderer\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
-  printf 'kind: KubeOne\nx: &k 1\nspec:\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, "on": 1}\n' > "${CLUSTER_YAML}"
+  printf 'kind: KubeOne\nx: !!str y\non: 1\nspec:\n  bootstrap:\n    - cilium:\n        values: {kubeProxyReplacement: true, "on": 1}\n' > "${CLUSTER_YAML}"
   run bootstrap::_spec_form_error "${CLUSTER_YAML}"
   assert_success
   run bootstrap::inline_values "test.lok8s.dev" "${CLUSTER_YAML}" cilium

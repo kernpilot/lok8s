@@ -292,20 +292,27 @@ bootstrap::dispatch() {
 # management cluster / addon set. Defaulting those to [cilium] caused a stray
 # cilium apply on managed clusters.
 bootstrap::_resolve_entries() {
-  local cluster_yaml="${1}" kind="${2}"
-  local -a entries
+  local cluster_yaml="${1}" kind="${2}" out="" has=""
   # Emit each entry as compact JSON, one per line: a scalar ("cilium",
   # "./targets/x") or a map ({"ccm":{<chart values>}}). JSON keeps a map on a
   # single line (so mapfile doesn't shatter it) and omits YAML comments — so the
   # apply loop reads structured entries instead of string-splitting them.
-  mapfile -t entries < <(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")
-  if (( ${#entries[@]} > 0 )); then
-    printf '%s\n' "${entries[@]}"
+  # A read of yq that fails (a file that yq cannot read, also in a later
+  # document, or an entry that JSON cannot hold) is the error of
+  # bootstrap::_spec_form_error and rc 1, never "no entry" (the Go twin:
+  # ResolveEntries).
+  if ! out="$(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")" \
+     || ! has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}")"; then
+    error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
+    return 1
+  fi
+  if [[ -n "${out}" ]]; then
+    printf '%s\n' "${out}"
     return 0
   fi
   # Empty result — distinguish a *defined* empty list (opt out) from an
   # *absent* key (fall back to the per-driver default).
-  if [[ "$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}")" == "true" ]]; then
+  if [[ "${has}" == "true" ]]; then
     return 0
   fi
   [[ "${kind}" == "lo" ]] && echo "cilium"
@@ -673,8 +680,14 @@ bootstrap::inline_values() {
   local domain="${1}" cluster_yaml="${2}" addon="${3}"
   [[ -f "${cluster_yaml}" ]] || { error "inline_values: cluster yaml not found: ${cluster_yaml}"; return 1; }
   bootstrap::_spec_form_error "${cluster_yaml}" || return 1
-  local entry name dir inline env wait deps
+  local entry name dir inline env wait deps out=""
+  # A read of yq that fails is an error, never "no entry".
+  if ! out="$(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")"; then
+    error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
+    return 1
+  fi
   while IFS= read -r entry; do
+    [[ -n "${entry}" ]] || continue
     bootstrap::_parse_entry "${domain}" "${entry}" name dir inline env wait deps || return 1
     # Match name AND the FRAMEWORK addon dir: a cluster-local target that
     # happens to share the basename (`./targets/cilium`) must not shadow the
@@ -684,23 +697,23 @@ bootstrap::inline_values() {
       [[ -z "${inline}" || "${inline}" == "null" ]] || printf '%s\n' "${inline}"
       return 0
     fi
-  done < <(yq -o=json -I=0 '.spec.bootstrap[]?' "${cluster_yaml}")
+  done <<< "${out}"
   return 0
 }
 
 # bootstrap::_spec_form_error <cluster_yaml>
-# Prints the error and returns 1 when spec.bootstrap of the spec file holds
-# a form that is not on the allow-list of the values that lo stacks
-# (addons::_form_problem with the root .spec.bootstrap), or returns 0 (the Go
-# twin: bootstrap.SpecFormError). The two implementations give the inline
-# values of an entry to the render as compact JSON, which keeps no anchor
-# and no tag, and they expand a merge key in other ways: lo checks the
-# entries as the spec file writes them. A file that yq cannot read is no
-# error here: the resolve reports it.
+# Prints the error and returns 1 when the spec file holds a form that is not
+# on the allow-list for spec.bootstrap (addons::_form_problem with the root
+# .spec.bootstrap), or returns 0 (the Go twin: bootstrap.SpecFormError). The
+# two implementations give the inline values of an entry to the render as
+# compact JSON, which keeps no anchor and no tag, and they expand a merge
+# key in other ways: lo checks the entries as the spec file writes them. A
+# file that yq cannot read is an error too ("YAML that lo cannot read"),
+# never a spec with no entry.
 bootstrap::_spec_form_error() {
   local _form
   if _form="$(addons::_form_problem "${1}" .spec.bootstrap)"; then
-    error "bootstrap: ${1} spec.bootstrap holds ${_form}, which lo does not stack"
+    error "bootstrap: ${1} holds ${_form}, which lo does not stack"
     return 1
   fi
   return 0
@@ -4206,13 +4219,12 @@ bootstrap::_preflight_plan() {
   local _nm _dr _in _ev _wt _dp _ex _ky
   local -a _pp_entries=() _pp_names=() _pp_keys=() _pp_dirs=() _pp_vfiles=() _pp_wants=() _pp_keep=()
   _pf_n=0 _pf_ins=()
+  # The entries give the inline values of the render: a form of the spec
+  # file that lo does not stack, also a file that yq cannot read, stops the
+  # plan before the resolve, as it stops bootstrap::apply
+  # (bootstrap::_spec_form_error).
+  bootstrap::_spec_form_error "${2}" || return 1
   _pp_out="$(bootstrap::_resolve_entries "${2}" "${3}")" || return 1
-  # The entries give the inline values of the render: a form in
-  # spec.bootstrap that lo does not stack stops the plan, as it stops
-  # bootstrap::apply (bootstrap::_spec_form_error).
-  if [[ -n "${_pp_out}" ]]; then
-    bootstrap::_spec_form_error "${2}" || return 1
-  fi
   mapfile -t _pp_entries <<< "${_pp_out}"
   for _pp_entry in "${_pp_entries[@]+"${_pp_entries[@]}"}"; do
     [[ -n "${_pp_entry}" ]] || continue
@@ -5146,17 +5158,23 @@ bootstrap::apply() {
   # trigger a spurious re-apply that races `kubeone apply` for SSA field ownership.
   export LOK8S_BOOTSTRAP_ONLY="${LOK8S_BOOTSTRAP_ONLY:-0}"
 
-  local -a bootstrap_entries
-  mapfile -t bootstrap_entries < <(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}")
+  # The entries give the inline values of the render, so the spec file holds
+  # only the forms on the allow-list for spec.bootstrap
+  # (bootstrap::_spec_form_error), also a spec with no entry: a form outside
+  # spec.bootstrap (an explicit key ?bootstrap, a key twice) can hide its
+  # entries from one implementation. A file that yq cannot read stops the
+  # run here, and a resolve that fails stops it too. The check comes before
+  # the first write.
+  bootstrap::_spec_form_error "${cluster_yaml}" || return 1
+  local -a bootstrap_entries=()
+  local bootstrap_out=""
+  bootstrap_out="$(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}")" || return 1
+  [[ -z "${bootstrap_out}" ]] || mapfile -t bootstrap_entries <<< "${bootstrap_out}"
 
   if (( ${#bootstrap_entries[@]} == 0 )); then
     debug "bootstrap: nothing to apply for ${domain} (kind=${kind})"
     return 0
   fi
-  # The entries give the inline values of the render, so they hold only the
-  # forms on the allow-list of the values that lo stacks
-  # (bootstrap::_spec_form_error). The check comes before the first write.
-  bootstrap::_spec_form_error "${cluster_yaml}" || return 1
 
   # ── Hosted gate ────────────────────────────────────────────────────────
   # AFTER the empty-entries return on purpose: a spec with no bootstrap

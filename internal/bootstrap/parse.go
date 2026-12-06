@@ -72,23 +72,24 @@ func parseError(stderr io.Writer, format string, a ...any) error {
 	return ui.Handled(fmt.Errorf(format, a...))
 }
 
-// SpecFormError prints and returns the error when spec.bootstrap of the
-// spec file holds a form that is not on the allow-list of the values that
-// lo stacks (yqsem.BootstrapProblem), or returns nil (bash: the same check
-// in bootstrap::_preflight_plan, bootstrap::apply and
+// SpecFormError prints and returns the error when the spec file holds a
+// form that is not on the allow-list for spec.bootstrap
+// (yqsem.BootstrapProblem), or returns nil (bash: the same check in
+// bootstrap::_preflight_plan, bootstrap::apply and
 // bootstrap::inline_values). The plan of the Preflight (Engine.plan) runs
-// it before the driver step, and apply runs it again. The two
-// implementations give the inline values of an entry to the render as
-// compact JSON, which keeps no anchor and no tag, and they expand a merge
-// key in other ways: lo checks the entries as the spec file writes them.
-// A file that lo cannot read is no error here: the resolve reports it.
+// it before the driver step and before the entries are resolved, and
+// apply runs it again. The two implementations give the inline values of
+// an entry to the render as compact JSON, which keeps no anchor and no
+// tag, and they expand a merge key in other ways: lo checks the entries as
+// the spec file writes them. A file that lo cannot read is an error too
+// (yqsem.FormUnreadable), never a spec with no entry.
 func SpecFormError(stderr io.Writer, clusterYAML string) error {
-	raw, err := os.ReadFile(clusterYAML)
-	if err != nil {
-		return nil
+	p := yqsem.FormUnreadable
+	if raw, err := os.ReadFile(clusterYAML); err == nil {
+		p = yqsem.BootstrapProblem(raw)
 	}
-	if p := yqsem.BootstrapProblem(raw); p != "" {
-		return parseError(stderr, "bootstrap: %s spec.bootstrap holds %s, which lo does not stack", clusterYAML, p)
+	if p != "" {
+		return parseError(stderr, "bootstrap: %s holds %s, which lo does not stack", clusterYAML, p)
 	}
 	return nil
 }
@@ -243,11 +244,11 @@ func InlineValues(p *config.Paths, stderr io.Writer, domain, clusterYAML, addon 
 	if err != nil {
 		return "", parseError(stderr, "inline_values: cluster yaml not found: %s", clusterYAML)
 	}
-	var root yaml.Node
-	if err := yaml.Unmarshal(raw, &root); err != nil {
+	if err := SpecFormError(stderr, clusterYAML); err != nil {
 		return "", err
 	}
-	if err := SpecFormError(stderr, clusterYAML); err != nil {
+	var root yaml.Node
+	if err := yaml.Unmarshal(raw, &root); err != nil {
 		return "", err
 	}
 	bootstrapNode := yqsem.MapGet(yqsem.MapGet(yqsem.Deref(&root), "spec"), "bootstrap")
