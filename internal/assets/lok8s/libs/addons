@@ -964,21 +964,36 @@ _ADDONS_MERGE='. as $item ireduce ({};
 # after its records, once (_ADDONS_END_EXPR: [.] holds each document, also
 # in eval-all), and the caller refuses the output when its last line is not
 # the end line (addons::_read_end): a read that ends early, also with rc 0,
-# is a failed read. A line of the YAML of a mapping cannot be the end line
-# (it has no colon, no # and no indent). A JSON read prints it as a JSON
-# string.
-_ADDONS_END_LINE='lo-end-of-read'
+# is a failed read. A JSON read prints it as a JSON string.
+# The end line holds a nonce: 16 bytes of /dev/urandom in hex, read each
+# time the lib is sourced. A file that a read reads was written before the
+# run, so it cannot hold the nonce of the run: no record of the file (an
+# entry, a scalar, a line of a mapping) is the end line, and a read that
+# ends after such a record fails. The nonce is in the expression text: it
+# holds only hex characters, so it cannot end the string of yq, and no
+# child process gets it in its environment. When the nonce cannot be read,
+# or is not 32 hex characters, the end line is empty and addons::_read_end
+# refuses each read: there is no fixed end line to fall back to.
+_ADDONS_END_LINE=''
+_ADDONS_END_NONCE="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom 2>/dev/null)" || _ADDONS_END_NONCE=''
+_ADDONS_END_NONCE="${_ADDONS_END_NONCE//[[:space:]]/}"
+if [[ "${_ADDONS_END_NONCE}" =~ ^[0-9a-f]{32}$ ]]; then
+  _ADDONS_END_LINE="lo-end-of-read-${_ADDONS_END_NONCE}"
+fi
+unset _ADDONS_END_NONCE
 _ADDONS_END_EXPR="([.] | \"${_ADDONS_END_LINE}\")"
 
 # addons::_read_end <var> [json]
 # Returns 0 when the last line of the value of var is the end line
 # (_ADDONS_END_LINE; with json, the end line as a JSON string), and removes
 # that line and the line end before it from var. Returns 1 when it is not
-# (the read ended early). The value is the output of a command
-# substitution, which ends without a line end.
+# (the read ended early), and when the lib has no end line (no nonce). The
+# value is the output of a command substitution, which ends without a line
+# end.
 addons::_read_end() {
   local -n _re_out="${1}"
   local _re_end="${_ADDONS_END_LINE}"
+  [[ -n "${_re_end}" ]] || return 1
   [[ -z "${2:-}" ]] || _re_end="\"${_re_end}\""
   if [[ "${_re_out}" == "${_re_end}" ]]; then
     _re_out=''
@@ -1193,7 +1208,9 @@ addons::_form_problem() {
     (ALL | ... | select(kind == "map") | keys[] | "k " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select((kind == "map" or kind == "seq") and style == "flow") | ((select(kind == "map") | keys[]), .[])
       | "f " + (line | tostring) + " " + (column | tostring)),
-    (ALL | ... | select(kind == "map" or kind == "seq") | "c " + (line | tostring) + " " + (column | tostring))'
+    (ALL | ... | select(kind == "map" or kind == "seq") | "c " + (line | tostring) + " " + (column | tostring)),
+    (ALL | ... | select(kind == "scalar" and (style == "literal" or style == "folded"))
+      | "b " + (line | tostring) + " " + (column | tostring))'
   _q="${_q//ROOT/"${2:-.}"}"
   _q="${_q//ALL/.}"
   _q+=", ${_ADDONS_END_EXPR}"
@@ -1212,7 +1229,7 @@ addons::_form_problem() {
   while IFS= read -r _l; do
     if [[ "${_l}" =~ ^[0-9]+$ ]]; then
       _n+=("${_l}")
-    elif [[ "${_l}" =~ ^[dkfc]\ [0-9]+\ [0-9]+$ ]]; then
+    elif [[ "${_l}" =~ ^[dkfcb]\ [0-9]+\ [0-9]+$ ]]; then
       _pos+=("${_l}")
     fi
   done < <(printf '%s\n' "${_out}")
@@ -1311,7 +1328,14 @@ _ADDONS_TABIND_RE=$'\n( |[-?:] )*[-?:]?\t'
 #   - f: a key, a value or an item of a flow collection whose first token
 #     (addons::_token_at) is ? or :, or that follows the indicator ? on its
 #     line or on the lines before it (addons::_char_before; the Go twin:
-#     yqsem.indicatorProblem).
+#     yqsem.indicatorProblem);
+#   - b: a literal or folded scalar (its first token, addons::_token_at, is
+#     | or >) whose header a # follows with no blank between: the
+#     indicator, at most two indicators of indentation (1 to 9) and
+#     chomping (+ or -), then the # (the Go twin:
+#     yqsem.blockHeaderProblem). yaml.v3 reads `k: |# c` as a header and a
+#     comment, and the pinned yq cannot read it. A yq of another version
+#     can read it, so the check does not rest on the read of yq.
 addons::_position_problem() {
   local _s="${_lines[${2}-1]-}" _t
   case "${1}" in
@@ -1351,6 +1375,19 @@ addons::_position_problem() {
       fi
       addons::_char_before "$(( ${2} - 1 ))" "${_ADDONS_OFF}" cross
       [[ "${_ADDONS_CB}" == '?' ]]
+      ;;
+    b)
+      local _o _k
+      addons::_col_off "${_s}" "${3}"
+      addons::_token_at "$(( ${2} - 1 ))" "${_ADDONS_OFF}" || return 1
+      _s="${_lines[_ADDONS_TL]}"
+      _o="${_ADDONS_TO}"
+      [[ "${_s:_o:1}" == '|' || "${_s:_o:1}" == '>' ]] || return 1
+      _o=$(( _o + 1 )) _k=0
+      while (( _k < 2 )) && [[ "${_s:_o:1}" == [1-9+-] ]]; do
+        _o=$(( _o + 1 )) _k=$(( _k + 1 ))
+      done
+      [[ "${_s:_o:1}" == '#' ]]
       ;;
     *)
       return 1

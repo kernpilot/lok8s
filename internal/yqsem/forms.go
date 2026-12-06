@@ -474,7 +474,8 @@ func (w *formWalk) walk(n *yaml.Node) {
 
 // node finds the forms of the node n itself: an anchor, a tag, for a
 // mapping or a sequence a flow collection with a # (tokenEndProblem), and
-// for a scalar a quote form (quoted) and a non-finite value.
+// for a scalar a quote form (quoted), a block scalar header with a #
+// directly after it (blockHeaderProblem) and a non-finite value.
 func (w *formWalk) node(n *yaml.Node) {
 	if n.Anchor != "" {
 		w.f.Anchor = true
@@ -488,7 +489,7 @@ func (w *formWalk) node(n *yaml.Node) {
 		}
 		return
 	}
-	if w.quoted(n) {
+	if w.quoted(n) || blockHeaderProblem(w.lines, n) {
 		w.f.Unreadable = true
 	}
 	if n.Style == 0 && nonFiniteRE.MatchString(n.Value) {
@@ -508,6 +509,32 @@ func (w *formWalk) quoted(n *yaml.Node) bool {
 		return true
 	}
 	return tokenEndProblem(w.lines, at, `"'`)
+}
+
+// blockHeaderProblem reports a literal or folded scalar n whose header has
+// a # directly after it: the indicator | or >, then at most two indicators
+// of indentation (1 to 9) and chomping (+ or -), then the #. yaml.v3 reads
+// `k: |# c` as a header and a comment, and the pinned yq cannot read it
+// ("found a comment without preceding whitespace"; bash: the kind b of
+// addons::_position_problem). The position of the node is the indicator,
+// or a property before it (tokenAt).
+func blockHeaderProblem(lines [][]rune, n *yaml.Node) bool {
+	if n.Kind != yaml.ScalarNode || n.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0 {
+		return false
+	}
+	t, ok := tokenAt(lines, srcPos{n.Line, n.Column})
+	if !ok {
+		return false
+	}
+	if r := charAt(lines, t); r != '|' && r != '>' {
+		return false
+	}
+	line := lines[t.line-1]
+	c := t.col
+	for k := 0; k < 2 && c < len(line) && strings.ContainsRune("123456789+-", line[c]); k++ {
+		c++
+	}
+	return c < len(line) && line[c] == '#'
 }
 
 // sequence walks each item of the sequence n. In a flow sequence, an item
