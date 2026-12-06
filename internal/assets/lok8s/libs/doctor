@@ -269,11 +269,15 @@ doctor::_rbac_check() {
     doctor::_info "${skipped}the cluster spec of ${domain} cannot be read (run: lo lint)"
     return 0
   fi
-  # The entry parser of libs/bootstrap (the entrypoint loads it). An addon
-  # counts only as a bare entry name, never as a path entry (Go: the
-  # Builtin flag of the parsed entry), also with a trailing "/" or "/."
-  # (spec::is_addon), as in Go.
-  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null; then
+  # The entry parser of libs/bootstrap and the end-line read of
+  # libs/addons that it calls (addons::_read_end; the entrypoint loads
+  # both). Without that read each entry fails to parse, and the check
+  # would say that spec.bootstrap has no addon. An addon counts only as a
+  # bare entry name, never as a path entry (Go: the Builtin flag of the
+  # parsed entry), also with a trailing "/" or "/." (spec::is_addon), as
+  # in Go.
+  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null \
+     || ! declare -F addons::_read_end >/dev/null; then
     doctor::_info "${skipped}the bootstrap entry parser is not loaded"
     return 0
   fi
@@ -1032,7 +1036,8 @@ doctor::_kms_check() {
   fi
   local kind
   kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || return 0
-  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null; then
+  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null \
+     || ! declare -F addons::_read_end >/dev/null; then
     return 0
   fi
   # bootstrap::_resolve_entries returns 1 when yq cannot read the spec or
@@ -1653,7 +1658,8 @@ doctor::_sso_check() {
   command -v yq >/dev/null 2>&1 || return 0
   local kind
   kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || return 0
-  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null; then
+  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null \
+     || ! declare -F addons::_read_end >/dev/null; then
     return 0
   fi
   # The bash twin reads the entries of spec.bootstrap (the count check of
@@ -1844,7 +1850,8 @@ doctor::_suc_check() {
   command -v yq >/dev/null 2>&1 || return 0
   local kind
   kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || return 0
-  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null; then
+  if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null \
+     || ! declare -F addons::_read_end >/dev/null; then
     return 0
   fi
   # The addon counts only as a bare entry name, never as a path entry, as in
