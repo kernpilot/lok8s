@@ -244,8 +244,9 @@ _lo_header() {
   local deploy_spec="${PATH_CLUSTERS}/${domain}/deploy.lok8s.yaml"
   local meta="" kind=""
   if command -v yq &>/dev/null && [[ -f "${spec}" ]]; then
-    local ver=""
-    kind=$(domain::spec_driver "${spec}") || kind=""
+    local ver="" kind_rc=0
+    kind=$(domain::spec_driver "${spec}") || kind_rc=$?
+    (( kind_rc == 0 )) || kind=""
     # A spec file with more than one YAML document (domain::spec_layout) shows
     # no version: the two implementations read different values from it, and
     # the provision step refuses the file.
@@ -253,6 +254,11 @@ _lo_header() {
       ver=$(yq -r '.spec.kubernetes.version // ""' "${spec}" 2>/dev/null)
     fi
     meta="${kind}"
+    # A read of the kind that fails or ends early (domain::spec_driver rc 3)
+    # shows "?", the mark of lo doctor and lo use for a kind that they cannot
+    # read. No line here: the next step reads the kind again and stops with
+    # the cause. Bash only: the Go twin reads the spec in memory.
+    (( kind_rc != 3 )) || meta="?"
     [[ "${kind}" == "lo" ]] && meta="${meta} · kind"
     [[ -n "${ver}" && "${ver}" != "null" ]] && meta="${meta} · ${ver%%@*}"
   elif command -v yq &>/dev/null && [[ -f "${deploy_spec}" ]]; then
