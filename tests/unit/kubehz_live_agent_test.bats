@@ -187,6 +187,7 @@ _source_deploy() {
 _stub_yq() {
   local hosting="${1}" access="${2}" agent="${3}"
   eval "yq() {
+    _kind_read_reply KubeOne \"\$@\" && return
     case \"\$2\" in
       '.spec.kubehz.hosting // \"self\"') echo '${hosting}' ;;
       '.spec.kubehz.apiUrl // \"\"') echo 'https://api.kubehz.dev' ;;

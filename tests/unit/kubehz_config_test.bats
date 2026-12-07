@@ -166,6 +166,7 @@ teardown() {
 
 @test "validate_config: hosted/managed with apiUrl passes" {
   yq() {
+    _kind_read_reply "KubeOne" "$@" && return
     case "$2" in
       '.spec.runner // ""') echo "hetzner" ;;
       *) echo "" ;;
@@ -283,8 +284,8 @@ teardown() {
 
 @test "validate_config: Lo kind with hosted requires spec.runner" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       '.spec.runner // ""') echo "" ;;
       *) echo "" ;;
     esac
@@ -308,6 +309,7 @@ teardown() {
 
 @test "validate_config: Lo kind with hosted and runner passes" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
       '.spec.runner // ""') echo "hetzner" ;;
       *) echo "" ;;
@@ -325,6 +327,40 @@ teardown() {
 
   run kubehz::validate_config
   assert_success
+}
+
+# ── validate_config: a read of the kind that fails or ends early ─
+# An empty kind skips the checks of the pair of kind and hosting, so kind:
+# Kubehz with hosting: self would pass. A read of the kind that fails or
+# ends before its end line (domain::spec_driver rc 3) stops validate_config.
+
+@test "validate_config: stops on a read of the kind that fails or ends early" {
+  command -v yq &>/dev/null || skip "yq not available"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  local spec="${BATS_TEST_TMPDIR}/clusters/test.kubehz.dev/cluster.lok8s.yaml" mode want
+  printf 'kind: Kubehz\nmetadata:\n  name: t\n' > "${spec}"
+
+  export LOK8S_KUBEHZ_HOSTING="self"
+  export LOK8S_KUBEHZ_ACCESS="none"
+  export LOK8S_KUBEHZ_API_URL=""
+  export LOK8S_SPEC_KIND="Kubehz"
+  export LOK8S_SPEC_FILE="${spec}"
+
+  # The full read finds the pair invalid.
+  run kubehz::validate_config
+  assert_failure
+  assert_output "[error] kind: Kubehz requires spec.kubehz.hosting: shared (got: self)"
+
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run kubehz::validate_config
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] failed to read the kind of ${spec}"
+    [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+  done
 }
 
 # ── validate_config: self/none with apiUrl passes ────────
@@ -346,6 +382,7 @@ teardown() {
 
 @test "validate_config: KubeOne kind with hosted does not require runner" {
   yq() {
+    _kind_read_reply "KubeOne" "$@" && return
     case "$2" in
       '.spec.runner // ""') echo "" ;;
       *) echo "" ;;

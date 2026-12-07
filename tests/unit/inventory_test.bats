@@ -99,6 +99,31 @@ YAML
   assert_success
 }
 
+@test "build_json stops on a read of the kind that fails or ends early" {
+  # domain::spec_driver rc 3: the spec has a kind that lo did not read. The
+  # fallback 'lo' would publish a false driver identity in the CR.
+  # _kind_read_stub is in tests/test_helper.bash.
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  _spec cut <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: cut }
+spec:
+  bootstrap: []
+YAML
+  local spec="${PATH_CLUSTERS}/cut/cluster.lok8s.yaml" mode want
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run inventory::build_json cut "${spec}"
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] inventory: failed to read the kind of ${spec}"
+    [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+  done
+}
+
 @test "build_json specHash is the sha256 of the cluster spec bytes and is stable" {
   export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
   _spec hashme <<'YAML'

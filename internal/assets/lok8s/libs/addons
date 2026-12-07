@@ -62,6 +62,10 @@ addons::_driver() {
   # not malformed, the layout is.
   domain::spec_check "${spec}" || return 1
   kind=$(domain::spec_driver "${spec}" lo) || rc=$?
+  if (( rc == 3 )); then
+    error "failed to read the kind of the cluster spec for '${target}' (${spec}), so lo does not assume 'lo'"
+    return 1
+  fi
   if (( rc )); then
     error "cluster spec for '${target}' declares a malformed kind (${spec}) — refusing to assume 'lo'"
     return 1
@@ -289,12 +293,17 @@ addons::detail() {
   # domain::spec_driver promises never to happen — the kind selects the
   # values.<driver>.yaml overlay and the driver's default entries, so a
   # malformed one must be reported, not guessed away.
-  local kind
+  local kind rc=0
   domain::spec_check "${spec}" || return 1
-  kind=$(domain::spec_driver "${spec}" lo) || {
+  kind=$(domain::spec_driver "${spec}" lo) || rc=$?
+  if (( rc == 3 )); then
+    error "failed to read the kind of the cluster spec for '${domain}' (${spec})"
+    return 1
+  fi
+  if (( rc )); then
     error "cluster spec for '${domain}' declares a malformed kind (${spec})"
     return 1
-  }
+  fi
 
   local -a entries=()
   mapfile -t entries < <(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)

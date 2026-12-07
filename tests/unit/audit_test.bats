@@ -277,30 +277,7 @@ YAML
   [[ "$(wc -l < "${log}")" == 1 ]] || { echo "the stub ran $(wc -l < "${log}") times"; return 1; }
 }
 
-# _yq_cut <text> <mode>: defines yq, which runs the real yq, except for a
-# call with an argument that holds <text>. Such a call writes a line to
-# ${YQ_CUT_LOG}, then: mode fail returns 1 with no output; mode cut prints
-# the output of the real yq without its last line and returns 0. A test
-# runs `unset -f yq` after the call that it checks.
-_yq_cut() {
-  export YQ_CUT_TEXT="${1}" YQ_CUT_MODE="${2}" YQ_CUT_LOG="${BATS_TEST_TMPDIR}/yq-cut.log"
-  : > "${YQ_CUT_LOG}"
-  yq() {
-    local _a _hit=0 _out
-    for _a in "$@"; do
-      [[ "${_a}" != *"${YQ_CUT_TEXT}"* ]] || _hit=1
-    done
-    if (( ! _hit )); then
-      command yq "$@"
-      return
-    fi
-    echo x >> "${YQ_CUT_LOG}"
-    [[ "${YQ_CUT_MODE}" != fail ]] || return 1
-    _out="$(command yq "$@")" || return
-    [[ "${_out}" != *$'\n'* ]] || printf '%s\n' "${_out%$'\n'*}"
-    return 0
-  }
-}
+# _yq_cut is in tests/test_helper.bash.
 
 # A read of the enforcement mode of the merged values that fails or ends
 # early is unknown, never the pass of the default mode (the values here set
@@ -391,6 +368,42 @@ YAML
   assert_equal "$(_detail_of cilium-policy-enforcement)" \
     "Could not read the effective Cilium values: ${spec_file} holds a byte order mark (U+FEFF), which the audit does not model, so the enforcement state cannot be proven."
   [[ -s "${YQ_CUT_LOG}" ]] || { echo "the stub did not run"; return 1; }
+}
+
+# A read of the kind that fails on a spec that yq can parse, or that ends
+# early (domain::spec_driver rc 3), is not an empty kind. The cilium check
+# reads the kind (the default entries and the values file of the driver;
+# here policyAuditMode: true of values.kubeone.yaml over false of
+# values.yaml, so the check would pass without it): it is unknown, and the
+# other checks run. The Go twin reads the spec in memory and has no such
+# read.
+@test "a read of the kind that fails or ends early makes the cilium check unknown" {
+  local mode n spec_file="${PATH_CLUSTERS}/knd/cluster.lok8s.yaml"
+  local unread="Could not read the effective Cilium values: the read of .kind in ${spec_file} failed or ended early, so the default entries and the values file of the driver and the enforcement state cannot be proven."
+  _cilium_values kubeone <<'YAML'
+policyAuditMode: true
+YAML
+  printf 'policyAuditMode: false\n' > "${PATH_LOK8S}/addons/cilium/values.yaml"
+  _spec knd <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata: { name: c }
+spec:
+  kubernetes: { version: "v1.35.5" }
+  bootstrap: [ cilium ]
+YAML
+  audit::run_domain knd
+  assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
+  n="${#_AUDIT_FINDINGS[@]}"
+  for mode in fail cut; do
+    _yq_cut '.kind // ""' "${mode}"
+    audit::run_domain knd
+    unset -f yq
+    [[ "${#_AUDIT_FINDINGS[@]}" == "${n}" && "$(_status_of cilium-policy-enforcement)" == unknown ]] \
+      || { echo "${mode}: ${#_AUDIT_FINDINGS[@]} findings (want ${n}), cilium $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+    assert_equal "$(_detail_of cilium-policy-enforcement)" "${unread}"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
 }
 
 @test "cilium: with no own value file, the listed file of chart.yaml is the stack" {

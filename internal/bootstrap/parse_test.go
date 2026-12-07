@@ -618,6 +618,21 @@ func TestParseEntryEmptyStringValueFileElementHardError(t *testing.T) {
 	mustFail(t, p, `{"testcni":{"valueFiles":[""]}}`, "valueFiles: empty element")
 }
 
+func TestParseEntryValueFilesControlCharRejected(t *testing.T) {
+	// The bash twin reads the list one line per path, so a line break would
+	// read as two paths. An element with a control character is refused by
+	// name before the paths resolve (./ok.yaml does not exist), as in the
+	// valueFiles of a chart (addons). Bash twin: the test "_parse_entry: a
+	// valueFiles element with a line break or another control character is
+	// refused by name".
+	p := testPaths(t)
+	mkChartAddon(t, p, "testcni")
+	for _, el := range []string{`a\nb.yaml`, `a\tb.yaml`, `a\u007fb.yaml`} {
+		mustFail(t, p, `{"testcni":{"valueFiles":["./ok.yaml","`+el+`"]}}`,
+			"bootstrap: 'testcni' valueFiles: an element holds a line break or another control character (lo stacks a file path without them)")
+	}
+}
+
 func TestParseEntryValueFilesOnNonChartTargetRejected(t *testing.T) {
 	p := testPaths(t)
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/targets/rawvf/kustomization.yaml"),

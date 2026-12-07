@@ -76,22 +76,66 @@ domain::resolve() {
 #     unreadable spec and the caller reads an empty driver instead of an error.
 #
 # Echoes the lowercased kind and returns 0. Otherwise:
-#   rc 1 — nothing to read: no file, unreadable file, key absent or empty.
-#          With a fallback given, the fallback is echoed and the rc is 0.
-#   rc 2 — `.kind` is present but is not a bare driver name. NEVER defaulted:
-#          the value reaches a path we source, and quietly replacing a crafted
-#          one with "lo" would hide the crafting. A spec file with more than
-#          one YAML document (domain::spec_layout) is rc 2 too: it reads as two
-#          different specs in the two implementations (Go: ErrSpecLayout).
+#   rc 1: nothing to read: no file, a file that yq cannot read or parse,
+#         key absent or empty. With a fallback given, the fallback is echoed
+#         and the rc is 0. A file that does not parse is no kind as in the
+#         Go twin (SpecDriver: an error of yaml.Unmarshal gives the fallback
+#         or ErrNoDriver).
+#   rc 2: `.kind` is present but is not a bare driver name. NEVER defaulted:
+#         the value reaches a path we source, and quietly replacing a crafted
+#         one with "lo" would hide the crafting. A spec file with more than
+#         one YAML document (domain::spec_layout) is rc 2 too: it reads as two
+#         different specs in the two implementations (Go: ErrSpecLayout).
+#   rc 3: the read of the kind failed on a file that yq can parse (a second
+#         run of yq parses it), or the read ended before its end line.
+#         NEVER defaulted, and never "no kind": an empty kind drops the
+#         values file of the driver (values.kubeone.yaml of cilium sets
+#         policyAuditMode: true) and the default entries of the driver. The
+#         caller refuses it. The Go twin reads the spec in memory and has no
+#         such read.
 domain::spec_driver() {
   local spec="${1}" fallback="${2-}"
   domain::spec_layout "${spec}" >/dev/null || return 2
-  # No `-f` pre-check: a missing file and an unreadable one are the same answer
-  # (rc 1, or the fallback), and yq already reports both. No `yq | tr` pipeline
-  # either — without pipefail a yq failure would be masked by tr's rc 0 and
-  # "succeed" with an empty driver. Bash's `,,` lowercases in-process.
-  local kind
-  kind=$(yq -r '.kind // ""' "${spec}" 2>/dev/null) || kind=""
+  # No `-f` pre-check: a missing file and an unreadable one are the same
+  # answer (rc 1, or the fallback), and yq reports both (the read and the
+  # parse check below fail). No `yq | tr` pipeline either: without pipefail
+  # a yq failure would be masked by tr's rc 0 and "succeed" with an empty
+  # driver. Bash's `,,` lowercases in-process.
+  #
+  # The read ends with an end line, as the reads of libs/addons do
+  # (addons::_read_end): an output whose last line is not the end line is a
+  # read that ended early, also with rc 0. The end line holds a nonce of 16
+  # bytes of /dev/urandom in hex, read for each call: the spec file was
+  # written before the call, so no line of it is the end line. This file is
+  # a util and loads no lib, so it reads its own nonce. eval-all with [.]
+  # prints the end line once, also for a file with no document (a file of
+  # comments only reads as no kind). A document that is not a mapping (a
+  # list, a scalar) has no kind, as in the Go twin (SpecDriver gives the
+  # fallback or ErrNoDriver for such a document).
+  #
+  # When the read fails, a second run of yq, with its own rc, parses the
+  # same file. yq exits 1 when it cannot read or parse the file: that is no
+  # kind, as in the Go twin. Any other exit means that the read of the kind
+  # failed (rc 3): 0 (the file parses), 127 (no yq), 126 or 128 and up (yq
+  # did not run to its end). When both runs fail with rc 1 on a file that
+  # parses, the answer is no kind too.
+  local kind nonce end
+  nonce="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom 2>/dev/null)" || return 3
+  nonce="${nonce//[[:space:]]/}"
+  [[ "${nonce}" =~ ^[0-9a-f]{32}$ ]] || return 3
+  end="lo-end-of-read-${nonce}"
+  if ! kind=$(yq ea -r "(select(kind == \"map\") | .kind // \"\"), ([.] | \"${end}\")" "${spec}" 2>/dev/null); then
+    local parse_rc=0
+    yq ea 'true' "${spec}" >/dev/null 2>&1 || parse_rc=$?
+    [[ "${parse_rc}" == 1 ]] || return 3
+    kind=""
+  else
+    case "${kind}" in
+      "${end}") kind="" ;;
+      *$'\n'"${end}") kind="${kind%$'\n'"${end}"}" ;;
+      *) return 3 ;;
+    esac
+  fi
   kind="${kind,,}"
   if [[ -z "${kind}" ]]; then
     [[ -n "${fallback}" ]] || return 1

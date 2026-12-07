@@ -142,11 +142,17 @@ _mock_yq_entries_read() {
 }
 export -f _mock_yq_entries_read
 
+# Each yq mock below also answers the read of the kind of
+# domain::spec_driver first, with _kind_read_reply (tests/test_helper.bash).
+# Its arm '.kind // ""' stays: lint::schema in libs/lint reads the kind
+# itself with that program (yq -r '.kind // ""'), to report a missing kind.
+
 # Helper: create a yq mock that dispatches on the query argument.
 # yq is called as: yq -r '<query>' <file>
 # So $1=-r, $2=<query>, $3=<file>
 _mock_yq_valid() {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -350,6 +356,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -380,6 +387,7 @@ YAML
 
 @test "lint catches missing apiVersion" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -422,6 +430,7 @@ YAML
   # nothing. An operator scanning a multi-domain `lo lint` sees the OK per
   # domain; the summary error is one line at the very end.
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -453,6 +462,7 @@ YAML
 
 @test "lint catches missing kind" {
   yq() {
+    _kind_read_reply "" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -484,6 +494,7 @@ YAML
 
 @test "lint catches missing metadata.name" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -541,6 +552,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -568,6 +580,7 @@ YAML
   rm -f "${BATS_TEST_TMPDIR}/clusters/test-domain/targets/platform/kustomization.yaml"
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -607,6 +620,7 @@ resources:
 YAML
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -650,6 +664,7 @@ resources:
 YAML
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -695,6 +710,7 @@ spec:
 YAML
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -819,6 +835,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -881,6 +898,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -943,6 +961,7 @@ metadata:
 YAML
 
   yq() {
+    _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
     local query="$2"
     local file="$3"
@@ -1010,6 +1029,32 @@ _kver_spec() {  # <dir> <kind> [version line]
     printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: %s\nmetadata:\n  name: kver\nspec:\n  bootstrap: []\n' "${2}"
     if [[ -n "${3:-}" ]]; then printf '  kubernetes:\n    %s\n' "${3}"; fi
   } > "${1}/cluster.lok8s.yaml"
+}
+
+# A read of the kind that fails on a spec that parses (domain::spec_driver
+# rc 3) means that the check cannot run: an error, never a pass. No kind
+# (rc 1) means that the check does not apply: a pass. The Go twin reads the
+# spec in memory and has no such read.
+@test "lint: the checks that read the kind fail on a read of the kind that failed, and pass on no kind" {
+  local d="${PATH_CLUSTERS}/kver" check rc
+  _kver_spec "${d}" Lo 'version: v1.31.4'
+  for rc in 3 1; do
+    eval "domain::spec_driver() { return ${rc}; }"
+    for check in kubernetes_version dns_search bootstrap; do
+      if [[ "${check}" == dns_search ]]; then
+        run lint::dns_search "${d}/cluster.lok8s.yaml"
+      else
+        run "lint::${check}" "${d}" "${d}/cluster.lok8s.yaml"
+      fi
+      if [[ "${rc}" == 3 ]]; then
+        [[ "${status}" == 1 && "${output}" == *"cannot read the kind of ${d}/cluster.lok8s.yaml: yq failed or its output ended early. Make sure that yq runs, then run lo lint again."* ]] \
+          || { echo "${check}, spec_driver rc 3: rc ${status}, want 1 and the error; output: ${output}"; return 1; }
+      else
+        [[ "${status}" == 0 && -z "${output}" ]] \
+          || { echo "${check}, spec_driver rc 1: rc ${status}, want 0 and no output; output: ${output}"; return 1; }
+      fi
+    done
+  done
 }
 
 @test "lint::kubernetes_version reports a Lo version that is not an image tag" {

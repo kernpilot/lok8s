@@ -75,10 +75,6 @@ type ValueLayer struct {
 // :// in it (a:b.yaml) is a plain path.
 var urlScheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
-// controlChar matches a control character: U+0000 to U+001F and U+007F to
-// U+009F (bash: the same class in a yq test()).
-var controlChar = regexp.MustCompile(`[\x00-\x1f\x7f-\x9f]`)
-
 // ValueStack returns the value stack of the chart addon in addonDir under
 // the inline values of the entry, lowest layer first:
 //
@@ -144,10 +140,10 @@ func ValueStack(addonDir string, own []string) ([]ValueLayer, error) {
 
 // listedValueFiles checks the valueFiles of chart.yaml (vf) and returns each
 // one resolved against addonDir. The checks and their order are the ones of
-// the valueFiles of an entry (bootstrapspec), plus the control character
-// check, the URL check and the check for a regular file. The bash twin
-// reads the list one line for each element, so a line break in a path
-// would make two paths there: lo refuses each control character.
+// the valueFiles of an entry (bootstrapspec), plus the URL check and the
+// check for a regular file. The bash twin reads the list one line for each
+// element, so a line break in a path would make two paths there: lo refuses
+// each control character (fsutil.HasControlChar).
 func listedValueFiles(chart, addonDir string, vf *yaml.Node) ([]string, error) {
 	switch t := tagOf(vf); t {
 	case "!!null":
@@ -162,7 +158,7 @@ func listedValueFiles(chart, addonDir string, vf *yaml.Node) ([]string, error) {
 		}
 	}
 	for _, el := range vf.Content {
-		if controlChar.MatchString(yqsem.Deref(el).Value) {
+		if fsutil.HasControlChar(yqsem.Deref(el).Value) {
 			return nil, fmt.Errorf("%s valueFiles: an element holds a line break or another control character (lo stacks a file path without them)", chart)
 		}
 	}

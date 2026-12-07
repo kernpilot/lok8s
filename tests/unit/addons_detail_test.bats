@@ -278,3 +278,29 @@ YAML
   assert_failure
   assert_output "${want}"
 }
+
+@test "addons::_driver and addons::detail stop on a read of the kind that fails or ends early" {
+  # domain::spec_driver rc 3: the spec has a kind that lo did not read. The
+  # fallback 'lo' would pick the values file and the default entries of
+  # another driver.
+  command -v yq &>/dev/null || skip "yq not available"
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  printf 'kind: KubeOne\nspec:\n  bootstrap:\n    - cilium\n' | _spec cut
+  local spec="${PATH_CLUSTERS}/cut/cluster.lok8s.yaml" mode want
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run addons::_driver cut
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "_driver ${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] failed to read the kind of the cluster spec for 'cut' (${spec}), so lo does not assume 'lo'"
+    [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "_driver ${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+    _kind_read_stub "${mode}"
+    run addons::detail cut
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "detail ${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] failed to read the kind of the cluster spec for 'cut' (${spec})"
+    [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "detail ${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+  done
+}

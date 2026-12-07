@@ -70,10 +70,10 @@ teardown() {
 @test "provision::dispatch reads .kind from cluster spec and sources kind script" {
   # Mock yq to return "Lo" as the kind
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$1" in
       -r)
         case "$2" in
-          '.kind // ""') echo "Lo" ;;
           '.spec.gitops.provider // ""') echo "" ;;
           *) echo "" ;;
         esac
@@ -111,8 +111,8 @@ SCRIPT
 
 @test "provision::dispatch fails for unknown kind" {
   yq() {
+    _kind_read_reply "UnknownKind" "$@" && return
     case "$2" in
-      '.kind // ""') echo "UnknownKind" ;;
       *) echo "" ;;
     esac
   }
@@ -127,8 +127,8 @@ SCRIPT
 
 @test "provision::dispatch fails when kind script missing driver::provision" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       *) echo "" ;;
     esac
   }
@@ -149,8 +149,8 @@ SCRIPT
 
 @test "provision::dispatch --bootstrap skips driver::provision but runs driver::export + bootstrap::apply" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       .metadata.name*) echo "test-cluster" ;;
       *) echo "" ;;
     esac
@@ -182,8 +182,8 @@ SCRIPT
 
 @test "provision::dispatch (#312): a failed registration stops before the bootstrap and names lo provision --bootstrap" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       .metadata.name*) echo "test-cluster" ;;
       *) echo "" ;;
     esac
@@ -210,8 +210,8 @@ SCRIPT
 
 @test "provision::dispatch --bootstrap fails when the cluster is not provisioned" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       .metadata.name*) echo "test-cluster" ;;
       *) echo "" ;;
     esac
@@ -235,8 +235,8 @@ SCRIPT
 
 @test "provision::dispatch_destroy calls driver::destroy" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       *) echo "" ;;
     esac
   }
@@ -271,8 +271,8 @@ SCRIPT
 
 @test "provision::dispatch_status calls driver::status" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       *) echo "" ;;
     esac
   }
@@ -301,10 +301,10 @@ SCRIPT
   cp "${FIXTURES_DIR}/deploy-domain.lok8s.yaml" "${deploy_dir}/deploy.lok8s.yaml"
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$1" in
       -r)
         case "$2" in
-          '.kind // ""') echo "Lo" ;;
           '.spec.clusterRef.domain // ""') echo "test.lok8s.dev" ;;
           *) echo "" ;;
         esac
@@ -371,10 +371,10 @@ YAML
   # driver::bootstrap was removed — bootstrap is now framework-level
   # (libs/bootstrap). The remaining optional hook is driver::post_provision.
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$1" in
       -r)
         case "$2" in
-          '.kind // ""') echo "Lo" ;;
           '.spec.gitops.provider // ""') echo "" ;;
           *) echo "" ;;
         esac
@@ -404,10 +404,10 @@ SCRIPT
   local gitops_called=""
 
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$1" in
       -r)
         case "$2" in
-          '.kind // ""') echo "Lo" ;;
           '.spec.gitops.provider // ""') echo "flux" ;;
           *) echo "" ;;
         esac
@@ -654,6 +654,25 @@ CASES
   assert_output "lo"
 }
 
+# A read of the kind that fails or ends early (domain::spec_driver rc 3) is
+# its own error, not "no .kind": the spec has a kind that lo did not read.
+@test "provision::read_kind names a read of the kind that fails or ends early" {
+  command -v yq &>/dev/null || skip "yq not available"
+  source "${_PROJECT_ROOT}/.lok8s/libs/provision"
+  local spec="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml" mode want
+  printf 'kind: Lo\n' > "${spec}"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run provision::read_kind "${spec}"
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] failed to read the kind of ${spec}"
+    [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+  done
+}
+
 # --- the one-document rule, command by command ---
 # provision, destroy and status resolve the spec with provision::resolve_spec,
 # deploy and the build kubeconfig follow a clusterRef with
@@ -706,8 +725,8 @@ SCRIPT
 
 @test "provision::dispatch --bootstrap --dry-run skips the gate and every writer" {
   yq() {
+    _kind_read_reply "KubeOne" "$@" && return
     case "$2" in
-      '.kind // ""') echo "KubeOne" ;;
       .metadata.name*) echo "test-cluster" ;;
       .spec.gitops.provider*) echo "flux" ;;
       *) echo "" ;;
@@ -750,8 +769,8 @@ SCRIPT
 
 @test "provision::dispatch propagates a dry run's exit code (2 = an entry failed)" {
   yq() {
+    _kind_read_reply "Lo" "$@" && return
     case "$2" in
-      '.kind // ""') echo "Lo" ;;
       .metadata.name*) echo "test-cluster" ;;
       *) echo "" ;;
     esac

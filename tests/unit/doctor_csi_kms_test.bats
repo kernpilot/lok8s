@@ -320,6 +320,26 @@ _inline_case() {
   [[ ! -e "${CALLS}" ]] || fail "a call ran: $(cat "${CALLS}")"
 }
 
+# A read of spec.provider.name that fails or ends early stops the check,
+# with no render and no read: an empty provider drops the values file of the
+# provider from the render, and a live object that only those values render
+# would get a delete command. _yq_cut is in tests/test_helper.bash.
+@test "kms: a read of spec.provider.name that fails or ends early stops the check" {
+  local mode
+  for mode in fail cut; do
+    _setup_case "${FIX}/cases/extra-objects"
+    rm -f "${CALLS}"
+    _yq_cut '.spec.provider.name // ""' "${mode}"
+    run doctor::_kms_check rbac.example
+    unset -f yq
+    assert_success
+    assert_output "${NOT_CHECKED}doctor cannot read spec.provider.name in clusters/rbac.example/cluster.lok8s.yaml"
+    [[ ! -e "${CALLS}" ]] || fail "${mode}: a call ran: $(cat "${CALLS}")"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || fail "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"
+    _assert_no_temp_dir
+  done
+}
+
 @test "kms: a resolver that fails stops the check" {
   _setup_case "${FIX}/cases/disabled-leftovers"
   bootstrap::_resolve_entries() { echo rook-ceph; return 1; }

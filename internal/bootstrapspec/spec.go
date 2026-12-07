@@ -331,8 +331,10 @@ func (p *Parser) parseValues(e *Entry) bool {
 // leniency. The container must be a SEQUENCE of file path strings, every
 // path resolved against the CLUSTER DIR (an absolute path passes
 // through). A missing or empty element is a hard error: silently skipping
-// it would render the addon with half its values. The files then merge
-// through the caller's MergeValueFiles.
+// it would render the addon with half its values. An element with a
+// control character is refused before the paths resolve, as in the
+// valueFiles of a chart (addons): the bash twin reads the list one line per
+// path. The files then merge through the caller's MergeValueFiles.
 func (p *Parser) parseValueFiles(e *Entry) bool {
 	if !yqsem.HasKey(e.Value, "valueFiles") {
 		return true
@@ -349,6 +351,12 @@ func (p *Parser) parseValueFiles(e *Entry) bool {
 	for _, el := range vf.Content {
 		if t := nodeTag(el); t != "!!str" {
 			p.report("bootstrap: '%s' valueFiles: each element must be a file path string (got %s)", e.Key, strings.TrimPrefix(t, "!!"))
+			return false
+		}
+	}
+	for _, el := range vf.Content {
+		if fsutil.HasControlChar(yqsem.Deref(el).Value) {
+			p.report("bootstrap: '%s' valueFiles: an element holds a line break or another control character (lo stacks a file path without them)", e.Key)
 			return false
 		}
 	}
