@@ -129,6 +129,27 @@ teardown() {
   assert_output --partial "Cannot extract SSH fingerprint for kind=unknownkind"
 }
 
+# ── get_ssh_fingerprint: a read of the kind that fails ───
+# A read of the kind that fails or ends early (domain::spec_driver rc 3)
+# names the read, not an empty kind. The rc stays 1. Bash only: the Go twin
+# reads the spec in memory.
+
+@test "get_ssh_fingerprint: a read of the kind that fails or ends early names the read" {
+  local mode want spec="${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  printf 'kind: KubeOne\nmetadata:\n  name: t\n' > "${spec}"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run kubehz::get_ssh_fingerprint "${spec}"
+    unset -f yq
+    assert_failure 1
+    assert_output "[warn] Cannot extract SSH fingerprint: failed to read the kind of ${spec}"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+}
+
 # ── register_cluster: successful registration ────────────
 
 @test "register_cluster: posts to /api/clusters/register and prints the claim fingerprint" {

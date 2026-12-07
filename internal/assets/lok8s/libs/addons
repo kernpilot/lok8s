@@ -52,7 +52,9 @@ main::addons() {
 # reader's documented contract: rc 1 means "nothing to read" and takes the
 # fallback, rc 2 means "present but not a bare driver name" and is never
 # defaulted, because the value reaches a path we source and quietly replacing a
-# crafted one with "lo" hides the crafting.
+# crafted one with "lo" hides the crafting. rc 3 means that the read of the
+# kind failed or ended early: the spec can declare another driver, so it is
+# never defaulted either, and the error names the failed read.
 # shellcheck disable=SC2120 # optional [domain] arg; callers invoke it arg-less (active domain)
 addons::_driver() {
   local target="${1:-${domain:-${DOMAIN_NAME:-lok8s.dev}}}"

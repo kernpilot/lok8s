@@ -100,6 +100,169 @@ func TestSpecDriver(t *testing.T) {
 	}
 }
 
+// TestSpecDriverKindShapes pins the shapes of the kind (specKind) that yq
+// and yaml.v3 can read in two ways. Each is malformed, never defaulted, in
+// both implementations; a null or empty kind is no kind. The bash twin has
+// the same rows in tests/unit/domain_driver_single_source_test.bats.
+//
+// A pin row keeps the answer that SpecDriver gave before this rule (a
+// decode into a struct with a string field, and the shape guard): it fails
+// only when that answer changes. Every other row failed before this rule,
+// for the reason that its comment names.
+func TestSpecDriverKindShapes(t *testing.T) {
+	t.Parallel()
+	const malformed = specKindMalformed
+	cases := []specKindCase{
+		// A kind that is not a scalar: the decode failed, and SpecDriver
+		// gave the fallback.
+		{"a list", "kind: [lo]\n", malformed},
+		{"a block list", "kind:\n  - lo\n", malformed},
+		{"a mapping", "kind: {name: lo}\n", malformed},
+		{"a block mapping", "kind:\n  name: lo\n", malformed},
+		// More than one kind key: yq's path gives the last one, and the
+		// decode failed (a field set twice).
+		{"two kind keys", "kind: KubeOne\nkind: Lo\n", malformed},
+		{"a plain and a quoted kind key", "kind: KubeOne\n\"kind\": Lo\n", malformed},
+		// A scalar with another tag than !!str or !!null. The decode read
+		// a bool and a custom tag as the text, it decoded a binary (bG9v is
+		// loo), and it failed on !!int and !!float with a text that is not a
+		// number. Pin rows: an int and a float (the shape guard refused the
+		// text).
+		{"a bool", "kind: false\n", malformed},
+		{"a true bool", "kind: true\n", malformed},
+		{"the tag !!int on a name", "kind: !!int lo\n", malformed},
+		{"the tag !!float on a name", "kind: !!float lo\n", malformed},
+		{"a custom tag", "kind: !x lo\n", malformed},
+		{"the tag !", "kind: ! lo\n", malformed},
+		{"a binary", "kind: !!binary bG9v\n", malformed},
+		{"an int", "kind: 1\n", malformed},
+		{"a float", "kind: 1.5\n", malformed},
+		// A merge key in the top mapping: yq's path follows it, and the
+		// decode followed the plain one and read the others as other keys.
+		{"a merge key", "<<: {kind: Lo}\n", malformed},
+		{"a merge key from an alias", "base: &b {kind: Lo}\n<<: *b\n", malformed},
+		{"a quoted merge key", "\"<<\": x\nkind: Lo\n", malformed},
+		{"the tag !!merge", "kind: Lo\n!!merge extra: {a: b}\n", malformed},
+		{"an alias key that names <<", "a: &m \"<<\"\n*m : x\nkind: Lo\n", malformed},
+		// The text << with the tag !!null: IsMergeKey reads the text, and
+		// the bash twin compares the text with tostring.
+		{"a quoted << with the tag !!null", "!!null \"<<\": {kind: X}\nkind: Lo\n", malformed},
+		{"a plain << with the tag !!null", "!!null <<: {kind: X}\nkind: Lo\n", malformed},
+		// An alias as a key that names kind: yq's path matches the alias
+		// key by its own name, yaml.v3 by the key that it names.
+		{"an alias key that names the key kind", "a: &k kind\n*k : Lo\n", malformed},
+		{"an alias key with the name kind", "a: &kind x\n*kind : Lo\n", malformed},
+		// A text that is not a bare name before the lowercase: the Kelvin
+		// sign lowercases to k (strings.ToLower), and the shape guard read
+		// kubeone. Pin rows: a NUL and a text over two lines (the shape
+		// guard refused them).
+		{"the Kelvin sign", "kind: \"\\u212Aubeone\"\n", malformed},
+		{"a NUL", "kind: \"lo\\0\"\n", malformed},
+		{"a text over two lines", "kind: |\n  lo\n  x\n", malformed},
+		// An alias as the kind counts with the node that it names: the last
+		// anchor of that name before the alias. The decode read an alias to
+		// a bool or a custom tag as the text, and failed on an alias to a
+		// list. Pin rows: an alias to a name, to the last anchor and to a
+		// null (the decode resolved the alias in the same way).
+		{"an alias to a list", "base: &d [lo]\nkind: *d\n", malformed},
+		{"an alias to a bool", "base: &d false\nkind: *d\n", malformed},
+		{"an alias to a custom tag", "base: &d !x lo\nkind: *d\n", malformed},
+		{"an alias to a name", "base: &d KubeOne\nkind: *d\n", "kubeone"},
+		{"an alias to the last anchor", "a: &d Lo\nkind: *d\nb: &d KubeOne\n", "lo"},
+		{"an alias to a null", "base: &d ~\nkind: *d\n", ""},
+		// A null or empty kind is no kind. Pin rows.
+		{"an empty kind", "kind:\nmetadata: {name: x}\n", ""},
+		{"a ~", "kind: ~\n", ""},
+		{"an empty text", "kind: \"\"\n", ""},
+		{"the tag !!null", "kind: !!null lo\n", ""},
+		{"an empty !!str", "kind: !!str\nmetadata: {name: x}\n", ""},
+		{"an empty kind before a key with the tag !", "kind:\n! x: y\n", ""},
+		// Shapes that read as the kind. Pin rows.
+		{"a quoted key", "\"kind\": KubeOne\n", "kubeone"},
+		{"a single-quoted key", "'kind': KubeOne\n", "kubeone"},
+		{"a key with the tag !!str", "!!str kind: KubeOne\n", "kubeone"},
+		{"a value with the tag !!str", "kind: !!str KubeOne\n", "kubeone"},
+		{"a quoted value", "kind: \"KubeOne\"\n", "kubeone"},
+		{"an anchor on the value", "kind: &k KubeOne\n", "kubeone"},
+		// A key kind with the tag !!null is not the kind key (yq's ==
+		// gives false for a null). Pin rows: the decode read such a key as
+		// a null, not as the field kind. The bash twin's path read it as
+		// the kind key.
+		{"a key kind with the tag !!null", "!!null kind: KubeOne\nkind: Lo\n", "lo"},
+		{"only a key kind with the tag !!null", "!!null kind: KubeOne\n", ""},
+		// A byte order mark (BOM) at the start of a later line: both readers
+		// read the file, and the key after the BOM is not the key kind. Pin
+		// rows.
+		{"a BOM before a key after the kind", "kind: KubeOne\n\xef\xbb\xbfa: 1\n", "kubeone"},
+		{"a BOM before the key kind after another key", "a: 1\n\xef\xbb\xbfkind: KubeOne\n", ""},
+	}
+	checkSpecKinds(t, cases)
+}
+
+// TestSpecDriverParserDifferences pins the answers of SpecDriver for files
+// that yq and yaml.v3 do not parse in the same way: one reader refuses the
+// file and the other reads it. Then one implementation gives no kind (the
+// fallback, when given) and the other the kind, never another kind. The
+// parsers are not made equal: the rows show a change of either parser. The
+// bash twin pins its own answers in
+// tests/unit/domain_driver_single_source_test.bats.
+func TestSpecDriverParserDifferences(t *testing.T) {
+	t.Parallel()
+	checkSpecKinds(t, []specKindCase{
+		// yq refuses a comment with no blank after a quoted value, and
+		// yaml.v3 reads the kind.
+		{"a comment with no blank after a quoted kind", "kind: \"KubeOne\"#comment\n", "kubeone"},
+		// yaml.v3 refuses a dot in an anchor name, and yq reads the kind.
+		{"a dot in the anchor name of the kind", "kind: &a.b KubeOne\n", ""},
+		// Both readers refuse a flow mapping with no blank after the colon:
+		// both implementations give no kind.
+		{"a flow mapping with no blank after the colon", "{kind:[lo]}\n", ""},
+	})
+}
+
+// specKindCase is a row of TestSpecDriverKindShapes and
+// TestSpecDriverParserDifferences: want is a kind, "" (no kind) or
+// specKindMalformed.
+type specKindCase struct{ name, src, want string }
+
+const specKindMalformed = "malformed"
+
+// checkSpecKinds runs SpecDriver on the spec text of each row, with no
+// fallback and with the fallback lo. A malformed row wants a refusal of the
+// kind, not of the layout: ErrSpecLayout wraps ErrMalformedDriver, so a row
+// that the layout check refuses would pass without the second check.
+func checkSpecKinds(t *testing.T, cases []specKindCase) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			spec := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+			testutil.WriteFile(t, spec, c.src)
+			for _, fallback := range []string{"", "lo"} {
+				got, err := SpecDriver(spec, fallback)
+				switch c.want {
+				case specKindMalformed:
+					if !errors.Is(err, ErrMalformedDriver) || errors.Is(err, ErrSpecLayout) || got != "" {
+						t.Errorf("fallback %q: got %q, %v; want ErrMalformedDriver, not ErrSpecLayout", fallback, got, err)
+					}
+				case "":
+					want, wantErr := fallback, error(nil)
+					if fallback == "" {
+						wantErr = ErrNoDriver
+					}
+					if got != want || !errors.Is(err, wantErr) {
+						t.Errorf("fallback %q: got %q, %v; want %q, %v", fallback, got, err, want, wantErr)
+					}
+				default:
+					if err != nil || got != c.want {
+						t.Errorf("fallback %q: got %q, %v; want %q", fallback, got, err, c.want)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDriver(t *testing.T) {
 	t.Parallel()
 	clusters := t.TempDir()
@@ -197,5 +360,41 @@ func TestRequireDriverSpecIsADirectory(t *testing.T) {
 		if buf.String() != want {
 			t.Errorf("%s: message = %q, want %q", d, buf.String(), want)
 		}
+	}
+}
+
+// ParseSpec tells a spec that does not parse from a spec without a kind:
+// SpecDriver gives the fallback for both (bash twin: the domain::spec_parses
+// test in tests/unit/domain_driver_single_source_test.bats).
+func TestParseSpec(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	spec := filepath.Join(dir, "cluster.lok8s.yaml")
+
+	testutil.WriteFile(t, spec, "kind: KubeOne\nmetadata: { name: good }\n")
+	root, err := ParseSpec(spec)
+	if err != nil || root == nil {
+		t.Fatalf("good spec: root %v, err %v", root, err)
+	}
+
+	// No kind parses: SpecDriver gives the fallback, and that is correct.
+	testutil.WriteFile(t, spec, "metadata: { name: nokind }\n")
+	if _, err := ParseSpec(spec); err != nil {
+		t.Errorf("spec without a kind: err = %v, want nil", err)
+	}
+
+	// An unclosed flow mapping does not parse in yaml.v3 nor in yq.
+	testutil.WriteFile(t, spec, "kind: KubeOne\nmetadata: { name: bad\nspec: {}\n")
+	if _, err := ParseSpec(spec); !errors.Is(err, ErrSpecUnreadable) {
+		t.Errorf("spec that does not parse: err = %v, want ErrSpecUnreadable", err)
+	}
+	if got, err := SpecDriver(spec, "lo"); err != nil || got != "lo" {
+		t.Errorf("SpecDriver on a spec that does not parse: %q, %v (the fallback is why ParseSpec exists)", got, err)
+	}
+
+	// A file that cannot be read is the read error, not ErrSpecUnreadable.
+	_, err = ParseSpec(filepath.Join(dir, "nope.yaml"))
+	if err == nil || errors.Is(err, ErrSpecUnreadable) || !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing file: err = %v, want the read error", err)
 	}
 }

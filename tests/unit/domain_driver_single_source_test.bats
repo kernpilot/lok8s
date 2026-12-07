@@ -181,6 +181,26 @@ teardown() { teardown_tmpdir; }
   done
 }
 
+# The output of the read must have the shape that the read prints: three
+# counts, then three lines of the value only for the counts 0, 0 and 1. Any
+# other shape is rc 3, never rc 2 or a kind. yq does not print these shapes:
+# the stub (_kind_read_stub_reply in test_helper.bash) stands in for it.
+@test "domain::spec_driver answers rc 3 for an output of the kind read that does not have the shape of the read" {
+  local reply fb
+  printf 'kind: KubeOne\n' > "${SPEC}"
+  for reply in $'00\n0\n0' $'0\n0\n01' $'1\n0\n0\nscalar' $'0\n2\n0\nscalar\n!!str' \
+    $'0\n0\n2\nscalar\n!!str\n=lo\nscalar\n!!str\n=lo' $'0\n0\n1\nnode\n!!str\n=lo' \
+    $'0\n0\n1\nscalar\n!!int\n=lo' $'0\n0\n1\nscalar\n!!str\nlo' $'0\n0\n1\nscalar\n!!str\n=a b'; do
+    for fb in "" lo; do
+      _kind_read_stub_reply "${reply}"
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      unset -f yq
+      [[ "${status}" == 3 && -z "${output}" ]] \
+        || { echo "reply '${reply//$'\n'/|}' (fallback '${fb}'): rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+    done
+  done
+}
+
 # A spec that yq cannot parse, or whose document is not a mapping, is no
 # kind: the fallback, or rc 1 without one. That is the answer of the Go twin
 # (SpecDriver: an error of yaml.Unmarshal gives the fallback or ErrNoDriver).
@@ -210,6 +230,187 @@ teardown() { teardown_tmpdir; }
   done
 }
 
+# _driver_cases <want> <src>...: runs domain::spec_driver on each spec text
+# (printf %b), with no fallback and with the fallback lo. <want> is
+# malformed (rc 2 and no output, both times), none (rc 1 and no output, then
+# rc 0 and lo) or a kind (rc 0 and the kind, both times).
+_driver_cases() {
+  local want="${1}" src fb
+  shift
+  for src in "$@"; do
+    printf '%b' "${src}" > "${SPEC}"
+    for fb in "" lo; do
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      case "${want}" in
+        malformed) [[ "${status}" == 2 && -z "${output}" ]] ;;
+        none)
+          if [[ -z "${fb}" ]]; then
+            [[ "${status}" == 1 && -z "${output}" ]]
+          else
+            [[ "${status}" == 0 && "${output}" == lo ]]
+          fi
+          ;;
+        *) [[ "${status}" == 0 && "${output}" == "${want}" ]] ;;
+      esac || { echo "'${src}' (fallback '${fb}'): rc ${status}, output '${output}', want ${want}"; return 1; }
+    done
+  done
+}
+
+# The shapes of the kind that yq and yaml.v3 can read in two ways are rc 2
+# in both implementations, never defaulted. Go twin: TestSpecDriverKindShapes
+# (internal/domain), with the same specs.
+#
+# A pin row keeps the answer that the bash reader gave before this rule
+# (the path .kind and the shape guard): it fails only when that answer
+# changes. Every other row failed before this rule, for the reason that its
+# comment names.
+
+# Pin rows: the shape guard refused a list and a mapping before this rule
+# too (the text is not a bare name). The Go twin read the fallback.
+@test "domain::spec_driver reports a kind that is a list or a mapping as rc 2" {
+  _driver_cases malformed 'kind: [lo]\n' 'kind:\n  - lo\n' 'kind: {name: lo}\n' 'kind:\n  name: lo\n'
+}
+
+# yq's path .kind gives the last of two kind keys.
+@test "domain::spec_driver reports more than one kind key as rc 2" {
+  _driver_cases malformed 'kind: KubeOne\nkind: Lo\n' 'kind: KubeOne\n"kind": Lo\n'
+}
+
+# yq's // reads false as no kind, and yaml.v3 reads `! lo` as a string where
+# yq keeps the tag !. An explicit tag on a bare name (`!!int lo`, `!!binary
+# bG9v`) keeps the text a bare name, so only the tag check refuses it.
+@test "domain::spec_driver reports a kind with another tag than !!str or !!null as rc 2" {
+  _driver_cases malformed 'kind: false\n' 'kind: true\n' 'kind: !!int lo\n' 'kind: !!float lo\n' \
+    'kind: !x lo\n' 'kind: ! lo\n' 'kind: !!binary bG9v\n'
+  # Pin rows: the shape guard refused an int and a float before this rule
+  # too (the text does not start with a letter).
+  _driver_cases malformed 'kind: 1\n' 'kind: 1.5\n'
+}
+
+# yq's path .kind follows a merge key. The rule is DOMAIN_YQ_IS_MERGE: a
+# quoted "<<", the tag !!merge and an alias key that names "<<" count too. A
+# key with the text "<<" and the tag !!null counts too: IsMergeKey reads its
+# text, and yq's == is false for it.
+@test "domain::spec_driver reports a merge key in the top mapping as rc 2" {
+  _driver_cases malformed '<<: {kind: Lo}\n' 'base: &b {kind: Lo}\n<<: *b\n' '"<<": x\nkind: Lo\n' \
+    'kind: Lo\n!!merge extra: {a: b}\n' 'a: &m "<<"\n*m : x\nkind: Lo\n' \
+    '!!null "<<": {kind: X}\nkind: Lo\n' '!!null <<: {kind: X}\nkind: Lo\n'
+}
+
+# yq's path .kind matches an alias key by its own name, yaml.v3 by the key
+# that it names.
+@test "domain::spec_driver reports an alias key that names kind as rc 2" {
+  _driver_cases malformed 'a: &k kind\n*k : Lo\n' 'a: &kind x\n*kind : Lo\n'
+}
+
+# The text must be a bare name before the lowercase: bash cannot hold the
+# NUL (it dropped the NUL and read lo).
+@test "domain::spec_driver reports a kind text that is not a bare name before the lowercase as rc 2" {
+  _driver_cases malformed 'kind: "lo\\0"\n'
+  # Pin row: the shape guard refused a text over two lines before this rule
+  # too.
+  _driver_cases malformed 'kind: |\n  lo\n  x\n'
+}
+
+# The Kelvin sign (U+212A) lowercases to k in a UTF-8 locale only, so the
+# row runs in C.UTF-8: there, the lowercase before the shape guard read
+# kubeone.
+@test "domain::spec_driver reports a kind with the Kelvin sign as rc 2 in a UTF-8 locale" {
+  export LC_ALL=C.UTF-8
+  _driver_cases malformed 'kind: "\\u212Aubeone"\n'
+}
+
+# An alias as the kind counts with the node that it names: the last anchor
+# of that name before the alias, as yaml.v3 resolves it. The bash reader
+# refused every alias as the kind before this rule (the text *d is not a
+# bare name).
+@test "domain::spec_driver reads an alias as the kind as the node that it names" {
+  _driver_cases kubeone 'base: &d KubeOne\nkind: *d\n'
+  _driver_cases lo 'a: &d Lo\nkind: *d\nb: &d KubeOne\n'
+  _driver_cases none 'base: &d ~\nkind: *d\n'
+  # Pin rows: refused before this rule too (as the text *d).
+  _driver_cases malformed 'base: &d [lo]\nkind: *d\n' 'base: &d false\nkind: *d\n' 'base: &d !x lo\nkind: *d\n'
+}
+
+# A null or empty kind is no kind. The empty kind before a key with the tag
+# ! does not own that tag (it is the tag of the key). Pin rows: no kind
+# before this rule too.
+@test "domain::spec_driver reads a null or empty kind as no kind" {
+  _driver_cases none 'kind:\nmetadata: {name: x}\n' 'kind: ~\n' 'kind: ""\n' 'kind: !!null lo\n' \
+    'kind: !!str\nmetadata: {name: x}\n' 'kind:\n! x: y\n'
+}
+
+# A key kind with the tag !!null is not the kind key (yq's == gives false
+# for a null). The path .kind read such a key as the kind key.
+@test "domain::spec_driver reads the kind in each form of the key and the value that both readers agree on" {
+  _driver_cases none '!!null kind: KubeOne\n'
+  # Pin rows: the same answer before this rule (beside a kind key, the path
+  # .kind gave the last key).
+  _driver_cases kubeone '"kind": KubeOne\n' "'kind': KubeOne\n" '!!str kind: KubeOne\n' \
+    'kind: !!str KubeOne\n' 'kind: "KubeOne"\n' 'kind: &k KubeOne\n'
+  _driver_cases lo '!!null kind: KubeOne\nkind: Lo\n'
+  # A byte order mark (BOM) at the start of a later line: both readers read
+  # the file, and the key after the BOM is not the key kind. Pin rows.
+  _driver_cases kubeone 'kind: KubeOne\n\xef\xbb\xbfa: 1\n'
+  _driver_cases none 'a: 1\n\xef\xbb\xbfkind: KubeOne\n'
+}
+
+# yq and yaml.v3 do not parse some files in the same way: one reader refuses
+# the file and the other reads it. Then one implementation gives no kind (the
+# fallback, when given) and the other the kind, never another kind. The
+# parsers are not made equal: the rows pin the answers of the pinned yq, so
+# a change of yq shows. Go twin: TestSpecDriverParserDifferences
+# (internal/domain), with the answers of yaml.v3.
+@test "domain::spec_driver keeps its answer for the files that yq and yaml.v3 do not parse in the same way" {
+  # yaml.v3 refuses a dot in an anchor name, and yq reads the kind.
+  _driver_cases kubeone 'kind: &a.b KubeOne\n'
+  # Both readers refuse a flow mapping with no blank after the colon: both
+  # implementations give no kind.
+  _driver_cases none '{kind:[lo]}\n'
+  # yq refuses a comment with no blank after a quoted value. yaml.v3 reads
+  # kubeone. yq 4.53.3 and 4.54.1 read kubeone too.
+  _driver_cases none 'kind: "KubeOne"#comment\n'
+}
+
+# domain::spec_parses tells a spec that does not parse from a spec without a
+# kind: domain::spec_driver gives the fallback for both, and a caller that
+# must not act on the fallback runs this check first. Go twin: TestParseSpec
+# (internal/domain).
+@test "domain::spec_parses answers rc 0 for a spec that parses and rc 1 for one that does not, with no output" {
+  local src
+  for src in 'kind: KubeOne\n' 'metadata: { name: nokind }\n' '- kind\n- KubeOne\n' '' '# only a comment\n'; do
+    printf '%b' "${src}" > "${SPEC}"
+    run domain::spec_parses "${SPEC}"
+    [[ "${status}" == 0 && -z "${output}" ]] \
+      || { echo "'${src}': rc ${status}, output '${output}', want rc 0 and no output"; return 1; }
+  done
+  for src in 'kind: [unclosed\n' 'kind: KubeOne\nmetadata: { name: bad\nspec: {}\n' 'kind: KubeOne\n  bad: indent\n'; do
+    printf '%b' "${src}" > "${SPEC}"
+    run domain::spec_parses "${SPEC}"
+    [[ "${status}" == 1 && -z "${output}" ]] \
+      || { echo "'${src}': rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+  done
+  run domain::spec_parses "${BATS_TEST_TMPDIR}/missing.yaml"
+  [[ "${status}" == 1 && -z "${output}" ]] \
+    || { echo "a missing file: rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+}
+
+# Only rc 1 means that the file does not parse. When yq itself fails, the
+# check answers the code of the shell (127: no yq, 126: a yq that cannot
+# run), never rc 1, and its callers read that code as a failed check.
+@test "domain::spec_parses answers the code of the shell, not rc 1, when there is no yq or yq cannot run" {
+  local nyq out rc=0
+  printf 'kind: KubeOne\n' > "${SPEC}"
+  nyq="$(_path_without_yq "${BATS_TEST_TMPDIR}/no-yq")"
+  out=$(PATH="${nyq}" domain::spec_parses "${SPEC}" 2>&1) || rc=$?
+  [[ "${rc}" == 127 && -z "${out}" ]] || { echo "no yq: rc ${rc}, output '${out}', want rc 127 and no output"; return 1; }
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${nyq}/yq"
+  chmod 644 "${nyq}/yq"
+  rc=0
+  out=$(PATH="${nyq}" domain::spec_parses "${SPEC}" 2>&1) || rc=$?
+  [[ "${rc}" == 126 && -z "${out}" ]] || { echo "a yq that cannot run: rc ${rc}, output '${out}', want rc 126 and no output"; return 1; }
+}
+
 # ── domain::driver still answers for a whole domain ───────
 
 @test "domain::driver routes through the shared reader" {
@@ -236,6 +437,51 @@ teardown() { teardown_tmpdir; }
   run domain::driver c.dev
   [ "${status}" -eq 0 ]
   [ "${output}" = "deploy" ]
+}
+
+# A read of the kind that fails or ends early (domain::spec_driver rc 3)
+# keeps its rc 3 in domain::driver, so a caller can name the cause. No kind
+# and a malformed kind stay rc 1. The Go twin reads the spec in memory.
+@test "domain::driver answers rc 3 for a read of the kind that fails or ends early" {
+  local mode want spec="${PATH_CLUSTERS}/r.dev/cluster.lok8s.yaml"
+  mkdir -p "${PATH_CLUSTERS}/r.dev"
+  printf 'kind: Lo\nmetadata:\n  name: t\n' > "${spec}"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run domain::driver r.dev
+    unset -f yq
+    [[ "${status}" == 3 && -z "${output}" ]] \
+      || { echo "${mode}: rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+    [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+  done
+  local src
+  for src in 'metadata:\n  name: t\n' 'kind: [lo]\n'; do
+    printf '%b' "${src}" > "${spec}"
+    run domain::driver r.dev
+    [[ "${status}" == 1 && -z "${output}" ]] \
+      || { echo "'${src}': rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+  done
+}
+
+# domain::require_driver names a read of the kind that fails or ends early,
+# not a missing spec. A spec with no kind keeps the line of a missing spec.
+@test "domain::require_driver names a read of the kind that fails or ends early" {
+  local mode spec="${PATH_CLUSTERS}/r.dev/cluster.lok8s.yaml"
+  mkdir -p "${PATH_CLUSTERS}/r.dev"
+  printf 'kind: Lo\nmetadata:\n  name: t\n' > "${spec}"
+  for mode in fail cut; do
+    _kind_read_stub "${mode}"
+    run domain::require_driver lo r.dev "the image cache"
+    unset -f yq
+    [[ "${status}" == 1 && "${output}" == "error: failed to read the kind of ${spec}, so lo cannot run the image cache" ]] \
+      || { echo "${mode}: rc ${status}, output '${output}'"; return 1; }
+  done
+  printf 'metadata:\n  name: t\n' > "${spec}"
+  run domain::require_driver lo r.dev "the image cache"
+  [[ "${status}" == 1 && "${output}" == *"has no readable cluster/deploy spec under clusters/"* ]] \
+    || { echo "no kind: rc ${status}, output '${output}'"; return 1; }
 }
 
 # ── the drift gate ────────────────────────────────────────
@@ -290,7 +536,8 @@ teardown() { teardown_tmpdir; }
 #   5. a driver read that never uses yq at all: `grep '^kind:' | cut -d: -f2`,
 #      jq over converted JSON, python;
 #   6. a root `kind` reached indirectly — `.. | select(…)`, `to_entries`,
-#      `with(.; .kind)`;
+#      `with(.; .kind)`. domain::spec_driver itself reads the kind key
+#      through to_entries, so the sweep does not see the reader;
 #   7. anything outside `.lok8s`, or in a file without a bash/argsh header
 #      (see shell_sources in tests/test_helper.bash);
 #   8. a grouped root read — `kind=$(yq -r '(.kind) // ""' …)` — because
@@ -345,7 +592,6 @@ _kind_reads() {
 # CLUSTER SPEC's .kind to pick a driver, it belongs in domain::spec_driver.
 _allowed_kind_reads() {
   cat <<'ALLOW'
-.lok8s/utils/domain.sh|kind=$(yq ea -r "(select(kind == \"map\") | .kind // \"\"), ([.] | \"${end}\")" "${spec}"
 .lok8s/libs/crds|kind=$(yq -r '.kind | downcase' "${schema}")
 .lok8s/libs/addons|kind=$(yq -r '.kind // ""' "${dir}/chart.yaml"
 .lok8s/libs/build|doc_count=$(yq -N '.kind' "${artifact}"
@@ -359,7 +605,6 @@ _allowed_kind_reads() {
 ALLOW
 }
 # Reasons, in the same order:
-#   utils/domain.sh   — the reader itself.
 #   libs/crds         — the kind of a CRD SCHEMA source, not a cluster spec.
 #   libs/addons       — a khelm chart.yaml's kind (ChartRenderer), not a driver.
 #   libs/build        — counts documents in a rendered artifact.
@@ -455,10 +700,12 @@ NOPE
 
 @test "every remaining .kind read is either the shared reader or allowlisted" {
   local hits; hits="$(_kind_reads)"
-  # ANTI-VACUITY: the sweep must find the reader itself. The canary test above
-  # proves the PATTERN; this proves it is still being pointed at the tree.
-  [[ "${hits}" == *"utils/domain.sh"* ]] || {
-    echo "the sweep did not even find domain::spec_driver's own read — the" >&2
+  # ANTI-VACUITY: the sweep must find a read that it can see. The canary test
+  # above proves the PATTERN; this proves it is still being pointed at the
+  # tree. The reader itself reads the kind key through to_entries (item 6),
+  # so the anchor is the raw kind read of lint::schema in libs/lint.
+  [[ "${hits}" == *".lok8s/libs/lint:"* ]] || {
+    echo "the sweep did not even find the kind read of lint::schema: the" >&2
     echo "grep in _kind_reads is stale, not the code." >&2
     echo "${hits}" >&2
     return 1
@@ -547,4 +794,27 @@ NOPE
     echo "${hits}" >&2
     return 1
   }
+}
+
+# The end line of the read holds a nonce that od reads from /dev/urandom.
+# When od fails or prints no nonce of 32 hex digits, lo cannot tell a read
+# that ended early: rc 3, never the fallback, and yq does not run.
+@test "domain::spec_driver answers rc 3 when od fails or prints no nonce" {
+  local mode fb
+  printf 'kind: KubeOne\nmetadata:\n  name: t\n' > "${SPEC}"
+  for mode in fail short; do
+    for fb in "" lo; do
+      if [[ "${mode}" == fail ]]; then
+        od() { return 1; }
+      else
+        od() { echo " 0a 0b"; }
+      fi
+      _kind_read_stub fail
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      unset -f od yq
+      [[ "${status}" == 3 && -z "${output}" ]] \
+        || { echo "od ${mode} (fallback '${fb}'): rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+      [[ -z "$(_kind_stub_calls)" ]] || { echo "od ${mode}: yq ran: $(_kind_stub_calls)"; return 1; }
+    done
+  done
 }

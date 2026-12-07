@@ -1700,6 +1700,22 @@ YAML
   [ "$(yq -r '.marker' <<<"${p_inline}")" = "absolute" ]
 }
 
+# The control class of a valueFiles element is of code points: the UTF-8 form
+# of the euro sign (e2 82 ac) and of an emoji (f0 9f 98 80) holds bytes in
+# 0x80 to 0x9f, and each is a plain path. A class of bytes would refuse them.
+# Go twin: TestHasControlChar (internal/fsutil).
+@test "_parse_entry: a valueFiles path with a euro sign or an emoji passes" {
+  local el p_name p_dir p_inline p_env p_wait p_deps
+  for el in $'price-\xe2\x82\xac.yaml' $'\xf0\x9f\x98\x80.yaml'; do
+    write_value_file "vf/${el}" <<<'marker: utf8'
+    p_inline=""
+    bootstrap::_parse_entry "test.lok8s.dev" \
+      "{\"testcni\":{\"valueFiles\":[\"./vf/${el}\"]}}" \
+      p_name p_dir p_inline p_env p_wait p_deps
+    [ "$(yq -r '.marker' <<<"${p_inline}")" = "utf8" ] || { echo "${el}: inline values: ${p_inline}"; return 1; }
+  done
+}
+
 @test "_parse_entry keeps the trailing newlines of a multi-line last value" {
   # The Go twin is TestParseEntryInlineValuesKeepTheTrailingNewlinesOfTheLastValue
   # in internal/bootstrap/parse_test.go. The inline values lose only the line
@@ -2561,7 +2577,7 @@ YAML
   _write_fake_driver_with_export
   bootstrap::apply() { echo "apply must not run"; }
   local text mode
-  for text in '.metadata.name' '.kind // ""'; do
+  for text in '| .metadata | ' "${KIND_READ_TEXT}"; do
     for mode in fail cut; do
       _yq_cut "${text}" "${mode}"
       run bootstrap::dispatch "test.lok8s.dev"
@@ -2573,6 +2589,87 @@ YAML
   done
 }
 
+# The name gives the kubeconfig of the run (.kubeconfig/<name>.yaml). No name,
+# an empty name and the name null stop `lo bootstrap` before the read of the
+# kind, the driver export and the apply: the kubeconfig would be
+# .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs with no
+# name. A name that is not a scalar, a null name, a top mapping or a metadata
+# that is not a mapping, and an alias as a key (yq's path matches it by its
+# own name) give no name. The read of the kind is stubbed to fail: a run
+# that reaches it prints another line. Go twin:
+# TestDispatchRefusesASpecWithNoName (internal/bootstrap).
+@test "bootstrap::dispatch refuses a spec with no metadata.name" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply must not run"; }
+  local src calls fails="" tail='spec:\n  bootstrap:\n    - testcni\n'
+  local want="[error] bootstrap: cluster spec has no metadata.name (${CLUSTER_YAML})"
+  for src in 'kind: Lo\n' 'kind: Lo\nmetadata:\n  name: ~\n' 'kind: Lo\nmetadata:\n  name: ""\n' \
+    'kind: Lo\nmetadata:\n  name: "null"\n' 'kind: Lo\nmetadata:\n  name: {a: b}\n' \
+    'kind: Lo\nmetadata:\n  name: [a]\n' 'x: &e ~\nkind: Lo\nmetadata:\n  name: *e\n' \
+    'kind: Lo\nmetadata: [x]\n' 'k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n'; do
+    printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
+    _kind_read_stub fail
+    run bootstrap::dispatch "test.lok8s.dev"
+    unset -f yq
+    calls="$(_kind_stub_calls)"
+    # Each form that fails is listed, not only the first one.
+    if [[ "${status}" != 1 || "${output}" != "${want}" || -n "${calls}" ]]; then
+      fails+="${src}: rc ${status} (want 1), reads of the kind [${calls}], output: ${output}"$'\n'
+    fi
+  done
+  [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
+}
+
+# A merge key in the top mapping or in metadata gives no name too (yq
+# follows a merge key, yaml.v3 does not), also next to a name. The line names
+# the merge key, not a missing name, and names the top when both mappings
+# have one. A spec with no merge key gets the line of a missing name ("refuses
+# a spec with no metadata.name" above). The read of the kind is stubbed to fail:
+# a run that reaches it prints another line. A read of the merge key that
+# fails or ends early stops the run as a read of the name does. Go twin:
+# TestDispatchRefusesASpecWithNoName (internal/bootstrap).
+@test "bootstrap::dispatch names a merge key on the path of the name" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply must not run"; }
+  local row src at calls mode fails="" tail='spec:\n  bootstrap:\n    - testcni\n'
+  for row in 'in metadata|b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n' \
+    'in metadata|b: &b {x: 1}\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n' \
+    'at the top of the file|b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n' \
+    'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n' \
+    'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n'; do
+    at="${row%%|*}" src="${row#*|}"
+    printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
+    _kind_read_stub fail
+    run bootstrap::dispatch "test.lok8s.dev"
+    unset -f yq
+    calls="$(_kind_stub_calls)"
+    if [[ "${status}" != 1 || -n "${calls}" \
+          || "${output}" != "[error] bootstrap: cluster spec has a merge key (<<) ${at}, so lo does not read metadata.name (${CLUSTER_YAML}). Remove the merge key." ]]; then
+      fails+="${src}: rc ${status} (want 1), reads of the kind [${calls}], output: ${output}"$'\n'
+    fi
+  done
+  [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
+  for mode in fail cut; do
+    _yq_cut '= "at the top of the file"' "${mode}"
+    run bootstrap::dispatch "test.lok8s.dev"
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] bootstrap: failed to read ${CLUSTER_YAML}"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
+}
+
+# An alias as the name counts with the node that it names, as yaml.v3 (the Go
+# twin) reads it: the kubeconfig is the one of that name.
+@test "bootstrap::dispatch reads an alias as the name as the node that it names" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply kubeconfig=[${3}]"; }
+  printf 'x: &n e2e-test\nkind: Lo\nmetadata:\n  name: *n\nspec:\n  provider:\n    name: hetzner\n  bootstrap:\n    - testcni\n' > "${CLUSTER_YAML}"
+  run bootstrap::dispatch "test.lok8s.dev"
+  assert_success
+  assert_output "apply kubeconfig=[${PATH_BASE}/.kubeconfig/e2e-test.yaml]"
+}
+
 # bootstrap::preflight stops on a read of the kind that fails or ends early:
 # with an empty kind the plan has no default entry of the driver, and the
 # check of the submodules would not run before the driver step.
@@ -2580,7 +2677,7 @@ YAML
   write_cluster_spec "testcni"
   local mode
   for mode in fail cut; do
-    _yq_cut '.kind // ""' "${mode}"
+    _yq_cut "${KIND_READ_TEXT}" "${mode}"
     run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
     unset -f yq
     [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
@@ -5414,6 +5511,75 @@ _skip_in_checkout() {
   assert_success
   assert_line --index 0 "preflight"
   assert_line "apply"
+}
+
+# _count_kind_reads: from here on, each call of domain::spec_driver adds a
+# line to ${BATS_TEST_TMPDIR}/kind.reads and then reads as before. Call it
+# once per test; empty the file to count again.
+_count_kind_reads() {
+  : > "${BATS_TEST_TMPDIR}/kind.reads"
+  eval "_kind_read_real() $(declare -f domain::spec_driver | tail -n +2)"
+  domain::spec_driver() {
+    echo read >> "${BATS_TEST_TMPDIR}/kind.reads"
+    _kind_read_real "$@"
+  }
+}
+
+# _kind_to_kubeone: changes the kind of the spec file from Lo to KubeOne.
+_kind_to_kubeone() {
+  local spec
+  spec="$(< "${CLUSTER_YAML}")"
+  printf '%s\n' "${spec/kind: Lo/kind: KubeOne}" > "${CLUSTER_YAML}"
+}
+
+# A run of bootstrap::dispatch reads the kind once: bootstrap::preflight
+# and bootstrap::apply get the kind of that read. When driver::export
+# changes the kind of the spec file, the apply keeps the kind that selected
+# the driver, so the values of the driver lo apply. driver::export also
+# sets the local kind of bootstrap::dispatch here: the apply gets the
+# read-only copy, not that local. The Go twin is
+# TestDispatchKeepsTheKindWhenTheExportChangesTheSpec.
+@test "bootstrap::dispatch reads the kind once and keeps it when driver::export changes the spec" {
+  write_cluster_spec "testcni"
+  mkdir -p "${PATH_LOK8S}/drivers/lo"
+  printf '%s\n' 'driver::export() { _kind_to_kubeone; kind=kubeone; }' > "${PATH_LOK8S}/drivers/lo/main"
+  _count_kind_reads
+  run bootstrap::dispatch "test.lok8s.dev"
+  assert_success
+  run grep -c '^kind: KubeOne$' "${CLUSTER_YAML}"
+  assert_output 1
+  run cat "${BATS_TEST_TMPDIR}/kind.reads"
+  assert_output "read"
+  run yq -r '.only_driver' "${BATS_TEST_TMPDIR}/last_merged.yaml"
+  assert_output "driver"
+}
+
+# A direct call of bootstrap::preflight or bootstrap::apply with no kind
+# reads the kind of the spec file, once each. With a kind, neither reads
+# it, and the kind of the caller wins over the kind of the spec file: the
+# values of the driver lo apply to a spec of kind KubeOne. The Go twins
+# are TestThePreflightAndTheApplyUseTheKindOfTheCaller and
+# TestNoKindOrAMalformedKindGivesTheEmptyKind.
+@test "bootstrap::preflight and bootstrap::apply read the kind only when the caller gives none" {
+  write_cluster_spec "testcni"
+  _count_kind_reads
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_success
+  run cat "${BATS_TEST_TMPDIR}/kind.reads"
+  assert_output $'read\nread'
+  _kind_to_kubeone
+  : > "${BATS_TEST_TMPDIR}/kind.reads"
+  : > "${BATS_TEST_TMPDIR}/last_merged.yaml"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}" lo
+  assert_success
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" lo
+  assert_success
+  run cat "${BATS_TEST_TMPDIR}/kind.reads"
+  assert_output ""
+  run yq -r '.only_driver' "${BATS_TEST_TMPDIR}/last_merged.yaml"
+  assert_output "driver"
 }
 
 # _dispatch_at_the_boundary: bootstrap::dispatch, then the exit code of the
@@ -10421,7 +10587,7 @@ _form_rows() {
   write_cluster_spec "testcni"
   for mode in fail cut; do
     : > "${CAPTURED_BUILD_DIR_FILE}"
-    _yq_cut '.kind // ""' "${mode}"
+    _yq_cut "${KIND_READ_TEXT}" "${mode}"
     run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
     unset -f yq
     [[ "${status}" == 1 && "${output}" == *"bootstrap: failed to read ${CLUSTER_YAML}"* ]] \

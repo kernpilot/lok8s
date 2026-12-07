@@ -307,6 +307,12 @@ An existing local copy is never touched. --check writes nothing and exits 1
 when any of the set would be ejected — the CI gate for "this repo pins what
 it applies".
 
+A cluster spec that lo cannot read stops the command, with --check too: a
+file that lo cannot open, more than one YAML document, YAML that does not
+parse, a malformed kind, a spec.bootstrap or an entry that does not parse
+(also an entry whose valueFiles file is missing). lo names each such spec
+and writes nothing.
+
 The rel "bash" is the frozen bash implementation (lo, libs/, utils/, the
 drivers' code, the provider plugins). Ejecting it writes the code half into
 .lok8s/ with a .lo-origin marker at the tree root and ejects every data asset

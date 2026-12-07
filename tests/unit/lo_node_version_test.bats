@@ -1115,3 +1115,27 @@ EOF
   assert_line --index 0 $'  \033[1;36mtest.dev\033[0m  \033[2m\033[0m'
   refute_output --partial "registries"
 }
+
+# A read of the kind that fails or ends early (domain::spec_driver rc 3)
+# shows "?" as the kind, as lo doctor and lo use show a kind that they cannot
+# read, and no registry line (the kind is not lo). No line of its own: the
+# next step reads the kind again and stops with the cause. Bash only: the Go
+# twin reads the spec in memory.
+@test "_lo_header: a read of the kind that fails or ends early shows ? as the kind" {
+  local mode want
+  eval "$(sed -n '/^_lo_header()/,/^}/p' "${_PROJECT_ROOT}/.lok8s/lo")"
+  declare -f _lo_header >/dev/null || { echo "could not extract _lo_header from .lok8s/lo" >&2; return 1; }
+  export KUBECONFIG="${PATH_BASE}/.kubeconfig/lotest.yaml"
+  _spec "version: v1.31.4"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run _lo_header test.dev
+    unset -f yq
+    assert_success
+    assert_line --index 0 $'  \033[1;36mtest.dev\033[0m  \033[2m? · v1.31.4\033[0m'
+    refute_output --partial "registries"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+}

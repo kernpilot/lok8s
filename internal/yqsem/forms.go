@@ -967,6 +967,16 @@ func nonSpecificTag(n *yaml.Node, lines [][]rune, owners map[srcPos]*yaml.Node) 
 	return false
 }
 
+// HasNonSpecificTag reports whether the node n of the document doc, which
+// yaml.v3 parsed from src, has the non-specific tag ! (nonSpecificTag).
+// yaml.v3 gives such a node the tag that it resolves (`! lo` is !!str), and
+// yq keeps the tag "!". The owners of the start positions come from the
+// whole document, so an empty scalar that starts at the tag of the next
+// node does not own that tag.
+func HasNonSpecificTag(src []byte, doc, n *yaml.Node) bool {
+	return n != nil && nonSpecificTag(n, sourceLines(src), startOwners([]*yaml.Node{doc}))
+}
+
 // charAt returns the character at p, or 0 when p is outside lines.
 func charAt(lines [][]rune, p srcPos) rune {
 	if p.line < 1 || p.line > len(lines) {

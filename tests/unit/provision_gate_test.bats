@@ -175,15 +175,16 @@ EOF
 
 # The check of every submodule of the checkout of the project
 # (bootstrap::preflight) runs before the gate and the driver: a refusal
-# changes no infrastructure.
+# changes no infrastructure. It gets the kind of provision::read_kind and
+# does not read it again.
 # The Go twin is TestDispatchRunsThePreflightBeforeTheGateAndTheDriver.
 @test "provision::dispatch runs bootstrap::preflight before the gate" {
   _assume_tty
   _setup_dispatch_stubs
-  bootstrap::preflight() { echo "PREFLIGHT ${1} ${2}"; return 1; }
+  bootstrap::preflight() { echo "PREFLIGHT ${1} ${2} ${3-none}"; return 1; }
   run provision::dispatch "test.prod" 1 <<< "yes"
   assert_failure 1
-  assert_line "PREFLIGHT test.prod ${SPEC}"
+  assert_line "PREFLIGHT test.prod ${SPEC} kubeone"
   refute_output --partial "re-apply 3 bootstrap addons"
   refute_output --partial "DRIVER-PROVISION-RAN"
   bootstrap::preflight() { echo "PREFLIGHT"; }

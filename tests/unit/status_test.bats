@@ -157,6 +157,32 @@ _status_report() {
   assert_output "$(_status_reads)"
 }
 
+# A read of the kind that fails or ends early (domain::spec_driver rc 3) is
+# a warning that names the read and the section that the report leaves out.
+# The other sections print as before. Bash only: the Go twin reads the spec
+# in memory.
+@test "status::all warns for a read of the kind that fails or ends early and prints the other sections" {
+  local mode want spec
+  status_all_stand_ins Running
+  # The real reader of the kind, not the stand-in of status_all_stand_ins.
+  source "${_PROJECT_ROOT}/.lok8s/utils/domain.sh"
+  spec="${PATH_CLUSTERS}/x.dev/cluster.lok8s.yaml"
+  printf 'kind: Lo\nmetadata:\n  name: x\n' > "${spec}"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run status::all x.dev
+    unset -f yq
+    assert_success
+    assert_output "$(printf '%s\n' '=== Domain: x.dev ===' '' \
+      "[warn] status: failed to read the kind of ${spec}, so lo does not show the Tilt section" \
+      '--- Cluster ---' Running '' '--- Nodes ---' 'NAME   STATUS' 'x-control-plane   Ready' '' \
+      '--- Targets ---' '  No targets directory' "  artifacts.yaml: not built (run 'lo build')")"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+}
+
 # The driver status reaches status::all only as text on the report, so a
 # gone cluster still gets the /readyz probe, with the request timeout. The
 # probe fails, so the two reads do not run.

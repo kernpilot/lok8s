@@ -16,6 +16,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // DefaultDomain is the framework's terminal default slot. It lives HERE, at
@@ -39,6 +40,9 @@ var (
 	// (bash rc 2). NEVER defaulted: quietly replacing a crafted value with
 	// "lo" would hide the crafting.
 	ErrMalformedDriver = errors.New("malformed driver in spec")
+	// ErrSpecUnreadable: a spec file that does not parse (ParseSpec; bash:
+	// domain::spec_parses rc 1).
+	ErrSpecUnreadable = errors.New("the spec file holds " + yqsem.FormUnreadable)
 )
 
 // Resolve resolves the active domain with the canonical precedence:
@@ -82,8 +86,9 @@ func Resolve(explicit, clustersDir string, warnTo io.Writer) string {
 }
 
 // SpecDriver is THE reader for "which driver does this cluster spec declare".
-// Returns the lowercased `.kind`. A missing/unreadable file or an absent or
-// empty key returns fallback when given, else ErrNoDriver. A present but
+// Returns the lowercased `.kind` (specKind has the rules of the read). A
+// missing/unreadable file, a file that does not parse, or an absent, null or
+// empty kind returns fallback when given, else ErrNoDriver. A present but
 // non-bare value returns ErrMalformedDriver and is never defaulted. A spec
 // file with more than one YAML document (SpecLayout) returns ErrSpecLayout,
 // which wraps ErrMalformedDriver: never defaulted either, and the same
@@ -92,15 +97,12 @@ func SpecDriver(specPath, fallback string) (string, error) {
 	if _, ok := SpecLayout(specPath); !ok {
 		return "", ErrSpecLayout
 	}
-	var doc struct {
-		Kind string `yaml:"kind"`
+	kind, err := specKind(specPath)
+	if err != nil {
+		return "", err
 	}
-	raw, err := os.ReadFile(specPath)
-	if err == nil {
-		err = yaml.Unmarshal(raw, &doc)
-	}
-	kind := strings.ToLower(doc.Kind)
-	if err != nil || kind == "" {
+	kind = strings.ToLower(kind)
+	if kind == "" {
 		if fallback != "" {
 			return fallback, nil
 		}
@@ -110,6 +112,119 @@ func SpecDriver(specPath, fallback string) (string, error) {
 		return "", ErrMalformedDriver
 	}
 	return kind, nil
+}
+
+// kindTextRe is the text of a kind before the lowercase: ASCII letters and
+// digits, a letter first. The bash twin cannot hold a NUL, and
+// strings.ToLower makes k of the Kelvin sign (U+212A), which bash does in a
+// UTF-8 locale only.
+var kindTextRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
+
+// specKind returns the text of the kind of the spec file at specPath, with
+// the rules of the bash twin (domain::spec_driver):
+//   - no kind (""): a file that cannot be read or does not parse, no
+//     document, a document that is not a mapping, no kind key, or a kind
+//     with the tag !!null (`kind:`, `kind: ~`) or the empty text;
+//   - ErrMalformedDriver: a merge key in the top mapping (IsMergeKey), an
+//     alias as a key whose name or whose key is kind, more than one kind key
+//     (isKindKey), a kind that is not a scalar, a kind with another tag than
+//     !!str or !!null (a bool, a number, a custom tag, the tag !), or a
+//     text that is not a bare name (kindTextRe).
+//
+// An alias as the kind counts with the node that it names. These shapes are
+// malformed because yq and yaml.v3 can read them as two different kinds, or
+// read a kind that is not text as text: yq's path .kind matches an alias key
+// by its own name, follows a merge key and gives the last of two kind keys,
+// and yaml.v3 gives `! lo` the tag !!str where yq keeps the tag !.
+//
+// A known difference: yq and yaml.v3 do not refuse the same files. yq
+// refuses a comment with no blank after a quoted value (`kind: "Lo"#c`),
+// and yaml.v3 refuses a dot in an anchor name (`kind: &a.b Lo`). Such a
+// file is no kind in one implementation and the kind in the other, never
+// another kind (TestSpecDriverParserDifferences). With a fallback, the two
+// can thus give two drivers: a caller that must not act on the fallback
+// checks ParseSpec first.
+func specKind(specPath string) (string, error) {
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		return "", nil
+	}
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil || len(docs) == 0 {
+		return "", nil
+	}
+	root := yqsem.Deref(docs[0])
+	if root == nil || root.Kind != yaml.MappingNode {
+		return "", nil
+	}
+	var value *yaml.Node
+	keys := 0
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		k := root.Content[i]
+		switch {
+		case IsMergeKey(k):
+			return "", ErrMalformedDriver
+		case k.Kind == yaml.AliasNode:
+			if k.Value == "kind" || isKindKey(yqsem.Deref(k)) {
+				return "", ErrMalformedDriver
+			}
+		case isKindKey(k):
+			keys++
+			value = root.Content[i+1]
+		}
+	}
+	switch {
+	case keys == 0:
+		return "", nil
+	case keys > 1:
+		return "", ErrMalformedDriver
+	}
+	v := yqsem.Deref(value)
+	if v == nil || v.Kind != yaml.ScalarNode {
+		return "", ErrMalformedDriver
+	}
+	if yqsem.HasNonSpecificTag(raw, docs[0], v) {
+		return "", ErrMalformedDriver
+	}
+	switch v.ShortTag() {
+	case "!!null":
+		return "", nil
+	case "!!str":
+		if v.Value != "" && !kindTextRe.MatchString(v.Value) {
+			return "", ErrMalformedDriver
+		}
+		return v.Value, nil
+	}
+	return "", ErrMalformedDriver
+}
+
+// isKindKey reports the kind key: a scalar key with the text kind that is
+// not a null (bash: DOMAIN_YQ_KIND_KEY). An alias as a key is never the kind
+// key: specKind refuses one that names kind.
+func isKindKey(k *yaml.Node) bool {
+	return k != nil && k.Kind == yaml.ScalarNode && k.ShortTag() != "!!null" && k.Value == "kind"
+}
+
+// ParseSpec parses every YAML document of a spec file with the reader of
+// bootstrap.ResolveEntries (yqsem.ParseDocs) and returns the first document
+// (nil for a file with no document). A file that does not parse gives an
+// error that wraps ErrSpecUnreadable, and a file that cannot be read gives
+// the read error. SpecDriver gives no kind for a file that does not parse
+// (the fallback or ErrNoDriver), so a caller that must not act on the
+// fallback calls ParseSpec first (bash: domain::spec_parses).
+func ParseSpec(specPath string) (*yaml.Node, error) {
+	raw, err := os.ReadFile(specPath)
+	if err != nil {
+		return nil, err
+	}
+	docs, err := yqsem.ParseDocs(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrSpecUnreadable, specPath, err)
+	}
+	if len(docs) == 0 {
+		return nil, nil
+	}
+	return docs[0], nil
 }
 
 // Driver reports the driver a domain's cluster spec declares (`kind: Lo` →

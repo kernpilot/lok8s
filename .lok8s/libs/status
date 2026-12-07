@@ -227,8 +227,17 @@ status::all() {
   echo ""
 
   # Resolve the driver kind so the Tilt section only runs for `lo` clusters.
-  local kind=""
-  kind=$(domain::spec_driver "${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml") || kind=""
+  # A read of the kind that fails or ends early (domain::spec_driver rc 3)
+  # is a warning, because the report then leaves out a section; the other
+  # sections print as before. No kind and a malformed kind show no Tilt
+  # section and no line. Bash only: the Go twin reads the spec in memory.
+  local kind_spec="${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml"
+  local kind="" kind_rc=0
+  kind=$(domain::spec_driver "${kind_spec}") || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    warn "status: failed to read the kind of ${kind_spec}, so lo does not show the Tilt section"
+  fi
+  (( kind_rc == 0 )) || kind=""
 
   status::cluster "${domain}"
   # One /readyz probe for both kubectl reads.

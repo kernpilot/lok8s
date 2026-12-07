@@ -88,9 +88,9 @@ func UnreadableDir(err error, fallback string) string {
 
 // IsMergeKey: a key whose text is "<<" (a merge key, or the quoted text) or
 // whose tag is !!merge, an alias key counting with the key that it names
-// (bash: PROVISION_YQ_IS_MERGE). The rule of both cluster_name reads: this
+// (bash: DOMAIN_YQ_IS_MERGE). The rule of both cluster_name reads, this
 // scan (mergeOnPath) and the recover guard's own read of the provider config
-// (configClusterName).
+// (configClusterName), and of the kind read (specKind).
 func IsMergeKey(k *yaml.Node) bool {
 	k = yqsem.Deref(k)
 	return k != nil && (k.Value == "<<" || k.ShortTag() == "!!merge")

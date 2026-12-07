@@ -624,10 +624,10 @@ func TestParseEntryValueFilesControlCharRejected(t *testing.T) {
 	// name before the paths resolve (./ok.yaml does not exist), as in the
 	// valueFiles of a chart (addons). Bash twin: the test "_parse_entry: a
 	// valueFiles element with a line break or another control character is
-	// refused by name".
+	// refused by name". U+0080 is the C1 row.
 	p := testPaths(t)
 	mkChartAddon(t, p, "testcni")
-	for _, el := range []string{`a\nb.yaml`, `a\tb.yaml`, `a\u007fb.yaml`} {
+	for _, el := range []string{`a\nb.yaml`, `a\tb.yaml`, `a\u007fb.yaml`, `a\u0080b.yaml`} {
 		mustFail(t, p, `{"testcni":{"valueFiles":["./ok.yaml","`+el+`"]}}`,
 			"bootstrap: 'testcni' valueFiles: an element holds a line break or another control character (lo stacks a file path without them)")
 	}
