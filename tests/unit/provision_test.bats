@@ -163,11 +163,13 @@ SCRIPT
 
   cat > "${BATS_TEST_TMPDIR}/.lok8s/drivers/lo/main" <<'SCRIPT'
 driver::provision() { echo "provision_called"; }
-driver::export() { echo "export_called"; }
+driver::export() { echo "export_called"; kind=kubeone; }
 SCRIPT
 
   # Marker for bootstrap::apply (setup stubs it to a no-op). It gets the
-  # kind of provision::read_kind and does not read it again.
+  # kind of provision::read_kind and does not read it again. driver::export
+  # sets the local kind of provision::dispatch: the apply gets the read-only
+  # copy, not that local.
   bootstrap::apply() { echo "bootstrap_applied: $1 kind=${4-none}"; }
   export -f bootstrap::apply
 

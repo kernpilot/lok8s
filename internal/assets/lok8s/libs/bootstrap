@@ -287,8 +287,11 @@ bootstrap::dispatch() {
   # driver::export, which can write project state of its own.
   # bootstrap::preflight and bootstrap::apply get the kind of this read and
   # do not read it again, so the whole run uses the kind that selected the
-  # driver, also when driver::export changes the spec file.
-  bootstrap::preflight "${domain}" "${cluster_yaml}" "${kind}" || return 1
+  # driver, also when driver::export changes the spec file. They get the
+  # read-only copy _bd_kind: the driver file and driver::export run in this
+  # function and can set kind, but they cannot set the copy.
+  local -r _bd_kind="${kind}"
+  bootstrap::preflight "${domain}" "${cluster_yaml}" "${_bd_kind}" || return 1
 
   # shellcheck source=/dev/null
   source "${kind_script}"
@@ -322,7 +325,7 @@ bootstrap::dispatch() {
   # cilium/ccm skip in _apply_one does NOT fire.
   export LOK8S_BOOTSTRAP_ONLY=1
 
-  bootstrap::apply "${domain}" "${cluster_yaml}" "${kubeconfig}" "${kind}" || return $?
+  bootstrap::apply "${domain}" "${cluster_yaml}" "${kubeconfig}" "${_bd_kind}" || return $?
 
   # Refresh the in-cluster ClusterInventory after a standalone `lo bootstrap`
   # too (same tail as provision::dispatch — fail-soft, probed because tests

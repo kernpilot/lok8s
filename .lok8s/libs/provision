@@ -711,13 +711,18 @@ provision::dispatch() {
     return 1
   fi
 
+  # The steps below read the read-only copy _pd_kind: the driver file,
+  # driver::provision and driver::export run in this function and can set
+  # kind, but they cannot set the copy.
+  local -r _pd_kind="${kind}"
+
   # The check of the bootstrap that needs no cluster (the submodules of the
   # project, bootstrap::preflight): before the gate, the provider
   # and the driver, so a refusal changes no infrastructure. Probed, like the
   # other bootstrap hooks. It gets the kind of provision::read_kind, as
   # bootstrap::apply does below, and does not read the kind again.
   if declare -f bootstrap::preflight &>/dev/null; then
-    bootstrap::preflight "${domain}" "${cluster_yaml}" "${kind}" || return 1
+    bootstrap::preflight "${domain}" "${cluster_yaml}" "${_pd_kind}" || return 1
   fi
 
   # Real-infrastructure gate: summary + confirmation BEFORE the provider or
@@ -730,7 +735,7 @@ provision::dispatch() {
   (( bootstrap_only )) && (( ${bootstrap_dry_run:-0} )) && dry_run_only=1
   # `|| return $?`: a decline propagates its sentinel rc 3 to the caller.
   if (( ! dry_run_only )); then
-    provision::confirm_infra "${domain}" "${cluster_yaml}" "${kind}" "${gate_action}" || return $?
+    provision::confirm_infra "${domain}" "${cluster_yaml}" "${_pd_kind}" "${gate_action}" || return $?
   fi
   # shellcheck source=/dev/null
   source "${kind_script}"
@@ -765,7 +770,7 @@ provision::dispatch() {
     #     whenever spec.provider.name is set — these drivers target real
     #     infrastructure and there is no "local" interpretation.
     local load_provider=0
-    if [[ "${kind}" == "lo" ]]; then
+    if [[ "${_pd_kind}" == "lo" ]]; then
       [[ "${LOK8S_REMOTE:-}" == "1" ]] && load_provider=1
     else
       load_provider=1
@@ -784,7 +789,7 @@ provision::dispatch() {
       fi
     fi
 
-    debug "Provisioning ${domain} with kind=${kind}"
+    debug "Provisioning ${domain} with kind=${_pd_kind}"
     local provision_rc=0
     driver::provision "${domain}" || provision_rc=$?
 
@@ -870,7 +875,7 @@ provision::dispatch() {
   if declare -f bootstrap::apply &>/dev/null; then
     # `|| return $?`: a dry run reports 1 (changes) or 2 (an error) and the
     # caller's exit code must say which.
-    bootstrap::apply "${domain}" "${cluster_yaml}" "${bootstrap_kubeconfig}" "${kind}" || return $?
+    bootstrap::apply "${domain}" "${cluster_yaml}" "${bootstrap_kubeconfig}" "${_pd_kind}" || return $?
   fi
   (( ! dry_run_only )) || return 0
 

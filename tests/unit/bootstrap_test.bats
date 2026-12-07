@@ -5535,12 +5535,14 @@ _kind_to_kubeone() {
 # A run of bootstrap::dispatch reads the kind once: bootstrap::preflight
 # and bootstrap::apply get the kind of that read. When driver::export
 # changes the kind of the spec file, the apply keeps the kind that selected
-# the driver, so the values of the driver lo apply. The Go twin is
+# the driver, so the values of the driver lo apply. driver::export also
+# sets the local kind of bootstrap::dispatch here: the apply gets the
+# read-only copy, not that local. The Go twin is
 # TestDispatchKeepsTheKindWhenTheExportChangesTheSpec.
 @test "bootstrap::dispatch reads the kind once and keeps it when driver::export changes the spec" {
   write_cluster_spec "testcni"
   mkdir -p "${PATH_LOK8S}/drivers/lo"
-  printf '%s\n' 'driver::export() { _kind_to_kubeone; }' > "${PATH_LOK8S}/drivers/lo/main"
+  printf '%s\n' 'driver::export() { _kind_to_kubeone; kind=kubeone; }' > "${PATH_LOK8S}/drivers/lo/main"
   _count_kind_reads
   run bootstrap::dispatch "test.lok8s.dev"
   assert_success
