@@ -134,7 +134,7 @@ func (l *Linter) all(domain string) bool {
 		return false
 	}
 
-	errs := l.kindMalformed(specFile)
+	errs := l.kindMalformed(domainDir, specFile)
 	errs += l.schema(domainDir, specFile)
 	errs += l.kubernetesVersion(domainDir, specFile)
 	errs += l.dnsSearch(specFile)
@@ -176,16 +176,28 @@ func SpecFile(domainDir string) string {
 // for a spec whose kind is not a bare driver name.
 const kindRules = "spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap"
 
+// kindAdvice is the next step for a kind that is not a bare driver name. It
+// fits each form that domain.SpecDriver refuses: a second kind key, an alias
+// as the key, a value that is not a driver name (a list, a map, a bool, a
+// number, a text such as Lo-x), a tag on the value (also a custom tag) and
+// a merge key (<<) in the top mapping.
+const kindAdvice = "Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again."
+
 // kindMalformed reports a kind that is not a bare driver name
 // (domain.ErrMalformedDriver) as one error, and names the fields that the
 // rules of the driver do not check then (bash: the same line in lint::all).
-// lo provision and lo bootstrap refuse such a spec. No kind is not this
-// error: schema reports a missing kind. Returns the number of errors.
-func (l *Linter) kindMalformed(specFile string) int {
+// lo provision and lo bootstrap refuse such a spec. It checks a cluster
+// spec only, as bootstrap does: the kind of a deploy spec selects no
+// driver. No kind is not this error: schema reports a missing kind. Returns
+// the number of errors.
+func (l *Linter) kindMalformed(domainDir, specFile string) int {
+	if !fsutil.IsRegular(domainDir + "/cluster.lok8s.yaml") {
+		return 0
+	}
 	if _, err := domain.SpecDriver(specFile, ""); !errors.Is(err, domain.ErrMalformedDriver) {
 		return 0
 	}
-	ui.ErrorTo(l.ErrOut, "  the kind of %s is not a bare driver name, so lo lint does not check %s. Set kind to a driver name, for example Lo, then run lo lint again.", specFile, kindRules)
+	ui.ErrorTo(l.ErrOut, "  the kind of %s is not a bare driver name, so lo lint does not check %s. %s", specFile, kindRules, kindAdvice)
 	return 1
 }
 

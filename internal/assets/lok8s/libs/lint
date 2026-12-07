@@ -757,6 +757,8 @@ lint::all() {
   # A kind that is not a bare driver name (rc 2) is one error here too: the
   # three rules do not run on it, and lo provision and lo bootstrap refuse
   # such a spec. The Go twin is Linter.kindMalformed, with the same line.
+  # It is an error of a cluster spec only, as in lint::bootstrap: the kind
+  # of a deploy spec selects no driver.
   local kind_rc=0
   domain::spec_driver "${spec_file}" >/dev/null 2>&1 || kind_rc=$?
   if (( kind_rc == 3 )); then
@@ -765,8 +767,8 @@ lint::all() {
     lint::schema "${domain_dir}" "${spec_file}" kind-unread; errors=$(( errors + $? ))
     lint::clusterref "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
   else
-    if (( kind_rc == 2 )); then
-      error "  the kind of ${spec_file} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Set kind to a driver name, for example Lo, then run lo lint again."
+    if (( kind_rc == 2 )) && [[ -f "${domain_dir}/cluster.lok8s.yaml" ]]; then
+      error "  the kind of ${spec_file} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again."
       errors=$(( errors + 1 ))
     fi
     lint::schema "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))

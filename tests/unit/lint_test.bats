@@ -1232,8 +1232,8 @@ _kind_read_fails_case() {
 # The Go twin is TestRunReportsAMalformedKind.
 @test "lint::all reports a kind that is not a bare driver name as one error" {
   local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" before
-  local line="[error]   the kind of ${spec} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Set kind to a driver name, for example Lo, then run lo lint again."
-  for before in 'kind: Lo-x' 'kind: [Lo]' $'base: &b {x: 1}\n<<: *b\nkind: Lo'; do
+  local line="[error]   the kind of ${spec} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again."
+  for before in 'kind: Lo-x' 'kind: [Lo]' $'base: &b {x: 1}\n<<: *b\nkind: Lo' 'kind: !x Lo'; do
     printf '%s\napiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: test\nspec:\n  kubernetes:\n    version: kindest/node:v1.31.4\n  bootstrap: []\n' "${before}" > "${spec}"
     run lint::all "test-domain"
     assert_failure
@@ -1242,6 +1242,22 @@ _kind_read_fails_case() {
     refute_output --partial "spec.kubernetes.version 'kindest"
     assert_output --partial "[error] 1 validation error(s)"
     refute_output --partial "  OK"
+  done
+}
+
+# The kind of a deploy spec selects no driver, so lint::all does not
+# report it as a kind that is not a bare driver name (as lint::bootstrap
+# does not read it). A deploy spec with such a kind passes with no kind
+# line. The Go twin is TestRunGivesNoKindLineForADeploySpec.
+@test "lint::all gives no kind line for a deploy spec with a kind that is not a bare driver name" {
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/deploy-kind" before
+  mkdir -p "${domain_dir}"
+  for before in 'kind: Lo-x' 'kind: !x Deploy' $'base: &b {x: 1}\n<<: *b\nkind: Deploy'; do
+    printf '%s\napiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: deploy-kind\nspec:\n  clusterRef:\n    domain: test-domain\n' "${before}" > "${domain_dir}/deploy.lok8s.yaml"
+    run lint::all "deploy-kind"
+    assert_success
+    refute_output --partial "is not a bare driver name"
+    assert_output --partial "  OK"
   done
 }
 

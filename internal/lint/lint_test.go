@@ -172,6 +172,7 @@ func TestRunReportsAMalformedKind(t *testing.T) {
 		{"a text that is not a bare name", "kind: Lo-x\n"},
 		{"a list", "kind: [Lo]\n"},
 		{"a merge key at the top", "base: &b {x: 1}\n<<: *b\nkind: Lo\n"},
+		{"a custom tag", "kind: !x Lo\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -181,7 +182,7 @@ func TestRunReportsAMalformedKind(t *testing.T) {
 			if err := l.Run("a.dev"); err == nil {
 				t.Fatalf("lint passed a malformed kind; stdout:\n%s", out.String())
 			}
-			want := "[error]   the kind of " + spec + " is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Set kind to a driver name, for example Lo, then run lo lint again.\n"
+			want := "[error]   the kind of " + spec + " is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again.\n"
 			if got := errOut.String(); !strings.Contains(got, want) || strings.Count(got, "is not a bare driver name") != 1 {
 				t.Errorf("stderr:\n%s\nwant the line once:\n%s", got, want)
 			}
@@ -190,6 +191,38 @@ func TestRunReportsAMalformedKind(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "  OK") {
 				t.Errorf("a failing domain printed OK:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// TestRunGivesNoKindLineForADeploySpec: the kind of a deploy spec selects
+// no driver, so kindMalformed does not read it, as bootstrap does not. A
+// deploy spec with a kind that is not a bare driver name passes with no
+// kind line. The bash twin is the lint::all row for a deploy spec in
+// tests/unit/lint_test.bats.
+func TestRunGivesNoKindLineForADeploySpec(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, before string }{
+		{"a text that is not a bare name", "kind: Lo-x\n"},
+		{"a custom tag", "kind: !x Deploy\n"},
+		{"a merge key at the top", "base: &b {x: 1}\n<<: *b\nkind: Deploy\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, out, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "clusters", "r.dev", "cluster.lok8s.yaml"),
+				"apiVersion: cluster.lok8s.dev/v1beta1\nkind: Lo\nmetadata:\n  name: r\nspec:\n  bootstrap: []\n")
+			testutil.WriteFile(t, filepath.Join(base, "clusters", "a.dev", "deploy.lok8s.yaml"),
+				tc.before+"apiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: a\nspec:\n  clusterRef:\n    domain: r.dev\n")
+			if err := l.Run("a.dev"); err != nil {
+				t.Fatalf("lint failed a deploy spec: %v\nstderr:\n%s", err, errOut.String())
+			}
+			if strings.Contains(errOut.String(), "is not a bare driver name") {
+				t.Errorf("a kind line for a deploy spec; stderr:\n%s", errOut.String())
+			}
+			if !strings.Contains(out.String(), "  OK") {
+				t.Errorf("no OK for a deploy spec that passes:\n%s", out.String())
 			}
 		})
 	}
