@@ -232,7 +232,9 @@ bootstrap::dispatch() {
   local -r name_deref="(if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end)"
   name_prog="(. as \$doc | ${name_map} | .metadata | ${name_deref} | ${name_map}"
   name_prog+=" | .name | ${name_deref} | select(kind == \"scalar\" and tag != \"!!null\")), ${_ADDONS_END_EXPR}"
-  if ! cluster_name=$(yq -r "${name_prog}" "${cluster_yaml}") \
+  # The parse message of yq is dropped: the Go twin prints only the one error
+  # line below.
+  if ! cluster_name=$(yq -r "${name_prog}" "${cluster_yaml}" 2>/dev/null) \
      || ! addons::_read_end cluster_name; then
     error "bootstrap: failed to read ${cluster_yaml}"
     return 1
