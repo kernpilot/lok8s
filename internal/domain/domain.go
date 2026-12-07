@@ -138,13 +138,12 @@ var kindTextRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 // and yaml.v3 gives `! lo` the tag !!str where yq keeps the tag !.
 //
 // A known difference: yq and yaml.v3 do not refuse the same files. yq
-// refuses a comment with no blank after a quoted value (`kind: "Lo"#c`).
-// yaml.v3 refuses a dot in an anchor name (`kind: &a.b Lo`) and a key after
-// a byte order mark (BOM) at the start of a line. Such a file is no kind in
-// one implementation and the kind in the other, never another kind
-// (TestSpecDriverParserDifferences). With a fallback, the two can thus give
-// two drivers: a caller that must not act on the fallback checks ParseSpec
-// first.
+// refuses a comment with no blank after a quoted value (`kind: "Lo"#c`),
+// and yaml.v3 refuses a dot in an anchor name (`kind: &a.b Lo`). Such a
+// file is no kind in one implementation and the kind in the other, never
+// another kind (TestSpecDriverParserDifferences). With a fallback, the two
+// can thus give two drivers: a caller that must not act on the fallback
+// checks ParseSpec first.
 func specKind(specPath string) (string, error) {
 	raw, err := os.ReadFile(specPath)
 	if err != nil {

@@ -190,6 +190,11 @@ func TestSpecDriverKindShapes(t *testing.T) {
 		// the kind key.
 		{"a key kind with the tag !!null", "!!null kind: KubeOne\nkind: Lo\n", "lo"},
 		{"only a key kind with the tag !!null", "!!null kind: KubeOne\n", ""},
+		// A byte order mark (BOM) at the start of a later line: both readers
+		// read the file, and the key after the BOM is not the key kind. Pin
+		// rows.
+		{"a BOM before a key after the kind", "kind: KubeOne\n\xef\xbb\xbfa: 1\n", "kubeone"},
+		{"a BOM before the key kind after another key", "a: 1\n\xef\xbb\xbfkind: KubeOne\n", ""},
 	}
 	checkSpecKinds(t, cases)
 }
@@ -207,14 +212,10 @@ func TestSpecDriverParserDifferences(t *testing.T) {
 		// yq refuses a comment with no blank after a quoted value, and
 		// yaml.v3 reads the kind.
 		{"a comment with no blank after a quoted kind", "kind: \"KubeOne\"#comment\n", "kubeone"},
-		// yaml.v3 refuses a dot in an anchor name. It skips a byte order
-		// mark (BOM) at the start of a line, so the next key starts one
-		// column to the right, and it refuses that key. yq reads the kind.
+		// yaml.v3 refuses a dot in an anchor name, and yq reads the kind.
 		{"a dot in the anchor name of the kind", "kind: &a.b KubeOne\n", ""},
-		{"a BOM before a key after the kind", "kind: KubeOne\n\xef\xbb\xbfa: 1\n", ""},
-		// Both implementations give no kind: yaml.v3 refuses the files, yq
-		// refuses the flow mapping and keeps the BOM in the text of the key.
-		{"a BOM before the key kind after another key", "a: 1\n\xef\xbb\xbfkind: KubeOne\n", ""},
+		// Both readers refuse a flow mapping with no blank after the colon:
+		// both implementations give no kind.
 		{"a flow mapping with no blank after the colon", "{kind:[lo]}\n", ""},
 	})
 }

@@ -107,12 +107,11 @@ DOMAIN_YQ_KIND_KEY='((kind == "scalar") and (tag != "!!null") and (. == "kind"))
 #         parse is no kind as in the Go twin (SpecDriver gives the fallback
 #         or ErrNoDriver). A known difference: yq and yaml.v3 do not refuse
 #         the same files. yq refuses a comment with no blank after a quoted
-#         value (`kind: "Lo"#c`). yaml.v3 refuses a dot in an anchor name
-#         (`kind: &a.b Lo`) and a key after a byte order mark (BOM) at the
-#         start of a line. Such a file is no kind in one implementation and
-#         the kind in the other, never another kind. With a fallback, the two
-#         can thus give two drivers: a caller that must not act on the
-#         fallback runs domain::spec_parses first.
+#         value (`kind: "Lo"#c`), and yaml.v3 refuses a dot in an anchor
+#         name (`kind: &a.b Lo`). Such a file is no kind in one
+#         implementation and the kind in the other, never another kind. With
+#         a fallback, the two can thus give two drivers: a caller that must
+#         not act on the fallback runs domain::spec_parses first.
 #   rc 2: the kind is present but is not a bare driver name. NEVER defaulted:
 #         the value reaches a path we source, and quietly replacing a crafted
 #         one with "lo" would hide the crafting. The text must be a bare name

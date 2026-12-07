@@ -349,6 +349,10 @@ _driver_cases() {
   _driver_cases kubeone '"kind": KubeOne\n' "'kind': KubeOne\n" '!!str kind: KubeOne\n' \
     'kind: !!str KubeOne\n' 'kind: "KubeOne"\n' 'kind: &k KubeOne\n'
   _driver_cases lo '!!null kind: KubeOne\nkind: Lo\n'
+  # A byte order mark (BOM) at the start of a later line: both readers read
+  # the file, and the key after the BOM is not the key kind. Pin rows.
+  _driver_cases kubeone 'kind: KubeOne\n\xef\xbb\xbfa: 1\n'
+  _driver_cases none 'a: 1\n\xef\xbb\xbfkind: KubeOne\n'
 }
 
 # yq and yaml.v3 do not parse some files in the same way: one reader refuses
@@ -358,12 +362,11 @@ _driver_cases() {
 # a change of yq shows. Go twin: TestSpecDriverParserDifferences
 # (internal/domain), with the answers of yaml.v3.
 @test "domain::spec_driver keeps its answer for the files that yq and yaml.v3 do not parse in the same way" {
-  # yaml.v3 refuses a dot in an anchor name, and a key after a byte order
-  # mark (BOM) at the start of a line. yq reads the kind.
-  _driver_cases kubeone 'kind: &a.b KubeOne\n' 'kind: KubeOne\n\xef\xbb\xbfa: 1\n'
-  # Both implementations give no kind: yq refuses the flow mapping and keeps
-  # the BOM in the text of the key.
-  _driver_cases none 'a: 1\n\xef\xbb\xbfkind: KubeOne\n' '{kind:[lo]}\n'
+  # yaml.v3 refuses a dot in an anchor name, and yq reads the kind.
+  _driver_cases kubeone 'kind: &a.b KubeOne\n'
+  # Both readers refuse a flow mapping with no blank after the colon: both
+  # implementations give no kind.
+  _driver_cases none '{kind:[lo]}\n'
   # yq refuses a comment with no blank after a quoted value. yaml.v3 reads
   # kubeone. yq 4.53.3 and 4.54.1 read kubeone too.
   _driver_cases none 'kind: "KubeOne"#comment\n'
