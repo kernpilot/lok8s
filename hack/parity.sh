@@ -25,7 +25,7 @@ LO_BIN="${1:-${ROOT}/bin/lo}"
 
 HARNESS_DIR="${PARITY_HARNESS_DIR:-${ROOT}/hack}"
 # The CI order: the cheap, cluster-free surfaces first.
-HARNESSES=(test build configure audit loop leaves ops kubehz operator orchestrate)
+HARNESSES=(test build stamp configure audit loop leaves ops kubehz operator orchestrate)
 if [[ -n "${PARITY_HARNESSES:-}" ]]; then
   read -r -a HARNESSES <<<"${PARITY_HARNESSES}"
 fi

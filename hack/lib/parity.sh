@@ -536,6 +536,37 @@ parity::new_project() {
   ln -s "${ROOT}/.bin" "${dir}/.bin"
 }
 
+# parity::stamp <dir> <domain>: write the build stamp of the artifact of
+# <domain> in the project <dir>, as lo build writes it after a render
+# (stamp::begin and stamp::finish of the project's bash tree). lo deploy
+# refuses an artifact without a stamp, so a case that writes artifacts.yaml
+# by hand calls this after each write. The stamp is the bash one: the Go
+# deploy accepting it is part of what the case checks. Exit 2 when no stamp
+# is written.
+parity::stamp() {
+  local dir="${1}" domain="${2}"
+  (
+    set -euo pipefail
+    export PATH_BASE="${dir}" PATH_LOK8S="${dir}/.lok8s" PATH_CLUSTERS="${dir}/clusters"
+    export PATH="${dir}/.bin:${PATH}"
+    import() { :; }
+    # shellcheck source=/dev/null
+    source "${dir}/.lok8s/utils/verbose.sh"
+    # shellcheck source=/dev/null
+    source "${dir}/.lok8s/utils/submodules.sh"
+    # shellcheck source=/dev/null
+    source "${dir}/.lok8s/utils/stamp.sh"
+    artifact="${dir}/clusters/${domain}/artifacts.yaml"
+    docs="$(grep -c '^kind:' "${artifact}" || true)"
+    stamp::begin "${domain}" 0
+    stamp::finish "${domain}" "${artifact}" "${docs:-0}" "$(stamp::file_sum "${artifact}")"
+  ) >&2
+  if [[ ! -f "${dir}/clusters/${domain}/artifacts.yaml.stamp" ]]; then
+    echo "error: parity::stamp: no build stamp for ${domain}" >&2
+    exit 2
+  fi
+}
+
 # parity::own_bin <dir>: give the project its OWN .bin, the real toolchain
 # entry by entry (symlinks), so single tools can be replaced by stubs. Both
 # implementations resolve tools through that directory first. A linked

@@ -11,6 +11,7 @@ import ^utils/verbose
 import ^utils/template
 import ^utils/keysonly
 import ^utils/submodules
+import ^utils/stamp
 
 main::build() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
@@ -370,6 +371,11 @@ build::artifacts() {
   fi
   build::_resolve_api "${domain_dir}"
 
+  # The build stamp (utils/stamp.sh): the source identity before the
+  # render. stamp::finish reads it again after the render and writes the
+  # stamp when the two are the same.
+  stamp::begin "${domain}" "${LOK8S_BUILD_NO_SECRETS:-0}"
+
   # Resolve kubeconfig (some targets need it for cluster-aware kustomize
   # plugins like the khelm ChartRenderer kubeVersion check).
   local kubeconfig
@@ -486,6 +492,12 @@ build::artifacts() {
       done
     fi
 
+    # The stamp records the hash of the rendered bytes, read from the temp
+    # file before the mv (the Go twin hashes its buffer). A file that takes
+    # the place of artifacts.yaml after the mv does not get a stamp.
+    local sum
+    sum="$(stamp::file_sum "${tmp}")" || sum=""
+
     # Promote ONLY when the content changed. An unconditional mv refreshes the
     # mtime of a byte-identical artifact, and everything that WATCHES the file
     # treats mtime as change — a Tiltfile that both reads artifacts.yaml and
@@ -502,6 +514,11 @@ build::artifacts() {
       # cheap thing an operator can check against what they expected.
       echo "lo build: ${domain} rendered ${docs} document(s) -> ${domain_dir}/artifacts.yaml" >&2
     fi
+    # The stamp goes on every successful build, also when the artifact did
+    # not change. Tilt does not watch it. It is written after the artifact:
+    # a stop between the two leaves an old stamp next to a new artifact,
+    # and lo deploy refuses that pair (the hash of the artifact differs).
+    stamp::finish "${domain}" "${domain_dir}/artifacts.yaml" "${docs}" "${sum}"
   else
     rm -f "${tmp}"
     error "kustomize build failed for ${domain}"

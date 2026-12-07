@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/env"
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -30,11 +31,12 @@ func envRun(err error) error {
 
 func envContext(cmd *cobra.Command, paths *config.Paths, d string) *env.Context {
 	return &env.Context{
-		Paths:  paths,
-		Runner: execx.NewRunner(paths),
-		Out:    cmd.OutOrStdout(),
-		ErrOut: cmd.ErrOrStderr(),
-		Domain: d,
+		Paths:     paths,
+		Runner:    execx.NewRunner(paths),
+		Out:       cmd.OutOrStdout(),
+		ErrOut:    cmd.ErrOrStderr(),
+		Domain:    d,
+		LoVersion: assets.Version(),
 	}
 }
 

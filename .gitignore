@@ -33,6 +33,10 @@ examples/*/clusters/*/.oidc/
 **/clusters/*/.artifacts-tmp.*/
 **/clusters/*/.registry-tls-tmp.*/
 **/clusters/*/artifacts.yaml
+**/clusters/*/artifacts.yaml.stamp
+**/clusters/*/artifacts.yaml.stamp.*
+**/clusters/*/.artifacts.stamp.key
+**/clusters/*/.artifacts.stamp.key.*
 **/clusters/*/.kubeconfig/
 **/clusters/*/.containerd/
 **/clusters/*/.kubeone/

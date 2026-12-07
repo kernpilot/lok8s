@@ -135,7 +135,10 @@ printf '{"x": 1, "note": "${LOK8S_PARITY_NOTE}"}\n' > "${PROJ}/clusters/expand.c
 echo alpha.dev > "${PROJ}/clusters/.active"
 
 # The deploy artifact: one CRD, one labelled Namespace (with an UNQUOTED
-# boolean label — yq compares scalar text), one labelled Deployment.
+# boolean label — yq compares scalar text), one labelled Deployment. Each
+# writer also writes the build stamp of the artifact (parity::stamp): lo
+# deploy refuses an artifact without one, and a case must reach the check
+# that it is about.
 artifact_full() {
   cat > "${PROJ}/clusters/alpha.dev/artifacts.yaml" <<'YAML'
 apiVersion: apiextensions.k8s.io/v1
@@ -159,17 +162,25 @@ metadata:
   labels:
     lok8s.dev/type: platform
 YAML
+  parity::stamp "${PROJ}" alpha.dev
 }
-artifact_empty() { printf '# just a comment\n---\n' > "${PROJ}/clusters/alpha.dev/artifacts.yaml"; }
+artifact_empty() {
+  printf '# just a comment\n---\n' > "${PROJ}/clusters/alpha.dev/artifacts.yaml"
+  parity::stamp "${PROJ}" alpha.dev
+}
 # The full artifact plus a Secret with the keys-only marker (a quoted key),
 # and an artifact that does not parse as YAML: lo deploy refuses both.
 artifact_keys_only() {
   artifact_full
   printf -- '---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app\n  namespace: default\n  labels:\n    lok8s.dev/type: platform\n  annotations:\n    "secrets.lok8s.dev/keys-only": "true"\ndata:\n  TOKEN: ""\n' \
     >> "${PROJ}/clusters/alpha.dev/artifacts.yaml"
+  parity::stamp "${PROJ}" alpha.dev
 }
-artifact_unparsed() { printf 'apiVersion: v1\nkind: ConfigMap\ndata: [x\n' > "${PROJ}/clusters/alpha.dev/artifacts.yaml"; }
-artifact_none()  { rm -f "${PROJ}/clusters/alpha.dev/artifacts.yaml"; }
+artifact_unparsed() {
+  printf 'apiVersion: v1\nkind: ConfigMap\ndata: [x\n' > "${PROJ}/clusters/alpha.dev/artifacts.yaml"
+  parity::stamp "${PROJ}" alpha.dev
+}
+artifact_none()  { rm -f "${PROJ}/clusters/alpha.dev/artifacts.yaml" "${PROJ}/clusters/alpha.dev/artifacts.yaml.stamp"; }
 
 # check <stdin|-> <argv...> — run both impls in the shared project, diff.
 # The recover phase timer prints wall-clock seconds; a run that straddles a

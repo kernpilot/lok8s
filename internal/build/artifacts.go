@@ -46,6 +46,10 @@ type Options struct {
 	// Runner runs the split's yq and sops subprocesses. nil =
 	// execx.NewRunner(Paths); tests install a fake.
 	Runner execx.Runner
+	// LoVersion is the version of the lo that runs (assets.Version()). The
+	// build stamp records StampVersion(LoVersion). The CLI layer sets it:
+	// this package does not import internal/assets.
+	LoVersion string
 	// pluginHome is the plugin home that checkKeysOnlyPlugin (the keys-only
 	// exec render) or checkNoMintPlugin (an exec render with
 	// LOK8S_SECRETS_NO_MINT set) checked. runKustomize gives it to
@@ -117,6 +121,16 @@ func Artifacts(ctx context.Context, o Options) error {
 	}
 	exportSecretsPath(domainDir)
 	resolveAPI(o.Paths, domainDir)
+
+	// The build stamp (stamp.go): the source identity before the render.
+	// finish reads it again after the render and writes the stamp when the
+	// two are the same.
+	stamp := beginStamp(ctx, &o)
+	// A cancel (Ctrl-C) during the read of the identity: stop here, with
+	// the error of the cancel as it is.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Resolve kubeconfig (some targets need it for cluster-aware kustomize
 	// plugins like the khelm ChartRenderer kubeVersion check).
@@ -244,6 +258,14 @@ func Artifacts(ctx context.Context, o Options) error {
 		// is the only cheap thing an operator can check against what they
 		// expected.
 		fmt.Fprintf(stderr, "lo build: %s rendered %d document(s) -> %s\n", o.Domain, docs, artifactPath)
+	}
+
+	// The stamp goes on every successful build, also when the artifact did
+	// not change. Tilt does not watch it. It is written after the artifact:
+	// a stop between the two leaves an old stamp next to a new artifact, and
+	// lo deploy refuses that pair (the hash of the artifact differs).
+	if err := stamp.finish(ctx, artifactPath, rendered); err != nil {
+		return err
 	}
 
 	// Split emit rides EVERY successful build of a split-mode domain (spec-

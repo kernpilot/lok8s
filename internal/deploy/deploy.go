@@ -70,6 +70,30 @@ type Deployer struct {
 	Applier *kapply.Applier
 	// Stderr receives the [error]/[warn]/[debug] lines (default os.Stderr).
 	Stderr io.Writer
+	// RequireStamp makes Apply and ApplyFiltered check the build stamp of
+	// the artifact (build.CheckStamp) before they apply it. lo deploy sets
+	// it. The CAPI status hook of the operator does not: it runs in the
+	// operator image, which has no checkout to compare.
+	RequireStamp bool
+	// Runner runs the git calls of the stamp check. nil =
+	// execx.NewRunner(Paths).
+	Runner execx.Runner
+	// LoVersion is the version of the lo that runs (assets.Version()), for
+	// the stamp check. lo deploy sets it with RequireStamp.
+	LoVersion string
+}
+
+// checkStamp is the check of the build stamp when RequireStamp is set
+// (bash: the stamp switch of main::deploy). It checks the copy raw that
+// passed the keys-only check, the copy that the apply gets.
+func (d *Deployer) checkStamp(ctx context.Context, domain, artifact string, raw []byte) error {
+	if !d.RequireStamp {
+		return nil
+	}
+	return build.CheckStamp(ctx, build.StampCheck{
+		Paths: d.Paths, Runner: d.Runner, Domain: domain,
+		Artifact: artifact, Content: raw, LoVersion: d.LoVersion, Stderr: d.stderr(),
+	})
 }
 
 func (d *Deployer) stderr() io.Writer {
@@ -109,7 +133,9 @@ func ParseLabel(stderr io.Writer, label string) (key, value string, err error) {
 // (build.ReadCheckedArtifact): an artifact with the marker, or one that
 // cannot be read or does not parse, is refused before kubectl runs. Both
 // phases apply the copy that passed the check, not the file, which can
-// change after the check.
+// change after the check. With RequireStamp, it then compares the build
+// stamp with that copy and the checkout (build.CheckStamp), and refuses
+// the artifact on the first difference, also before kubectl runs.
 func (d *Deployer) Apply(ctx context.Context, domain string) error {
 	if domain == "" {
 		domain = os.Getenv("DOMAIN_NAME")
@@ -126,6 +152,9 @@ func (d *Deployer) Apply(ctx context.Context, domain string) error {
 	if err != nil {
 		return err
 	}
+	if err := d.checkStamp(ctx, domain, artifact, raw); err != nil {
+		return err
+	}
 	ui.DebugTo(d.stderr(), "Deploying %s from %s", domain, artifact)
 	return d.applyManifest(ctx, domain, string(raw), true)
 }
@@ -135,8 +164,8 @@ func (d *Deployer) Apply(ctx context.Context, domain string) error {
 // verbatim: a bare key (app) or a namespaced one (lok8s.dev/name).
 // Selective deploy is user opt-in — it requires kustomize `labels:` (or
 // metadata.labels) on the targets to address. The artifact is read once and
-// checked as Apply checks it; the subset comes from the copy that passed
-// the check.
+// checked as Apply checks it, the build stamp too (RequireStamp); the
+// subset comes from the copy that passed the check.
 //
 // Bash runs the subset apply as `deploy::_apply … || rc=$?`, which SUSPENDS
 // errexit inside it: a failing kubectl apply there is logged and the phase
@@ -156,6 +185,9 @@ func (d *Deployer) ApplyFiltered(ctx context.Context, domain, labelKey, labelVal
 	}
 	raw, err := build.ReadCheckedArtifact(d.stderr(), domain, artifact)
 	if err != nil {
+		return err
+	}
+	if err := d.checkStamp(ctx, domain, artifact, raw); err != nil {
 		return err
 	}
 

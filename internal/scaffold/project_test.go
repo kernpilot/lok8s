@@ -134,6 +134,55 @@ func TestGitignoreEntriesCoverTheSplitScratch(t *testing.T) {
 	}
 }
 
+// The build stamp of each artifact (clusters/<domain>/artifacts.yaml.stamp),
+// the stamp key of each domain (clusters/<domain>/.artifacts.stamp.key) and
+// the temp files of their writes are ignored in every consumer project:
+// both belong to one checkout, and lo build warns when git does not ignore
+// the stamp. `lo init project` and EnsureGitignore write each line, once.
+func TestGitignoreEntriesCoverTheBuildStamp(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var out bytes.Buffer
+	for range 2 {
+		if err := EnsureGitignore(dir, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"\n**/clusters/*/artifacts.yaml.stamp\n", "\n**/clusters/*/artifacts.yaml.stamp.*\n",
+		"\n**/clusters/*/.artifacts.stamp.key\n", "\n**/clusters/*/.artifacts.stamp.key.*\n",
+	} {
+		if strings.Count(string(raw), want) != 1 {
+			t.Errorf(".gitignore must carry %q exactly once:\n%s", want, raw)
+		}
+	}
+}
+
+// The active domain (clusters/.active, which lo use writes) is ignored in
+// every new consumer project: each person picks their own domain. The
+// build stamp leaves the file out in each project, ignored or not.
+func TestGitignoreEntriesCoverTheActiveDomain(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var out bytes.Buffer
+	for range 2 {
+		if err := EnsureGitignore(dir, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\n**/clusters/.active\n"; strings.Count(string(raw), want) != 1 {
+		t.Errorf(".gitignore must carry %q exactly once:\n%s", want, raw)
+	}
+}
+
 // workDirEntries are the drivers' per-cluster work dirs under
 // clusters/<domain>/: .kubeone/ (the kubeone driver: the admin kubeconfig,
 // the rendered kubeone.yaml with registry auth), and the lo driver's

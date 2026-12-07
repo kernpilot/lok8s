@@ -99,6 +99,9 @@ func runOperatorHook(cmd *cobra.Command, name string, args []string) error {
 			Paths: p, Runner: runner, Stdout: stdout, Stderr: stderr,
 			GitopsBootstrap: gitops.BootstrapHook(stderr),
 			DeployApply: func(ctx context.Context, domain string) error {
+				// No RequireStamp: the hook runs in the operator image,
+				// which has no checkout, so the build stamp has nothing to
+				// compare (lo deploy sets it).
 				dep := &deploy.Deployer{
 					Paths:   p,
 					Applier: kapply.NewApplier(runner, stdout, stderr),

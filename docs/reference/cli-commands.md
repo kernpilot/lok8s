@@ -459,6 +459,36 @@ lo bootstrap [flags]
 
 Build kustomize targets
 
+### Synopsis
+
+Render clusters/&lt;domain>/kustomization.yaml with kustomize and the lok8s
+plugins, and write the result to clusters/&lt;domain>/artifacts.yaml.
+
+After each successful render, lo build also writes the build stamp
+clusters/&lt;domain>/artifacts.yaml.stamp (mode 0600). The stamp records the
+domain, the SHA-256 of the artifact, the lo version, one keyed digest of
+the secret store (none with --no-secrets; the key is
+clusters/&lt;domain>/.artifacts.stamp.key), the folder of the project in its
+checkout, and the commit and the uncommitted changes of each repository
+that the render can read. lo reads each repository as a whole: each
+untracked file that git does not exclude (.gitignore, .git/info/exclude,
+core.excludesFile) counts, so exclude the work folders of the checkout. lo
+deploy refuses an artifact whose stamp does not agree with the checkout.
+--keys-only writes no file and no stamp.
+
+When lo cannot read the state of the checkout (also when a symbolic link
+leads to a directory outside the checkout), when lo cannot read or make
+the stamp key, when the checkout or the secret store changes while lo
+build runs, or when lo cannot write the stamp, lo build removes the old
+stamp, writes no new one and prints a [warn] line. The build goes on. lo build also prints a [warn] line when
+git does not ignore the stamp or the stamp key, and names each of them.
+Add these lines to .gitignore:
+
+    **/clusters/*/artifacts.yaml.stamp
+    **/clusters/*/artifacts.yaml.stamp.*
+    **/clusters/*/.artifacts.stamp.key
+    **/clusters/*/.artifacts.stamp.key.*
+
 ```
 lo build [flags]
 ```
@@ -748,6 +778,50 @@ lo completion zsh [flags]
 ## lo deploy
 
 Deploy platform
+
+### Synopsis
+
+Apply clusters/&lt;domain>/artifacts.yaml to the cluster, server-side. With
+the flag -l key=value, lo deploy applies only the objects with that label.
+
+Before it applies anything, lo deploy compares the build stamp
+clusters/&lt;domain>/artifacts.yaml.stamp, which lo build writes, with the
+artifact, the lo version, the secret store and the checkout. It refuses
+the artifact on the first difference, in this order:
+  - the artifact has no stamp,
+  - the stamp is not a regular file (a link, a folder, a named pipe),
+  - the stamp does not parse,
+  - the stamp is for another domain,
+  - the artifact changed after lo build wrote it,
+  - another lo version built it (a leading v does not count),
+  - the secret store changed or the stamp key is gone (only when the
+    stamp records a store),
+  - lo cannot read the state of the checkout,
+  - the project is in no git checkout, and lo build made the artifact in
+    a git checkout,
+  - the project is in another folder of its checkout,
+  - the checkout is at another commit,
+  - the uncommitted changes are not the ones that lo build saw,
+  - a submodule or another repository that the render reads changed, is
+    new or is gone.
+
+On a refusal, lo deploy prints one line, applies nothing and exits with
+code 1. Run lo build --domain &lt;domain> again, then lo deploy. Remove a
+stamp that is not a regular file first: lo build does not write over it.
+
+    [error] refusing to apply <domain>: <the difference>
+
+When the project is in no git checkout, lo deploy checks the domain, the
+artifact, the lo version and the secret store. When lo build made the
+artifact in a git checkout (for example before a copy of the checkout
+without its .git), lo deploy cannot compare the sources, so it refuses the
+artifact: deploy from the checkout that built it, or run lo build again.
+When lo build also ran in no git checkout, lo deploy prints this line in
+place of the compare of the sources, and applies the artifact:
+
+    [warn] lo deploy: <domain> is not in a git checkout, so lo cannot tell which source built <artifact>.
+
+An artifact without a stamp is always refused.
 
 ```
 lo deploy [flags]

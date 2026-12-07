@@ -1025,6 +1025,8 @@ YAML
     source "'"${_PROJECT_ROOT}"'/.lok8s/utils/targets.sh"
     source "'"${_PROJECT_ROOT}"'/.lok8s/utils/template.sh"
     source "'"${_PROJECT_ROOT}"'/.lok8s/utils/keysonly.sh"
+    source "'"${_PROJECT_ROOT}"'/.lok8s/utils/submodules.sh"
+    source "'"${_PROJECT_ROOT}"'/.lok8s/utils/stamp.sh"
     source "'"${_PROJECT_ROOT}"'/.lok8s/libs/build"
     export PATH_BASE="'"${BATS_TEST_TMPDIR}"'"
     export PATH_CLUSTERS="'"${BATS_TEST_TMPDIR}"'/clusters"
@@ -1056,6 +1058,8 @@ YAML
     source "'"${_PROJECT_ROOT}"'/.lok8s/utils/targets.sh"
     source "'"${_PROJECT_ROOT}"'/.lok8s/utils/template.sh"
     source "'"${_PROJECT_ROOT}"'/.lok8s/utils/keysonly.sh"
+    source "'"${_PROJECT_ROOT}"'/.lok8s/utils/submodules.sh"
+    source "'"${_PROJECT_ROOT}"'/.lok8s/utils/stamp.sh"
     source "'"${_PROJECT_ROOT}"'/.lok8s/libs/build"
     export PATH_BASE="'"${BATS_TEST_TMPDIR}"'"
     export PATH_CLUSTERS="'"${BATS_TEST_TMPDIR}"'/clusters"
@@ -1130,4 +1134,35 @@ YAML
   build::artifacts "test.lok8s.dev"
   run cat "${domain_dir}/artifacts.yaml"
   assert_output --partial "changed-cm"
+}
+
+# --- the build stamp (utils/stamp.sh) ---
+
+# Each successful build writes the stamp next to the artifact (mode 0600),
+# also when the artifact did not change; a failed build changes neither of
+# them (each byte of both stays). The rows of the stamp and of its check are in stamp_test.bats. Go:
+# TestArtifactsWritesABuildStamp, TestArtifactsWritesTheStampOfAnUnchangedArtifact
+# and TestArtifactsKeepsTheStampOfAFailedBuild.
+@test "build::artifacts writes the build stamp of each successful build, and a failed build keeps it" {
+  local d="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev" before
+  kustomize() { printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n'; }
+  export -f kustomize
+  build::artifacts "test.lok8s.dev"
+  [ -f "${d}/artifacts.yaml.stamp" ]
+  [ "$(stat -c %a "${d}/artifacts.yaml.stamp")" = 600 ]
+  [ "$(sed -n 3p "${d}/artifacts.yaml.stamp")" = "domain test.lok8s.dev" ]
+  [ "$(sed -n 4p "${d}/artifacts.yaml.stamp")" = "artifact sha256:$(sha256sum < "${d}/artifacts.yaml" | cut -d' ' -f1) 1" ]
+  rm -f -- "${d}/artifacts.yaml.stamp"
+  build::artifacts "test.lok8s.dev"
+  [ -f "${d}/artifacts.yaml.stamp" ]
+  # Copies, so that cmp compares each byte (a $(...) drops the last line
+  # ends).
+  cp -p -- "${d}/artifacts.yaml" "${BATS_TEST_TMPDIR}/artifact.before"
+  cp -p -- "${d}/artifacts.yaml.stamp" "${BATS_TEST_TMPDIR}/stamp.before"
+  kustomize() { echo boom >&2; return 1; }
+  export -f kustomize
+  run build::artifacts "test.lok8s.dev"
+  assert_failure
+  cmp -- "${BATS_TEST_TMPDIR}/artifact.before" "${d}/artifacts.yaml"
+  cmp -- "${BATS_TEST_TMPDIR}/stamp.before" "${d}/artifacts.yaml.stamp"
 }

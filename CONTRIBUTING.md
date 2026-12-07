@@ -75,7 +75,7 @@ CI (`.github/workflows/ci.yml`) runs:
 | `shellcheck` | `hack/lint-shell.sh` — shellcheck (`.shellcheckrc`) + argsh-lint over `.lok8s/` (including `.archive/legacy/`, on purpose), `operator/hooks/`, `docs/.vitepress/`, `hack/`, `install/` |
 | `yamllint` | `.lok8s/`, `operator/`, `.github/` |
 | `unit-tests` | bats `tests/unit/` + the CRD drift gate (`lo crds check`) |
-| `go-tests` | `go build`, `go vet`, `go test ./...`, golangci-lint, then all ten `hack/parity-*.sh` |
+| `go-tests` | `go build`, `go vet`, `go test ./...`, golangci-lint, then all eleven `hack/parity-*.sh` |
 | `operator-tests` | `make build` + bats `tests/operator/` (the hook shims exec the binary) |
 | `e2e-lo-up` | a real `lo up --ci` on the `single-local-build` fixture (kind + registries + Cilium + `tilt ci`) |
 | `loup-bundle` | `docs/public/lo-up` is a byte-exact rebuild of the legacy installer |

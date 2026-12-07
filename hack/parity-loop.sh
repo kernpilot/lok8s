@@ -688,6 +688,9 @@ for dp_case in clean plus marker no-yaml; do
       printf 'kind: ConfigMap\nmetadata: [a\n' > "${PROJ}/clusters/lok8s.dev/artifacts.yaml"
       dp_want='does not parse as YAML, so it cannot be checked for a keys-only Secret (secrets.lok8s.dev/keys-only)' ;;
   esac
+  # lo deploy refuses an artifact without a build stamp: each case gets
+  # one, so that it reaches the check that it is about.
+  parity::stamp "${PROJ}" lok8s.dev
   for dp_route in full filtered; do
     dp_label="lo deploy (${dp_route}) refuses an artifact (${dp_case})"
     [[ -n "${dp_want}" ]] || dp_label="lo deploy (${dp_route}) applies the checked copy (${dp_case})"
@@ -749,6 +752,7 @@ done
 # of a clean artifact: two manifests.
 printf 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: widgets.test.lok8s.dev\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: platform\n  labels: {lok8s.dev/type: platform}\n' \
   > "${PROJ}/clusters/lok8s.dev/artifacts.yaml"
+parity::stamp "${PROJ}" lok8s.dev
 for dp_show in unset 1; do
   dp_label="lo deploy prints the kubectl output only with LO_SHOW_SENSITIVE_OUTPUT=1 (opt-in ${dp_show})"
   rm -f "${PARITY_KUBECTL_LOG}"

@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/build"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/deploy"
@@ -29,6 +30,51 @@ type deployer interface {
 	ApplyFiltered(ctx context.Context, domain, labelKey, labelValue string) error
 }
 
+// deployLong is the help of lo deploy: the check of the build stamp
+// (build.CheckStamp), its one-line refusal, and the check outside a git
+// checkout.
+const deployLong = `Apply clusters/<domain>/artifacts.yaml to the cluster, server-side. With
+the flag -l key=value, lo deploy applies only the objects with that label.
+
+Before it applies anything, lo deploy compares the build stamp
+clusters/<domain>/artifacts.yaml.stamp, which lo build writes, with the
+artifact, the lo version, the secret store and the checkout. It refuses
+the artifact on the first difference, in this order:
+  - the artifact has no stamp,
+  - the stamp is not a regular file (a link, a folder, a named pipe),
+  - the stamp does not parse,
+  - the stamp is for another domain,
+  - the artifact changed after lo build wrote it,
+  - another lo version built it (a leading v does not count),
+  - the secret store changed or the stamp key is gone (only when the
+    stamp records a store),
+  - lo cannot read the state of the checkout,
+  - the project is in no git checkout, and lo build made the artifact in
+    a git checkout,
+  - the project is in another folder of its checkout,
+  - the checkout is at another commit,
+  - the uncommitted changes are not the ones that lo build saw,
+  - a submodule or another repository that the render reads changed, is
+    new or is gone.
+
+On a refusal, lo deploy prints one line, applies nothing and exits with
+code 1. Run lo build --domain <domain> again, then lo deploy. Remove a
+stamp that is not a regular file first: lo build does not write over it.
+
+    [error] refusing to apply <domain>: <the difference>
+
+When the project is in no git checkout, lo deploy checks the domain, the
+artifact, the lo version and the secret store. When lo build made the
+artifact in a git checkout (for example before a copy of the checkout
+without its .git), lo deploy cannot compare the sources, so it refuses the
+artifact: deploy from the checkout that built it, or run lo build again.
+When lo build also ran in no git checkout, lo deploy prints this line in
+place of the compare of the sources, and applies the artifact:
+
+    [warn] lo deploy: <domain> is not in a git checkout, so lo cannot tell which source built <artifact>.
+
+An artifact without a stamp is always refused.`
+
 func newDeployCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	var (
 		label           string
@@ -38,6 +84,7 @@ func newDeployCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 		Use:          "deploy",
 		Aliases:      spec.aliases,
 		Short:        spec.short,
+		Long:         deployLong,
 		GroupID:      spec.group,
 		Annotations:  spec.annotations(),
 		Args:         argshNoArgs,
@@ -66,10 +113,17 @@ func newDeployCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 				return ErrHandled
 			}
 
+			// lo deploy checks the build stamp of the artifact: it refuses an
+			// artifact that the checkout of today did not build
+			// (build.CheckStamp).
+			runner := execx.NewRunner(paths)
 			dep := &deploy.Deployer{
-				Paths:   paths,
-				Applier: kapply.NewApplier(execx.NewRunner(paths), cmd.OutOrStdout(), stderr),
-				Stderr:  stderr,
+				Paths:        paths,
+				Applier:      kapply.NewApplier(runner, cmd.OutOrStdout(), stderr),
+				Stderr:       stderr,
+				RequireStamp: true,
+				Runner:       runner,
+				LoVersion:    assets.Version(),
 			}
 			return runDeploy(cmd.Context(), dep, stderr, d, label)
 		},

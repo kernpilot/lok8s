@@ -119,8 +119,8 @@ data:
 EOF
 
 # ── state preparation ────────────────────────────────────────────────────────
-domain_reset() { # <domain> — wipe generated outputs
-  rm -rf "${PROJ}/clusters/${1}/artifacts.yaml" "${PROJ}/clusters/${1}/artifacts" \
+domain_reset() { # <domain> — wipe generated outputs (the build stamp too)
+  rm -rf "${PROJ}/clusters/${1}/artifacts.yaml" "${PROJ}/clusters/${1}/artifacts.yaml.stamp" "${PROJ}/clusters/${1}/artifacts" \
          "${PROJ}/clusters/${1}"/tmp.* "${PROJ}/clusters/${1}"/.artifacts-stage.* \
          "${PROJ}/clusters/${1}"/.artifacts-tmp.*
 }
@@ -192,6 +192,14 @@ capture_state() { # <impl> — snapshot generated outputs for cross-impl compare
           *) cp "${f}" "${sdir}/${d}.files/" ;;
         esac
       done
+    fi
+  done
+  # The build stamp of each domain, without the time of the build (the
+  # built line): both implementations write the same stamp for the same
+  # build, or none.
+  for d in split.dev single.dev; do
+    if [[ -f "${PROJ}/clusters/${d}/artifacts.yaml.stamp" ]]; then
+      grep -v '^built ' "${PROJ}/clusters/${d}/artifacts.yaml.stamp" > "${sdir}/${d}.stamp" || true
     fi
   done
 }
