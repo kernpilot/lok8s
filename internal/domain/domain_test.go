@@ -228,7 +228,9 @@ type specKindCase struct{ name, src, want string }
 const specKindMalformed = "malformed"
 
 // checkSpecKinds runs SpecDriver on the spec text of each row, with no
-// fallback and with the fallback lo.
+// fallback and with the fallback lo. A malformed row wants a refusal of the
+// kind, not of the layout: ErrSpecLayout wraps ErrMalformedDriver, so a row
+// that the layout check refuses would pass without the second check.
 func checkSpecKinds(t *testing.T, cases []specKindCase) {
 	t.Helper()
 	for _, c := range cases {
@@ -240,8 +242,8 @@ func checkSpecKinds(t *testing.T, cases []specKindCase) {
 				got, err := SpecDriver(spec, fallback)
 				switch c.want {
 				case specKindMalformed:
-					if !errors.Is(err, ErrMalformedDriver) || got != "" {
-						t.Errorf("fallback %q: got %q, %v; want ErrMalformedDriver", fallback, got, err)
+					if !errors.Is(err, ErrMalformedDriver) || errors.Is(err, ErrSpecLayout) || got != "" {
+						t.Errorf("fallback %q: got %q, %v; want ErrMalformedDriver, not ErrSpecLayout", fallback, got, err)
 					}
 				case "":
 					want, wantErr := fallback, error(nil)
