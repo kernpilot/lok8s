@@ -88,11 +88,16 @@ func UnreadableDir(err error, fallback string) string {
 	return fallback
 }
 
-// IsMergeKey: a key whose text is "<<" (a merge key, or the quoted text) or
-// whose tag is !!merge, an alias key counting with the key that it names
-// (bash: DOMAIN_YQ_IS_MERGE). The rule of both cluster_name reads, this
-// scan (mergeOnPath) and the recover guard's own read of the provider config
-// (configClusterName), and of the kind read (specKind).
+// IsMergeKey: a key whose text is "<<" (a merge key, or the quoted text), a
+// key whose tag is !!merge, or an alias key (bash: DOMAIN_YQ_IS_MERGE). An
+// alias key counts whatever it names (fail closed). yq matches an alias key
+// by its own name (*m is the key m), and yaml.v3 by the text that it names,
+// so the key that yq and the provider read can differ from the key that lo
+// reads. yq also skips an earlier key of that name and its value in `...`
+// and in a path read, so the bash rule cannot find an anchor on that value.
+// Four reads use the rule: this scan (mergeOnPath), the recover guard's own
+// read of the provider config (configClusterName), the kind read (specKind)
+// and the name read of lo bootstrap (bootstrap.specMetadataName).
 func IsMergeKey(k *yaml.Node) bool {
 	return k != nil && (k.Kind == yaml.AliasNode || k.Value == "<<" || k.ShortTag() == "!!merge")
 }

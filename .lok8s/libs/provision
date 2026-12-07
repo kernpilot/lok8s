@@ -181,11 +181,13 @@ provision::confirm_infra() {
 # list the last mapping on a path read (.cluster_name) but the first one on
 # the JSON read of the provider (template::descriptor_json);
 # --yaml-fix-merge-anchor-to-spec changes both, and yq says that this will
-# become its default. The Go twin does not merge at all. The path is the top
-# of each file, and the top, spec, spec.provider and spec.provider.config of
-# the spec; the rule is DOMAIN_YQ_IS_MERGE (utils/domain.sh), the one of
-# recover::_config_name and domain::spec_driver too. Only the first
-# document counts, as in the Go twin, for the merge keys and the names.
+# become its default. The Go twin does not merge at all. yq and the Go twin
+# read an alias key in different ways, so it counts as a merge key. The
+# path is the top of each file, and the top, spec, spec.provider and
+# spec.provider.config of the spec; the rule is DOMAIN_YQ_IS_MERGE
+# (utils/domain.sh), the one of recover::_config_name, domain::spec_driver
+# and bootstrap::dispatch too. Only the first document counts, as in the Go
+# twin, for the merge keys and the names.
 #
 # A provider file goes to yq on stdin, so yq parses it as YAML (JSON is
 # YAML too) whatever its extension, as the provider and the Go twin read it:
@@ -213,7 +215,7 @@ provision::_cluster_name_users() {
     terms+="${terms:+, }(${p} | select(kind == \"map\") | keys[]), (${p} | select(kind == \"alias\") | ${DOMAIN_YQ_DEREF} | select(kind == \"map\") | keys[])"
   done
   local -r merge_spec="select(document_index == 0) | . as \$doc | [${terms}] | map(${DOMAIN_YQ_IS_MERGE}) | length"
-  local -r merge_file="select(document_index == 0) | . as \$doc | [select(kind == \"map\") | keys[]] | map(${DOMAIN_YQ_IS_MERGE}) | length"
+  local -r merge_file="select(document_index == 0) | [select(kind == \"map\") | keys[]] | map(${DOMAIN_YQ_IS_MERGE}) | length"
   for entry in "${PATH_CLUSTERS}"/*; do
     other="${entry##*/}"
     [[ "${other}" != "${self}" && "${other}" != .* ]] || continue

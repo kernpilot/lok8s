@@ -124,12 +124,15 @@ var kindTextRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 // the rules of the bash twin (domain::spec_driver):
 //   - no kind (""): a file that cannot be read or does not parse, no
 //     document, a document that is not a mapping, no kind key, or a kind
-//     with the tag !!null (`kind:`, `kind: ~`) or the empty text;
-//   - ErrMalformedDriver: a merge key in the top mapping (IsMergeKey), an
-//     alias as a key whose name or whose key is kind, more than one kind key
-//     (isKindKey), a kind that is not a scalar, a kind with another tag than
-//     !!str or !!null (a bool, a number, a custom tag, the tag !), or a
-//     text that is not a bare name (kindTextRe).
+//     with the tag !!null (`kind:`, `kind: ~`) or the empty text. A list or
+//     a mapping with the tag !!null is no kind too: yq reads it as a null;
+//   - ErrMalformedDriver: a merge key in the top mapping (IsMergeKey), and
+//     so an alias as a key there, whatever it names; an alias as a key whose
+//     name or whose key is kind (a check of its own too, so the kind read
+//     refuses such a key also when IsMergeKey changes); more than one kind
+//     key (isKindKey); a kind that is not a scalar; a kind with another tag
+//     than !!str or !!null (a bool, a number, a custom tag, the tag !); or
+//     a text that is not a bare name (kindTextRe).
 //
 // An alias as the kind counts with the node that it names. These shapes are
 // malformed because yq and yaml.v3 can read them as two different kinds, or
@@ -180,7 +183,16 @@ func specKind(specPath string) (string, error) {
 		return "", ErrMalformedDriver
 	}
 	v := yqsem.Deref(value)
-	if v == nil || v.Kind != yaml.ScalarNode {
+	if v == nil {
+		return "", ErrMalformedDriver
+	}
+	if v.Kind != yaml.ScalarNode {
+		// yq reads a list or a mapping with the tag !!null as a null, so it
+		// is no kind (bash: the case '!!null' of domain::spec_driver). Only
+		// an explicit tag gives a list or a mapping the short tag !!null.
+		if v.ShortTag() == "!!null" {
+			return "", nil
+		}
 		return "", ErrMalformedDriver
 	}
 	if yqsem.HasNonSpecificTag(raw, docs[0], v) {

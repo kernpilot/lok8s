@@ -152,6 +152,14 @@ func TestSpecDriverKindShapes(t *testing.T) {
 		// key by its own name, yaml.v3 by the key that it names.
 		{"an alias key that names the key kind", "a: &k kind\n*k : Lo\n", malformed},
 		{"an alias key with the name kind", "a: &kind x\n*kind : Lo\n", malformed},
+		// An alias as a key counts as a merge key (IsMergeKey), whatever it
+		// names, as in the cluster_name reads: the decode read such a key as
+		// the text that it names, and the kind read gave Lo. An alias key
+		// below the top mapping does not count. Bash twin: "reports each
+		// alias key in the top mapping as rc 2".
+		{"an alias key that names another text", "a: &m other\n*m : x\nkind: Lo\n", malformed},
+		{"an alias key after the kind", "kind: Lo\na: &m b\n*m : c\n", malformed},
+		{"an alias key below the top mapping", "kind: Lo\nx: {a: &m b, *m : c}\n", "lo"},
 		// A text that is not a bare name before the lowercase: the Kelvin
 		// sign lowercases to k (strings.ToLower), and the shape guard read
 		// kubeone. Pin rows: a NUL and a text over two lines (the shape
@@ -177,6 +185,14 @@ func TestSpecDriverKindShapes(t *testing.T) {
 		{"the tag !!null", "kind: !!null lo\n", ""},
 		{"an empty !!str", "kind: !!str\nmetadata: {name: x}\n", ""},
 		{"an empty kind before a key with the tag !", "kind:\n! x: y\n", ""},
+		// A list or a mapping with the tag !!null is no kind: yq reads it as
+		// a null. specKind refused it as a kind that is not a scalar. Bash
+		// twin: "reads a list or a mapping with the tag !!null as no kind".
+		{"a list with the tag !!null", "kind: !!null [a]\n", ""},
+		{"a mapping with the tag !!null", "kind: !!null {a: b}\n", ""},
+		{"a block list with the tag !!null", "kind: !!null\n  - a\n", ""},
+		{"a block mapping with the tag !!null", "kind: !!null\n  a: b\n", ""},
+		{"an alias to a list with the tag !!null", "x: &a !!null [a]\nkind: *a\n", ""},
 		// Shapes that read as the kind. Pin rows.
 		{"a quoted key", "\"kind\": KubeOne\n", "kubeone"},
 		{"a single-quoted key", "'kind': KubeOne\n", "kubeone"},

@@ -61,21 +61,28 @@ domain::resolve() {
 }
 
 # The merge-key rule in yq (Go twin: domain.IsMergeKey): a key whose text is
-# "<<", quoted or not, whatever its tag, or whose tag is !!merge (yq merges
-# such a key too). The text compare uses tostring: yq's == is false for a
-# node with the tag !!null, also for `!!null "<<"`, and IsMergeKey reads the
-# text of that key as "<<". An alias counts with the node that it names
-# (DOMAIN_YQ_DEREF), as a node of a path (the mapping) and as a key (the
-# key). That node is the last anchor of
-# that name before the alias, as yaml.v3 (the Go twin) resolves it. `...`
-# visits the map keys too, so an anchor on a key counts; `..` skips the keys.
-# yq's keys does not follow an alias, and explode(.) would apply the merge
-# keys that the scans count. Both expressions read $doc, the document: bind
-# it first (. as $doc). domain::spec_driver, provision::_cluster_name_users
-# and recover::_config_name use them.
+# "<<", quoted or not, whatever its tag, a key whose tag is !!merge (yq
+# merges such a key too), or an alias as a key. The text compare uses
+# tostring: yq's == is false for a node with the tag !!null, also for
+# `!!null "<<"`, and IsMergeKey reads the text of that key as "<<". An alias
+# key counts whatever it names (fail closed): yq matches it by its own name
+# (*m is the key m), and the Go twin by the text that it names. yq also
+# skips an earlier key of that name and its value in `...` and in a path
+# read, so DOMAIN_YQ_DEREF cannot find an anchor on that value. Four reads
+# use the rule: the kind (domain::spec_driver), the cluster_name of the
+# other domains (provision::_cluster_name_users), the cluster_name of the
+# recover (recover::_config_name) and the metadata.name of lo bootstrap
+# (bootstrap::dispatch).
+#
+# DOMAIN_YQ_DEREF gives the node that an alias names, as a node of a path
+# (a mapping) or as a value. That node is the last anchor of that name
+# before the alias, as yaml.v3 (the Go twin) resolves it. `...` visits the
+# map keys too, so an anchor on a key counts; `..` skips the keys. yq's keys
+# does not follow an alias, and explode(.) would apply the merge keys that
+# the scans count. It reads $doc, the document: bind it first (. as $doc).
 # shellcheck disable=SC2016 # $doc, $a, $l and $c are yq variables, not shell ones
 DOMAIN_YQ_DEREF='alias as $a | line as $l | column as $c | [$doc | ... | select(anchor == $a and (line < $l or (line == $l and column < $c)))] | select(length > 0) | .[-1]'
-DOMAIN_YQ_IS_MERGE="(if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end) | select(((tostring) == \"<<\") or (tag == \"!!merge\"))"
+DOMAIN_YQ_IS_MERGE='select((kind == "alias") or ((tostring) == "<<") or (tag == "!!merge"))'
 
 # The kind key in yq (Go twin: isKindKey in internal/domain): a scalar key
 # with the text kind that is not a null. An alias as a key is never the kind
@@ -102,16 +109,18 @@ DOMAIN_YQ_KIND_KEY='((kind == "scalar") and (tag != "!!null") and (. == "kind"))
 # Echoes the lowercased kind and returns 0. Otherwise:
 #   rc 1: nothing to read: no file, a file that yq cannot read or parse, a
 #         document that is not a mapping, no kind key, or a kind that is
-#         null or empty (`kind:`, `kind: ~`, `kind: ""`). With a fallback
-#         given, the fallback is echoed and the rc is 0. A file that does not
-#         parse is no kind as in the Go twin (SpecDriver gives the fallback
-#         or ErrNoDriver). A known difference: yq and yaml.v3 do not refuse
-#         the same files. yq refuses a comment with no blank after a quoted
-#         value (`kind: "Lo"#c`), and yaml.v3 refuses a dot in an anchor
-#         name (`kind: &a.b Lo`). Such a file is no kind in one
-#         implementation and the kind in the other, never another kind. With
-#         a fallback, the two can thus give two drivers: a caller that must
-#         not act on the fallback runs domain::spec_parses first.
+#         null or empty (`kind:`, `kind: ~`, `kind: ""`). A kind with the
+#         tag !!null is a null also when it is a list or a mapping: yq
+#         reads `!!null [a]` as a null, and the Go twin reads it so too.
+#         With a fallback given, the fallback is echoed and the rc is 0. A
+#         file that does not parse is no kind as in the Go twin (SpecDriver
+#         gives the fallback or ErrNoDriver). A known difference: yq and
+#         yaml.v3 do not refuse the same files. yq refuses a comment with no
+#         blank after a quoted value (`kind: "Lo"#c`), and yaml.v3 refuses a
+#         dot in an anchor name (`kind: &a.b Lo`). Such a file is no kind in
+#         one implementation and the kind in the other, never another kind.
+#         With a fallback, the two can thus give two drivers: a caller that
+#         must not act on the fallback runs domain::spec_parses first.
 #   rc 2: the kind is present but is not a bare driver name. NEVER defaulted:
 #         the value reaches a path we source, and quietly replacing a crafted
 #         one with "lo" would hide the crafting. The text must be a bare name
@@ -120,11 +129,13 @@ DOMAIN_YQ_KIND_KEY='((kind == "scalar") and (tag != "!!null") and (. == "kind"))
 #         k in a UTF-8 locale only. These shapes are rc 2 too, because yq
 #         and yaml.v3 can read them as two different kinds, or a kind that
 #         is not text as text:
-#           - a merge key in the top mapping (DOMAIN_YQ_IS_MERGE);
-#           - an alias as a key, when its name or the key that it names is
-#             kind;
+#           - a merge key in the top mapping (DOMAIN_YQ_IS_MERGE), and so
+#             an alias as a key there, whatever it names;
+#           - an alias as a key whose name, or the key that it names, is
+#             kind: a check of its own too, so the kind read refuses such a
+#             key also when the merge-key rule changes;
 #           - more than one kind key (DOMAIN_YQ_KIND_KEY);
-#           - a kind that is a mapping or a list;
+#           - a kind that is a mapping or a list, without the tag !!null;
 #           - a kind with another tag than !!str or !!null: a bool, a
 #             number, a custom tag, or the tag ! (yaml.v3 reads `! lo` as a
 #             string, yq keeps the tag !).
@@ -235,12 +246,15 @@ domain::spec_driver() {
           ;;
         *) return 3 ;;
       esac
-      # The answer, for an output of the right shape.
-      [[ "${node}" == scalar ]] || return 2
+      # The answer, for an output of the right shape. A value with the tag
+      # !!null is no kind, whatever its node kind: the Go twin reads a list
+      # or a mapping with that tag so, and yq prints such a value as a
+      # scalar. For each other tag, a list or a mapping is rc 2: its text
+      # line is "-" (the shape check above).
       case "${tag}" in
         '!!null') ;;
         '!!str')
-          # "-": the text is not a bare name.
+          # "-": the text is not a bare name, or the value is not a scalar.
           [[ "${text}" != - ]] || return 2
           kind="${text#=}"
           ;;

@@ -288,9 +288,9 @@ _driver_cases() {
 }
 
 # yq's path .kind follows a merge key. The rule is DOMAIN_YQ_IS_MERGE: a
-# quoted "<<", the tag !!merge and an alias key that names "<<" count too. A
-# key with the text "<<" and the tag !!null counts too: IsMergeKey reads its
-# text, and yq's == is false for it.
+# quoted "<<", the tag !!merge and an alias key count too. A key with the
+# text "<<" and the tag !!null counts too: IsMergeKey reads its text, and
+# yq's == is false for it.
 @test "domain::spec_driver reports a merge key in the top mapping as rc 2" {
   _driver_cases malformed '<<: {kind: Lo}\n' 'base: &b {kind: Lo}\n<<: *b\n' '"<<": x\nkind: Lo\n' \
     'kind: Lo\n!!merge extra: {a: b}\n' 'a: &m "<<"\n*m : x\nkind: Lo\n' \
@@ -298,9 +298,47 @@ _driver_cases() {
 }
 
 # yq's path .kind matches an alias key by its own name, yaml.v3 by the key
-# that it names.
+# that it names. DOMAIN_YQ_IS_MERGE counts such a key, and the kind read
+# has a check of its own for it too.
 @test "domain::spec_driver reports an alias key that names kind as rc 2" {
   _driver_cases malformed 'a: &k kind\n*k : Lo\n' 'a: &kind x\n*kind : Lo\n'
+}
+
+# An alias key in the top mapping is rc 2 whatever it names: it counts as a
+# merge key (DOMAIN_YQ_IS_MERGE), the rule of the cluster_name reads and of
+# the name read of lo bootstrap too. yq matches an alias key by its own name,
+# yaml.v3 by the text that it names. Before the alias rule, the kind read
+# gave lo for the first two rows. An alias key below the top mapping does
+# not count. Go twin: the rows of the alias keys in TestSpecDriverKindShapes
+# (internal/domain).
+@test "domain::spec_driver reports each alias key in the top mapping as rc 2" {
+  _driver_cases malformed 'a: &m other\n*m : x\nkind: Lo\n' 'kind: Lo\na: &m b\n*m : c\n'
+  _driver_cases lo 'kind: Lo\nx: {a: &m b, *m : c}\n'
+}
+
+# A value with the tag !!null is no kind, whatever its node kind: yq reads a
+# list or a mapping with that tag as a null, and the Go twin reads it so too
+# (before, it refused it as a kind that is not a scalar). yq prints no list
+# or mapping with the tag !!null: the stub (_kind_read_stub_reply in
+# test_helper.bash) stands in for such an output in the last rows. Go twin:
+# the rows of the tag !!null in TestSpecDriverKindShapes (internal/domain).
+@test "domain::spec_driver reads a list or a mapping with the tag !!null as no kind" {
+  _driver_cases none 'kind: !!null [a]\n' 'kind: !!null {a: b}\n' 'kind: !!null\n  - a\n' \
+    'kind: !!null\n  a: b\n' 'x: &a !!null [a]\nkind: *a\n'
+  local reply fb
+  printf 'kind: KubeOne\n' > "${SPEC}"
+  for reply in $'0\n0\n1\nseq\n!!null\n-' $'0\n0\n1\nmap\n!!null\n-'; do
+    for fb in "" lo; do
+      _kind_read_stub_reply "${reply}"
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      unset -f yq
+      if [[ -z "${fb}" ]]; then
+        [[ "${status}" == 1 && -z "${output}" ]]
+      else
+        [[ "${status}" == 0 && "${output}" == lo ]]
+      fi || { echo "reply '${reply//$'\n'/|}' (fallback '${fb}'): rc ${status}, output '${output}', want no kind"; return 1; }
+    done
+  done
 }
 
 # The text must be a bare name before the lowercase: bash cannot hold the

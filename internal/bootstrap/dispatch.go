@@ -69,10 +69,10 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string) error {
 	}
 	clusterName := specMetadataName(doc)
 	if clusterName == "" || clusterName == "null" {
-		// A merge key on the path of the name gives no name too: the line
-		// names the merge key, because the spec can hold a name.
+		// A merge key or an alias key on the path of the name gives no name
+		// too: the line names that key, because the spec can hold a name.
 		if at := nameMergeKey(doc); at != "" {
-			return e.errorf("bootstrap: cluster spec has a merge key (<<) %s, so lo does not read metadata.name (%s). Remove the merge key.", at, clusterYAML)
+			return e.errorf("bootstrap: cluster spec has a merge key (<<) or an alias key %s, so lo does not read metadata.name (%s). Remove the merge key or the alias key.", at, clusterYAML)
 		}
 		return e.errorf("bootstrap: cluster spec has no metadata.name (%s)", clusterYAML)
 	}
@@ -152,10 +152,11 @@ func (d *Dispatcher) driverFactory(kind string) (driver.Factory, bool) {
 // specMetadataName reads metadata.name of the spec document doc (bash: the
 // name read of bootstrap::dispatch). It gives the text of a scalar name that
 // is not a null, under a mapping metadata in the top mapping, when neither
-// mapping has a merge key (domain.IsMergeKey: yq follows a merge key,
-// yaml.v3 does not). It gives "" in all other cases, and Dispatch refuses
-// "" and the name null. An alias as metadata or as the name counts with the
-// node that it names.
+// mapping has a merge key or an alias key (domain.IsMergeKey: yq follows a
+// merge key, yaml.v3 does not, and yq matches an alias key by its own name,
+// yaml.v3 by the text that it names). It gives "" in all other cases, and
+// Dispatch refuses "" and the name null. An alias as metadata or as the
+// name counts with the node that it names.
 func specMetadataName(doc *yaml.Node) string {
 	meta := yqsem.Deref(pathValue(mapWithoutMerge(yqsem.Deref(doc)), "metadata"))
 	n := yqsem.Deref(pathValue(mapWithoutMerge(meta), "name"))
@@ -165,12 +166,12 @@ func specMetadataName(doc *yaml.Node) string {
 	return n.Value
 }
 
-// nameMergeKey gives the place of a merge key (domain.IsMergeKey) that
-// stops the read of the name of the spec document doc (specMetadataName):
-// "at the top of the file" for the top mapping, else "in metadata" for a
-// mapping metadata, else "". bash: the read of bootstrap::dispatch after a
-// read that gave no name. An alias as metadata counts with the node that it
-// names.
+// nameMergeKey gives the place of a merge key or an alias key
+// (domain.IsMergeKey) that stops the read of the name of the spec document
+// doc (specMetadataName): "at the top of the file" for the top mapping, else
+// "in metadata" for a mapping metadata, else "". bash: the read of
+// bootstrap::dispatch after a read that gave no name. An alias as metadata
+// counts with the node that it names.
 func nameMergeKey(doc *yaml.Node) string {
 	top := yqsem.Deref(doc)
 	if top == nil || top.Kind != yaml.MappingNode {
@@ -185,8 +186,8 @@ func nameMergeKey(doc *yaml.Node) string {
 	return ""
 }
 
-// mapWithoutMerge gives n when it is a mapping with no merge key
-// (domain.IsMergeKey), else nil.
+// mapWithoutMerge gives n when it is a mapping with no merge key and no
+// alias key (domain.IsMergeKey), else nil.
 func mapWithoutMerge(n *yaml.Node) *yaml.Node {
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil

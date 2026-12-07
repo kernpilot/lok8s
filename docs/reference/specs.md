@@ -47,9 +47,9 @@ handles provisioning.
 The value of `kind` is a driver name as plain text: ASCII letters and
 digits, a letter first, in any case (`KubeOne` reads as `kubeone`). A spec
 without `kind`, or with an empty or null `kind` (`kind:`, `kind: ~`,
-`kind: ""`), declares no driver. The YAML readers of the two
-implementations of lo can read other shapes in different ways, so lo
-refuses them and never reads them as `Lo`:
+`kind: ""`, also a list or a mapping with the tag `!!null`), declares no
+driver. The YAML readers of the two implementations of lo can read other
+shapes in different ways, so lo refuses them and never reads them as `Lo`:
 
 - a list or a mapping as the value
 - a value with a tag other than a string: `false`, `1`, `!x Lo`, `! Lo`
@@ -57,7 +57,8 @@ refuses them and never reads them as `Lo`:
 - more than one `kind` key
 - a merge key at the top of the file: `<<`, a quoted `"<<"`, or a key with
   the tag `!!merge`
-- an alias as a key, when its name or the key that it names is `kind`
+- an alias as a key at the top of the file (`*name : value`), whatever it
+  names
 
 An alias as the value counts with the value that it names.
 
