@@ -1245,16 +1245,23 @@ _kind_read_fails_case() {
   done
 }
 
-# A yq that fails each read of the kind (the read of domain::spec_driver and
-# the read of the field kind in lint::schema): one error, and no line that
-# says that the field kind is missing.
-@test "lint::all does not report the field kind as missing when the reads of the kind fail" {
+# When the kind read of domain::spec_driver fails, lint::all gives
+# kind-unread to lint::schema, and lint::schema does not read the field kind.
+# The test before this one cannot see that read: the real yq answers it with
+# the kind of the fixture. Here the stub fails the field read too and writes
+# a line to FIELD_KIND_LOG for each call, so a lint::schema that reads the
+# field prints "Missing required field: kind" and leaves a line in the log.
+@test "lint::all does not read the field kind when the read of the kind fails" {
+  FIELD_KIND_LOG="${BATS_TEST_TMPDIR}/field-kind.log"
+  : > "${FIELD_KIND_LOG}"
   yq() {
     local _a
     for _a in "$@"; do
-      if [[ "${_a}" == *"${KIND_READ_TEXT}"* || "${_a}" == '.kind // ""' ]]; then
+      if [[ "${_a}" == '.kind // ""' ]]; then
+        echo field >> "${FIELD_KIND_LOG}"
         return 1
       fi
+      [[ "${_a}" != *"${KIND_READ_TEXT}"* ]] || return 1
     done
     command yq "$@"
   }
@@ -1263,6 +1270,7 @@ _kind_read_fails_case() {
   assert_failure
   refute_output --partial "Missing required field: kind"
   assert_output --partial "[error] 1 validation error(s)"
+  assert_equal "$(cat "${FIELD_KIND_LOG}")" ""
 }
 
 # --- lint tests: the kubectl range of system-upgrade-controller (real yq) ---
