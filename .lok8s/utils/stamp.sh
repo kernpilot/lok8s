@@ -981,7 +981,7 @@ stamp::parse() {
 # Prints the first 12 characters of a commit ("none" stays "none").
 stamp::_short() { printf '%s' "${1:0:12}"; }
 
-# stamp::check <domain> <artifact> <content>
+# stamp::check <domain> <artifact> <content> [<skip-sources>]
 # The check of lo deploy (the Go twin: CheckStamp): compares the build
 # stamp of the artifact <artifact> with <content> (the copy of the artifact
 # that lo deploy applies), the lo version, the secret store and the
@@ -997,7 +997,10 @@ stamp::_short() { printf '%s' "${1:0:12}"; }
 # cannot read a source there. A stamp of a git build refuses then (for
 # example the copy of a checkout without its .git, or a copy of the
 # artifact and its stamp): without a source to compare, the stamp proves
-# nothing. A missing stamp refuses in each case.
+# nothing. A missing stamp refuses in each case. With <skip-sources> 1 (the
+# Go twin: StampCheck.SkipSources), the check stops after the store and
+# passes: it reads no checkout. lo hooks recreate and lo hooks apply use it,
+# because a Tilt hook runs after an edit that no lo build saw yet.
 stamp::check() {
   [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
   local LC_ALL=C _d="${1}" _a="${2}" _path="${2}.stamp" _when _sum _v _again _then _now _why _p _key
@@ -1045,6 +1048,7 @@ stamp::check() {
       return 1
     fi
   fi
+  [[ "${4:-0}" != 1 ]] || return 0
   if ! stamp::identity "${PATH_BASE}" "${_STAMP_STORE}"; then
     error "refusing to apply ${_d}: lo cannot read the state of the checkout ($(stamp::_identity_failure)), so it cannot compare it with the build stamp of ${_a}."
     return 1

@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/build"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/execx"
@@ -26,11 +27,30 @@ func hooksRun(err error) error {
 	return err
 }
 
+// hooksLong is the help of lo hooks: the verbs, and the stamp check of
+// recreate and apply (hooks.Context.selectStamped).
+const hooksLong = `Dev hook actions on the rendered artifact clusters/<domain>/artifacts.yaml,
+for the objects that match --selector k=v,k2=v2. The hooks: entries of the
+Tilt extension run them when a watched file changes.
+
+  recreate  delete the objects, then apply them (immutable Jobs run again)
+  restart   rollout restart the Deployments, StatefulSets and DaemonSets
+  apply     apply the objects again (no delete)
+
+Before recreate and apply delete or apply anything, they check the build
+stamp as lo deploy does, but they do not read the checkout. They refuse
+an artifact without a stamp, an artifact that changed after lo build
+wrote it, the artifact of another lo, and a secret store that changed
+after the build. They do not compare the commit and the uncommitted
+changes, because a hook runs after an edit that lo build did not see yet.
+restart applies nothing and does not check the stamp.`
+
 func newHooksCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:          "hooks",
 		Aliases:      spec.aliases,
 		Short:        spec.short,
+		Long:         hooksLong,
 		Hidden:       spec.hidden,
 		Annotations:  spec.annotations(),
 		SilenceUsage: true,
@@ -83,6 +103,9 @@ func newHooksAction(paths *config.Paths, name, short string, marks commandSpec,
 				Out:    cmd.OutOrStdout(),
 				ErrOut: cmd.ErrOrStderr(),
 				Domain: d,
+				// The stamp check of recreate and apply compares it
+				// with the lo line of the stamp.
+				LoVersion: assets.Version(),
 			}
 			return hooksRun(run(hc, cmd, selector))
 		},

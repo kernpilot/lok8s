@@ -694,6 +694,13 @@ type StampCheck struct {
 	// CheckStamp compares StampVersion(LoVersion) with the lo line.
 	LoVersion string
 	Stderr    io.Writer
+	// SkipSources makes CheckStamp stop after the compare of the store: it
+	// does not read the checkout, so it does not compare the folder of the
+	// project, the sources and the repositories, and it does not check a
+	// project in no git checkout. lo hooks recreate and lo hooks apply set
+	// it: the Tilt hooks run after an edit that no lo build saw yet, and a
+	// compare of the sources would refuse each of them.
+	SkipSources bool
 }
 
 // CheckStamp is the check of lo deploy (bash: stamp::check): it compares
@@ -710,8 +717,9 @@ type StampCheck struct {
 // checkout: lo cannot read a source there. A stamp of a git build refuses
 // then (for example the copy of a checkout without its .git, or a copy of
 // the artifact and its stamp): without a source to compare, the stamp
-// proves nothing. A missing stamp refuses in each case. After a cancel of
-// ctx, it returns ctx.Err() as it is and prints nothing.
+// proves nothing. A missing stamp refuses in each case. With SkipSources,
+// the check stops after the store and passes: it reads no checkout. After
+// a cancel of ctx, it returns ctx.Err() as it is and prints nothing.
 func CheckStamp(ctx context.Context, c StampCheck) error {
 	stderr := c.Stderr
 	if stderr == nil {
@@ -766,6 +774,9 @@ func CheckStamp(ctx context.Context, c StampCheck) error {
 		if storeMAC(store, key) != s.StoreSum {
 			return refuse("the secret store %s changed after lo build made %s. %s", text, a, again)
 		}
+	}
+	if c.SkipSources {
+		return nil
 	}
 	r := c.Runner
 	if r == nil {

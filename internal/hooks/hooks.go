@@ -11,6 +11,10 @@
 //
 // Targeting is by LABEL — the same labels lok8s applies — passed
 // kubectl-style: lo hooks recreate --selector lok8s.dev/type=seed,…
+//
+// recreate and apply apply objects of the artifact, so they check its build
+// stamp first, as lo deploy does, but they do not read the checkout
+// (build.StampCheck.SkipSources): see selectStamped.
 // The selector validation and the label filter are native (the bash built a
 // yq `select(...)` expression; the ACCEPTED grammar and error strings are
 // identical); kubectl and the tilt probes run through the Runner seam.
@@ -56,6 +60,9 @@ type Context struct {
 	Tilt *tilt.Context
 	// Applier runs the kapply::apply port. nil → kapply.NewApplier.
 	Applier *kapply.Applier
+	// LoVersion is the version of the lo that runs (assets.Version()), for
+	// the stamp check of recreate and apply.
+	LoVersion string
 }
 
 func (c *Context) tiltCtx() *tilt.Context {
@@ -164,6 +171,34 @@ func (d doc) matches(pairs []selectorPair) bool {
 // cannot be read or does not parse, is refused. The objects come from
 // the copy that passed the check, not from a second read of the file.
 func (c *Context) selectObjects(domainName, selector string) ([]doc, error) {
+	return c.selectWith(domainName, selector, nil)
+}
+
+// selectStamped is selectObjects for recreate and apply, which apply
+// objects of the artifact (bash: hooks::_select with its stamp argument).
+// Before it selects, it checks the build stamp of the copy that passed the
+// apply guard, with the steps of lo deploy that do not read the checkout:
+// no stamp, a stamp that is not a regular file or does not parse, another
+// domain, an artifact that changed, another lo, a store that changed or a
+// stamp key that is gone. The refusal is the line of lo deploy, and
+// nothing runs after it: no delete, no apply. It does not compare the
+// sources (build.StampCheck.SkipSources): a Tilt hook runs after an edit
+// that the last lo build did not see. A missing artifact selects nothing,
+// as before.
+func (c *Context) selectStamped(ctx context.Context, selector string) ([]doc, error) {
+	return c.selectWith(c.Domain, selector, func(artifact string, raw []byte) error {
+		return build.CheckStamp(ctx, build.StampCheck{
+			Paths: c.Paths, Runner: c.Runner, Domain: c.Domain,
+			Artifact: artifact, Content: raw, LoVersion: c.LoVersion, Stderr: c.ErrOut,
+			SkipSources: true,
+		})
+	})
+}
+
+// selectWith is selectObjects. When check is not nil, it gets the path of
+// the artifact and the copy that passed the apply guard, before the
+// selection; its error stops the selection.
+func (c *Context) selectWith(domainName, selector string, check func(artifact string, raw []byte) error) ([]doc, error) {
 	pairs, err := c.parseSelector(selector)
 	if err != nil {
 		return nil, err
@@ -175,6 +210,11 @@ func (c *Context) selectObjects(domainName, selector string) ([]doc, error) {
 	raw, err := build.ReadCheckedArtifact(c.ErrOut, domainName, artifact)
 	if err != nil {
 		return nil, err
+	}
+	if check != nil {
+		if err := check(artifact, raw); err != nil {
+			return nil, err
+		}
 	}
 	var out []doc
 	for _, d := range parseDocs(raw) {
@@ -336,9 +376,9 @@ func (c *Context) tiltCanRecreate(ctx context.Context, docs []doc, port string) 
 }
 
 // Recreate deletes + applies the selected objects so immutable Jobs re-run
-// (bash: hooks::recreate).
+// (bash: hooks::recreate). It checks the build stamp first (selectStamped).
 func (c *Context) Recreate(ctx context.Context, selector string) error {
-	docs, err := c.selectObjects(c.Domain, selector)
+	docs, err := c.selectStamped(ctx, selector)
 	if err != nil {
 		return err
 	}
@@ -394,8 +434,9 @@ func (c *Context) Recreate(ctx context.Context, selector string) error {
 }
 
 // Apply re-applies the selected objects, no delete (bash: hooks::apply).
+// It checks the build stamp first (selectStamped).
 func (c *Context) Apply(ctx context.Context, selector string) error {
-	docs, err := c.selectObjects(c.Domain, selector)
+	docs, err := c.selectStamped(ctx, selector)
 	if err != nil {
 		return err
 	}
