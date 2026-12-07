@@ -313,7 +313,8 @@ func referencedAssets(paths *config.Paths, stderr io.Writer) ([]string, error) {
 			continue
 		}
 		spec := filepath.Join(paths.Clusters, e.Name(), "cluster.lok8s.yaml")
-		if _, err := os.Stat(spec); err != nil {
+		info, err := os.Stat(spec)
+		if err != nil {
 			// No spec is a domain directory without a cluster. A spec
 			// that lo cannot reach (a directory that lo cannot search, a
 			// link to a missing file) is a spec that lo cannot read.
@@ -322,6 +323,12 @@ func referencedAssets(paths *config.Paths, stderr io.Writer) ([]string, error) {
 			}
 			ui.ErrorTo(stderr, "assets: cannot read cluster spec: %s", spec)
 			bad = true
+			continue
+		}
+		// A directory with the name of the spec is no cluster spec, as in
+		// domain.Driver: the domain is a deploy domain or a domain without
+		// a driver, and it applies no units of its own.
+		if info.IsDir() {
 			continue
 		}
 		if !addReferenced(paths, stderr, e.Name(), spec, set) {

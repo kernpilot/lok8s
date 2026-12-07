@@ -20,6 +20,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/config"
+	"github.com/kernpilot/lok8s/internal/domain"
 	"github.com/kernpilot/lok8s/internal/testutil"
 )
 
@@ -283,6 +284,37 @@ func TestAssetsEjectRefusesSpecThatLoCannotReach(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
 			t.Errorf("a refused eject wrote %s into the project", d)
 		}
+	}
+}
+
+// A directory with the name of the spec is no cluster spec (domain.Driver
+// reads the domain as a deploy domain), so eject skips that domain and
+// takes the units of the other specs only.
+func TestAssetsEjectSkipsASpecThatIsADirectory(t *testing.T) {
+	quietAssets(t)
+	p := synthProject(t)
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "a.dev", "cluster.lok8s.yaml"), "kind: Lo\nspec:\n  bootstrap:\n    - cilium\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml", "x.yaml"), "kind: KubeOne\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "b.dev", "deploy.lok8s.yaml"), "kind: Deploy\n")
+	if drv, err := domain.Driver(p.Clusters, "b.dev"); err != nil || drv != "deploy" {
+		t.Fatalf("domain.Driver(b.dev) = %q, %v; want deploy", drv, err)
+	}
+	stdout, stderr, err := runLo(t, NewRoot(p), "assets", "eject", "--check")
+	if !errors.Is(err, ErrHandled) || strings.Contains(stderr, "[error]") ||
+		!strings.Contains(stderr, "3 asset(s) would be ejected") || strings.Contains(stdout, "kubeone") {
+		t.Errorf("eject --check: err=%v\nstdout=%q\nstderr=%q\nwant the 3 units of a.dev and no error line", err, stdout, stderr)
+	}
+	stdout, stderr, err = runLo(t, NewRoot(p), "assets", "eject")
+	if err != nil || strings.Contains(stderr, "[error]") || !strings.Contains(stdout, "ejected 3 asset(s) into .lok8s") {
+		t.Errorf("eject: err=%v\nstdout=%q\nstderr=%q", err, stdout, stderr)
+	}
+	for _, rel := range []string{"addons/cilium", "drivers/lo/cluster", "libs/inventory/manifests"} {
+		if _, err := os.Stat(filepath.Join(p.Lok8s, filepath.FromSlash(rel), assets.MarkerFile)); err != nil {
+			t.Errorf("%s: not ejected with a marker", rel)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(p.Lok8s, "drivers", "kubeone")); err == nil {
+		t.Error("eject took the units of the directory in place of the spec")
 	}
 }
 
