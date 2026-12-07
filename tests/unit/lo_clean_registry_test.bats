@@ -36,10 +36,8 @@ _write_spec() {
   printf 'kind: %s\nmetadata:\n  name: clean\n' "${1}" > "${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml"
 }
 
-# The hint names the docker subcommand ps. The word is split here (p''s):
-# the sentinel of lo_node_version_test.bats reads a bare ps with an option
-# in a test file as a call of the host ps.
-_leftover='(leftover registries: docker rm -f $(docker p''s -aq --filter name=-registry-))'
+# The word ps goes in through %s: the ps sentinel (lo_node_version_test.bats) reads "ps -aq" as a call.
+printf -v _leftover '(leftover registries: docker rm -f $(docker %s -aq --filter name=-registry-))' ps
 
 @test "the real main::clean is under test, not a copy of it" {
   declare -f main::clean >/dev/null || {
@@ -71,6 +69,28 @@ _leftover='(leftover registries: docker rm -f $(docker p''s -aq --filter name=-r
   refute_output --partial "failed to read the kind"
   run grep -c "registry-clean" "${ACTED}"
   assert_output "0"
+}
+
+# No kind (domain::driver rc 1) is not a read that fails: the registries
+# stay, and the warning says that the domain is not a Lo cluster. The cases
+# are the three forms of rc 1 for a cluster domain: no spec file, a spec
+# with no kind, and a kind that is not a bare driver name.
+@test "a domain with no kind skips the registries and says so" {
+  local spec="${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml" body
+  for body in none $'metadata:\n  name: clean' $'kind: Lo-x\nmetadata:\n  name: clean'; do
+    rm -f "${spec}"
+    [[ "${body}" == none ]] || printf '%s\n' "${body}" > "${spec}"
+    : > "${ACTED}"
+    run domain::driver "${domain}"
+    [[ "${status}" == 1 ]] || { echo "${body}: domain::driver rc ${status}, want 1" >&2; return 1; }
+    run main::clean
+    assert_success
+    assert_output --regexp "^\[warn\] skipping registry cleanup "
+    assert_output --partial " domain '${domain}' is not a Lo cluster ${_leftover}"
+    refute_output --partial "failed to read the kind"
+    run grep -c "registry-clean" "${ACTED}"
+    assert_output "0"
+  done
 }
 
 # When the read of the kind fails or ends early (domain::driver rc 3), the
