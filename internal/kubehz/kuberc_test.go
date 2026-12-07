@@ -5,7 +5,8 @@ package kubehz
 // agent) runs with the kubectl user defaults off (execx.KubeRCOff). The
 // applies run through applyPrivate: kapply.RunPrivate sets the override
 // on each kubectl it runs. The other kubectl children of Context.run get
-// it from execx.KubectlEnv. The bash twin is libs/kubehz/deploy (the
+// it from execx.KubectlEnv, and the reads of the deploy get it from
+// deployRead and deployReadBoth. The bash twin is libs/kubehz/deploy (the
 // KUBERC=off prefix). The claim patch of `lo kubehz claim` is a write too:
 // it sets the override on its own Cmd (the bash twin: libs/kubehz/main). So
 // do the delete of the one-off identity bootstrap Job and the untaint of a

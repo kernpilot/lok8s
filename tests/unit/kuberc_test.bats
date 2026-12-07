@@ -304,7 +304,7 @@ _kubectl_sites() {
   printf '%s\n' "${sites}" | grep -q $'^off\twrite\tapply\tdrivers/capi/generate:.*kapply::run_private "the credentials Secret" apply '
   printf '%s\n' "${sites}" | grep $'^off\twrite\tpatch\tlibs/kubehz/main:' \
     | grep -qF 'patch configmap "${cm}" --type merge --patch-file /dev/stdin'
-  printf '%s\n' "${sites}" | grep -q $'^on\tread\tget\tlibs/kubehz/deploy:.*get secret kubehz-agent '
+  printf '%s\n' "${sites}" | grep -q $'^on\tread\tget\tlibs/kubehz/main:.*get secret kubehz-agent'
   printf '%s\n' "${sites}" | grep -q $'^off\twrite\tcreate (render)\tdrivers/capi/generate:'
   printf '%s\n' "${sites}" | grep -q $'^off\twrite\tcreate (render)\tdrivers/capi/main:.* create namespace '
   printf '%s\n' "${sites}" | grep -q $'^off\twrite\tcreate (render)\tdrivers/lo/utils/services.sh:.* create configmap coredns-custom '
@@ -317,6 +317,30 @@ _kubectl_sites() {
   missing="$(printf '%s\n' "${sites}" | grep -E $'^on\t(write|[?])\t' || true)"
   if [[ -n "${missing}" ]]; then
     printf 'a kubectl write (or a call whose subcommand the scan cannot read) without KUBERC=off:\n%s\n' "${missing}" >&2
+    return 1
+  fi
+}
+
+# The agent deploy (libs/kubehz/deploy) runs each kubectl call with
+# KUBERC=off, the reads too: they decide what the deploy does next (whether
+# a pod is gone, whether the identity Secret holds a token), and a kuberc
+# default such as --all-namespaces for get would change what they see. The
+# Go twin is TestEveryKubectlChildOfTheAgentDeployRunsWithKubeRCOff
+# (internal/execx).
+@test "kuberc: every kubectl call of the agent deploy runs with KUBERC=off, the reads too" {
+  local sites deploy on
+  sites="$(_kubectl_sites)"
+  deploy="$(printf '%s\n' "${sites}" | grep -F $'\tlibs/kubehz/deploy:' || true)"
+  # Anti-vacuity: the scan finds the reads of the deploy (the two renders,
+  # the rollout wait, the pod and event reads, the identity probes and the
+  # wait for the bootstrap Job) and its writes.
+  [ "$(printf '%s\n' "${deploy}" | grep -c $'\tread\t')" -ge 10 ]
+  [ "$(printf '%s\n' "${deploy}" | grep -c $'\twrite\t')" -ge 6 ]
+  printf '%s\n' "${deploy}" | grep -q $'^off\tread\tget\tlibs/kubehz/deploy:.*get events '
+  printf '%s\n' "${deploy}" | grep -q $'^off\tread\tget\tlibs/kubehz/deploy:.*get secret kubehz-agent '
+  on="$(printf '%s\n' "${deploy}" | grep -v $'^off\t' || true)"
+  if [[ -n "${on}" ]]; then
+    printf 'a kubectl call of the agent deploy with the user kuberc:\n%s\n' "${on}" >&2
     return 1
   fi
 }
