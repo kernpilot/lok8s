@@ -109,6 +109,15 @@ type Engine struct {
 	// --only); the zero value is the plain apply.
 	Options Options
 
+	// Kind is the kind of the spec that the caller read (bash: the <kind>
+	// argument of bootstrap::preflight and bootstrap::apply). Dispatch sets
+	// it, and so do the seams of the provision dispatch (ProvisionHooks).
+	// Preflight and Apply then do not read the kind again, so the whole run
+	// uses the kind that selected the driver, also when the export of the
+	// driver changes the spec file. "" = they read the kind of the spec
+	// file (kindOf).
+	Kind string
+
 	// boundary is the dry run's render boundary, set for the length of a
 	// dry run (apply).
 	boundary *addons.DryRunBoundary
@@ -269,8 +278,17 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 	}
 
 	// Detect driver kind and provider for default policy + values resolution.
-	kind := specDriverOrEmpty(clusterYAML)
-	providerName, hosting := readProviderHosting(clusterYAML)
+	// A read of the provider or of the hosting that fails stops the run
+	// (bash: the same line): an empty provider drops the values of the
+	// provider, and an empty hosting reads as self.
+	kind, err := e.kindOf(clusterYAML)
+	if err != nil {
+		return err
+	}
+	providerName, hosting, err := readProviderHosting(clusterYAML)
+	if err != nil {
+		return e.errorf("bootstrap: failed to read %s", clusterYAML)
+	}
 
 	// LOK8S_BOOTSTRAP_ONLY gates the KubeOne cilium/ccm skip in applyOne.
 	// Both entry points set it EXPLICITLY before calling us; the default
@@ -1112,37 +1130,43 @@ func firstLine(s string) string {
 	return line
 }
 
-// specDriverOrEmpty mirrors `kind=$(domain::spec_driver …) || kind=""` —
-// the apply path tolerates a missing/malformed kind (it only selects the
-// values overlay + default policy here; dispatch validates it hard).
-func specDriverOrEmpty(clusterYAML string) string {
-	raw, err := os.ReadFile(clusterYAML)
-	if err != nil {
-		return ""
+// kindOf gives the kind of the run: e.Kind when the caller read it, else
+// the kind of the spec file through domain.SpecDriver, the one reader of
+// the kind (bash: the read of the kind in bootstrap::preflight and
+// bootstrap::apply). No kind and a kind that is not a bare driver name
+// (domain.ErrNoDriver, domain.ErrMalformedDriver; bash rc 1 and rc 2) give
+// "": the kind then only selects the values of the driver and its default
+// entries (the two dispatches refuse such a spec before the bootstrap).
+// Any other error stops the run with the line of bash rc 3. SpecDriver has
+// no such error today, so this branch only keeps a new error from reading
+// as no kind.
+func (e *Engine) kindOf(clusterYAML string) (string, error) {
+	if e.Kind != "" {
+		return e.Kind, nil
 	}
-	var doc struct {
-		Kind string `yaml:"kind"`
+	kind, err := domainpkg.SpecDriver(clusterYAML, "")
+	switch {
+	case err == nil:
+		return kind, nil
+	case errors.Is(err, domainpkg.ErrNoDriver), errors.Is(err, domainpkg.ErrMalformedDriver):
+		return "", nil
 	}
-	if yaml.Unmarshal(raw, &doc) != nil {
-		return ""
-	}
-	kind := strings.ToLower(doc.Kind)
-	if !regexp.MustCompile(`^[a-z][a-z0-9]*$`).MatchString(kind) {
-		return ""
-	}
-	return kind
+	return "", e.errorf("bootstrap: failed to read %s", clusterYAML)
 }
 
-func readProviderHosting(clusterYAML string) (provider, hosting string) {
-	hosting = "self"
+// readProviderHosting reads spec.provider.name and spec.kubehz.hosting
+// (default self) of the spec file. A file that lo cannot read or that does
+// not parse is an error (bash: the yq reads of bootstrap::apply fail).
+func readProviderHosting(clusterYAML string) (provider, hosting string, err error) {
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
-		return "", hosting
+		return "", "", err
 	}
 	var root yaml.Node
-	if yaml.Unmarshal(raw, &root) != nil {
-		return "", hosting
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		return "", "", err
 	}
+	hosting = "self"
 	spec := yqsem.MapGet(yqsem.Deref(&root), "spec")
 	if pn := yqsem.MapGet(yqsem.MapGet(spec, "provider"), "name"); pn != nil && pn.Kind == yaml.ScalarNode && pn.Tag != "!!null" {
 		provider = pn.Value
@@ -1150,7 +1174,7 @@ func readProviderHosting(clusterYAML string) (provider, hosting string) {
 	if hn := yqsem.MapGet(yqsem.MapGet(spec, "kubehz"), "hosting"); hn != nil && hn.Kind == yaml.ScalarNode && hn.Tag != "!!null" && hn.Value != "" {
 		hosting = hn.Value
 	}
-	return provider, hosting
+	return provider, hosting, nil
 }
 
 // exportAPIEndpoint parses the kubeconfig's first cluster server URL into

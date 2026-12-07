@@ -3,7 +3,7 @@ package bootstrap
 // dispatch_test.go — the Go port of the bootstrap::dispatch bats block (the
 // standalone `lo bootstrap` core): driver export ordering, the reconcile
 // gate, and the guards that keep untrusted spec values away from driver
-// resolution. Plus the provision Hooks.BootstrapApply wiring.
+// resolution. Plus the bootstrap::apply seam of the operator (ApplyHook).
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
-	"github.com/kernpilot/lok8s/internal/provision"
 	"github.com/kernpilot/lok8s/internal/testutil"
 	"github.com/kernpilot/lok8s/internal/yqsem"
 	"gopkg.in/yaml.v3"
@@ -337,28 +336,23 @@ func TestDispatchInventoryPublishRunsAfterApply(t *testing.T) {
 	}
 }
 
-// --- the provision Hooks.BootstrapApply wiring -------------------------------
+// --- the bootstrap::apply seam of the operator (ApplyHook) -------------------
 
-func TestApplyHookSatisfiesProvisionHooksSeam(t *testing.T) {
+func TestApplyHookRunsTheEngine(t *testing.T) {
 	p := testPaths(t)
 	hook := ApplyHook(p, runnerFunc(func(ctx context.Context, c execx.Cmd) error { return nil }),
 		io.Discard, io.Discard, Options{})
-	// Compile-time: the hook slots into the dispatch seam it was built for.
-	hooks := provision.Hooks{BootstrapApply: hook}
-	if hooks.BootstrapApply == nil {
-		t.Fatal("hook not assignable")
-	}
 	// Functional smoke: the hook runs the real engine (missing kubeconfig →
 	// the bash error path).
 	spec := filepath.Join(p.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml")
 	testutil.WriteFile(t, spec, "kind: Lo\nmetadata:\n  name: x\nspec:\n  bootstrap: []\n")
-	if err := hooks.BootstrapApply(t.Context(), "test.lok8s.dev", spec, "/nope/kubeconfig.yaml"); err == nil {
+	if err := hook(t.Context(), "test.lok8s.dev", spec, "/nope/kubeconfig.yaml"); err == nil {
 		t.Fatal("missing kubeconfig must error through the hook")
 	}
 	// And the no-op path succeeds (empty bootstrap, kubeconfig present).
 	kc := filepath.Join(p.Base, ".kubeconfig", "x.yaml")
 	testutil.WriteFile(t, kc, "")
-	if err := hooks.BootstrapApply(t.Context(), "test.lok8s.dev", spec, kc); err != nil {
+	if err := hook(t.Context(), "test.lok8s.dev", spec, kc); err != nil {
 		t.Fatalf("hook no-op failed: %v", err)
 	}
 }

@@ -714,9 +714,10 @@ provision::dispatch() {
   # The check of the bootstrap that needs no cluster (the submodules of the
   # project, bootstrap::preflight): before the gate, the provider
   # and the driver, so a refusal changes no infrastructure. Probed, like the
-  # other bootstrap hooks.
+  # other bootstrap hooks. It gets the kind of provision::read_kind, as
+  # bootstrap::apply does below, and does not read the kind again.
   if declare -f bootstrap::preflight &>/dev/null; then
-    bootstrap::preflight "${domain}" "${cluster_yaml}" || return 1
+    bootstrap::preflight "${domain}" "${cluster_yaml}" "${kind}" || return 1
   fi
 
   # Real-infrastructure gate: summary + confirmation BEFORE the provider or
@@ -869,7 +870,7 @@ provision::dispatch() {
   if declare -f bootstrap::apply &>/dev/null; then
     # `|| return $?`: a dry run reports 1 (changes) or 2 (an error) and the
     # caller's exit code must say which.
-    bootstrap::apply "${domain}" "${cluster_yaml}" "${bootstrap_kubeconfig}" || return $?
+    bootstrap::apply "${domain}" "${cluster_yaml}" "${bootstrap_kubeconfig}" "${kind}" || return $?
   fi
   (( ! dry_run_only )) || return 0
 

@@ -1046,7 +1046,7 @@ func TestAPlanningErrorStopsTheProvisionPreflight(t *testing.T) {
 			fx := submoduleEngine(t, "KubeOne", "testcni", tc.entry)
 			var errBuf bytes.Buffer
 			preflight, _ := ProvisionHooks(fx.e.Paths, fx.g, &bytes.Buffer{}, &errBuf, Options{AllowUnpinnedSubmodules: true})
-			if err := preflight(t.Context(), "test.lok8s.dev", fx.spec); err == nil || driver.ExitCode(err) != 1 {
+			if err := preflight(t.Context(), "test.lok8s.dev", fx.spec, "kubeone"); err == nil || driver.ExitCode(err) != 1 {
 				t.Fatalf("preflight = %v, want the planning error (rc 1)", err)
 			}
 			if want := tc.want(fx.spec); errBuf.String() != want {
@@ -1117,7 +1117,7 @@ func TestProvisionHooksCheckBeforeTheDriverStepAndAgainBeforeTheApply(t *testing
 		fx := submoduleEngine(t, "KubeOne")
 		var errBuf bytes.Buffer
 		preflight, _ := ProvisionHooks(fx.e.Paths, fx.g, &bytes.Buffer{}, &errBuf, Options{})
-		if err := preflight(t.Context(), "test.lok8s.dev", fx.spec); err == nil || driver.ExitCode(err) != 1 {
+		if err := preflight(t.Context(), "test.lok8s.dev", fx.spec, "kubeone"); err == nil || driver.ExitCode(err) != 1 {
 			t.Fatalf("preflight = %v, want the refusal (rc 1)", err)
 		}
 		if !strings.HasSuffix(errBuf.String(), tagLines("[error]", offLines)+refusal(2, fx.base)) {
@@ -1129,10 +1129,10 @@ func TestProvisionHooksCheckBeforeTheDriverStepAndAgainBeforeTheApply(t *testing
 		fx := submoduleEngine(t, "KubeOne")
 		var errBuf bytes.Buffer
 		preflight, apply := ProvisionHooks(fx.e.Paths, fx.g, &bytes.Buffer{}, &errBuf, Options{AllowUnpinnedSubmodules: true})
-		if err := preflight(t.Context(), "test.lok8s.dev", fx.spec); err != nil {
+		if err := preflight(t.Context(), "test.lok8s.dev", fx.spec, "kubeone"); err != nil {
 			t.Fatalf("preflight: %v", err)
 		}
-		if err := apply(t.Context(), "test.lok8s.dev", fx.spec, fx.kc); err != nil {
+		if err := apply(t.Context(), "test.lok8s.dev", fx.spec, fx.kc, "kubeone"); err != nil {
 			t.Fatalf("apply: %v\n%s", err, errBuf.String())
 		}
 		if gitCalls(fx.g) != 2*fullCheck || len(fx.g.buildDirs) != 1 {

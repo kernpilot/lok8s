@@ -265,7 +265,10 @@ bootstrap::dispatch() {
 
   # The submodules of the project (bootstrap::preflight): before
   # driver::export, which can write project state of its own.
-  bootstrap::preflight "${domain}" "${cluster_yaml}" || return 1
+  # bootstrap::preflight and bootstrap::apply get the kind of this read and
+  # do not read it again, so the whole run uses the kind that selected the
+  # driver, also when driver::export changes the spec file.
+  bootstrap::preflight "${domain}" "${cluster_yaml}" "${kind}" || return 1
 
   # shellcheck source=/dev/null
   source "${kind_script}"
@@ -299,7 +302,7 @@ bootstrap::dispatch() {
   # cilium/ccm skip in _apply_one does NOT fire.
   export LOK8S_BOOTSTRAP_ONLY=1
 
-  bootstrap::apply "${domain}" "${cluster_yaml}" "${kubeconfig}" || return $?
+  bootstrap::apply "${domain}" "${cluster_yaml}" "${kubeconfig}" "${kind}" || return $?
 
   # Refresh the in-cluster ClusterInventory after a standalone `lo bootstrap`
   # too (same tail as provision::dispatch — fail-soft, probed because tests
@@ -4357,7 +4360,7 @@ bootstrap::_only_unknown() {
   error "bootstrap: --only: unknown entry '${_want}' (valid: ${_list})"
 }
 
-# bootstrap::preflight <domain> <cluster_yaml>
+# bootstrap::preflight <domain> <cluster_yaml> [<kind>]
 # Checks the submodules of the project before the driver step (the Go
 # twin: Engine.Preflight): provision::dispatch calls it before the gate and
 # the driver (`lo provision`, `lo up`), and bootstrap::dispatch before
@@ -4373,12 +4376,16 @@ bootstrap::_only_unknown() {
 # does not load the graph. With no entry, nothing renders, and there is no
 # check. It sets _BS_SUBMODULES_SEEN to the state that it found, so that
 # the next bootstrap::apply, which checks again, prints no line again for
-# the same state. Returns 1 when the run stops.
+# the same state. <kind> is the kind that the caller read
+# (bootstrap::dispatch, provision::dispatch). With no kind or an empty one,
+# it reads the kind of the spec file. Returns 1 when the run stops.
 bootstrap::preflight() {
-  local _pf_domain="${1}" _pf_yaml="${2}" _pf_kind _pf_n=0 _pf_rc=0
+  local _pf_domain="${1}" _pf_yaml="${2}" _pf_kind="${3-}" _pf_n=0 _pf_rc=0
   local -a _pf_ins=()
   _BS_SUBMODULES_SEEN=""
-  _pf_kind=$(domain::spec_driver "${_pf_yaml}" 2>/dev/null) || _pf_rc=$?
+  if [[ -z "${_pf_kind}" ]]; then
+    _pf_kind=$(domain::spec_driver "${_pf_yaml}" 2>/dev/null) || _pf_rc=$?
+  fi
   # A read of the kind that fails or ends early (rc 3) stops the run: with
   # an empty kind the plan has no default entry of the driver, and the check
   # of the submodules would not run before the driver step.
@@ -5298,13 +5305,16 @@ bootstrap::_sched_stop() {
   done
 }
 
-# bootstrap::apply <domain> <cluster_yaml> <kubeconfig>
+# bootstrap::apply <domain> <cluster_yaml> <kubeconfig> [<kind>]
 # Reads spec.bootstrap from the cluster YAML and runs the entries as a
 # topological-parallel DAG (capped at LOK8S_BOOTSTRAP_PARALLEL, default 8);
 # edge semantics in the scheduler block above. The run modes --dry-run /
 # --render-dir / --no-diff / --only arrive through dynamic scoping as
 # bootstrap_dry_run / bootstrap_render_dir / bootstrap_no_diff /
 # bootstrap_select (main::bootstrap, main::provision); unset = a plain apply.
+# <kind> is the kind that the caller read (bootstrap::dispatch,
+# provision::dispatch). With no kind or an empty one, it reads the kind of
+# the spec file.
 bootstrap::apply() {
   local domain="${1}" cluster_yaml="${2}" kubeconfig="${3}"
   # The state that a bootstrap::preflight found covers this apply only (an
@@ -5346,9 +5356,12 @@ bootstrap::apply() {
     return 1
   }
 
-  # Detect driver kind and provider for default policy + values resolution
-  local kind provider_name hosting kind_rc=0
-  kind=$(domain::spec_driver "${cluster_yaml}") || kind_rc=$?
+  # Detect driver kind and provider for default policy + values resolution.
+  # A kind from the caller is not read again.
+  local kind="${4-}" provider_name hosting kind_rc=0
+  if [[ -z "${kind}" ]]; then
+    kind=$(domain::spec_driver "${cluster_yaml}") || kind_rc=$?
+  fi
   # Hosted flag for the per-entry subshells (_apply_one): on a hosted cluster
   # the CNI-class addons are platform-owned and must never be bootstrapped.
   # A read of the kind (domain::spec_driver rc 3), of the provider or of the

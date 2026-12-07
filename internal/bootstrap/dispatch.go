@@ -86,6 +86,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string) error {
 			filepath.Join(e.Paths.Lok8s, "drivers", kind, "main"))
 	}
 
+	// Preflight and Apply get the kind of this read (Engine.Kind) and do not
+	// read it again, so the whole run uses the kind that selected the
+	// driver, also when the export of the driver changes the spec file.
+	e.Kind = kind
+
 	// The submodules of the project (Engine.Preflight): before the export
 	// of the driver, which can write project state of its own.
 	if err := e.Preflight(ctx, domainName, clusterYAML); err != nil {
@@ -186,13 +191,13 @@ func pathValue(n *yaml.Node, key string) *yaml.Node {
 	return v
 }
 
-// ApplyHook returns the provision dispatch's Hooks.BootstrapApply seam —
-// the function provision.Dispatcher calls as bootstrap::apply on both the
-// full-provision and --bootstrap paths. The engine is built per call so
-// each invocation reads the decision env (LOK8S_FORCE_RECREATE,
-// LOK8S_BOOTSTRAP_ONLY, LOK8S_BOOTSTRAP_PARALLEL) at apply time, exactly
-// like the sourced bash lib did. opts carries the run modes of
-// `lo provision --bootstrap` (--dry-run, --render-dir, --no-diff, --only).
+// ApplyHook returns bootstrap::apply for a caller that did not read the
+// kind (the operator: operator.Hooks.BootstrapApply); the Engine reads the
+// kind of the spec file. The engine is built per call so each invocation
+// reads the decision env (LOK8S_FORCE_RECREATE, LOK8S_BOOTSTRAP_ONLY,
+// LOK8S_BOOTSTRAP_PARALLEL) at apply time, exactly like the sourced bash
+// lib did. opts carries the run modes (--dry-run, --render-dir, --no-diff,
+// --only). The provision dispatch uses ProvisionHooks.
 func ApplyHook(p *config.Paths, r execx.Runner, stdout, stderr io.Writer, opts Options) func(ctx context.Context, domain, clusterYAML, kubeconfig string) error {
 	return func(ctx context.Context, domainName, clusterYAML, kubeconfig string) error {
 		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts}
@@ -203,22 +208,24 @@ func ApplyHook(p *config.Paths, r execx.Runner, stdout, stderr io.Writer, opts O
 // ProvisionHooks returns the two seams of the bootstrap in the provision
 // dispatch (`lo provision` and `lo up`): Hooks.Preflight checks the
 // submodules of the project before the gate and the driver step
-// (Engine.Preflight), and Hooks.BootstrapApply is ApplyHook, which checks
-// them again and prints no line again for the state that the Preflight of
-// this dispatch found.
+// (Engine.Preflight), and Hooks.BootstrapApply runs Engine.Apply, which
+// checks them again and prints no line again for the state that the
+// Preflight of this dispatch found. Both get the kind that the dispatch
+// read (Engine.Kind) and do not read it again (bash: provision::dispatch
+// passes its kind to bootstrap::preflight and bootstrap::apply).
 func ProvisionHooks(p *config.Paths, r execx.Runner, stdout, stderr io.Writer, opts Options) (
-	preflight func(ctx context.Context, domain, clusterYAML string) error,
-	apply func(ctx context.Context, domain, clusterYAML, kubeconfig string) error,
+	preflight func(ctx context.Context, domain, clusterYAML, kind string) error,
+	apply func(ctx context.Context, domain, clusterYAML, kubeconfig, kind string) error,
 ) {
 	var seen *checkState
-	preflight = func(ctx context.Context, domainName, clusterYAML string) error {
-		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts}
+	preflight = func(ctx context.Context, domainName, clusterYAML, kind string) error {
+		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts, Kind: kind}
 		err := e.Preflight(ctx, domainName, clusterYAML)
 		seen = e.submodulesSeen
 		return err
 	}
-	apply = func(ctx context.Context, domainName, clusterYAML, kubeconfig string) error {
-		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts, submodulesSeen: seen}
+	apply = func(ctx context.Context, domainName, clusterYAML, kubeconfig, kind string) error {
+		e := &Engine{Paths: p, Runner: r, Stdout: stdout, Stderr: stderr, Options: opts, Kind: kind, submodulesSeen: seen}
 		seen = nil
 		return e.Apply(ctx, domainName, clusterYAML, kubeconfig)
 	}

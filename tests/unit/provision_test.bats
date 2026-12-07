@@ -166,8 +166,9 @@ driver::provision() { echo "provision_called"; }
 driver::export() { echo "export_called"; }
 SCRIPT
 
-  # Marker for bootstrap::apply (setup stubs it to a no-op)
-  bootstrap::apply() { echo "bootstrap_applied: $1"; }
+  # Marker for bootstrap::apply (setup stubs it to a no-op). It gets the
+  # kind of provision::read_kind and does not read it again.
+  bootstrap::apply() { echo "bootstrap_applied: $1 kind=${4-none}"; }
   export -f bootstrap::apply
 
   source "${_PROJECT_ROOT}/.lok8s/libs/provision"
@@ -176,7 +177,7 @@ SCRIPT
   run provision::dispatch "test.lok8s.dev" 1
   assert_success
   assert_output --partial "export_called"
-  assert_output --partial "bootstrap_applied: test.lok8s.dev"
+  assert_output --partial "bootstrap_applied: test.lok8s.dev kind=lo"
   [[ "${output}" != *"provision_called"* ]]
 }
 

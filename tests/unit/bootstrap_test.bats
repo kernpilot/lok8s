@@ -5475,6 +5475,73 @@ _skip_in_checkout() {
   assert_line "apply"
 }
 
+# _count_kind_reads: from here on, each call of domain::spec_driver adds a
+# line to ${BATS_TEST_TMPDIR}/kind.reads and then reads as before. Call it
+# once per test; empty the file to count again.
+_count_kind_reads() {
+  : > "${BATS_TEST_TMPDIR}/kind.reads"
+  eval "_kind_read_real() $(declare -f domain::spec_driver | tail -n +2)"
+  domain::spec_driver() {
+    echo read >> "${BATS_TEST_TMPDIR}/kind.reads"
+    _kind_read_real "$@"
+  }
+}
+
+# _kind_to_kubeone: changes the kind of the spec file from Lo to KubeOne.
+_kind_to_kubeone() {
+  local spec
+  spec="$(< "${CLUSTER_YAML}")"
+  printf '%s\n' "${spec/kind: Lo/kind: KubeOne}" > "${CLUSTER_YAML}"
+}
+
+# A run of bootstrap::dispatch reads the kind once: bootstrap::preflight
+# and bootstrap::apply get the kind of that read. When driver::export
+# changes the kind of the spec file, the apply keeps the kind that selected
+# the driver, so the values of the driver lo apply. The Go twin is
+# TestDispatchKeepsTheKindWhenTheExportChangesTheSpec.
+@test "bootstrap::dispatch reads the kind once and keeps it when driver::export changes the spec" {
+  write_cluster_spec "testcni"
+  mkdir -p "${PATH_LOK8S}/drivers/lo"
+  printf '%s\n' 'driver::export() { _kind_to_kubeone; }' > "${PATH_LOK8S}/drivers/lo/main"
+  _count_kind_reads
+  run bootstrap::dispatch "test.lok8s.dev"
+  assert_success
+  run grep -c '^kind: KubeOne$' "${CLUSTER_YAML}"
+  assert_output 1
+  run cat "${BATS_TEST_TMPDIR}/kind.reads"
+  assert_output "read"
+  run yq -r '.only_driver' "${BATS_TEST_TMPDIR}/last_merged.yaml"
+  assert_output "driver"
+}
+
+# A direct call of bootstrap::preflight or bootstrap::apply with no kind
+# reads the kind of the spec file, once each. With a kind, neither reads
+# it, and the kind of the caller wins over the kind of the spec file: the
+# values of the driver lo apply to a spec of kind KubeOne. The Go twins
+# are TestThePreflightAndTheApplyUseTheKindOfTheCaller and
+# TestNoKindOrAMalformedKindGivesTheEmptyKind.
+@test "bootstrap::preflight and bootstrap::apply read the kind only when the caller gives none" {
+  write_cluster_spec "testcni"
+  _count_kind_reads
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}"
+  assert_success
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}"
+  assert_success
+  run cat "${BATS_TEST_TMPDIR}/kind.reads"
+  assert_output $'read\nread'
+  _kind_to_kubeone
+  : > "${BATS_TEST_TMPDIR}/kind.reads"
+  : > "${BATS_TEST_TMPDIR}/last_merged.yaml"
+  run bootstrap::preflight "test.lok8s.dev" "${CLUSTER_YAML}" lo
+  assert_success
+  run bootstrap::apply "test.lok8s.dev" "${CLUSTER_YAML}" "${KUBECONFIG_FILE}" lo
+  assert_success
+  run cat "${BATS_TEST_TMPDIR}/kind.reads"
+  assert_output ""
+  run yq -r '.only_driver' "${BATS_TEST_TMPDIR}/last_merged.yaml"
+  assert_output "driver"
+}
+
 # _dispatch_at_the_boundary: bootstrap::dispatch, then the exit code of the
 # command boundary (main::bootstrap: bootstrap::_dry_run_exit).
 _dispatch_at_the_boundary() {

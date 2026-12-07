@@ -34,13 +34,17 @@ const kindClusterDriver = "lo"
 // plan does not load the graph. With no entry, nothing renders, and there
 // is no check. The apply of the same Engine checks the submodules again
 // right before the first write, and prints no line again for the state
-// that the Preflight found.
+// that the Preflight found. The plan uses e.Kind when the caller read the
+// kind, else the kind of the spec file (kindOf).
 func (e *Engine) Preflight(ctx context.Context, domain, clusterYAML string) error {
 	return e.remapDryRunExit(e.preflight(ctx, domain, clusterYAML))
 }
 
 func (e *Engine) preflight(ctx context.Context, domain, clusterYAML string) error {
-	kind := specDriverOrEmpty(clusterYAML)
+	kind, err := e.kindOf(clusterYAML)
+	if err != nil {
+		return err
+	}
 	nodes, err := e.plan(io.Discard, domain, kind, clusterYAML)
 	if err != nil {
 		if _, again := e.plan(e.stderr(), domain, kind, clusterYAML); again != nil {
