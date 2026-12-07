@@ -69,6 +69,101 @@ func TestVersionFallsBackToEmbedded(t *testing.T) {
 	}
 }
 
+// stampVersionLimit is the limit that stamp::version in utils/stamp.sh puts
+// on LOK8S_BINARY_VERSION: 1 to 64 visible ASCII characters. The test below
+// builds the line of stamp::version from it and compiles it, so the two
+// cannot drift apart.
+const stampVersionLimit = `^[!-~]{1,64}$`
+
+// The binary sets LOK8S_BINARY_VERSION to Version() each time it runs the
+// bash tree (shimEnv in internal/cli/shim.go). stamp::version in
+// utils/stamp.sh uses that value only when it matches stampVersionLimit,
+// else it reads the VERSION file of the tree. A version out of the limit
+// thus gives a routed command another lo version in its stamp than the
+// binary, and nothing fails. The test finds the line of the limit in the
+// body of stamp::version in the embedded stamp.sh, so a change of the limit
+// there fails here first.
+//
+// Rows: the embedded VERSION (BuildVersion empty: the Makefile stamps that
+// text, and goreleaser stamps it for a release tag, without the leading v),
+// the release tag as written (v<VERSION>), the snapshot version that the
+// version_template of .goreleaser.yaml makes (snapshotVersion), and the
+// stamp of this test binary when its build set one.
+func TestVersionFitsTheLimitOfTheBashStamp(t *testing.T) {
+	raw, err := readEmbedded("utils/stamp.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The body of stamp::version: from its first line to the first line
+	// that is only "}".
+	text := string(raw)
+	start := strings.Index(text, "\nstamp::version() {\n")
+	if start < 0 {
+		t.Fatal("utils/stamp.sh has no function stamp::version")
+	}
+	body, _, ok := strings.Cut(text[start+1:], "\n}\n")
+	if !ok {
+		t.Fatal("utils/stamp.sh: the function stamp::version has no end line")
+	}
+	line := `if [[ "${_b}" =~ ` + stampVersionLimit + ` ]]; then`
+	if !strings.Contains(body, line) {
+		t.Fatalf("stamp::version in utils/stamp.sh has no line %q: make stampVersionLimit the same as the limit of stamp::version", line)
+	}
+	limit := regexp.MustCompile(stampVersionLimit)
+
+	prev := BuildVersion
+	t.Cleanup(func() { BuildVersion = prev })
+	BuildVersion = ""
+	embedded := Version()
+	type row struct{ name, build string }
+	rows := []row{
+		{"the embedded VERSION", ""},
+		{"a release tag as written", "v" + embedded},
+		{"a goreleaser snapshot", snapshotVersion(t, embedded)},
+	}
+	if prev != "" {
+		rows = append(rows, row{"the stamp of this test binary", prev})
+	}
+	for _, r := range rows {
+		BuildVersion = r.build
+		if v := Version(); !limit.MatchString(v) {
+			t.Errorf("%s: BuildVersion %q gives Version() = %q, which stamp::version refuses (it takes 1 to 64 visible ASCII characters)", r.name, r.build, v)
+		}
+	}
+}
+
+// snapshotVersion is the version that the version_template of
+// .goreleaser.yaml gives for a snapshot of version. A full 40-hex commit
+// stands in for the short commit: git makes a short commit longer when it
+// is not unique, and 40 is the longest. An action of the template that this
+// function does not know fails the test.
+func snapshotVersion(t *testing.T, version string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), ".goreleaser.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^[ \t]*version_template:[ \t]*'([^']*)'[ \t]*$`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatal(".goreleaser.yaml has no version_template line in single quotes")
+	}
+	var unknown []string
+	out := regexp.MustCompile(`\{\{[^}]*\}\}`).ReplaceAllStringFunc(string(m[1]), func(action string) string {
+		switch {
+		case strings.Contains(action, "Commit"):
+			return strings.Repeat("f", 40)
+		case strings.Contains(action, "Version"):
+			return version
+		}
+		unknown = append(unknown, action)
+		return ""
+	})
+	if len(unknown) > 0 {
+		t.Fatalf("the version_template of .goreleaser.yaml has actions that this test does not know: %q", unknown)
+	}
+	return out
+}
+
 // Every build stamps BuildVersion through the same -X flag: the Makefile,
 // goreleaser and the operator image. A build that stamps another symbol
 // (the retired internal/cli.version) ships `lo version` as the embedded

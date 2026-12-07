@@ -1174,8 +1174,11 @@ func TestStampGitBuild(t *testing.T) {
 		{"the top of a checkout", ".", submodules.Source{Path: ".", Head: commit, Changes: "clean"}, true},
 		{"a folder named none of a checkout", "none", submodules.Source{Path: "..", Head: commit, Changes: "clean"}, true},
 		{"a checkout with no commit", ".", submodules.Source{Path: ".", Head: "none", Changes: "sha256:" + strings.Repeat("b", 64)}, true},
-		// "sub", not ".": a gitBuild that compares the folder with "."
-		// only does not pass this row.
+		// The project folder "." and the folder "sub", each with the source
+		// line of no checkout, are git builds. The "." row catches a
+		// gitBuild that treats "." like "none". The "sub" row catches a
+		// gitBuild that compares the folder with "." only.
+		{"the top of a checkout with the source line of no checkout", ".", submodules.Source{Path: ".", Head: "none", Changes: "none"}, true},
 		{"a project folder with the source line of no checkout", "sub", submodules.Source{Path: ".", Head: "none", Changes: "none"}, true},
 		{"project none with other changes", "none", submodules.Source{Path: ".", Head: "none", Changes: "clean"}, true},
 		{"project none at another path", "none", submodules.Source{Path: "..", Head: "none", Changes: "none"}, true},
