@@ -374,16 +374,21 @@ spec:
   kubernetes: { version: "v1.31.10" }
   bootstrap: []
 YAML
-  local spec="${PATH_CLUSTERS}/prov/cluster.lok8s.yaml" mode
-  for mode in fail cut; do
-    _yq_cut '.spec.provider.name' "${mode}"
-    run inventory::build_json prov "${spec}"
-    unset -f yq
-    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
-    assert_output "[error] inventory: failed to read spec.provider.name and spec.kubernetes.version of ${spec}"
-    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times, want 1"; return 1; }
+  local spec="${PATH_CLUSTERS}/prov/cluster.lok8s.yaml" mode read
+  # Both reads: a check of the provider read alone passes with the check
+  # of the version read removed.
+  for read in '.spec.provider.name' '.spec.kubernetes.version'; do
+    for mode in fail cut; do
+      _yq_cut "${read}" "${mode}"
+      run inventory::build_json prov "${spec}"
+      unset -f yq
+      [[ "${status}" == 1 ]] || { echo "${read} ${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+      assert_output "[error] inventory: failed to read spec.provider.name and spec.kubernetes.version of ${spec}"
+      [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${read} ${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times, want 1"; return 1; }
+    done
   done
 }
+
 
 @test "publish applies no CR for a cluster spec that does not parse" {
   # The CRD apply and the wait run before the build; the build fails, and
