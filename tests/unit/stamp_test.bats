@@ -136,7 +136,8 @@ hermetic_git() {
 }
 
 # make_project [<no-secrets>]: P, a project in a git checkout with one
-# submodule, lib, a .gitignore that ignores the stamp, and the domain D,
+# submodule, lib, a .gitignore that ignores the stamp and the stamp key
+# (as a project from lo init has), and the domain D,
 # built once (build), so that its artifact A has a stamp. The paths of lo
 # point at P. The stderr of git goes to a log.
 make_project() {
@@ -150,7 +151,7 @@ make_project() {
   git -C "${_root}/lib" add . 2>> "${GIT_LOG}"
   git -C "${_root}/lib" commit -q -m lib 2>> "${GIT_LOG}"
   printf 'resources: []\n' > "${P}/clusters/${D}/kustomization.yaml"
-  printf '%s\n' '**/clusters/*/artifacts.yaml.stamp' '**/clusters/*/artifacts.yaml.stamp.*' > "${P}/.gitignore"
+  printf '%s\n' "${STAMP_GLOBS[@]}" "${KEY_GLOBS[@]}" > "${P}/.gitignore"
   git -C "${P}" init -q -b main 2>> "${GIT_LOG}"
   git -C "${P}" -c protocol.file.allow=always submodule add -q "${_root}/lib" lib 2>> "${GIT_LOG}"
   git -C "${P}" add . 2>> "${GIT_LOG}"
@@ -167,6 +168,17 @@ make_project() {
   [ "$(sed -n 9p "${A}.stamp")" = "source . $(git -C "${P}" rev-parse HEAD) clean" ]
   [ "$(sed -n 10p "${A}.stamp")" = "source lib $(git -C "${P}/lib" rev-parse HEAD) clean" ]
   [ "$(wc -l < "${A}.stamp")" -eq 10 ]
+}
+
+# The .gitignore lines of the stamp and of the stamp key.
+STAMP_GLOBS=('**/clusters/*/artifacts.yaml.stamp' '**/clusters/*/artifacts.yaml.stamp.*')
+KEY_GLOBS=('**/clusters/*/.artifacts.stamp.key' '**/clusters/*/.artifacts.stamp.key.*')
+
+# refused_git_build <head>: the refusal of stamp::check for the stamp of a
+# build in a git checkout at commit <head> (12 characters), when the project
+# is in no git checkout now.
+refused_git_build() {
+  printf '%s' "[error] refusing to apply ${D}: lo build made ${A} in a git checkout (at commit ${1}), and the project is in no git checkout now, so lo cannot compare the sources. Deploy from the checkout that built it, or run 'lo build --domain ${D}' again."
 }
 
 # break_git: the checkout of P becomes one that git cannot read: its .git
@@ -367,18 +379,22 @@ ROWS
 }
 
 # A project that lo build made in a checkout and that is in no checkout
-# now (a copy without .git, as an export gives): one [warn] line in place
-# of the compare of the folder and the sources. A store that changed, an
-# artifact that changed and a missing stamp still refuse. The Go twin:
-# TestCheckStampWarnsForTheCopyOfACheckoutWithoutGit.
+# now (a copy without .git, as an export gives): lo cannot compare the
+# sources, so stamp::check refuses the stamp of the git build. A store that
+# changed, an artifact that changed and a missing stamp refuse with their
+# own lines, as before. A new build in the copy writes the stamp of a build
+# in no checkout, and stamp::check accepts it with one [warn] line. The Go
+# twin: TestCheckStampRefusesTheStampOfAGitBuildWithoutGit.
 # bats test_tags=real-git
-@test "stamp::check warns for the copy of a checkout without git, and still refuses the other changes" {
+@test "stamp::check refuses the stamp of a git build in a copy without git, and accepts a new build there" {
   make_project
+  local head
+  head="$(head_of "${P}")"
   rm -rf -- "${P}/.git" "${P}/lib/.git"
   in_no_checkout
   run check
-  assert_success
-  assert_output "[warn] lo deploy: ${D} is not in a git checkout, so lo cannot tell which source built ${A}."
+  assert_failure
+  assert_output "$(refused_git_build "${head}")"
   mkdir -p -- "${P}/.secrets"
   printf 'k: v\n' > "${P}/.secrets/new.yaml"
   run check
@@ -393,6 +409,28 @@ ROWS
   run check
   assert_failure
   assert_output --partial "[error] refusing to apply ${D}: ${A} has no build stamp ("
+  run build
+  assert_success
+  assert_output ""
+  [ "$(sed -n 8p "${A}.stamp")" = "project none" ]
+  [ "$(sed -n 9p "${A}.stamp")" = "source . none none" ]
+  run check
+  assert_success
+  assert_output "[warn] lo deploy: ${D} is not in a git checkout, so lo cannot tell which source built ${A}."
+}
+
+# The stamp of a project in a folder named "none" of its checkout also has
+# the line "project none". Its first source line tells it from the stamp of
+# a build in no checkout, so stamp::check in no checkout refuses it. The Go
+# twin: TestCheckStampRefusesTheStampOfAFolderNamedNoneWithoutGit.
+@test "stamp::check refuses the stamp of a folder named none of a checkout, in no checkout" {
+  in_no_checkout
+  run build
+  assert_success
+  edit_stamp $'\nproject none\nsource . none none\n' $'\nproject none\nsource .. '"${H40}"$' clean\n'
+  run check
+  assert_failure
+  assert_output "$(refused_git_build "${H40:0:12}")"
 }
 
 # bats test_tags=real-git
@@ -938,14 +976,40 @@ edit_refused() {
   assert_failure
 }
 
+# One [warn] line names each of the stamp and the stamp key that git does
+# not ignore, and its .gitignore line. The Go twin:
+# TestArtifactsWarnsWhenGitDoesNotIgnoreTheStamp.
 # bats test_tags=real-git
-@test "stamp::finish warns when git does not ignore the stamp" {
+@test "stamp::finish warns when git does not ignore the stamp or the stamp key" {
   make_project
+  local stamp="clusters/${D}/artifacts.yaml.stamp" key="clusters/${D}/.artifacts.stamp.key"
+  local sg='"**/clusters/*/artifacts.yaml.stamp"' kg='"**/clusters/*/.artifacts.stamp.key"'
   : > "${P}/.gitignore"
   run build
   assert_success
-  assert_output "[warn] lo build: git does not ignore clusters/${D}/artifacts.yaml.stamp. Add \"**/clusters/*/artifacts.yaml.stamp\" to .gitignore."
+  assert_output "[warn] lo build: git does not ignore ${stamp} and ${key}. Add ${sg} and ${kg} to .gitignore."
   [ -f "${A}.stamp" ]
+  printf '%s\n' "${KEY_GLOBS[@]}" > "${P}/.gitignore"
+  run build
+  assert_success
+  assert_output "[warn] lo build: git does not ignore ${stamp}. Add ${sg} to .gitignore."
+  printf '%s\n' "${STAMP_GLOBS[@]}" > "${P}/.gitignore"
+  run build
+  assert_success
+  assert_output "[warn] lo build: git does not ignore ${key}. Add ${kg} to .gitignore."
+}
+
+# A --no-secrets build makes no stamp key, so the warning does not name a
+# key that is not there. The Go twin:
+# TestArtifactsChecksTheStampKeyOnlyWhenItIsThere.
+# bats test_tags=real-git
+@test "stamp::finish checks the stamp key only when it is there" {
+  make_project 1
+  [ ! -e "${PATH_CLUSTERS}/${D}/.artifacts.stamp.key" ]
+  : > "${P}/.gitignore"
+  run build 1
+  assert_success
+  assert_output "[warn] lo build: git does not ignore clusters/${D}/artifacts.yaml.stamp. Add \"**/clusters/*/artifacts.yaml.stamp\" to .gitignore."
 }
 
 # --- main::deploy -----------------------------------------------------------------

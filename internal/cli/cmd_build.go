@@ -184,7 +184,7 @@ leads to a directory outside the checkout), when lo cannot read or make
 the stamp key, when the checkout or the secret store changes while lo
 build runs, or when lo cannot write the stamp, lo build removes the old
 stamp, writes no new one and prints a [warn] line. The build goes on. lo build also prints a [warn] line when
-git does not ignore the stamp.
+git does not ignore the stamp or the stamp key, and names each of them.
 Add these lines to .gitignore:
 
     **/clusters/*/artifacts.yaml.stamp

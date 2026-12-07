@@ -284,7 +284,8 @@ func notInCheckout(t *testing.T, dir string) {
 // stampedProject is a project with the domain d.dev, built once by
 // Artifacts, so that its artifact has a stamp. With inGit, the project is
 // a committed git checkout with one submodule, lib, and a .gitignore that
-// ignores the stamp. With noSecrets, the build reads no store.
+// ignores the stamp and the stamp key. With noSecrets, the build reads no
+// store.
 func stampedProject(t *testing.T, inGit, noSecrets bool) (*config.Paths, string) {
 	t.Helper()
 	if inGit {
@@ -298,7 +299,7 @@ func stampedProject(t *testing.T, inGit, noSecrets bool) (*config.Paths, string)
 		gitIn(t, lib, "init", "-q", "-b", "main")
 		gitIn(t, lib, "add", ".")
 		gitIn(t, lib, "commit", "-q", "-m", "lib")
-		writeFileT(t, filepath.Join(p.Base, ".gitignore"), "**/clusters/*/artifacts.yaml.stamp\n**/clusters/*/artifacts.yaml.stamp.*\n")
+		writeFileT(t, filepath.Join(p.Base, ".gitignore"), stampGlobs+keyGlobs)
 		gitIn(t, p.Base, "init", "-q", "-b", "main")
 		gitIn(t, p.Base, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib")
 		gitIn(t, p.Base, "add", ".gitignore", ".gitmodules", "lib", "clusters")
@@ -318,6 +319,13 @@ func stampedProject(t *testing.T, inGit, noSecrets bool) (*config.Paths, string)
 	}
 	return p, domainDir
 }
+
+// stampGlobs and keyGlobs are the .gitignore lines of the stamp and of the
+// stamp key (a project from lo init has them).
+const (
+	stampGlobs = "**/clusters/*/artifacts.yaml.stamp\n**/clusters/*/artifacts.yaml.stamp.*\n"
+	keyGlobs   = "**/clusters/*/.artifacts.stamp.key\n**/clusters/*/.artifacts.stamp.key.*\n"
+)
 
 // testLoVersion is the lo version that the tests give to lo build and to
 // the check of lo deploy. The stamp records it as 1.2.3-test.
@@ -574,19 +582,51 @@ func TestArtifactsWritesNoStampWhenGitFails(t *testing.T) {
 	}
 }
 
-// lo build warns when git does not ignore the stamp, and not when it does.
+// lo build warns when git does not ignore the stamp or the stamp key, and
+// not when it ignores both. The one [warn] line names each of the two that
+// git does not ignore, and its .gitignore line.
 func TestArtifactsWarnsWhenGitDoesNotIgnoreTheStamp(t *testing.T) {
+	const (
+		stamp     = "clusters/d.dev/artifacts.yaml.stamp"
+		key       = "clusters/d.dev/.artifacts.stamp.key"
+		stampGlob = `"**/clusters/*/artifacts.yaml.stamp"`
+		keyGlob   = `"**/clusters/*/.artifacts.stamp.key"`
+	)
 	p, _ := stampedProject(t, true, false)
 	if stderr, _ := runArtifacts(t, p); strings.Contains(stderr, "git does not ignore") {
-		t.Errorf("an ignored stamp gave a warning:\n%s", stderr)
+		t.Errorf("an ignored stamp and key gave a warning:\n%s", stderr)
+	}
+	for _, tc := range []struct{ name, gitignore, want string }{
+		{"neither", "", "[warn] lo build: git does not ignore " + stamp + " and " + key + ". Add " + stampGlob + " and " + keyGlob + " to .gitignore.\n"},
+		{"the stamp", keyGlobs, "[warn] lo build: git does not ignore " + stamp + ". Add " + stampGlob + " to .gitignore.\n"},
+		{"the key", stampGlobs, "[warn] lo build: git does not ignore " + key + ". Add " + keyGlob + " to .gitignore.\n"},
+	} {
+		writeFileT(t, filepath.Join(p.Base, ".gitignore"), tc.gitignore)
+		stderr, err := runArtifacts(t, p)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", tc.name, err, stderr)
+		}
+		if strings.Count(stderr, "git does not ignore") != 1 || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%s: stderr:\n%s\nwant the one line:\n%s", tc.name, stderr, tc.want)
+		}
+	}
+}
+
+// A --no-secrets build makes no stamp key, so lo build checks only the
+// stamp: the warning does not name a key that is not there.
+func TestArtifactsChecksTheStampKeyOnlyWhenItIsThere(t *testing.T) {
+	p, _ := stampedProject(t, true, true)
+	if _, err := os.Lstat(StampKeyPath(p, "d.dev")); !os.IsNotExist(err) {
+		t.Fatalf("a --no-secrets build made the stamp key (%v)", err)
 	}
 	writeFileT(t, filepath.Join(p.Base, ".gitignore"), "")
-	stderr, err := runArtifacts(t, p)
-	if err != nil {
-		t.Fatal(err)
+	var errBuf bytes.Buffer
+	if err := Artifacts(t.Context(), Options{Paths: p, Domain: "d.dev", SplitOverride: "0", NoSecrets: true, Stderr: &errBuf, LoVersion: testLoVersion}); err != nil {
+		t.Fatalf("lo build: %v\n%s", err, errBuf.String())
 	}
-	if want := "[warn] lo build: git does not ignore clusters/d.dev/artifacts.yaml.stamp. Add \"**/clusters/*/artifacts.yaml.stamp\" to .gitignore.\n"; !strings.Contains(stderr, want) {
-		t.Errorf("stderr:\n%s\nwant the line:\n%s", stderr, want)
+	want := "[warn] lo build: git does not ignore clusters/d.dev/artifacts.yaml.stamp. Add \"**/clusters/*/artifacts.yaml.stamp\" to .gitignore.\n"
+	if got := errBuf.String(); !strings.Contains(got, want) || strings.Contains(got, ".artifacts.stamp.key") {
+		t.Errorf("stderr:\n%s\nwant the line:\n%s", got, want)
 	}
 }
 
@@ -1039,13 +1079,15 @@ func TestArtifactsDoesNotWriteOverAStampThatIsNotARegularFile(t *testing.T) {
 }
 
 // A project that lo build made in a checkout and that is in no checkout
-// now (a copy without .git, as an export gives): lo deploy compares the
-// artifact, the domain, the lo version and the store, prints one [warn]
-// line in place of the compare of the folder and the sources, and accepts
-// the artifact. A store that changed, an artifact that changed and a
-// missing stamp still refuse.
-func TestCheckStampWarnsForTheCopyOfACheckoutWithoutGit(t *testing.T) {
+// now (a copy without .git, as an export gives, or a copy of the artifact
+// and its stamp): lo deploy cannot compare the sources, so it refuses the
+// stamp of the git build. The checks before it keep their order: a store
+// that changed, an artifact that changed and a missing stamp refuse with
+// their own lines. A new lo build in the copy writes the stamp of a build
+// in no checkout, and lo deploy accepts it with one [warn] line.
+func TestCheckStampRefusesTheStampOfAGitBuildWithoutGit(t *testing.T) {
 	p, domainDir := stampedProject(t, true, false)
+	head := strings.TrimSpace(gitIn(t, p.Base, "rev-parse", "HEAD"))
 	for _, dir := range []string{filepath.Join(p.Base, ".git"), filepath.Join(p.Base, "lib", ".git")} {
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)
@@ -1057,7 +1099,8 @@ func TestCheckStampWarnsForTheCopyOfACheckoutWithoutGit(t *testing.T) {
 		t.Fatalf("the stamp is not the stamp of a checkout: %q %+v", s.Project, s.Sources)
 	}
 	got, err := checkStampOf(t, p, domainDir)
-	if want := "[warn] lo deploy: d.dev is not in a git checkout, so lo cannot tell which source built " + a + ".\n"; err != nil || got != want {
+	want := "[error] refusing to apply d.dev: lo build made " + a + " in a git checkout (at commit " + head[:12] + "), and the project is in no git checkout now, so lo cannot compare the sources. Deploy from the checkout that built it, or run 'lo build --domain d.dev' again.\n"
+	if !errors.Is(err, ErrHandled) || got != want {
 		t.Fatalf("got %v:\n%s\nwant:\n%s", err, got, want)
 	}
 	for _, tc := range []struct {
@@ -1090,6 +1133,54 @@ func TestCheckStampWarnsForTheCopyOfACheckoutWithoutGit(t *testing.T) {
 			t.Errorf("%s: got %v:\n%s\nwant one [error] line with: %s", tc.name, err, got, tc.want)
 		}
 		tc.undo(t)
+	}
+	var errBuf bytes.Buffer
+	if err := Artifacts(t.Context(), Options{Paths: p, Domain: "d.dev", SplitOverride: "0", Stderr: &errBuf, LoVersion: testLoVersion}); err != nil {
+		t.Fatalf("lo build in the copy: %v\n%s", err, errBuf.String())
+	}
+	if s := readStamp(t, domainDir); s.gitBuild() {
+		t.Fatalf("the stamp of the build in the copy is the stamp of a git build: %q %+v", s.Project, s.Sources)
+	}
+	got, err = checkStampOf(t, p, domainDir)
+	if want := "[warn] lo deploy: d.dev is not in a git checkout, so lo cannot tell which source built " + a + ".\n"; err != nil || got != want {
+		t.Errorf("after the build in the copy: %v\n%s\nwant:\n%s", err, got, want)
+	}
+}
+
+// The stamp of a project in a folder named "none" of its checkout also has
+// the line "project none". Its first source line tells it from the stamp
+// of a build in no checkout, so lo deploy in no checkout refuses it.
+func TestCheckStampRefusesTheStampOfAFolderNamedNoneWithoutGit(t *testing.T) {
+	p, domainDir := stampedProject(t, false, false)
+	a := filepath.Join(domainDir, "artifacts.yaml")
+	editStamp(t, domainDir, "\nproject none\nsource . none none\n", "\nproject none\nsource .. "+strings.Repeat("c", 40)+" clean\n")
+	got, err := checkStampOf(t, p, domainDir)
+	want := "[error] refusing to apply d.dev: lo build made " + a + " in a git checkout (at commit cccccccccccc), and the project is in no git checkout now, so lo cannot compare the sources. Deploy from the checkout that built it, or run 'lo build --domain d.dev' again.\n"
+	if !errors.Is(err, ErrHandled) || got != want {
+		t.Errorf("got %v:\n%s\nwant:\n%s", err, got, want)
+	}
+}
+
+// Only a stamp with the line "project none" and the one source line
+// ". none none" is the stamp of a build in no checkout.
+func TestStampGitBuild(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, project string
+		src           submodules.Source
+		want          bool
+	}{
+		{"a build in no checkout", "none", submodules.Source{Path: ".", Head: "none", Changes: "none"}, false},
+		{"the top of a checkout", ".", submodules.Source{Path: ".", Head: commit, Changes: "clean"}, true},
+		{"a folder named none of a checkout", "none", submodules.Source{Path: "..", Head: commit, Changes: "clean"}, true},
+		{"a checkout with no commit", ".", submodules.Source{Path: ".", Head: "none", Changes: "sha256:" + strings.Repeat("b", 64)}, true},
+		{"project none with other changes", "none", submodules.Source{Path: ".", Head: "none", Changes: "clean"}, true},
+		{"project none at another path", "none", submodules.Source{Path: "..", Head: "none", Changes: "none"}, true},
+	} {
+		s := Stamp{Project: tc.project, Sources: []submodules.Source{tc.src}}
+		if got := s.gitBuild(); got != tc.want {
+			t.Errorf("%s: gitBuild() = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

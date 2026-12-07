@@ -481,7 +481,7 @@ leads to a directory outside the checkout), when lo cannot read or make
 the stamp key, when the checkout or the secret store changes while lo
 build runs, or when lo cannot write the stamp, lo build removes the old
 stamp, writes no new one and prints a [warn] line. The build goes on. lo build also prints a [warn] line when
-git does not ignore the stamp.
+git does not ignore the stamp or the stamp key, and names each of them.
 Add these lines to .gitignore:
 
     **/clusters/*/artifacts.yaml.stamp
@@ -797,6 +797,8 @@ the artifact on the first difference, in this order:
   - the secret store changed or the stamp key is gone (only when the
     stamp records a store),
   - lo cannot read the state of the checkout,
+  - the project is in no git checkout, and lo build made the artifact in
+    a git checkout,
   - the project is in another folder of its checkout,
   - the checkout is at another commit,
   - the uncommitted changes are not the ones that lo build saw,
@@ -809,11 +811,14 @@ stamp that is not a regular file first: lo build does not write over it.
 
     [error] refusing to apply <domain>: <the difference>
 
-When the project is in no git checkout (also a copy of a checkout
-without its .git), lo deploy checks the domain, the artifact, the lo
-version and the secret store. Then it prints one line in place of the
-compare of the sources, and applies the artifact. An artifact without a
-stamp is always refused:
+When the project is in no git checkout, lo deploy checks the domain, the
+artifact, the lo version and the secret store. When lo build made the
+artifact in a git checkout (for example before a copy of the checkout
+without its .git), lo deploy cannot compare the sources, so it refuses the
+artifact: deploy from the checkout that built it, or run lo build again.
+When lo build also ran in no git checkout, lo deploy prints one line in
+place of the compare of the sources, and applies the artifact. An artifact
+without a stamp is always refused:
 
     [warn] lo deploy: <domain> is not in a git checkout, so lo cannot tell which source built <artifact>.
 

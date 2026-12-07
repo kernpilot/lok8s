@@ -21,7 +21,12 @@
 #   - untracked files that .git/info/exclude hides (a work folder at the
 #     top of the checkout, a file in a folder that is not a service) and a
 #     store that a --no-secrets build did not read: both deploys go on;
-#   - the [warn] lines of lo build: git does not ignore the stamp, the
+#   - a project in no git checkout (its .git moved away): both deploys
+#     refuse the stamp of a build in a git checkout (also the stamp of a
+#     project in a folder named none) and an artifact without a stamp, and
+#     accept the stamp of a build in no checkout with one [warn] line;
+#   - the [warn] lines of lo build: git does not ignore the stamp, the stamp
+#     key or both (one line names each), the
 #     checkout or the store changed while the build ran, a link leads to a
 #     directory outside the checkout, and an entry at the path of the stamp
 #     is not a regular file (a named pipe, a link to a folder): it stays as
@@ -376,6 +381,45 @@ deploy_case "lo deploy refuses an edit of the file that a link leads to" go ext_
   "the uncommitted changes of the checkout are not the ones lo build saw"
 rm -f -- "${PROJ}/apps/svc/ext.yaml"
 
+# ── a project in no git checkout ─────────────────────────────────────────────
+# The .git of the project moves away, so the project is in no git checkout.
+# lo cannot compare the sources then: both deploys refuse the stamp of a
+# build in a git checkout, and accept the stamp of a build in no checkout
+# with one [warn] line. These cases need a work directory that is in no git
+# checkout.
+work_in_git() {
+  local d
+  d="$(cd -P -- "${WORK}" && pwd -P)"
+  while :; do
+    [[ ! -e "${d}/.git" ]] || return 0
+    [[ "${d}" != / ]] || return 1
+    d="$(dirname -- "${d}")"
+  done
+}
+no_git() { mv -- "${PROJ}/.git" "${PROJ}/.git-away"; }
+mend_no_git() { mv -- "${PROJ}/.git-away" "${PROJ}/.git"; }
+if work_in_git; then
+  echo "FAIL: the work directory ${WORK} is in a git checkout, so the cases of a project in no git checkout cannot run. Set TMPDIR to a directory outside of git."
+  parity::record 0 "lo deploy in a project in no git checkout"
+else
+  git_build="in a git checkout (at commit $(git -C "${PROJ}" rev-parse HEAD | cut -c1-12)), and the project is in no git checkout now, so lo cannot compare the sources. Deploy from the checkout that built it, or run 'lo build --domain ${D}' again."
+  deploy_case "lo deploy refuses the stamp of a Go build in a git checkout, in no checkout" go no_git mend_no_git "${git_build}"
+  deploy_case "lo deploy -l refuses the stamp of a bash build in a git checkout, in no checkout" bash no_git mend_no_git \
+    "${git_build}" -l app=parity
+  no_git_no_stamp() { no_git; no_stamp; }
+  deploy_case "lo deploy refuses an artifact without a stamp, in no checkout" go no_git_no_stamp mend_no_git "has no build stamp"
+  # The build runs in no checkout too.
+  no_git
+  deploy_case "lo deploy accepts the stamp of a Go build in no checkout" go none none ""
+  deploy_case "lo deploy accepts the stamp of a bash build in no checkout" bash none none ""
+  # A project in a folder named none of its checkout: its stamp also has
+  # the line "project none", but the source line of the checkout.
+  none_folder() { edit_stamp "s/^source \. none none\$/source .. $(printf 'c%.0s' {1..40}) clean/"; }
+  deploy_case "lo deploy refuses the stamp of a folder named none of a checkout, in no checkout" bash none_folder none \
+    "in a git checkout (at commit cccccccccccc), and the project is in no git checkout now"
+  mend_no_git
+fi
+
 # ── the [warn] lines of lo build ─────────────────────────────────────────────
 # Each implementation starts from no artifact, so both print the same
 # render line, and from no stamp or the old stamp of the case.
@@ -408,10 +452,24 @@ build_warn_case() { # <label> <want-line> <want-stamp yes|no|fifo|link> [<pre-ea
   fi
   parity::record "${ok}" "${1}"
 }
-grep -v 'artifacts.yaml.stamp' "${PROJ}/.gitignore" > "${PROJ}/.gitignore.tmp"
-mv -f -- "${PROJ}/.gitignore.tmp" "${PROJ}/.gitignore"
+# ignore_not <regex>: .gitignore without the lines that match <regex>.
+ignore_not() {
+  grep -v -- "${1}" "${PROJ}/.gitignore" > "${PROJ}/.gitignore.tmp"
+  mv -f -- "${PROJ}/.gitignore.tmp" "${PROJ}/.gitignore"
+}
+stamp_warn="clusters/${D}/artifacts.yaml.stamp" stamp_glob='"**/clusters/*/artifacts.yaml.stamp"'
+key_warn="clusters/${D}/.artifacts.stamp.key" key_glob='"**/clusters/*/.artifacts.stamp.key"'
+ignore_not 'artifacts.yaml.stamp'
 build_warn_case "lo build warns when git does not ignore the stamp" \
-  "[warn] lo build: git does not ignore clusters/${D}/artifacts.yaml.stamp. Add \"**/clusters/*/artifacts.yaml.stamp\" to .gitignore." yes
+  "[warn] lo build: git does not ignore ${stamp_warn}. Add ${stamp_glob} to .gitignore." yes
+g checkout -q -- .gitignore
+ignore_not 'artifacts.stamp.key'
+build_warn_case "lo build warns when git does not ignore the stamp key" \
+  "[warn] lo build: git does not ignore ${key_warn}. Add ${key_glob} to .gitignore." yes
+g checkout -q -- .gitignore
+ignore_not 'artifacts.yaml.stamp\|artifacts.stamp.key'
+build_warn_case "lo build warns when git ignores neither the stamp nor the stamp key" \
+  "[warn] lo build: git does not ignore ${stamp_warn} and ${key_warn}. Add ${stamp_glob} and ${key_glob} to .gitignore." yes
 g checkout -q -- .gitignore
 # The cases below start each build from the stamp of an earlier build, not
 # from none: "no stamp" after the build then shows that lo build removed

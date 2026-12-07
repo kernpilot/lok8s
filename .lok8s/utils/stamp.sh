@@ -742,10 +742,11 @@ stamp::begin() {
 # lo deploy then refuses the artifact until the next build. An entry at the
 # path of the stamp that is not a regular file (a link, a folder, a named
 # pipe) stays as it is: it writes no stamp and warns. It never fails the
-# build. It also warns when git does not ignore the stamp. Returns 0.
+# build. It also warns when git does not ignore the stamp or the stamp key.
+# Returns 0.
 stamp::finish() {
   [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
-  local _d="${1}" _docs="${3}" _sum="${4:-}" _path="${2}.stamp" _tmp _i _rel _rc=0
+  local _d="${1}" _docs="${3}" _sum="${4:-}" _path="${2}.stamp" _tmp _i _rc=0
   local _STAMP_GIT _STAMP_PROJECT _STAMP_ID_ERR _err
   local -a _STAMP_SOURCES=()
   # mv puts the file into a folder that a link at the path leads to, and
@@ -818,21 +819,36 @@ stamp::finish() {
     return 0
   fi
   (( _STAMP_GIT )) || return 0
-  # git check-ignore: a stamp in a commit is the stamp of another checkout.
-  # A git that fails prints nothing.
-  local _SUBMODULES_FT_DIR _SUBMODULES_FT_TOP _SUBMODULES_TMP _SUBMODULES_GIT_RC _SUBMODULES_GIT_ERR _SUBMODULES_GIT_DIR
-  submodules::_find_top "${_path}" || return 0
-  [[ "${_SUBMODULES_FT_DIR}" != "${_SUBMODULES_FT_TOP:-/}" ]] || return 0
-  _SUBMODULES_TMP="$(mktemp -d)" || return 0
-  _rc=0
+  # git check-ignore: a stamp in a commit is the stamp of another checkout,
+  # and the key belongs to one checkout. lo checks the key only when it is
+  # there (a --no-secrets build makes no key). A git that fails prints
+  # nothing for that file.
+  local _key _names="" _globs=""
+  if stamp::_not_ignored "${_path}"; then
+    _names="$(stamp::_base_text "${_path}")" _globs='"**/clusters/*/artifacts.yaml.stamp"'
+  fi
+  _key="$(stamp::key_path "${_d}")"
+  if [[ -e "${_key}" || -L "${_key}" ]] && stamp::_not_ignored "${_key}"; then
+    _names+="${_names:+ and }$(stamp::_base_text "${_key}")"
+    _globs+="${_globs:+ and }\"**/clusters/*/.artifacts.stamp.key\""
+  fi
+  [[ -z "${_names}" ]] || warn "lo build: git does not ignore ${_names}. Add ${_globs} to .gitignore."
+  return 0
+}
+
+# stamp::_not_ignored <path>
+# Returns 0 when git does not ignore <path> (git check-ignore exits 1 with
+# no message). Returns 1 when git ignores it, when <path> is in no checkout
+# or is the top of one, and when git fails (the Go twin:
+# submodules.Ignored).
+stamp::_not_ignored() {
+  local _SUBMODULES_FT_DIR _SUBMODULES_FT_TOP _SUBMODULES_TMP _SUBMODULES_GIT_RC _SUBMODULES_GIT_ERR _SUBMODULES_GIT_DIR _rc=0
+  submodules::_find_top "${1}" || return 1
+  [[ "${_SUBMODULES_FT_DIR}" != "${_SUBMODULES_FT_TOP:-/}" ]] || return 1
+  _SUBMODULES_TMP="$(mktemp -d)" || return 1
   submodules::_git "${_SUBMODULES_FT_TOP:-/}" check-ignore -q -- "${_SUBMODULES_FT_DIR#"${_SUBMODULES_FT_TOP}"/}" || _rc=1
   rm -rf -- "${_SUBMODULES_TMP}"
-  if (( _rc )) && [[ "${_SUBMODULES_GIT_RC}" == 1 && -z "${_SUBMODULES_GIT_ERR}" ]]; then
-    _rel="${_path}"
-    [[ "${_path}" != "${PATH_BASE}/"* ]] || _rel="${_path#"${PATH_BASE}/"}"
-    warn "lo build: git does not ignore $(submodules::printable "${_rel}"). Add \"**/clusters/*/artifacts.yaml.stamp\" to .gitignore."
-  fi
-  return 0
+  (( _rc )) && [[ "${_SUBMODULES_GIT_RC}" == 1 && -z "${_SUBMODULES_GIT_ERR}" ]]
 }
 
 # stamp::parse <file>
@@ -972,13 +988,16 @@ stamp::_short() { printf '%s' "${1:0:12}"; }
 # checkout of today, and refuses the artifact on the first difference (one
 # [error] line, return 1). The order: no stamp, a stamp that is not a
 # regular file, a stamp that does not parse, another domain, another
-# artifact, another lo, another store, the identity cannot be read, another
-# folder of the project in its checkout, another commit of the checkout of
-# the project, other changes of it, another repository. A project in no
-# checkout today (also the copy of a checkout without its .git, when lo
-# build ran in the checkout) gets one [warn] line in place of the compare
-# of the folder and the sources, and the check passes: lo cannot read a
-# source there. A missing stamp refuses in each case.
+# artifact, another lo, another store, the identity cannot be read, a stamp
+# of a git build for a project in no checkout, another folder of the
+# project in its checkout, another commit of the checkout of the project,
+# other changes of it, another repository. A project in no checkout today
+# gets one [warn] line in place of the compare of the folder and the
+# sources, and the check passes, when lo build also ran in no checkout: lo
+# cannot read a source there. A stamp of a git build refuses then (for
+# example the copy of a checkout without its .git, or a copy of the
+# artifact and its stamp): without a source to compare, the stamp proves
+# nothing. A missing stamp refuses in each case.
 stamp::check() {
   [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
   local LC_ALL=C _d="${1}" _a="${2}" _path="${2}.stamp" _when _sum _v _again _then _now _why _p _key
@@ -1031,6 +1050,16 @@ stamp::check() {
     return 1
   fi
   if (( ! _STAMP_GIT )); then
+    # A build in no checkout writes "project none" and the one source line
+    # ". none none" (the Go twin: Stamp.gitBuild). A project in a folder
+    # named "none" of its checkout also writes "project none", but not
+    # that source line.
+    if [[ "${_STAMP_P_PROJECT}" != none || "${_STAMP_P_SOURCES[0]}" != ". none none" ]]; then
+      local _gh="${_STAMP_P_SOURCES[0]% *}"
+      _gh="${_gh##* }"
+      error "refusing to apply ${_d}: lo build made ${_a} in a git checkout (at commit $(stamp::_short "${_gh}")), and the project is in no git checkout now, so lo cannot compare the sources. Deploy from the checkout that built it, or run 'lo build --domain ${_d}' again."
+      return 1
+    fi
     warn "lo deploy: ${_d} is not in a git checkout, so lo cannot tell which source built ${_a}."
     return 0
   fi

@@ -565,7 +565,7 @@ func beginStamp(ctx context.Context, o *Options) *stampBuild {
 // regular file (a link, a folder, a named pipe) stays as it is: finish
 // writes no stamp and warns. It never fails the build: its one error is
 // ctx.Err() after a cancel, as it is, with no warning and the old stamp
-// kept. It also warns when git does not ignore the stamp.
+// kept. It also warns when git does not ignore the stamp or the stamp key.
 func (sb *stampBuild) finish(ctx context.Context, artifact string, content []byte) error {
 	stderr := sb.o.stderr()
 	path := StampPath(artifact)
@@ -658,15 +658,26 @@ func firstErr(errs ...error) error {
 }
 
 // warnNotIgnored prints one [warn] line when git does not ignore the stamp
-// at path (git check-ignore exits 1): a stamp in a commit is the stamp of
-// another checkout. A git that fails prints nothing.
+// at path or the stamp key of the domain (git check-ignore exits 1), and
+// names each of the two that git does not ignore: a stamp in a commit is
+// the stamp of another checkout, and the key belongs to one checkout. lo
+// checks the key only when it is there (a --no-secrets build makes no
+// key). A git that fails prints nothing for that file.
 func (sb *stampBuild) warnNotIgnored(ctx context.Context, path string) {
-	if ignored, err := submodules.Ignored(ctx, sb.o.runner(), path); err == nil && !ignored {
-		rel := path
-		if r, ok := strings.CutPrefix(path, sb.o.Paths.Base+"/"); ok {
-			rel = r
+	files := [][2]string{{path, "**/clusters/*/artifacts.yaml.stamp"}}
+	key := StampKeyPath(sb.o.Paths, sb.o.Domain)
+	if _, err := os.Lstat(key); err == nil {
+		files = append(files, [2]string{key, "**/clusters/*/.artifacts.stamp.key"})
+	}
+	var names, globs []string
+	for _, f := range files {
+		if ignored, err := submodules.Ignored(ctx, sb.o.runner(), f[0]); err == nil && !ignored {
+			names = append(names, baseText(sb.o.Paths, f[0]))
+			globs = append(globs, `"`+f[1]+`"`)
 		}
-		ui.WarnTo(sb.o.stderr(), "lo build: git does not ignore %s. Add \"**/clusters/*/artifacts.yaml.stamp\" to .gitignore.", submodules.Printable(rel))
+	}
+	if len(names) > 0 {
+		ui.WarnTo(sb.o.stderr(), "lo build: git does not ignore %s. Add %s to .gitignore.", strings.Join(names, " and "), strings.Join(globs, " and "))
 	}
 }
 
@@ -691,13 +702,16 @@ type StampCheck struct {
 // first difference (one [error] line, ErrHandled). The order: no stamp, a
 // stamp that is not a regular file, a stamp that does not parse, another
 // domain, another artifact, another lo, another store, the identity cannot
-// be read, another folder of the project in its checkout, another commit
-// of the checkout of the project, other changes of it, another repository.
-// A project in no checkout today (also the copy of a checkout without its
-// .git, when lo build ran in the checkout) gets one [warn] line in place
-// of the compare of the folder and the sources, and the check passes: lo
-// cannot read a source there. A missing stamp refuses in each case. After
-// a cancel of ctx, it returns ctx.Err() as it is and prints nothing.
+// be read, a stamp of a git build for a project in no checkout, another
+// folder of the project in its checkout, another commit of the checkout of
+// the project, other changes of it, another repository. A project in no
+// checkout today gets one [warn] line in place of the compare of the folder
+// and the sources, and the check passes, when lo build also ran in no
+// checkout: lo cannot read a source there. A stamp of a git build refuses
+// then (for example the copy of a checkout without its .git, or a copy of
+// the artifact and its stamp): without a source to compare, the stamp
+// proves nothing. A missing stamp refuses in each case. After a cancel of
+// ctx, it returns ctx.Err() as it is and prints nothing.
 func CheckStamp(ctx context.Context, c StampCheck) error {
 	stderr := c.Stderr
 	if stderr == nil {
@@ -767,6 +781,9 @@ func CheckStamp(ctx context.Context, c StampCheck) error {
 		return refuse("lo cannot read the state of the checkout (%s), so it cannot compare it with the build stamp of %s.", err, a)
 	}
 	if !id.Git {
+		if s.gitBuild() {
+			return refuse("lo build made %s in a git checkout (at commit %s), and the project is in no git checkout now, so lo cannot compare the sources. Deploy from the checkout that built it, or run 'lo build --domain %s' again.", a, short(s.Sources[0].Head), d)
+		}
 		ui.WarnTo(stderr, "lo deploy: %s is not in a git checkout, so lo cannot tell which source built %s.", d, a)
 		return nil
 	}
@@ -784,6 +801,16 @@ func CheckStamp(ctx context.Context, c StampCheck) error {
 		return refuse("the repository %s changed after lo build made %s (%s). %s", p, a, why, again)
 	}
 	return nil
+}
+
+// gitBuild reports a stamp that lo build wrote in a git checkout (bash: the
+// first test of stamp::check when the project is in no checkout). A build
+// in no checkout writes "project none" and the one source line
+// ". none none" (submodules.Identity). A project in a folder named "none"
+// of its checkout also writes "project none", but not that source line.
+// ParseStamp gives each stamp one source line or more.
+func (s Stamp) gitBuild() bool {
+	return s.Project != "none" || s.Sources[0] != (submodules.Source{Path: ".", Head: "none", Changes: "none"})
 }
 
 // short is the first 12 characters of a commit ("none" stays "none").

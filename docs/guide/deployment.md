@@ -383,12 +383,14 @@ with code 1. `-l` does not change the check. lo checks in this order:
    store only when the stamp records one.
 8. lo cannot read the state of the checkout, for example because `git`
    fails.
-9. The project is in another folder of its checkout: the stamp is from
-   another project of the same checkout.
-10. The checkout of the project is at another commit.
-11. The uncommitted changes of the checkout are not the changes that
+9. The project is in no git checkout, and `lo build` made the artifact in
+   a git checkout (see [A project outside git](#build-stamp-no-git)).
+10. The project is in another folder of its checkout: the stamp is from
+    another project of the same checkout.
+11. The checkout of the project is at another commit.
+12. The uncommitted changes of the checkout are not the changes that
     `lo build` saw.
-12. Another repository changed: a submodule is at another commit or has
+13. Another repository changed: a submodule is at another commit or has
     other changes, or a repository is new or gone.
 
 For each refusal, run `lo build --domain <domain>` again, then
@@ -436,22 +438,35 @@ from `lo init` ignores both. In an existing project, add these lines to
 ```
 
 The lines that end in `.*` are for the temp files of the writes. When git
-does not ignore the stamp, `lo build` prints a warning line.
+does not ignore the stamp or the stamp key, `lo build` prints a warning
+line that names each of them.
 
-#### A project outside git
+#### A project outside git {#build-stamp-no-git}
 
 lok8s works without git. When the project is in no git checkout, the stamp
 has the lines `project none` and `source . none none`. When the project is
 in no git checkout at deploy time, `lo deploy` checks the domain, the
-artifact, the `lo` version and the secret store. It does not compare the
-folder of the project and the sources: it prints one warning line and
-applies the artifact.
-This is also so for a copy of a checkout without its `.git` folder (an
-export), when `lo build` ran in the checkout. An artifact without a stamp
-is always refused. The warning line:
+artifact, the `lo` version and the secret store. Then:
+
+- When `lo build` also ran in no git checkout, `lo deploy` does not compare
+  the folder of the project and the sources. It prints one warning line
+  and applies the artifact.
+- When `lo build` ran in a git checkout, `lo deploy` refuses the artifact,
+  because it cannot compare the sources of that build. Examples are a copy
+  of a checkout without its `.git` folder (an export) and an artifact with
+  its stamp that you copied out of a checkout. Deploy from the checkout
+  that built the artifact, or run `lo build` again in the copy.
+
+An artifact without a stamp is always refused. The warning line:
 
 ```
 [warn] lo deploy: example.com is not in a git checkout, so lo cannot tell which source built /work/shop/clusters/example.com/artifacts.yaml.
+```
+
+The refusal:
+
+```
+[error] refusing to apply example.com: lo build made /work/shop/clusters/example.com/artifacts.yaml in a git checkout (at commit 1a2b3c4d5e6f), and the project is in no git checkout now, so lo cannot compare the sources. Deploy from the checkout that built it, or run 'lo build --domain example.com' again.
 ```
 
 #### What the stamp covers {#build-stamp-scope}
