@@ -389,6 +389,19 @@ YAML
   done
 }
 
+@test "build_json refuses a cluster spec that lo cannot open" {
+  # The file exists, so this is a failed read: not "not found" and not YAML
+  # that does not parse. Go twin: TestBuildRefusesSpecThatLoCannotOpen.
+  [[ "${EUID}" != 0 ]] || skip "root reads a file of mode 000"
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  printf 'kind: KubeOne\nmetadata: { name: noread }\n' | _spec noread
+  local spec="${PATH_CLUSTERS}/noread/cluster.lok8s.yaml"
+  chmod 000 "${spec}"
+  run inventory::build_json noread "${spec}"
+  chmod 600 "${spec}"
+  [[ "${status}" == 1 ]] || { echo "rc ${status}, want 1; output: ${output}"; return 1; }
+  assert_output "[error] inventory: cannot read cluster spec: ${spec}"
+}
 
 @test "publish applies no CR for a cluster spec that does not parse" {
   # The CRD apply and the wait run before the build; the build fails, and

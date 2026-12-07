@@ -387,6 +387,28 @@ func TestBuildRefusesSpecThatDoesNotParse(t *testing.T) {
 	}
 }
 
+// bats: "build_json refuses a cluster spec that lo cannot open". The file
+// exists, so the error is a failed read, not "not found" and not YAML that
+// does not parse.
+func TestBuildRefusesSpecThatLoCannotOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 000")
+	}
+	p := realPaths(t)
+	spec := writeSpec(t, p, "noread", "kind: KubeOne\nmetadata: { name: noread }\n")
+	if err := os.Chmod(spec, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(spec, 0o600) })
+	var errBuf bytes.Buffer
+	if _, err := BuildJSON(p, &errBuf, "noread", spec); err == nil {
+		t.Fatal("expected failure")
+	}
+	if want := "[error] inventory: cannot read cluster spec: " + spec + "\n"; errBuf.String() != want {
+		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
+	}
+}
+
 // bats: "build_json refuses a spec.bootstrap that lo cannot read". The
 // spec parses, but JSON cannot hold the .nan of the entry, so the resolve
 // of the entries fails. On main the CR had no addons and no error.

@@ -157,7 +157,10 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 		return nil, err
 	}
 	if err != nil {
-		ui.ErrorTo(stderr, "inventory: cluster spec not found: %s", clusterYAML)
+		// The file exists (the check above), so this is a read that failed,
+		// for example a file that lo has no permission to read (bash: the
+		// same message from the -r check of inventory::build_json).
+		ui.ErrorTo(stderr, "inventory: cannot read cluster spec: %s", clusterYAML)
 		return nil, err
 	}
 	kind, err := domain.SpecDriver(clusterYAML, "lo")
@@ -168,7 +171,7 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
-		ui.ErrorTo(stderr, "inventory: cluster spec not found: %s", clusterYAML)
+		ui.ErrorTo(stderr, "inventory: cannot read cluster spec: %s", clusterYAML)
 		return nil, err
 	}
 	spec := yqsem.Lookup(root, "spec")

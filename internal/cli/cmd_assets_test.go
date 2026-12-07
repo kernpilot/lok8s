@@ -207,12 +207,41 @@ func TestAssetsEjectRefusesSpecsThatLoCannotRead(t *testing.T) {
 					t.Errorf("%v: err=%v\nstdout=%q\nstderr=%q\nwant one error line %q", args, err, stdout, stderr, want)
 				}
 			}
-			for _, d := range []string{"addons", "drivers"} {
+			for _, d := range []string{"addons", "drivers", "libs"} {
 				if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
 					t.Errorf("a refused eject wrote %s into the project", d)
 				}
 			}
 		})
+	}
+}
+
+// A spec that lo cannot open is a failed read, not YAML that does not
+// parse (inventory: the same message).
+func TestAssetsEjectRefusesSpecThatLoCannotOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 000")
+	}
+	quietAssets(t)
+	p := synthProject(t)
+	bad := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+	testutil.WriteFile(t, bad, "kind: Lo\n")
+	if err := os.Chmod(bad, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o600) })
+	want := "[error] assets: cannot read cluster spec: " + bad + "\n"
+	for _, args := range [][]string{{"assets", "eject", "--check"}, {"assets", "eject"}} {
+		stdout, stderr, err := runLo(t, NewRoot(p), args...)
+		if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+			!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 1 {
+			t.Errorf("%v: err=%v\nstdout=%q\nstderr=%q\nwant one error line %q", args, err, stdout, stderr, want)
+		}
+	}
+	for _, d := range []string{"addons", "drivers", "libs"} {
+		if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
+			t.Errorf("a refused eject wrote %s into the project", d)
+		}
 	}
 }
 
