@@ -259,6 +259,14 @@ _driver_cases() {
 # The shapes of the kind that yq and yaml.v3 can read in two ways are rc 2
 # in both implementations, never defaulted. Go twin: TestSpecDriverKindShapes
 # (internal/domain), with the same specs.
+#
+# A pin row keeps the answer that the bash reader gave before this rule
+# (the path .kind and the shape guard): it fails only when that answer
+# changes. Every other row failed before this rule, for the reason that its
+# comment names.
+
+# Pin rows: the shape guard refused a list and a mapping before this rule
+# too (the text is not a bare name). The Go twin read the fallback.
 @test "domain::spec_driver reports a kind that is a list or a mapping as rc 2" {
   _driver_cases malformed 'kind: [lo]\n' 'kind:\n  - lo\n' 'kind: {name: lo}\n' 'kind:\n  name: lo\n'
 }
@@ -269,10 +277,14 @@ _driver_cases() {
 }
 
 # yq's // reads false as no kind, and yaml.v3 reads `! lo` as a string where
-# yq keeps the tag !.
+# yq keeps the tag !. An explicit tag on a bare name (`!!int lo`, `!!binary
+# bG9v`) keeps the text a bare name, so only the tag check refuses it.
 @test "domain::spec_driver reports a kind with another tag than !!str or !!null as rc 2" {
-  _driver_cases malformed 'kind: false\n' 'kind: true\n' 'kind: 1\n' 'kind: 1.5\n' \
-    'kind: !x lo\n' 'kind: ! lo\n' 'kind: !!binary bG8=\n'
+  _driver_cases malformed 'kind: false\n' 'kind: true\n' 'kind: !!int lo\n' 'kind: !!float lo\n' \
+    'kind: !x lo\n' 'kind: ! lo\n' 'kind: !!binary bG9v\n'
+  # Pin rows: the shape guard refused an int and a float before this rule
+  # too (the text does not start with a letter).
+  _driver_cases malformed 'kind: 1\n' 'kind: 1.5\n'
 }
 
 # yq's path .kind follows a merge key. The rule is DOMAIN_YQ_IS_MERGE: a
@@ -292,30 +304,48 @@ _driver_cases() {
 }
 
 # The text must be a bare name before the lowercase: bash cannot hold the
-# NUL, and the Kelvin sign lowercases to k in a UTF-8 locale only.
+# NUL (it dropped the NUL and read lo).
 @test "domain::spec_driver reports a kind text that is not a bare name before the lowercase as rc 2" {
-  _driver_cases malformed 'kind: "lo\\0"\n' 'kind: "\\u212Aubeone"\n' 'kind: |\n  lo\n  x\n'
+  _driver_cases malformed 'kind: "lo\\0"\n'
+  # Pin row: the shape guard refused a text over two lines before this rule
+  # too.
+  _driver_cases malformed 'kind: |\n  lo\n  x\n'
+}
+
+# The Kelvin sign (U+212A) lowercases to k in a UTF-8 locale only, so the
+# row runs in C.UTF-8: there, the lowercase before the shape guard read
+# kubeone.
+@test "domain::spec_driver reports a kind with the Kelvin sign as rc 2 in a UTF-8 locale" {
+  export LC_ALL=C.UTF-8
+  _driver_cases malformed 'kind: "\\u212Aubeone"\n'
 }
 
 # An alias as the kind counts with the node that it names: the last anchor
-# of that name before the alias, as yaml.v3 resolves it.
+# of that name before the alias, as yaml.v3 resolves it. The bash reader
+# refused every alias as the kind before this rule (the text *d is not a
+# bare name).
 @test "domain::spec_driver reads an alias as the kind as the node that it names" {
   _driver_cases kubeone 'base: &d KubeOne\nkind: *d\n'
   _driver_cases lo 'a: &d Lo\nkind: *d\nb: &d KubeOne\n'
-  _driver_cases malformed 'base: &d [lo]\nkind: *d\n' 'base: &d false\nkind: *d\n' 'base: &d !x lo\nkind: *d\n'
   _driver_cases none 'base: &d ~\nkind: *d\n'
+  # Pin rows: refused before this rule too (as the text *d).
+  _driver_cases malformed 'base: &d [lo]\nkind: *d\n' 'base: &d false\nkind: *d\n' 'base: &d !x lo\nkind: *d\n'
 }
 
 # A null or empty kind is no kind. The empty kind before a key with the tag
-# ! does not own that tag (it is the tag of the key).
+# ! does not own that tag (it is the tag of the key). Pin rows: no kind
+# before this rule too.
 @test "domain::spec_driver reads a null or empty kind as no kind" {
   _driver_cases none 'kind:\nmetadata: {name: x}\n' 'kind: ~\n' 'kind: ""\n' 'kind: !!null lo\n' \
     'kind: !!str\nmetadata: {name: x}\n' 'kind:\n! x: y\n'
 }
 
 # A key kind with the tag !!null is not the kind key (yq's == gives false
-# for a null).
+# for a null). The path .kind read such a key as the kind key.
 @test "domain::spec_driver reads the kind in each form of the key and the value that both readers agree on" {
+  _driver_cases none '!!null kind: KubeOne\n'
+  # Pin rows: the same answer before this rule (beside a kind key, the path
+  # .kind gave the last key).
   _driver_cases kubeone '"kind": KubeOne\n' "'kind': KubeOne\n" '!!str kind: KubeOne\n' \
     'kind: !!str KubeOne\n' 'kind: "KubeOne"\n' 'kind: &k KubeOne\n'
   _driver_cases lo '!!null kind: KubeOne\nkind: Lo\n'
