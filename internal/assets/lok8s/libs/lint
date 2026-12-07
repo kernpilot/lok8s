@@ -413,8 +413,8 @@ lint::schema() {
 # names the <fields> that lo lint does not check, never a pass (lo lint is a
 # gate, and a pass must mean that each rule ran). Any other rc returns 0: no
 # kind means that the rule does not apply (lint::schema reports a missing
-# kind), and the other commands refuse a malformed kind. Bash only: the Go
-# twin reads the spec in memory.
+# kind), and lint::all reports a malformed kind (rc 2) once. Bash only: the
+# Go twin reads the spec in memory.
 # Returns: number of errors found
 lint::_kind_unread() {
   local rc="${1}" spec_file="${2}" fields="${3}"
@@ -754,6 +754,9 @@ lint::all() {
   # checks run. A rule that runs alone reports such a read itself, with the
   # same line (lint::_kind_unread). Bash only: the Go twin reads the spec in
   # memory.
+  # A kind that is not a bare driver name (rc 2) is one error here too: the
+  # three rules do not run on it, and lo provision and lo bootstrap refuse
+  # such a spec. The Go twin is Linter.kindMalformed, with the same line.
   local kind_rc=0
   domain::spec_driver "${spec_file}" >/dev/null 2>&1 || kind_rc=$?
   if (( kind_rc == 3 )); then
@@ -762,6 +765,10 @@ lint::all() {
     lint::schema "${domain_dir}" "${spec_file}" kind-unread; errors=$(( errors + $? ))
     lint::clusterref "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
   else
+    if (( kind_rc == 2 )); then
+      error "  the kind of ${spec_file} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Set kind to a driver name, for example Lo, then run lo lint again."
+      errors=$(( errors + 1 ))
+    fi
     lint::schema "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
     lint::kubernetes_version "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
     lint::dns_search "${spec_file}"; errors=$(( errors + $? ))

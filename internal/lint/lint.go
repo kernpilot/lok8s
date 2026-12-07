@@ -7,6 +7,7 @@ package lint
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -133,7 +134,8 @@ func (l *Linter) all(domain string) bool {
 		return false
 	}
 
-	errs := l.schema(domainDir, specFile)
+	errs := l.kindMalformed(specFile)
+	errs += l.schema(domainDir, specFile)
 	errs += l.kubernetesVersion(domainDir, specFile)
 	errs += l.dnsSearch(specFile)
 	l.notes(specFile)
@@ -168,6 +170,23 @@ func SpecFile(domainDir string) string {
 		return cluster
 	}
 	return domainDir + "/deploy.lok8s.yaml"
+}
+
+// kindRules are the fields that the rules of a driver check. They do not run
+// for a spec whose kind is not a bare driver name.
+const kindRules = "spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap"
+
+// kindMalformed reports a kind that is not a bare driver name
+// (domain.ErrMalformedDriver) as one error, and names the fields that the
+// rules of the driver do not check then (bash: the same line in lint::all).
+// lo provision and lo bootstrap refuse such a spec. No kind is not this
+// error: schema reports a missing kind. Returns the number of errors.
+func (l *Linter) kindMalformed(specFile string) int {
+	if _, err := domain.SpecDriver(specFile, ""); !errors.Is(err, domain.ErrMalformedDriver) {
+		return 0
+	}
+	ui.ErrorTo(l.ErrOut, "  the kind of %s is not a bare driver name, so lo lint does not check %s. Set kind to a driver name, for example Lo, then run lo lint again.", specFile, kindRules)
+	return 1
 }
 
 // schema validates required fields: kind, apiVersion, metadata.name,

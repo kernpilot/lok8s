@@ -1226,6 +1226,25 @@ _kind_read_fails_case() {
   done
 }
 
+# A kind that is not a bare driver name is one error in lint::all, with the
+# line of the Go twin (Linter.kindMalformed), and the three rules of the
+# driver do not run on it: the bad spec.kubernetes.version gives no line.
+# The Go twin is TestRunReportsAMalformedKind.
+@test "lint::all reports a kind that is not a bare driver name as one error" {
+  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" before
+  local line="[error]   the kind of ${spec} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Set kind to a driver name, for example Lo, then run lo lint again."
+  for before in 'kind: Lo-x' 'kind: [Lo]' $'base: &b {x: 1}\n<<: *b\nkind: Lo'; do
+    printf '%s\napiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: test\nspec:\n  kubernetes:\n    version: kindest/node:v1.31.4\n  bootstrap: []\n' "${before}" > "${spec}"
+    run lint::all "test-domain"
+    assert_failure
+    assert_line "${line}"
+    [[ "$(grep -c 'is not a bare driver name' <<<"${output}")" == 1 ]] || { echo "${before}: not one line for the kind"; return 1; }
+    refute_output --partial "spec.kubernetes.version 'kindest"
+    assert_output --partial "[error] 1 validation error(s)"
+    refute_output --partial "  OK"
+  done
+}
+
 # A yq that fails each read of the kind (the read of domain::spec_driver and
 # the read of the field kind in lint::schema): one error, and no line that
 # says that the field kind is missing.

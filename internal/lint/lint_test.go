@@ -162,6 +162,39 @@ func TestRunReportsMalformedKubernetesVersion(t *testing.T) {
 	}
 }
 
+// TestRunReportsAMalformedKind: a kind that is not a bare driver name is one
+// validation error with the line of the bash twin (lint::all), and the rules
+// of the driver do not run on it: the bad spec.kubernetes.version gives no
+// line. Before, lint passed such a spec, and lo provision refused it.
+func TestRunReportsAMalformedKind(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, before string }{
+		{"a text that is not a bare name", "kind: Lo-x\n"},
+		{"a list", "kind: [Lo]\n"},
+		{"a merge key at the top", "base: &b {x: 1}\n<<: *b\nkind: Lo\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, out, errOut := newLinter(t)
+			spec := filepath.Join(base, "clusters", "a.dev", "cluster.lok8s.yaml")
+			testutil.WriteFile(t, spec, tc.before+"apiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: a\nspec:\n  kubernetes:\n    version: kindest/node:v1.31.4\n  bootstrap: []\n")
+			if err := l.Run("a.dev"); err == nil {
+				t.Fatalf("lint passed a malformed kind; stdout:\n%s", out.String())
+			}
+			want := "[error]   the kind of " + spec + " is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Set kind to a driver name, for example Lo, then run lo lint again.\n"
+			if got := errOut.String(); !strings.Contains(got, want) || strings.Count(got, "is not a bare driver name") != 1 {
+				t.Errorf("stderr:\n%s\nwant the line once:\n%s", got, want)
+			}
+			if got := errOut.String(); strings.Contains(got, "spec.kubernetes.version 'kindest") || !strings.Contains(got, "[error] 1 validation error(s)\n") {
+				t.Errorf("stderr:\n%s\nwant one error and no line of the version rule", got)
+			}
+			if strings.Contains(out.String(), "  OK") {
+				t.Errorf("a failing domain printed OK:\n%s", out.String())
+			}
+		})
+	}
+}
+
 // TestRunRefusesASecondDocument: a spec file with more than one YAML
 // document is one validation error, and no other check runs on it (they
 // would read two different specs in the two implementations).

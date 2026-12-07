@@ -37,6 +37,9 @@ func (l *Linter) bootstrap(domainDir, specFile, domainName string) int {
 	if !fsutil.IsRegular(domainDir + "/cluster.lok8s.yaml") {
 		return 0
 	}
+	// No kind, or a kind that is not a bare driver name: the rule does not
+	// run. Linter.all reports a malformed kind once (kindMalformed), and
+	// schema reports a missing kind.
 	kind, err := domain.SpecDriver(specFile, "")
 	if err != nil {
 		return 0
