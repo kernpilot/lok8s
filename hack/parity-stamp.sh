@@ -25,7 +25,12 @@
 #     checkout or the store changed while the build ran, a link leads to a
 #     directory outside the checkout, and an entry at the path of the stamp
 #     is not a regular file (a named pipe, a link to a folder): it stays as
-#     it is, and lo deploy refuses it.
+#     it is, and lo deploy refuses it;
+#   - two service directories outside the checkout, each the top of its own
+#     repository, that only the path keys of a services file name (one
+#     relative, one absolute, in the second document of the file): both
+#     stamps have their source lines, and each deploy refuses a change in
+#     them.
 #
 # Usage: hack/parity-stamp.sh [path-to-go-lo]   (default: bin/lo)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/parity.sh"
@@ -378,13 +383,13 @@ fresh() { rm -f -- "${A}" "${STAMP}" "${DD}/touched.yaml" "${DD}/secrets/touched
 # has_stamp <impl>: what is at the path of the stamp after the build of
 # <impl>: yes (a regular file), fifo, link, or no.
 has_stamp() {
-  local kind=no
+  local kind='no'
   if [[ -L "${STAMP}" ]]; then
-    kind=link
+    kind='link'
   elif [[ -p "${STAMP}" ]]; then
-    kind=fifo
+    kind='fifo'
   elif [[ -f "${STAMP}" ]]; then
-    kind=yes
+    kind='yes'
   fi
   echo "${kind}" > "${WORK}/stamp.${1}"
 }
@@ -447,14 +452,65 @@ fresh_fifo() { fresh; mkfifo -- "${STAMP}"; }
 build_warn_case "lo build does not write over a named pipe at the path of the stamp" "${not_regular_warn}" fifo fresh_fifo
 fresh_dir_link() { fresh; ln -s -- "${WORK}/stampdir" "${STAMP}"; }
 build_warn_case "lo build does not write over a link to a folder at the path of the stamp" "${not_regular_warn}" link fresh_dir_link
-if [[ -n "$(ls -A -- "${WORK}/stampdir")" ]]; then
+if [[ -n "$(find "${WORK}/stampdir" -mindepth 1 -maxdepth 1 -printf '%f\n')" ]]; then
   echo "FAIL: a build put files into the folder that the link at the path of the stamp leads to:"
-  ls -A -- "${WORK}/stampdir" | indent
+  find "${WORK}/stampdir" -mindepth 1 -maxdepth 1 -printf '%f\n' | indent
   parity::record 0 "lo build puts nothing into the folder of a link at the path of the stamp"
 else
   parity::record 1 "lo build puts nothing into the folder of a link at the path of the stamp"
 fi
 rm -f -- "${STAMP}"
 rmdir -- "${WORK}/stampdir" 2>/dev/null || true
+
+# ── service directories in their own repositories ────────────────────────────
+# Two service directories outside the checkout, each the top of its own
+# repository. Only the path keys of the second document of a services file
+# name them: svc-rel by a path relative to the project directory, svc-abs by
+# an absolute path. When an implementation does not read these keys, its
+# stamp has no source line for the two repositories, and its deploy does not
+# see a change in them.
+for s in svc-rel svc-abs; do
+  mkdir -p "${WORK}/${s}"
+  printf '%s\n' "${s}" > "${WORK}/${s}/README.md"
+  {
+    git -C "${WORK}/${s}" init -q -b main && git -C "${WORK}/${s}" add . \
+      && git -C "${WORK}/${s}" commit -q -m "${s}"
+  } >> "${GIT_LOG}" 2>&1 || { echo "error: git: the ${s} repository" >&2; indent < "${GIT_LOG}" >&2; exit 2; }
+done
+printf 'services:\n  web: {}\n---\nservices:\n  rel:\n    path: ../svc-rel\n  abs:\n    path: %s/svc-abs\n' \
+  "${WORK}" > "${PROJ}/services.repos.yaml"
+{ g add services.repos.yaml && g commit -q -m "service repositories"; } \
+  || { echo "error: git: commit services.repos.yaml" >&2; indent < "${GIT_LOG}" >&2; exit 2; }
+sr_label="lo build reads the service repositories that the path keys of a services file name"
+sr_ok=1
+build_with go
+stamp_body > "${WORK}/stamp-repos.go"
+rm -f -- "${STAMP}"
+build_with bash
+stamp_body > "${WORK}/stamp-repos.bash"
+if ! diff -u "${WORK}/stamp-repos.bash" "${WORK}/stamp-repos.go" > "${WORK}/stamp-repos.diff"; then
+  echo "FAIL: ${sr_label}: the two stamps differ:"
+  indent < "${WORK}/stamp-repos.diff"
+  sr_ok=0
+fi
+for s in svc-abs svc-rel; do
+  sr_line="source ../${s} $(git -C "${WORK}/${s}" rev-parse HEAD) clean"
+  grep -qxF -- "${sr_line}" "${WORK}/stamp-repos.go" \
+    || { echo "FAIL: ${sr_label}: the Go stamp has no line: ${sr_line}"; indent < "${WORK}/stamp-repos.go"; sr_ok=0; }
+done
+parity::record "${sr_ok}" "${sr_label}"
+deploy_case "lo deploy accepts the stamp of a bash build with service repositories" bash none none ""
+svc_edit() { printf 'edit\n' >> "${WORK}/svc-rel/README.md"; }
+svc_edit_undo() { git -C "${WORK}/svc-rel" checkout -q -- README.md >> "${GIT_LOG}" 2>&1; }
+deploy_case "lo deploy refuses a change in the service repository of a relative path" go svc_edit svc_edit_undo \
+  "the repository ../svc-rel changed after lo build made "
+svc_commit() {
+  printf 'm\n' > "${WORK}/svc-abs/more.txt"
+  git -C "${WORK}/svc-abs" add more.txt >> "${GIT_LOG}" 2>&1
+  git -C "${WORK}/svc-abs" commit -q -m more >> "${GIT_LOG}" 2>&1
+}
+svc_reset() { git -C "${WORK}/svc-abs" reset -q --hard HEAD~1 >> "${GIT_LOG}" 2>&1; }
+deploy_case "lo deploy refuses the service repository of an absolute path at another commit" bash svc_commit svc_reset \
+  "the repository ../svc-abs changed after lo build made "
 
 report

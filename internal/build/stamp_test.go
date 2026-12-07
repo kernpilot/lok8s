@@ -174,19 +174,51 @@ func TestExcludedInClustersLeavesOutTheOutputsOfLoBuild(t *testing.T) {
 }
 
 // The service directories: each key of each services map, and each path
-// that is a string, from services.yaml and services.*.yaml. A file that
-// does not parse adds nothing.
+// that is a string, from services.yaml and services.*.yaml, and from each
+// document of a file. A file that does not parse adds nothing. The bats
+// twin has one row for each case.
 func TestServiceDirsReadsEachServicesFile(t *testing.T) {
-	base := t.TempDir()
-	writeFileT(t, filepath.Join(base, "services.yaml"), "services:\n  api:\n    path: ./svc/api\n  web: {}\n  num:\n    path: 5\n")
-	writeFileT(t, filepath.Join(base, "services.local.yaml"), "services:\n  api:\n    path: /abs/api\n")
-	writeFileT(t, filepath.Join(base, "services.broken.yaml"), "services: [\n")
-	got := serviceDirs(base)
-	slices.Sort(got)
-	want := []string{"/abs/api", filepath.Join(base, "api"), filepath.Join(base, "num"), filepath.Join(base, "svc/api"), filepath.Join(base, "web")}
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  []string // relative to the project directory, or absolute
+	}{
+		{
+			name: "each file",
+			files: map[string]string{
+				"services.yaml":        "services:\n  api:\n    path: ./svc/api\n  web: {}\n  num:\n    path: 5\n",
+				"services.local.yaml":  "services:\n  api:\n    path: /abs/api\n",
+				"services.broken.yaml": "services: [\n",
+			},
+			want: []string{"/abs/api", "api", "num", "svc/api", "web"},
+		},
+		{
+			name: "each document",
+			files: map[string]string{
+				"services.yaml": "services:\n  a: {}\n---\nservices:\n  b:\n    path: ./svc/b\n",
+			},
+			want: []string{"a", "b", "svc/b"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			for name, body := range tc.files {
+				writeFileT(t, filepath.Join(base, name), body)
+			}
+			got := serviceDirs(base)
+			slices.Sort(got)
+			var want []string
+			for _, d := range tc.want {
+				if !filepath.IsAbs(d) {
+					d = filepath.Join(base, d)
+				}
+				want = append(want, d)
+			}
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
 	}
 }
 

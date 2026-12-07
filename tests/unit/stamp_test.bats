@@ -326,6 +326,17 @@ ROWS
   assert_output "$(printf '%s\n' /abs/api "${PATH_BASE}/./api" "${PATH_BASE}/./num" "${PATH_BASE}/./svc/api" "${PATH_BASE}/./web" | LC_ALL=C sort)"
 }
 
+@test "stamp::_service_dirs reads each document of a services file" {
+  command -v yq > /dev/null || cannot_run "yq is not installed"
+  printf 'services:\n  a: {}\n---\nservices:\n  b:\n    path: ./svc/b\n' > "${PATH_BASE}/services.yaml"
+  local -a _STAMP_SERVICE_DIRS
+  stamp::_service_dirs
+  # The exact list: the path of the second document, and no "---" line
+  # between the documents as a directory.
+  run bash -c 'printf "%s\n" "$@" | LC_ALL=C sort' _ "${_STAMP_SERVICE_DIRS[@]}"
+  assert_output "$(printf '%s\n' "${PATH_BASE}/./a" "${PATH_BASE}/./b" "${PATH_BASE}/./svc/b" | LC_ALL=C sort)"
+}
+
 # --- stamp::finish and stamp::check --------------------------------------------
 
 # The Go twin: TestArtifactsWritesABuildStamp.

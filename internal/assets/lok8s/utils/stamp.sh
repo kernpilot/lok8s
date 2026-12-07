@@ -353,7 +353,10 @@ stamp::_service_dirs() {
   for _f in "${PATH_BASE}/services.yaml" "${PATH_BASE}"/services.*.yaml; do
     [[ -f "${_f}" ]] || continue
     # shellcheck disable=SC2016
-    _out="$(yq -r '.services | select(tag == "!!map") | to_entries | .[] | select(.key != "<<" and .key != "") | ("./" + (.key | tostring)), (.value | select(tag == "!!map") | .path | select(tag == "!!str" and . != ""))' "${_f}" 2>/dev/null)" || continue
+    # In yq, "," binds looser than "|": the parentheses keep the path
+    # branch on the entry, not on the document. -N prints no "---" line
+    # between the documents of a file.
+    _out="$(yq -r -N '.services | select(tag == "!!map") | to_entries | .[] | select(.key != "<<" and .key != "") | (("./" + (.key | tostring)), (.value | select(tag == "!!map") | .path | select(tag == "!!str" and . != "")))' "${_f}" 2>/dev/null)" || continue
     mapfile -t _lines <<< "${_out}"
     for _d in "${_lines[@]}"; do
       [[ -n "${_d}" ]] || continue
