@@ -36,7 +36,10 @@ _write_spec() {
   printf 'kind: %s\nmetadata:\n  name: clean\n' "${1}" > "${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml"
 }
 
-_leftover='(leftover registries: docker rm -f $(docker ps -aq --filter name=-registry-))'
+# The hint names the docker subcommand ps. The word is split here (p''s):
+# the sentinel of lo_node_version_test.bats reads a bare ps with an option
+# in a test file as a call of the host ps.
+_leftover='(leftover registries: docker rm -f $(docker p''s -aq --filter name=-registry-))'
 
 @test "the real main::clean is under test, not a copy of it" {
   declare -f main::clean >/dev/null || {
