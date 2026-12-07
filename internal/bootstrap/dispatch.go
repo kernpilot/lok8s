@@ -58,7 +58,19 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string) error {
 		return err
 	}
 
-	clusterName := specMetadataName(clusterYAML)
+	// The name gives the kubeconfig of the run. A spec that does not parse
+	// stops the run with the line of the bash read that fails. No name, an
+	// empty name and the name null stop the run too: the kubeconfig would be
+	// .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs
+	// with no name.
+	doc, err := domain.ParseSpec(clusterYAML)
+	if err != nil {
+		return e.errorf("bootstrap: failed to read %s", clusterYAML)
+	}
+	clusterName := specMetadataName(doc)
+	if clusterName == "" || clusterName == "null" {
+		return e.errorf("bootstrap: cluster spec has no metadata.name (%s)", clusterYAML)
+	}
 	kubeconfig := filepath.Join(e.Paths.Base, ".kubeconfig", clusterName+".yaml")
 
 	// Resolve the driver (same resolution as provision::dispatch).
@@ -127,24 +139,51 @@ func (d *Dispatcher) driverFactory(kind string) (driver.Factory, bool) {
 	return driver.Get(kind)
 }
 
-// specMetadataName reads .metadata.name with yq -r semantics: a missing or
-// null key reads as the literal "null" (bash: cluster_name=$(yq -r
-// '.metadata.name' …) — the kubeconfig path then names null.yaml, exactly
-// as the bash did).
-func specMetadataName(clusterYAML string) string {
-	raw, err := os.ReadFile(clusterYAML)
-	if err != nil {
-		return "null"
-	}
-	var root yaml.Node
-	if yaml.Unmarshal(raw, &root) != nil {
-		return "null"
-	}
-	n := yqsem.MapGet(yqsem.MapGet(yqsem.Deref(&root), "metadata"), "name")
-	if n == nil || n.Kind != yaml.ScalarNode || n.Tag == "!!null" {
-		return "null"
+// specMetadataName reads metadata.name of the spec document doc (bash: the
+// name read of bootstrap::dispatch). It gives the text of a scalar name that
+// is not a null, under a mapping metadata in the top mapping, when neither
+// mapping has a merge key (domain.IsMergeKey: yq follows a merge key,
+// yaml.v3 does not). It gives "" in all other cases, and Dispatch refuses
+// "" and the name null. An alias as metadata or as the name counts with the
+// node that it names.
+func specMetadataName(doc *yaml.Node) string {
+	meta := yqsem.Deref(pathValue(mapWithoutMerge(yqsem.Deref(doc)), "metadata"))
+	n := yqsem.Deref(pathValue(mapWithoutMerge(meta), "name"))
+	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() == "!!null" {
+		return ""
 	}
 	return n.Value
+}
+
+// mapWithoutMerge gives n when it is a mapping with no merge key
+// (domain.IsMergeKey), else nil.
+func mapWithoutMerge(n *yaml.Node) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(n.Content); i += 2 {
+		if domain.IsMergeKey(n.Content[i]) {
+			return nil
+		}
+	}
+	return n
+}
+
+// pathValue gives the value of the key in the mapping n as yq's path .key
+// reads it: a key matches by its own text, so an alias as a key matches by
+// its own name (yqsem.MapGet matches it by the key that it names), and of
+// two keys with that text the last one counts. Nil for a nil n or no match.
+func pathValue(n *yaml.Node, key string) *yaml.Node {
+	if n == nil {
+		return nil
+	}
+	var v *yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			v = n.Content[i+1]
+		}
+	}
+	return v
 }
 
 // ApplyHook returns the provision dispatch's Hooks.BootstrapApply seam —

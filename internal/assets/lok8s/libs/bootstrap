@@ -217,10 +217,28 @@ bootstrap::dispatch() {
   # or ends early (addons::_read_end) stops the run: a cut name can be the
   # name of another cluster, and the run would apply to the kubeconfig of
   # that cluster.
-  local cluster_name
-  if ! cluster_name=$(yq -r "(.metadata.name), ${_ADDONS_END_EXPR}" "${cluster_yaml}") \
+  #
+  # The read gives a line only for a scalar name that is not a null, under a
+  # mapping metadata in the top mapping, when neither mapping has a merge key
+  # (DOMAIN_YQ_IS_MERGE: yq follows a merge key, yaml.v3 does not). An alias
+  # as metadata or as the name counts with the node that it names
+  # (DOMAIN_YQ_DEREF), as yaml.v3 reads it. So a list, a mapping or a null as
+  # the name gives no name, the same as in the Go twin (specMetadataName). No
+  # name, an empty name and the name null stop the run: the kubeconfig would
+  # be .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs
+  # with no name.
+  local cluster_name name_prog
+  local -r name_map="select(kind == \"map\") | select(([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) == 0)"
+  local -r name_deref="(if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end)"
+  name_prog="(. as \$doc | ${name_map} | .metadata | ${name_deref} | ${name_map}"
+  name_prog+=" | .name | ${name_deref} | select(kind == \"scalar\" and tag != \"!!null\")), ${_ADDONS_END_EXPR}"
+  if ! cluster_name=$(yq -r "${name_prog}" "${cluster_yaml}") \
      || ! addons::_read_end cluster_name; then
     error "bootstrap: failed to read ${cluster_yaml}"
+    return 1
+  fi
+  if [[ -z "${cluster_name}" || "${cluster_name}" == "null" ]]; then
+    error "bootstrap: cluster spec has no metadata.name (${cluster_yaml})"
     return 1
   fi
   local kubeconfig="${PATH_BASE}/.kubeconfig/${cluster_name}.yaml"

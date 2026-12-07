@@ -17,6 +17,8 @@ import (
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/provision"
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"github.com/kernpilot/lok8s/internal/yqsem"
+	"gopkg.in/yaml.v3"
 )
 
 // fakeDriver implements the Driver contract; withExport adds the optional
@@ -199,6 +201,111 @@ func TestDispatchRefusesASecondDocument(t *testing.T) {
 	want := "[error] " + spec + " holds more than one YAML document. Remove lines 8 to 9 (the '---' at line 8 and everything after it).\n"
 	if errBuf.String() != want {
 		t.Errorf("stderr = %q\nwant     %q", errBuf.String(), want)
+	}
+}
+
+// The name gives the kubeconfig of the run (.kubeconfig/<name>.yaml). No
+// name, an empty name and the name null stop `lo bootstrap` before the driver
+// lookup, the driver export and the apply: the kubeconfig would be
+// .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs with no
+// name. A spec that does not parse stops it with the line of the bash read
+// that fails. Bash twin: "bootstrap::dispatch refuses a spec with no
+// metadata.name".
+func TestDispatchRefusesASpecWithNoName(t *testing.T) {
+	const tail = "spec:\n  bootstrap:\n    - testcni\n"
+	for _, tc := range []struct {
+		name, src string
+		parses    bool
+	}{
+		{"no metadata", "kind: Lo\n" + tail, true},
+		{"a null name", "kind: Lo\nmetadata:\n  name: ~\n" + tail, true},
+		{"an empty name", "kind: Lo\nmetadata:\n  name: \"\"\n" + tail, true},
+		{"the name null", "kind: Lo\nmetadata:\n  name: \"null\"\n" + tail, true},
+		{"a mapping as the name", "kind: Lo\nmetadata:\n  name: {a: b}\n" + tail, true},
+		{"a list as the name", "kind: Lo\nmetadata:\n  name: [a]\n" + tail, true},
+		{"an alias of a null as the name", "x: &e ~\nkind: Lo\nmetadata:\n  name: *e\n" + tail, true},
+		{"a list as metadata", "kind: Lo\nmetadata: [x]\n" + tail, true},
+		{"a merge key in metadata", "b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n" + tail, true},
+		{"a merge key in the top mapping", "b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n" + tail, true},
+		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true},
+		{"a list as the document", "- kind: Lo\n", true},
+		{"a spec that does not parse", "kind: Lo\nmetadata: [\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, e, errBuf := dispatcherFixture(t, nil, "")
+			spec := filepath.Join(e.Paths.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml")
+			testutil.WriteFile(t, spec, tc.src)
+			lookups := 0
+			d.Drivers = func(string) (driver.Factory, bool) {
+				lookups++
+				return nil, false
+			}
+			e.ApplyOne = func(context.Context, Job, io.Writer, io.Writer) int {
+				t.Error("apply must not run")
+				return 0
+			}
+			if err := d.Dispatch(t.Context(), "test.lok8s.dev"); err == nil {
+				t.Fatal("expected failure")
+			}
+			// The lookup comes before the factory, the driver export and
+			// the apply.
+			if lookups != 0 {
+				t.Errorf("the driver lookup ran %d times", lookups)
+			}
+			want := "[error] bootstrap: cluster spec has no metadata.name (" + spec + ")\n"
+			if !tc.parses {
+				want = "[error] bootstrap: failed to read " + spec + "\n"
+			}
+			if errBuf.String() != want {
+				t.Errorf("stderr = %q\nwant     %q", errBuf.String(), want)
+			}
+		})
+	}
+}
+
+// specMetadataName reads the name as the name read of bootstrap::dispatch
+// does with yq: an alias as metadata or as the name counts with the node
+// that it names, a key matches by its own text (an alias as a key by its own
+// name), and of two keys with the same text the last one counts. Each answer
+// here is the output of the pinned yq for the same file. Bash twin (the
+// alias as the name): "bootstrap::dispatch reads an alias as the name as the
+// node that it names".
+func TestSpecMetadataName(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"a name", "kind: Lo\nmetadata:\n  name: e2e-test\n", "e2e-test"},
+		{"a number as the name", "kind: Lo\nmetadata:\n  name: 12\n", "12"},
+		{"the name null", "kind: Lo\nmetadata:\n  name: \"null\"\n", "null"},
+		{"an alias as the name", "x: &n e2e-test\nkind: Lo\nmetadata:\n  name: *n\n", "e2e-test"},
+		{"an alias as metadata", "x: &m {name: e2e-test}\nkind: Lo\nmetadata: *m\n", "e2e-test"},
+		{"two name keys", "kind: Lo\nmetadata:\n  name: other\n  name: e2e-test\n", "e2e-test"},
+		{"two metadata keys", "kind: Lo\nmetadata: {name: other}\nmetadata: {name: e2e-test}\n", "e2e-test"},
+		{"an alias key with the name name", "x: &name other\nkind: Lo\nmetadata: {*name : e2e-test}\n", "e2e-test"},
+		{"an alias key with the name metadata", "x: &metadata {name: other}\nkind: Lo\n*metadata : {name: e2e-test}\n", "e2e-test"},
+		{"an alias key that names the key name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n", ""},
+		{"no metadata", "kind: Lo\n", ""},
+		{"a null name", "kind: Lo\nmetadata:\n  name: ~\n", ""},
+		{"a null name with a tag", "kind: Lo\nmetadata:\n  name: !!null \"\"\n", ""},
+		{"an empty name", "kind: Lo\nmetadata:\n  name: \"\"\n", ""},
+		{"a mapping as the name", "kind: Lo\nmetadata:\n  name: {a: b}\n", ""},
+		{"a merge key in metadata", "b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n", ""},
+		{"a merge key in the top mapping", "b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n", ""},
+		{"a list as metadata", "kind: Lo\nmetadata: [x]\n", ""},
+		{"a list as the document", "- kind: Lo\n", ""},
+		{"no document", "# only a comment\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			docs, err := yqsem.ParseDocs([]byte(tc.src))
+			if err != nil {
+				t.Fatalf("ParseDocs: %v", err)
+			}
+			var doc *yaml.Node
+			if len(docs) > 0 {
+				doc = docs[0]
+			}
+			if got := specMetadataName(doc); got != tc.want {
+				t.Errorf("specMetadataName = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

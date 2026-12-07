@@ -2561,7 +2561,7 @@ YAML
   _write_fake_driver_with_export
   bootstrap::apply() { echo "apply must not run"; }
   local text mode
-  for text in '.metadata.name' "${KIND_READ_TEXT}"; do
+  for text in '| .metadata | ' "${KIND_READ_TEXT}"; do
     for mode in fail cut; do
       _yq_cut "${text}" "${mode}"
       run bootstrap::dispatch "test.lok8s.dev"
@@ -2571,6 +2571,49 @@ YAML
       [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${text} ${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
     done
   done
+}
+
+# The name gives the kubeconfig of the run (.kubeconfig/<name>.yaml). No name,
+# an empty name and the name null stop `lo bootstrap` before the read of the
+# kind, the driver export and the apply: the kubeconfig would be
+# .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs with no
+# name. A name that is not a scalar, a null name, a top mapping or a metadata
+# that is not a mapping, a merge key in one of the two, and an alias as a key
+# (yq's path matches it by its own name) give no name. The read of the kind
+# is stubbed to fail: a run that reaches it prints another line. Go twin:
+# TestDispatchRefusesASpecWithNoName (internal/bootstrap).
+@test "bootstrap::dispatch refuses a spec with no metadata.name" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply must not run"; }
+  local src calls fails="" tail='spec:\n  bootstrap:\n    - testcni\n'
+  local want="[error] bootstrap: cluster spec has no metadata.name (${CLUSTER_YAML})"
+  for src in 'kind: Lo\n' 'kind: Lo\nmetadata:\n  name: ~\n' 'kind: Lo\nmetadata:\n  name: ""\n' \
+    'kind: Lo\nmetadata:\n  name: "null"\n' 'kind: Lo\nmetadata:\n  name: {a: b}\n' \
+    'kind: Lo\nmetadata:\n  name: [a]\n' 'x: &e ~\nkind: Lo\nmetadata:\n  name: *e\n' \
+    'kind: Lo\nmetadata: [x]\n' 'b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n' \
+    'b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n' 'k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n'; do
+    printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
+    _kind_read_stub fail
+    run bootstrap::dispatch "test.lok8s.dev"
+    unset -f yq
+    calls="$(_kind_stub_calls)"
+    # Each form that fails is listed, not only the first one.
+    if [[ "${status}" != 1 || "${output}" != "${want}" || -n "${calls}" ]]; then
+      fails+="${src}: rc ${status} (want 1), reads of the kind [${calls}], output: ${output}"$'\n'
+    fi
+  done
+  [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
+}
+
+# An alias as the name counts with the node that it names, as yaml.v3 (the Go
+# twin) reads it: the kubeconfig is the one of that name.
+@test "bootstrap::dispatch reads an alias as the name as the node that it names" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply kubeconfig=[${3}]"; }
+  printf 'x: &n e2e-test\nkind: Lo\nmetadata:\n  name: *n\nspec:\n  provider:\n    name: hetzner\n  bootstrap:\n    - testcni\n' > "${CLUSTER_YAML}"
+  run bootstrap::dispatch "test.lok8s.dev"
+  assert_success
+  assert_output "apply kubeconfig=[${PATH_BASE}/.kubeconfig/e2e-test.yaml]"
 }
 
 # bootstrap::preflight stops on a read of the kind that fails or ends early:
