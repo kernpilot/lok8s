@@ -205,7 +205,8 @@ doctor::_stat_gnu() {
 
 # doctor::_rbac_check <domain>
 # The RBAC migration check (issues #311 and #315). Go twin:
-# internal/cli/cmd_doctor_rbac.go. The piped lines are the same in both.
+# internal/cli/cmd_doctor_rbac.go. The piped lines are the same in both,
+# except the warning for a read of the kind that fails (bash only).
 #
 # The system-upgrade-controller and redis-operator addons no longer bind the
 # broad RBAC of their charts. The bootstrap applies without prune, so a
@@ -264,8 +265,17 @@ doctor::_rbac_check() {
       return 0
     fi
   done
-  local kind
-  if ! kind=$(domain::spec_driver "${spec}" lo 2>/dev/null); then
+  # A malformed kind is an info line (lo lint reports it). A read of the
+  # kind that fails or ends early (domain::spec_driver rc 3) is a warning:
+  # the check did not run, and the spec can read in the next run. Bash only:
+  # the Go twin reads the spec in memory and has no such read.
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    doctor::_warn "${not_checked}failed to read the kind of ${spec}"
+    return 0
+  fi
+  if (( kind_rc != 0 )); then
     doctor::_info "${skipped}the cluster spec of ${domain} cannot be read (run: lo lint)"
     return 0
   fi
@@ -1018,9 +1028,12 @@ doctor::_rbac_has_control() {
 # the render, and gives a name, a namespace or an option label to the shell
 # only in the DNS-1123 form: an object with another name or namespace is
 # counted (doctor::_kms_records). A failed render or read is one warning, and
-# the check stops. An equal set prints nothing. Without yq or jq the check
-# does nothing: the RBAC migration check above says that it did not check.
-# Every line is advisory: it always returns 0. lo doctor sends only GET
+# the check stops. An equal set prints nothing. Without yq or jq, or with a
+# malformed kind, the check does nothing: the RBAC migration check above
+# says that it did not check. A read of the kind that fails or ends early
+# (domain::spec_driver rc 3) is a warning: each check runs its own read, so
+# one read can fail and the next pass (bash only, as in the RBAC migration
+# check). Every line is advisory: it always returns 0. lo doctor sends only GET
 # requests; a kubeconfig exec credential plugin runs as kubectl runs it, and
 # lo does not limit what it does.
 doctor::_kms_check() {
@@ -1034,8 +1047,12 @@ doctor::_kms_check() {
   if ! command -v yq >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
     return 0
   fi
-  local kind
-  kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || return 0
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    doctor::_warn "${not_checked}failed to read the kind of ${spec}"
+  fi
+  (( kind_rc == 0 )) || return 0
   if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null \
      || ! declare -F addons::_read_end >/dev/null; then
     return 0
@@ -1654,9 +1671,11 @@ doctor::_kms_report() {
 # does not (reinstall the CRDs of envoy-gateway first); ℹ (skipped) without a
 # kubeconfig or a CRD; ! (not checked) when jq or kubectl is not there, the
 # read fails, or the CRD has no served v1alpha1, with the fixed reason.
-# Without a domain, with a deploy domain, without a cluster spec, with a spec
-# that cannot be read, or without yq, it prints nothing: the RBAC migration
-# check above says it. Every line is advisory: it always returns 0.
+# Without a domain, with a deploy domain, without a cluster spec, with a
+# malformed kind, or without yq, it prints nothing: the RBAC migration check
+# above says it. A read of the kind that fails or ends early
+# (domain::spec_driver rc 3) is a warning: each check runs its own read
+# (bash only). Every line is advisory: it always returns 0.
 doctor::_sso_check() {
   local domain="${1}"
   local skipped="sso-gate SecurityPolicy CRD check skipped: " not_checked="sso-gate SecurityPolicy CRD not checked: "
@@ -1664,8 +1683,12 @@ doctor::_sso_check() {
   local spec="${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml"
   [[ -f "${spec}" ]] || return 0
   command -v yq >/dev/null 2>&1 || return 0
-  local kind
-  kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || return 0
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    doctor::_warn "${not_checked}failed to read the kind of ${spec}"
+  fi
+  (( kind_rc == 0 )) || return 0
   if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null \
      || ! declare -F addons::_read_end >/dev/null; then
     return 0
@@ -1846,18 +1869,23 @@ doctor::_sso_state() {
 # kind without a version gets no line: lo knows no default version for its
 # driver, and no lint rule or schema requires the field there. The addon also
 # counts with a trailing "/" or "/." (spec::is_addon), as in Go. Without a
-# domain, with a deploy domain, without a cluster spec, with a spec whose kind
-# cannot be read, or without yq or jq (the read of the entries needs both),
-# it prints nothing: the RBAC migration check above says it. Every line is
-# advisory: it always returns 0.
+# domain, with a deploy domain, without a cluster spec, with a malformed kind,
+# or without yq or jq (the read of the entries needs both), it prints
+# nothing: the RBAC migration check above says it. A read of the kind that
+# fails or ends early (domain::spec_driver rc 3) is a warning: each check
+# runs its own read (bash only). Every line is advisory: it always returns 0.
 doctor::_suc_check() {
   local domain="${1}" not_checked="system-upgrade-controller kubectl range not checked: "
   [[ "${domain}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || return 0
   local spec="${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml"
   [[ -f "${spec}" ]] || return 0
   command -v yq >/dev/null 2>&1 || return 0
-  local kind
-  kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || return 0
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${spec}" lo 2>/dev/null) || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    doctor::_warn "${not_checked}failed to read the kind of ${spec}"
+  fi
+  (( kind_rc == 0 )) || return 0
   if ! declare -F bootstrap::_resolve_entries >/dev/null || ! declare -F bootstrap::_parse_entry >/dev/null \
      || ! declare -F addons::_read_end >/dev/null; then
     return 0
@@ -1964,14 +1992,20 @@ doctor::_tool() {
 # cluster.lok8s.yaml and there is no yq, the driver is not read (status 2,
 # doctor::_kind prints a warning and says why). There the twins can differ:
 # Go reads the driver and fails an older kind for a domain of the Lo driver.
-# The doctor exit code is 1 in both, because yq is required.
+# The doctor exit code is 1 in both, because yq is required. When the read
+# of the kind fails or ends early (domain::driver rc 3), the status is 3: an
+# older kind is a failure, as for a driver that cannot be read, and
+# doctor::_kind says why. The Go twin reads the spec in memory and has no
+# such read.
 doctor::_kind_fails() {
-  local drv clusters="${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}"
+  local drv drv_rc=0 clusters="${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}"
   [[ -n "${1}" ]] || return 0
   if [[ -f "${clusters}/${1}/cluster.lok8s.yaml" ]] && ! command -v yq >/dev/null 2>&1; then
     return 2
   fi
-  drv=$(domain::driver "${1}" 2>/dev/null) || return 0
+  drv=$(domain::driver "${1}" 2>/dev/null) || drv_rc=$?
+  (( drv_rc != 3 )) || return 3
+  (( drv_rc == 0 )) || return 0
   [[ "${drv}" == lo ]]
 }
 
@@ -1980,8 +2014,9 @@ doctor::_kind_fails() {
 # When it is present, it must be DOCTOR_KIND_MIN or later. An older kind is
 # a failure (returns 1) for the domain of doctor::_kind_fails, else a
 # warning with the same text. When doctor::_kind_fails cannot read the
-# driver because yq is not there, a second warning line says so. Only
-# major.minor.patch counts, so a
+# driver because yq is not there, a second warning line says so. When the
+# read of the kind fails or ends early, the older kind is a failure, and a
+# warning line names the spec file. Only major.minor.patch counts, so a
 # pre-release of a later release passes. A failed `kind version`, or an
 # output without the version field, is a warning. `kind version` prints
 # "kind v0.32.0 go1.25.5 linux/amd64": the fields of the first line are
@@ -2025,12 +2060,13 @@ doctor::_kind() {
     if (( 10#${got[i]} < 10#${want[i]} )); then
       local msg="kind v${got[0]}.${got[1]}.${got[2]} — ${purpose}; ${need} (fix: b update kind)" rc=0
       doctor::_kind_fails "${domain}" || rc=$?
-      if (( rc )); then
+      if (( rc == 1 || rc == 2 )); then
         doctor::_warn "${msg}"
         (( rc != 2 )) || doctor::_warn "kind: the driver of ${domain} not checked: yq not found"
         return 0
       fi
       doctor::_bad "${msg}"
+      (( rc != 3 )) || doctor::_warn "kind: the driver of ${domain} not checked: failed to read the kind of ${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}/${domain}/cluster.lok8s.yaml"
       return 1
     fi
   done

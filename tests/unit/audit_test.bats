@@ -395,12 +395,25 @@ YAML
   audit::run_domain knd
   assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
   n="${#_AUDIT_FINDINGS[@]}"
+  # The verdict of each other check, to compare after the failed read.
+  local line id t s st rest others now
+  others=""
+  for line in "${_AUDIT_FINDINGS[@]}"; do
+    IFS=$'\t' read -r id t s st rest <<< "${line}"
+    [[ "${id}" == cilium-policy-enforcement ]] || others+="${id} ${st}"$'\n'
+  done
   for mode in fail cut; do
-    _yq_cut '.kind // ""' "${mode}"
+    _yq_cut "${KIND_READ_TEXT}" "${mode}"
     audit::run_domain knd
     unset -f yq
     [[ "${#_AUDIT_FINDINGS[@]}" == "${n}" && "$(_status_of cilium-policy-enforcement)" == unknown ]] \
       || { echo "${mode}: ${#_AUDIT_FINDINGS[@]} findings (want ${n}), cilium $(_status_of cilium-policy-enforcement): $(_detail_of cilium-policy-enforcement)"; return 1; }
+    now=""
+    for line in "${_AUDIT_FINDINGS[@]}"; do
+      IFS=$'\t' read -r id t s st rest <<< "${line}"
+      [[ "${id}" == cilium-policy-enforcement ]] || now+="${id} ${st}"$'\n'
+    done
+    [[ "${now}" == "${others}" ]] || { echo "${mode}: the verdicts of the other checks changed:"; echo "before: ${others}"; echo "after: ${now}"; return 1; }
     assert_equal "$(_detail_of cilium-policy-enforcement)" "${unread}"
     [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
   done

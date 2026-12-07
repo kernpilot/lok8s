@@ -163,11 +163,14 @@ SCRIPT
 
   cat > "${BATS_TEST_TMPDIR}/.lok8s/drivers/lo/main" <<'SCRIPT'
 driver::provision() { echo "provision_called"; }
-driver::export() { echo "export_called"; }
+driver::export() { echo "export_called"; kind=kubeone; }
 SCRIPT
 
-  # Marker for bootstrap::apply (setup stubs it to a no-op)
-  bootstrap::apply() { echo "bootstrap_applied: $1"; }
+  # Marker for bootstrap::apply (setup stubs it to a no-op). It gets the
+  # kind of provision::read_kind and does not read it again. driver::export
+  # sets the local kind of provision::dispatch: the apply gets the read-only
+  # copy, not that local.
+  bootstrap::apply() { echo "bootstrap_applied: $1 kind=${4-none}"; }
   export -f bootstrap::apply
 
   source "${_PROJECT_ROOT}/.lok8s/libs/provision"
@@ -176,7 +179,7 @@ SCRIPT
   run provision::dispatch "test.lok8s.dev" 1
   assert_success
   assert_output --partial "export_called"
-  assert_output --partial "bootstrap_applied: test.lok8s.dev"
+  assert_output --partial "bootstrap_applied: test.lok8s.dev kind=lo"
   [[ "${output}" != *"provision_called"* ]]
 }
 
@@ -656,6 +659,7 @@ CASES
 
 # A read of the kind that fails or ends early (domain::spec_driver rc 3) is
 # its own error, not "no .kind": the spec has a kind that lo did not read.
+# rc 3, so that lo down can give the right advice.
 @test "provision::read_kind names a read of the kind that fails or ends early" {
   command -v yq &>/dev/null || skip "yq not available"
   source "${_PROJECT_ROOT}/.lok8s/libs/provision"
@@ -667,7 +671,7 @@ CASES
     _kind_read_stub "${mode}"
     run provision::read_kind "${spec}"
     unset -f yq
-    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    [[ "${status}" == 3 ]] || { echo "${mode}: rc ${status}, want 3; output: ${output}"; return 1; }
     assert_output "[error] failed to read the kind of ${spec}"
     [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
   done

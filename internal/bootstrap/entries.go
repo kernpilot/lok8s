@@ -31,6 +31,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sort"
 
 	"gopkg.in/yaml.v3"
 
@@ -78,6 +79,41 @@ func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 		entries = append(entries, it.Raw)
 	}
 	return entries, nil
+}
+
+// EntryKey is the key of a compact-JSON entry of ResolveEntries, for a
+// message that must not print the inline values or env of the entry (bash:
+// `jq -r 'if type == "object" then (keys[0] // "?") else tostring end'`).
+// It is "?" when the entry is not JSON.
+func EntryKey(entry string) string {
+	var n yaml.Node
+	if err := yaml.Unmarshal([]byte(entry), &n); err != nil {
+		return "?"
+	}
+	v := yqsem.Deref(&n)
+	if v == nil {
+		return "?"
+	}
+	if v.Kind == yaml.MappingNode {
+		if len(v.Content) < 2 {
+			return "?"
+		}
+		// jq's keys are SORTED; keys[0] is the smallest.
+		keys := make([]string, 0, len(v.Content)/2)
+		for i := 0; i+1 < len(v.Content); i += 2 {
+			keys = append(keys, v.Content[i].Value)
+		}
+		sort.Strings(keys)
+		return keys[0]
+	}
+	if v.Kind == yaml.ScalarNode {
+		if v.Tag == "!!null" {
+			return "null"
+		}
+		return v.Value
+	}
+	// A bare array entry: jq tostring prints its compact JSON form.
+	return entry
 }
 
 // nonFinite reports a value under n (aliases followed) that YAML reads as a

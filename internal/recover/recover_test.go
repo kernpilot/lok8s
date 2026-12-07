@@ -871,6 +871,7 @@ var configShapes = []struct{ name, config, want string }{
 	{"a merge key after the name", "base: &b {cluster_name: merged}\ncluster_name: a\n<<: *b\n", "merge"},
 	{"a merge key with a list", "base: &b {x: 1}\n<<: [*b]\ncluster_name: a\n", "merge"},
 	{"a quoted << key", "\"<<\": x\ncluster_name: a\n", "merge"},
+	{"a << key with the tag !!null", "!!null \"<<\": {cluster_name: merged}\ncluster_name: a\n", "merge"},
 	{"a key with the explicit tag !!merge", "x: 1\n!!merge base: {cluster_name: merged}\n", "merge"},
 	{"an alias key that names a plain <<", "x: &k <<\n*k : {cluster_name: merged}\ncluster_name: a\n", "merge"},
 	{"an alias key that names a quoted <<", "x: &k '<<'\n*k : {cluster_name: merged}\ncluster_name: a\n", "merge"},

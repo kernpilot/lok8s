@@ -78,10 +78,15 @@ func TestDispatchBootstrapOnlyRunsExportAndBootstrap(t *testing.T) {
 	d, _ := loDispatcher(t, fakeExportingDriver{&fakeDriver{log: &log}})
 	// An existing kubeconfig so the --bootstrap guard passes.
 	testutil.WriteFile(t, filepath.Join(d.Paths.Base, ".kubeconfig", "test-cluster.yaml"), "")
-	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig string) error {
+	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig, kind string) error {
 		log = append(log, "bootstrap_applied:"+domain)
 		if !strings.HasSuffix(kubeconfig, filepath.Join(".kubeconfig", "test-cluster.yaml")) {
 			t.Errorf("bootstrap kubeconfig = %s", kubeconfig)
+		}
+		// The kind that the dispatch read (bash: provision::dispatch passes
+		// it to bootstrap::apply).
+		if kind != "lo" {
+			t.Errorf("bootstrap kind = %q, want lo", kind)
 		}
 		return nil
 	}
@@ -137,7 +142,7 @@ func TestDispatchBootstrapDryRunSetsEnvBeforeExport(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(d.Paths.Base, ".kubeconfig", "test-cluster.yaml"), "")
 	d.BootstrapDryRun = true
 	d.BootstrapAllowGenerators = true
-	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig string) error { return nil }
+	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig, _ string) error { return nil }
 	if err := d.Dispatch(t.Context(), "test.lok8s.dev", true); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +214,7 @@ func TestDispatchFullLifecycleSentinel(t *testing.T) {
 	log := []string{}
 	d, _ := loDispatcher(t, &fakeDriver{log: &log, provisionErr: driver.ErrFullLifecycle})
 	tailRan := false
-	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig string) error {
+	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig, _ string) error {
 		tailRan = true
 		return nil
 	}
@@ -427,7 +432,7 @@ func TestDispatchBootstrapDryRunSkipsGateAndWriters(t *testing.T) {
 		log = append(log, "registered")
 		return nil
 	}
-	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig string) error {
+	d.Hooks.BootstrapApply = func(ctx context.Context, domain, yaml, kubeconfig, _ string) error {
 		log = append(log, "bootstrap_applied:"+domain)
 		return nil
 	}
@@ -460,10 +465,13 @@ func TestDispatchBootstrapDryRunSkipsGateAndWriters(t *testing.T) {
 func TestDispatchRunsThePreflightBeforeTheGateAndTheDriver(t *testing.T) {
 	log := []string{}
 	d, errBuf := loDispatcher(t, &fakeDriver{log: &log})
-	d.Hooks.Preflight = func(ctx context.Context, domain, yaml string) error {
+	d.Hooks.Preflight = func(ctx context.Context, domain, yaml, kind string) error {
 		log = append(log, "preflight:"+domain)
 		if !strings.HasSuffix(yaml, filepath.Join("test.lok8s.dev", "cluster.lok8s.yaml")) {
 			t.Errorf("preflight spec = %s", yaml)
+		}
+		if kind != "lo" {
+			t.Errorf("preflight kind = %q, want lo", kind)
 		}
 		return nil
 	}
@@ -491,14 +499,15 @@ func TestDispatchRunsThePreflightBeforeTheGateAndTheDriver(t *testing.T) {
 	refused := errors.New("refused")
 	for _, bootstrapOnly := range []bool{false, true} {
 		log = nil
-		d.Hooks.Preflight = func(ctx context.Context, domain, yaml string) error {
-			log = append(log, "preflight")
+		d.Hooks.Preflight = func(ctx context.Context, domain, yaml, kind string) error {
+			log = append(log, "preflight:"+kind)
 			return refused
 		}
 		if err := d.Dispatch(t.Context(), "test.lok8s.dev", bootstrapOnly); !errors.Is(err, refused) {
 			t.Errorf("bootstrapOnly=%v: err = %v, want the error of the Preflight", bootstrapOnly, err)
 		}
-		if joined := strings.Join(log, ","); joined != "preflight" {
+		// The Preflight gets the kind of this spec, as the dispatch read it.
+		if joined := strings.Join(log, ","); joined != "preflight:kubeone" {
 			t.Errorf("bootstrapOnly=%v: log = %s, want the Preflight only", bootstrapOnly, joined)
 		}
 	}

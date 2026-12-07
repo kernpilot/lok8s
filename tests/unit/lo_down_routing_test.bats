@@ -127,6 +127,30 @@ YAML
   _refute_acted "tilt-down"
 }
 
+# A read of the kind that fails or ends early stops the teardown, and the
+# advice names yq, not .kind: the kind in the file can be right.
+@test "a read of the kind that fails or ends early must NOT reach driver-destroy" {
+  _write_spec <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: KubeOne
+metadata:
+  name: prod
+YAML
+  local mode
+  for mode in fail cut; do
+    : > "${ACTED}"
+    _kind_read_stub "${mode}"
+    run main::down
+    unset -f yq
+    [ "${status}" -eq 1 ]
+    _refute_acted "driver-destroy"
+    _refute_acted "tilt-down"
+    assert_output --partial "[error] failed to read the kind of ${PATH_CLUSTERS}/${DOMAIN_NAME}/cluster.lok8s.yaml"
+    assert_output --partial "make sure that yq runs, then run lo down again"
+    refute_output --partial "set .kind to a bare driver name"
+  done
+}
+
 @test "a traversal-shaped kind must NOT reach driver-destroy" {
   # Same branch, hostile input: the value is interpolated into a sourced path
   # downstream. read_kind's `^[a-z][a-z0-9]*$` is what stops it.

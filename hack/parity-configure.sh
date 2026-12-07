@@ -399,6 +399,19 @@ lay_problem() {  # <domain> <the problem, after the spec path>
 lay_problem ltrail.dev "holds more than one YAML document. Remove line 7 (a '---' line after the spec)."
 lay_problem lempty.dev "holds an empty YAML document before the spec. Remove line 2 (a '---' line)."
 lay_problem ltwo.dev "holds more than one YAML document. Remove lines 7 to 8 (the '---' at line 7 and everything after it)."
+# kdname.dev: a kind that is not a bare driver name (domain.SpecDriver,
+# domain::spec_driver) is one error with the same line in both, and the
+# rules of the driver do not run: the bad spec.kubernetes.version gives no
+# line.
+mkdir -p "${CL}/kdname.dev"
+printf 'kind: Lo-x\napiVersion: lok8s.dev/v1\nmetadata:\n  name: kdname\nspec:\n  kubernetes:\n    version: kindest/node:v1.31.4\n  bootstrap: []\n' \
+  > "${CL}/kdname.dev/cluster.lok8s.yaml"
+check - lint --domain kdname.dev
+for side in bash go; do
+  kver_pin "${side}: kdname.dev reports the kind" "${WORK}/${side}.err" \
+    "/clusters/kdname.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap."
+  kver_pin "${side}: kdname.dev runs no rule of the driver" "${WORK}/${side}.err" "spec.kubernetes.version 'kindest" absent
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

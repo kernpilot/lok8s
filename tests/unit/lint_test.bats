@@ -1047,7 +1047,7 @@ _kver_spec() {  # <dir> <kind> [version line]
         run "lint::${check}" "${d}" "${d}/cluster.lok8s.yaml"
       fi
       if [[ "${rc}" == 3 ]]; then
-        [[ "${status}" == 1 && "${output}" == *"cannot read the kind of ${d}/cluster.lok8s.yaml: yq failed or its output ended early. Make sure that yq runs, then run lo lint again."* ]] \
+        [[ "${status}" == 1 && "${output}" == *"failed to read the kind of ${d}/cluster.lok8s.yaml, so lo lint does not check "*". Make sure that yq runs, then run lo lint again."* ]] \
           || { echo "${check}, spec_driver rc 3: rc ${status}, want 1 and the error; output: ${output}"; return 1; }
       else
         [[ "${status}" == 0 && -z "${output}" ]] \
@@ -1161,6 +1161,132 @@ _kver_spec() {  # <dir> <kind> [version line]
   run lint::dns_search "${spec}"
   [ "${status}" -eq 1 ]
   assert_output "[error]   spec.network.dnsSearch[0] has a character that is not valid in a DNS name: 'a\\nb.example'. Use only letters, digits, hyphens and dots."
+}
+
+# --- a read of the kind that fails or ends early ---
+# lint::kubernetes_version, lint::dns_search and lint::bootstrap read the
+# kind with domain::spec_driver. A read that fails or ends early (rc 3) is
+# one error in each rule, and the line names what the rule did not check:
+# lo lint is a gate, so a pass must mean that each rule ran. Bash only: the
+# Go twin reads the spec in memory.
+
+# _kind_read_fails_case <what> <rule> [arg...]: runs the rule with the read
+# of the kind stubbed to fail and to end early: rc 1 and one error line that
+# names <what>.
+_kind_read_fails_case() {
+  local what="${1}" mode want
+  shift
+  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run "$@"
+    unset -f yq
+    assert_failure 1
+    assert_output "[error]   failed to read the kind of ${spec}, so lo lint does not check ${what}. Make sure that yq runs, then run lo lint again."
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+}
+
+@test "lint::kubernetes_version reports a read of the kind that fails or ends early" {
+  local d="${BATS_TEST_TMPDIR}/clusters/test-domain"
+  _kind_read_fails_case spec.kubernetes.version lint::kubernetes_version "${d}" "${d}/cluster.lok8s.yaml"
+}
+
+@test "lint::dns_search reports a read of the kind that fails or ends early" {
+  local d="${BATS_TEST_TMPDIR}/clusters/test-domain"
+  _kind_read_fails_case spec.network.dnsSearch lint::dns_search "${d}/cluster.lok8s.yaml"
+}
+
+@test "lint::bootstrap reports a read of the kind that fails or ends early" {
+  local d="${BATS_TEST_TMPDIR}/clusters/test-domain"
+  _kind_read_fails_case spec.bootstrap lint::bootstrap "${d}" "${d}/cluster.lok8s.yaml"
+}
+
+# In lint::all, one read of the kind that fails or ends early is one error:
+# lint::all reads the kind once, and does not run the field check of kind and
+# the three rules. lint::schema does not report the field kind as missing.
+@test "lint::all counts a read of the kind that fails as one error and prints no OK" {
+  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" mode want
+  local line="[error]   failed to read the kind of ${spec}, so lo lint does not check kind, spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Make sure that yq runs, then run lo lint again."
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run lint::all "test-domain"
+    unset -f yq
+    assert_failure
+    assert_line "${line}"
+    [[ "$(grep -c 'failed to read the kind' <<<"${output}")" == 1 ]] || { echo "${mode}: more than one line for the read"; return 1; }
+    refute_output --partial "Missing required field: kind"
+    assert_output --partial "[error] 1 validation error(s)"
+    refute_output --partial "  OK"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+}
+
+# A kind that is not a bare driver name is one error in lint::all, with the
+# line of the Go twin (Linter.kindMalformed), and the three rules of the
+# driver do not run on it: the bad spec.kubernetes.version gives no line.
+# The Go twin is TestRunReportsAMalformedKind.
+@test "lint::all reports a kind that is not a bare driver name as one error" {
+  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" before
+  local line="[error]   the kind of ${spec} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again."
+  for before in 'kind: Lo-x' 'kind: [Lo]' $'base: &b {x: 1}\n<<: *b\nkind: Lo' 'kind: !x Lo'; do
+    printf '%s\napiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: test\nspec:\n  kubernetes:\n    version: kindest/node:v1.31.4\n  bootstrap: []\n' "${before}" > "${spec}"
+    run lint::all "test-domain"
+    assert_failure
+    assert_line "${line}"
+    [[ "$(grep -c 'is not a bare driver name' <<<"${output}")" == 1 ]] || { echo "${before}: not one line for the kind"; return 1; }
+    refute_output --partial "spec.kubernetes.version 'kindest"
+    assert_output --partial "[error] 1 validation error(s)"
+    refute_output --partial "  OK"
+  done
+}
+
+# The kind of a deploy spec selects no driver, so lint::all does not
+# report it as a kind that is not a bare driver name (as lint::bootstrap
+# does not read it). A deploy spec with such a kind passes with no kind
+# line. The Go twin is TestRunGivesNoKindLineForADeploySpec.
+@test "lint::all gives no kind line for a deploy spec with a kind that is not a bare driver name" {
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/deploy-kind" before
+  mkdir -p "${domain_dir}"
+  for before in 'kind: Lo-x' 'kind: !x Deploy' $'base: &b {x: 1}\n<<: *b\nkind: Deploy'; do
+    printf '%s\napiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: deploy-kind\nspec:\n  clusterRef:\n    domain: test-domain\n' "${before}" > "${domain_dir}/deploy.lok8s.yaml"
+    run lint::all "deploy-kind"
+    assert_success
+    refute_output --partial "is not a bare driver name"
+    assert_output --partial "  OK"
+  done
+}
+
+# When the kind read of domain::spec_driver fails, lint::all gives
+# kind-unread to lint::schema, and lint::schema does not read the field kind.
+# The test before this one cannot see that read: the real yq answers it with
+# the kind of the fixture. Here the stub fails the field read too and writes
+# a line to FIELD_KIND_LOG for each call, so a lint::schema that reads the
+# field prints "Missing required field: kind" and leaves a line in the log.
+@test "lint::all does not read the field kind when the read of the kind fails" {
+  FIELD_KIND_LOG="${BATS_TEST_TMPDIR}/field-kind.log"
+  : > "${FIELD_KIND_LOG}"
+  yq() {
+    local _a
+    for _a in "$@"; do
+      if [[ "${_a}" == '.kind // ""' ]]; then
+        echo field >> "${FIELD_KIND_LOG}"
+        return 1
+      fi
+      [[ "${_a}" != *"${KIND_READ_TEXT}"* ]] || return 1
+    done
+    command yq "$@"
+  }
+  run lint::all "test-domain"
+  unset -f yq
+  assert_failure
+  refute_output --partial "Missing required field: kind"
+  assert_output --partial "[error] 1 validation error(s)"
+  assert_equal "$(cat "${FIELD_KIND_LOG}")" ""
 }
 
 # --- lint tests: the kubectl range of system-upgrade-controller (real yq) ---

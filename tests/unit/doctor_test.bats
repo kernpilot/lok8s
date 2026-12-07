@@ -352,6 +352,37 @@ _kind_domains() {
   done
 }
 
+# When the read of the kind fails or ends early (domain::driver rc 3), the
+# driver is not known: an older kind is a failure, also for the KubeOne
+# domain metal.dev, and a second line names the spec file. The minimum kind
+# passes and reads no driver. Bash only: the Go twin (kindFails) reads the
+# spec in memory.
+@test "doctor::_kind fails an older kind when the read of the kind fails or ends early, and says why" {
+  _kind_domains
+  local mode want d older
+  _kind_domain=lo.dev _kind_run 'kind v0.17.0 go1.19.4 linux/amd64\n'
+  _kind_older v0.17.0
+  older="${output}"
+  for d in lo.dev metal.dev; do
+    for mode in fail cut; do
+      want=kind
+      [[ "${mode}" != fail ]] || want="kind parse"
+      _kind_read_stub "${mode}"
+      _kind_domain="${d}" _kind_run 'kind v0.17.0 go1.19.4 linux/amd64\n'
+      unset -f yq
+      assert_failure
+      assert_output "${older}
+  ! kind: the driver of ${d} not checked: failed to read the kind of ${PATH_CLUSTERS}/${d}/cluster.lok8s.yaml"
+      assert_equal "$(_kind_stub_calls)" "${want}"
+      _kind_read_stub "${mode}"
+      _kind_domain="${d}" _kind_run 'kind v0.18.0 go1.20.2 linux/amd64\n'
+      unset -f yq
+      _kind_pass
+      assert_equal "$(_kind_stub_calls)" ""
+    done
+  done
+}
+
 # main::doctor gives the active domain (DOMAIN_NAME here, as the entrypoint
 # exports it) to the kind line: an older kind is a failure for a domain of
 # the Lo driver and a warning for a KubeOne domain. Every required tool
@@ -717,6 +748,45 @@ _suc_case() {
   run doctor::_suc_check deploy.example
   assert_success
   assert_output ""
+}
+
+# A read of the kind that fails or ends early (domain::spec_driver rc 3) is
+# a warning in the sso and suc checks: each check of lo doctor runs its own
+# read, so one read can fail and the next pass. A malformed kind stays
+# silent there (the RBAC migration check says it). Bash only: the Go twins
+# read the spec in memory, so the rows have no shared case.
+@test "sso: a read of the kind that fails or ends early is a warning, and no read runs" {
+  local mode want
+  _sso_setup
+  _sso_case_dir "${SSO_FIX}/cases/declared"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run doctor::_sso_check sso.example
+    unset -f yq
+    assert_success
+    assert_output "  ! sso-gate SecurityPolicy CRD not checked: failed to read the kind of ${PATH_CLUSTERS}/sso.example/cluster.lok8s.yaml"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+  assert_equal "$(cat "${CALLS}" 2>/dev/null)" ""
+}
+
+@test "suc: a read of the kind that fails or ends early is a warning" {
+  local mode want
+  _suc_setup
+  mkdir -p "${PATH_CLUSTERS}/suc.example"
+  cp "${SUC_FIX}/cases/v1.37/cluster.lok8s.yaml" "${PATH_CLUSTERS}/suc.example/"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run doctor::_suc_check suc.example
+    unset -f yq
+    assert_success
+    assert_output "  ! system-upgrade-controller kubectl range not checked: failed to read the kind of ${PATH_CLUSTERS}/suc.example/cluster.lok8s.yaml"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
 }
 
 # ── doctor::_coreutils: GNU coreutils for the bash implementation ──────────

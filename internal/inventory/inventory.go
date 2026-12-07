@@ -26,6 +26,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -147,6 +148,21 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 	if err := domain.CheckSpecLayout(clusterYAML, stderr); err != nil {
 		return nil, err
 	}
+	// A spec that does not parse has no kind for SpecDriver, so the
+	// fallback "lo" would go into the CR. lo refuses such a spec before the
+	// kind read (bash: domain::spec_parses).
+	root, err := domain.ParseSpec(clusterYAML)
+	if errors.Is(err, domain.ErrSpecUnreadable) {
+		ui.ErrorTo(stderr, "inventory: cluster spec holds %s: %s", yqsem.FormUnreadable, clusterYAML)
+		return nil, err
+	}
+	if err != nil {
+		// The file exists (the check above), so this is a read that failed,
+		// for example a file that lo has no permission to read (bash: the
+		// same message from the -r check of inventory::build_json).
+		ui.ErrorTo(stderr, "inventory: cannot read cluster spec: %s", clusterYAML)
+		return nil, err
+	}
 	kind, err := domain.SpecDriver(clusterYAML, "lo")
 	if err != nil {
 		ui.ErrorTo(stderr, "inventory: cluster spec declares a malformed kind: %s", clusterYAML)
@@ -155,12 +171,10 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
-		ui.ErrorTo(stderr, "inventory: cluster spec not found: %s", clusterYAML)
+		ui.ErrorTo(stderr, "inventory: cannot read cluster spec: %s", clusterYAML)
 		return nil, err
 	}
-	var root yaml.Node
-	_ = yaml.Unmarshal(raw, &root) // an unparsable spec reads as empty (yq // "")
-	spec := yqsem.Lookup(&root, "spec")
+	spec := yqsem.Lookup(root, "spec")
 	provider := yqsem.OrLiteralFalse(yqsem.MapGet(yqsem.MapGet(spec, "provider"), "name"), "")
 	k8sVersion := yqsem.OrLiteralFalse(yqsem.MapGet(yqsem.MapGet(spec, "kubernetes"), "version"), "")
 	// Strip a kindest-node @sha256 digest suffix (bash: ${k8s_version%%@*}).
@@ -186,9 +200,14 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 		},
 	}
 
-	// bash: mapfile < <(bootstrap::_resolve_entries … 2>/dev/null) — a
-	// failed resolve is an empty entry list.
-	entries, _ := bootstrap.ResolveEntries(clusterYAML, kind)
+	// A failed resolve (an entry that JSON cannot hold, or a file that
+	// changed after the parse) stops the build: an empty entry list would
+	// publish a cluster without its addons.
+	entries, err := bootstrap.ResolveEntries(clusterYAML, kind)
+	if err != nil {
+		ui.ErrorTo(stderr, "inventory: failed to read spec.bootstrap of %s", clusterYAML)
+		return nil, err
+	}
 	for _, e := range entries {
 		if e == "" {
 			continue
@@ -200,7 +219,7 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 			// Say so instead of silently thinning the inventory. Log only the
 			// entry's NAME/key: map-form entries carry inline values/env, which
 			// must not reach (CI-captured) logs from this path.
-			ui.WarnTo(stderr, "inventory: skipping unparseable bootstrap entry '%s'", entryKey(e))
+			ui.WarnTo(stderr, "inventory: skipping unparseable bootstrap entry '%s'", bootstrap.EntryKey(e))
 			continue
 		}
 		a := Addon{Name: parsed.Name, Source: "target"}
@@ -239,39 +258,6 @@ func (c *CR) JSON() string {
 		return ""
 	}
 	return strings.TrimSuffix(buf.String(), "\n")
-}
-
-// entryKey is the bash `jq -r 'if type == "object" then (keys[0] // "?")
-// else tostring end'` over a compact-JSON entry — "?" when unparsable.
-func entryKey(entry string) string {
-	var n yaml.Node
-	if err := yaml.Unmarshal([]byte(entry), &n); err != nil {
-		return "?"
-	}
-	v := yqsem.Deref(&n)
-	if v == nil {
-		return "?"
-	}
-	if v.Kind == yaml.MappingNode {
-		if len(v.Content) < 2 {
-			return "?"
-		}
-		// jq's keys are SORTED; keys[0] is the smallest.
-		keys := make([]string, 0, len(v.Content)/2)
-		for i := 0; i+1 < len(v.Content); i += 2 {
-			keys = append(keys, v.Content[i].Value)
-		}
-		sort.Strings(keys)
-		return keys[0]
-	}
-	if v.Kind == yaml.ScalarNode {
-		if v.Tag == "!!null" {
-			return "null"
-		}
-		return v.Value
-	}
-	// A bare array entry: jq tostring prints its compact JSON form.
-	return entry
 }
 
 // chartVersion reads the pinned chart version of a khelm addon (bash:

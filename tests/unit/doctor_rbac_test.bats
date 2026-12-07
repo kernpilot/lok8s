@@ -542,3 +542,24 @@ _assert_group_signals() {
     grep -q "_case ${name};" "${BATS_TEST_FILENAME}" || fail "case ${name} has no @test"
   done
 }
+
+# A read of the kind that fails or ends early (domain::spec_driver rc 3) is
+# a warning, not the skip line of a malformed kind: the check did not run,
+# and the spec can read in the next run. No kubectl read runs. Bash only:
+# the Go twin reads the spec in memory, so the row has no shared case.
+@test "rbac: a read of the kind that fails or ends early is a warning, and no read runs" {
+  local mode want
+  _setup_case "${FIX}/cases/narrowed"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run doctor::_rbac_check rbac.example
+    unset -f yq
+    assert_success
+    assert_output "  ! RBAC migration leftovers not checked: failed to read the kind of ${PATH_CLUSTERS}/rbac.example/cluster.lok8s.yaml"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+  assert_equal "$(cat "${CALLS}" 2>/dev/null)" ""
+  _assert_no_temp_dir
+}

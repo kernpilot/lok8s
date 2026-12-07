@@ -1651,6 +1651,15 @@ _bind_manifest() {
   printf 'kind: Secret\nmetadata:\n  name: kubehz-agent-bind\n  namespace: kubehz-system\ndata:\n  bind-secret: %s\n' "$(base64 -w0 < "${1}")"
 }
 
+# _bind_manifest_saved <file>: _bind_manifest with the annotation that
+# kubectl create --save-config adds. The annotation holds the object, the
+# Secret data too.
+_bind_manifest_saved() {
+  local value
+  value="$(base64 -w0 < "${1}")"
+  printf 'kind: Secret\nmetadata:\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: '"'"'{"data":{"bind-secret":"%s"}}'"'"'\n  name: kubehz-agent-bind\n  namespace: kubehz-system\ndata:\n  bind-secret: %s\n' "${value}" "${value}"
+}
+
 # _stub_signal_target sets _stub_target to the shell that runs deploy_apply,
 # for a kubectl stub that sends it a signal. A kubectl call through
 # kapply::run_private runs in the command substitution of the private
@@ -1677,7 +1686,11 @@ _stub_signal_target() {
 # holds (STUB_TERM_SEEN) and sends TERM to the shell that runs deploy_apply.
 # With STUB_SIGNAL_AT set to an argv, that call sends the signal STUB_SIGNAL
 # to that shell, from the CronJob agent apply on (so not in the preflight),
-# and runs nothing else. The shell is _stub_signal_target.
+# and runs nothing else. The shell is _stub_signal_target. With
+# STUB_KUBERC_EMULATE set, the dry-run create reads the kuberc as kubectl
+# does (none with KUBERC=off, else the file that KUBERC names, else
+# ~/.kube/kuberc): when it sets save-config, the create prints
+# _bind_manifest_saved.
 _stub_kubectl_bind() {
   export STUB_KUBECTL_LOG="${BATS_TEST_TMPDIR}/kubectl.log"
   export STUB_KUBECTL_FAIL="${1:-}"
@@ -1739,7 +1752,12 @@ _stub_kubectl_bind() {
       *"create secret generic kubehz-agent-bind"*)
         cat > "${STUB_CREATE_STDIN}"
         cat "${STUB_CREATE_STDIN}" >> "${STUB_CREATE_STDINS}"
-        _bind_manifest "${STUB_CREATE_STDIN}" ;;
+        if [[ -n "${STUB_KUBERC_EMULATE:-}" && "${KUBERC-}" != off ]] \
+          && grep -qs 'name: save-config' "${KUBERC:-${HOME}/.kube/kuberc}"; then
+          _bind_manifest_saved "${STUB_CREATE_STDIN}"
+        else
+          _bind_manifest "${STUB_CREATE_STDIN}"
+        fi ;;
       *"apply --server-side"*"--dry-run=server"*) cat > "${STUB_DRY_STDIN}" ;;
       *"apply --server-side"*) cat > "${STUB_SSA_STDIN}" ;;
       # The identity Secret holds an agent-token: no bootstrap.
@@ -1747,7 +1765,7 @@ _stub_kubectl_bind() {
     esac
     return 0
   }
-  export -f kubectl _bind_manifest _stub_signal_target
+  export -f kubectl _bind_manifest _bind_manifest_saved _stub_signal_target
 }
 
 # _write_bind_secret [value]: the stored bind secret (default BIND_SECRET_VALUE).
@@ -1921,6 +1939,39 @@ live-agent"
     run wc -c < "${bind_file}"
     assert_output "69"
   done
+}
+
+# A kuberc with a --save-config default for create puts the annotation
+# kubectl.kubernetes.io/last-applied-configuration on the rendered bind
+# Secret, and that annotation holds the Secret data. The render runs with
+# KUBERC=off, so the applies (the server dry run of the preflight and the
+# stage) send the Secret without it. Go:
+# TestBindSecretRenderIgnoresAKubercWithSaveConfig.
+@test "stage_bind_secret: a kuberc with --save-config for create does not reach the rendered bind Secret" {
+  _source_deploy
+  local work="${BATS_TEST_TMPDIR}/kuberc-save-config"
+  printf '%s\n' 'apiVersion: kubectl.config.k8s.io/v1beta1' 'kind: Preference' 'defaults:' \
+    '- command: create' '  options:' '  - name: save-config' '    default: "true"' > "${BATS_TEST_TMPDIR}/kuberc"
+  export KUBERC="${BATS_TEST_TMPDIR}/kuberc" STUB_KUBERC_EMULATE=1
+  _stub_kubectl_bind
+  # Anti-vacuity: the stub adds the annotation to a create that runs with
+  # the kuberc.
+  run kubectl -n kubehz-system create secret generic kubehz-agent-bind --from-file=bind-secret=/dev/stdin --dry-run=client -o yaml <<< "x"
+  assert_success
+  assert_output --partial "last-applied-configuration"
+  _stub_kubectl_bind
+  mkdir -p "${work}"
+  kubehz::render_agent "${work}" "acme.example.com" "https://api.kubehz.cloud" operator managed
+  _write_bind_secret
+
+  run kubehz::deploy_apply "${work}" acme.example.com operator managed
+  assert_success
+  grep -q 'name: kubehz-agent-bind' "${STUB_DRY_STDIN}"
+  grep -q 'name: kubehz-agent-bind' "${STUB_SSA_STDIN}"
+  run grep -l 'last-applied-configuration' "${STUB_DRY_STDIN}" "${STUB_SSA_STDIN}"
+  assert_failure 1
+  assert_output ""
+  unset KUBERC STUB_KUBERC_EMULATE
 }
 
 @test "stage_bind_secret: the deploy stages the bytes it checked, even when the file changes after the check" {

@@ -292,8 +292,18 @@ kubehz::validate_config() {
 # MD5 (`-E md5`), not SHA256. The kubehz API normalizes away the "MD5:" prefix.
 kubehz::get_ssh_fingerprint() {
   local cluster_yaml="${1}"
-  local kind
-  kind=$(domain::spec_driver "${cluster_yaml}") || kind=""
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${cluster_yaml}") || kind_rc=$?
+  # A read of the kind that fails or ends early (domain::spec_driver rc 3)
+  # names the read, not an empty kind. The rc stays 1, so the callers decide
+  # as for each other failure here. No kind and a malformed kind keep the
+  # line below (the Go twin gives the same). Bash only: the Go twin reads the
+  # spec in memory.
+  if (( kind_rc == 3 )); then
+    warn "Cannot extract SSH fingerprint: failed to read the kind of ${cluster_yaml}"
+    return 1
+  fi
+  (( kind_rc == 0 )) || kind=""
 
   case "${kind}" in
     kubeone)

@@ -244,8 +244,9 @@ _lo_header() {
   local deploy_spec="${PATH_CLUSTERS}/${domain}/deploy.lok8s.yaml"
   local meta="" kind=""
   if command -v yq &>/dev/null && [[ -f "${spec}" ]]; then
-    local ver=""
-    kind=$(domain::spec_driver "${spec}") || kind=""
+    local ver="" kind_rc=0
+    kind=$(domain::spec_driver "${spec}") || kind_rc=$?
+    (( kind_rc == 0 )) || kind=""
     # A spec file with more than one YAML document (domain::spec_layout) shows
     # no version: the two implementations read different values from it, and
     # the provision step refuses the file.
@@ -253,6 +254,11 @@ _lo_header() {
       ver=$(yq -r '.spec.kubernetes.version // ""' "${spec}" 2>/dev/null)
     fi
     meta="${kind}"
+    # A read of the kind that fails or ends early (domain::spec_driver rc 3)
+    # shows "?", the mark of lo doctor and lo use for a kind that they cannot
+    # read. No line here: the next step reads the kind again and stops with
+    # the cause. Bash only: the Go twin reads the spec in memory.
+    (( kind_rc != 3 )) || meta="?"
     [[ "${kind}" == "lo" ]] && meta="${meta} · kind"
     [[ -n "${ver}" && "${ver}" != "null" ]] && meta="${meta} · ${ver%%@*}"
   elif command -v yq &>/dev/null && [[ -f "${deploy_spec}" ]]; then
@@ -360,13 +366,21 @@ main::down() {
       printf '  \033[2m  remove the lines that the error names, then run lo down again\033[0m\n'
       return 1
     }
-    kind=$(provision::read_kind "${spec}") || {
+    local read_rc=0
+    kind=$(provision::read_kind "${spec}") || read_rc=$?
+    if (( read_rc )); then
       # provision::read_kind has already said WHICH way it is wrong (absent vs
-      # malformed) one frame up. This frame says what to do about it.
+      # malformed) one frame up. This frame says what to do about it. After a
+      # read of the kind that failed or ended early (rc 3), the kind in the
+      # file can be right, so the advice is about yq, not about .kind.
       printf '  \033[31m✗ cannot read the driver from %s — refusing to tear down\033[0m\n' "${spec}"
-      printf '  \033[2m  set .kind to a bare driver name (a directory under .lok8s/drivers), then run lo down again\033[0m\n'
+      if (( read_rc == 3 )); then
+        printf '  \033[2m  make sure that yq runs, then run lo down again\033[0m\n'
+      else
+        printf '  \033[2m  set .kind to a bare driver name (a directory under .lok8s/drivers), then run lo down again\033[0m\n'
+      fi
       return 1
-    }
+    fi
   fi
   if [[ -n "${kind}" && "${kind}" != "lo" ]]; then
     printf '  \033[2m• destroying %s cluster via its driver (deprovisions infrastructure)\033[0m\n' "${kind}"
@@ -441,8 +455,15 @@ main::clean() {
   done
   # Registries are a Lo-driver artifact — nothing to clean for cloud/deploy
   # domains, and the driver gate in _registry_init would (rightly) refuse.
-  if [[ "$(domain::driver "${domain}" 2>/dev/null || true)" == "lo" ]]; then
+  # When the read of the kind fails or ends early (domain::driver rc 3), the
+  # driver is not known: the warning names the spec file, not "not a Lo
+  # cluster". The Go twin reads the spec in memory and has no such read.
+  local drv drv_rc=0
+  drv=$(domain::driver "${domain}" 2>/dev/null) || drv_rc=$?
+  if (( drv_rc == 0 )) && [[ "${drv}" == "lo" ]]; then
     registry::clean
+  elif (( drv_rc == 3 )); then
+    warn "skipping registry cleanup: failed to read the kind of ${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}/${domain}/cluster.lok8s.yaml (leftover registries: docker rm -f \$(docker ps -aq --filter name=-registry-))"
   else
     # Visible, not debug: on a migrated/deleted domain this leaves any
     # lok8s-registry-* containers behind — say so instead of hiding it.

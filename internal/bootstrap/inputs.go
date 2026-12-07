@@ -91,6 +91,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/submodules"
 	"github.com/kernpilot/lok8s/internal/yqsem"
 	"gopkg.in/yaml.v3"
@@ -728,7 +729,7 @@ func (w *inputWalk) chartValueFiles(dir string) error {
 	}
 	for _, el := range vf.Content {
 		el = yqsem.Deref(el)
-		if el == nil || el.Kind != yaml.ScalarNode || el.ShortTag() != "!!str" || el.Value == "" || strings.ContainsFunc(el.Value, isControl) {
+		if el == nil || el.Kind != yaml.ScalarNode || el.ShortTag() != "!!str" || el.Value == "" || fsutil.HasControlChar(el.Value) {
 			continue
 		}
 		p := el.Value
@@ -740,12 +741,6 @@ func (w *inputWalk) chartValueFiles(dir string) error {
 		}
 	}
 	return nil
-}
-
-// isControl reports a control character: U+0000 to U+001F and U+007F to
-// U+009F (the class that lo refuses in a valueFiles element of chart.yaml).
-func isControl(r rune) bool {
-	return r <= 0x1f || (r >= 0x7f && r <= 0x9f)
 }
 
 // kustomizationRefs are the paths of a kustomization besides its

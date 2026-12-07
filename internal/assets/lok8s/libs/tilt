@@ -242,10 +242,18 @@ tilt::preflight() {
   if [[ "${LOK8S_PREFLIGHT:-1}" =~ ^(0|false)$ ]]; then
     return 0
   fi
-  local resolved driver
+  local resolved driver driver_rc=0
   resolved=$(domain::resolve "${domain:-}")
-  driver=$(domain::driver "${resolved}") || driver=""
+  driver=$(domain::driver "${resolved}") || driver_rc=$?
+  (( driver_rc == 0 )) || driver=""
   if [[ "${driver}" != "lo" && -z "${LOK8S_FORCE_CLEAR_TERMINATING:-}" ]]; then
+    # A read of the kind that failed or ended early (domain::driver rc 3):
+    # the line names the read, not an unknown driver. Bash only: the Go twin
+    # reads the spec in memory.
+    if (( driver_rc == 3 )); then
+      warn "preflight: failed to read the kind of ${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}/${resolved}/cluster.lok8s.yaml, so lo does not force-clear stuck objects (set LOK8S_FORCE_CLEAR_TERMINATING=1 to override)"
+      return 0
+    fi
     warn "preflight: '${resolved}' uses the '${driver:-unknown}' driver — not force-clearing stuck objects on a non-kind cluster (set LOK8S_FORCE_CLEAR_TERMINATING=1 to override)"
     return 0
   fi

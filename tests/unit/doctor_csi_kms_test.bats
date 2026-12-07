@@ -585,3 +585,24 @@ _assert_tree_gone() {
     grep -q "_case ${name};" "${BATS_TEST_FILENAME}" || fail "case ${name} has no @test"
   done
 }
+
+# A read of the kind that fails or ends early (domain::spec_driver rc 3) is
+# a warning: each check of lo doctor runs its own read, so one read can fail
+# and the next pass. Nothing renders and no read runs. Bash only: the Go
+# twin reads the spec in memory, so the row has no shared case.
+@test "kms: a read of the kind that fails or ends early is a warning, and nothing renders or reads" {
+  local mode want
+  _setup_case "${FIX}/cases/extra-objects"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run doctor::_kms_check rbac.example
+    unset -f yq
+    assert_success
+    assert_output "${NOT_CHECKED}failed to read the kind of ${PATH_CLUSTERS}/rbac.example/cluster.lok8s.yaml"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+  assert_equal "$(cat "${CALLS}" 2>/dev/null)" ""
+  _assert_no_temp_dir
+}

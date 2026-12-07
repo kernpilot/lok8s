@@ -20,6 +20,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/config"
+	"github.com/kernpilot/lok8s/internal/domain"
 	"github.com/kernpilot/lok8s/internal/testutil"
 )
 
@@ -169,6 +170,197 @@ func TestAssetsEjectDiffUpdateRoundTrip(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(p.Lok8s, rel, assets.MarkerFile)); err != nil {
 			t.Errorf("--all did not eject %s", rel)
 		}
+	}
+}
+
+// A cluster spec that lo cannot read stops `assets eject` and `--check`
+// before any write, with one line that names the file. On main each of
+// these specs was skipped with no message, or read as kind lo (the spec
+// that does not parse: its lo cluster templates went into the set, and
+// its addons did not), and eject wrote the set without an error.
+func TestAssetsEjectRefusesSpecsThatLoCannotRead(t *testing.T) {
+	good := "kind: Lo\nspec:\n  bootstrap:\n    - cilium\n"
+	for _, tc := range []struct {
+		name, spec, want string
+	}{
+		{"does not parse", "kind: KubeOne\nmetadata: { name: bad\nspec: {}\n",
+			"[error] assets: cluster spec holds YAML that lo cannot read: %s\n"},
+		{"malformed kind", "kind: ../../evil\n",
+			"[error] assets: cluster spec declares a malformed kind: %s\n"},
+		{"second document", "kind: Lo\n---\nkind: KubeOne\n",
+			"[error] %s holds more than one YAML document. Remove lines 2 to 3 (the '---' at line 2 and everything after it).\n"},
+		{"spec.bootstrap that lo cannot read", "kind: KubeOne\nspec:\n  bootstrap:\n    - cilium: { x: .nan }\n",
+			"[error] assets: failed to read spec.bootstrap of %s\n"},
+		{"entry that does not parse", "kind: Lo\nspec:\n  bootstrap:\n    - cilium: { wait: maybe }\n",
+			"[error] assets: cannot parse the bootstrap entry 'cilium' of %s\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quietAssets(t)
+			p := synthProject(t)
+			testutil.WriteFile(t, filepath.Join(p.Clusters, "a.dev", "cluster.lok8s.yaml"), good)
+			bad := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+			testutil.WriteFile(t, bad, tc.spec)
+			want := fmt.Sprintf(tc.want, bad)
+			for _, args := range [][]string{{"assets", "eject", "--check"}, {"assets", "eject"}} {
+				stdout, stderr, err := runLo(t, NewRoot(p), args...)
+				if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+					!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 1 {
+					t.Errorf("%v: err=%v\nstdout=%q\nstderr=%q\nwant one error line %q", args, err, stdout, stderr, want)
+				}
+			}
+			for _, d := range []string{"addons", "drivers", "libs"} {
+				if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
+					t.Errorf("a refused eject wrote %s into the project", d)
+				}
+			}
+		})
+	}
+}
+
+// A spec that lo cannot open is a failed read, not YAML that does not
+// parse (inventory: the same message).
+func TestAssetsEjectRefusesSpecThatLoCannotOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 000")
+	}
+	quietAssets(t)
+	p := synthProject(t)
+	bad := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+	testutil.WriteFile(t, bad, "kind: Lo\n")
+	if err := os.Chmod(bad, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o600) })
+	want := "[error] assets: cannot read cluster spec: " + bad + "\n"
+	for _, args := range [][]string{{"assets", "eject", "--check"}, {"assets", "eject"}} {
+		stdout, stderr, err := runLo(t, NewRoot(p), args...)
+		if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+			!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 1 {
+			t.Errorf("%v: err=%v\nstdout=%q\nstderr=%q\nwant one error line %q", args, err, stdout, stderr, want)
+		}
+	}
+	for _, d := range []string{"addons", "drivers", "libs"} {
+		if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
+			t.Errorf("a refused eject wrote %s into the project", d)
+		}
+	}
+}
+
+// A spec that lo cannot reach is a spec that lo cannot read: a domain
+// directory that lo cannot search, and a link to a missing file. A domain
+// directory with no spec stays a directory without a cluster.
+func TestAssetsEjectRefusesSpecThatLoCannotReach(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a directory of mode 000")
+	}
+	quietAssets(t)
+	p := synthProject(t)
+	locked := filepath.Join(p.Clusters, "b.dev")
+	testutil.WriteFile(t, filepath.Join(locked, "cluster.lok8s.yaml"), "kind: Lo\n")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	link := filepath.Join(p.Clusters, "c.dev", "cluster.lok8s.yaml")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(p.Clusters, "c.dev", "missing.yaml"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p.Clusters, "d.dev"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := "[error] assets: cannot read cluster spec: " + filepath.Join(locked, "cluster.lok8s.yaml") + "\n" +
+		"[error] assets: cannot read cluster spec: " + link + "\n"
+	for _, args := range [][]string{{"assets", "eject", "--check"}, {"assets", "eject"}} {
+		stdout, stderr, err := runLo(t, NewRoot(p), args...)
+		if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+			!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 2 {
+			t.Errorf("%v: err=%v\nstdout=%q\nstderr=%q\nwant the two error lines %q", args, err, stdout, stderr, want)
+		}
+	}
+	for _, d := range []string{"addons", "drivers", "libs"} {
+		if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
+			t.Errorf("a refused eject wrote %s into the project", d)
+		}
+	}
+}
+
+// A directory with the name of the spec is no cluster spec (domain.Driver
+// reads the domain as a deploy domain), so eject skips that domain and
+// takes the units of the other specs only. eject --check ends with the
+// handled error and its one summary line, because the units of a.dev
+// are not ejected yet. No other error line comes, and none names b.dev:
+// a check that reads the directory as a spec prints the line of
+// addReferenced for a spec that lo cannot read, and refuses.
+func TestAssetsEjectSkipsASpecThatIsADirectory(t *testing.T) {
+	quietAssets(t)
+	p := synthProject(t)
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "a.dev", "cluster.lok8s.yaml"), "kind: Lo\nspec:\n  bootstrap:\n    - cilium\n")
+	bSpec := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+	testutil.WriteFile(t, filepath.Join(bSpec, "x.yaml"), "kind: KubeOne\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "b.dev", "deploy.lok8s.yaml"), "kind: Deploy\n")
+	if drv, err := domain.Driver(p.Clusters, "b.dev"); err != nil || drv != "deploy" {
+		t.Fatalf("domain.Driver(b.dev) = %q, %v; want deploy", drv, err)
+	}
+	const summary = "[error] assets: 3 asset(s) would be ejected (run: lo assets eject)\n"
+	const units = "would eject addons/cilium\nwould eject drivers/lo/cluster\nwould eject libs/inventory/manifests\n"
+	unread := "assets: cannot read cluster spec: " + bSpec
+	stdout, stderr, err := runLo(t, NewRoot(p), "assets", "eject", "--check")
+	if !errors.Is(err, ErrHandled) || stdout != units || !strings.Contains(stderr, summary) ||
+		strings.Count(stderr, "[error]") != 1 || strings.Contains(stderr, "b.dev") || strings.Contains(stderr, unread) {
+		t.Errorf("eject --check: err=%v\nstdout=%q\nstderr=%q\nwant the 3 units of a.dev on stdout and only the error line %q", err, stdout, stderr, summary)
+	}
+	stdout, stderr, err = runLo(t, NewRoot(p), "assets", "eject")
+	if err != nil || strings.Contains(stderr, "[error]") || !strings.Contains(stdout, "ejected 3 asset(s) into .lok8s") {
+		t.Errorf("eject: err=%v\nstdout=%q\nstderr=%q", err, stdout, stderr)
+	}
+	for _, rel := range []string{"addons/cilium", "drivers/lo/cluster", "libs/inventory/manifests"} {
+		if _, err := os.Stat(filepath.Join(p.Lok8s, filepath.FromSlash(rel), assets.MarkerFile)); err != nil {
+			t.Errorf("%s: not ejected with a marker", rel)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(p.Lok8s, "drivers", "kubeone")); err == nil {
+		t.Error("eject took the units of the directory in place of the spec")
+	}
+}
+
+// A clusters directory that lo cannot list hides every spec, so the check
+// stops instead of passing on an empty set.
+func TestAssetsEjectRefusesClustersThatLoCannotList(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists a directory of mode 000")
+	}
+	quietAssets(t)
+	p := synthProject(t)
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml"), "kind: Lo\n")
+	if err := os.Chmod(p.Clusters, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(p.Clusters, 0o700) })
+	want := "[error] assets: cannot read " + p.Clusters + ": "
+	stdout, stderr, err := runLo(t, NewRoot(p), "assets", "eject", "--check")
+	if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+		!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 1 {
+		t.Errorf("err=%v\nstdout=%q\nstderr=%q\nwant one error line that starts %q", err, stdout, stderr, want)
+	}
+}
+
+// Every spec is checked before the refusal, so the error names each bad
+// spec, not only the first one.
+func TestAssetsEjectNamesEveryBadSpec(t *testing.T) {
+	quietAssets(t)
+	p := synthProject(t)
+	b := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+	c := filepath.Join(p.Clusters, "c.dev", "cluster.lok8s.yaml")
+	testutil.WriteFile(t, b, "kind: KubeOne\nmetadata: { name: bad\n")
+	testutil.WriteFile(t, c, "kind: ../../evil\n")
+	_, stderr, err := runLo(t, NewRoot(p), "assets", "eject", "--check")
+	want := "[error] assets: cluster spec holds YAML that lo cannot read: " + b + "\n" +
+		"[error] assets: cluster spec declares a malformed kind: " + c + "\n"
+	if !errors.Is(err, ErrHandled) || !strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 2 {
+		t.Errorf("err=%v\nstderr=%q\nwant the two error lines %q", err, stderr, want)
 	}
 }
 

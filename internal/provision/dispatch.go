@@ -29,12 +29,14 @@ type Hooks struct {
 	// Preflight is the check of the bootstrap that needs no cluster (bash:
 	// bootstrap::preflight): the submodules of the project.
 	// It runs before the gate and the driver step, so a refusal changes no
-	// infrastructure. Errors abort.
-	Preflight func(ctx context.Context, domain, clusterYAML string) error
+	// infrastructure. kind is the kind that the dispatch read (ReadKind):
+	// the bootstrap does not read it again. Errors abort.
+	Preflight func(ctx context.Context, domain, clusterYAML, kind string) error
 
 	// BootstrapApply is bootstrap::apply — the spec.bootstrap addon DAG.
-	// kubeconfig is .kubeconfig/<metadata.name>.yaml. Errors abort.
-	BootstrapApply func(ctx context.Context, domain, clusterYAML, kubeconfig string) error
+	// kubeconfig is .kubeconfig/<metadata.name>.yaml, and kind is the kind
+	// that the dispatch read, as for Preflight. Errors abort.
+	BootstrapApply func(ctx context.Context, domain, clusterYAML, kubeconfig, kind string) error
 
 	// InventoryPublish is inventory::publish — the ClusterInventory
 	// singleton record. FAIL-SOFT BY CONTRACT: the bash implementation warns
@@ -204,7 +206,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string, bootstrapO
 	// project): before the gate, the provider and the driver, so a
 	// refusal changes no infrastructure.
 	if d.Hooks.Preflight != nil {
-		if err := d.Hooks.Preflight(ctx, domainName, clusterYAML); err != nil {
+		if err := d.Hooks.Preflight(ctx, domainName, clusterYAML, kind); err != nil {
 			return err
 		}
 	}
@@ -265,7 +267,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string, bootstrapO
 			}
 		}
 	}
-	return d.runTail(ctx, drv, domainName, clusterYAML, bootstrapOnly, dryRun)
+	return d.runTail(ctx, drv, domainName, clusterYAML, kind, bootstrapOnly, dryRun)
 }
 
 // loadSpecProvider loads and validates the spec's provider into deps for
@@ -324,8 +326,9 @@ func (d *Dispatcher) bootstrapOnlyGuard(clusterYAML, domainName string) error {
 // runTail is the shared post-provision tail: Export → LOK8S_BOOTSTRAP_ONLY
 // → kubehz registration → bootstrap → inventory (fail-soft) → gitops. A
 // bootstrap dry run keeps only Export and the bootstrap hook: every other
-// step writes somewhere.
-func (d *Dispatcher) runTail(ctx context.Context, drv driver.Driver, domainName, clusterYAML string, bootstrapOnly, dryRun bool) error {
+// step writes somewhere. kind is the kind that Dispatch read (ReadKind),
+// for the bootstrap hook.
+func (d *Dispatcher) runTail(ctx context.Context, drv driver.Driver, domainName, clusterYAML, kind string, bootstrapOnly, dryRun bool) error {
 	stderr := d.errWriter()
 
 	// Item D: live BEFORE Export, not after — Export can write project
@@ -363,7 +366,7 @@ func (d *Dispatcher) runTail(ctx context.Context, drv driver.Driver, domainName,
 
 	bootstrapKubeconfig := filepath.Join(d.Paths.Base, ".kubeconfig", specMetadataName(clusterYAML)+".yaml")
 	if d.Hooks.BootstrapApply != nil {
-		if err := d.Hooks.BootstrapApply(ctx, domainName, clusterYAML, bootstrapKubeconfig); err != nil {
+		if err := d.Hooks.BootstrapApply(ctx, domainName, clusterYAML, bootstrapKubeconfig, kind); err != nil {
 			return err
 		}
 	}

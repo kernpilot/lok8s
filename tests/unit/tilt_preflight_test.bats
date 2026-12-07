@@ -140,6 +140,34 @@ teardown() { teardown_tmpdir; }
   [[ ! -s "${SWEEP_LOG}" ]]
 }
 
+# A read of the kind that fails or ends early (domain::driver rc 3) names
+# the read, not an unknown driver, and the sweep does not run. With the
+# override, the sweep runs, as for every driver. Bash only: the Go twin
+# reads the spec in memory.
+@test "preflight gate: a read of the kind that fails or ends early names the read and does not sweep" {
+  local mode want
+  export DOMAIN_NAME=dev.test
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    : > "${SWEEP_LOG}"
+    _kind_read_stub "${mode}"
+    run tilt::preflight <<< 'kind: ConfigMap'
+    unset -f yq
+    assert_success
+    assert_output "[warn] preflight: failed to read the kind of ${PATH_CLUSTERS}/dev.test/cluster.lok8s.yaml, so lo does not force-clear stuck objects (set LOK8S_FORCE_CLEAR_TERMINATING=1 to override)"
+    [[ ! -s "${SWEEP_LOG}" ]] || { echo "${mode}: the sweep ran"; return 1; }
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+  export LOK8S_FORCE_CLEAR_TERMINATING=1
+  _kind_read_stub fail
+  run tilt::preflight <<< 'kind: ConfigMap'
+  unset -f yq
+  assert_success
+  run cat "${SWEEP_LOG}"
+  assert_output --partial 'kapply::preflight'
+}
+
 @test "preflight gate: LOK8S_FORCE_CLEAR_TERMINATING=1 overrides the driver refusal" {
   export DOMAIN_NAME=prod.test LOK8S_FORCE_CLEAR_TERMINATING=1
   run tilt::preflight <<< 'kind: ConfigMap'

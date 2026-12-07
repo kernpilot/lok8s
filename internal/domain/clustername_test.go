@@ -341,6 +341,9 @@ func TestClusterNameUsersRefuseAMergeKeyOnThePath(t *testing.T) {
 		{"a quoted << key (the rule of the recover guard)", map[string]string{
 			"hetzner.json": `{"<<": {"cluster_name": "prod"}, "cluster_name": "other"}`,
 		}, "merge", "merge"},
+		{"a << key with the tag !!null", map[string]string{
+			"hetzner.json": "!!null \"<<\": {cluster_name: prod}\ncluster_name: other\n",
+		}, "merge", "merge"},
 		{"a merge key on the path without a cluster_name", map[string]string{
 			"hetzner.json": "base: &b {token: x}\n<<: *b\ncluster_name: other\n",
 		}, "merge", "merge"},
