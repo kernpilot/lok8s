@@ -403,15 +403,19 @@ lint::schema() {
 }
 
 # -- The kind of a cluster spec ------------------------------------------------
-# lint::_kind_unread <rc> <spec_file>: the answer of a lint check to a failed
-# domain::spec_driver. rc 3 is a read of the kind that failed or ended early
-# on a file that parses: the check cannot run, so it is an error, never a pass.
-# Any other rc is no kind: the check does not apply.
+# lint::_kind_unread <rc> <spec_file> <fields>: the answer of a lint rule to a
+# failed domain::spec_driver. rc 3 is a read of the kind that failed or ended
+# early on a file that parses: the rule cannot run, so it is one error that
+# names the <fields> that lo lint does not check, never a pass (lo lint is a
+# gate, and a pass must mean that each rule ran). Any other rc returns 0: no
+# kind means that the rule does not apply (lint::schema reports a missing
+# kind), and the other commands refuse a malformed kind. Bash only: the Go
+# twin reads the spec in memory.
 # Returns: number of errors found
 lint::_kind_unread() {
-  local rc="${1}" spec_file="${2}"
+  local rc="${1}" spec_file="${2}" fields="${3}"
   [[ "${rc}" == 3 ]] || return 0
-  error "  cannot read the kind of ${spec_file}: yq failed or its output ended early. Make sure that yq runs, then run lo lint again."
+  error "  failed to read the kind of ${spec_file}, so lo lint does not check ${fields}. Make sure that yq runs, then run lo lint again."
   return 1
 }
 
@@ -427,7 +431,7 @@ lint::kubernetes_version() {
 
   [[ -f "${domain_dir}/cluster.lok8s.yaml" ]] || return 0
   local kind problem
-  kind=$(domain::spec_driver "${spec_file}") || { lint::_kind_unread "$?" "${spec_file}"; return; }
+  kind=$(domain::spec_driver "${spec_file}") || { lint::_kind_unread "$?" "${spec_file}" spec.kubernetes.version; return; }
   [[ "${kind}" == "lo" ]] || return 0
   if ! problem=$(spec::kind_node_version "${spec_file}"); then
     error "  ${problem}"
@@ -443,7 +447,7 @@ lint::kubernetes_version() {
 # Returns: number of errors found (Go: Linter.dnsSearch)
 lint::dns_search() {
   local spec_file="${1}" kind
-  kind=$(domain::spec_driver "${spec_file}" 2>/dev/null) || { lint::_kind_unread "$?" "${spec_file}"; return; }
+  kind=$(domain::spec_driver "${spec_file}" 2>/dev/null) || { lint::_kind_unread "$?" "${spec_file}" spec.network.dnsSearch; return; }
   [[ "${kind}" == "lo" ]] || return 0
   dnssearch::check "${spec_file}" && return 0
   # The `error` line format, through printf: a backslash in a rejected value
@@ -513,7 +517,7 @@ lint::bootstrap() {
   [[ -f "${domain_dir}/cluster.lok8s.yaml" ]] || return 0
 
   local kind
-  kind=$(domain::spec_driver "${spec_file}") || { lint::_kind_unread "$?" "${spec_file}"; return; }
+  kind=$(domain::spec_driver "${spec_file}") || { lint::_kind_unread "$?" "${spec_file}" spec.bootstrap; return; }
 
   local domain
   domain=$(basename "${domain_dir}")

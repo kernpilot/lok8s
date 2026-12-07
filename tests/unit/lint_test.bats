@@ -1047,7 +1047,7 @@ _kver_spec() {  # <dir> <kind> [version line]
         run "lint::${check}" "${d}" "${d}/cluster.lok8s.yaml"
       fi
       if [[ "${rc}" == 3 ]]; then
-        [[ "${status}" == 1 && "${output}" == *"cannot read the kind of ${d}/cluster.lok8s.yaml: yq failed or its output ended early. Make sure that yq runs, then run lo lint again."* ]] \
+        [[ "${status}" == 1 && "${output}" == *"failed to read the kind of ${d}/cluster.lok8s.yaml, so lo lint does not check "*". Make sure that yq runs, then run lo lint again."* ]] \
           || { echo "${check}, spec_driver rc 3: rc ${status}, want 1 and the error; output: ${output}"; return 1; }
       else
         [[ "${status}" == 0 && -z "${output}" ]] \
@@ -1161,6 +1161,61 @@ _kver_spec() {  # <dir> <kind> [version line]
   run lint::dns_search "${spec}"
   [ "${status}" -eq 1 ]
   assert_output "[error]   spec.network.dnsSearch[0] has a character that is not valid in a DNS name: 'a\\nb.example'. Use only letters, digits, hyphens and dots."
+}
+
+# --- a read of the kind that fails or ends early ---
+# lint::kubernetes_version, lint::dns_search and lint::bootstrap read the
+# kind with domain::spec_driver. A read that fails or ends early (rc 3) is
+# one error in each rule, and the line names what the rule did not check:
+# lo lint is a gate, so a pass must mean that each rule ran. Bash only: the
+# Go twin reads the spec in memory.
+
+# _kind_read_fails_case <what> <rule> [arg...]: runs the rule with the read
+# of the kind stubbed to fail and to end early: rc 1 and one error line that
+# names <what>.
+_kind_read_fails_case() {
+  local what="${1}" mode want
+  shift
+  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run "$@"
+    unset -f yq
+    assert_failure 1
+    assert_output "[error]   failed to read the kind of ${spec}, so lo lint does not check ${what}. Make sure that yq runs, then run lo lint again."
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+}
+
+@test "lint::kubernetes_version reports a read of the kind that fails or ends early" {
+  local d="${BATS_TEST_TMPDIR}/clusters/test-domain"
+  _kind_read_fails_case spec.kubernetes.version lint::kubernetes_version "${d}" "${d}/cluster.lok8s.yaml"
+}
+
+@test "lint::dns_search reports a read of the kind that fails or ends early" {
+  local d="${BATS_TEST_TMPDIR}/clusters/test-domain"
+  _kind_read_fails_case spec.network.dnsSearch lint::dns_search "${d}/cluster.lok8s.yaml"
+}
+
+@test "lint::bootstrap reports a read of the kind that fails or ends early" {
+  local d="${BATS_TEST_TMPDIR}/clusters/test-domain"
+  _kind_read_fails_case spec.bootstrap lint::bootstrap "${d}" "${d}/cluster.lok8s.yaml"
+}
+
+@test "lint::all counts a read of the kind that fails as one error per rule and prints no OK" {
+  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" prefix
+  prefix="failed to read the kind of ${spec}, so lo lint does not check"
+  _kind_read_stub fail
+  run lint::all "test-domain"
+  unset -f yq
+  assert_failure
+  assert_output --partial "${prefix} spec.kubernetes.version"
+  assert_output --partial "${prefix} spec.network.dnsSearch"
+  assert_output --partial "${prefix} spec.bootstrap"
+  assert_output --partial "[error] 3 validation error(s)"
+  refute_output --partial "  OK"
 }
 
 # --- lint tests: the kubectl range of system-upgrade-controller (real yq) ---
