@@ -72,9 +72,9 @@ printf -v _leftover '(leftover registries: docker rm -f $(docker %s -aq --filter
 }
 
 # No kind (domain::driver rc 1) is not a read that fails: the registries
-# stay, and the warning says that the domain is not a Lo cluster. The cases
-# are the three forms of rc 1 for a cluster domain: no spec file, a spec
-# with no kind, and a kind that is not a bare driver name.
+# stay, and the warning says that the domain is not a Lo cluster. The rows
+# are three forms of rc 1: no spec file, a cluster spec with no kind, and a
+# cluster spec with a kind that is not a bare driver name.
 @test "a domain with no kind skips the registries and says so" {
   local spec="${PATH_CLUSTERS}/${domain}/cluster.lok8s.yaml" body
   for body in none $'metadata:\n  name: clean' $'kind: Lo-x\nmetadata:\n  name: clean'; do
