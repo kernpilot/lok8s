@@ -587,7 +587,8 @@ stdin_post() {
 # the Go stream is yaml.v3's and the bash stream is yq's, so the bytes can
 # differ, and the values cannot. A last |+ block scalar keeps its final
 # newlines in both. The stub prints the digest too: that is kubectl output,
-# which must not reach the output of lo.
+# which must not reach the output of lo. recreate and apply check the build
+# stamp of the artifact, so the artifact gets one (parity::stamp).
 parity::stub "${PROJ}" kubectl <<'SH'
 #!/usr/bin/env bash
 # Parity stub: log the argv, keep and print the canonical digest of a
@@ -605,6 +606,7 @@ exit 0
 SH
 printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: default\n  labels: {lok8s.dev/role: seed}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n  labels: {lok8s.dev/role: seed}\ndata:\n  tail: |+\n    x\n\n\n' \
   > "${PROJ}/clusters/lok8s.dev/artifacts.yaml"
+parity::stamp "${PROJ}" lok8s.dev
 for hk_verb in recreate apply restart; do
   hk_label="lo hooks ${hk_verb} reaches kubectl with the selected objects"
   rm -f "${PARITY_KUBECTL_LOG}"
@@ -644,6 +646,59 @@ for hk_verb in recreate apply restart; do
   fi
   parity::record "${hk_ok}" "${hk_label}"
 done
+
+# recreate and apply check the build stamp as lo deploy does, but they do
+# not read the checkout. Each refusal that they keep has a case: no stamp,
+# another domain, an artifact that changed after the build, another lo, a
+# secret store that changed (a digest in the stamp that is not the one of
+# the store now) and a stamp key that is gone. Both implementations refuse
+# with rc 1 and the same line, and no verb reaches kubectl.
+hk_stamp="${PROJ}/clusters/lok8s.dev/artifacts.yaml.stamp"
+hk_art='PROJ/clusters/lok8s.dev/artifacts.yaml'
+for hk_case in none domain edited lo store key; do
+  printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: default\n  labels: {lok8s.dev/role: seed}\n' \
+    > "${PROJ}/clusters/lok8s.dev/artifacts.yaml"
+  parity::stamp "${PROJ}" lok8s.dev
+  case "${hk_case}" in
+    none)
+      rm -f -- "${hk_stamp}"
+      hk_want="refusing to apply lok8s.dev: ${hk_art} has no build stamp (${hk_art}.stamp)" ;;
+    domain)
+      sed -i 's/^domain .*/domain other.dev/' "${hk_stamp}"
+      hk_want="refusing to apply lok8s.dev: the build stamp of ${hk_art} is for the domain other.dev." ;;
+    edited)
+      printf '# an edit after the build\n' >> "${PROJ}/clusters/lok8s.dev/artifacts.yaml"
+      hk_want="refusing to apply lok8s.dev: ${hk_art} changed after lo build wrote it" ;;
+    lo)
+      sed -i 's/^lo .*/lo 0.0.1/' "${hk_stamp}"
+      hk_want="refusing to apply lok8s.dev: lo 0.0.1 built ${hk_art}, and this is lo " ;;
+    store)
+      sed -i -E "s/hmac-sha256:[0-9a-f]{64}\$/hmac-sha256:$(printf '0%.0s' {1..64})/" "${hk_stamp}"
+      hk_want="changed after lo build made ${hk_art}." ;;
+    key)
+      rm -f -- "${PROJ}/clusters/lok8s.dev/.artifacts.stamp.key"
+      hk_want='refusing to apply lok8s.dev: lo cannot read the stamp key ' ;;
+  esac
+  for hk_verb in recreate apply; do
+    hk_label="lo hooks ${hk_verb} refuses a stamp that does not agree (${hk_case})"
+    rm -f "${PARITY_KUBECTL_LOG}"
+    parity::run_pair hooks "${hk_verb}" --selector lok8s.dev/role=seed
+    hk_ok=1
+    parity::compare "${hk_label}" - || hk_ok=0
+    if (( go_rc != 1 || bash_rc != 1 )) || ! grep -qF -- "${hk_want}" "${WORK}/go.err"; then
+      echo "FAIL: ${hk_label}: rc go=${go_rc} bash=${bash_rc}, stderr:"
+      indent < "${WORK}/go.err"
+      hk_ok=0
+    fi
+    if [[ -s "${PARITY_KUBECTL_LOG}" ]]; then
+      echo "FAIL: ${hk_label}: kubectl ran:"
+      indent < "${PARITY_KUBECTL_LOG}"
+      hk_ok=0
+    fi
+    parity::record "${hk_ok}" "${hk_label}"
+  done
+done
+unset hk_stamp hk_art
 
 # lo deploy reads artifacts.yaml once, checks that copy and applies that copy
 # (the full apply and -l key=value). The kubectl stub logs its argv and

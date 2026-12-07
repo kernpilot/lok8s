@@ -23,7 +23,8 @@
 #     store that a --no-secrets build did not read: both deploys go on;
 #   - a project in no git checkout (its .git moved away): both deploys
 #     refuse the stamp of a build in a git checkout (also the stamp of a
-#     project in a folder named none) and an artifact without a stamp, and
+#     project in a folder named none, and the source line of no checkout
+#     with the project folder ".") and an artifact without a stamp, and
 #     accept the stamp of a build in no checkout with one [warn] line;
 #   - the [warn] lines of lo build: git does not ignore the stamp, the stamp
 #     key or both (one line names each), the
@@ -241,7 +242,10 @@ deploy_case "lo deploy accepts the stamp of a bash build" bash none none ""
 deploy_case "lo deploy -l accepts the stamp of a bash build" bash none none "" -l app=parity
 
 # A VERSION with a leading v: the bash tree writes the same lo line, and
-# each deploy accepts it.
+# each deploy accepts it. A routed bash build reads the version of the
+# binary (LOK8S_BINARY_VERSION, which the shim sets), not the file, so this
+# case also passes when the tree reads the file wrongly; the bats test
+# "stamp::version normalises the version" covers the file.
 version_v() { printf 'v%s\n' "${GO_VERSION}" > "${PROJ}/.lok8s/VERSION"; }
 version_restore() { g checkout -q -- .lok8s/VERSION; }
 version_v
@@ -255,6 +259,23 @@ parity::compare "lo deploy with a VERSION v${GO_VERSION}" - || vv_ok=0
 (( go_rc == 0 && bash_rc == 0 )) || { echo "FAIL: a VERSION with a leading v: rc go=${go_rc} bash=${bash_rc}"; indent < "${WORK}/go.err"; vv_ok=0; }
 version_restore
 parity::record "${vv_ok}" "a VERSION with a leading v gives the same lo line and the same check"
+
+# A tree at another version: a routed bash build stamps the version of the
+# binary (LOK8S_BINARY_VERSION, which the shim sets), not the VERSION file
+# of the tree, so each deploy accepts the stamp. Before, the Go deploy
+# refused it, because another lo built it.
+version_other() { printf '0.0.0-tree\n' > "${PROJ}/.lok8s/VERSION"; }
+version_other
+build_with bash
+vo_ok=1
+[[ "$(sed -n 's/^lo //p' "${STAMP}")" == "${GO_VERSION}" ]] \
+  || { echo "FAIL: a tree at another VERSION. The bash stamp says: $(sed -n '/^lo /p' "${STAMP}")"; vo_ok=0; }
+: > "${PARITY_KUBECTL_LOG}"
+parity::run_pair deploy --domain "${D}"
+parity::compare "lo deploy with a tree at another VERSION" - || vo_ok=0
+(( go_rc == 0 && bash_rc == 0 )) || { echo "FAIL: a tree at another VERSION: rc go=${go_rc} bash=${bash_rc}"; indent < "${WORK}/go.err"; vo_ok=0; }
+version_restore
+parity::record "${vo_ok}" "a routed bash build stamps the version of the binary, not the VERSION file of the tree"
 
 # ── what lo deploy accepts ───────────────────────────────────────────────────
 # Untracked files that .git/info/exclude hides are not in the identity, as
@@ -417,6 +438,15 @@ else
   none_folder() { edit_stamp "s/^source \. none none\$/source .. $(printf 'c%.0s' {1..40}) clean/"; }
   deploy_case "lo deploy refuses the stamp of a folder named none of a checkout, in no checkout" bash none_folder none \
     "in a git checkout (at commit cccccccccccc), and the project is in no git checkout now"
+  # The other half: the source line of a build in no checkout with the
+  # project folder "." is the stamp of a git build, so both deploys refuse
+  # it through the whole check. The commit of that source line is "none".
+  dot_project() { edit_stamp 's/^project none$/project ./'; }
+  dot_want="in a git checkout (at commit none), and the project is in no git checkout now"
+  deploy_case "lo deploy refuses the source line of no checkout with the project folder ., in no checkout" go dot_project none \
+    "${dot_want}"
+  deploy_case "lo deploy -l refuses the source line of no checkout with the project folder ., in no checkout" bash dot_project none \
+    "${dot_want}" -l app=parity
   mend_no_git
 fi
 

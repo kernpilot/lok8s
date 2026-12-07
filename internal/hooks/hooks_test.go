@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kernpilot/lok8s/internal/build"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/kapply"
@@ -69,7 +70,7 @@ func testCtx(t *testing.T) (*Context, *fakeRunner, *bytes.Buffer, *bytes.Buffer)
 	}
 	runner := &fakeRunner{}
 	var out, errOut bytes.Buffer
-	c := &Context{Paths: paths, Runner: runner, Out: &out, ErrOut: &errOut, Domain: "d.dev"}
+	c := &Context{Paths: paths, Runner: runner, Out: &out, ErrOut: &errOut, Domain: "d.dev", LoVersion: "v" + testLo}
 	// The command layer always exports this (bash: main::hooks); the
 	// applier must see it so heals fail fast instead of prompting.
 	t.Setenv("LOK8S_NONINTERACTIVE", "1")
@@ -84,9 +85,13 @@ func testCtx(t *testing.T) (*Context, *fakeRunner, *bytes.Buffer, *bytes.Buffer)
 	return c, runner, &out, &errOut
 }
 
+// writeArtifact writes the artifact of d.dev and its build stamp
+// (writeStamp): recreate and apply refuse an artifact without one.
 func writeArtifact(t *testing.T, c *Context, content string) {
 	t.Helper()
-	os.WriteFile(filepath.Join(c.Paths.Clusters, "d.dev", "artifacts.yaml"), []byte(content), 0o644)
+	path := filepath.Join(c.Paths.Clusters, "d.dev", "artifacts.yaml")
+	os.WriteFile(path, []byte(content), 0o644)
+	writeStamp(t, path, build.Stamp{Artifact: sha256Text(content)})
 }
 
 const twoJobs = `apiVersion: batch/v1

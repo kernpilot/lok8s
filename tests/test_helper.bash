@@ -52,6 +52,10 @@ source "${_PROJECT_ROOT}/.lok8s/utils/submodules.sh"
 import() { :; }
 source "${_PROJECT_ROOT}/.lok8s/utils/stamp.sh"
 unset -f import
+# The binary sets LOK8S_BINARY_VERSION for the bash tree that it runs, and
+# stamp::version prefers it to the VERSION file. A value from the shell
+# that runs the suite would go into each stamp of a test.
+unset LOK8S_BINARY_VERSION
 
 # NOTE on the global sources above: they make it impossible for any test in
 # this suite to fail on a lib's MISSING `import ^utils/spec` / `import

@@ -301,6 +301,41 @@ v|v
 ROWS
 }
 
+# The version of the binary (LOK8S_BINARY_VERSION, which the shim sets for
+# the bash tree that the binary runs) comes first, with the same rules,
+# when it has 1 to 64 visible ASCII characters. Else the VERSION file
+# gives the version, also when it is "dev" for no file. The Go twins:
+# TestShimEnvSetsTheBinaryVersion and TestBinaryVersionEnvHasOneReader.
+@test "stamp::version prefers a valid version of the binary to the VERSION file" {
+  local in want got
+  mkdir -p "${PATH_LOK8S}"
+  printf 'v0.15.1\n' > "${PATH_LOK8S}/VERSION"
+  [ "$(stamp::version)" = 0.15.1 ]
+  while IFS='|' read -r in want; do
+    got="$(LOK8S_BINARY_VERSION="$(printf '%b' "${in}")" stamp::version)"
+    [[ "${got}" == "${want}" ]] || { printf 'in %q: got %q, want %q\n' "${in}" "${got}" "${want}"; return 1; }
+  done <<'ROWS'
+0.16.0|0.16.0
+v0.16.0|0.16.0
+0.16.1-rc.1+g1deefbe|0.16.1-rc.1+g1deefbe
+dev|dev
+vnext|vnext
+|0.15.1
+ 0.16.0|0.15.1
+0.16 rc|0.15.1
+0.16\trc|0.15.1
+0.16\nrc|0.15.1
+0.16.0-\xc3\xa9|0.15.1
+ROWS
+  got="$(LOK8S_BINARY_VERSION="$(printf 'a%.0s' {1..64})" stamp::version)"
+  [ "${got}" = "$(printf 'a%.0s' {1..64})" ]
+  got="$(LOK8S_BINARY_VERSION="$(printf 'a%.0s' {1..65})" stamp::version)"
+  [ "${got}" = 0.15.1 ]
+  rm -f -- "${PATH_LOK8S}/VERSION"
+  got="$(LOK8S_BINARY_VERSION='0.16 rc' stamp::version)"
+  [ "${got}" = dev ]
+}
+
 # The rows of TestExcludedInClustersLeavesOutTheOutputsOfLoBuild, the
 # store and the flat store.
 @test "stamp::_excluded leaves out the outputs of lo build and the stores" {
@@ -436,12 +471,13 @@ ROWS
 # The other half of the test of a build in no checkout: the source line
 # ". none none" with a project folder that is not "none" is the stamp of
 # a git build (the row "a project folder with the source line of no
-# checkout" of TestStampGitBuild).
+# checkout" of TestStampGitBuild). The folder is "sub", not ".", so a
+# check that compares the folder with "." only does not pass the test.
 @test "stamp::check refuses the source line of no checkout with another project folder, in no checkout" {
   in_no_checkout
   run build
   assert_success
-  edit_stamp $'\nproject none\n' $'\nproject .\n'
+  edit_stamp $'\nproject none\nsource . none none\n' $'\nproject sub\nsource . none none\n'
   run check
   assert_failure
   assert_output "$(refused_git_build none)"

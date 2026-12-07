@@ -544,9 +544,13 @@ artifact is the render of the checkout. These inputs are not in the stamp:
 The stamp is not a signature. A user who can write the artifact can also
 write the stamp. It stops a mistake, not an attacker.
 
-Only `lo deploy` checks the stamp. The Tilt extension applies the artifact
-without the check, and so does the deploy hook of the operator, which runs
-in the operator image and has no checkout.
+`lo deploy` checks the whole stamp. The Tilt hooks `lo hooks recreate` and
+`lo hooks apply` check the stamp, the artifact, the `lo` version and the
+secret store, but they do not read the checkout. They do not compare the
+commit and the uncommitted changes, because a hook runs after an edit that
+`lo build` did not see yet. Tilt itself applies the artifact without the
+check, and so does the deploy hook of the operator, which runs in the
+operator image and has no checkout.
 
 Each `lo build` reads the state of the checkout two times, and each
 `lo deploy` reads it one time. Each read runs about five `git` calls for

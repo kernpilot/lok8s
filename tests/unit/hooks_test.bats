@@ -10,6 +10,10 @@ setup() {
   setup_tmpdir
 
   export PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters"
+  # The stamp check of recreate and apply reads the secret store of the
+  # domain: without PATH_SECRETS, it is ${PATH_BASE}/.secrets in the temp
+  # directory. test_helper sources utils/stamp.sh.
+  unset PATH_SECRETS
 
   # Stub argsh builtins so the lib sources without an argsh runtime.
   import() { :; }; export -f import
@@ -19,6 +23,63 @@ setup() {
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
   source "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh"
   source "${_PROJECT_ROOT}/.lok8s/libs/hooks"
+}
+
+# write_stamp [<domain> [<lo> [<secrets>]]]: writes the build stamp of
+# ARTIFACT as lo build writes it for a project in no git checkout, with the
+# domain <domain> (default d.dev), the lo version <lo> (default dev, the
+# version of lo without a VERSION file) and the secrets line <secrets>
+# (default "secrets none"). The Go twin: writeStamp.
+write_stamp() {
+  {
+    printf '%s\nstamp 1\ndomain %s\n' "$(stamp::_comment)" "${1:-d.dev}"
+    printf 'artifact sha256:%s 1\n' "$(stamp::file_sum "${ARTIFACT}")"
+    printf 'built 2026-12-07T00:00:00Z\nlo %s\n%s\n' "${2:-dev}" "${3:-secrets none}"
+    printf 'project none\nsource . none none\n'
+  } > "${ARTIFACT}.stamp"
+}
+
+# write_workload: ARTIFACT with one Deployment that the selector
+# lok8s.dev/role=seed selects.
+write_workload() {
+  printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  labels:\n    lok8s.dev/role: seed\n' > "${ARTIFACT}"
+}
+
+# stub_verbs: the stubs of the verb tests. kubectl and kapply::apply write
+# one line for each call to CALLS.
+stub_verbs() {
+  :args() { shift; while (( $# )); do [[ "$1" != --selector ]] || { selector="$2"; shift; }; shift; done; }
+  _resolve_kubeconfig_for_domain() { :; }
+  deploy::_has_objects() { grep -q 'kind:'; }
+  kubectl() { echo "kubectl $*" >> "${CALLS}"; [[ " $* " != *" -f - "* ]] || cat > /dev/null; }
+  kapply::apply() { echo "kapply $*" >> "${CALLS}"; cat > /dev/null; }
+  hooks::_preserve_images() { cat; }
+}
+
+# cannot_run <reason>: the test cannot run here. With CI set, it fails;
+# else it skips. The argsh container of the unit-test step of CI has no
+# git and does not get CI, so a test that needs git skips there; the
+# real-git step runs it on the runner, with CI set (as in stamp_test.bats).
+cannot_run() {
+  [[ -z "${CI:-}" ]] || fail "${1}, and CI must run this test"
+  skip "${1}"
+}
+
+# hermetic_git: the real git with no user or system configuration, a fixed
+# author, and none of the variables that point git at another repository
+# or change how git reads a pathspec (as in stamp_test.bats).
+hermetic_git() {
+  command -v git > /dev/null || cannot_run "git is not installed"
+  export HOME="${BATS_TEST_TMPDIR}/home" XDG_CONFIG_HOME="${BATS_TEST_TMPDIR}/home"
+  mkdir -p "${HOME}"
+  export GIT_CONFIG_GLOBAL="${HOME}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  : > "${GIT_CONFIG_GLOBAL}"
+  export GIT_AUTHOR_NAME="lo test" GIT_AUTHOR_EMAIL=test@example.com
+  export GIT_COMMITTER_NAME="lo test" GIT_COMMITTER_EMAIL=test@example.com
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT \
+    GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS \
+    GIT_CEILING_DIRECTORIES "${!GIT_CONFIG_KEY_@}" "${!GIT_CONFIG_VALUE_@}"
 }
 
 @test "_yq_filter: multi-label selector → AND-joined select()" {
@@ -111,9 +172,9 @@ YAML
 }
 
 # The three verbs refuse such an artifact before any kubectl call; with a
-# clean artifact each one reaches kubectl. lo reads the artifact once: yq
-# selects from the copy that passed the check and never reads the file
-# itself. Go: TestHooksRefuseAKeysOnlyArtifact.
+# clean artifact (and its build stamp) each one reaches kubectl. lo reads
+# the artifact once: yq selects from the copy that passed the check and
+# never reads the file itself. Go: TestHooksRefuseAKeysOnlyArtifact.
 @test "recreate, apply and restart refuse an artifact with a keys-only Secret" {
   mkdir -p "${PATH_CLUSTERS}/d.dev"
   export ARTIFACT="${PATH_CLUSTERS}/d.dev/artifacts.yaml" CALLS="${BATS_TEST_TMPDIR}/calls"
@@ -140,6 +201,7 @@ metadata:
     [ ! -f "${CALLS}" ] || { echo "${verb}: $(cat "${CALLS}")"; return 1; }
   done
   printf '%s\n' "${workload}" > "${ARTIFACT}"
+  write_stamp
   for verb in recreate apply restart; do
     rm -f "${CALLS}"
     run "hooks::${verb}" --selector lok8s.dev/role=seed
@@ -158,6 +220,7 @@ metadata:
   mkdir -p "${PATH_CLUSTERS}/d.dev"
   export ARTIFACT="${PATH_CLUSTERS}/d.dev/artifacts.yaml" CALLS="${BATS_TEST_TMPDIR}/calls"
   printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  labels:\n    lok8s.dev/role: seed\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: app\n  labels:\n    lok8s.dev/role: seed\nstringData:\n  PASSWORD: xtrace-canary-hooks\n' > "${ARTIFACT}"
+  write_stamp
   :args() { shift; while (( $# )); do [[ "$1" != --selector ]] || { selector="$2"; shift; }; shift; done; }
   _resolve_kubeconfig_for_domain() { :; }
   deploy::_has_objects() { grep -E 'kind:' >/dev/null; }
@@ -179,6 +242,7 @@ metadata:
   mkdir -p "${PATH_CLUSTERS}/d.dev"
   export ARTIFACT="${PATH_CLUSTERS}/d.dev/artifacts.yaml" CALLS="${BATS_TEST_TMPDIR}/calls"
   printf 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  labels:\n    lok8s.dev/role: seed\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n  labels:\n    lok8s.dev/role: seed\ndata:\n  tail: |+\n    x\n\n\n' > "${ARTIFACT}"
+  write_stamp
   :args() { shift; while (( $# )); do [[ "$1" != --selector ]] || { selector="$2"; shift; }; shift; done; }
   _resolve_kubeconfig_for_domain() { :; }
   deploy::_has_objects() { grep -E 'kind:' >/dev/null; }
@@ -194,6 +258,135 @@ metadata:
   hooks::apply --selector lok8s.dev/role=seed
   [ ! -e "${CALLS}.kubectl" ]
   cmp "${ARTIFACT}" "${CALLS}.kapply"
+}
+
+# recreate and apply check the build stamp of the artifact as lo deploy
+# does, before any kubectl call: each refusal that they keep prints the
+# line of lo deploy, and no delete or apply runs. Go:
+# TestRecreateAndApplyRefuseAStampThatDoesNotAgree.
+@test "recreate and apply refuse a stamp that does not agree, before any kubectl call" {
+  mkdir -p "${PATH_CLUSTERS}/d.dev"
+  export ARTIFACT="${PATH_CLUSTERS}/d.dev/artifacts.yaml" CALLS="${BATS_TEST_TMPDIR}/calls"
+  local key="${PATH_CLUSTERS}/d.dev/.artifacts.stamp.key"
+  local store="secrets .secrets hmac-sha256:$(printf '0%.0s' {1..64})"
+  stub_verbs
+  local verb kind want domain=d.dev
+  for verb in recreate apply; do
+    for kind in none domain edited lo store key; do
+      write_workload
+      rm -f "${CALLS}" "${ARTIFACT}.stamp" "${key}"
+      case "${kind}" in
+        none)
+          want="refusing to apply d.dev: ${ARTIFACT} has no build stamp (${ARTIFACT}.stamp)" ;;
+        domain)
+          write_stamp e.dev
+          want="refusing to apply d.dev: the build stamp of ${ARTIFACT} is for the domain e.dev." ;;
+        edited)
+          write_stamp
+          printf '  # an edit after the build\n' >> "${ARTIFACT}"
+          want="refusing to apply d.dev: ${ARTIFACT} changed after lo build wrote it" ;;
+        lo)
+          write_stamp d.dev 0.0.1
+          want="refusing to apply d.dev: lo 0.0.1 built ${ARTIFACT}, and this is lo dev." ;;
+        store)
+          # A key that lo can read, and a digest of the store that is not
+          # the digest of the store now.
+          write_stamp d.dev dev "${store}"
+          printf '%s\n' "$(printf 'ab%.0s' {1..32})" > "${key}"
+          want="refusing to apply d.dev: the secret store .secrets changed after lo build made ${ARTIFACT}." ;;
+        key)
+          write_stamp d.dev dev "${store}"
+          want="refusing to apply d.dev: lo cannot read the stamp key clusters/d.dev/.artifacts.stamp.key" ;;
+      esac
+      run "hooks::${verb}" --selector lok8s.dev/role=seed
+      [ "${status}" -ne 0 ] || { echo "${verb} ${kind}: status 0"; return 1; }
+      [[ "${output}" == *"${want}"* ]] || { echo "${verb} ${kind}: ${output}"; return 1; }
+      [ ! -f "${CALLS}" ] || { echo "${verb} ${kind}: $(cat "${CALLS}")"; return 1; }
+    done
+  done
+}
+
+# A stamp that agrees passes: recreate and apply reach kubectl, and the
+# check does not read the checkout (stamp::identity does not run, and no
+# "lo deploy:" warning names the checkout). Go:
+# TestRecreateAndApplyPassAStampThatAgrees.
+@test "recreate and apply pass a stamp that agrees and do not read the checkout" {
+  mkdir -p "${PATH_CLUSTERS}/d.dev"
+  export ARTIFACT="${PATH_CLUSTERS}/d.dev/artifacts.yaml" CALLS="${BATS_TEST_TMPDIR}/calls"
+  write_workload
+  write_stamp
+  stub_verbs
+  stamp::identity() { echo "identity $*" >> "${CALLS}"; return 1; }
+  local verb domain=d.dev
+  for verb in recreate apply; do
+    rm -f "${CALLS}"
+    run "hooks::${verb}" --selector lok8s.dev/role=seed
+    [ "${status}" -eq 0 ] || { echo "${verb}: ${output}"; return 1; }
+    [[ "${output}" != *"lo deploy:"* && "${output}" != *refusing* ]] || { echo "${verb}: ${output}"; return 1; }
+    grep -q '^kapply' "${CALLS}" || { echo "${verb}: no apply"; return 1; }
+    ! grep -q '^identity' "${CALLS}" || { echo "${verb}: the check read the checkout"; return 1; }
+  done
+}
+
+# restart applies nothing, so it does not check the stamp: an artifact
+# without one still reaches kubectl. Go: TestRestartDoesNotCheckTheStamp.
+@test "restart does not check the stamp" {
+  mkdir -p "${PATH_CLUSTERS}/d.dev"
+  export ARTIFACT="${PATH_CLUSTERS}/d.dev/artifacts.yaml" CALLS="${BATS_TEST_TMPDIR}/calls"
+  write_workload
+  stub_verbs
+  local domain=d.dev
+  run hooks::restart --selector lok8s.dev/role=seed
+  assert_success
+  refute_output --partial 'refusing'
+  grep -q '^kubectl' "${CALLS}"
+}
+
+# A Tilt hook runs after an edit in a service directory that no lo build
+# saw yet. In a git checkout, the full check of lo deploy refuses the stamp
+# then (the uncommitted changes differ), but recreate and apply pass,
+# because they do not compare the sources. The stamp comes from the build
+# functions (stamp::begin, stamp::finish). Go:
+# TestRecreateAndApplyPassAnUncommittedEditInAServiceDirectory.
+# bats test_tags=real-git
+@test "recreate and apply pass an uncommitted edit in a service directory" {
+  hermetic_git
+  local root p log content verb domain=d.dev
+  root="$(cd -P "${BATS_TEST_TMPDIR}" && pwd -P)"
+  p="${root}/proj" log="${BATS_TEST_TMPDIR}/git-setup.log"
+  mkdir -p "${p}/apps/svc" "${p}/clusters/d.dev"
+  printf 'package main\n' > "${p}/apps/svc/main.go"
+  printf '%s\n' '**/clusters/*/artifacts.yaml' '**/clusters/*/artifacts.yaml.stamp' \
+    '**/clusters/*/artifacts.yaml.stamp.*' '**/clusters/*/.artifacts.stamp.key' \
+    '**/clusters/*/.artifacts.stamp.key.*' > "${p}/.gitignore"
+  git -C "${p}" init -q -b main 2>> "${log}"
+  git -C "${p}" add . 2>> "${log}"
+  git -C "${p}" commit -q -m project 2>> "${log}"
+  export PATH_BASE="${p}" PATH_CLUSTERS="${p}/clusters" PATH_LOK8S="${p}/.lok8s"
+  export PATH_SCRIPTS="${PATH_LOK8S}"
+  export ARTIFACT="${p}/clusters/d.dev/artifacts.yaml" CALLS="${BATS_TEST_TMPDIR}/calls"
+  write_workload
+  stamp::begin d.dev 0
+  run stamp::finish d.dev "${ARTIFACT}" 1 "$(stamp::file_sum "${ARTIFACT}")"
+  assert_success
+  assert_output ""
+  [ "$(sed -n 8p "${ARTIFACT}.stamp")" = "project ." ]
+  content="$(cat -- "${ARTIFACT}" && printf x)"
+  content="${content%x}"
+  run stamp::check d.dev "${ARTIFACT}" "${content}"
+  assert_success
+  printf 'package main\n\nfunc main() {}\n' > "${p}/apps/svc/main.go"
+  run stamp::check d.dev "${ARTIFACT}" "${content}"
+  assert_failure
+  assert_output --partial "refusing to apply d.dev: the uncommitted changes of the checkout are not the ones lo build saw when it made ${ARTIFACT}"
+  stub_verbs
+  for verb in recreate apply; do
+    rm -f "${CALLS}"
+    run "hooks::${verb}" --selector lok8s.dev/role=seed
+    [ "${status}" -eq 0 ] || { echo "${verb}: ${output}"; return 1; }
+    [[ "${output}" != *refusing* ]] || { echo "${verb}: ${output}"; return 1; }
+    grep -q '^kapply' "${CALLS}" || { echo "${verb}: no apply"; return 1; }
+  done
 }
 
 @test "_select: empty when nothing matches" {

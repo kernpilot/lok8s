@@ -218,12 +218,25 @@ stamp::_physical_dir() {
 
 # stamp::version
 # Prints the lo version of a stamp (the Go twin: StampVersion): the text of
-# ${PATH_LOK8S}/VERSION ("dev" without the file) without the spaces around
-# it and without a leading "v" before a digit, each byte that is not a
-# visible ASCII character replaced by "?"; "dev" when it is empty.
+# LOK8S_BINARY_VERSION, else of ${PATH_LOK8S}/VERSION ("dev" without the
+# file), without the spaces around it and without a leading "v" before a
+# digit, each byte that is not a visible ASCII character replaced by "?";
+# "dev" when it is empty. The binary sets LOK8S_BINARY_VERSION to its own
+# version each time it runs this tree (shimEnv in internal/cli/shim.go),
+# so a routed lo build or lo deploy stamps and compares the version of the
+# binary, as a Go command does. lo uses the value only when it has 1 to 64
+# visible ASCII characters; else it reads the VERSION file. This function
+# is the only reader of LOK8S_BINARY_VERSION (the Go test
+# TestBinaryVersionEnvHasOneReader), and the value selects no code path.
+# A direct run of the tree with the variable in the environment stamps
+# that value.
 stamp::version() {
-  local LC_ALL=C _v="dev"
-  [[ ! -f "${PATH_LOK8S}/VERSION" ]] || _v="$(< "${PATH_LOK8S}/VERSION")"
+  local LC_ALL=C _v="dev" _b="${LOK8S_BINARY_VERSION-}"
+  if [[ "${_b}" =~ ^[!-~]{1,64}$ ]]; then
+    _v="${_b}"
+  elif [[ -f "${PATH_LOK8S}/VERSION" ]]; then
+    _v="$(< "${PATH_LOK8S}/VERSION")"
+  fi
   # [:space:] in the C locale: space, \t, \n, \v, \f and \r.
   _v="${_v#"${_v%%[![:space:]]*}"}"
   _v="${_v%"${_v##*[![:space:]]}"}"
@@ -981,7 +994,7 @@ stamp::parse() {
 # Prints the first 12 characters of a commit ("none" stays "none").
 stamp::_short() { printf '%s' "${1:0:12}"; }
 
-# stamp::check <domain> <artifact> <content>
+# stamp::check <domain> <artifact> <content> [<skip-sources>]
 # The check of lo deploy (the Go twin: CheckStamp): compares the build
 # stamp of the artifact <artifact> with <content> (the copy of the artifact
 # that lo deploy applies), the lo version, the secret store and the
@@ -997,7 +1010,10 @@ stamp::_short() { printf '%s' "${1:0:12}"; }
 # cannot read a source there. A stamp of a git build refuses then (for
 # example the copy of a checkout without its .git, or a copy of the
 # artifact and its stamp): without a source to compare, the stamp proves
-# nothing. A missing stamp refuses in each case.
+# nothing. A missing stamp refuses in each case. With <skip-sources> 1 (the
+# Go twin: StampCheck.SkipSources), the check stops after the store and
+# passes: it reads no checkout. lo hooks recreate and lo hooks apply use it,
+# because a Tilt hook runs after an edit that no lo build saw yet.
 stamp::check() {
   [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
   local LC_ALL=C _d="${1}" _a="${2}" _path="${2}.stamp" _when _sum _v _again _then _now _why _p _key
@@ -1045,6 +1061,7 @@ stamp::check() {
       return 1
     fi
   fi
+  [[ "${4:-0}" != 1 ]] || return 0
   if ! stamp::identity "${PATH_BASE}" "${_STAMP_STORE}"; then
     error "refusing to apply ${_d}: lo cannot read the state of the checkout ($(stamp::_identity_failure)), so it cannot compare it with the build stamp of ${_a}."
     return 1
