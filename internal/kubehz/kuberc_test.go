@@ -5,7 +5,8 @@ package kubehz
 // agent) runs with the kubectl user defaults off (execx.KubeRCOff). The
 // applies run through applyPrivate: kapply.RunPrivate sets the override
 // on each kubectl it runs. The other kubectl children of Context.run get
-// it from execx.KubectlEnv. The bash twin is libs/kubehz/deploy (the
+// it from execx.KubectlEnv, and the reads of the deploy get it from
+// deployRead and deployReadBoth. The bash twin is libs/kubehz/deploy (the
 // KUBERC=off prefix). The claim patch of `lo kubehz claim` is a write too:
 // it sets the override on its own Cmd (the bash twin: libs/kubehz/main). So
 // do the delete of the one-off identity bootstrap Job and the untaint of a
@@ -13,12 +14,43 @@ package kubehz
 // libs/kubehz/handover).
 
 import (
+	"bytes"
+	"encoding/base64"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/testutil"
 )
+
+// kubercSaveConfig is a kuberc that turns --save-config on for create.
+const kubercSaveConfig = `apiVersion: kubectl.config.k8s.io/v1beta1
+kind: Preference
+defaults:
+- command: create
+  options:
+  - name: save-config
+    default: "true"
+`
+
+// kubercSavesConfig reports whether kubectl would read a --save-config
+// default for c, as kubectl finds its kuberc: none with KUBERC=off, else the
+// file that KUBERC names, else $HOME/.kube/kuberc.
+func kubercSavesConfig(c execx.Cmd) bool {
+	if execx.KubeRCIsOff(c.Env) {
+		return false
+	}
+	path := os.Getenv("KUBERC")
+	if path == "" {
+		path = filepath.Join(os.Getenv("HOME"), ".kube", "kuberc")
+	}
+	raw, err := os.ReadFile(path)
+	return err == nil && strings.Contains(string(raw), "name: save-config")
+}
 
 func TestDeployAppliesRunWithKubeRCOff(t *testing.T) {
 	h := newHarness(t)
@@ -66,6 +98,58 @@ func TestBindSecretRenderRunsWithKubeRCOff(t *testing.T) {
 	}
 	if renders != 2 {
 		t.Errorf("renders = %d, want 2:\n%v", renders, h.runner.lines())
+	}
+}
+
+// A kuberc with a --save-config default for create puts the annotation
+// kubectl.kubernetes.io/last-applied-configuration on the rendered bind
+// Secret, and that annotation holds the Secret data. The render runs with
+// the kuberc off, so the applies (the server dry run of the preflight and
+// the stage) send the Secret without it. The fake kubectl reads the kuberc
+// as kubectl does (kubercSavesConfig). bats: "stage_bind_secret: a kuberc
+// with --save-config for create does not reach the rendered bind Secret".
+func TestBindSecretRenderIgnoresAKubercWithSaveConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("KUBERC", "")
+	testutil.WriteFile(t, filepath.Join(home, ".kube", "kuberc"), kubercSaveConfig)
+	if !kubercSavesConfig(execx.Cmd{Name: "kubectl"}) {
+		t.Fatal("the fake kubectl does not find the kuberc with --save-config")
+	}
+	h := newHarness(t)
+	work := renderInto(t, h, "operator", "managed")
+	writeBindSecret(t, h, "acme.example.com", testBindSecret)
+	bindStageLogger(h, "")
+	staged := h.runner.handler
+	h.runner.handler = func(c execx.Cmd, stdin string) error {
+		if !strings.Contains(argvLine(c), "create secret generic kubehz-agent-bind") || !kubercSavesConfig(c) {
+			return staged(c, stdin)
+		}
+		// kubectl create --save-config: the annotation holds the object,
+		// the Secret data too.
+		out := c.Stdout
+		var rendered bytes.Buffer
+		c.Stdout = &rendered
+		if err := staged(c, stdin); err != nil {
+			return err
+		}
+		annotation := "metadata:\n  annotations:\n    kubectl.kubernetes.io/last-applied-configuration: " +
+			`'{"data":{"bind-secret":"` + base64.StdEncoding.EncodeToString([]byte(stdin)) + `"}}'` + "\n"
+		io.WriteString(out, strings.Replace(rendered.String(), "metadata:\n", annotation, 1))
+		return nil
+	}
+	mustOK(t, h.ctx.deployApply(t.Context(), work, "acme.example.com", "operator", "managed"), h.output())
+	applied := stdinsOf(h, "apply --server-side")
+	if len(applied) != 2 {
+		t.Fatalf("server-side applies of the bind Secret = %d, want 2 (the preflight and the stage):\n%v", len(applied), h.runner.lines())
+	}
+	for _, in := range applied {
+		if !strings.Contains(in, "name: kubehz-agent-bind") {
+			t.Errorf("an apply sends no bind Secret:\n%s", in)
+		}
+		if strings.Contains(in, "last-applied-configuration") {
+			t.Errorf("an apply sends the rendered bind Secret with the kuberc annotation:\n%s", in)
+		}
 	}
 }
 

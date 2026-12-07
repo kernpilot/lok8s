@@ -293,17 +293,6 @@ func (c *Context) capture(ctx context.Context, quiet bool, name string, args ...
 	return stdout.String(), err
 }
 
-// captureBoth executes a tool and returns stdout+stderr merged (bash:
-// `$(tool … 2>&1)`) plus the exit status verdict.
-func (c *Context) captureBoth(ctx context.Context, name string, args ...string) (string, error) {
-	var both bytes.Buffer
-	err := c.Runner.Run(ctx, execx.Cmd{
-		Name: name, Args: args,
-		Stdout: &both, Stderr: &both,
-	})
-	return both.String(), err
-}
-
 // clusterYAMLPath is ${PATH_CLUSTERS}/<domain>/cluster.lok8s.yaml.
 func (c *Context) clusterYAMLPath(domain string) string {
 	return c.Paths.Clusters + "/" + domain + "/cluster.lok8s.yaml"

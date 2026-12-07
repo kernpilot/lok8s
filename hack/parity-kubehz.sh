@@ -481,11 +481,12 @@ check "${PARSEERR}" kubehz deploy --domain broken.dev
 # of its dry run) shows which bytes were staged. A call whose argv contains
 # PARITY_BIND_FAIL fails too. The diff then covers the calls in order. The
 # render dir is a new temporary dir on each run, in both twins, so the stub
-# prints it as <work>.
+# prints it as <work>. Each line ends with the KUBERC value of the call, so
+# the diff also covers which calls run with the kuberc off.
 parity::stub "${PROJ}" kubectl <<'SH'
 #!/usr/bin/env bash
 # Parity stub: no live cluster may be reached.
-printf 'kubectl %s\n' "$*" | sed -E 's#[^ =]*/(agent|live-agent)\b#<work>/\1#g' >&2
+printf 'kubectl %s [KUBERC=%s]\n' "$*" "${KUBERC-<unset>}" | sed -E 's#[^ =]*/(agent|live-agent)\b#<work>/\1#g' >&2
 [[ -z "${PARITY_BIND_FAIL:-}" || "$*" != *"${PARITY_BIND_FAIL}"* ]] || exit 1
 case "$*" in
   "apply -k "*/agent) exit 0 ;;
@@ -552,11 +553,12 @@ check - kubehz deploy --domain bind-op.dev
 # files PULL_PODS_FILE and PULL_EVENTS_FILE when set (a variable cannot hold
 # a NUL byte). Each call
 # goes to PULL_LOG, which joins stdout, so the diff covers the argv of both
-# reads and the hint on stderr.
+# reads and the hint on stderr. Each line ends with the KUBERC value of the
+# call, so the diff also covers which calls run with the kuberc off.
 parity::stub "${PROJ}" kubectl <<'SH'
 #!/usr/bin/env bash
 # Parity stub: no live cluster may be reached.
-printf 'kubectl %s\n' "$*" | sed -E 's#[^ =]*/(agent|live-agent)\b#<work>/\1#g' >> "${PULL_LOG}"
+printf 'kubectl %s [KUBERC=%s]\n' "$*" "${KUBERC-<unset>}" | sed -E 's#[^ =]*/(agent|live-agent)\b#<work>/\1#g' >> "${PULL_LOG}"
 case "$*" in
   "apply -k "*) exit 0 ;;
   "-n kubehz-system get pods -l app=kubehz-heartbeat "*) exit 0 ;;

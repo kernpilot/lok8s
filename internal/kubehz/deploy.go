@@ -457,7 +457,7 @@ func (c *Context) waitAgentJobsGone(ctx context.Context) error {
 	drain := c.agentJobsDrainSeconds()
 	probeError, running := "", ""
 	for waited := 0; waited < drain; waited += 5 {
-		out, err := c.captureBoth(ctx, "kubectl", "-n", "kubehz-system", "get", "pods", "-l", agentJobsSelector,
+		out, err := c.deployReadBoth(ctx, "-n", "kubehz-system", "get", "pods", "-l", agentJobsSelector,
 			"--field-selector=status.phase!=Succeeded,status.phase!=Failed", "-o", "name")
 		if ctx.Err() != nil {
 			return c.suspendInterrupted(ctx)
@@ -564,7 +564,7 @@ const liveAgentImageMaxLen = 511
 // such a state, or when the pods cannot be read: the error line above
 // already names the usual causes.
 func (c *Context) liveAgentPullHint(ctx context.Context) {
-	out, err := c.capture(ctx, true, "kubectl", "-n", "kubehz-system", "get", "pods",
+	out, err := c.deployRead(ctx, true, "-n", "kubehz-system", "get", "pods",
 		"-l", liveAgentSelector, "--request-timeout=10s", "-o", liveAgentPodsJSONPath)
 	if err != nil {
 		return
@@ -611,7 +611,7 @@ func (c *Context) liveAgentPullHint(ctx context.Context) {
 // ContainerCreating can also wait for a volume, and then the events show no
 // pull, or a finished one. An events read that fails reports false.
 func (c *Context) imagePullInProgress(ctx context.Context, pod string) bool {
-	out, err := c.capture(ctx, true, "kubectl", "-n", "kubehz-system", "get", "events",
+	out, err := c.deployRead(ctx, true, "-n", "kubehz-system", "get", "events",
 		"--field-selector", "involvedObject.kind=Pod,involvedObject.name="+pod,
 		"--request-timeout=10s", "-o", `jsonpath={range .items[*]}{.involvedObject.fieldPath}|{.reason}{"\n"}{end}`)
 	if err != nil {
@@ -783,7 +783,7 @@ func identityHasToken(out string) bool {
 // the Secret would skip that attempt until the CronJob's next tick. The
 // Job's own deadline is 120 s; the wait allows a little more.
 func (c *Context) ensureIdentitySecret(ctx context.Context) error {
-	probe, err := c.captureBoth(ctx, "kubectl", "-n", "kubehz-system", "get", "secret", "kubehz-agent", "-o", identityProbeTemplate)
+	probe, err := c.deployReadBoth(ctx, "-n", "kubehz-system", "get", "secret", "kubehz-agent", "-o", identityProbeTemplate)
 	if err == nil && identityHasToken(probe) {
 		return nil
 	}
@@ -818,7 +818,7 @@ func (c *Context) ensureIdentitySecret(ctx context.Context) error {
 		c.errorf("kubehz: the identity bootstrap (job/%s) did not complete within %ds. A pod that cannot pull its image or reach the cluster's apiserver is the usual cause. A Job that failed stays until you delete it, or until the next 'lo kubehz deploy' deletes it. Read its state: kubectl -n kubehz-system describe job %s. Read its log: kubectl -n kubehz-system logs job/%s (after the deadline the pod is gone and this call fails). Delete it after you read them: kubectl -n kubehz-system delete job %s. %s Run 'lo kubehz deploy' again.", job, wait, job, job, job, operatorNotLive)
 		return ErrHandled
 	}
-	if out, err := c.captureBoth(ctx, "kubectl", "-n", "kubehz-system", "get", "secret", "kubehz-agent", "-o", identityProbeTemplate); err != nil || !identityHasToken(out) {
+	if out, err := c.deployReadBoth(ctx, "-n", "kubehz-system", "get", "secret", "kubehz-agent", "-o", identityProbeTemplate); err != nil || !identityHasToken(out) {
 		c.errorf("kubehz: the identity bootstrap (job/%s) completed but left no agent-token in Secret kubehz-agent. Read its log: kubectl -n kubehz-system logs job/%s. The live agent was NOT applied.", job, job)
 		return ErrHandled
 	}
@@ -829,6 +829,39 @@ func (c *Context) ensureIdentitySecret(ctx context.Context) error {
 		Stdout: io.Discard, Stderr: io.Discard,
 	})
 	return nil
+}
+
+// deployRead runs one kubectl read of the agent deploy (args after kubectl)
+// and returns its stdout; its stderr goes to the context's stderr unless
+// quiet. Like every kubectl child of the deploy, it runs with the kubectl
+// user defaults off: the reads decide what the deploy does next (whether a
+// pod is gone, whether the identity Secret holds a token), and a kuberc
+// default such as --all-namespaces for get would change what they see.
+// bash: `$(KUBERC=off kubectl …)` in libs/kubehz/deploy.
+func (c *Context) deployRead(ctx context.Context, quiet bool, args ...string) (string, error) {
+	var stdout bytes.Buffer
+	stderr := c.errOut()
+	if quiet {
+		stderr = io.Discard
+	}
+	err := c.Runner.Run(ctx, execx.Cmd{
+		Name: "kubectl", Args: args,
+		Env:    []string{execx.KubeRCOff},
+		Stdout: &stdout, Stderr: stderr,
+	})
+	return stdout.String(), err
+}
+
+// deployReadBoth is deployRead with stdout and stderr merged (bash:
+// `$(KUBERC=off kubectl … 2>&1)`).
+func (c *Context) deployReadBoth(ctx context.Context, args ...string) (string, error) {
+	var both bytes.Buffer
+	err := c.Runner.Run(ctx, execx.Cmd{
+		Name: "kubectl", Args: args,
+		Env:    []string{execx.KubeRCOff},
+		Stdout: &both, Stderr: &both,
+	})
+	return both.String(), err
 }
 
 // randomHex4 is four hex digits from crypto/rand; a name suffix, not a key.
@@ -845,7 +878,7 @@ func randomHex4() string {
 func (c *Context) waitHeartbeatIdle(ctx context.Context) {
 	drain := c.heartbeatDrainSeconds()
 	for waited := 0; waited < drain; waited += 5 {
-		out, err := c.captureBoth(ctx, "kubectl", "-n", "kubehz-system", "get", "pods", "-l", "app=kubehz-heartbeat",
+		out, err := c.deployReadBoth(ctx, "-n", "kubehz-system", "get", "pods", "-l", "app=kubehz-heartbeat",
 			"--field-selector=status.phase=Running", "-o", "name")
 		if err != nil {
 			c.warnf("kubehz: could not check for an in-flight heartbeat pod (%s) — continuing; the live agent overwrites a stray schema-1 beat within a minute", oneLine(out))
@@ -871,7 +904,7 @@ func (c *Context) waitLiveAgentGone(ctx context.Context) error {
 	drain := c.liveAgentDrainSeconds()
 	probeError := ""
 	for waited := 0; waited < drain; waited += 5 {
-		out, err := c.captureBoth(ctx, "kubectl", "-n", "kubehz-system", "get", "pods",
+		out, err := c.deployReadBoth(ctx, "-n", "kubehz-system", "get", "pods",
 			"-l", "app.kubernetes.io/component=live-view", "-o", "name")
 		if err == nil {
 			probeError = ""

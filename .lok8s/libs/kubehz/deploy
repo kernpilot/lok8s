@@ -83,12 +83,15 @@
 # schema-1 beat that the live agent overwrites within a minute — not a standing
 # second producer — so it warns and continues instead of blocking a deploy.
 #
-# Each kubectl write of the deploy runs with the kubectl user defaults off:
+# Each kubectl call of the deploy runs with the kubectl user defaults off:
 # `KUBERC=off kubectl …`, or kapply::run_private. A kuberc default such as
-# --dry-run=client would make a write report success and change nothing. A
-# read keeps the kuberc of the user. The Go twin sets execx.KubeRCOff on each
-# write: through Context.run (execx.KubectlEnv), applyPrivate, or the Env of
-# its Cmd. tests/unit/kuberc_test.bats checks each write.
+# --dry-run=client would make a write report success and change nothing. The
+# reads are off too, because they decide what the deploy does next (whether a
+# pod is gone, whether the identity Secret holds a token): a kuberc default
+# such as --all-namespaces for get would change what they see. The Go twin
+# sets execx.KubeRCOff on each call: through Context.run (execx.KubectlEnv),
+# deployRead, deployReadBoth, applyPrivate, or the Env of its Cmd.
+# tests/unit/kuberc_test.bats checks each call.
 
 import ^utils/verbose
 import ^utils/http
@@ -480,7 +483,7 @@ kubehz::deploy_apply() (
     # 4. Accepted is not running. Until the Deployment reports Ready, NOTHING
     #    owns the beat — so wait for it here rather than let the summary claim
     #    a handover that an ImagePullBackOff quietly never completed.
-    kubectl -n kubehz-system rollout status deployment/kubehz-live-agent \
+    KUBERC=off kubectl -n kubehz-system rollout status deployment/kubehz-live-agent \
       --timeout="${KUBEHZ_LIVE_AGENT_ROLLOUT_SECONDS}s" || {
       error "kubehz: the live agent was accepted but never became Ready within ${KUBEHZ_LIVE_AGENT_ROLLOUT_SECONDS}s. The CronJob does not beat (KUBEHZ_HEARTBEAT_OWNER=operator) and the live agent is not Ready, so ${_KUBEHZ_HEARTBEATS_CAN_STOP}. Diagnose with 'kubectl -n kubehz-system describe deployment/kubehz-live-agent' (an image pull that fails or hangs, or an untolerated node taint, is the usual cause), or set spec.kubehz.agent: cronjob and re-run 'lo kubehz deploy' to hand the beat straight back."
       kubehz::live_agent_pull_hint
@@ -652,7 +655,7 @@ kubehz::live_agent_pull_hint() {
   local pods line pod node reason image registry
   local re='^([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)[|]([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?)[|]([A-Za-z]{1,64})[|]([A-Za-z0-9][A-Za-z0-9._/:@-]*)$'
   pods=$(set -o pipefail
-    kubectl -n kubehz-system get pods -l app.kubernetes.io/name=kubehz-live-agent --request-timeout=10s \
+    KUBERC=off kubectl -n kubehz-system get pods -l app.kubernetes.io/name=kubehz-live-agent --request-timeout=10s \
       -o 'jsonpath={range .items[*]}{.metadata.name}|{.spec.nodeName}|{.status.containerStatuses[?(@.name=="agent")].state.waiting.reason}|{.spec.containers[?(@.name=="agent")].image}{"\n"}{end}' \
       2>/dev/null | LC_ALL=C tr '\000' '\001') || return 0
   while IFS= read -r line; do
@@ -698,7 +701,7 @@ kubehz::live_agent_pull_hint() {
 kubehz::image_pull_in_progress() {
   local pod="${1}" events
   events=$(set -o pipefail
-    kubectl -n kubehz-system get events \
+    KUBERC=off kubectl -n kubehz-system get events \
       --field-selector "involvedObject.kind=Pod,involvedObject.name=${pod}" --request-timeout=10s \
       -o 'jsonpath={range .items[*]}{.involvedObject.fieldPath}|{.reason}{"\n"}{end}' 2>/dev/null | LC_ALL=C tr '\000' '\001') || return 1
   events=$'\n'"${events}"$'\n'
@@ -844,7 +847,7 @@ kubehz::identity_has_token() {
 # little more.
 kubehz::ensure_identity_secret() {
   local probe rc
-  if probe=$(kubectl -n kubehz-system get secret kubehz-agent -o "${_KUBEHZ_IDENTITY_TOKEN_TEMPLATE}" 2>&1); then
+  if probe=$(KUBERC=off kubectl -n kubehz-system get secret kubehz-agent -o "${_KUBEHZ_IDENTITY_TOKEN_TEMPLATE}" 2>&1); then
     ! kubehz::identity_has_token "${probe}" || return 0
   else
     rc=$?
@@ -873,11 +876,11 @@ kubehz::ensure_identity_secret() {
     return 1
   }
   local wait="${KUBEHZ_IDENTITY_BOOTSTRAP_SECONDS}"
-  kubectl -n kubehz-system wait --for=condition=complete "job/${job}" --timeout="${wait}s" || {
+  KUBERC=off kubectl -n kubehz-system wait --for=condition=complete "job/${job}" --timeout="${wait}s" || {
     error "kubehz: the identity bootstrap (job/${job}) did not complete within ${wait}s. A pod that cannot pull its image or reach the cluster's apiserver is the usual cause. A Job that failed stays until you delete it, or until the next 'lo kubehz deploy' deletes it. Read its state: kubectl -n kubehz-system describe job ${job}. Read its log: kubectl -n kubehz-system logs job/${job} (after the deadline the pod is gone and this call fails). Delete it after you read them: kubectl -n kubehz-system delete job ${job}. ${_KUBEHZ_OPERATOR_NOT_LIVE} Run 'lo kubehz deploy' again."
     return 1
   }
-  if ! probe=$(kubectl -n kubehz-system get secret kubehz-agent -o "${_KUBEHZ_IDENTITY_TOKEN_TEMPLATE}" 2>&1) \
+  if ! probe=$(KUBERC=off kubectl -n kubehz-system get secret kubehz-agent -o "${_KUBEHZ_IDENTITY_TOKEN_TEMPLATE}" 2>&1) \
     || ! kubehz::identity_has_token "${probe}"; then
     error "kubehz: the identity bootstrap (job/${job}) completed but left no agent-token in Secret kubehz-agent. Read its log: kubectl -n kubehz-system logs job/${job}. The live agent was NOT applied."
     return 1
@@ -895,7 +898,7 @@ kubehz::ensure_identity_secret() {
 kubehz::wait_heartbeat_idle() {
   local waited=0 out rc running
   while (( waited < KUBEHZ_HEARTBEAT_DRAIN_SECONDS )); do
-    out=$(kubectl -n kubehz-system get pods -l app=kubehz-heartbeat \
+    out=$(KUBERC=off kubectl -n kubehz-system get pods -l app=kubehz-heartbeat \
       --field-selector=status.phase=Running -o name 2>&1); rc=$?
     # An unreadable probe is NOT an idle cluster. It cannot block this deploy
     # (see above), but it must not pass silently either — the operator should
@@ -940,7 +943,7 @@ kubehz::wait_heartbeat_idle() {
 kubehz::wait_live_agent_gone() {
   local waited=0 out rc running probe_error=""
   while (( waited < KUBEHZ_LIVE_AGENT_DRAIN_SECONDS )); do
-    out=$(kubectl -n kubehz-system get pods \
+    out=$(KUBERC=off kubectl -n kubehz-system get pods \
       -l app.kubernetes.io/component=live-view -o name 2>&1); rc=$?
     if (( rc == 0 )); then
       probe_error=""
@@ -982,7 +985,7 @@ kubehz::wait_live_agent_gone() {
 kubehz::wait_agent_jobs_gone() {
   local waited=0 out rc running="" probe_error="" names
   while (( waited < KUBEHZ_AGENT_JOBS_DRAIN_SECONDS )); do
-    out=$(kubectl -n kubehz-system get pods -l "${_KUBEHZ_AGENT_JOBS_SELECTOR}" \
+    out=$(KUBERC=off kubectl -n kubehz-system get pods -l "${_KUBEHZ_AGENT_JOBS_SELECTOR}" \
       --field-selector=status.phase!=Succeeded,status.phase!=Failed -o name 2>&1); rc=$?
     if (( rc == 0 )); then
       probe_error=""

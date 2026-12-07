@@ -1205,6 +1205,42 @@ func TestEveryKubectlWriteRunsWithKubeRCOff(t *testing.T) {
 	}
 }
 
+// Every kubectl child of the agent deploy (internal/kubehz/deploy.go) runs
+// with the user kuberc off, the reads too: they decide what the deploy does
+// next (whether a pod is gone, whether the identity Secret holds a token),
+// and a kuberc default such as --all-namespaces for get would change what
+// they see. The bash twin is "kuberc: every kubectl call of the agent deploy
+// runs with KUBERC=off, the reads too" (tests/unit/kuberc_test.bats).
+func TestEveryKubectlChildOfTheAgentDeployRunsWithKubeRCOff(t *testing.T) {
+	const deploy = "internal/kubehz/deploy.go"
+	sites := scanKubectlSites(t, filepath.Join("..", ".."))
+	found := map[string]bool{}
+	n, reads := 0, 0
+	for _, s := range sites {
+		if s.file != deploy {
+			continue
+		}
+		n++
+		if s.known && !s.write {
+			reads++
+		}
+		found[s.key()] = true
+		if !s.off {
+			t.Errorf("a kubectl child of the agent deploy runs with the user kuberc: %s", s)
+		}
+	}
+	// Anti-vacuity: the scan finds the reads of the deploy through both read
+	// wrappers and its writes.
+	for _, want := range []string{"off read get (deployRead)", "off read get (deployReadBoth)"} {
+		if !found[want] {
+			t.Errorf("the scan does not find %q in %s", want, deploy)
+		}
+	}
+	if n < 15 || reads < 9 {
+		t.Errorf("the scan finds %d kubectl children and %d reads in %s, want at least 15 and 9", n, reads, deploy)
+	}
+}
+
 // The bash twin of the scan (tests/unit/kuberc_test.bats, _kubectl_sites)
 // holds the same lists as this scan: the commands that write with some
 // subcommands only and their write subcommands, the write subcommands,
