@@ -261,6 +261,19 @@ off_is() {
     "s 160000 ${H} 0${t}lib3" "H 160000 ${H} 0${t}lib4"
 }
 
+# The row "a symbolic link is in Symlinks, once for a merge conflict" of
+# the Go table.
+@test "submodules::parse_index lists the symbolic links" {
+  local t=$'\t'
+  submodules::parse_index "H 120000 ${H} 0${t}a" "h 120000 ${H} 0${t}b" "M 120000 ${H} 1${t}c" "M 120000 ${H} 2${t}c" \
+    "H 100644 ${H} 0${t}d" "H 160000 ${H} 0${t}e"
+  [ "${#_SUBMODULES_PI_SYMLINKS[@]}" -eq 3 ]
+  [ "${_SUBMODULES_PI_SYMLINKS[*]}" = "a b c" ]
+  [ "${_SUBMODULES_PI_ASSUMED[*]}" = b ]
+  submodules::parse_index
+  [ "${#_SUBMODULES_PI_SYMLINKS[@]}" -eq 0 ]
+}
+
 @test "submodules::printable and submodules::first_line take out control characters" {
   text_is lib lib lib
   text_is "" "" ""

@@ -355,7 +355,7 @@ jobs:
         # implementations — stdout, stderr, and exit codes must match — for
         # BOTH builds: bin/lo (core: the exec render, the same pinned
         # kustomize + plugins the bash side runs) and bin/lo-full (the
-        # in-process render). hack/parity.sh runs all ten harnesses against
+        # in-process render). hack/parity.sh runs all eleven harnesses against
         # the binary it is given, prints one summary line per harness (the
         # full log of a failing one) and exits non-zero on any failure.
         env:

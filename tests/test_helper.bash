@@ -46,6 +46,13 @@ source "${_PROJECT_ROOT}/.lok8s/utils/domain.sh"
 # project in a temp directory has no .git entry, so the check runs no git.
 source "${_PROJECT_ROOT}/.lok8s/utils/submodules.sh"
 
+# utils/stamp.sh: the build stamp, which build::artifacts writes after each
+# render (stamp::begin, stamp::finish). Same reasoning as above. A test
+# project in a temp directory has no .git entry, so the stamp reads no git.
+import() { :; }
+source "${_PROJECT_ROOT}/.lok8s/utils/stamp.sh"
+unset -f import
+
 # NOTE on the global sources above: they make it impossible for any test in
 # this suite to fail on a lib's MISSING `import ^utils/spec` / `import
 # ^utils/domain` — the definitions are already there. That is a real class of

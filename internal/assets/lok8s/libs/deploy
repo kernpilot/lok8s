@@ -14,6 +14,7 @@ import ^utils/domain
 import ^utils/verbose
 import ^utils/kapply
 import ^utils/keysonly
+import ^utils/stamp
 
 main::deploy() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
@@ -25,6 +26,12 @@ main::deploy() {
     "${args[@]:-}"
   )
   :args "Deploy the domain artifact" "${@}"
+  # lo deploy checks the build stamp of the artifact (stamp::check, read by
+  # deploy::apply and deploy::apply_filtered through dynamic scoping): it
+  # refuses an artifact that the checkout of today did not build. The CAPI
+  # status hook of the operator applies without it: it runs in the
+  # operator image, which has no checkout to compare.
+  local _deploy_require_stamp=1
   # One YAML document (domain::spec_check) for the spec of the domain;
   # _resolve_kubeconfig_for_domain checks the cluster spec that a deploy spec
   # names (provision::resolve_clusterref).
@@ -149,6 +156,9 @@ deploy::apply() {
   local content
   content="$(keysonly::read_checked_artifact "${domain}" "${artifact}" && printf .)" || return 1
   content="${content%.}"
+  if (( ${_deploy_require_stamp:-0} )); then
+    stamp::check "${domain}" "${artifact}" "${content}" || return 1
+  fi
   debug "Deploying ${domain} from ${artifact}"
   deploy::_apply "${domain}" "${content}"
 }
@@ -180,6 +190,9 @@ deploy::apply_filtered() {
   local content subset
   content="$(keysonly::read_checked_artifact "${domain}" "${artifact}" && printf .)" || return 1
   content="${content%.}"
+  if (( ${_deploy_require_stamp:-0} )); then
+    stamp::check "${domain}" "${artifact}" "${content}" || return 1
+  fi
 
   # Filter the checked copy by the (full) label key = value.
   subset="$( { printf '%s' "${content}" | yq "select(.metadata.labels.\"${label_key}\" == \"${label_value}\")" - 2>/dev/null || true; }; printf . )"

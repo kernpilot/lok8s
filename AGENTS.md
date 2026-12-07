@@ -36,7 +36,7 @@ checkout it extracts the tree once into `${XDG_CACHE_HOME:-~/.cache}/lok8s/<vers
 checkout or an ejected tree (`lo assets eject bash`) always wins over the
 cache, and a routed command needs the tree in the project (never the cache).
 
-Ten differential parity harnesses (`hack/parity-*.sh`) and a tree-drift
+Eleven differential parity harnesses (`hack/parity-*.sh`) and a tree-drift
 `go test` hold the two together. **They must stay green.** The harnesses
 switch implementations by writing the synthetic project's `lok8s.yaml`
 before every run (`parity::implementation` in `hack/lib/parity.sh`;
@@ -63,7 +63,7 @@ registry TLS mint only.
 The pins that hold the two together live in `internal/toolchain/pins.go`.
 A drift test checks them against `go.mod`, the `.bin/b.yaml` template and
 the contributor `.bin/b.yaml`: bump them together, then run `b install` to
-refresh `.bin/b.lock`. Every gate (build, vet, test, lint, all ten parity
+refresh `.bin/b.lock`. Every gate (build, vet, test, lint, all eleven parity
 harnesses) runs against BOTH builds. The in-process render tests are
 tag-gated (`inprocess_test.go`) or skip via `render.InProcessAvailable()`.
 The byte-parity tests need the pinned `.bin/kustomize` + `.kustomize/`
@@ -183,7 +183,7 @@ make build                                       # bin/lo: core (stamps internal
 make build-full                                  # bin/lo-full: -tags inprocess
 make test test-full vet vet-full lint lint-full  # Go unit + tree-/assets-/pin-drift gates, vet, golangci, for BOTH builds
 bash hack/sync-legacy-assets.sh                  # after editing internal/assets/lok8s/** (the whole tree): resync the .lok8s twin
-bash hack/parity-test.sh "$PWD/bin/lo"           # one parity harness (ten exist; run each against bin/lo AND bin/lo-full, absolute path)
+bash hack/parity-test.sh "$PWD/bin/lo"           # one parity harness (eleven exist; run each against bin/lo AND bin/lo-full, absolute path)
 ./.bin/b install                                 # pinned toolchain (argsh, kustomize, yq, …); the bash side needs it
 ./.bin/argsh test tests/unit/ tests/operator/    # bats suites for the frozen tree
 npm run lint                                     # shellcheck + argsh-lint via hack/lint-shell.sh (covers .archive/legacy too)

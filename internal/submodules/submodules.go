@@ -126,6 +126,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -678,43 +679,70 @@ type Status struct {
 // count.
 func ParseStatus(out string) Status {
 	var st Status
-	fields := strings.Split(out, "\x00")
-	for i := 0; i < len(fields); i++ {
-		typ, rest, ok := strings.Cut(fields[i], " ")
-		if !ok {
-			continue
-		}
-		// The number of fields between the type and the path.
-		var n int
-		switch typ {
-		case "1": // XY sub mH mI mW hH hI path
-			n = 7
-		case "2": // XY sub mH mI mW hH hI Xscore path, then origPath
-			n = 8
-			i++ // origPath is the next field
-		case "u": // XY sub m1 m2 m3 mW h1 h2 h3 path
-			n = 9
-		default:
-			continue
-		}
-		f := strings.SplitN(rest, " ", n+1)
-		if len(f) != n+1 {
-			continue
-		}
-		xy, sub, path := f[0], f[1], f[n]
-		if len(xy) != 2 || len(sub) != 4 || path == "" {
-			continue
-		}
-		switch sub[0] {
+	for e := range statusEntries(out) {
+		switch e.sub[0] {
 		case 'N':
 			st.Modified = true
 		case 'S':
-			if typ == "u" || xy[0] != '.' || sub[1] == 'C' {
-				st.Moved = append(st.Moved, path)
+			if e.typ == "u" || e.xy[0] != '.' || e.sub[1] == 'C' {
+				st.Moved = append(st.Moved, e.path)
 			}
 		}
 	}
 	return st
+}
+
+// statusEntry is one changed entry of git status --porcelain=v2 -z.
+type statusEntry struct {
+	// typ is "1" (a change), "2" (a rename or a copy) or "u" (a merge
+	// conflict). xy has two characters, sub four.
+	typ, xy, sub string
+	// path is the path of the entry. orig is the origPath of a "2" entry
+	// ("" for the other types).
+	path, orig string
+}
+
+// statusEntries gives each changed entry of the output of git status
+// --porcelain=v2 -z, in the order of the output. An untracked entry ("?"),
+// an ignored entry ("!") and an entry of another shape are not given.
+func statusEntries(out string) iter.Seq[statusEntry] {
+	return func(yield func(statusEntry) bool) {
+		fields := strings.Split(out, "\x00")
+		for i := 0; i < len(fields); i++ {
+			typ, rest, ok := strings.Cut(fields[i], " ")
+			if !ok {
+				continue
+			}
+			// The number of fields between the type and the path.
+			var n int
+			orig := ""
+			switch typ {
+			case "1": // XY sub mH mI mW hH hI path
+				n = 7
+			case "2": // XY sub mH mI mW hH hI Xscore path, then origPath
+				n = 8
+				i++ // origPath is the next field
+				if i < len(fields) {
+					orig = fields[i]
+				}
+			case "u": // XY sub m1 m2 m3 mW h1 h2 h3 path
+				n = 9
+			default:
+				continue
+			}
+			f := strings.SplitN(rest, " ", n+1)
+			if len(f) != n+1 {
+				continue
+			}
+			e := statusEntry{typ: typ, xy: f[0], sub: f[1], path: f[n], orig: orig}
+			if len(e.xy) != 2 || len(e.sub) != 4 || e.path == "" {
+				continue
+			}
+			if !yield(e) {
+				return
+			}
+		}
+	}
 }
 
 // Link is a gitlink of the index.
@@ -738,6 +766,9 @@ type Index struct {
 	// Skipped the files marked skip-worktree only (the tag S), in the order
 	// of the output. A gitlink is in neither list.
 	Assumed, Skipped []string
+	// Symlinks are the symbolic links (mode 120000), each path once, in
+	// the order of the output.
+	Symlinks []string
 }
 
 // ParseIndex reads the output of git ls-files --stage -v -z: records of the
@@ -774,6 +805,12 @@ func ParseIndex(out string) Index {
 			l.Assumed = l.Assumed || assumed
 			l.Skipped = l.Skipped || skipped
 			continue
+		}
+		if f[0] == "120000" {
+			// A merge conflict gives one record for each stage.
+			if n := len(idx.Symlinks); n == 0 || idx.Symlinks[n-1] != path {
+				idx.Symlinks = append(idx.Symlinks, path)
+			}
 		}
 		switch {
 		case assumed:

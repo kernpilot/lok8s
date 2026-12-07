@@ -69,6 +69,10 @@ When a git submodule of the project is not at the commit that the project
 pins, or has changes, the build prints one warning line and continues (see
 [The submodules of the project](#submodules)).
 
+After each successful render, `lo build` also writes a build stamp beside
+the artifact (`clusters/<domain>/artifacts.yaml.stamp`). `lo deploy`
+compares the stamp with the checkout (see [The build stamp](#build-stamp)).
+
 ### Split output (GitOps) {#split-output}
 
 A domain with `spec.build.artifacts: split` (or a `spec.gitops.provider`) also
@@ -325,6 +329,213 @@ Applies the single `clusters/<domain>/artifacts.yaml` to the cluster in two phas
 Workload-plane ordering is intentionally not a framework primitive: kubectl
 handles in-manifest order; Tilt handles runtime deps via `resource_deps`;
 cluster-infra ordering lives in `spec.bootstrap`.
+
+Before the first phase, `lo deploy` checks the build stamp of the artifact
+(see [The build stamp](#build-stamp)).
+
+### The build stamp {#build-stamp}
+
+`lo deploy` applies an artifact only when the checkout of today built it.
+For this, `lo build` writes a build stamp beside each artifact that it
+writes:
+
+```
+clusters/<domain>/artifacts.yaml.stamp
+```
+
+The stamp is a text file with mode 0600. It records:
+
+- the domain;
+- the SHA-256 of the artifact, and its number of documents;
+- the time of the build (UTC);
+- the version of `lo`;
+- the secret store that the build read (the store of the domain, else the
+  flat store) and one keyed digest (HMAC-SHA256) of all of its files, or
+  `secrets none` for a `--no-secrets` build. lo never records a digest for
+  each file, and it never prints the digest. The key is in
+  `clusters/<domain>/.artifacts.stamp.key` (32 random bytes as 64 hex
+  digits, mode 0600). The first `lo build` of the domain that reads a store
+  makes it. Without the key, the digest does not let a person test a guess
+  of a secret;
+- the folder of the project in its checkout (`.` at the top of the
+  checkout, `none` when the project is in no checkout). Two projects in one
+  checkout have the same `source` lines, so this line keeps the stamp of
+  one project from passing in the other;
+- one `source` line for each repository that the render can read: the
+  commit, and a digest of the uncommitted changes (see
+  [What the stamp covers](#build-stamp-scope)).
+
+Before it applies anything, `lo deploy` compares the stamp with the
+artifact, the `lo` version, the secret store and the checkout of today. On
+the first difference, it prints one error line, applies nothing and exits
+with code 1. `-l` does not change the check. lo checks in this order:
+
+1. The artifact has no stamp.
+2. The stamp is not a regular file: a symbolic link, a folder or a named
+   pipe. `lo build` writes a regular file and does not write over such an
+   entry, so remove it first.
+3. The stamp does not parse.
+4. The stamp is for another domain.
+5. The artifact changed after `lo build` wrote it.
+6. Another version of `lo` built the artifact. A leading `v` does not
+   count: `v0.15.2` and `0.15.2` are the same version.
+7. The secret store changed, or the stamp key is gone. lo compares the
+   store only when the stamp records one.
+8. lo cannot read the state of the checkout, for example because `git`
+   fails.
+9. The project is in another folder of its checkout: the stamp is from
+   another project of the same checkout.
+10. The checkout of the project is at another commit.
+11. The uncommitted changes of the checkout are not the changes that
+    `lo build` saw.
+12. Another repository changed: a submodule is at another commit or has
+    other changes, or a repository is new or gone.
+
+For each refusal, run `lo build --domain <domain>` again, then
+`lo deploy`. For example:
+
+```
+[error] refusing to apply example.com: lo build made /work/shop/clusters/example.com/artifacts.yaml at commit 1a2b3c4d5e6f (2026-12-07T10:00:00Z), and the checkout is at 6f5e4d3c2b1a now. Run 'lo build --domain example.com' again.
+```
+
+`lo build` does not stop on a problem with the stamp. When the entry at
+the path of the stamp is not a regular file (a symbolic link, a folder or
+a named pipe), `lo build` does not write over it: it keeps the entry,
+writes no stamp and prints one warning line. Remove the entry, then run
+`lo build` again. In these other cases `lo build` removes the old stamp,
+writes no new one and prints one warning line:
+
+- lo cannot read the state of the checkout. A symbolic link to a
+  directory outside the checkout is one such case (see
+  [What the stamp covers](#build-stamp-scope)).
+- lo cannot read or make the stamp key. lo does not replace a file at the
+  path of the key that is not a valid key: remove it, then run `lo build`
+  again.
+- The checkout changed while `lo build` ran. lo reads the state before and
+  after the render, and the two are not the same.
+- The secret store changed while `lo build` ran. lo reads the digest of
+  the store before and after the render, and the two are not the same.
+  The stamp records the digest from before the render.
+- lo cannot write the stamp.
+
+`lo deploy` then refuses the artifact until the next `lo build`. A build
+that fails keeps the old artifact, so it also keeps the old stamp.
+
+#### Keep the stamp out of git {#build-stamp-gitignore}
+
+A stamp describes one checkout, so a stamp in a commit is the stamp of
+another checkout. The stamp key also belongs to one checkout. A new project
+from `lo init` ignores both. In an existing project, add these lines to
+`.gitignore`:
+
+```
+**/clusters/*/artifacts.yaml.stamp
+**/clusters/*/artifacts.yaml.stamp.*
+**/clusters/*/.artifacts.stamp.key
+**/clusters/*/.artifacts.stamp.key.*
+```
+
+The lines that end in `.*` are for the temp files of the writes. When git
+does not ignore the stamp, `lo build` prints a warning line.
+
+#### A project outside git
+
+lok8s works without git. When the project is in no git checkout, the stamp
+has the lines `project none` and `source . none none`. When the project is
+in no git checkout at deploy time, `lo deploy` checks the domain, the
+artifact, the `lo` version and the secret store. It does not compare the
+folder of the project and the sources: it prints one warning line and
+applies the artifact.
+This is also so for a copy of a checkout without its `.git` folder (an
+export), when `lo build` ran in the checkout. An artifact without a stamp
+is always refused. The warning line:
+
+```
+[warn] lo deploy: example.com is not in a git checkout, so lo cannot tell which source built /work/shop/clusters/example.com/artifacts.yaml.
+```
+
+#### What the stamp covers {#build-stamp-scope}
+
+The stamp has one `source` line for each of these repositories:
+
+- the checkout of the project;
+- each initialised submodule, nested submodules too;
+- the checkout of a root directory that is not in one of the repositories
+  above.
+
+The root directories are `clusters/` (`PATH_CLUSTERS`), `.lok8s/`
+(`PATH_LOK8S`) and each service directory that `services.yaml` or a
+`services.*.yaml` file of the project names.
+
+lo reads each of these repositories as a whole. The changes of a
+repository are a digest of:
+
+- each tracked file with a change, staged or not, and each deleted file;
+- each file marked assume-unchanged, and each file marked skip-worktree
+  that is on disk (`git status` does not compare these);
+- each untracked file that git does not exclude. These are the untracked
+  files that `git status` shows;
+- for each symbolic link to a file outside these repositories, the bytes
+  of that file. A file in one of the repositories counts there.
+
+git excludes a file with `.gitignore`, `.git/info/exclude` and the
+`core.excludesFile` setting. A file that you hide with one of these is not
+in the stamp. lo trusts these excludes as it trusts `.gitignore`: the
+stamp finds a stale artifact, it does not stop a hostile user.
+
+People and tools keep work folders in a checkout, for example the
+worktrees of other tasks. Some of these folders hold a decrypted secret
+store. Exclude each work folder: add it to `.gitignore`, or to
+`.git/info/exclude` for a folder that only your checkout has. An untracked
+file in a work folder that git does not exclude stops `lo deploy` until the
+next `lo build`.
+
+lo cannot fingerprint a directory outside these repositories. When a
+symbolic link leads to such a directory, `lo build` writes no stamp and
+prints a warning line with the path of the link, and `lo deploy` refuses
+the artifact.
+
+lo leaves out these files:
+
+- the outputs of `lo build` in each domain folder (a folder of `clusters/`
+  whose name is a domain name): `artifacts.yaml`, `artifacts.yaml.stamp`,
+  the stamp key `.artifacts.stamp.key` and the split folder `artifacts/`;
+- the secret store of each domain folder (`secrets/`) and the flat store
+  `.secrets/`. The stamp has its own digest of the store that the build
+  read;
+- `clusters/.active`, the active domain of the checkout.
+
+Each other file counts, for example a `tmp.values.yaml` in a domain
+folder, or a file in a folder of `clusters/` whose name is not a domain
+name, such as `.targets/`.
+
+#### What the stamp does not cover {#build-stamp-limits}
+
+The stamp finds the usual drift: a checkout at another commit, an edit
+after the build, a submodule at another commit. It does not prove that the
+artifact is the render of the checkout. These inputs are not in the stamp:
+
+- files that git excludes;
+- the outputs and the secret store of another domain. A render that reads
+  them changes when they change, and `lo deploy` does not see it;
+- a file outside the repositories of the stamp that a render reads by its
+  path, not through a symbolic link;
+- the environment, for example the `LOK8S_*` variables of the envsubst
+  pass;
+- the tools (kustomize and its plugins), other than the `lo` version;
+- remote inputs, for example a remote kustomize base or a chart from a
+  registry.
+
+The stamp is not a signature. A user who can write the artifact can also
+write the stamp. It stops a mistake, not an attacker.
+
+Only `lo deploy` checks the stamp. The Tilt extension applies the artifact
+without the check, and so does the deploy hook of the operator, which runs
+in the operator image and has no checkout.
+
+Each `lo build` reads the state of the checkout two times, and each
+`lo deploy` reads it one time. Each read runs about five `git` calls for
+each repository of the stamp.
 
 ### Selective deploy (`-l` / `--label`)
 

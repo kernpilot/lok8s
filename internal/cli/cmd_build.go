@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/build"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/domain"
@@ -135,6 +136,7 @@ func runBuild(ctx context.Context, paths *config.Paths, o buildOpts, stdout, std
 		SplitOverride: override,
 		NoSecrets:     build.NoSecretsEffective(o.noSecrets),
 		Stderr:        stderr,
+		LoVersion:     assets.Version(),
 	})
 	if err != nil {
 		return ErrHandled
@@ -160,6 +162,36 @@ func warnSubmodules(ctx context.Context, r execx.Runner, dir string, stderr io.W
 	}
 }
 
+// buildLong is the help of lo build: the build stamp that it writes beside
+// the artifact (build.Stamp), and the cases in which it writes none.
+const buildLong = `Render clusters/<domain>/kustomization.yaml with kustomize and the lok8s
+plugins, and write the result to clusters/<domain>/artifacts.yaml.
+
+After each successful render, lo build also writes the build stamp
+clusters/<domain>/artifacts.yaml.stamp (mode 0600). The stamp records the
+domain, the SHA-256 of the artifact, the lo version, one keyed digest of
+the secret store (none with --no-secrets; the key is
+clusters/<domain>/.artifacts.stamp.key), the folder of the project in its
+checkout, and the commit and the uncommitted changes of each repository
+that the render can read. lo reads each repository as a whole: each
+untracked file that git does not exclude (.gitignore, .git/info/exclude,
+core.excludesFile) counts, so exclude the work folders of the checkout. lo
+deploy refuses an artifact whose stamp does not agree with the checkout.
+--keys-only writes no file and no stamp.
+
+When lo cannot read the state of the checkout (also when a symbolic link
+leads to a directory outside the checkout), when lo cannot read or make
+the stamp key, when the checkout or the secret store changes while lo
+build runs, or when lo cannot write the stamp, lo build removes the old
+stamp, writes no new one and prints a [warn] line. The build goes on. lo build also prints a [warn] line when
+git does not ignore the stamp.
+Add these lines to .gitignore:
+
+    **/clusters/*/artifacts.yaml.stamp
+    **/clusters/*/artifacts.yaml.stamp.*
+    **/clusters/*/.artifacts.stamp.key
+    **/clusters/*/.artifacts.stamp.key.*`
+
 func newBuildCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	var (
 		clusterOverride string
@@ -172,6 +204,7 @@ func newBuildCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 		Use:          "build",
 		Aliases:      spec.aliases,
 		Short:        spec.short,
+		Long:         buildLong,
 		GroupID:      spec.group,
 		Annotations:  spec.annotations(),
 		Args:         cobra.NoArgs,

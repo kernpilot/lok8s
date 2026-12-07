@@ -67,7 +67,7 @@ spec:
 
 ```bash
 lo version                       # the same argv, the bash implementation
-bash hack/parity.sh bin/lo       # all ten harnesses, both implementations
+bash hack/parity.sh bin/lo       # all eleven harnesses, both implementations
 ```
 
 The tree must be inside the project (`lo assets eject bash` writes it);

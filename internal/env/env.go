@@ -42,6 +42,10 @@ type Context struct {
 	// `${domain:-${DOMAIN_NAME:-lok8s.dev}}`).
 	Domain string
 
+	// LoVersion is the version of the lo that runs (assets.Version()), for
+	// the build stamp of buildArtifacts. The CLI layer sets it.
+	LoVersion string
+
 	// BuildArtifacts is the build::artifacts seam (nil → build.Artifacts
 	// with the spec-driven split, exactly like `lo build`'s core).
 	BuildArtifacts func() error
@@ -278,6 +282,7 @@ func (c *Context) buildArtifacts(ctx context.Context) error {
 		SplitOverride: os.Getenv("LOK8S_BUILD_SPLIT"),
 		NoSecrets:     build.NoSecretsEffective(false),
 		Stderr:        c.ErrOut,
+		LoVersion:     c.LoVersion,
 	})
 }
 

@@ -17,8 +17,9 @@ import (
 // KUSTOMIZE_PLUGIN_HOME it was given to the file named by
 // KUSTOMIZE_STUB_ENVLOG (when set), the Secret plugin's keys-only and
 // store-free settings to KUSTOMIZE_STUB_KEYSLOG (when set), writes
-// KUSTOMIZE_STUB_STDERR to its stderr (when set), and exits with
-// KUSTOMIZE_STUB_RC — and
+// KUSTOMIZE_STUB_STDERR to its stderr (when set), writes a file at
+// KUSTOMIZE_STUB_TOUCH (when set: a file that changes while the build
+// runs), and exits with KUSTOMIZE_STUB_RC — and
 // pins the render to the exec pipeline (LO_RENDER=exec) so the stub is
 // what runs. The promote/guard logic under test is pipeline-agnostic;
 // TestArtifactsInProcessRender covers the default in-process pipeline over
@@ -34,6 +35,7 @@ func stubKustomize(t *testing.T, p *config.Paths) {
 		"[ -n \"${KUSTOMIZE_STUB_ENVLOG:-}\" ] && printf '%s\\n' \"${KUSTOMIZE_PLUGIN_HOME:-<unset>}\" > \"${KUSTOMIZE_STUB_ENVLOG}\"\n" +
 		"[ -n \"${KUSTOMIZE_STUB_KEYSLOG:-}\" ] && printf 'keys-only=%s disable=%s\\n' \"${" + secret.KeysOnlyEnv + "-<unset>}\" \"${LOK8S_SECRETS_DISABLE-<unset>}\" > \"${KUSTOMIZE_STUB_KEYSLOG}\"\n" +
 		"[ -n \"${KUSTOMIZE_STUB_STDERR:-}\" ] && printf '%s\\n' \"${KUSTOMIZE_STUB_STDERR}\" >&2\n" +
+		"[ -n \"${KUSTOMIZE_STUB_TOUCH:-}\" ] && printf 'touched\\n' > \"${KUSTOMIZE_STUB_TOUCH}\"\n" +
 		"exit \"${KUSTOMIZE_STUB_RC:-0}\"\n"
 	if err := os.WriteFile(filepath.Join(p.Bin, "kustomize"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -65,7 +67,7 @@ const twoDocRender = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---
 func runArtifacts(t *testing.T, p *config.Paths) (string, error) {
 	t.Helper()
 	var errBuf bytes.Buffer
-	err := Artifacts(t.Context(), Options{Paths: p, Domain: "d.dev", SplitOverride: "0", Stderr: &errBuf})
+	err := Artifacts(t.Context(), Options{Paths: p, Domain: "d.dev", SplitOverride: "0", Stderr: &errBuf, LoVersion: testLoVersion})
 	return errBuf.String(), err
 }
 

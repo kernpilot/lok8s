@@ -647,10 +647,12 @@ submodules::parse_status() {
 # assume-unchanged: a lowercase tag; else "s" when one is marked
 # skip-worktree: the tag S; else ""). Sets _SUBMODULES_PI_ASSUMED (the files
 # marked assume-unchanged) and _SUBMODULES_PI_SKIPPED (the files marked
-# skip-worktree only). A gitlink is in neither of the last two.
+# skip-worktree only). A gitlink is in neither of the last two. Sets
+# _SUBMODULES_PI_SYMLINKS to the symbolic links (mode 120000), each path
+# once, in the order of the output.
 submodules::parse_index() {
   _SUBMODULES_PI_LINKS=() _SUBMODULES_PI_PINS=() _SUBMODULES_PI_TAGS=()
-  _SUBMODULES_PI_ASSUMED=() _SUBMODULES_PI_SKIPPED=()
+  _SUBMODULES_PI_ASSUMED=() _SUBMODULES_PI_SKIPPED=() _SUBMODULES_PI_SYMLINKS=()
   local LC_ALL=C _r _meta _path _n _rest _tag
   local -a _f
   for _r in "$@"; do
@@ -679,6 +681,13 @@ submodules::parse_index() {
         S) [[ "${_SUBMODULES_PI_TAGS[_n - 1]}" == a ]] || _SUBMODULES_PI_TAGS[_n - 1]=s ;;
       esac
       continue
+    fi
+    if [[ "${_f[0]}" == 120000 ]]; then
+      # A merge conflict gives one record for each stage.
+      _n=${#_SUBMODULES_PI_SYMLINKS[@]}
+      if (( _n == 0 )) || [[ "${_SUBMODULES_PI_SYMLINKS[_n - 1]}" != "${_path}" ]]; then
+        _SUBMODULES_PI_SYMLINKS+=("${_path}")
+      fi
     fi
     case "${_tag}" in
       [abcdefghijklmnopqrstuvwxyz]) _SUBMODULES_PI_ASSUMED+=("${_path}") ;;
