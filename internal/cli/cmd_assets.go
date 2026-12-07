@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +31,6 @@ import (
 	"github.com/kernpilot/lok8s/internal/bootstrap"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/domain"
-	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/tilt"
 	"github.com/kernpilot/lok8s/internal/ui"
 	"github.com/kernpilot/lok8s/internal/yqsem"
@@ -302,13 +302,26 @@ func referencedAssets(paths *config.Paths, stderr io.Writer) ([]string, error) {
 		set["tilt"] = true
 	}
 	bad := false
-	entries, _ := os.ReadDir(paths.Clusters)
+	entries, err := os.ReadDir(paths.Clusters)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// A clusters directory that lo cannot list hides every spec.
+		ui.ErrorTo(stderr, "assets: cannot read %s: %v", paths.Clusters, err)
+		return nil, ErrHandled
+	}
 	for _, e := range entries {
 		if !e.IsDir() || !domain.NameRe.MatchString(e.Name()) {
 			continue
 		}
 		spec := filepath.Join(paths.Clusters, e.Name(), "cluster.lok8s.yaml")
-		if !fsutil.FileExists(spec) {
+		if _, err := os.Stat(spec); err != nil {
+			// No spec is a domain directory without a cluster. A spec
+			// that lo cannot reach (a directory that lo cannot search, a
+			// link to a missing file) is a spec that lo cannot read.
+			if _, lerr := os.Lstat(spec); errors.Is(err, fs.ErrNotExist) && errors.Is(lerr, fs.ErrNotExist) {
+				continue
+			}
+			ui.ErrorTo(stderr, "assets: cannot read cluster spec: %s", spec)
+			bad = true
 			continue
 		}
 		if !addReferenced(paths, stderr, e.Name(), spec, set) {
@@ -365,7 +378,9 @@ func addReferenced(paths *config.Paths, stderr io.Writer, domainName, spec strin
 			continue
 		}
 		// The parser writes to io.Discard: its messages can quote the
-		// inline values of an entry. The error line names the key only.
+		// inline values of an entry. The error line names the key of a
+		// map entry, or the scalar; a bare list entry prints in its
+		// compact JSON form, as the inventory prints it (bash: jq tostring).
 		parsed, err := bootstrap.ParseEntry(paths, io.Discard, domainName, r)
 		if err != nil {
 			ui.ErrorTo(stderr, "assets: cannot parse the bootstrap entry '%s' of %s", bootstrap.EntryKey(r), spec)

@@ -245,6 +245,68 @@ func TestAssetsEjectRefusesSpecThatLoCannotOpen(t *testing.T) {
 	}
 }
 
+// A spec that lo cannot reach is a spec that lo cannot read: a domain
+// directory that lo cannot search, and a link to a missing file. A domain
+// directory with no spec stays a directory without a cluster.
+func TestAssetsEjectRefusesSpecThatLoCannotReach(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root searches a directory of mode 000")
+	}
+	quietAssets(t)
+	p := synthProject(t)
+	locked := filepath.Join(p.Clusters, "b.dev")
+	testutil.WriteFile(t, filepath.Join(locked, "cluster.lok8s.yaml"), "kind: Lo\n")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	link := filepath.Join(p.Clusters, "c.dev", "cluster.lok8s.yaml")
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(p.Clusters, "c.dev", "missing.yaml"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p.Clusters, "d.dev"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := "[error] assets: cannot read cluster spec: " + filepath.Join(locked, "cluster.lok8s.yaml") + "\n" +
+		"[error] assets: cannot read cluster spec: " + link + "\n"
+	for _, args := range [][]string{{"assets", "eject", "--check"}, {"assets", "eject"}} {
+		stdout, stderr, err := runLo(t, NewRoot(p), args...)
+		if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+			!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 2 {
+			t.Errorf("%v: err=%v\nstdout=%q\nstderr=%q\nwant the two error lines %q", args, err, stdout, stderr, want)
+		}
+	}
+	for _, d := range []string{"addons", "drivers", "libs"} {
+		if _, err := os.Stat(filepath.Join(p.Lok8s, d)); err == nil {
+			t.Errorf("a refused eject wrote %s into the project", d)
+		}
+	}
+}
+
+// A clusters directory that lo cannot list hides every spec, so the check
+// stops instead of passing on an empty set.
+func TestAssetsEjectRefusesClustersThatLoCannotList(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists a directory of mode 000")
+	}
+	quietAssets(t)
+	p := synthProject(t)
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml"), "kind: Lo\n")
+	if err := os.Chmod(p.Clusters, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(p.Clusters, 0o700) })
+	want := "[error] assets: cannot read " + p.Clusters + ": "
+	stdout, stderr, err := runLo(t, NewRoot(p), "assets", "eject", "--check")
+	if !errors.Is(err, ErrHandled) || strings.Contains(stdout, "eject") ||
+		!strings.Contains(stderr, want) || strings.Count(stderr, "[error]") != 1 {
+		t.Errorf("err=%v\nstdout=%q\nstderr=%q\nwant one error line that starts %q", err, stdout, stderr, want)
+	}
+}
+
 // Every spec is checked before the refusal, so the error names each bad
 // spec, not only the first one.
 func TestAssetsEjectNamesEveryBadSpec(t *testing.T) {
