@@ -218,12 +218,25 @@ stamp::_physical_dir() {
 
 # stamp::version
 # Prints the lo version of a stamp (the Go twin: StampVersion): the text of
-# ${PATH_LOK8S}/VERSION ("dev" without the file) without the spaces around
-# it and without a leading "v" before a digit, each byte that is not a
-# visible ASCII character replaced by "?"; "dev" when it is empty.
+# LOK8S_BINARY_VERSION, else of ${PATH_LOK8S}/VERSION ("dev" without the
+# file), without the spaces around it and without a leading "v" before a
+# digit, each byte that is not a visible ASCII character replaced by "?";
+# "dev" when it is empty. The binary sets LOK8S_BINARY_VERSION to its own
+# version each time it runs this tree (shimEnv in internal/cli/shim.go),
+# so a routed lo build or lo deploy stamps and compares the version of the
+# binary, as a Go command does. lo uses the value only when it has 1 to 64
+# visible ASCII characters; else it reads the VERSION file. This function
+# is the only reader of LOK8S_BINARY_VERSION (the Go test
+# TestBinaryVersionEnvHasOneReader), and the value selects no code path.
+# A direct run of the tree with the variable in the environment stamps
+# that value.
 stamp::version() {
-  local LC_ALL=C _v="dev"
-  [[ ! -f "${PATH_LOK8S}/VERSION" ]] || _v="$(< "${PATH_LOK8S}/VERSION")"
+  local LC_ALL=C _v="dev" _b="${LOK8S_BINARY_VERSION-}"
+  if [[ "${_b}" =~ ^[!-~]{1,64}$ ]]; then
+    _v="${_b}"
+  elif [[ -f "${PATH_LOK8S}/VERSION" ]]; then
+    _v="$(< "${PATH_LOK8S}/VERSION")"
+  fi
   # [:space:] in the C locale: space, \t, \n, \v, \f and \r.
   _v="${_v#"${_v%%[![:space:]]*}"}"
   _v="${_v%"${_v##*[![:space:]]}"}"

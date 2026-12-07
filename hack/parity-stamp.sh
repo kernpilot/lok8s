@@ -242,7 +242,10 @@ deploy_case "lo deploy accepts the stamp of a bash build" bash none none ""
 deploy_case "lo deploy -l accepts the stamp of a bash build" bash none none "" -l app=parity
 
 # A VERSION with a leading v: the bash tree writes the same lo line, and
-# each deploy accepts it.
+# each deploy accepts it. A routed bash build reads the version of the
+# binary (LOK8S_BINARY_VERSION, which the shim sets), not the file, so this
+# case also passes when the tree reads the file wrongly; the bats test
+# "stamp::version normalises the version" covers the file.
 version_v() { printf 'v%s\n' "${GO_VERSION}" > "${PROJ}/.lok8s/VERSION"; }
 version_restore() { g checkout -q -- .lok8s/VERSION; }
 version_v
@@ -256,6 +259,23 @@ parity::compare "lo deploy with a VERSION v${GO_VERSION}" - || vv_ok=0
 (( go_rc == 0 && bash_rc == 0 )) || { echo "FAIL: a VERSION with a leading v: rc go=${go_rc} bash=${bash_rc}"; indent < "${WORK}/go.err"; vv_ok=0; }
 version_restore
 parity::record "${vv_ok}" "a VERSION with a leading v gives the same lo line and the same check"
+
+# A tree at another version: a routed bash build stamps the version of the
+# binary (LOK8S_BINARY_VERSION, which the shim sets), not the VERSION file
+# of the tree, so each deploy accepts the stamp. Before, the Go deploy
+# refused it, because another lo built it.
+version_other() { printf '0.0.0-tree\n' > "${PROJ}/.lok8s/VERSION"; }
+version_other
+build_with bash
+vo_ok=1
+[[ "$(sed -n 's/^lo //p' "${STAMP}")" == "${GO_VERSION}" ]] \
+  || { echo "FAIL: a tree at another VERSION. The bash stamp says: $(sed -n '/^lo /p' "${STAMP}")"; vo_ok=0; }
+: > "${PARITY_KUBECTL_LOG}"
+parity::run_pair deploy --domain "${D}"
+parity::compare "lo deploy with a tree at another VERSION" - || vo_ok=0
+(( go_rc == 0 && bash_rc == 0 )) || { echo "FAIL: a tree at another VERSION: rc go=${go_rc} bash=${bash_rc}"; indent < "${WORK}/go.err"; vo_ok=0; }
+version_restore
+parity::record "${vo_ok}" "a routed bash build stamps the version of the binary, not the VERSION file of the tree"
 
 # ── what lo deploy accepts ───────────────────────────────────────────────────
 # Untracked files that .git/info/exclude hides are not in the identity, as

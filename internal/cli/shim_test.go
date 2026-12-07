@@ -3,6 +3,7 @@ package cli
 // shim_test.go covers the env the bash shim inherits.
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/config"
+	"github.com/kernpilot/lok8s/internal/testutil"
 	"github.com/kernpilot/lok8s/internal/ui"
 )
 
@@ -175,6 +177,135 @@ func TestShimNoColorReachesTheTreeAsEnv(t *testing.T) {
 		}
 		if v, ok := envValue(rec.env, "NO_COLOR"); ok != c.wantEnv || (ok && v != "1") {
 			t.Errorf("%q: NO_COLOR in env = %q, %v; want present=%v", c.args, v, ok, c.wantEnv)
+		}
+	}
+}
+
+// The shim sets LOK8S_BINARY_VERSION to the version of the binary for each
+// tree, once, also when the environment has another value: a routed
+// command stamps the version of the binary that runs it, not an inherited
+// one.
+func TestShimEnvSetsTheBinaryVersion(t *testing.T) {
+	p := &config.Paths{Base: "/proj", Bin: "/proj/.bin", Lok8s: "/proj/.lok8s"}
+	want := assets.Version()
+	const inherited = "9.9.9-inherited"
+	if want == inherited {
+		t.Fatalf("assets.Version() = %q, the inherited value of the test", want)
+	}
+	trees := []assets.Tree{
+		{Dir: p.Lok8s, Source: assets.TreeProject},
+		{Dir: "/home/u/.cache/lok8s/1.0.0/lok8s", Source: assets.TreeCache},
+	}
+	for _, env := range []string{"", inherited} {
+		t.Setenv(binaryVersionEnv, env)
+		if env == "" {
+			os.Unsetenv(binaryVersionEnv)
+		}
+		for _, tree := range trees {
+			var got []string
+			for _, kv := range shimEnv(p, tree) {
+				if v, ok := strings.CutPrefix(kv, binaryVersionEnv+"="); ok {
+					got = append(got, v)
+				}
+			}
+			if len(got) != 1 || got[0] != want {
+				t.Errorf("inherited %q, tree %s: %s = %q, want one entry %q", env, tree.Dir, binaryVersionEnv, got, want)
+			}
+		}
+	}
+}
+
+// LOK8S_BINARY_VERSION has one reader: stamp::version in utils/stamp.sh
+// of the bash tree. No other file of the tree names it outside a comment,
+// and no Go source other than shim.go (which sets it) names it: the
+// variable carries a version text into the stamp, and it must not select
+// an implementation or a code path.
+func TestBinaryVersionEnvHasOneReader(t *testing.T) {
+	root := testutil.RepoRoot(t)
+	tree := filepath.Join(root, "internal", "assets", "lok8s")
+	var stamp string
+	err := filepath.WalkDir(tree, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(raw), binaryVersionEnv) {
+			return nil
+		}
+		rel, _ := filepath.Rel(tree, path)
+		if filepath.ToSlash(rel) != "utils/stamp.sh" {
+			t.Errorf("%s names %s: only stamp::version in utils/stamp.sh reads it", rel, binaryVersionEnv)
+			return nil
+		}
+		stamp = string(raw)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stamp == "" {
+		t.Fatalf("utils/stamp.sh does not name %s", binaryVersionEnv)
+	}
+	in, reads := false, 0
+	for i, line := range strings.Split(stamp, "\n") {
+		switch {
+		case line == "stamp::version() {":
+			in = true
+		case in && line == "}":
+			in = false
+		}
+		code := strings.TrimSpace(line)
+		if strings.HasPrefix(code, "#") || !strings.Contains(code, binaryVersionEnv) {
+			continue
+		}
+		if !in {
+			t.Errorf("utils/stamp.sh:%d names %s outside stamp::version: %s", i+1, binaryVersionEnv, code)
+			continue
+		}
+		reads++
+	}
+	if reads == 0 {
+		t.Errorf("stamp::version in utils/stamp.sh does not read %s", binaryVersionEnv)
+	}
+	for _, dir := range []string{"cmd", "internal"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if path == tree {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rel, _ := filepath.Rel(root, path)
+			named := strings.Contains(string(raw), "LOK8S_BINARY_VERSION") || strings.Contains(string(raw), "binaryVersionEnv")
+			if named && filepath.ToSlash(rel) != "internal/cli/shim.go" {
+				t.Errorf("%s names LOK8S_BINARY_VERSION: only internal/cli/shim.go sets it, and no Go code reads it", rel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	src, err := os.ReadFile(filepath.Join(root, "internal", "cli", "shim.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, read := range []string{"Getenv(binaryVersionEnv)", "LookupEnv(binaryVersionEnv)"} {
+		if strings.Contains(string(src), read) {
+			t.Errorf("internal/cli/shim.go reads %s (%s)", binaryVersionEnv, read)
 		}
 	}
 }

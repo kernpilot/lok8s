@@ -92,6 +92,8 @@ func stripNoColor(argv []string) (out []string, on bool) {
 // own directory, which would be wrong there. An inherited PATH_BIN is
 // replaced by <project>/.bin: the entrypoint sources `${PATH_BIN}/argsh`,
 // so an ambient value would select the runtime the bash tree runs on.
+// LOK8S_BINARY_VERSION (binaryVersionEnv) is set to the version of the
+// binary each time, so an inherited value is replaced.
 func shimEnv(p *config.Paths, tree assets.Tree) []string {
 	env := os.Environ()
 	env = setEnv(env, "PATH", childPATH(p, tree.Dir))
@@ -105,8 +107,18 @@ func shimEnv(p *config.Paths, tree assets.Tree) []string {
 	if !tree.Source.Local() || filepath.Dir(tree.Dir) != p.Base {
 		env = setEnv(env, "PATH_BASE", p.Base)
 	}
-	return env
+	return setEnv(env, binaryVersionEnv, assets.Version())
 }
+
+// binaryVersionEnv carries the version of the binary (assets.Version())
+// to the bash tree that the binary runs (shimEnv). The bash tree reads it
+// in one place only: stamp::version (utils/stamp.sh), for the lo line of
+// the build stamp. Thus a routed lo build or lo deploy records and
+// compares the version of the binary, as a Go command does, also when the
+// VERSION file of the tree has another version. It selects no
+// implementation and no code path, and the binary does not read it
+// (TestBinaryVersionEnvHasOneReader).
+const binaryVersionEnv = "LOK8S_BINARY_VERSION"
 
 // bashTreeForPATH is the tree dir the binary puts on its children's PATH
 // without extracting anything: a local tree or an extracted cache

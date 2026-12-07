@@ -60,6 +60,10 @@ parity::init() {
   # PARITY_PARSE_RC is set for one case at a time (check_parse). A value
   # from the caller's shell must not apply to every case.
   unset PARITY_PARSE_RC
+  # LOK8S_BINARY_VERSION: the binary sets it for each bash tree that it
+  # runs, but parity::stamp sources utils/stamp.sh directly. A value from
+  # the caller's shell would go into those stamps.
+  unset LOK8S_BINARY_VERSION
   # GITHUB_ACTIONS: on a workflow runner `lo lint` renders its findings as
   # workflow commands when stdout is not a terminal (documented). The
   # harness proves the plain contract, so it runs without the variable.
