@@ -17,18 +17,20 @@ package domain
 // (hetzner::_destroy_cluster_name refuses a descriptor without one), so the
 // scan reads the same key: one name resolution for both.
 //
-// A merge key (<<) on the path to a name stops the scan (MergeKeyError, fail
-// closed): the name it brings in is not one value. yq gives the merged value
-// over the own key, and from a merge list the last mapping on a path read
-// (.cluster_name) but the first one on the JSON read of the provider
-// (template::descriptor_json); --yaml-fix-merge-anchor-to-spec changes both,
-// and yq says that this will become its default. yaml.v3 does not merge at
-// all. So a scan cannot tell which name the provider of that domain uses.
-// The rule is the one of the recover guard's own read (configClusterName):
-// a key whose text is "<<", quoted or not. A key with the explicit tag
-// !!merge (`!!merge base: *b`) is a merge key for yq too, so it counts. An
-// alias on the path counts with the mapping that it names, and an alias as
-// a key with the key that it names.
+// A merge key (<<) or an alias key on the path to a name stops the scan
+// (MergeKeyError, fail closed): the name it brings in is not one value. yq
+// gives the merged value over the own key, and from a merge list the last
+// mapping on a path read (.cluster_name) but the first one on the JSON read
+// of the provider (template::descriptor_json);
+// --yaml-fix-merge-anchor-to-spec changes both, and yq says that this will
+// become its default. yaml.v3 does not merge at all. So a scan cannot tell
+// which name the provider of that domain uses. The rule is the one of the
+// recover guard's own read (configClusterName): a key whose text is "<<",
+// quoted or not. A key with the explicit tag !!merge (`!!merge base: *b`)
+// is a merge key for yq too, so it counts. An alias on the path counts with
+// the mapping that it names. An alias as a key counts whatever it names
+// (IsMergeKey): yq matches it by its own name, yaml.v3 by the text that it
+// names.
 //
 // When the scan cannot read a directory that it must list or search, it
 // cannot tell the names of the other domains: an *UnreadableError, and the
@@ -50,16 +52,16 @@ import (
 )
 
 // MergeKeyError: the cluster config of each of Domains (sorted) has a merge
-// key (<<) on the path to a cluster name: the cluster_name of its provider
-// config, or (ClusterNameUsers) the metadata.name of its cluster.lok8s.yaml.
-// So the scan cannot tell the name that the domain uses. The guards refuse
-// with it.
+// key (<<) or an alias key (IsMergeKey) on the path to a cluster name: the
+// cluster_name of its provider config, or (ClusterNameUsers) the
+// metadata.name of its cluster.lok8s.yaml. So the scan cannot tell the name
+// that the domain uses. The guards refuse with it.
 type MergeKeyError struct {
 	Domains []string
 }
 
 func (e *MergeKeyError) Error() string {
-	return "the cluster config of: " + strings.Join(e.Domains, ", ") + " has a merge key (<<) on the path to a cluster name"
+	return "the cluster config of: " + strings.Join(e.Domains, ", ") + " has a merge key (<<) or an alias key on the path to a cluster name"
 }
 
 // UnreadableError: the cluster_name scan cannot read Dir, a directory that
@@ -86,14 +88,18 @@ func UnreadableDir(err error, fallback string) string {
 	return fallback
 }
 
-// IsMergeKey: a key whose text is "<<" (a merge key, or the quoted text) or
-// whose tag is !!merge, an alias key counting with the key that it names
-// (bash: DOMAIN_YQ_IS_MERGE). The rule of both cluster_name reads, this
-// scan (mergeOnPath) and the recover guard's own read of the provider config
-// (configClusterName), and of the kind read (specKind).
+// IsMergeKey: a key whose text is "<<" (a merge key, or the quoted text), a
+// key whose tag is !!merge, or an alias key (bash: DOMAIN_YQ_IS_MERGE). An
+// alias key counts whatever it names (fail closed). yq matches an alias key
+// by its own name (*m is the key m), and yaml.v3 by the text that it names,
+// so the key that yq and the provider read can differ from the key that lo
+// reads. yq also skips an earlier key of that name and its value in `...`
+// and in a path read, so the bash rule cannot find an anchor on that value.
+// Four reads use the rule: this scan (mergeOnPath), the recover guard's own
+// read of the provider config (configClusterName), the kind read (specKind)
+// and the name read of lo bootstrap (bootstrap.specMetadataName).
 func IsMergeKey(k *yaml.Node) bool {
-	k = yqsem.Deref(k)
-	return k != nil && (k.Value == "<<" || k.ShortTag() == "!!merge")
+	return k != nil && (k.Kind == yaml.AliasNode || k.Value == "<<" || k.ShortTag() == "!!merge")
 }
 
 // regularIn reports whether dir/rel is a regular file (fsutil.IsRegular: a

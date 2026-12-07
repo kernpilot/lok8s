@@ -1232,8 +1232,8 @@ _kind_read_fails_case() {
 # The Go twin is TestRunReportsAMalformedKind.
 @test "lint::all reports a kind that is not a bare driver name as one error" {
   local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" before
-  local line="[error]   the kind of ${spec} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again."
-  for before in 'kind: Lo-x' 'kind: [Lo]' $'base: &b {x: 1}\n<<: *b\nkind: Lo' 'kind: !x Lo'; do
+  local line="[error]   the kind of ${spec} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the top mapping has a merge key (<<) or a key that is an alias (*name), remove it. Then run lo lint again."
+  for before in 'kind: Lo-x' 'kind: [Lo]' $'base: &b {x: 1}\n<<: *b\nkind: Lo' $'base: &b x\n*b : 1\nkind: Lo' 'kind: !x Lo'; do
     printf '%s\napiVersion: cluster.lok8s.dev/v1beta1\nmetadata:\n  name: test\nspec:\n  kubernetes:\n    version: kindest/node:v1.31.4\n  bootstrap: []\n' "${before}" > "${spec}"
     run lint::all "test-domain"
     assert_failure

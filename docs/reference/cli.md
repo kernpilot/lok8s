@@ -345,13 +345,14 @@ before anything is deleted:
    apart: a resource of the other domain with a wrong mark (for example,
    from an `add-label` command that was run for the wrong domain) would be
    deleted. The destroy also stops when the provider config of another
-   domain has a merge key (`<<`) on the path to its `cluster_name`: the top
-   of the file, or `spec`, `spec.provider` or `spec.provider.config` of
-   `cluster.lok8s.yaml`. YAML readers give different names for a merged
-   `cluster_name`, so `lo` cannot compare it. Write `cluster_name` as a
-   literal key. A key with the tag `!!merge` is a merge key too. An alias
-   on the path counts with the mapping that it names, and an alias as a key
-   counts with the key that it names. The destroy also stops when `lo`
+   domain has a merge key (`<<`) or an alias as a key (`*name : value`) on
+   the path to its `cluster_name`: the top of the file, or `spec`,
+   `spec.provider` or `spec.provider.config` of `cluster.lok8s.yaml`. YAML
+   readers give different names for a merged `cluster_name` or for an alias
+   as a key, so `lo` cannot compare it. Write `cluster_name` as a literal
+   key. A key with the tag `!!merge` is a merge key too. An alias as a key
+   counts whatever it names, and an alias on the path counts with the
+   mapping that it names. The destroy also stops when `lo`
    cannot list or search a directory that it must read: `clusters/`, the
    directory of a domain, or a directory on the way to a
    `spec.provider.configRef` file. The message names that directory.
@@ -375,8 +376,8 @@ same way, before its doctor and its consent.
 
 `lo init cluster` refuses a domain whose cluster name (the first label of
 the domain) another domain already uses as its `metadata.name` or its
-`cluster_name`. A merge key (`<<`) on the path to one of these names in
-another domain stops it too.
+`cluster_name`. A merge key (`<<`) or an alias as a key on the path to one
+of these names in another domain stops it too.
 
 ### lo recover
 

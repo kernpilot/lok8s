@@ -929,7 +929,7 @@ _assert_refused() {
   force=1
   run recover::_run "test.dom" 0 0 </dev/null
   assert_failure 1
-  assert_output --partial "[error] recover: a domain has a merge key (<<) on the path to the cluster_name of its provider config: merge.dom. The provider can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key, in the provider config of that domain, then run lo recover again."
+  assert_output --partial "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.dom. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo recover again."
   refute_output --partial "is also the cluster_name of"
   run cat "${RECORD}"
   assert_output "resolve"
@@ -974,7 +974,7 @@ _assert_refused() {
 # parses the config by its content, not by its extension.
 
 _msg_config="[error] recover: the provider config of 'test.dom' is not one YAML or JSON document whose top is a mapping with a plain cluster_name (not an alias, a mapping or a list), so recover cannot compare its cluster_name with the other domains. Nothing was changed. Correct the provider config, then run lo recover again."
-_msg_merge="[error] recover: the provider config of 'test.dom' has a merge key (<<) at the top. The rebuild can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write cluster_name as a literal key, without a merge key, then run lo recover again."
+_msg_merge="[error] recover: the provider config of 'test.dom' has a merge key (<<) or an alias key at the top. The rebuild can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, then run lo recover again."
 _msg_quote="[error] recover: the cluster_name of the provider config of 'test.dom' is not a text: YAML reads it as a number, as true or as another type. The rebuild writes it as JSON, which can change how it is written, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write the cluster_name in quotes, then run lo recover again."
 _msg_unshown="[error] recover: the provider config of 'test.dom' names a cluster_name with a character that a message cannot show as it is (a control, separator, bidi or invisible character, a backslash, U+FFFD, or a byte that is not UTF-8). Nothing was changed. Correct the cluster_name in the provider config, then run lo recover again."
 _msg_expand="[error] recover: could not expand the variables of the provider config of 'test.dom' as the rebuild does (the provider shell or envsubst failed). Nothing was changed. Check the provider config, that the provider loads and that envsubst runs, then run lo recover again."
@@ -1051,7 +1051,7 @@ _guard_row() {
   _guard_row "name is an alias" config $'n: &x a\ncluster_name: *x\n'
 }
 
-@test "recover guard: refuses a merge key at the top" {
+@test "recover guard: refuses a merge key or an alias key at the top" {
   _shared_name_setup
   _guard_row "a merge key gives the name" merge $'base: &b {cluster_name: merged}\n<<: *b\n'
   _guard_row "a merge key after the name" merge $'base: &b {cluster_name: merged}\ncluster_name: a\n<<: *b\n'
@@ -1061,6 +1061,9 @@ _guard_row() {
   _guard_row "a key with the explicit tag !!merge" merge $'x: 1\n!!merge base: {cluster_name: merged}\n'
   _guard_row "an alias key that names a plain <<" merge $'x: &k <<\n*k : {cluster_name: merged}\ncluster_name: a\n'
   _guard_row "an alias key that names a quoted <<" merge $'x: &k \'<<\'\n*k : {cluster_name: merged}\ncluster_name: a\n'
+  _guard_row "an alias key that hides an earlier key of its name" merge $'m: &m "<<"\n*m : {cluster_name: merged}\ncluster_name: a\n'
+  _guard_row "an alias key that names another text" merge $'x: &k other\n*k : 1\ncluster_name: a\n'
+  _guard_row "an alias key with the name cluster_name" merge $'x: &cluster_name other\n*cluster_name : a\n'
 }
 
 @test "recover guard: refuses a cluster_name that is not a text, and says to quote it" {

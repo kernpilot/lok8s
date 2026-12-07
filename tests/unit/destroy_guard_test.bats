@@ -121,11 +121,11 @@ _nothing_ran() {
 }
 
 # The cluster_name scan and the merge key.
-# A merge key (<<) on the path to a cluster_name stops the scan
-# (provision::_cluster_name_users returns 2 and prints the domains; Go twin:
-# domain.MergeKeyError, the same inputs in clustername_test.go): the name it
-# brings in is not one value. A merge key off the path, an alias and an
-# anchor read as before.
+# A merge key (<<) or an alias key on the path to a cluster_name stops the
+# scan (provision::_cluster_name_users returns 2 and prints the domains; Go
+# twin: domain.MergeKeyError, the same inputs in clustername_test.go): the
+# name it brings in is not one value. A merge key or an alias key off the
+# path, an alias value and an anchor read as before.
 
 # _scan_case <want> <file>=<content>...: the files under clusters/o.cloud of
 # a clusters dir of its own (printf %b content), then the scan for the name
@@ -154,7 +154,7 @@ _scan_case() {
 
 _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: m\nspec:\n  provider:\n    name: hetzner\n'
 
-@test "cluster_name scan: a merge key on the path stops the scan (rc 2, the domain)" {
+@test "cluster_name scan: a merge key or an alias key on the path stops the scan (rc 2, the domain)" {
   # brings cluster_name into hetzner.json (a YAML body: yq reads it on stdin)
   _scan_case merge 'hetzner.json=base: &b {cluster_name: prod}\n<<: *b\n'
   # into a configRef file
@@ -188,6 +188,14 @@ _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: 
   # an alias key that names a plain or a quoted <<
   _scan_case merge 'cluster.lok8s.yaml=x: &k <<\nspec:\n  provider:\n    config:\n      *k : {cluster_name: prod}\n'
   _scan_case merge "cluster.lok8s.yaml=x: &k '<<'\nspec:\n  provider:\n    config:\n      *k : {cluster_name: prod}\n"
+  # an alias key, whatever it names: yq matches it by its own name, the Go
+  # twin by the text that it names. yq skips the earlier key m of the first
+  # case, so it cannot see the "<<" that the alias names.
+  _scan_case merge 'hetzner.json=m: &m "<<"\n*m : {cluster_name: prod}\n'
+  _scan_case merge 'hetzner.json=k: &m other\n*m : x\ncluster_name: prod\n'
+  _scan_case merge 'hetzner.json=x: &cluster_name other\n*cluster_name : prod\n'
+  _scan_case merge 'cluster.lok8s.yaml=x: &spec other\n*spec : {provider: {config: {cluster_name: prod}}}\n'
+  _scan_case merge "cluster.lok8s.yaml=${_SPEC}    config:\n      x: &cluster_name other\n      *cluster_name : prod\n"
   # in a mapping with its own tag
   _scan_case merge "cluster.lok8s.yaml=${_SPEC}    config: !cfg {<<: {cluster_name: prod}}\n"
   # a quoted << key (the rule of recover::_config_name)
@@ -198,9 +206,11 @@ _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: 
   _scan_case merge 'hetzner.json=base: &b {token: x}\n<<: *b\ncluster_name: other\n'
 }
 
-@test "cluster_name scan: a merge key off the path, an alias and an anchor read as before" {
+@test "cluster_name scan: a merge key or an alias key off the path, an alias value and an anchor read as before" {
   # a merge key in the metadata: the provider scan reads on
   _scan_case "" 'cluster.lok8s.yaml=base: &b {name: prod}\nmetadata:\n  <<: *b\nspec:\n  provider:\n    config: {cluster_name: other}\n'
+  # an alias key off the path
+  _scan_case o.cloud 'hetzner.json=x: &k a\nserver: {*k : 1}\ncluster_name: prod\n'
   _scan_case o.cloud 'hetzner.json=base: &b {type: cx22}\nserver: {<<: *b}\ncluster_name: prod\n' \
     'cluster.lok8s.yaml=base: &b {domain: o.cloud}\nspec:\n  cluster: {<<: *b}\n  provider:\n    name: hetzner\n    configRef: hetzner.json\n'
   _scan_case o.cloud "cluster.lok8s.yaml=base: &b {cluster_name: &n prod}\nalso: *n\n${_SPEC}    config: *b\n"
@@ -340,7 +350,7 @@ _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: 
   local force=1 confirm_cluster=prod-a
   run provision::dispatch_destroy test.prod < /dev/null
   [ "${status}" -eq 3 ]
-  assert_output --partial "[error] a domain has a merge key (<<) on the path to the cluster_name of its provider config: merge.prod. The provider can take the cluster_name from the merged mapping, so lo destroy cannot compare it with the cluster_name 'prod-a' of 'test.prod'. Nothing was deleted. Write cluster_name as a literal key, without a merge key, in the provider config of that domain, then run lo destroy again."
+  assert_output --partial "[error] a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.prod. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name 'prod-a' of 'test.prod'. Nothing was deleted. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo destroy again."
   refute_output --partial "is also the cluster_name of"
   _nothing_ran
 }

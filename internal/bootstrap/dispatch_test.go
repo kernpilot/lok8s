@@ -207,17 +207,17 @@ func TestDispatchRefusesASecondDocument(t *testing.T) {
 // name, an empty name and the name null stop `lo bootstrap` before the driver
 // lookup, the driver export and the apply: the kubeconfig would be
 // .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs with no
-// name. A merge key in the top mapping or in metadata gives no name too,
-// and the line names the merge key. A spec that does not parse stops it
-// with the line of the bash read that fails. Bash twins: "bootstrap::dispatch
-// refuses a spec with no metadata.name" and "bootstrap::dispatch names a
-// merge key on the path of the name".
+// name. A merge key or an alias key (domain.IsMergeKey) in the top mapping
+// or in metadata gives no name too, and the line names that key. A spec that
+// does not parse stops it with the line of the bash read that fails. Bash
+// twins: "bootstrap::dispatch refuses a spec with no metadata.name" and
+// "bootstrap::dispatch names a merge key on the path of the name".
 func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 	const tail = "spec:\n  bootstrap:\n    - testcni\n"
 	for _, tc := range []struct {
 		name, src string
 		parses    bool
-		merge     string // the place of the merge key in the line, "" = no name
+		merge     string // the place of the merge key or the alias key in the line, "" = no name
 	}{
 		{"no metadata", "kind: Lo\n" + tail, true, ""},
 		{"a null name", "kind: Lo\nmetadata:\n  name: ~\n" + tail, true, ""},
@@ -232,7 +232,11 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 		{"a merge key in the top mapping", "b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n" + tail, true, "at the top of the file"},
 		{"a merge key in the top mapping and a name", "b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n" + tail, true, "at the top of the file"},
 		{"a merge key in the top mapping and in metadata", "b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n" + tail, true, "at the top of the file"},
-		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true, ""},
+		// An alias key counts whatever it names: yq matches it by its own
+		// name, yaml.v3 by the text that it names.
+		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true, "in metadata"},
+		{"an alias key with the name name", "x: &name other\nkind: Lo\nmetadata: {*name : e2e-test}\n" + tail, true, "in metadata"},
+		{"an alias key with the name metadata", "x: &metadata {name: other}\nkind: Lo\n*metadata : {name: e2e-test}\n" + tail, true, "at the top of the file"},
 		{"a list as the document", "- kind: Lo\n", true, ""},
 		{"a spec that does not parse", "kind: Lo\nmetadata: [\n", false, ""},
 	} {
@@ -259,7 +263,7 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 			}
 			want := "[error] bootstrap: cluster spec has no metadata.name (" + spec + ")\n"
 			if tc.merge != "" {
-				want = "[error] bootstrap: cluster spec has a merge key (<<) " + tc.merge + ", so lo does not read metadata.name (" + spec + "). Remove the merge key.\n"
+				want = "[error] bootstrap: cluster spec has a merge key (<<) or an alias key " + tc.merge + ", so lo does not read metadata.name (" + spec + "). Remove the merge key or the alias key.\n"
 			}
 			if !tc.parses {
 				want = "[error] bootstrap: failed to read " + spec + "\n"
@@ -273,11 +277,12 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 
 // specMetadataName reads the name as the name read of bootstrap::dispatch
 // does with yq: an alias as metadata or as the name counts with the node
-// that it names, a key matches by its own text (an alias as a key by its own
-// name), and of two keys with the same text the last one counts. Each answer
-// here is the output of the pinned yq for the same file. Bash twin (the
-// alias as the name): "bootstrap::dispatch reads an alias as the name as the
-// node that it names".
+// that it names, a key matches by its own text, an alias key in the top
+// mapping or in metadata gives no name (domain.IsMergeKey), and of two keys
+// with the same text the last one counts. Each answer here is the output of
+// the pinned yq for the same file. Bash twin (the alias as the name):
+// "bootstrap::dispatch reads an alias as the name as the node that it
+// names".
 func TestSpecMetadataName(t *testing.T) {
 	for _, tc := range []struct{ name, src, want string }{
 		{"a name", "kind: Lo\nmetadata:\n  name: e2e-test\n", "e2e-test"},
@@ -287,9 +292,11 @@ func TestSpecMetadataName(t *testing.T) {
 		{"an alias as metadata", "x: &m {name: e2e-test}\nkind: Lo\nmetadata: *m\n", "e2e-test"},
 		{"two name keys", "kind: Lo\nmetadata:\n  name: other\n  name: e2e-test\n", "e2e-test"},
 		{"two metadata keys", "kind: Lo\nmetadata: {name: other}\nmetadata: {name: e2e-test}\n", "e2e-test"},
-		{"an alias key with the name name", "x: &name other\nkind: Lo\nmetadata: {*name : e2e-test}\n", "e2e-test"},
-		{"an alias key with the name metadata", "x: &metadata {name: other}\nkind: Lo\n*metadata : {name: e2e-test}\n", "e2e-test"},
+		{"an alias key with the name name", "x: &name other\nkind: Lo\nmetadata: {*name : e2e-test}\n", ""},
+		{"an alias key with the name metadata", "x: &metadata {name: other}\nkind: Lo\n*metadata : {name: e2e-test}\n", ""},
 		{"an alias key that names the key name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n", ""},
+		{"an alias key next to the name", "x: &k other\nkind: Lo\nmetadata: {*k : a, name: e2e-test}\n", ""},
+		{"an alias key below metadata", "kind: Lo\nmetadata:\n  name: e2e-test\n  labels: {a: &k b, *k : c}\n", "e2e-test"},
 		{"no metadata", "kind: Lo\n", ""},
 		{"a null name", "kind: Lo\nmetadata:\n  name: ~\n", ""},
 		{"a null name with a tag", "kind: Lo\nmetadata:\n  name: !!null \"\"\n", ""},

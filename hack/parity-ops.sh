@@ -345,9 +345,18 @@ check "  yes  " recover mock.cloud --skip-rebuild --dry-run   # dry-run never pr
 # merge key before the names are compared.
 printf 'base: &b {cluster_name: mergy}\n<<: *b\n' > "${PROJ}/clusters/merge.cloud/provider.yaml"
 check - recover --force merge.cloud
-refused_with merge.cloud "[error] recover: the provider config of 'merge.cloud' has a merge key (<<) at the top."
+refused_with merge.cloud "[error] recover: the provider config of 'merge.cloud' has a merge key (<<) or an alias key at the top."
 check - recover --force twin-a.cloud
-refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) on the path to the cluster_name of its provider config: merge.cloud. The provider can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
+refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
+# An alias key at the top: yq matches *m by its own name, so it skips the
+# key m before it and cannot see the "<<" that the alias names. Both
+# implementations refuse each alias key, in the config of the domain and in
+# the scan of the other domains.
+printf 'm: &m "<<"\n*m : {cluster_name: twiny}\n' > "${PROJ}/clusters/merge.cloud/provider.yaml"
+check - recover --force merge.cloud
+refused_with merge.cloud "[error] recover: the provider config of 'merge.cloud' has a merge key (<<) or an alias key at the top."
+check - recover --force twin-a.cloud
+refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
 # ── lo recover: the check of the bootstrap before the rebuild ───────────────
 # SUBR: a project in a real git checkout, with the mock provider and one
 # spec.bootstrap entry (./targets/app). Its submodule vendor/lib (a local

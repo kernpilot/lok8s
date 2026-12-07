@@ -172,6 +172,7 @@ func TestRunReportsAMalformedKind(t *testing.T) {
 		{"a text that is not a bare name", "kind: Lo-x\n"},
 		{"a list", "kind: [Lo]\n"},
 		{"a merge key at the top", "base: &b {x: 1}\n<<: *b\nkind: Lo\n"},
+		{"an alias key at the top", "base: &b x\n*b : 1\nkind: Lo\n"},
 		{"a custom tag", "kind: !x Lo\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -182,7 +183,7 @@ func TestRunReportsAMalformedKind(t *testing.T) {
 			if err := l.Run("a.dev"); err == nil {
 				t.Fatalf("lint passed a malformed kind; stdout:\n%s", out.String())
 			}
-			want := "[error]   the kind of " + spec + " is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again.\n"
+			want := "[error]   the kind of " + spec + " is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the top mapping has a merge key (<<) or a key that is an alias (*name), remove it. Then run lo lint again.\n"
 			if got := errOut.String(); !strings.Contains(got, want) || strings.Count(got, "is not a bare driver name") != 1 {
 				t.Errorf("stderr:\n%s\nwant the line once:\n%s", got, want)
 			}

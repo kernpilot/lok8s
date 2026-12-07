@@ -174,18 +174,20 @@ provision::confirm_infra() {
 # spec.provider.configRef, or an inline spec.provider.config. One per line,
 # sorted (Go twin: domain.ProviderClusterNameUsers).
 #
-# A merge key (<<) on the path to a name stops the scan: it prints the
-# domains that have one, one per line, sorted, and returns 2 (Go twin:
-# domain.MergeKeyError). The name that a merge key brings in is not one
-# value: yq gives the merged value over the own key, and from a merge list
-# the last mapping on a path read (.cluster_name) but the first one on the
-# JSON read of the provider (template::descriptor_json);
+# A merge key (<<) or an alias key on the path to a name stops the scan: it
+# prints the domains that have one, one per line, sorted, and returns 2 (Go
+# twin: domain.MergeKeyError). The name that a merge key brings in is not
+# one value: yq gives the merged value over the own key, and from a merge
+# list the last mapping on a path read (.cluster_name) but the first one on
+# the JSON read of the provider (template::descriptor_json);
 # --yaml-fix-merge-anchor-to-spec changes both, and yq says that this will
-# become its default. The Go twin does not merge at all. The path is the top
-# of each file, and the top, spec, spec.provider and spec.provider.config of
-# the spec; the rule is DOMAIN_YQ_IS_MERGE (utils/domain.sh), the one of
-# recover::_config_name and domain::spec_driver too. Only the first
-# document counts, as in the Go twin, for the merge keys and the names.
+# become its default. The Go twin does not merge at all. yq and the Go twin
+# read an alias key in different ways, so it counts as a merge key. The
+# path is the top of each file, and the top, spec, spec.provider and
+# spec.provider.config of the spec; the rule is DOMAIN_YQ_IS_MERGE
+# (utils/domain.sh), the one of recover::_config_name, domain::spec_driver
+# and bootstrap::dispatch too. Only the first document counts, as in the Go
+# twin, for the merge keys and the names.
 #
 # A provider file goes to yq on stdin, so yq parses it as YAML (JSON is
 # YAML too) whatever its extension, as the provider and the Go twin read it:
@@ -213,7 +215,7 @@ provision::_cluster_name_users() {
     terms+="${terms:+, }(${p} | select(kind == \"map\") | keys[]), (${p} | select(kind == \"alias\") | ${DOMAIN_YQ_DEREF} | select(kind == \"map\") | keys[])"
   done
   local -r merge_spec="select(document_index == 0) | . as \$doc | [${terms}] | map(${DOMAIN_YQ_IS_MERGE}) | length"
-  local -r merge_file="select(document_index == 0) | . as \$doc | [select(kind == \"map\") | keys[]] | map(${DOMAIN_YQ_IS_MERGE}) | length"
+  local -r merge_file="select(document_index == 0) | [select(kind == \"map\") | keys[]] | map(${DOMAIN_YQ_IS_MERGE}) | length"
   for entry in "${PATH_CLUSTERS}"/*; do
     other="${entry##*/}"
     [[ "${other}" != "${self}" && "${other}" != .* ]] || continue
@@ -427,7 +429,7 @@ provision::_destroy_guard() {
   local users rc=0
   users="$(provision::_cluster_name_users "${domain}" "${name}")" || rc=$?
   if (( rc == 2 )); then
-    provision::_guard_error "a domain has a merge key (<<) on the path to the cluster_name of its provider config: ${users//$'\n'/, }. The provider can take the cluster_name from the merged mapping, so lo destroy cannot compare it with the cluster_name '${name}' of '${domain}'. Nothing was deleted. Write cluster_name as a literal key, without a merge key, in the provider config of that domain, then run lo destroy again."
+    provision::_guard_error "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: ${users//$'\n'/, }. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name '${name}' of '${domain}'. Nothing was deleted. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo destroy again."
     return 3
   fi
   if (( rc != 0 )); then

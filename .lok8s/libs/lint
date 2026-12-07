@@ -768,7 +768,7 @@ lint::all() {
     lint::clusterref "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
   else
     if (( kind_rc == 2 )) && [[ -f "${domain_dir}/cluster.lok8s.yaml" ]]; then
-      error "  the kind of ${spec_file} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again."
+      error "  the kind of ${spec_file} is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the top mapping has a merge key (<<) or a key that is an alias (*name), remove it. Then run lo lint again."
       errors=$(( errors + 1 ))
     fi
     lint::schema "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))

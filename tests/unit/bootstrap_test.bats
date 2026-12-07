@@ -2593,10 +2593,9 @@ YAML
 # an empty name and the name null stop `lo bootstrap` before the read of the
 # kind, the driver export and the apply: the kubeconfig would be
 # .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs with no
-# name. A name that is not a scalar, a null name, a top mapping or a metadata
-# that is not a mapping, and an alias as a key (yq's path matches it by its
-# own name) give no name. The read of the kind is stubbed to fail: a run
-# that reaches it prints another line. Go twin:
+# name. A name that is not a scalar, a null name, and a top mapping or a
+# metadata that is not a mapping give no name. The read of the kind is
+# stubbed to fail: a run that reaches it prints another line. Go twin:
 # TestDispatchRefusesASpecWithNoName (internal/bootstrap).
 @test "bootstrap::dispatch refuses a spec with no metadata.name" {
   _write_fake_driver_with_export
@@ -2606,7 +2605,7 @@ YAML
   for src in 'kind: Lo\n' 'kind: Lo\nmetadata:\n  name: ~\n' 'kind: Lo\nmetadata:\n  name: ""\n' \
     'kind: Lo\nmetadata:\n  name: "null"\n' 'kind: Lo\nmetadata:\n  name: {a: b}\n' \
     'kind: Lo\nmetadata:\n  name: [a]\n' 'x: &e ~\nkind: Lo\nmetadata:\n  name: *e\n' \
-    'kind: Lo\nmetadata: [x]\n' 'k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n'; do
+    'kind: Lo\nmetadata: [x]\n'; do
     printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
     _kind_read_stub fail
     run bootstrap::dispatch "test.lok8s.dev"
@@ -2621,10 +2620,12 @@ YAML
 }
 
 # A merge key in the top mapping or in metadata gives no name too (yq
-# follows a merge key, yaml.v3 does not), also next to a name. The line names
-# the merge key, not a missing name, and names the top when both mappings
-# have one. A spec with no merge key gets the line of a missing name ("refuses
-# a spec with no metadata.name" above). The read of the kind is stubbed to fail:
+# follows a merge key, yaml.v3 does not), also next to a name. So does an
+# alias key there, whatever it names (DOMAIN_YQ_IS_MERGE: yq matches it by
+# its own name, yaml.v3 by the text that it names). The line names that key,
+# not a missing name, and names the top when both mappings have one. A spec
+# with no such key gets the line of a missing name ("refuses a spec with no
+# metadata.name" above). The read of the kind is stubbed to fail:
 # a run that reaches it prints another line. A read of the merge key that
 # fails or ends early stops the run as a read of the name does. Go twin:
 # TestDispatchRefusesASpecWithNoName (internal/bootstrap).
@@ -2636,7 +2637,11 @@ YAML
     'in metadata|b: &b {x: 1}\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n' \
     'at the top of the file|b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n' \
     'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n' \
-    'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n'; do
+    'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n' \
+    'in metadata|k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n' \
+    'in metadata|x: &name other\nkind: Lo\nmetadata: {*name : e2e-test}\n' \
+    'in metadata|x: &k other\nkind: Lo\nmetadata: {*k : a, name: e2e-test}\n' \
+    'at the top of the file|x: &metadata {name: other}\nkind: Lo\n*metadata : {name: e2e-test}\n'; do
     at="${row%%|*}" src="${row#*|}"
     printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
     _kind_read_stub fail
@@ -2644,7 +2649,7 @@ YAML
     unset -f yq
     calls="$(_kind_stub_calls)"
     if [[ "${status}" != 1 || -n "${calls}" \
-          || "${output}" != "[error] bootstrap: cluster spec has a merge key (<<) ${at}, so lo does not read metadata.name (${CLUSTER_YAML}). Remove the merge key." ]]; then
+          || "${output}" != "[error] bootstrap: cluster spec has a merge key (<<) or an alias key ${at}, so lo does not read metadata.name (${CLUSTER_YAML}). Remove the merge key or the alias key." ]]; then
       fails+="${src}: rc ${status} (want 1), reads of the kind [${calls}], output: ${output}"$'\n'
     fi
   done

@@ -297,13 +297,14 @@ func TestWriteClusterSpecRefusesWhenTheClustersDirCannotBeRead(t *testing.T) {
 	}
 }
 
-// A domain with a merge key (<<) on the path to its cluster_name or its
-// metadata.name: the check cannot tell its names, so a new domain is
-// refused (fail closed) and nothing is written.
+// A domain with a merge key (<<) or an alias key on the path to its
+// cluster_name or its metadata.name: the check cannot tell its names, so a
+// new domain is refused (fail closed) and nothing is written.
 func TestWriteClusterSpecRefusesWhenAMergeKeyHidesAName(t *testing.T) {
 	for _, tc := range []struct{ name, file, content string }{
 		{"provider config", "hetzner.json", "base: &b {cluster_name: other}\n<<: *b\n"},
 		{"metadata", "cluster.lok8s.yaml", "base: &b {name: other}\nmetadata:\n  <<: *b\n"},
+		{"an alias key in the metadata", "cluster.lok8s.yaml", "x: &name other\nmetadata:\n  *name : green\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clusters := t.TempDir()
@@ -318,7 +319,7 @@ func TestWriteClusterSpecRefusesWhenAMergeKeyHidesAName(t *testing.T) {
 			if !errors.Is(err, ErrHandled) {
 				t.Fatalf("err = %v, want ErrHandled", err)
 			}
-			want := "the cluster name 'green' (the first label of green.cloud) cannot be compared with the other domains: a domain has a merge key (<<) on the path to the cluster_name of its provider config or to the metadata.name of its cluster.lok8s.yaml: merge.cloud. Nothing was written."
+			want := "the cluster name 'green' (the first label of green.cloud) cannot be compared with the other domains: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config or to the metadata.name of its cluster.lok8s.yaml: merge.cloud. Nothing was written."
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("stderr = %s, want %q", stderr.String(), want)
 			}

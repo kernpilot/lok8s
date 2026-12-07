@@ -154,7 +154,7 @@ func WriteClusterSpec(clusters, dom, driverName string, force bool, out, stderr 
 	name := ClusterName(dom)
 	users, err := domain.ClusterNameUsers(clusters, dom, name)
 	if merge := (*domain.MergeKeyError)(nil); errors.As(err, &merge) {
-		ui.ErrorTo(stderr, "the cluster name '%s' (the first label of %s) cannot be compared with the other domains: a domain has a merge key (<<) on the path to the cluster_name of its provider config or to the metadata.name of its cluster.lok8s.yaml: %s. Nothing was written. Write those keys as literal keys, without a merge key, in that domain, then run lo init cluster again.", name, dom, strings.Join(merge.Domains, ", "))
+		ui.ErrorTo(stderr, "the cluster name '%s' (the first label of %s) cannot be compared with the other domains: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config or to the metadata.name of its cluster.lok8s.yaml: %s. Nothing was written. Write those keys as literal keys, without a merge key or an alias key, in that domain, then run lo init cluster again.", name, dom, strings.Join(merge.Domains, ", "))
 		return ErrHandled
 	}
 	if err != nil {

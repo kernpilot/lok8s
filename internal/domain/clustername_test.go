@@ -226,10 +226,11 @@ func TestClusterNameUsersSkipALinkToNothing(t *testing.T) {
 	}
 }
 
-// A merge key (<<) on the path to a cluster_name stops the scan with the
-// domains that have one (the guards refuse): the name it brings in is not
-// one value (yq and yaml.v3 merge in different ways). A merge key that is
-// not on the path, an alias and an anchor read as before.
+// A merge key (<<) or an alias key on the path to a cluster_name stops the
+// scan with the domains that have one (the guards refuse): the name it
+// brings in is not one value (yq and yaml.v3 merge in different ways, and
+// read an alias key in different ways). A merge key or an alias key that is
+// not on the path, an alias value and an anchor read as before.
 func TestClusterNameUsersRefuseAMergeKeyOnThePath(t *testing.T) {
 	spec := func(provider string) string {
 		return "apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: m\nspec:\n  provider:\n    name: hetzner\n" + provider
@@ -313,6 +314,27 @@ func TestClusterNameUsersRefuseAMergeKeyOnThePath(t *testing.T) {
 		{"an alias key that names a quoted <<", map[string]string{
 			"cluster.lok8s.yaml": "x: &k '<<'\nspec:\n  provider:\n    config:\n      *k : {cluster_name: prod}\n",
 		}, "merge", "merge"},
+		// An alias key counts whatever it names: yq matches it by its own
+		// name, yaml.v3 by the text that it names. yq skips the earlier key
+		// m of the first row, so it cannot see the "<<" that the alias names.
+		{"an alias key that hides an earlier key of its name", map[string]string{
+			"hetzner.json": "m: &m \"<<\"\n*m : {cluster_name: prod}\n",
+		}, "merge", "merge"},
+		{"an alias key that names another text", map[string]string{
+			"hetzner.json": "k: &m other\n*m : x\ncluster_name: prod\n",
+		}, "merge", "merge"},
+		{"an alias key with the name cluster_name", map[string]string{
+			"hetzner.json": "x: &cluster_name other\n*cluster_name : prod\n",
+		}, "merge", "merge"},
+		{"an alias key with the name spec", map[string]string{
+			"cluster.lok8s.yaml": "x: &spec other\n*spec : {provider: {config: {cluster_name: prod}}}\n",
+		}, "merge", "merge"},
+		{"an alias key with the name cluster_name in the inline config", map[string]string{
+			"cluster.lok8s.yaml": spec("    config:\n      x: &cluster_name other\n      *cluster_name : prod\n"),
+		}, "merge", "merge"},
+		{"an alias key in the metadata: only the scan with metadata.name stops", map[string]string{
+			"cluster.lok8s.yaml": "x: &name other\nmetadata:\n  *name : prod\nspec:\n  provider:\n    config: {cluster_name: other}\n",
+		}, "", "merge"},
 		{"a merge key in a mapping with its own tag", map[string]string{
 			"cluster.lok8s.yaml": spec("    config: !cfg {<<: {cluster_name: prod}}\n"),
 		}, "merge", "merge"},
@@ -331,6 +353,9 @@ func TestClusterNameUsersRefuseAMergeKeyOnThePath(t *testing.T) {
 		{"a merge key that is not on the path", map[string]string{
 			"hetzner.json":       "base: &b {type: cx22}\nserver: {<<: *b}\ncluster_name: prod\n",
 			"cluster.lok8s.yaml": "base: &b {domain: o.cloud}\nspec:\n  cluster: {<<: *b}\n  provider:\n    name: hetzner\n    configRef: hetzner.json\n",
+		}, "o.cloud", "o.cloud"},
+		{"an alias key that is not on the path", map[string]string{
+			"hetzner.json": "x: &k a\nserver: {*k : 1}\ncluster_name: prod\n",
 		}, "o.cloud", "o.cloud"},
 		{"an alias as the config, an anchor on the name", map[string]string{
 			"cluster.lok8s.yaml": "base: &b {cluster_name: &n prod}\nalso: *n\nspec:\n  provider:\n    name: hetzner\n    config: *b\n",
@@ -404,7 +429,7 @@ func TestClusterNameUsersNameEveryMergeKey(t *testing.T) {
 	if !errors.As(err, &merge) || strings.Join(merge.Domains, ",") != "a.cloud,z.cloud" {
 		t.Fatalf("err = %v, want a *MergeKeyError for a.cloud, z.cloud", err)
 	}
-	if want := "the cluster config of: a.cloud, z.cloud has a merge key (<<) on the path to a cluster name"; err.Error() != want {
+	if want := "the cluster config of: a.cloud, z.cloud has a merge key (<<) or an alias key on the path to a cluster name"; err.Error() != want {
 		t.Errorf("Error() = %q, want %q", err.Error(), want)
 	}
 	// No name, no scan.

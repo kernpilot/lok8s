@@ -723,7 +723,7 @@ func TestRunClusterNameGuardRefusesAMergeKeyInAnotherDomain(t *testing.T) {
 	if err := h.r.Run(t.Context(), "test.dom", false, false); !errors.Is(err, ErrHandled) {
 		t.Fatalf("err = %v, want ErrHandled", err)
 	}
-	if want := "[error] recover: a domain has a merge key (<<) on the path to the cluster_name of its provider config: merge.dom. The provider can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key, in the provider config of that domain, then run lo recover again.\n"; !strings.Contains(h.errBuf.String(), want) {
+	if want := "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.dom. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo recover again.\n"; !strings.Contains(h.errBuf.String(), want) {
 		t.Errorf("missing %q in stderr:\n%s", want, h.errBuf.String())
 	}
 	if strings.Contains(h.errBuf.String(), "is also the cluster_name of") {
@@ -821,7 +821,7 @@ func TestRunClusterNameGuardPasses(t *testing.T) {
 // has the same texts).
 const (
 	msgConfig   = "[error] recover: the provider config of 'test.dom' is not one YAML or JSON document whose top is a mapping with a plain cluster_name (not an alias, a mapping or a list), so recover cannot compare its cluster_name with the other domains. Nothing was changed. Correct the provider config, then run lo recover again.\n"
-	msgMerge    = "[error] recover: the provider config of 'test.dom' has a merge key (<<) at the top. The rebuild can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write cluster_name as a literal key, without a merge key, then run lo recover again.\n"
+	msgMerge    = "[error] recover: the provider config of 'test.dom' has a merge key (<<) or an alias key at the top. The rebuild can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, then run lo recover again.\n"
 	msgQuote    = "[error] recover: the cluster_name of the provider config of 'test.dom' is not a text: YAML reads it as a number, as true or as another type. The rebuild writes it as JSON, which can change how it is written, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write the cluster_name in quotes, then run lo recover again.\n"
 	msgUnshown  = "[error] recover: the provider config of 'test.dom' names a cluster_name with a character that a message cannot show as it is (a control, separator, bidi or invisible character, a backslash, U+FFFD, or a byte that is not UTF-8). Nothing was changed. Correct the cluster_name in the provider config, then run lo recover again.\n"
 	msgExpand   = "[error] recover: could not expand the variables of the provider config of 'test.dom' as the rebuild does (the provider shell or envsubst failed). Nothing was changed. Check the provider config, that the provider loads and that envsubst runs, then run lo recover again.\n"
@@ -875,6 +875,9 @@ var configShapes = []struct{ name, config, want string }{
 	{"a key with the explicit tag !!merge", "x: 1\n!!merge base: {cluster_name: merged}\n", "merge"},
 	{"an alias key that names a plain <<", "x: &k <<\n*k : {cluster_name: merged}\ncluster_name: a\n", "merge"},
 	{"an alias key that names a quoted <<", "x: &k '<<'\n*k : {cluster_name: merged}\ncluster_name: a\n", "merge"},
+	{"an alias key that hides an earlier key of its name", "m: &m \"<<\"\n*m : {cluster_name: merged}\ncluster_name: a\n", "merge"},
+	{"an alias key that names another text", "x: &k other\n*k : 1\ncluster_name: a\n", "merge"},
+	{"an alias key with the name cluster_name", "x: &cluster_name other\n*cluster_name : a\n", "merge"},
 	{"int", "cluster_name: 0123\n", "quote"},
 	{"hex int", "cluster_name: 0x1F\n", "quote"},
 	{"float", "cluster_name: 1.5\n", "quote"},

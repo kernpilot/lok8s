@@ -220,9 +220,11 @@ bootstrap::dispatch() {
   #
   # The read gives a line only for a scalar name that is not a null, under a
   # mapping metadata in the top mapping, when neither mapping has a merge key
-  # (DOMAIN_YQ_IS_MERGE: yq follows a merge key, yaml.v3 does not). An alias
-  # as metadata or as the name counts with the node that it names
-  # (DOMAIN_YQ_DEREF), as yaml.v3 reads it. So a list, a mapping or a null as
+  # or an alias key (DOMAIN_YQ_IS_MERGE: yq follows a merge key, yaml.v3 does
+  # not, and yq matches an alias key by its own name, yaml.v3 by the text
+  # that it names). An alias as metadata or as the name counts with the node
+  # that it names (DOMAIN_YQ_DEREF), as yaml.v3 reads it. So a list, a
+  # mapping or a null as
   # the name gives no name, the same as in the Go twin (specMetadataName). No
   # name, an empty name and the name null stop the run: the kubeconfig would
   # be .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs
@@ -240,9 +242,9 @@ bootstrap::dispatch() {
     return 1
   fi
   if [[ -z "${cluster_name}" || "${cluster_name}" == "null" ]]; then
-    # A merge key in the top mapping or in metadata gives no name too. The
-    # line then names the merge key, not a missing name: the spec can hold
-    # a name. This read runs only after a read that gave no name, and a
+    # A merge key or an alias key in the top mapping or in metadata gives no
+    # name too. The line then names that key, not a missing name: the spec
+    # can hold a name. This read runs only after a read that gave no name, and a
     # read that fails or ends early stops the run as above. The Go twin is
     # nameMergeKey. A string in a yq program gives its text also when the
     # step before it gives nothing. So each place collects its mapping
@@ -257,7 +259,7 @@ bootstrap::dispatch() {
       return 1
     fi
     if [[ -n "${merge_at}" ]]; then
-      error "bootstrap: cluster spec has a merge key (<<) ${merge_at}, so lo does not read metadata.name (${cluster_yaml}). Remove the merge key."
+      error "bootstrap: cluster spec has a merge key (<<) or an alias key ${merge_at}, so lo does not read metadata.name (${cluster_yaml}). Remove the merge key or the alias key."
       return 1
     fi
     error "bootstrap: cluster spec has no metadata.name (${cluster_yaml})"
