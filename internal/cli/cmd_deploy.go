@@ -68,11 +68,12 @@ artifact, the lo version and the secret store. When lo build made the
 artifact in a git checkout (for example before a copy of the checkout
 without its .git), lo deploy cannot compare the sources, so it refuses the
 artifact: deploy from the checkout that built it, or run lo build again.
-When lo build also ran in no git checkout, lo deploy prints one line in
-place of the compare of the sources, and applies the artifact. An artifact
-without a stamp is always refused:
+When lo build also ran in no git checkout, lo deploy prints this line in
+place of the compare of the sources, and applies the artifact:
 
-    [warn] lo deploy: <domain> is not in a git checkout, so lo cannot tell which source built <artifact>.`
+    [warn] lo deploy: <domain> is not in a git checkout, so lo cannot tell which source built <artifact>.
+
+An artifact without a stamp is always refused.`
 
 func newDeployCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	var (

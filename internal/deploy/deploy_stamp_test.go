@@ -1,7 +1,7 @@
 package deploy
 
 // deploy_stamp_test.go: with RequireStamp, Apply and ApplyFiltered check
-// the build stamp of the artifact before kubectl runs (B747). The rows of
+// the build stamp of the artifact before kubectl runs. The rows of
 // the check itself are in internal/build/stamp_test.go.
 
 import (

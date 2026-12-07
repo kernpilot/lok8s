@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # stamp_test.bats: unit tests for .lok8s/utils/stamp.sh, the build stamp of
-# lo build and its check in lo deploy (B747). The Go twins:
+# lo build and its check in lo deploy. The Go twins:
 # internal/build/stamp_test.go (the tables and the rows of the check are
 # the ones of the Go test), internal/deploy/deploy_stamp_test.go and
 # internal/cli/cmd_deploy_stamp_test.go. hack/parity-stamp.sh runs the two
@@ -431,6 +431,20 @@ ROWS
   run check
   assert_failure
   assert_output "$(refused_git_build "${H40:0:12}")"
+}
+
+# The other half of the test of a build in no checkout: the source line
+# ". none none" with a project folder that is not "none" is the stamp of
+# a git build (the row "a project folder with the source line of no
+# checkout" of TestStampGitBuild).
+@test "stamp::check refuses the source line of no checkout with another project folder, in no checkout" {
+  in_no_checkout
+  run build
+  assert_success
+  edit_stamp $'\nproject none\n' $'\nproject .\n'
+  run check
+  assert_failure
+  assert_output "$(refused_git_build none)"
 }
 
 # bats test_tags=real-git

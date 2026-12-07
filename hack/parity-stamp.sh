@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# parity-stamp.sh: differential test of the build stamp (B747) between the
+# parity-stamp.sh: differential test of the build stamp between the
 # Go `lo` and the frozen bash tree. `lo build` writes
 # clusters/<domain>/artifacts.yaml.stamp; `lo deploy` compares it with the
 # artifact, the lo version, the secret store and the checkout before it

@@ -1,7 +1,7 @@
 package build
 
-// stamp_test.go: the build stamp of lo build and its check in lo deploy
-// (B747). Bash twin: tests/unit/stamp_test.bats; hack/parity-stamp.sh runs
+// stamp_test.go: the build stamp of lo build and its check in lo deploy.
+// Bash twin: tests/unit/stamp_test.bats; hack/parity-stamp.sh runs
 // both implementations against each other.
 
 import (
@@ -1174,6 +1174,7 @@ func TestStampGitBuild(t *testing.T) {
 		{"the top of a checkout", ".", submodules.Source{Path: ".", Head: commit, Changes: "clean"}, true},
 		{"a folder named none of a checkout", "none", submodules.Source{Path: "..", Head: commit, Changes: "clean"}, true},
 		{"a checkout with no commit", ".", submodules.Source{Path: ".", Head: "none", Changes: "sha256:" + strings.Repeat("b", 64)}, true},
+		{"a project folder with the source line of no checkout", ".", submodules.Source{Path: ".", Head: "none", Changes: "none"}, true},
 		{"project none with other changes", "none", submodules.Source{Path: ".", Head: "none", Changes: "clean"}, true},
 		{"project none at another path", "none", submodules.Source{Path: "..", Head: "none", Changes: "none"}, true},
 	} {

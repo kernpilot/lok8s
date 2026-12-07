@@ -1,7 +1,7 @@
 package cli
 
 // cmd_deploy_stamp_test.go: `lo deploy` checks the build stamp of the
-// artifact (B747). Bash twin: "main::deploy refuses an artifact without a
+// artifact. Bash twin: "main::deploy refuses an artifact without a
 // build stamp" in tests/unit/stamp_test.bats. The rows of the check itself
 // are in internal/build/stamp_test.go.
 
