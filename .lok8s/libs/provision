@@ -660,6 +660,10 @@ provision::_cred_warning() {
 # The document layout comes first (domain::spec_check): a spec file with more
 # than one YAML document reads as two different specs in the two
 # implementations, so it stops here, before the driver is chosen.
+#
+# Returns 0 with the kind, 3 for a read of the kind that failed or ended early
+# (domain::spec_driver rc 3: the kind in the file can be right, so a caller
+# that gives advice does not say to change it), and 1 for all other errors.
 provision::read_kind() {
   local kind rc=0
   domain::spec_check "${1}" || return 1
@@ -667,7 +671,7 @@ provision::read_kind() {
   case "${rc}" in
     0) echo "${kind}" ;;
     2) error "invalid cluster kind in ${1} (not a bare driver name)"; return 1 ;;
-    3) error "failed to read the kind of ${1}"; return 1 ;;
+    3) error "failed to read the kind of ${1}"; return 3 ;;
     *) error "cluster spec has no .kind: ${1}"; return 1 ;;
   esac
 }

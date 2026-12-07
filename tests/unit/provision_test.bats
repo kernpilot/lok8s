@@ -656,6 +656,7 @@ CASES
 
 # A read of the kind that fails or ends early (domain::spec_driver rc 3) is
 # its own error, not "no .kind": the spec has a kind that lo did not read.
+# rc 3, so that lo down can give the right advice.
 @test "provision::read_kind names a read of the kind that fails or ends early" {
   command -v yq &>/dev/null || skip "yq not available"
   source "${_PROJECT_ROOT}/.lok8s/libs/provision"
@@ -667,7 +668,7 @@ CASES
     _kind_read_stub "${mode}"
     run provision::read_kind "${spec}"
     unset -f yq
-    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    [[ "${status}" == 3 ]] || { echo "${mode}: rc ${status}, want 3; output: ${output}"; return 1; }
     assert_output "[error] failed to read the kind of ${spec}"
     [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
   done

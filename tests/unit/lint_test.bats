@@ -1204,18 +1204,46 @@ _kind_read_fails_case() {
   _kind_read_fails_case spec.bootstrap lint::bootstrap "${d}" "${d}/cluster.lok8s.yaml"
 }
 
-@test "lint::all counts a read of the kind that fails as one error per rule and prints no OK" {
-  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" prefix
-  prefix="failed to read the kind of ${spec}, so lo lint does not check"
-  _kind_read_stub fail
+# In lint::all, one read of the kind that fails or ends early is one error:
+# lint::all reads the kind once, and does not run the field check of kind and
+# the three rules. lint::schema does not report the field kind as missing.
+@test "lint::all counts a read of the kind that fails as one error and prints no OK" {
+  local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" mode want
+  local line="[error]   failed to read the kind of ${spec}, so lo lint does not check kind, spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run lint::all "test-domain"
+    unset -f yq
+    assert_failure
+    assert_line "${line}"
+    [[ "$(grep -c 'failed to read the kind' <<<"${output}")" == 1 ]] || { echo "${mode}: more than one line for the read"; return 1; }
+    refute_output --partial "Missing required field: kind"
+    assert_output --partial "[error] 1 validation error(s)"
+    refute_output --partial "  OK"
+    assert_equal "$(_kind_stub_calls)" "${want}"
+  done
+}
+
+# A yq that fails each read of the kind (the read of domain::spec_driver and
+# the read of the field kind in lint::schema): one error, and no line that
+# says that the field kind is missing.
+@test "lint::all does not report the field kind as missing when the reads of the kind fail" {
+  yq() {
+    local _a
+    for _a in "$@"; do
+      if [[ "${_a}" == *"${KIND_READ_TEXT}"* || "${_a}" == '.kind // ""' ]]; then
+        return 1
+      fi
+    done
+    command yq "$@"
+  }
   run lint::all "test-domain"
   unset -f yq
   assert_failure
-  assert_output --partial "${prefix} spec.kubernetes.version"
-  assert_output --partial "${prefix} spec.network.dnsSearch"
-  assert_output --partial "${prefix} spec.bootstrap"
-  assert_output --partial "[error] 3 validation error(s)"
-  refute_output --partial "  OK"
+  refute_output --partial "Missing required field: kind"
+  assert_output --partial "[error] 1 validation error(s)"
 }
 
 # --- lint tests: the kubectl range of system-upgrade-controller (real yq) ---

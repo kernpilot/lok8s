@@ -364,17 +364,21 @@ lint::drift() {
 
 # -- Schema validation -------------------------------------------------------
 # Validates required fields: kind, apiVersion, metadata.name, spec.kind (cluster)
-# Usage: lint::schema <domain_dir> <spec_file>
+# With kind-unread, the field kind is not checked: lint::all read the kind,
+# the read failed, and lint::all reports that once. The field can be there.
+# Usage: lint::schema <domain_dir> <spec_file> [kind-unread]
 # Returns: number of errors found
 lint::schema() {
-  local domain_dir="${1}" spec_file="${2}"
+  local domain_dir="${1}" spec_file="${2}" kind_unread="${3-}"
   local errs=0
 
   local spec_kind
-  spec_kind=$(yq -r '.kind // ""' "${spec_file}")
-  if [[ -z "${spec_kind}" ]]; then
-    error "  Missing required field: kind"
-    errs=$(( errs + 1 ))
+  if [[ "${kind_unread}" != kind-unread ]]; then
+    spec_kind=$(yq -r '.kind // ""' "${spec_file}")
+    if [[ -z "${spec_kind}" ]]; then
+      error "  Missing required field: kind"
+      errs=$(( errs + 1 ))
+    fi
   fi
 
   local api_version
@@ -743,11 +747,26 @@ lint::all() {
     return 1
   fi
 
-  lint::schema "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
-  lint::kubernetes_version "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
-  lint::dns_search "${spec_file}"; errors=$(( errors + $? ))
-  lint::clusterref "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
-  lint::bootstrap "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
+  # The kind decides the field check of kind in lint::schema and three rules.
+  # A read of the kind that fails or ends early (domain::spec_driver rc 3) is
+  # one error here, not one error in each rule, and lint::schema does not
+  # report the field kind as missing: the field can be there. The other
+  # checks run. A rule that runs alone reports such a read itself. Bash only:
+  # the Go twin reads the spec in memory.
+  local kind_rc=0
+  domain::spec_driver "${spec_file}" >/dev/null 2>&1 || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    error "  failed to read the kind of ${spec_file}, so lo lint does not check kind, spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap"
+    errors=$(( errors + 1 ))
+    lint::schema "${domain_dir}" "${spec_file}" kind-unread; errors=$(( errors + $? ))
+    lint::clusterref "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
+  else
+    lint::schema "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
+    lint::kubernetes_version "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
+    lint::dns_search "${spec_file}"; errors=$(( errors + $? ))
+    lint::clusterref "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
+    lint::bootstrap "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
+  fi
   lint::kustomization "${domain_dir}"; errors=$(( errors + $? ))
   # Advisory by design, and deliberately not added to `errors`: labels reports a
   # missing convention label, and secrets is documented warnings-only at its own

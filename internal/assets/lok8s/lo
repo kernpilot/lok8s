@@ -366,13 +366,21 @@ main::down() {
       printf '  \033[2m  remove the lines that the error names, then run lo down again\033[0m\n'
       return 1
     }
-    kind=$(provision::read_kind "${spec}") || {
+    local read_rc=0
+    kind=$(provision::read_kind "${spec}") || read_rc=$?
+    if (( read_rc )); then
       # provision::read_kind has already said WHICH way it is wrong (absent vs
-      # malformed) one frame up. This frame says what to do about it.
+      # malformed) one frame up. This frame says what to do about it. After a
+      # read of the kind that failed or ended early (rc 3), the kind in the
+      # file can be right, so the advice is about yq, not about .kind.
       printf '  \033[31m✗ cannot read the driver from %s — refusing to tear down\033[0m\n' "${spec}"
-      printf '  \033[2m  set .kind to a bare driver name (a directory under .lok8s/drivers), then run lo down again\033[0m\n'
+      if (( read_rc == 3 )); then
+        printf '  \033[2m  make sure that yq runs, then run lo down again\033[0m\n'
+      else
+        printf '  \033[2m  set .kind to a bare driver name (a directory under .lok8s/drivers), then run lo down again\033[0m\n'
+      fi
       return 1
-    }
+    fi
   fi
   if [[ -n "${kind}" && "${kind}" != "lo" ]]; then
     printf '  \033[2m• destroying %s cluster via its driver (deprovisions infrastructure)\033[0m\n' "${kind}"
