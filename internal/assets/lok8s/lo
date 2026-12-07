@@ -455,8 +455,15 @@ main::clean() {
   done
   # Registries are a Lo-driver artifact — nothing to clean for cloud/deploy
   # domains, and the driver gate in _registry_init would (rightly) refuse.
-  if [[ "$(domain::driver "${domain}" 2>/dev/null || true)" == "lo" ]]; then
+  # When the read of the kind fails or ends early (domain::driver rc 3), the
+  # driver is not known: the warning names the spec file, not "not a Lo
+  # cluster". The Go twin reads the spec in memory and has no such read.
+  local drv drv_rc=0
+  drv=$(domain::driver "${domain}" 2>/dev/null) || drv_rc=$?
+  if (( drv_rc == 0 )) && [[ "${drv}" == "lo" ]]; then
     registry::clean
+  elif (( drv_rc == 3 )); then
+    warn "skipping registry cleanup: failed to read the kind of ${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}/${domain}/cluster.lok8s.yaml (leftover registries: docker rm -f \$(docker ps -aq --filter name=-registry-))"
   else
     # Visible, not debug: on a migrated/deleted domain this leaves any
     # lok8s-registry-* containers behind — say so instead of hiding it.
