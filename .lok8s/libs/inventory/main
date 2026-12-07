@@ -79,11 +79,21 @@ inventory::build_json() {
   domain::spec_check "${cluster_yaml}" || return 1
   # A spec that does not parse has no kind for domain::spec_driver, so the
   # fallback "lo" would go into the CR. lo refuses such a spec before the
-  # kind read (Go twin: domain.ParseSpec).
-  domain::spec_parses "${cluster_yaml}" || {
+  # kind read (Go twin: domain.ParseSpec). Only rc 1 of the parse check means
+  # that yq cannot read or parse the file. Any other code (127: no yq, 126,
+  # 128 and up: yq did not run to its end) says nothing about the file, so it
+  # is a failed check with its own message. The Go twin parses in memory and
+  # has no such check.
+  local parse_rc=0
+  domain::spec_parses "${cluster_yaml}" || parse_rc=$?
+  if [[ "${parse_rc}" == 1 ]]; then
     error "inventory: cluster spec holds YAML that lo cannot read: ${cluster_yaml}"
     return 1
-  }
+  fi
+  if [[ "${parse_rc}" != 0 ]]; then
+    error "inventory: failed to run the parse check of ${cluster_yaml}: yq exited with code ${parse_rc}. Make sure that yq runs."
+    return 1
+  fi
   local kind_rc=0
   kind=$(domain::spec_driver "${cluster_yaml}" lo) || kind_rc=$?
   if (( kind_rc == 3 )); then

@@ -348,6 +348,25 @@ YAML
   assert_output "[error] inventory: cluster spec holds YAML that lo cannot read: ${PATH_CLUSTERS}/noparse/cluster.lok8s.yaml"
 }
 
+@test "build_json stops with its own message on a parse check that fails with another code than 1" {
+  # Only rc 1 of the parse check (domain::spec_parses) means that the spec
+  # does not parse. Any other code (127: no yq, 137: killed) says nothing
+  # about the file: build_json names the failed check and stops before the
+  # read of the kind. bash only: the Go twin parses in memory.
+  # _kind_read_stub is in tests/test_helper.bash.
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  printf 'kind: KubeOne\nmetadata: { name: pc }\nspec:\n  bootstrap: []\n' | _spec pc
+  local spec="${PATH_CLUSTERS}/pc/cluster.lok8s.yaml" rc
+  for rc in 2 126 127 137; do
+    _kind_read_stub cut "parse-rc-${rc}"
+    run inventory::build_json pc "${spec}"
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "parse check rc ${rc}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] inventory: failed to run the parse check of ${spec}: yq exited with code ${rc}. Make sure that yq runs."
+    [[ "$(_kind_stub_calls)" == parse ]] || { echo "parse check rc ${rc}: the stub answered '$(_kind_stub_calls)', want 'parse'"; return 1; }
+  done
+}
+
 @test "build_json refuses a spec.bootstrap that lo cannot read" {
   # The spec parses, but JSON cannot hold the .nan of the entry, so
   # bootstrap::_resolve_entries fails. On main its status was lost in the

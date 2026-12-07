@@ -262,10 +262,13 @@ domain::spec_driver() {
 #
 # Returns 0 when yq parses every document of the file, and yq's code
 # otherwise: 1 for a file that yq cannot read or parse, another code when yq
-# itself fails (127: no yq). Prints nothing (Go twin: domain.ParseSpec).
-# domain::spec_driver gives no kind for a file that does not parse (rc 1, or
-# the fallback), so a caller that must not act on the fallback runs this
-# check first.
+# itself fails (127: no yq; 126, or 128 and up: yq did not run to its end).
+# Only rc 1 means that the file does not parse: a caller reads any other
+# code as a failed check, never as a file that does not parse
+# (domain::spec_driver gives rc 3 for it). Prints nothing (Go twin:
+# domain.ParseSpec). domain::spec_driver gives no kind for a file that does
+# not parse (rc 1, or the fallback), so a caller that must not act on the
+# fallback runs this check first.
 domain::spec_parses() {
   yq ea 'true' "${1}" >/dev/null 2>&1
 }

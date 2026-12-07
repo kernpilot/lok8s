@@ -395,6 +395,22 @@ _driver_cases() {
     || { echo "a missing file: rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
 }
 
+# Only rc 1 means that the file does not parse. When yq itself fails, the
+# check answers the code of the shell (127: no yq, 126: a yq that cannot
+# run), never rc 1, and its callers read that code as a failed check.
+@test "domain::spec_parses answers the code of the shell, not rc 1, when there is no yq or yq cannot run" {
+  local nyq out rc=0
+  printf 'kind: KubeOne\n' > "${SPEC}"
+  nyq="$(_path_without_yq "${BATS_TEST_TMPDIR}/no-yq")"
+  out=$(PATH="${nyq}" domain::spec_parses "${SPEC}" 2>&1) || rc=$?
+  [[ "${rc}" == 127 && -z "${out}" ]] || { echo "no yq: rc ${rc}, output '${out}', want rc 127 and no output"; return 1; }
+  printf '#!/usr/bin/env bash\nexit 0\n' > "${nyq}/yq"
+  chmod 644 "${nyq}/yq"
+  rc=0
+  out=$(PATH="${nyq}" domain::spec_parses "${SPEC}" 2>&1) || rc=$?
+  [[ "${rc}" == 126 && -z "${out}" ]] || { echo "a yq that cannot run: rc ${rc}, output '${out}', want rc 126 and no output"; return 1; }
+}
+
 # ── domain::driver still answers for a whole domain ───────
 
 @test "domain::driver routes through the shared reader" {
