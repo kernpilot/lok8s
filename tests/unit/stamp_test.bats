@@ -436,12 +436,13 @@ ROWS
 # The other half of the test of a build in no checkout: the source line
 # ". none none" with a project folder that is not "none" is the stamp of
 # a git build (the row "a project folder with the source line of no
-# checkout" of TestStampGitBuild).
+# checkout" of TestStampGitBuild). The folder is "sub", not ".", so a
+# check that compares the folder with "." only does not pass the test.
 @test "stamp::check refuses the source line of no checkout with another project folder, in no checkout" {
   in_no_checkout
   run build
   assert_success
-  edit_stamp $'\nproject none\n' $'\nproject .\n'
+  edit_stamp $'\nproject none\nsource . none none\n' $'\nproject sub\nsource . none none\n'
   run check
   assert_failure
   assert_output "$(refused_git_build none)"

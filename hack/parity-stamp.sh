@@ -23,7 +23,8 @@
 #     store that a --no-secrets build did not read: both deploys go on;
 #   - a project in no git checkout (its .git moved away): both deploys
 #     refuse the stamp of a build in a git checkout (also the stamp of a
-#     project in a folder named none) and an artifact without a stamp, and
+#     project in a folder named none, and the source line of no checkout
+#     with the project folder ".") and an artifact without a stamp, and
 #     accept the stamp of a build in no checkout with one [warn] line;
 #   - the [warn] lines of lo build: git does not ignore the stamp, the stamp
 #     key or both (one line names each), the
@@ -417,6 +418,15 @@ else
   none_folder() { edit_stamp "s/^source \. none none\$/source .. $(printf 'c%.0s' {1..40}) clean/"; }
   deploy_case "lo deploy refuses the stamp of a folder named none of a checkout, in no checkout" bash none_folder none \
     "in a git checkout (at commit cccccccccccc), and the project is in no git checkout now"
+  # The other half: the source line of a build in no checkout with the
+  # project folder "." is the stamp of a git build, so both deploys refuse
+  # it through the whole check. The commit of that source line is "none".
+  dot_project() { edit_stamp 's/^project none$/project ./'; }
+  dot_want="in a git checkout (at commit none), and the project is in no git checkout now"
+  deploy_case "lo deploy refuses the source line of no checkout with the project folder ., in no checkout" go dot_project none \
+    "${dot_want}"
+  deploy_case "lo deploy -l refuses the source line of no checkout with the project folder ., in no checkout" bash dot_project none \
+    "${dot_want}" -l app=parity
   mend_no_git
 fi
 
