@@ -779,3 +779,26 @@ NOPE
     return 1
   }
 }
+
+# The end line of the read holds a nonce that od reads from /dev/urandom.
+# When od fails or prints no nonce of 32 hex digits, lo cannot tell a read
+# that ended early: rc 3, never the fallback, and yq does not run.
+@test "domain::spec_driver answers rc 3 when od fails or prints no nonce" {
+  local mode fb
+  printf 'kind: KubeOne\nmetadata:\n  name: t\n' > "${SPEC}"
+  for mode in fail short; do
+    for fb in "" lo; do
+      if [[ "${mode}" == fail ]]; then
+        od() { return 1; }
+      else
+        od() { echo " 0a 0b"; }
+      fi
+      _kind_read_stub fail
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      unset -f od yq
+      [[ "${status}" == 3 && -z "${output}" ]] \
+        || { echo "od ${mode} (fallback '${fb}'): rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+      [[ -z "$(_kind_stub_calls)" ]] || { echo "od ${mode}: yq ran: $(_kind_stub_calls)"; return 1; }
+    done
+  done
+}

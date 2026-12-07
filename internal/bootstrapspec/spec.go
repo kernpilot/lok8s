@@ -334,7 +334,10 @@ func (p *Parser) parseValues(e *Entry) bool {
 // it would render the addon with half its values. An element with a
 // control character is refused before the paths resolve, as in the
 // valueFiles of a chart (addons): the bash twin reads the list one line per
-// path. The files then merge through the caller's MergeValueFiles.
+// path. A known difference: the bash twin reads the entry with yq again,
+// which reads a raw U+0085 as a YAML line break and folds it to a space, so
+// bash reads another path where Go refuses the element. The files then merge
+// through the caller's MergeValueFiles.
 func (p *Parser) parseValueFiles(e *Entry) bool {
 	if !yqsem.HasKey(e.Value, "valueFiles") {
 		return true

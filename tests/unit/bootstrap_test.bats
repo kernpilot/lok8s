@@ -1700,6 +1700,22 @@ YAML
   [ "$(yq -r '.marker' <<<"${p_inline}")" = "absolute" ]
 }
 
+# The control class of a valueFiles element is of code points: the UTF-8 form
+# of the euro sign (e2 82 ac) and of an emoji (f0 9f 98 80) holds bytes in
+# 0x80 to 0x9f, and each is a plain path. A class of bytes would refuse them.
+# Go twin: TestHasControlChar (internal/fsutil).
+@test "_parse_entry: a valueFiles path with a euro sign or an emoji passes" {
+  local el p_name p_dir p_inline p_env p_wait p_deps
+  for el in $'price-\xe2\x82\xac.yaml' $'\xf0\x9f\x98\x80.yaml'; do
+    write_value_file "vf/${el}" <<<'marker: utf8'
+    p_inline=""
+    bootstrap::_parse_entry "test.lok8s.dev" \
+      "{\"testcni\":{\"valueFiles\":[\"./vf/${el}\"]}}" \
+      p_name p_dir p_inline p_env p_wait p_deps
+    [ "$(yq -r '.marker' <<<"${p_inline}")" = "utf8" ] || { echo "${el}: inline values: ${p_inline}"; return 1; }
+  done
+}
+
 @test "_parse_entry keeps the trailing newlines of a multi-line last value" {
   # The Go twin is TestParseEntryInlineValuesKeepTheTrailingNewlinesOfTheLastValue
   # in internal/bootstrap/parse_test.go. The inline values lose only the line

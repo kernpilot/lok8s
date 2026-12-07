@@ -579,6 +579,9 @@ bootstrap::_parse_entry() {
       # The read below gives one line for each path, so a line break in a
       # path would make two paths (its count check refuses that). lo refuses
       # each control character first and names it, as addons::render does.
+      # A known difference: yq reads a raw U+0085 in the entry as a YAML line
+      # break and folds it to a space before this check, so bash reads another
+      # path where the Go twin refuses the element.
       local _vf_ctl
       bootstrap::_entry_read _vf_ctl '[.valueFiles[] | select(test("[\x00-\x1f\x7f-\x9f]"))] | length' <<<"${_valjson}" \
         || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
