@@ -207,28 +207,33 @@ func TestDispatchRefusesASecondDocument(t *testing.T) {
 // name, an empty name and the name null stop `lo bootstrap` before the driver
 // lookup, the driver export and the apply: the kubeconfig would be
 // .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs with no
-// name. A spec that does not parse stops it with the line of the bash read
-// that fails. Bash twin: "bootstrap::dispatch refuses a spec with no
-// metadata.name".
+// name. A merge key in the top mapping or in metadata gives no name too,
+// and the line names the merge key. A spec that does not parse stops it
+// with the line of the bash read that fails. Bash twins: "bootstrap::dispatch
+// refuses a spec with no metadata.name" and "bootstrap::dispatch names a
+// merge key on the path of the name".
 func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 	const tail = "spec:\n  bootstrap:\n    - testcni\n"
 	for _, tc := range []struct {
 		name, src string
 		parses    bool
+		merge     string // the place of the merge key in the line, "" = no name
 	}{
-		{"no metadata", "kind: Lo\n" + tail, true},
-		{"a null name", "kind: Lo\nmetadata:\n  name: ~\n" + tail, true},
-		{"an empty name", "kind: Lo\nmetadata:\n  name: \"\"\n" + tail, true},
-		{"the name null", "kind: Lo\nmetadata:\n  name: \"null\"\n" + tail, true},
-		{"a mapping as the name", "kind: Lo\nmetadata:\n  name: {a: b}\n" + tail, true},
-		{"a list as the name", "kind: Lo\nmetadata:\n  name: [a]\n" + tail, true},
-		{"an alias of a null as the name", "x: &e ~\nkind: Lo\nmetadata:\n  name: *e\n" + tail, true},
-		{"a list as metadata", "kind: Lo\nmetadata: [x]\n" + tail, true},
-		{"a merge key in metadata", "b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n" + tail, true},
-		{"a merge key in the top mapping", "b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n" + tail, true},
-		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true},
-		{"a list as the document", "- kind: Lo\n", true},
-		{"a spec that does not parse", "kind: Lo\nmetadata: [\n", false},
+		{"no metadata", "kind: Lo\n" + tail, true, ""},
+		{"a null name", "kind: Lo\nmetadata:\n  name: ~\n" + tail, true, ""},
+		{"an empty name", "kind: Lo\nmetadata:\n  name: \"\"\n" + tail, true, ""},
+		{"the name null", "kind: Lo\nmetadata:\n  name: \"null\"\n" + tail, true, ""},
+		{"a mapping as the name", "kind: Lo\nmetadata:\n  name: {a: b}\n" + tail, true, ""},
+		{"a list as the name", "kind: Lo\nmetadata:\n  name: [a]\n" + tail, true, ""},
+		{"an alias of a null as the name", "x: &e ~\nkind: Lo\nmetadata:\n  name: *e\n" + tail, true, ""},
+		{"a list as metadata", "kind: Lo\nmetadata: [x]\n" + tail, true, ""},
+		{"a merge key in metadata", "b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n" + tail, true, "in metadata"},
+		{"a merge key in metadata and a name", "b: &b {x: 1}\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n" + tail, true, "in metadata"},
+		{"a merge key in the top mapping", "b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n" + tail, true, "at the top of the file"},
+		{"a merge key in the top mapping and a name", "b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n" + tail, true, "at the top of the file"},
+		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true, ""},
+		{"a list as the document", "- kind: Lo\n", true, ""},
+		{"a spec that does not parse", "kind: Lo\nmetadata: [\n", false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, e, errBuf := dispatcherFixture(t, nil, "")
@@ -252,6 +257,9 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 				t.Errorf("the driver lookup ran %d times", lookups)
 			}
 			want := "[error] bootstrap: cluster spec has no metadata.name (" + spec + ")\n"
+			if tc.merge != "" {
+				want = "[error] bootstrap: cluster spec has a merge key (<<) " + tc.merge + ", so lo does not read metadata.name (" + spec + "). Remove the merge key.\n"
+			}
 			if !tc.parses {
 				want = "[error] bootstrap: failed to read " + spec + "\n"
 			}

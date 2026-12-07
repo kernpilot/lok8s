@@ -240,6 +240,24 @@ bootstrap::dispatch() {
     return 1
   fi
   if [[ -z "${cluster_name}" || "${cluster_name}" == "null" ]]; then
+    # A merge key in the top mapping or in metadata gives no name too. The
+    # line then names the merge key, not a missing name: the spec can hold
+    # a name. This read runs only after a read that gave no name, and a
+    # read that fails or ends early stops the run as above. The Go twin is
+    # nameMergeKey.
+    local merge_at merge_prog
+    merge_prog="(. as \$doc | select(kind == \"map\") | if ([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) > 0 then \"at the top of the file\""
+    merge_prog+=" else (.metadata | ${name_deref} | select(kind == \"map\") | select(([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) > 0)"
+    merge_prog+=" | \"in metadata\") end), ${_ADDONS_END_EXPR}"
+    if ! merge_at=$(yq -r "${merge_prog}" "${cluster_yaml}" 2>/dev/null) \
+       || ! addons::_read_end merge_at; then
+      error "bootstrap: failed to read ${cluster_yaml}"
+      return 1
+    fi
+    if [[ -n "${merge_at}" ]]; then
+      error "bootstrap: cluster spec has a merge key (<<) ${merge_at}, so lo does not read metadata.name (${cluster_yaml}). Remove the merge key."
+      return 1
+    fi
     error "bootstrap: cluster spec has no metadata.name (${cluster_yaml})"
     return 1
   fi

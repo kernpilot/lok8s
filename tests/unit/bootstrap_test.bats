@@ -2594,9 +2594,9 @@ YAML
 # kind, the driver export and the apply: the kubeconfig would be
 # .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs with no
 # name. A name that is not a scalar, a null name, a top mapping or a metadata
-# that is not a mapping, a merge key in one of the two, and an alias as a key
-# (yq's path matches it by its own name) give no name. The read of the kind
-# is stubbed to fail: a run that reaches it prints another line. Go twin:
+# that is not a mapping, and an alias as a key (yq's path matches it by its
+# own name) give no name. The read of the kind is stubbed to fail: a run
+# that reaches it prints another line. Go twin:
 # TestDispatchRefusesASpecWithNoName (internal/bootstrap).
 @test "bootstrap::dispatch refuses a spec with no metadata.name" {
   _write_fake_driver_with_export
@@ -2606,8 +2606,7 @@ YAML
   for src in 'kind: Lo\n' 'kind: Lo\nmetadata:\n  name: ~\n' 'kind: Lo\nmetadata:\n  name: ""\n' \
     'kind: Lo\nmetadata:\n  name: "null"\n' 'kind: Lo\nmetadata:\n  name: {a: b}\n' \
     'kind: Lo\nmetadata:\n  name: [a]\n' 'x: &e ~\nkind: Lo\nmetadata:\n  name: *e\n' \
-    'kind: Lo\nmetadata: [x]\n' 'b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n' \
-    'b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n' 'k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n'; do
+    'kind: Lo\nmetadata: [x]\n' 'k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n'; do
     printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
     _kind_read_stub fail
     run bootstrap::dispatch "test.lok8s.dev"
@@ -2619,6 +2618,42 @@ YAML
     fi
   done
   [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
+}
+
+# A merge key in the top mapping or in metadata gives no name too (yq
+# follows a merge key, yaml.v3 does not), also next to a name. The line names
+# the merge key, not a missing name. The read of the kind is stubbed to fail:
+# a run that reaches it prints another line. A read of the merge key that
+# fails or ends early stops the run as a read of the name does. Go twin:
+# TestDispatchRefusesASpecWithNoName (internal/bootstrap).
+@test "bootstrap::dispatch names a merge key on the path of the name" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply must not run"; }
+  local row src at calls mode fails="" tail='spec:\n  bootstrap:\n    - testcni\n'
+  for row in 'in metadata|b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n' \
+    'in metadata|b: &b {x: 1}\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n' \
+    'at the top of the file|b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n' \
+    'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n'; do
+    at="${row%%|*}" src="${row#*|}"
+    printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
+    _kind_read_stub fail
+    run bootstrap::dispatch "test.lok8s.dev"
+    unset -f yq
+    calls="$(_kind_stub_calls)"
+    if [[ "${status}" != 1 || -n "${calls}" \
+          || "${output}" != "[error] bootstrap: cluster spec has a merge key (<<) ${at}, so lo does not read metadata.name (${CLUSTER_YAML}). Remove the merge key." ]]; then
+      fails+="${src}: rc ${status} (want 1), reads of the kind [${calls}], output: ${output}"$'\n'
+    fi
+  done
+  [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
+  for mode in fail cut; do
+    _yq_cut 'then "at the top of the file"' "${mode}"
+    run bootstrap::dispatch "test.lok8s.dev"
+    unset -f yq
+    [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
+    assert_output "[error] bootstrap: failed to read ${CLUSTER_YAML}"
+    [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
 }
 
 # An alias as the name counts with the node that it names, as yaml.v3 (the Go

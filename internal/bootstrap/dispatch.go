@@ -69,6 +69,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string) error {
 	}
 	clusterName := specMetadataName(doc)
 	if clusterName == "" || clusterName == "null" {
+		// A merge key on the path of the name gives no name too: the line
+		// names the merge key, because the spec can hold a name.
+		if at := nameMergeKey(doc); at != "" {
+			return e.errorf("bootstrap: cluster spec has a merge key (<<) %s, so lo does not read metadata.name (%s). Remove the merge key.", at, clusterYAML)
+		}
 		return e.errorf("bootstrap: cluster spec has no metadata.name (%s)", clusterYAML)
 	}
 	kubeconfig := filepath.Join(e.Paths.Base, ".kubeconfig", clusterName+".yaml")
@@ -158,6 +163,26 @@ func specMetadataName(doc *yaml.Node) string {
 		return ""
 	}
 	return n.Value
+}
+
+// nameMergeKey gives the place of a merge key (domain.IsMergeKey) that
+// stops the read of the name of the spec document doc (specMetadataName):
+// "at the top of the file" for the top mapping, else "in metadata" for a
+// mapping metadata, else "". bash: the read of bootstrap::dispatch after a
+// read that gave no name. An alias as metadata counts with the node that it
+// names.
+func nameMergeKey(doc *yaml.Node) string {
+	top := yqsem.Deref(doc)
+	if top == nil || top.Kind != yaml.MappingNode {
+		return ""
+	}
+	if mapWithoutMerge(top) == nil {
+		return "at the top of the file"
+	}
+	if meta := yqsem.Deref(pathValue(top, "metadata")); meta != nil && meta.Kind == yaml.MappingNode && mapWithoutMerge(meta) == nil {
+		return "in metadata"
+	}
+	return ""
 }
 
 // mapWithoutMerge gives n when it is a mapping with no merge key
