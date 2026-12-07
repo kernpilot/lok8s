@@ -81,7 +81,9 @@ func testCtx(t *testing.T) (*Context, *fakeRunner, *bytes.Buffer, *bytes.Buffer)
 	t.Setenv("TILT_PORT", "14242")
 	c.Tilt = &tilt.Context{Paths: paths, Runner: runner, Out: &out, ErrOut: &errOut}
 	c.Applier = kapply.NewApplier(runner, &out, &errOut)
-	os.MkdirAll(filepath.Join(paths.Clusters, "d.dev"), 0o755)
+	if err := os.MkdirAll(filepath.Join(paths.Clusters, "d.dev"), 0o755); err != nil {
+		t.Fatalf("make the domain folder: %v", err)
+	}
 	return c, runner, &out, &errOut
 }
 
@@ -90,7 +92,11 @@ func testCtx(t *testing.T) (*Context, *fakeRunner, *bytes.Buffer, *bytes.Buffer)
 func writeArtifact(t *testing.T, c *Context, content string) {
 	t.Helper()
 	path := filepath.Join(c.Paths.Clusters, "d.dev", "artifacts.yaml")
-	os.WriteFile(path, []byte(content), 0o644)
+	// A failed write stops the test before writeStamp, so no stamp is
+	// left for an artifact that is not there.
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write the artifact %s: %v", path, err)
+	}
 	writeStamp(t, path, build.Stamp{Artifact: sha256Text(content)})
 }
 
