@@ -2622,7 +2622,9 @@ YAML
 
 # A merge key in the top mapping or in metadata gives no name too (yq
 # follows a merge key, yaml.v3 does not), also next to a name. The line names
-# the merge key, not a missing name. The read of the kind is stubbed to fail:
+# the merge key, not a missing name, and names the top when both mappings
+# have one. A spec with no merge key gets the line of a missing name ("refuses
+# a spec with no metadata.name" above). The read of the kind is stubbed to fail:
 # a run that reaches it prints another line. A read of the merge key that
 # fails or ends early stops the run as a read of the name does. Go twin:
 # TestDispatchRefusesASpecWithNoName (internal/bootstrap).
@@ -2633,6 +2635,7 @@ YAML
   for row in 'in metadata|b: &b {name: e2e-test}\nkind: Lo\nmetadata: {<<: *b}\n' \
     'in metadata|b: &b {x: 1}\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n' \
     'at the top of the file|b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n' \
+    'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n' \
     'at the top of the file|b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n'; do
     at="${row%%|*}" src="${row#*|}"
     printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
@@ -2647,7 +2650,7 @@ YAML
   done
   [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
   for mode in fail cut; do
-    _yq_cut 'then "at the top of the file"' "${mode}"
+    _yq_cut '= "at the top of the file"' "${mode}"
     run bootstrap::dispatch "test.lok8s.dev"
     unset -f yq
     [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }

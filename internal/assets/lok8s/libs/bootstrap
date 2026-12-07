@@ -244,11 +244,13 @@ bootstrap::dispatch() {
     # line then names the merge key, not a missing name: the spec can hold
     # a name. This read runs only after a read that gave no name, and a
     # read that fails or ends early stops the run as above. The Go twin is
-    # nameMergeKey.
+    # nameMergeKey. A string in a yq program gives its text also when the
+    # step before it gives nothing. So each place collects its mapping
+    # first, and the text replaces only a collection that is not empty.
     local merge_at merge_prog
-    merge_prog="(. as \$doc | select(kind == \"map\") | if ([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) > 0 then \"at the top of the file\""
-    merge_prog+=" else (.metadata | ${name_deref} | select(kind == \"map\") | select(([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) > 0)"
-    merge_prog+=" | \"in metadata\") end), ${_ADDONS_END_EXPR}"
+    local -r has_merge="select(kind == \"map\") | select(([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) > 0)"
+    merge_prog="([. as \$doc | ${has_merge}] | select(length > 0) | . = \"at the top of the file\"),"
+    merge_prog+=" ([. as \$doc | ${name_map} | .metadata | ${name_deref} | ${has_merge}] | select(length > 0) | . = \"in metadata\"), ${_ADDONS_END_EXPR}"
     if ! merge_at=$(yq -r "${merge_prog}" "${cluster_yaml}" 2>/dev/null) \
        || ! addons::_read_end merge_at; then
       error "bootstrap: failed to read ${cluster_yaml}"

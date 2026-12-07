@@ -231,6 +231,7 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 		{"a merge key in metadata and a name", "b: &b {x: 1}\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n" + tail, true, "in metadata"},
 		{"a merge key in the top mapping", "b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n" + tail, true, "at the top of the file"},
 		{"a merge key in the top mapping and a name", "b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n" + tail, true, "at the top of the file"},
+		{"a merge key in the top mapping and in metadata", "b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n" + tail, true, "at the top of the file"},
 		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true, ""},
 		{"a list as the document", "- kind: Lo\n", true, ""},
 		{"a spec that does not parse", "kind: Lo\nmetadata: [\n", false, ""},
