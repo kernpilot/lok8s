@@ -408,10 +408,10 @@ func (r *Runner) resolve(ctx context.Context) error {
 //
 //  1. a provider config that gives no plain cluster_name
 //     (configClusterName): one that does not parse, has more than one
-//     document or a top that is not a mapping, has a merge key (<<) at the
-//     top, or a cluster_name that is not a text. A config that parses only
-//     after the expansion of the rebuild gets a text that names the likely
-//     cause: a variable outside quotes;
+//     document or a top that is not a mapping, has a merge key (<<) or an
+//     alias key at the top, or a cluster_name that is not a text. A config
+//     that parses only after the expansion of the rebuild gets a text that
+//     names the likely cause: a variable outside quotes;
 //  2. a cluster_name that a message cannot show as it is: the rule of the
 //     destroy guard (a character of ui.Unshown, a backslash, U+FFFD or a
 //     byte that is not UTF-8), before a message shows the name (the debug
@@ -426,8 +426,8 @@ func (r *Runner) resolve(ctx context.Context) error {
 //     sets itself are not set yet (CLOUD_LOG_FILE, and CLOUD_DRY_RUN and
 //     CLOUD_DRY_RUN_PATH under --dry-run);
 //  5. a cluster_name that another domain also has, and a provider config of
-//     another domain that has a merge key (<<) on the path to its
-//     cluster_name (domain.MergeKeyError).
+//     another domain that has a merge key (<<) or an alias key on the
+//     path to its cluster_name (domain.MergeKeyError).
 //
 // As in the destroy guard, nothing skips this check: not --force, not
 // LOK8S_NONINTERACTIVE, not --dry-run. It runs at the end of resolve, before
@@ -454,7 +454,7 @@ func (r *Runner) guardClusterName(ctx context.Context) error {
 		ui.ErrorTo(w, "recover: the provider config of '%s' is not one YAML or JSON document whose top is a mapping with a plain cluster_name (not an alias, a mapping or a list), so recover cannot compare its cluster_name with the other domains. Nothing was changed. Correct the provider config, then run lo recover again.", r.domain)
 		return ErrHandled
 	case readMerge:
-		ui.ErrorTo(w, "recover: the provider config of '%s' has a merge key (<<) at the top. The rebuild can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write cluster_name as a literal key, without a merge key, then run lo recover again.", r.domain)
+		ui.ErrorTo(w, "recover: the provider config of '%s' has a merge key (<<) or an alias key at the top. The rebuild can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, then run lo recover again.", r.domain)
 		return ErrHandled
 	case readQuote:
 		ui.ErrorTo(w, "recover: the cluster_name of the provider config of '%s' is not a text: YAML reads it as a number, as true or as another type. The rebuild writes it as JSON, which can change how it is written, so recover cannot compare it with the cluster_name of the other domains. Nothing was changed. Write the cluster_name in quotes, then run lo recover again.", r.domain)
@@ -487,7 +487,7 @@ func (r *Runner) guardClusterName(ctx context.Context) error {
 	}
 	users, err := domain.ProviderClusterNameUsers(r.Paths.Clusters, r.domain, name)
 	if merge := (*domain.MergeKeyError)(nil); errors.As(err, &merge) {
-		ui.ErrorTo(w, "recover: a domain has a merge key (<<) on the path to the cluster_name of its provider config: %s. The provider can take the cluster_name from the merged mapping, so recover cannot compare it with the cluster_name '%s' of '%s'. Nothing was changed. Write cluster_name as a literal key, without a merge key, in the provider config of that domain, then run lo recover again.", strings.Join(merge.Domains, ", "), name, r.domain)
+		ui.ErrorTo(w, "recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: %s. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name '%s' of '%s'. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo recover again.", strings.Join(merge.Domains, ", "), name, r.domain)
 		return ErrHandled
 	}
 	if err != nil {
@@ -509,7 +509,7 @@ const (
 	readNone   nameRead = iota // no cluster_name
 	readName                   // a cluster_name that is a text
 	readConfig                 // not one document whose top is a mapping, or an alias, a mapping or a list as the cluster_name
-	readMerge                  // a merge key (<<) at the top
+	readMerge                  // a merge key (<<) or an alias key at the top
 	readQuote                  // a cluster_name that is not a text: a number, true, a timestamp, another tag
 )
 
@@ -525,8 +525,9 @@ const (
 //     its top is not a mapping (a !!map); or the cluster_name is an alias, a
 //     mapping or a list;
 //   - readMerge: the top mapping has a key << (a merge key or the text
-//     "<<") or a key with the tag !!merge (domain.IsMergeKey): yq and the
-//     rebuild can take the cluster_name from the merged mapping;
+//     "<<"), a key with the tag !!merge or an alias key
+//     (domain.IsMergeKey): yq and the rebuild can take the cluster_name
+//     from the merged mapping or from an alias key;
 //   - readQuote: the cluster_name has another tag (!!int, !!float, true,
 //     !!timestamp, a custom tag): the rebuild writes it as JSON (jq), which
 //     can change it (0123 is 123).

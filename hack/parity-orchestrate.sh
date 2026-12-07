@@ -3425,10 +3425,23 @@ check - destroy --domain solo.cloud -r --confirm-cluster solo-name      # a merg
 expect_rc 3 destroy --domain solo.cloud -r --confirm-cluster solo-name
 for side in bash go; do
   parity::run "${side}" "${PROJ}" destroy --domain solo.cloud -r --confirm-cluster solo-name || true
-  grep -qF "a domain has a merge key (<<) on the path to the cluster_name of its provider config: mrg.cloud. The provider can take the cluster_name from the merged mapping, so lo destroy cannot compare it with the cluster_name 'solo-name' of 'solo.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
+  grep -qF "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: mrg.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name 'solo-name' of 'solo.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
     || fail "${side}: a merge key in another domain was not refused"
   grep -q 'mockplan destroy ran' "${WORK}/${side}.err" \
     && fail "${side}: a merge key in another domain let the provider destroy run"
+done
+# An alias key with the name cluster_name in another domain: yq reads it as
+# the key cluster_name, yaml.v3 as the text that the alias names. The scan
+# stops on each alias key on the path, as on a merge key (rc 3).
+printf 'x: &cluster_name other\n*cluster_name : solo-name\n' > "${PROJ}/clusters/mrg.cloud/provider.yaml"
+check - destroy --domain solo.cloud -r --confirm-cluster solo-name      # an alias key in another domain: refused (rc 3)
+expect_rc 3 destroy --domain solo.cloud -r --confirm-cluster solo-name
+for side in bash go; do
+  parity::run "${side}" "${PROJ}" destroy --domain solo.cloud -r --confirm-cluster solo-name || true
+  grep -qF "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: mrg.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name 'solo-name' of 'solo.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
+    || fail "${side}: an alias key in another domain was not refused"
+  grep -q 'mockplan destroy ran' "${WORK}/${side}.err" \
+    && fail "${side}: an alias key in another domain let the provider destroy run"
 done
 rm -rf "${PROJ}/clusters"/{dupa,dupb,solo,esc,nul,utf,mrg}.cloud "${PROJ}/.lok8s/providers/mockplan"
 
