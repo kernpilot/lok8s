@@ -1209,7 +1209,7 @@ _kind_read_fails_case() {
 # the three rules. lint::schema does not report the field kind as missing.
 @test "lint::all counts a read of the kind that fails as one error and prints no OK" {
   local spec="${BATS_TEST_TMPDIR}/clusters/test-domain/cluster.lok8s.yaml" mode want
-  local line="[error]   failed to read the kind of ${spec}, so lo lint does not check kind, spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap"
+  local line="[error]   failed to read the kind of ${spec}, so lo lint does not check kind, spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Make sure that yq runs, then run lo lint again."
   for mode in fail cut; do
     want=kind
     [[ "${mode}" != fail ]] || want="kind parse"

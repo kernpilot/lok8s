@@ -751,13 +751,14 @@ lint::all() {
   # A read of the kind that fails or ends early (domain::spec_driver rc 3) is
   # one error here, not one error in each rule, and lint::schema does not
   # report the field kind as missing: the field can be there. The other
-  # checks run. A rule that runs alone reports such a read itself. Bash only:
-  # the Go twin reads the spec in memory.
+  # checks run. A rule that runs alone reports such a read itself, with the
+  # same line (lint::_kind_unread). Bash only: the Go twin reads the spec in
+  # memory.
   local kind_rc=0
   domain::spec_driver "${spec_file}" >/dev/null 2>&1 || kind_rc=$?
   if (( kind_rc == 3 )); then
-    error "  failed to read the kind of ${spec_file}, so lo lint does not check kind, spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap"
-    errors=$(( errors + 1 ))
+    lint::_kind_unread "${kind_rc}" "${spec_file}" "kind, spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap"
+    errors=$(( errors + $? ))
     lint::schema "${domain_dir}" "${spec_file}" kind-unread; errors=$(( errors + $? ))
     lint::clusterref "${domain_dir}" "${spec_file}"; errors=$(( errors + $? ))
   else
