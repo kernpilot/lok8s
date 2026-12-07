@@ -67,6 +67,9 @@ inventory::_now() {
 inventory::build_json() {
   local domain="${1}" cluster_yaml="${2}"
   [[ -f "${cluster_yaml}" ]] || { error "inventory: cluster spec not found: ${cluster_yaml}"; return 1; }
+  # A file that lo cannot open is a failed read, not YAML that does not
+  # parse (Go twin: the same message when domain.ParseSpec fails to read).
+  [[ -r "${cluster_yaml}" ]] || { error "inventory: cannot read cluster spec: ${cluster_yaml}"; return 1; }
 
   local kind provider k8s_version lok8s_version spec_hash rendered_at
   # The fallback covers "no kind declared". It must NOT cover rc 2 — a

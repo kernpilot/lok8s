@@ -331,7 +331,13 @@ func addReferenced(paths *config.Paths, stderr io.Writer, domainName, spec strin
 		return false
 	}
 	if _, err := domain.ParseSpec(spec); err != nil {
-		ui.ErrorTo(stderr, "assets: cluster spec holds %s: %s", yqsem.FormUnreadable, spec)
+		if errors.Is(err, domain.ErrSpecUnreadable) {
+			ui.ErrorTo(stderr, "assets: cluster spec holds %s: %s", yqsem.FormUnreadable, spec)
+		} else {
+			// A read that failed, not YAML: for example a file that lo has
+			// no permission to read (inventory: the same message).
+			ui.ErrorTo(stderr, "assets: cannot read cluster spec: %s", spec)
+		}
 		return false
 	}
 	kind, err := domain.SpecDriver(spec, "lo")
