@@ -276,14 +276,21 @@ func (c *Context) buildArtifacts(ctx context.Context) error {
 	if c.BuildArtifacts != nil {
 		return c.BuildArtifacts()
 	}
-	return build.Artifacts(ctx, build.Options{
+	return build.Artifacts(ctx, c.buildOptions())
+}
+
+// buildOptions are the options of the build of lo env kustomization. The
+// build stamp records LoVersion: without it the stamp records "lo dev", and
+// lo deploy refuses the artifact.
+func (c *Context) buildOptions() build.Options {
+	return build.Options{
 		Paths:         c.Paths,
 		Domain:        c.Domain,
 		SplitOverride: os.Getenv("LOK8S_BUILD_SPLIT"),
 		NoSecrets:     build.NoSecretsEffective(false),
 		Stderr:        c.ErrOut,
 		LoVersion:     c.LoVersion,
-	})
+	}
 }
 
 // imageRegistry is the global registry config the image override lines
