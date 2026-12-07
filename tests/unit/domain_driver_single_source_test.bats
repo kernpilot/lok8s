@@ -181,6 +181,26 @@ teardown() { teardown_tmpdir; }
   done
 }
 
+# The output of the read must have the shape that the read prints: three
+# counts, then three lines of the value only for the counts 0, 0 and 1. Any
+# other shape is rc 3, never rc 2 or a kind. yq does not print these shapes:
+# the stub (_kind_read_stub_reply in test_helper.bash) stands in for it.
+@test "domain::spec_driver answers rc 3 for an output of the kind read that does not have the shape of the read" {
+  local reply fb
+  printf 'kind: KubeOne\n' > "${SPEC}"
+  for reply in $'00\n0\n0' $'0\n0\n01' $'1\n0\n0\nscalar' $'0\n2\n0\nscalar\n!!str' \
+    $'0\n0\n2\nscalar\n!!str\n=lo\nscalar\n!!str\n=lo' $'0\n0\n1\nnode\n!!str\n=lo' \
+    $'0\n0\n1\nscalar\n!!int\n=lo' $'0\n0\n1\nscalar\n!!str\nlo' $'0\n0\n1\nscalar\n!!str\n=a b'; do
+    for fb in "" lo; do
+      _kind_read_stub_reply "${reply}"
+      run domain::spec_driver "${SPEC}" ${fb:+"${fb}"}
+      unset -f yq
+      [[ "${status}" == 3 && -z "${output}" ]] \
+        || { echo "reply '${reply//$'\n'/|}' (fallback '${fb}'): rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+    done
+  done
+}
+
 # A spec that yq cannot parse, or whose document is not a mapping, is no
 # kind: the fallback, or rc 1 without one. That is the answer of the Go twin
 # (SpecDriver: an error of yaml.Unmarshal gives the fallback or ErrNoDriver).

@@ -628,15 +628,38 @@ _kind_read_reply() {
   done
   [[ -n "${end}" ]] || return 1
   # The merge keys, the alias keys that name kind and the kind keys of the
-  # top mapping, then the node kind, the tag and the text of the value.
+  # top mapping, then the node kind, the tag and the text line of the value.
   if [[ -z "${kind}" ]]; then
     printf '0\n0\n0\n'
   else
-    printf '0\n0\n1\nscalar\n!!str\n%s\n' "${kind}"
+    printf '0\n0\n1\nscalar\n!!str\n=%s\n' "${kind}"
   fi
   printf '%s\n' "${end}"
 }
 export -f _kind_read_reply
+
+# _kind_read_stub_reply <lines>: defines yq, which runs the real yq, except
+# for the kind read of domain::spec_driver (an argument holds
+# KIND_READ_TEXT and the end line of the read). That call prints <lines>,
+# then the end line, and returns 0: the output of a read that yq does not
+# print, for the rows of the shape check. A test runs `unset -f yq` after
+# the call that it checks.
+_kind_read_stub_reply() {
+  export KIND_STUB_REPLY="${1}"
+  yq() {
+    local _a _end=""
+    for _a in "$@"; do
+      if [[ "${_a}" == *"${KIND_READ_TEXT}"* && "${_a}" =~ (lo-end-of-read-[0-9a-f]{32}) ]]; then
+        _end="${BASH_REMATCH[1]}"
+      fi
+    done
+    if [[ -z "${_end}" ]]; then
+      command yq "$@"
+      return
+    fi
+    printf '%s\n%s\n' "${KIND_STUB_REPLY}" "${_end}"
+  }
+}
 
 # _ppid <pid> / _children <pid> — from /proc where it exists (the CI bats
 # container has no ps), else from ps (macOS).

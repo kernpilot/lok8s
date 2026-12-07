@@ -127,7 +127,8 @@ DOMAIN_YQ_KIND_KEY='((kind == "scalar") and (tag != "!!null") and (. == "kind"))
 #         too: it reads as two different specs in the two implementations
 #         (Go: ErrSpecLayout).
 #   rc 3: the read of the kind failed on a file that yq can parse (a second
-#         run of yq parses it), or the read ended before its end line.
+#         run of yq parses it), the read ended before its end line, or its
+#         output does not have the shape of the read.
 #         NEVER defaulted, and never "no kind": an empty kind drops the
 #         values file of the driver (values.kubeone.yaml of cilium sets
 #         policyAuditMode: true) and the default entries of the driver. The
@@ -153,40 +154,44 @@ domain::spec_driver() {
   # list, a scalar) has no kind, as in the Go twin (SpecDriver gives the
   # fallback or ErrNoDriver for such a document).
   #
-  # For a mapping, the read prints one line for each of these, in order:
+  # For a mapping, the read prints three counts, one line each:
   #   1. the number of merge keys in the top mapping;
   #   2. the number of alias keys whose name, or the key that they name, is
   #      kind;
-  #   3. the number of kind keys;
-  #   4. for each kind key: the node kind and the tag of its value (an alias
-  #      counts with the node that it names), then, for a !!str value that
-  #      is empty or a bare name, the text. A !!str value with another text
-  #      gets no text line, so a NUL never reaches bash.
-  # The read takes the value through to_entries and not through the path
-  # .kind: the path matches an alias key by its own name, follows a merge
-  # key, and gives the last of two kind keys.
+  #   3. the number of kind keys.
+  # Only when the counts are 0, 0 and 1, three lines for the value of the
+  # kind key follow (an alias counts with the node that it names): its node
+  # kind (map, seq or scalar), its tag, and a text line. The text line is
+  # "=" and the text for a !!str value that is empty or a bare name, else
+  # "-". So a NUL never reaches bash. The read takes the value through
+  # to_entries and not through the path .kind: the path matches an alias key
+  # by its own name, follows a merge key, and gives the last of two kind
+  # keys.
   #
   # When the read fails, a second run of yq, with its own rc, parses the
   # same file (domain::spec_parses). yq exits 1 when it cannot read or parse
   # the file: that is no kind, as in the Go twin. Any other exit means that
   # the read of the kind failed (rc 3): 0 (the file parses), 127 (no yq), 126
   # or 128 and up (yq did not run to its end). When both runs fail with rc 1
-  # on a file that parses, the answer is no kind too. An output that does not
-  # have the shape above is rc 3 too.
-  local out kind="" nonce end prog parse_rc=0
+  # on a file that parses, the answer is no kind too. The whole output is
+  # checked against the shape above before it gives an answer: any other
+  # shape (a count with a leading zero, another node kind, a text line for
+  # another tag, a line too many or too few) is rc 3, never rc 2 or a kind.
+  local out kind="" nonce end prog node tag text parse_rc=0
   local -a lines=()
-  local -r name_re='^[A-Za-z][A-Za-z0-9]*$'
+  local -r name_re='^[A-Za-z][A-Za-z0-9]*$' count_re='^(0|[1-9][0-9]*)$'
   nonce="$(LC_ALL=C od -An -N16 -tx1 /dev/urandom 2>/dev/null)" || return 3
   nonce="${nonce//[[:space:]]/}"
   [[ "${nonce}" =~ ^[0-9a-f]{32}$ ]] || return 3
   end="lo-end-of-read-${nonce}"
-  prog="(select(kind == \"map\") | . as \$doc | ("
-  prog+="([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length), "
-  prog+="([(keys[] | select(kind == \"alias\") | select(alias == \"kind\")), (keys[] | select(kind == \"alias\") | (${DOMAIN_YQ_DEREF}) | select(${DOMAIN_YQ_KIND_KEY}))] | length), "
-  prog+="([keys[] | select(${DOMAIN_YQ_KIND_KEY})] | length), "
-  prog+="(to_entries[] | select(.key | ${DOMAIN_YQ_KIND_KEY}) | .value | (if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end)"
-  prog+=" | (kind, tag, (select((kind == \"scalar\") and (tag == \"!!str\")) | select((. == \"\") or test(\"${name_re}\")))))"
-  prog+=")), ([.] | \"${end}\")"
+  prog="(select(kind == \"map\") | . as \$doc"
+  prog+=" | ([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) as \$merges"
+  prog+=" | ([(keys[] | select(kind == \"alias\") | select(alias == \"kind\")), (keys[] | select(kind == \"alias\") | (${DOMAIN_YQ_DEREF}) | select(${DOMAIN_YQ_KIND_KEY}))] | length) as \$aliases"
+  prog+=" | ([keys[] | select(${DOMAIN_YQ_KIND_KEY})] | length) as \$kinds"
+  prog+=" | (\$merges, \$aliases, \$kinds, (select((\$merges == 0) and (\$aliases == 0) and (\$kinds == 1))"
+  prog+=" | to_entries[] | select(.key | ${DOMAIN_YQ_KIND_KEY}) | .value | (if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end)"
+  prog+=" | (kind, tag, (if (kind == \"scalar\") and (tag == \"!!str\") then (if (. == \"\") or test(\"${name_re}\") then (\"=\" + .) else \"-\" end) else \"-\" end))))"
+  prog+="), ([.] | \"${end}\")"
   if ! out=$(yq ea -r "${prog}" "${spec}" 2>/dev/null); then
     domain::spec_parses "${spec}" || parse_rc=$?
     [[ "${parse_rc}" == 1 ]] || return 3
@@ -200,27 +205,42 @@ domain::spec_driver() {
   fi
   if [[ -n "${out}" ]]; then
     mapfile -t lines <<<"${out}"
-    (( ${#lines[@]} >= 3 )) || return 3
-    [[ "${lines[0]}" =~ ^[0-9]+$ && "${lines[1]}" =~ ^[0-9]+$ && "${lines[2]}" =~ ^[0-9]+$ ]] || return 3
-    [[ "${lines[0]}" == 0 && "${lines[1]}" == 0 ]] || return 2
-    case "${lines[2]}" in
-      0) (( ${#lines[@]} == 3 )) || return 3 ;;
-      1)
-        (( ${#lines[@]} >= 5 )) || return 3
-        [[ "${lines[3]}" == scalar ]] || return 2
-        case "${lines[4]}" in
-          '!!null') (( ${#lines[@]} == 5 )) || return 3 ;;
-          '!!str')
-            # No text line: the text is not a bare name.
-            (( ${#lines[@]} != 5 )) || return 2
-            (( ${#lines[@]} == 6 )) || return 3
-            kind="${lines[5]}"
-            ;;
-          *) return 2 ;;
-        esac
-        ;;
-      *) return 2 ;;
-    esac
+    # The shape first: three counts, then three lines of the value only for
+    # the counts 0, 0 and 1.
+    (( ${#lines[@]} == 3 || ${#lines[@]} == 6 )) || return 3
+    [[ "${lines[0]}" =~ ${count_re} && "${lines[1]}" =~ ${count_re} && "${lines[2]}" =~ ${count_re} ]] || return 3
+    if [[ "${lines[0]}" != 0 || "${lines[1]}" != 0 || "${lines[2]}" != 1 ]]; then
+      (( ${#lines[@]} == 3 )) || return 3
+      # A merge key, an alias key that names kind, or more than one kind key.
+      [[ "${lines[0]}" == 0 && "${lines[1]}" == 0 && "${lines[2]}" == 0 ]] || return 2
+    else
+      (( ${#lines[@]} == 6 )) || return 3
+      node="${lines[3]}" tag="${lines[4]}" text="${lines[5]}"
+      case "${node}" in
+        map | seq | scalar) ;;
+        *) return 3 ;;
+      esac
+      [[ -n "${tag}" ]] || return 3
+      case "${text}" in
+        -) ;;
+        =*)
+          [[ "${node}" == scalar && "${tag}" == '!!str' ]] || return 3
+          [[ "${text}" == = || "${text#=}" =~ ${name_re} ]] || return 3
+          ;;
+        *) return 3 ;;
+      esac
+      # The answer, for an output of the right shape.
+      [[ "${node}" == scalar ]] || return 2
+      case "${tag}" in
+        '!!null') ;;
+        '!!str')
+          # "-": the text is not a bare name.
+          [[ "${text}" != - ]] || return 2
+          kind="${text#=}"
+          ;;
+        *) return 2 ;;
+      esac
+    fi
   fi
   kind="${kind,,}"
   if [[ -z "${kind}" ]]; then
