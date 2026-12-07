@@ -41,10 +41,7 @@ func (e *Engine) Preflight(ctx context.Context, domain, clusterYAML string) erro
 }
 
 func (e *Engine) preflight(ctx context.Context, domain, clusterYAML string) error {
-	kind, err := e.kindOf(clusterYAML)
-	if err != nil {
-		return err
-	}
+	kind := e.kindOf(clusterYAML)
 	nodes, err := e.plan(io.Discard, domain, kind, clusterYAML)
 	if err != nil {
 		if _, again := e.plan(e.stderr(), domain, kind, clusterYAML); again != nil {

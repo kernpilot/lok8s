@@ -281,10 +281,7 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 	// A read of the provider or of the hosting that fails stops the run
 	// (bash: the same line): an empty provider drops the values of the
 	// provider, and an empty hosting reads as self.
-	kind, err := e.kindOf(clusterYAML)
-	if err != nil {
-		return err
-	}
+	kind := e.kindOf(clusterYAML)
 	providerName, hosting, err := readProviderHosting(clusterYAML)
 	if err != nil {
 		return e.errorf("bootstrap: failed to read %s", clusterYAML)
@@ -1133,25 +1130,19 @@ func firstLine(s string) string {
 // kindOf gives the kind of the run: e.Kind when the caller read it, else
 // the kind of the spec file through domain.SpecDriver, the one reader of
 // the kind (bash: the read of the kind in bootstrap::preflight and
-// bootstrap::apply). No kind and a kind that is not a bare driver name
-// (domain.ErrNoDriver, domain.ErrMalformedDriver; bash rc 1 and rc 2) give
-// "": the kind then only selects the values of the driver and its default
-// entries (the two dispatches refuse such a spec before the bootstrap).
-// Any other error stops the run with the line of bash rc 3. SpecDriver has
-// no such error today, so this branch only keeps a new error from reading
-// as no kind.
-func (e *Engine) kindOf(clusterYAML string) (string, error) {
+// bootstrap::apply). SpecDriver gives "" with each of its errors: no kind
+// and a kind that is not a bare driver name (domain.ErrNoDriver,
+// domain.ErrMalformedDriver; bash rc 1 and rc 2). The kind then only
+// selects the values of the driver and its default entries (the two
+// dispatches refuse such a spec before the bootstrap). Bash rc 3, a yq
+// read that fails or ends early, has no twin: SpecDriver reads the spec in
+// memory.
+func (e *Engine) kindOf(clusterYAML string) string {
 	if e.Kind != "" {
-		return e.Kind, nil
+		return e.Kind
 	}
-	kind, err := domainpkg.SpecDriver(clusterYAML, "")
-	switch {
-	case err == nil:
-		return kind, nil
-	case errors.Is(err, domainpkg.ErrNoDriver), errors.Is(err, domainpkg.ErrMalformedDriver):
-		return "", nil
-	}
-	return "", e.errorf("bootstrap: failed to read %s", clusterYAML)
+	kind, _ := domainpkg.SpecDriver(clusterYAML, "")
+	return kind
 }
 
 // readProviderHosting reads spec.provider.name and spec.kubehz.hosting
