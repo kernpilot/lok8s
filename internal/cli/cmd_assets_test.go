@@ -289,20 +289,28 @@ func TestAssetsEjectRefusesSpecThatLoCannotReach(t *testing.T) {
 
 // A directory with the name of the spec is no cluster spec (domain.Driver
 // reads the domain as a deploy domain), so eject skips that domain and
-// takes the units of the other specs only.
+// takes the units of the other specs only. eject --check ends with the
+// handled error and its one summary line, because the units of a.dev
+// are not ejected yet. No other error line comes, and none names b.dev:
+// a check that reads the directory as a spec prints the line of
+// addReferenced for a spec that lo cannot read, and refuses.
 func TestAssetsEjectSkipsASpecThatIsADirectory(t *testing.T) {
 	quietAssets(t)
 	p := synthProject(t)
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "a.dev", "cluster.lok8s.yaml"), "kind: Lo\nspec:\n  bootstrap:\n    - cilium\n")
-	testutil.WriteFile(t, filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml", "x.yaml"), "kind: KubeOne\n")
+	bSpec := filepath.Join(p.Clusters, "b.dev", "cluster.lok8s.yaml")
+	testutil.WriteFile(t, filepath.Join(bSpec, "x.yaml"), "kind: KubeOne\n")
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "b.dev", "deploy.lok8s.yaml"), "kind: Deploy\n")
 	if drv, err := domain.Driver(p.Clusters, "b.dev"); err != nil || drv != "deploy" {
 		t.Fatalf("domain.Driver(b.dev) = %q, %v; want deploy", drv, err)
 	}
+	const summary = "[error] assets: 3 asset(s) would be ejected (run: lo assets eject)\n"
+	const units = "would eject addons/cilium\nwould eject drivers/lo/cluster\nwould eject libs/inventory/manifests\n"
+	unread := "assets: cannot read cluster spec: " + bSpec
 	stdout, stderr, err := runLo(t, NewRoot(p), "assets", "eject", "--check")
-	if !errors.Is(err, ErrHandled) || strings.Contains(stderr, "[error]") ||
-		!strings.Contains(stderr, "3 asset(s) would be ejected") || strings.Contains(stdout, "kubeone") {
-		t.Errorf("eject --check: err=%v\nstdout=%q\nstderr=%q\nwant the 3 units of a.dev and no error line", err, stdout, stderr)
+	if !errors.Is(err, ErrHandled) || stdout != units || !strings.Contains(stderr, summary) ||
+		strings.Count(stderr, "[error]") != 1 || strings.Contains(stderr, "b.dev") || strings.Contains(stderr, unread) {
+		t.Errorf("eject --check: err=%v\nstdout=%q\nstderr=%q\nwant the 3 units of a.dev on stdout and only the error line %q", err, stdout, stderr, summary)
 	}
 	stdout, stderr, err = runLo(t, NewRoot(p), "assets", "eject")
 	if err != nil || strings.Contains(stderr, "[error]") || !strings.Contains(stdout, "ejected 3 asset(s) into .lok8s") {
