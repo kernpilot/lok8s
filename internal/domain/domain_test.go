@@ -111,8 +111,8 @@ func TestSpecDriver(t *testing.T) {
 // for the reason that its comment names.
 func TestSpecDriverKindShapes(t *testing.T) {
 	t.Parallel()
-	const malformed = "malformed"
-	cases := []struct{ name, src, want string }{
+	const malformed = specKindMalformed
+	cases := []specKindCase{
 		// A kind that is not a scalar: the decode failed, and SpecDriver
 		// gave the fallback.
 		{"a list", "kind: [lo]\n", malformed},
@@ -191,6 +191,45 @@ func TestSpecDriverKindShapes(t *testing.T) {
 		{"a key kind with the tag !!null", "!!null kind: KubeOne\nkind: Lo\n", "lo"},
 		{"only a key kind with the tag !!null", "!!null kind: KubeOne\n", ""},
 	}
+	checkSpecKinds(t, cases)
+}
+
+// TestSpecDriverParserDifferences pins the answers of SpecDriver for files
+// that yq and yaml.v3 do not parse in the same way: one reader refuses the
+// file and the other reads it. Then one implementation gives no kind (the
+// fallback, when given) and the other the kind, never another kind. The
+// parsers are not made equal: the rows show a change of either parser. The
+// bash twin pins its own answers in
+// tests/unit/domain_driver_single_source_test.bats.
+func TestSpecDriverParserDifferences(t *testing.T) {
+	t.Parallel()
+	checkSpecKinds(t, []specKindCase{
+		// yq refuses a comment with no blank after a quoted value, and
+		// yaml.v3 reads the kind.
+		{"a comment with no blank after a quoted kind", "kind: \"KubeOne\"#comment\n", "kubeone"},
+		// yaml.v3 refuses a dot in an anchor name. It skips a byte order
+		// mark (BOM) at the start of a line, so the next key starts one
+		// column to the right, and it refuses that key. yq reads the kind.
+		{"a dot in the anchor name of the kind", "kind: &a.b KubeOne\n", ""},
+		{"a BOM before a key after the kind", "kind: KubeOne\n\xef\xbb\xbfa: 1\n", ""},
+		// Both implementations give no kind: yaml.v3 refuses the files, yq
+		// refuses the flow mapping and keeps the BOM in the text of the key.
+		{"a BOM before the key kind after another key", "a: 1\n\xef\xbb\xbfkind: KubeOne\n", ""},
+		{"a flow mapping with no blank after the colon", "{kind:[lo]}\n", ""},
+	})
+}
+
+// specKindCase is a row of TestSpecDriverKindShapes and
+// TestSpecDriverParserDifferences: want is a kind, "" (no kind) or
+// specKindMalformed.
+type specKindCase struct{ name, src, want string }
+
+const specKindMalformed = "malformed"
+
+// checkSpecKinds runs SpecDriver on the spec text of each row, with no
+// fallback and with the fallback lo.
+func checkSpecKinds(t *testing.T, cases []specKindCase) {
+	t.Helper()
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -199,7 +238,7 @@ func TestSpecDriverKindShapes(t *testing.T) {
 			for _, fallback := range []string{"", "lo"} {
 				got, err := SpecDriver(spec, fallback)
 				switch c.want {
-				case malformed:
+				case specKindMalformed:
 					if !errors.Is(err, ErrMalformedDriver) || got != "" {
 						t.Errorf("fallback %q: got %q, %v; want ErrMalformedDriver", fallback, got, err)
 					}
