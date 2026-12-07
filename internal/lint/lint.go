@@ -179,9 +179,9 @@ const kindRules = "spec.kubernetes.version, spec.network.dnsSearch and spec.boot
 // kindAdvice is the next step for a kind that is not a bare driver name. It
 // fits each form that domain.SpecDriver refuses: a second kind key, an alias
 // as the key, a value that is not a driver name (a list, a map, a bool, a
-// number, a text such as Lo-x), a tag on the value (also a custom tag) and
-// a merge key (<<) in the top mapping.
-const kindAdvice = "Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the file has a merge key (<<) at the top, remove it. Then run lo lint again."
+// number, a text such as Lo-x), a tag on the value (also a custom tag), a
+// merge key (<<) and a key that is an alias (*name) in the top mapping.
+const kindAdvice = "Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the top mapping has a merge key (<<) or a key that is an alias (*name), remove it. Then run lo lint again."
 
 // kindMalformed reports a kind that is not a bare driver name
 // (domain.ErrMalformedDriver) as one error, and names the fields that the

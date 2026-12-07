@@ -51,7 +51,7 @@ without `kind`, or with an empty or null `kind` (`kind:`, `kind: ~`,
 driver. The YAML readers of the two implementations of lo can read other
 shapes in different ways, so lo refuses them and never reads them as `Lo`:
 
-- a list or a mapping as the value
+- a list or a mapping as the value, with no tag `!!null`
 - a value with a tag other than a string: `false`, `1`, `!x Lo`, `! Lo`
 - a text with other characters, for example `../lo` or `"a b"`
 - more than one `kind` key

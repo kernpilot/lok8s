@@ -323,9 +323,15 @@ _driver_cases() {
 # test_helper.bash) stands in for such an output in the last rows. Go twin:
 # the rows of the tag !!null in TestSpecDriverKindShapes (internal/domain).
 @test "domain::spec_driver reads a list or a mapping with the tag !!null as no kind" {
-  _driver_cases none 'kind: !!null [a]\n' 'kind: !!null {a: b}\n' 'kind: !!null\n  - a\n' \
-    'kind: !!null\n  a: b\n' 'x: &a !!null [a]\nkind: *a\n'
-  local reply fb
+  local srcs=('kind: !!null [a]\n' 'kind: !!null {a: b}\n' 'kind: !!null\n  - a\n'
+    'kind: !!null\n  a: b\n' 'x: &a !!null [a]\nkind: *a\n') src reply fb
+  _driver_cases none "${srcs[@]}"
+  # A file that does not parse gives no kind too: each row must parse.
+  for src in "${srcs[@]}"; do
+    printf '%b' "${src}" > "${SPEC}"
+    run domain::spec_parses "${SPEC}"
+    [[ "${status}" == 0 ]] || { echo "'${src}' does not parse: rc ${status}"; return 1; }
+  done
   printf 'kind: KubeOne\n' > "${SPEC}"
   for reply in $'0\n0\n1\nseq\n!!null\n-' $'0\n0\n1\nmap\n!!null\n-'; do
     for fb in "" lo; do

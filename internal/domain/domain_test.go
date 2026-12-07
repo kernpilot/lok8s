@@ -213,6 +213,20 @@ func TestSpecDriverKindShapes(t *testing.T) {
 		{"a BOM before the key kind after another key", "a: 1\n\xef\xbb\xbfkind: KubeOne\n", ""},
 	}
 	checkSpecKinds(t, cases)
+	// A file that does not parse gives no kind too (ErrNoDriver or the
+	// fallback), so a row with no kind passes also when it does not parse.
+	// Each such row must parse: the rows that one reader refuses are in
+	// TestSpecDriverParserDifferences.
+	for _, c := range cases {
+		if c.want != "" {
+			continue
+		}
+		spec := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+		testutil.WriteFile(t, spec, c.src)
+		if _, err := ParseSpec(spec); err != nil {
+			t.Errorf("%s: ParseSpec: %v; a row with no kind must parse", c.name, err)
+		}
+	}
 }
 
 // TestSpecDriverParserDifferences pins the answers of SpecDriver for files
