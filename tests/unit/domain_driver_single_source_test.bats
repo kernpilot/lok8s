@@ -423,6 +423,51 @@ _driver_cases() {
   [ "${output}" = "deploy" ]
 }
 
+# A read of the kind that fails or ends early (domain::spec_driver rc 3)
+# keeps its rc 3 in domain::driver, so a caller can name the cause. No kind
+# and a malformed kind stay rc 1. The Go twin reads the spec in memory.
+@test "domain::driver answers rc 3 for a read of the kind that fails or ends early" {
+  local mode want spec="${PATH_CLUSTERS}/r.dev/cluster.lok8s.yaml"
+  mkdir -p "${PATH_CLUSTERS}/r.dev"
+  printf 'kind: Lo\nmetadata:\n  name: t\n' > "${spec}"
+  for mode in fail cut; do
+    want=kind
+    [[ "${mode}" != fail ]] || want="kind parse"
+    _kind_read_stub "${mode}"
+    run domain::driver r.dev
+    unset -f yq
+    [[ "${status}" == 3 && -z "${output}" ]] \
+      || { echo "${mode}: rc ${status}, output '${output}', want rc 3 and no output"; return 1; }
+    [[ "$(_kind_stub_calls)" == "${want}" ]] || { echo "${mode}: the stub answered '$(_kind_stub_calls)', want '${want}'"; return 1; }
+  done
+  local src
+  for src in 'metadata:\n  name: t\n' 'kind: [lo]\n'; do
+    printf '%b' "${src}" > "${spec}"
+    run domain::driver r.dev
+    [[ "${status}" == 1 && -z "${output}" ]] \
+      || { echo "'${src}': rc ${status}, output '${output}', want rc 1 and no output"; return 1; }
+  done
+}
+
+# domain::require_driver names a read of the kind that fails or ends early,
+# not a missing spec. A spec with no kind keeps the line of a missing spec.
+@test "domain::require_driver names a read of the kind that fails or ends early" {
+  local mode spec="${PATH_CLUSTERS}/r.dev/cluster.lok8s.yaml"
+  mkdir -p "${PATH_CLUSTERS}/r.dev"
+  printf 'kind: Lo\nmetadata:\n  name: t\n' > "${spec}"
+  for mode in fail cut; do
+    _kind_read_stub "${mode}"
+    run domain::require_driver lo r.dev "the image cache"
+    unset -f yq
+    [[ "${status}" == 1 && "${output}" == "error: failed to read the kind of ${spec}, so lo cannot run the image cache" ]] \
+      || { echo "${mode}: rc ${status}, output '${output}'"; return 1; }
+  done
+  printf 'metadata:\n  name: t\n' > "${spec}"
+  run domain::require_driver lo r.dev "the image cache"
+  [[ "${status}" == 1 && "${output}" == *"has no readable cluster/deploy spec under clusters/"* ]] \
+    || { echo "no kind: rc ${status}, output '${output}'"; return 1; }
+}
+
 # ── the drift gate ────────────────────────────────────────
 
 # Every yq read of a `.kind`-rooted accessor. Two rounds of review went into

@@ -384,7 +384,11 @@ domain::spec_check() {
 # domain::driver — the driver a domain's cluster spec declares, lowercased
 # (`kind: Lo` → lo, `kind: KubeOne` → kubeone …). Deploy-only domains
 # (deploy.lok8s.yaml, no cluster spec) print "deploy"; a missing domain dir
-# prints "" and returns 1. Mirrors provision::dispatch's routing field.
+# prints "" and returns 1. Mirrors provision::dispatch's routing field. A
+# cluster spec with no kind or a malformed kind prints "" and returns 1. A
+# read of the kind that fails or ends early (domain::spec_driver rc 3)
+# prints "" and returns 3, so a caller can name the cause. The Go twin
+# (domain.Driver) reads the spec in memory and has no such read.
 domain::driver() {
   local domain="${1}"
   local path_clusters="${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}"
@@ -397,8 +401,16 @@ domain::driver() {
     echo ""
     return 1
   fi
-  local kind
-  kind=$(domain::spec_driver "${cluster_yaml}") || { echo ""; return 1; }
+  local kind kind_rc=0
+  kind=$(domain::spec_driver "${cluster_yaml}") || kind_rc=$?
+  if (( kind_rc == 3 )); then
+    echo ""
+    return 3
+  fi
+  if (( kind_rc != 0 )); then
+    echo ""
+    return 1
+  fi
   echo "${kind}"
 }
 
@@ -421,14 +433,22 @@ domain::driver() {
 domain::require_driver() {
   local want="${1}" domain="${2}" what="${3:-this operation}"
   local path_clusters="${PATH_CLUSTERS:-${PATH_BASE:-.}/clusters}"
-  local got
+  local got got_rc=0
   domain::spec_check "${path_clusters}/${domain}/cluster.lok8s.yaml" || return 1
-  got=$(domain::driver "${domain}") || {
+  got=$(domain::driver "${domain}") || got_rc=$?
+  if (( got_rc == 3 )); then
+    # A read of the kind that failed or ended early: the line names the
+    # read, not a missing spec. Bash only: the Go twin reads the spec in
+    # memory.
+    echo "error: failed to read the kind of ${path_clusters}/${domain}/cluster.lok8s.yaml, so lo cannot run ${what}" >&2
+    return 1
+  fi
+  if (( got_rc != 0 )); then
     # Covers both a missing domain dir and a dir whose spec is unreadable —
     # "not found" alone misled when the directory existed but had no spec.
     echo "error: domain '${domain}' has no readable cluster/deploy spec under clusters/ — cannot run ${what}" >&2
     return 1
-  }
+  fi
   if [[ "${got}" != "${want}" ]]; then
     echo "error: domain '${domain}' uses the '${got}' driver — ${what} is a '${want}'-driver (local cluster) feature." >&2
     echo "       Pass --domain <a-${want}-domain> or switch with 'lo use <domain>'." >&2
