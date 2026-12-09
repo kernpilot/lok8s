@@ -2467,7 +2467,7 @@ lo kubehz node join [flags]
   -h, --help[=true|false]         help for join
       --kubelet-version string    Kubelet version to declare; default: read from this machine
   -n, --name string               Node name; default: the short hostname of this machine
-      --node-ip string            Address other nodes reach this machine on (needed behind NAT)
+      --node-ip string            Public address that other nodes reach this machine on, when it is not the default-route address
   -p, --pool string               Static pool to join; default: the one pool every node of the cluster is in
       --print-only[=true|false]   Print the join command and run nothing. The command holds the bootstrap token: when you run it, the token is on argv
 ```

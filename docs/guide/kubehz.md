@@ -609,7 +609,9 @@ own user and run the printed `kubeadm join` line under root separately.
 **Requirements on the machine:** a container runtime, plus `kubelet`,
 `kubeadm` and `kubectl` from a supported Kubernetes release. The machine must
 reach the join endpoint on TCP 6443 and the node tunnel on TCP 8088. A machine
-behind NAT or CGNAT needs `--node-ip` with an address the cluster can reach.
+behind NAT or CGNAT cannot join: the other nodes must reach it on its own
+address. When the default route of the machine has another address than its
+public one, set `--node-ip` to the public address.
 
 **The ticket is a credential.** It is bound to one node name and to ten
 minutes, it works once, and its plaintext exists only in that one response:

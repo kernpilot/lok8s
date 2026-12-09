@@ -361,7 +361,7 @@ func newKubehzNodeJoin(paths *config.Paths) *cobra.Command {
 	f.StringP("cluster-id", "c", "", "Cluster id (cl-xxxxxxxx); default: the cluster of the active domain")
 	f.StringP("pool", "p", "", "Static pool to join; default: the one pool every node of the cluster is in")
 	f.StringP("name", "n", "", "Node name; default: the short hostname of this machine")
-	f.String("node-ip", "", "Address other nodes reach this machine on (needed behind NAT)")
+	f.String("node-ip", "", "Public address that other nodes reach this machine on, when it is not the default-route address")
 	f.String("kubelet-version", "", "Kubelet version to declare; default: read from this machine")
 	f.Bool("print-only", false, "Print the join command and run nothing. The command holds the bootstrap token: when you run it, the token is on argv")
 	return c
