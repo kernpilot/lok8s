@@ -340,7 +340,7 @@ YAML
   refute_output --partial "HetznerBareMetalMachineTemplate"
 }
 
-# --- template-variable containment (POST-REVIEW finding 6) ---
+# --- template-variable containment ---
 
 @test "capi::generate leaves no template variable in the caller's environment" {
   command -v yq &>/dev/null || skip "yq required"

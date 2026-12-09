@@ -1803,7 +1803,7 @@ YAML
 @test "_parse_entry: an empty valueFiles list is a harmless no-op (like an empty values:)" {
   # `valueFiles: []` is vacuous config, not an error — nothing merges, inline
   # values (when present) pass through untouched. Pinned so the behavior is a
-  # decision, not an accident (review round 2).
+  # decision, not an accident.
   local p_name p_dir p_inline p_env p_wait p_deps
   bootstrap::_parse_entry "test.lok8s.dev" \
     '{"testcni":{"valueFiles":[],"values":{"kept":"yes"}}}' \
@@ -1813,7 +1813,7 @@ YAML
 
 @test "_parse_entry: an empty-string valueFiles element is a hard error (not silently skipped)" {
   # "" is !!str so it passes the element-tag check — but it is not a path.
-  # Review round 1 (Copilot): the resolve loop used to `continue` past it,
+  # The resolve loop used to `continue` past it,
   # contradicting the fail-fast contract ("never render with half the values").
   run bootstrap::_parse_entry "test.lok8s.dev" \
     '{"testcni":{"valueFiles":[""]}}' n d i e w x
@@ -2947,7 +2947,7 @@ YAML
   mkdir -p "${d}/restore.d"
   echo "cipher" > "${d}/restore.d/tls-w.sops.yaml"
   # sops succeeds but emits a WARNING on stderr; kubectl must receive ONLY the
-  # payload (round-1 regression: `sops 2>&1 | kubectl` mixed the warning into
+  # payload (an earlier regression: `sops 2>&1 | kubectl` mixed the warning into
   # the YAML stream).
   kubectl() { cat > "${BATS_TEST_TMPDIR}/kubectl.stdin"; }
   sops() { echo "WARN: deprecated keygroup" >&2; echo "kind: Secret"; }
@@ -5651,7 +5651,7 @@ _dispatch_at_the_boundary() {
 # same regex bootstrap::_apply_one's CRD/webhook retry uses), at ANY exit
 # code, classifies as inconclusive (needs-crd) — an earlier entry's CRD
 # hasn't landed in THIS read-only probe yet — never a false "differs",
-# and review round 2, item F: inconclusive is NOT counted as differs, and
+# and inconclusive is NOT counted as differs, and
 # forces the run's exit to 2 (an assessment that could not be completed),
 # not 1.
 @test "bootstrap::apply --dry-run: a CRD-not-installed rc 1 is inconclusive, not differs" {
@@ -5673,8 +5673,8 @@ _dispatch_at_the_boundary() {
 }
 
 # The SAME race pattern at a HIGHER exit code (kubectl's own ">1 = genuine
-# failure" convention) still classifies as inconclusive, not error — the
-# round-2 review subagent's mutation found this exact case untested.
+# failure" convention) still classifies as inconclusive, not error. A
+# mutation run found this exact case untested.
 @test "bootstrap::apply --dry-run: the race pattern at rc>1 is inconclusive too" {
   write_cluster_spec "testcni"
   local bootstrap_dry_run=1 rc=0
@@ -6134,7 +6134,7 @@ _entry_only_case() {
   assert_line --index 1 --partial "bootstrap dry-run: entries=1 "
 }
 
-# ── Review round 2 items G/H/I/B/C ──────────────────────────────────────
+# ── Render dir, restore.d with --only, repeatable entries ───────────────
 
 @test "bootstrap::apply --render-dir refuses a foreign non-empty dir without the marker" {
   write_cluster_spec "testcni"
@@ -6167,7 +6167,7 @@ _entry_only_case() {
   [ -f "${dir}/01-testcni.yaml" ]
 }
 
-# Review round 2, item H: --only applies WITHOUT restoring restore.d on a
+# --only applies WITHOUT restoring restore.d on a
 # REAL (non-dry) run too, with a LOUD warning naming the file(s) — not
 # just the dry-run's plain one-liner, since this is a DR/renewal-posture
 # decision on a live cluster.
@@ -6205,7 +6205,7 @@ _entry_only_case() {
   grep -q "name: restore-tls-a" "${KLOG}"
 }
 
-# --- Review round 3: the in-place dry run -------------------------------------
+# --- The in-place dry run -----------------------------------------------------
 # A dry run renders in place, exactly as a real run does. lo's own writes are
 # suppressed at their source (the secrets plugin reports what it generated in
 # memory to the boundary's report file), and executable addon code is refused
@@ -6237,7 +6237,7 @@ _entry_only_case() {
 
 # An entry's env: may not set lo's own variables — checked BEFORE anything
 # of the entry is exported, an entry error on a dry run and a real run. The
-# round-2 escapes: LOK8S_BOOTSTRAP_DRYRUN=0, BOOTSTRAP_PROTECTED_ENV_NAMES="",
+# earlier escapes: LOK8S_BOOTSTRAP_DRYRUN=0, BOOTSTRAP_PROTECTED_ENV_NAMES="",
 # bootstrap_render_dir=… (the old check ran after the export).
 @test "an entry's env: may not set lo's own variables (dry run and real run)" {
   local name
@@ -6332,7 +6332,7 @@ _entry_only_case() {
   assert_line "store=${bootstrap_dry_boundary}/store"
 }
 
-# Review round 4, item A1: kustomize's helmCharts pulls a chart that
+# kustomize's helmCharts pulls a chart that
 # chartHome lacks into the project with `helm pull`. The dry run's helm
 # refuses the pull; anything else (helm version, helm template of a vendored
 # chart) runs the next helm on PATH with the same argv.
@@ -7545,7 +7545,7 @@ SH
   export PATH="${FAKE_HELM}/bin:${PATH}"
 }
 
-# Review rounds 4 and 5: khelm builds a LOCAL chart's dependencies into the
+# khelm builds a LOCAL chart's dependencies into the
 # chart directory (Chart.lock, charts/, tmpcharts/) when Helm's dependency
 # check fails on the chart as Helm's loader loads it, or one is a file://
 # chart. The boundary's ChartRenderer is a gate in place of the project's:
@@ -7570,8 +7570,7 @@ SH
   printf 'apiVersion: v2\nname: app\nversion: 0.1.0\ndependencies:\n  - name: common\n    version: 0.1.0\n    repository: https://charts.example\n' > "${root}/charts/app/Chart.yaml"
   _gate() { ( cd "${root}" && PATH="${b}/bin:${PATH}" KUSTOMIZE_PLUGIN_CONFIG_STRING="${1}" LOK8S_BOOTSTRAP_DRYRUN_REPORT="${b}/report" "${gate}" cfg </dev/null ); }
   # Each refusal names its cause and the next action; only a dependency
-  # that helm does not report as vendored gets the vendor advice (review
-  # round 7, items 1 and 2).
+  # that helm does not report as vendored gets the vendor advice.
   local p="lok8s dry-run: chart charts/app:"
   local advice="khelm may build the dependencies into the chart directory. Vendor them into charts/, or pass --allow-generators."
   local needs="helm v3 (3.3 or a later 3.x) is required for the dependency check."
@@ -7579,7 +7578,7 @@ SH
 
   # helm says ok (an archive), or unpacked (a directory): the chart renders.
   # Its log lines on stderr and the warning about an extra chart on stdout
-  # are not rows of the table (review round 6, item 2).
+  # are not rows of the table.
   : > "${b}/report"
   run _gate "chart: charts/app"
   assert_success
@@ -7692,8 +7691,7 @@ SH
 # helm. The fixtures and their verdicts are the ONE table both suites read
 # (internal/render/testdata/chartgate-fixtures.txt; the Go twin is
 # TestChartRefusal), so the two cannot drift: a row this test cannot build
-# fails it. The cause column pins each refusal's own message (review round
-# 7, items 2 and 4).
+# fails it. The cause column pins each refusal's own message.
 # bats test_tags=real-helm
 @test "the dry run's ChartRenderer gate decides with the real helm on real charts" {
   local version minor
@@ -7857,7 +7855,7 @@ SH
   [ -e "${REAL_RAN}" ]
 }
 
-# Review round 4, item D: the dry run stacks values in a copy in the boundary
+# The dry run stacks values in a copy in the boundary
 # that keeps symlinks the way the real run's copy does (`cp -r`), a dangling
 # one included; the copy is gone after the render.
 @test "addons::render --dry-run stacks values in a boundary copy that keeps symlinks like the real run" {
@@ -8115,14 +8113,14 @@ SH
   assert_failure; assert_output --partial "--allow-generators requires --dry-run"
   allow_generators=0 dry_run=1; run bootstrap::mode_check 1 0
   assert_success
-  # Review round 2, item H's flag: --with-restore needs --bootstrap AND --only.
+  # --with-restore needs --bootstrap AND --only.
   dry_run=0 with_restore=1; run bootstrap::mode_check 0 0
   assert_failure; assert_output --partial "--with-restore requires --bootstrap"
   run bootstrap::mode_check 1 0
   assert_failure; assert_output --partial "--with-restore requires --only"
   with_restore=0 only="cilium"; run bootstrap::mode_check 1 1
   assert_success
-  # Review round 4: --ignore-nondeterministic needs --bootstrap AND --dry-run.
+  # --ignore-nondeterministic needs --bootstrap AND --dry-run.
   only="" dry_run=0 ignore_nondeterministic=1; run bootstrap::mode_check 0 0
   assert_failure; assert_output --partial "--ignore-nondeterministic requires --bootstrap"
   run bootstrap::mode_check 1 0
@@ -8148,7 +8146,7 @@ SH
 # ABSENT --only means, and the two must not silently collapse into the
 # same full, unfiltered apply (lok8s #268). only_given (the 2nd arg) is
 # what main::bootstrap/main::provision derive from the RAW argv
-# (bootstrap::_flag_given) — review round 2, item E: a bare `only=""`
+# (bootstrap::_flag_given): a bare `only=""`
 # alone can no longer be told apart from "never given" by mode_check, on
 # purpose, matching the Go cli's cmd.Flags().Changed("only") fix.
 @test "bootstrap::mode_check: --only blank is an error, not 'no filter'" {
@@ -8185,11 +8183,11 @@ SH
   assert_output --partial "testcni: unchanged"
 }
 
-# --- Review round 4: accidental side effects, not a security boundary --------
+# --- Accidental side effects, not a security boundary ------------------------
 # The Go twin is internal/bootstrap/dryrun_sideeffects_test.go and
 # internal/addons/dryrun_*_test.go.
 
-# Item A4 (Astra): an entry's env: reaches only the render's processes.
+# An entry's env: reaches only the render's processes.
 # Exported into the orchestration shell, `env: {stem: ../outside}` redirected
 # the render dir's files; addon_dir and kubeconfig were shadowable the same
 # way (a dry run and a real run).
@@ -8224,7 +8222,7 @@ SH
   ! grep -q nonexistent "${KLOG}"
 }
 
-# Item A8: the entry renders twice; an object whose content differs between
+# The entry renders twice; an object whose content differs between
 # the renders (a chart that mints TLS material per render, as Cilium does) is
 # listed as regenerated on every apply. The verdict stays honest (it differs
 # on the cluster: exit 1); --ignore-nondeterministic judges the entry
@@ -8413,7 +8411,7 @@ SH
   [ ! -s "${KLOG}" ]
 }
 
-# Item D: an entry whose YAML declares a KRM function is marked partial
+# An entry whose YAML declares a KRM function is marked partial
 # (without --enable-exec kustomize skips an exec function silently);
 # --allow-generators runs it, so there is no mark then.
 @test "bootstrap::apply --dry-run marks an entry that declares a KRM function partial" {
@@ -8431,7 +8429,7 @@ SH
   assert_line "bootstrap dry-run: testcni: unchanged"
 }
 
-# Item A5: every render of a run shares ONE run store (0700, in the
+# Every render of a run shares ONE run store (0700, in the
 # boundary) and the boundary's TMPDIR; a value the plugin updated in the
 # store marks the entry non-repeatable like a generated one.
 @test "bootstrap::apply --dry-run: the renders share one run store and the boundary's TMPDIR" {
@@ -8457,7 +8455,7 @@ SH
   assert_line --index 0 --regexp "^/.*/lok8s-dryrun-[A-Za-z0-9]+/store 700 /.*/lok8s-dryrun-[A-Za-z0-9]+/tmp$"
 }
 
-# Item A9: an existing --render-dir that group or others may read is
+# An existing --render-dir that group or others may read is
 # tightened to 0700 (stderr says so); the directory is created only after
 # the boundary is built, so a refusal there leaves nothing behind.
 @test "bootstrap::apply --dry-run tightens an open --render-dir and creates none after a boundary refusal" {
@@ -8482,7 +8480,7 @@ SH
   [ ! -e "${bootstrap_render_dir}" ]
 }
 
-# Item D: the real run's skips come first, then the reserved-env check: an
+# The real run's skips come first, then the reserved-env check: an
 # entry the run skips (a platform-owned addon on a hosted cluster) is
 # skipped, not an env error, dry or real.
 @test "an entry's env: is checked after the real run's skips (dry run and real run)" {
@@ -8499,7 +8497,7 @@ SH
   refute_output --partial "may not set"
 }
 
-# --- Review round 5 -----------------------------------------------------------
+# --- Non-determinism and the KRM hint -----------------------------------------
 # The Go twin is internal/bootstrap/dryrun_union_and_krm_test.go,
 # internal/addons/render_test.go and internal/render/chartgate_test.go.
 
@@ -8550,7 +8548,7 @@ SH
   done
 }
 
-# Review round 6, item 1: a keep-chomped block scalar (`|+`) keeps its
+# A keep-chomped block scalar (`|+`) keeps its
 # trailing newlines as part of the value. As the last value of the merged
 # values or of chart.yaml, the staged files keep every one of them (a
 # command substitution drops them) — dry run and real run. The bytes are the
@@ -8584,7 +8582,7 @@ SH
   done
 }
 
-# Item 3: an object that only one of the two renders has is
+# An object that only one of the two renders has is
 # non-deterministic too (the union of both renders' objects).
 @test "bootstrap::apply --dry-run lists an object only the second render has" {
   write_cluster_spec "testcni"
@@ -8615,11 +8613,11 @@ SH
   ! grep -q late "${DIFFIN}"
 }
 
-# Item 4: the KRM hint follows the kustomization graph within the project:
+# The KRM hint follows the kustomization graph within the project:
 # a function in a base the entry references (../base), in a component, or
 # in a transformer file outside the entry's directory marks the entry
 # partial; a reference outside the project, or a remote one, is not read
-# and (review round 6, item 5) marks the entry partial too: the hint cannot
+# and marks the entry partial too: the hint cannot
 # rule a function out there.
 @test "bootstrap::apply --dry-run: the KRM hint follows the kustomization graph" {
   local fn=$'apiVersion: example.test/v1\nkind: Fn\nmetadata:\n  name: fn\n  annotations:\n    config.kubernetes.io/function: |\n      exec:\n        path: ./fn\n'
@@ -8652,13 +8650,13 @@ SH
   _krm_case function "components:"$'\n'"- ../../../shared/comp"$'\n'
   _krm_case function "transformers:"$'\n'"- ../../../fns/fn.yaml"$'\n'
   _krm_case none "resources:"$'\n'"- ../../../plain"$'\n'
-  # Review round 7, item 3: what the hint did not read has its own label.
+  # What the hint did not read has its own label.
   _krm_case unread "resources:"$'\n'"- ../../../plain"$'\n'"- https://github.com/example/repo//base?ref=v1"$'\n'
   _krm_case unread "resources:"$'\n'"- ${out}/base"$'\n'
   rm -rf "${out}"
 }
 
-# Review round 6, items 4 and 5 — the same cases as the Go twin
+# The same cases as the Go twin
 # (internal/addons/krm_test.go): the hint reads the kustomization file
 # itself (an inline function in an extensionless Kustomization, in the
 # entry or in a base), reads no file outside the project (grep -r follows
@@ -8667,11 +8665,11 @@ SH
 # remote reference, marks the entry. An entry outside the project (a peeked
 # framework addon) reads its own tree.
 #
-# Review round 7: an unread reference is its own kind (`unread`, its own
-# label), a function anywhere wins over it (item 3); a referenced DIRECTORY
+# An unread reference is its own kind (`unread`, its own
+# label), a function anywhere wins over it; a referenced DIRECTORY
 # link is followed into the project and marks the entry by what the target
-# holds, or as unread when it leaves the project (item 5); a reference is
-# cleaned lexically before its links resolve, as kustomize does (item 6).
+# holds, or as unread when it leaves the project; a reference is
+# cleaned lexically before its links resolve, as kustomize does.
 @test "bootstrap::_krm_declared: inline functions, links and references outside the project" {
   local fn=$'apiVersion: example.test/v1\nkind: Fn\nmetadata:\n  name: fn\n  annotations:\n    config.kubernetes.io/function: |\n      exec:\n        path: ./fn\n'
   local inline=$'transformers:\n- |-\n  apiVersion: example.test/v1\n  kind: Fn\n  metadata:\n    name: fn\n    annotations:\n      config.kubernetes.io/function: |\n        exec:\n          path: ./fn\n'
@@ -8732,7 +8730,7 @@ SH
   _want none "an unreferenced .yaml link to a file inside"
   _case; ln -s "${out}/kustomization.yaml" "${c}/entry/kustomization.yaml"
   _want unread "a Kustomization that links outside"
-  # Item 5: referenced directory links.
+  # Referenced directory links.
   _case; _base "${c}/shared/fnbase" fn; ln -s "${c}/shared/fnbase" "${c}/entry/linked"
   printf 'resources:\n- linked\n' > "${c}/entry/kustomization.yaml"
   _want function "a referenced directory link to a base with a function"
@@ -8742,7 +8740,7 @@ SH
   _case; ln -s "${out}/base" "${c}/entry/linked"
   printf 'resources:\n- linked\n' > "${c}/entry/kustomization.yaml"
   _want unread "a referenced directory link out of the project"
-  # Item 6: `l/../fns` is the fns next to the link l, not next to its target.
+  # `l/../fns` is the fns next to the link l, not next to its target.
   _case; mkdir -p "${c}/deep/a"; printf '%s' "${cm}" > "${c}/deep/a/cm.yaml"; ln -s "${c}/deep/a" "${c}/l"
   _base "${c}/fns" fn; _base "${c}/deep/fns" plain
   printf 'resources:\n- ../l/../fns\n' > "${c}/entry/kustomization.yaml"
@@ -8784,19 +8782,19 @@ SH
   rm -rf "${out}" "${own}"
 }
 
-# Item 5 (`reuse <name>`: an entry that reads a value another entry of the
+# The `reuse <name>` case (an entry that reads a value another entry of the
 # run generated is non-repeatable too) has no bats test here. The `reuse`
 # line comes from the Secret plugin, which both implementations run as the
 # same binary; a bats stub that writes the line would only repeat the
 # report parsing that "the renders share one run store" already covers (an
-# `update` line), and passes without the plugin change (review round 6,
-# item 8). The plugin's real path is covered in Go:
+# `update` line), and passes without the plugin change. The
+# plugin's real path is covered in Go:
 # kustomize/pkg/cache/dryrun_test.go (TestRunStoreCarriesValuesAcrossPluginProcesses)
 # and internal/addons/dryrun_exec_test.go
 # (TestDryRunReadingAnotherEntrysValueIsReported: the real kustomize and
 # plugin, a producer entry and a consumer entry of one run).
 
-# --- Review round 8 -----------------------------------------------------------
+# --- --render-dir with restore.d ----------------------------------------------
 # The Go twin is internal/bootstrap/dryrun_renderdir_restore_test.go.
 
 # --render-dir together with restore.d: the render dir is prepared (created,

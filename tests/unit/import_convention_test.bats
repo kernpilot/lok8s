@@ -3,7 +3,7 @@
 #
 # Why this exists
 # ---------------
-# POST-REVIEW finding 8 (issue #2) reported "import prefix usage is inconsistent
+# Issue #2 reported "import prefix usage is inconsistent
 # across libs (`^libs/...` vs relative)" and counted 76 prefixed against 47
 # relative. Re-counting closed it: the bash tree is already uniform. All 139
 # argsh imports use `^`, and the "relative" ones are TypeScript ESM imports in
@@ -52,7 +52,7 @@ setup() {
     echo "these imports are not '^'-prefixed:" >&2
     echo "${hits}" >&2
     echo "The convention is 'import ^libs/foo' / 'import ^utils/bar' —" >&2
-    echo "see AGENTS.md. (issue #2, finding 8)" >&2
+    echo "see AGENTS.md. (issue #2)" >&2
     return 1
   }
 }

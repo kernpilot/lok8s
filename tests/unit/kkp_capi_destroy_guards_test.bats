@@ -236,7 +236,7 @@ _load_capi_destroy() {
 }
 
 @test "capi: LOCAL mgmt gone but workload kubeconfig present is a failed destroy" {
-  # Round 2: the local-mgmt exemption is safe only when the workload
+  # The local-mgmt exemption is safe only when the workload
   # kubeconfig is gone too. mgmt kubeconfig missing + kind cluster wiped
   # (docker prune) + workload kubeconfig STILL on disk = a destroy that never
   # completed — the old exemption called it success and deleted the only
@@ -272,7 +272,7 @@ _load_capi_destroy() {
 
   [ "${rc}" -eq 0 ] || {
     echo "a re-run of 'lo down' after a completed destroy now FAILS (rc=${rc})" >&2
-    echo "— the round-2 guard broke idempotence." >&2
+    echo "— the guard broke idempotence." >&2
     return 1
   }
 }

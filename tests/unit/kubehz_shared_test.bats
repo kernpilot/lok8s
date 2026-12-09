@@ -2451,7 +2451,7 @@ _stub_mktemp() {
   grep -qE '\| `kind` \| yes \|.*`Kubehz`' "${specs}"
 }
 
-# ── the auth contract (review round 1, F4) ───────────────
+# ── the auth contract ────────────────────────────────────
 
 @test "space_api: every call carries the bearer token — a driver that drops auth must fail HERE" {
   # The other mocks in this file ignore -H entirely, so a regression that
@@ -2464,7 +2464,7 @@ _stub_mktemp() {
     local auth_seen=""
     [[ " $* " != *"khz_test_token"* ]] || { printf '{"error":"bearer on argv"}\n400'; return 0; }
     curl_capture "$@"
-    # EXACT bearer required (round 2): any-non-empty let a wrong variable
+    # EXACT bearer required: any-non-empty let a wrong variable
     # (e.g. HCLOUD_TOKEN) pass. The sentinel is pinned by the test env, and
     # the empty-token leg cannot match because ?* demands substance.
     [[ $'\n'"${CURL_HEADERS}" == *$'\n'"Authorization: Bearer khz_test_token"$'\n'* ]] && auth_seen=1
@@ -2537,9 +2537,9 @@ _stub_mktemp() {
   [ "${output}" = 0 ]
 }
 
-# ── mutation pins for the round-1/round-2 guards ─────────
-# Each of these fails if its guard is deleted (review round 2: "revert every
-# hunk except the grep/auth-test and the suite stays green" — no longer true).
+# ── mutation pins for the guards ─────────────────────────
+# Each of these fails if its guard is deleted. Before, "revert every hunk
+# except the grep/auth-test and the suite stays green" was true.
 
 @test "validate_config: rejects access: registered with hosting: shared (a Space has no agent)" {
   export LOK8S_KUBEHZ_HOSTING="shared" LOK8S_KUBEHZ_ACCESS="registered" \
@@ -2572,7 +2572,7 @@ _stub_mktemp() {
 
 @test "space_config: a yq parse failure refuses, never defaults the slug" {
   # A broken yaml must not fall back to the domain label — destroy_shared
-  # would target the WRONG space (round 1 F2).
+  # would target the WRONG space.
   local broken="${BATS_TEST_TMPDIR}/broken.yaml"
   printf '{{ not yaml' > "${broken}"
   run kubehz::space_config "acme.example" "${broken}"
@@ -2589,7 +2589,7 @@ _stub_mktemp() {
   run driver::ensure_shared_config "${dom}"
   [ "$status" -ne 0 ]
   # The guard's whole point: the error must NOT be the empty-var misdiagnosis.
-  # (Round 2 self-catch: the first version of this assert embedded a newline
+  # (The first version of this assert embedded a newline
   # that never matches anything — vacuously true, mutation survived.)
   [[ "$output" != *"invalid spec.kubehz.hosting:"* ]]
   rm -rf "${PATH_CLUSTERS}/${dom}"

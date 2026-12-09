@@ -63,7 +63,7 @@ _adopters() {
 
 # The bracket read, in both spellings yq accepts: `.spec.workers.["x"]` (what
 # the util writes) and `.spec.workers["x"]` (no dot — equally valid, and the
-# hole round 2 found in the first version of this gate, which required the
+# hole found in the first version of this gate, which required the
 # dot). Escaped quotes count too, because the util's own read is inside a
 # double-quoted program.
 _bracket_read_re='spec\.workers\.?\['

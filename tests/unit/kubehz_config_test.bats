@@ -565,7 +565,7 @@ christmas week"
 # ── exclusions against REAL yq (no stub): fixture-driven shapes ──────────
 
 @test "read_config: real-yq fixture — list, scalar coercion, and absent exclusions" {
-  # No yq stub here on purpose: the round-1 review found the parsing was never
+  # No yq stub here on purpose: the parsing was never
   # exercised against the real binary. Three shapes, one contract:
   #   list   → entries verbatim
   #   scalar → coerced to a single entry (validate rejects CONTENT with our
@@ -585,7 +585,7 @@ christmas week"
   printf 'spec: {}\n' > "${f}"
   kubehz::read_config "${f}"
   [ -z "${LOK8S_KUBEHZ_MW_EXCLUSIONS}" ]
-  # Real-yq default pin (review r1): the stubbed default test is satisfied by
+  # Real-yq default pin: the stubbed default test is satisfied by
   # the null/empty FALLBACK, so a typo'd yq path or default literal slips it —
   # this line pins the real expression's own default.
   [ "${LOK8S_KUBEHZ_UPGRADES_CHANNEL}" = "patch" ]

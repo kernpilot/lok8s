@@ -237,7 +237,7 @@ _load() {
 }
 
 @test "lo provision: a FAILED provider does not masquerade as 'no nodes — local kind'" {
-  # One level below the lo::provision_remote guard (round 2): an unguarded
+  # One level below the lo::provision_remote guard: an unguarded
   # provider::provision / provider::output failure fell through with empty
   # output and took the legitimate no-nodes local-kind fallback with rc 0.
   _load

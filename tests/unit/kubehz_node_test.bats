@@ -1600,7 +1600,7 @@ _refuse_flag() {
   [ ! -f "${KUBEADM_LOG}" ]
 }
 
-# M1 (round 3): a refusal AFTER the mint — here the disallowed flag — must say
+# A refusal AFTER the mint — here the disallowed flag — must say
 # the mint succeeded and a node slot is held, exactly as the empty-command and
 # kubeadm-failed branches already do. The gate text alone reads as "nothing
 # happened", and a slot stays held server-side for about ten minutes.

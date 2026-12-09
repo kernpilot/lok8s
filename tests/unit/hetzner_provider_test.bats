@@ -648,7 +648,7 @@ _lookup_hcloud() {
   export -f hcloud
 }
 
-# Finding 1: every number was read as an index into another resource list, so
+# Every number was read as an index into another resource list, so
 # `"size": 100` on a volume reached hcloud as `--size null`.
 @test "hetzner::create passes a number on a non-reference key verbatim and dereferences a reference key" {
   _lookup_hcloud
@@ -692,7 +692,7 @@ _lookup_hcloud() {
   refute_output --partial 'null'
 }
 
-# Finding 2: `hcloud server rebuild` keeps only the creation-time SSH keys. A
+# `hcloud server rebuild` keeps only the creation-time SSH keys. A
 # VM that lok8s did not create came back with no key lok8s can use.
 _descriptor_pubkey() {
   printf 'ssh-ed25519 AAAAC3NzaDescriptorKey lok8s "test": x\n' > "${CFGDIR}/descriptor.pub"
@@ -752,7 +752,7 @@ _descriptor_pubkey() {
   refute_output --partial "server rebuild"
 }
 
-# Finding 3: a cloudInit.path that does not exist fell back to the framework
+# A cloudInit.path that does not exist fell back to the framework
 # default cloud-init without a message.
 @test "provider::provision stops when cloudInit.path does not exist, before any hcloud call" {
   yq -i -o json '.cloudInit.path = "no-such-dir"' "${DESC}"
@@ -783,7 +783,7 @@ _descriptor_pubkey() {
   [ "${CLOUD_PATH}" = "${PATH_LOK8S}/providers/hetzner/cloud-init" ]
 }
 
-# Finding 4 (issue #296): an adopted load balancer kept its old targets and
+# Issue #296: an adopted load balancer kept its old targets and
 # services. add-target answered "already", so a target stayed private after
 # the descriptor dropped use-private-ip.
 _lb_descriptor() {
@@ -944,7 +944,7 @@ load-balancer add-target 6 --label-selector lok8s.dev/role=control-plane${OWN} -
 load-balancer add-service 6 --protocol tcp --listen-port 6443 --destination-port 6443"
 }
 
-# Finding 5: a static cloud worker's Node lost lok8s.dev/role, and the Pods
+# A static cloud worker's Node lost lok8s.dev/role, and the Pods
 # that select lok8s.dev/role=worker stayed Pending. A bare-metal Node still
 # does not get it: consumers keep bare metal out with that selector.
 @test "provider::output keeps lok8s.dev/role on a cloud VM Node and drops it on a bare-metal Node" {
@@ -969,7 +969,7 @@ load-balancer add-service 6 --protocol tcp --listen-port 6443 --destination-port
   assert_output '["worker",{"role.kubehz.cloud/platform":"true"}]'
 }
 
-# ── review round 1 (#297) ────────────────────────────────────────────────────
+# ── #297: the load balancer swap ─────────────────────────────────────────────
 
 # The remove/add swap takes the LB's only target (the API endpoint) offline
 # until the add is done: the add is retried, and a failure is loud.
@@ -1029,7 +1029,7 @@ load-balancer add-service 6 --protocol tcp --listen-port 6443 --destination-port
   assert_output "0"
 }
 
-# ── issue #305: the provider items of the #297 review ────────────────────────
+# ── issue #305: the provider cases of #297 ───────────────────────────────────
 
 # _lb_replace_fixture: an adopted target with use-private-ip true, and a
 # descriptor without it: the hook removes the target and adds it again.

@@ -1394,7 +1394,7 @@ ${STUB_JQ_ARGV}:0"
   assert_output ".kubehz-bind"
 }
 
-# ── persist_bind_secret: the in-place writer (review B-1, B-2, B-4) ─────
+# ── persist_bind_secret: the in-place writer ────────────────────────────
 
 _source_main_for_persist() {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"

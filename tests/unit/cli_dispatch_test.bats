@@ -86,7 +86,7 @@ _run_lo() {
   [[ "$output" != *"Usage:"* ]]
 }
 
-# Review round 4, item C(f): a dry run's flag error is rc 2 through the real
+# A dry run's flag error is rc 2 through the real
 # entrypoint, at both command boundaries (lo bootstrap, lo provision
 # --bootstrap): `--only=` (given but blank) and `--with-restore` without
 # --only. A real run's flag error stays rc 1. The Go twin:

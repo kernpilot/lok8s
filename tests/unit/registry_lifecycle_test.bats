@@ -829,7 +829,7 @@ _pull_script() {
   }
 }
 
-# ── Review round 2, item D's exposed bug ───────────────────────────────
+# ── The bug of the early dry-run sentinel ───────────────────────────────
 #
 # Setting LOK8S_BOOTSTRAP_DRYRUN BEFORE driver::export (instead of only
 # inside bootstrap::apply, which runs after) means registry::config_generate
@@ -874,13 +874,13 @@ _pull_script() {
   done
 }
 
-# ── Review round 3: a dry run keeps the registry document in memory ───
+# ── A dry run keeps the registry document in memory ───────────────────
 #
 # A bootstrap dry run (LOK8S_BOOTSTRAP_DRYRUN=1) computes the same
 # .registries.json document a real run writes, never writes the file, and
 # the query helpers read the in-memory document — so lo::export_spec_envs
 # exports the registry values a real run reads back from the file (the
-# round-2 dry run exported them empty). A real run writes the file and drops
+# earlier dry run exported them empty). A real run writes the file and drops
 # the dry run's document. The Go twin: TestConfigGenerateDryRunKeepsTheDocumentInMemory.
 @test "registry::config_generate under a dry run keeps the document in memory, never writes it" {
   _write_spec

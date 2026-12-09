@@ -530,14 +530,14 @@ _driver_cases() {
 
 # ── the drift gate ────────────────────────────────────────
 
-# Every yq read of a `.kind`-rooted accessor. Two rounds of review went into
-# this pattern and the lesson of both is the same: STOP ANCHORING ON HOW THE
+# Every yq read of a `.kind`-rooted accessor. Two earlier drafts of this
+# pattern failed, and the lesson of both is the same: STOP ANCHORING ON HOW THE
 # CALL IS WRITTEN.
 #
-#   round 1 anchored on the shell ASSIGNMENT (`=$(yq`), so `k="$(yq -r '.kind'
+#   draft 1 anchored on the shell ASSIGNMENT (`=$(yq`), so `k="$(yq -r '.kind'
 #           …)"` — the pre-fix spelling of libs/use:74, one of the thirteen
 #           sites #89 converged — walked straight through it;
-#   round 2 anchored on the QUOTING (a literal `'` before `.kind`), so
+#   draft 2 anchored on the QUOTING (a literal `'` before `.kind`), so
 #           `kind=$(yq -r ".kind // \"\"" "${spec}")` walked through instead.
 #           Not an exotic spelling: .lok8s holds dozens of double-quoted yq
 #           programs, and this PR's own new reader (utils/spec.sh) is one.
@@ -562,7 +562,7 @@ _driver_cases() {
 # with the spaced `.items[] | .kind` the class already caught.) `(` is deliberately NOT in
 # the class, so a bare `select(.kind == …)` — a Kubernetes object kind, not a
 # driver — stays out; the grouping shape that costs is item 8 below. Flags no
-# longer break the match either: round 2's `yq [^)]*` span was defeated by any
+# longer break the match either: draft 2's `yq [^)]*` span was defeated by any
 # `)` in between, e.g. `yq --arg d "$(date)" -r '.kind'`.
 #
 # WHAT THIS PATTERN CANNOT CATCH — the honest boundary, because a third false
@@ -684,7 +684,7 @@ ALLOW
 # is the gate's real anti-vacuity check: it does not depend on any particular
 # file still being written a particular way.
 #
-# Round 2's canary pinned the FILE (libs/hooks) rather than the FORM, so it
+# Draft 2's canary pinned the FILE (libs/hooks) rather than the FORM, so it
 # only worked while libs/hooks:130 happened to be the sole quoted read in the
 # tree. Re-spell that one line and the canary stays green while it stops
 # measuring anything. These do not rot: each row IS the spelling.

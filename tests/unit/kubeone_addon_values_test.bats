@@ -105,7 +105,7 @@ _inline_of() {
 
 @test "render_addons: no cluster yaml at all (legacy call shape) still renders — under set -u like the argsh runtime" {
   # bats does not run `set -u`, the argsh entrypoint DOES — a bare "${2}"
-  # in the signature would pass here and crash in production (review find).
+  # in the signature would pass here and crash in production.
   # A shell FUNCTION wrapper keeps the sourced definitions in scope (a
   # `bash -c` child would see none of them).
   _legacy_call() { set -u; kubeone::render_addons "${1}"; }
