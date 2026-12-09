@@ -191,7 +191,7 @@ YAML
   assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
 }
 
-# SECURITY REGRESSION (audit:289): a merge/parse
+# SECURITY REGRESSION (audit::check_cilium): a merge/parse
 # failure of the effective cilium values — e.g. an unparseable `values:` string
 # in the spec.bootstrap inline override — made `merged` empty and fell through
 # to the enforcing-PASS branch. Unreadable values can prove nothing: → unknown.
@@ -987,7 +987,7 @@ YAML
   assert_equal "$(_status_of encryption-at-rest)" "pass"
 }
 
-# audit:165: kind=lo is documented n/a for
+# audit::check_encryption: kind=lo is documented n/a for
 # encryption-at-rest — the short-circuit must beat EVERY other path. An
 # explicit enable: false plus a rendered identity-only EncryptionConfiguration
 # used to reach the disabled branch and emit a WARN on a dev cluster.
@@ -1737,7 +1737,7 @@ YAML
   assert_equal "$(_status_of k8s-version-support)" "warn"
 }
 
-# audit:636: prod-intent semantics — the doc says
+# audit::_prod_intent: prod-intent semantics — the doc says
 # "everything except kind=lo is prod-intent"; the code treated an EMPTY kind as
 # dev. Now they agree, fail-closed: only kind=lo is dev; empty/unknown kinds
 # are scored like production.

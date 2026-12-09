@@ -1,6 +1,6 @@
 package bootstrap
 
-// dryrun_union_and_krm_test.go: non-determinism over the
+// dryrun_union_and_krm_test.go (#268): non-determinism over the
 // union of both renders' objects, and the KRM `partial` hint along the
 // kustomization graph.
 

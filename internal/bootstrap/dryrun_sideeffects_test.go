@@ -1,6 +1,6 @@
 package bootstrap
 
-// dryrun_sideeffects_test.go: objects a chart
+// dryrun_sideeffects_test.go (#268): objects a chart
 // regenerates on every apply (two renders, `--ignore-nondeterministic`), the
 // ChartRenderer gate's refusal as `inconclusive`, the KRM `partial` hint, the
 // --render-dir permissions and order, and the reserved-env check after the

@@ -5761,7 +5761,7 @@ YAML
 # A dry run NEVER applies restore.d — but it DOES decrypt it in memory
 # (read-only, same as any other sops decrypt in this codebase) so it can
 # report what a real run would restore, as its own entry ahead of the
-# addons (lok8s #268 review).
+# addons (lok8s #268).
 @test "bootstrap::apply --dry-run diffs restore.d as its own entry (never applies it)" {
   write_cluster_spec "testcni"
   mkdir -p "${PATH_CLUSTERS}/test.lok8s.dev/restore.d"

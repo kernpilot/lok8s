@@ -883,7 +883,7 @@ func (c *Context) spaceKubeconfig(ctx context.Context, cfg *Config, domain, spac
 	}
 	// Whole file or nothing: a temp file in the same directory, the mode
 	// set on it, then one rename. An existing file keeps nothing of its old
-	// mode either.
+	// mode either (#218).
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".kubeconfig-*")
 	if err != nil {
 		c.debugf("space %s: kubeconfig temp: %v", spaceID, err)

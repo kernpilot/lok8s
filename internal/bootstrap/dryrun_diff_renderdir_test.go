@@ -1,6 +1,6 @@
 package bootstrap
 
-// dryrun_diff_renderdir_test.go: the kubectl-diff reclassification
+// dryrun_diff_renderdir_test.go (#268): the kubectl-diff reclassification
 // (inconclusive vs. differs vs. error, dropping the "--- " heuristic), the
 // render-dir marker/ownership and symlink guard, the restore.d/--only/
 // --with-restore policy and the unmarked repeatable entry. The in-place

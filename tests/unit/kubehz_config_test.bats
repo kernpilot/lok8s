@@ -565,8 +565,8 @@ christmas week"
 # ── exclusions against REAL yq (no stub): fixture-driven shapes ──────────
 
 @test "read_config: real-yq fixture — list, scalar coercion, and absent exclusions" {
-  # No yq stub here on purpose: the parsing was never
-  # exercised against the real binary. Three shapes, one contract:
+  # No yq stub here on purpose: an earlier version of this suite never
+  # ran the parsing against the real binary. Three shapes, one contract:
   #   list   → entries verbatim
   #   scalar → coerced to a single entry (validate rejects CONTENT with our
   #            message — the splat must not abort with yq's raw error)

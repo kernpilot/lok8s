@@ -1,6 +1,6 @@
 package bootstrap
 
-// dryrun_renderdir_restore_test.go: --render-dir together
+// dryrun_renderdir_restore_test.go (#268): --render-dir together
 // with restore.d. The render dir is prepared (created, or a reused dry-run
 // dir cleared of its owned files) BEFORE the restore.d preview, which writes
 // restore.d.{yaml,diff} into it. The bats twin is "bootstrap::apply

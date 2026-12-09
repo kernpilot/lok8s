@@ -2538,8 +2538,10 @@ _stub_mktemp() {
 }
 
 # ── mutation pins for the guards ─────────────────────────
-# Each of these fails if its guard is deleted. Before, "revert every hunk
-# except the grep/auth-test and the suite stays green" was true.
+# Each of these fails if its guard is deleted: the hosting check of
+# validate_config, the 401 and 404 exits of space_wait_active, the parse
+# refusal of space_config and the read guard of the driver. Before these
+# tests, a change could delete all of those guards and the suite stayed green.
 
 @test "validate_config: rejects access: registered with hosting: shared (a Space has no agent)" {
   export LOK8S_KUBEHZ_HOSTING="shared" LOK8S_KUBEHZ_ACCESS="registered" \
@@ -2584,7 +2586,7 @@ _stub_mktemp() {
   mkdir -p "${PATH_CLUSTERS}/${dom}"
   printf '{{ not yaml' > "${PATH_CLUSTERS}/${dom}/cluster.lok8s.yaml"
   # source WITHOUT error suppression — a failed source made this test pass
-  # on exit 127 ('command not found'), exercising nothing (BW01 caught it).
+  # on exit 127 ('command not found'), exercising nothing.
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubehz/main"
   run driver::ensure_shared_config "${dom}"
   [ "$status" -ne 0 ]

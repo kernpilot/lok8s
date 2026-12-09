@@ -879,9 +879,10 @@ _pull_script() {
 # A bootstrap dry run (LOK8S_BOOTSTRAP_DRYRUN=1) computes the same
 # .registries.json document a real run writes, never writes the file, and
 # the query helpers read the in-memory document — so lo::export_spec_envs
-# exports the registry values a real run reads back from the file (the
-# earlier dry run exported them empty). A real run writes the file and drops
-# the dry run's document. The Go twin: TestConfigGenerateDryRunKeepsTheDocumentInMemory.
+# exports the registry values a real run reads back from the file (an
+# earlier version of the code exported them empty in a dry run). A real
+# run writes the file and drops the dry run's document. The Go twin:
+# TestConfigGenerateDryRunKeepsTheDocumentInMemory.
 @test "registry::config_generate under a dry run keeps the document in memory, never writes it" {
   _write_spec
   source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"

@@ -54,7 +54,7 @@ func (r *envRunner) Run(_ context.Context, c execx.Cmd) error {
 }
 
 // `lo k8s infrastructure/platform` renders with the domain's own store and
-// has no silent flat fallback: a domain
+// has no silent flat fallback (lok8s#300): a domain
 // without a store, in a project that keeps one per domain, stops before the
 // render and writes no artifact.
 func TestK8sArtifactUsesTheDomainStore(t *testing.T) {

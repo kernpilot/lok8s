@@ -1515,7 +1515,7 @@ _config_two_pins() {
   [ ! -f "${KUBEADM_LOG}" ]
 }
 
-# ── F1: the STRUCTURAL join gate (allowlist, not alphabet) ──
+# ── the STRUCTURAL join gate (allowlist, not alphabet) ──────
 #
 # Every dangerous kubeadm flag below is built from the SAME innocent characters
 # the alphabet gate accepts, so only a flag-level allowlist can stop it. Each
@@ -1636,13 +1636,13 @@ _refuse_flag() {
   run node::join --name box-1 --pool metal
   assert_failure
   assert_output --partial "returned no join command"
-  # F3: the empty-command path names the held slot, like the kubeadm-failed one.
+  # The empty-command path names the held slot, like the kubeadm-failed one.
   assert_output --partial "holds a node slot"
   assert_output --partial "lo kubehz node remove --name box-1"
   [ ! -f "${KUBEADM_LOG}" ]
 }
 
-# F2: a 2xx body is not a promise of JSON. A non-JSON mint body must not crash
+# A 2xx body is not a promise of JSON. A non-JSON mint body must not crash
 # `lo` with a raw jq error AFTER the ticket was minted — it must reach the
 # held-slot error. Under errexit (lo's runtime), the UNGUARDED `$(jq …)` aborts
 # node::join at the assignment and this message never prints — mutation-check.
@@ -1937,7 +1937,7 @@ _refuse_flag() {
   refute_output --partial "has not published its join address"
 }
 
-# ── L1: server strings on the terminal ───────────────────
+# ── server strings on the terminal ───────────────────────
 #
 # Every server-supplied string that lands on the terminal is scrubbed of
 # control characters first — a compromised api could hide ANSI escapes in a
@@ -2004,7 +2004,7 @@ _refuse_flag() {
   [[ "${output}" != *$'\xc2\x9b'* && "${output}" != *$'\xe2\x80\xa8'* && "${output}" != *$'\xe2\x80\xae'* ]]
 }
 
-# ── F5: the global --cluster/-s collision ────────────────
+# ── the global --cluster/-s collision ────────────────────
 
 @test "join: the inherited --cluster is refused and points at --cluster-id" {
   _stub_all
@@ -2065,7 +2065,7 @@ _refuse_flag() {
   assert_output "1"
 }
 
-# F6: the group is registered above, but a registered group with no import is
+# The group is registered above, but a registered group with no import is
 # dead on dispatch. Pin the import line itself — the unit harness stubs
 # `import` to a no-op (it sources node directly), so runtime cannot see the
 # import; this grep is the deterministic equivalent, and it reddens the moment

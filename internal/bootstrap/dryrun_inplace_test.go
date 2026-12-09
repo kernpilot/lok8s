@@ -1,6 +1,6 @@
 package bootstrap
 
-// dryrun_inplace_test.go: the dry run that renders in place. It tests
+// dryrun_inplace_test.go (#268): the dry run that renders in place. It tests
 // the entry env that may not set lo's own variables (dry and real run), the
 // non-repeatable report of the secrets plugin, the hardened --render-dir,
 // the restore.d decrypt failure (exit 2, never a warning), and a dry run
