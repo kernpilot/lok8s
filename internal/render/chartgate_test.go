@@ -160,7 +160,7 @@ var causeText = map[string]string{
 // also checked against Helm's own functions (action.CheckDependencies and
 // action.Dependency.List).
 //
-// Review round 6, item 6: the cases where the two implementations used to
+// The cases where the two implementations used to
 // disagree, now decided by the status rule of `helm dependency list` on
 // both sides (the bats twin runs the real helm v3 on the same fixtures): a
 // symlinked subchart and a v2 chart with requirements.yaml render (helm
@@ -170,7 +170,7 @@ var causeText = map[string]string{
 // dependency are unpacked; a chart or a subchart without a version does not
 // load, and a dependency without a version is an invalid version.
 //
-// Review round 7, items 2 and 4: the fixtures and their verdicts come from
+// The fixtures and their verdicts come from
 // testdata/chartgate-fixtures.txt, the table the bats twin reads, so the two
 // suites cannot drift; every row has a builder here and every builder a
 // row. The cause column pins each refusal's own message: only a dependency
@@ -339,7 +339,7 @@ func TestChartRefusal(t *testing.T) {
 	}
 }
 
-// Review round 6, item 6: Helm's loader logs to the standard logger about
+// Helm's loader logs to the standard logger about
 // a symlinked subchart (and about a v2 chart with requirements.yaml). The
 // gate keeps it off stderr, as the bash twin keeps helm's stderr out of its
 // output; the refusal line and a real chart render are what the user sees.

@@ -1027,7 +1027,7 @@ IN
 
 @test "render_captured: indented OK-verb line surfaces instead of crashing the shell" {
   # an empty first token would be seen_resource[""]= — a FATAL bad-subscript
-  # under set -e that killed the scheduler mid-reap (round-2 review find)
+  # under set -e that killed the scheduler mid-reap
   run kapply::render_captured weird 0 < <(printf 'secret/x serverside-applied\n    patched\n')
   [ "$status" -eq 0 ]
   [[ "$output" == *"· 1 resource"* ]]

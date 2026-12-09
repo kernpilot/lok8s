@@ -11,7 +11,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/testutil"
 )
 
-// Review round 6, items 4 and 5: the KRM hint reads the kustomization file
+// The KRM hint reads the kustomization file
 // itself (an inline function in an extensionless Kustomization, in the entry
 // or in a base), never reads a file outside the project (a .yaml link below
 // the entry is not followed, as grep -r in the bash twin does not), reads
@@ -19,13 +19,13 @@ import (
 // kustomization file resolves outside the project or a reference is remote:
 // the hint cannot rule a function out there.
 //
-// Review round 7: an unread reference is its own kind (KRMUnread, its own
-// label), a function anywhere wins over it (item 3); a referenced DIRECTORY
+// An unread reference is its own kind (KRMUnread, its own
+// label), a function anywhere wins over it; a referenced DIRECTORY
 // link is followed into the project and marks the entry by what the target
-// holds, or as unread when it leaves the project (item 5); a reference is
+// holds, or as unread when it leaves the project; a reference is
 // cleaned lexically before its links resolve, as kustomize does, so
-// `l/../fns` is the `fns` next to the link, not the one next to its target
-// (item 6). The bash twin runs the same cases (tests/unit/bootstrap_test.bats,
+// `l/../fns` is the `fns` next to the link, not the one next to its target.
+// The bash twin runs the same cases (tests/unit/bootstrap_test.bats,
 // bootstrap::_krm_declared).
 func TestKRMFunctionHint(t *testing.T) {
 	const fn = "apiVersion: example.test/v1\nkind: Fn\nmetadata:\n  name: fn\n  annotations:\n    config.kubernetes.io/function: |\n      exec:\n        path: ./fn\n"

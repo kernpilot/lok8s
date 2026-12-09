@@ -374,9 +374,9 @@ func mustEvalSymlinks(t *testing.T, p string) string {
 	return r
 }
 
-// ── review round 1 ─────────────────────────────────────────────────────
+// ── routing edge cases ─────────────────────────────────────────────────
 
-// F1: the symlink escape rule applies only when something routes. A
+// The symlink escape rule applies only when something routes. A
 // project that runs Go may link its .lok8s to a checkout elsewhere (what
 // hack/e2e-go-roundtrip.sh builds); the same link under `default: bash`
 // is refused.
@@ -416,7 +416,7 @@ func TestRoutingSymlinkedTreeIsFineWithoutRouting(t *testing.T) {
 	}
 }
 
-// F2: the missing tree is a routing precondition, not a block error. The
+// The missing tree is a routing precondition, not a block error. The
 // Go-only commands and lint/doctor/init run, so `lo assets eject bash`
 // can create the tree the message asks for; a routed command refuses
 // until then, then execs.
@@ -456,7 +456,7 @@ func TestRoutingMissingTreeStillAllowsEject(t *testing.T) {
 	}
 }
 
-// F3/F7: an invalid block does not stop doctor (it warns), help or
+// An invalid block does not stop doctor (it warns), help or
 // completion; the doctor line is asserted through the command.
 func TestRoutingInvalidBlockStillRunsDoctorHelpCompletion(t *testing.T) {
 	p := routedProject(t, "    bash:\n      commands: [bogus]\n", true)
@@ -483,7 +483,7 @@ func TestRoutingInvalidBlockStillRunsDoctorHelpCompletion(t *testing.T) {
 	}
 }
 
-// F4: an inherited PATH_BIN never reaches the routed exec; the child gets
+// An inherited PATH_BIN never reaches the routed exec; the child gets
 // <project>/.bin on PATH and in PATH_BIN.
 func TestRoutingIgnoresInheritedPathBin(t *testing.T) {
 	p := routedProject(t, "    bash:\n      commands: [registry]\n", true)
@@ -512,7 +512,7 @@ func TestRoutingIgnoresInheritedPathBin(t *testing.T) {
 	}
 }
 
-// F6: unknown keys are lint warnings, never a silent `go`.
+// Unknown keys are lint warnings, never a silent `go`.
 func TestRoutingUnknownKeysWarnInLint(t *testing.T) {
 	p := routedProject(t, "    defaults: bash\n    bash:\n      command: [registry]\n", true)
 	testutil.WriteFile(t, filepath.Join(p.Base, config.ProjectFile),
@@ -534,7 +534,7 @@ func TestRoutingUnknownKeysWarnInLint(t *testing.T) {
 	}
 }
 
-// F8: the entrypoint itself must resolve inside the project.
+// The entrypoint itself must resolve inside the project.
 func TestRoutingEntrypointSymlinkEscapeRefuses(t *testing.T) {
 	outside := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(outside, "lo"), "#!/usr/bin/env bash\n")

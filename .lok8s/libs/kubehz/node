@@ -354,7 +354,7 @@ node::global_cluster_flag_given() {
     case "${arg}" in
       # -s?* catches argsh's ATTACHED short-flag form: argsh parses `-scl-x`
       # as `--cluster=cl-x`, so without it a value bound to the global
-      # kind-cluster flag is silently dropped (review round 2, L1). No node
+      # kind-cluster flag is silently dropped. No node
       # short flag starts with `s`, so this cannot swallow a real one.
       --cluster|--cluster=*|-s|-s?*) return 0 ;;
     esac

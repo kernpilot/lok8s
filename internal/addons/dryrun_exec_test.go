@@ -1143,7 +1143,7 @@ func TestDryRunKeepsPluginConfigsInTheBoundary(t *testing.T) {
 	}
 }
 
-// Review round 5, item 5: an entry whose render reads a value another
+// An entry whose render reads a value another
 // entry of the run generated (a secretRef to it, through the run store) is
 // not repeatable either: a real run reads the value that run writes, with
 // other bytes. It is reported (`reuse <name>`). A value the store holds is

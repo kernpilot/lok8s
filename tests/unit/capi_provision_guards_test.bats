@@ -152,7 +152,7 @@ _load() {
   # operator of a HOSTED cluster is told to set spec.managementCluster.domain —
   # advice that is wrong for their configuration.
   #
-  # PRODUCTION read_config, not a stub: review round 1 found the first version
+  # PRODUCTION read_config, not a stub: the first version
   # of this test proved nothing about production — it stubbed
   # `kubehz::read_config() { return 1; }`, but the production function could
   # NEVER return non-zero (yq failures died inside assignments; the trailing

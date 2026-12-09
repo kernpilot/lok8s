@@ -370,10 +370,10 @@ EOF
   [ -f "${DOMAIN_DIR}/artifacts/Secret.app.creds.sops.yaml" ]
 }
 
-# ── build::_no_secrets — the flag/env precedence (the round-1 bug's home) ─────
+# ── build::_no_secrets — the flag/env precedence (the home of an earlier bug) ─
 # main::build is argsh-:args-gated and not unit-tested directly, so the effective
 # --no-secrets resolution is factored into build::_no_secrets and pinned here.
-# The round-1 fix was BROKEN precisely because NO test drove this path: the
+# An earlier fix was BROKEN precisely because NO test drove this path: the
 # vendored argsh reports an absent `:+` flag as a literal "0", so a `${flag:-…}`
 # fallback never fired and a pre-set env was clobbered (Case B).
 

@@ -111,7 +111,7 @@ _entry_hint_case() {
 @test "detail: a path entry ./cilium/. is a target" { _entry_hint_case path-trailing-dot; }
 @test "detail: a path entry ./cilium/./ is a target" { _entry_hint_case path-trailing-dot-slash; }
 
-# PATH-TRAVERSAL GUARD (Copilot review round 1): addons::detail builds a
+# PATH-TRAVERSAL GUARD: addons::detail builds a
 # filesystem path from the caller-provided domain, so it must reject a
 # traversal/injected name (same guard as bootstrap::dispatch) BEFORE touching
 # the path — never inventory (or stat) an escaped location.

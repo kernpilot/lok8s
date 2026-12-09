@@ -24,7 +24,7 @@
 # is pinned, and each one is mutation-proven to fail on its own.
 #
 # Reading only the fields this file happens to know about is NOT enough, and
-# that lesson cost three review rounds: each round closed one way to narrow the
+# that lesson cost three fixes: each fix closed one way to narrow the
 # selector to nothing and left a sibling field wide open. A `targetSelectors`
 # entry has FIVE properties and THREE of them narrow the match — `matchLabels`,
 # `matchExpressions` and `namespaces`. So the selector is read as a WHOLE

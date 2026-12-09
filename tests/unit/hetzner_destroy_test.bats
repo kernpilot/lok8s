@@ -128,7 +128,7 @@ network delete 9"
   assert_output "0"
 }
 
-# ── review round 2 (#299): the confirmed plan comes from the environment ──
+# ── #299: the confirmed plan comes from the environment ───────────────────
 # provider::destroy deletes only plan ∩ the live list labelled with the
 # cluster, and refuses a plan line lo destroy does not write.
 
@@ -180,7 +180,7 @@ volume delete 7"
   assert_output "0"
 }
 
-# ── review round 3 (#299): edge cases of the confirmed plan ──────────────────
+# ── #299: edge cases of the confirmed plan ───────────────────────────────────
 
 @test "provider::destroy refuses a plan line whose type only contains an allowed type, and deletes nothing" {
   # The type is one tab-separated field: "load-balancer server" is no type.

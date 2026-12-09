@@ -195,7 +195,7 @@ _set_u() { ( set -u; "$@" ); }
 }
 
 @test "driver read failure (unreadable spec kind) fails instead of empty-succeeding" {
-  # yq|tr used to mask a yq failure into rc=0 + empty driver (Copilot round 2).
+  # yq|tr used to mask a yq failure into rc=0 + empty driver.
   mkdir -p "${PATH_CLUSTERS}/broken-dom"
   printf 'kind: [unclosed\n' > "${PATH_CLUSTERS}/broken-dom/cluster.lok8s.yaml"
   run domain::driver "broken-dom"

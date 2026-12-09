@@ -399,7 +399,7 @@ metadata:
 }
 
 @test "_yq_filter: accepts '/' in a VALUE too (regex matches the key set + message)" {
-  # Regression for the round-1 fix: the value branch used to reject '/', which
+  # Regression: the value branch used to reject '/', which
   # both contradicted the error message and diverged from the Starlark _SEL_CHARS.
   run hooks::_yq_filter 'role=a/b'
   assert_success

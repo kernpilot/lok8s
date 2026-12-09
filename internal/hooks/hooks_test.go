@@ -161,7 +161,7 @@ func TestSelectorRejectsEmpty(t *testing.T) {
 }
 
 func TestSelectorAcceptsSlashInValue(t *testing.T) {
-	// Regression (bats round-1 fix): the value branch used to reject '/',
+	// Regression: the value branch used to reject '/',
 	// contradicting the error message and the Starlark _SEL_CHARS.
 	c, _, _, _ := testCtx(t)
 	if _, err := c.parseSelector("role=a/b"); err != nil {

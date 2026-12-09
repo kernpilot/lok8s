@@ -423,7 +423,7 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 	// takes restore.d out of scope by DEFAULT: it names addons, never
 	// restore.d, so an operator scoping a run to one addon must not have
 	// restore.d silently come along uninvited — --with-restore opts back
-	// in (item H), applying restore.d exactly as if --only were absent.
+	// in, applying restore.d exactly as if --only were absent.
 	var restoreDResult *dryResult
 	switch {
 	case len(e.Options.Only) > 0 && !e.Options.WithRestore:
@@ -450,7 +450,7 @@ func (e *Engine) apply(ctx context.Context, domain, clusterYAML, kubeconfig stri
 }
 
 // warnRestoreDSkipped is the LOUD form of the --only/restore.d notice,
-// printed on a REAL (non-dry) run (item H): skipping restore.d is a DR/
+// printed on a REAL (non-dry) run: skipping restore.d is a DR/
 // renewal-posture decision, not a quiet aside — naming an addon with
 // --only must never silently leave a wildcard TLS Secret un-restored and
 // let its owner ACME-reissue instead, which can hit the Let's Encrypt

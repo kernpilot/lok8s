@@ -673,7 +673,7 @@ func TestRenderDryRunStackedCopyKeepsSymlinks(t *testing.T) {
 	}
 }
 
-// Review round 6, item 1: a keep-chomped block scalar (`|+`) keeps its
+// A keep-chomped block scalar (`|+`) keeps its
 // trailing newlines as part of the value. When it is the last value of the
 // merged values or of chart.yaml, the staged files must still end with every
 // one of them — in a dry run and in a real run. The wanted bytes are what

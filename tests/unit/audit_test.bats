@@ -191,7 +191,7 @@ YAML
   assert_equal "$(_status_of cilium-policy-enforcement)" "fail"
 }
 
-# SECURITY REGRESSION (Copilot review round 2, audit:289): a merge/parse
+# SECURITY REGRESSION (audit::check_cilium): a merge/parse
 # failure of the effective cilium values — e.g. an unparseable `values:` string
 # in the spec.bootstrap inline override — made `merged` empty and fell through
 # to the enforcing-PASS branch. Unreadable values can prove nothing: → unknown.
@@ -933,7 +933,7 @@ YAML
   assert_equal "$(_status_of encryption-at-rest)" "pass"
 }
 
-# SECURITY REGRESSION (review round 2): k8s EncryptionConfiguration precedence —
+# SECURITY REGRESSION: k8s EncryptionConfiguration precedence —
 # the FIRST resources entry matching a resource wins. A `secrets → identity`
 # group listed BEFORE a wildcard aescbc group writes Secrets PLAINTEXT; the
 # later covering group must never rescue the verdict (the old scan passed if
@@ -987,7 +987,7 @@ YAML
   assert_equal "$(_status_of encryption-at-rest)" "pass"
 }
 
-# Copilot review round 2 (audit:165): kind=lo is documented n/a for
+# audit::check_encryption: kind=lo is documented n/a for
 # encryption-at-rest — the short-circuit must beat EVERY other path. An
 # explicit enable: false plus a rendered identity-only EncryptionConfiguration
 # used to reach the disabled branch and emit a WARN on a dev cluster.
@@ -1082,7 +1082,7 @@ YAML
   assert_equal "$(_status_of exposed-endpoints)" "warn"
 }
 
-# PORTABLE-BOUNDARY REGRESSION (Copilot review round 1): the exposure patterns
+# PORTABLE-BOUNDARY REGRESSION: the exposure patterns
 # use a POSIX word-boundary `([^[:alnum:]_]|$)` instead of the GNU-only `\b`.
 # These two tests lock BOTH edges of that boundary so a future regex regression
 # is caught: it must still MATCH the real value even with trailing content, and
@@ -1129,13 +1129,13 @@ YAML
   assert_equal "$(_status_of exposed-endpoints)" "pass"
 }
 
-# SECURITYPOLICY MERGE REGRESSION (subagent review round 1, PR #140): the
+# SECURITYPOLICY MERGE REGRESSION (PR #140): the
 # carve-out used to be one `grep 'defaultAction: Deny'` over every rendered
 # file. That boolean could not see WHICH object carried the deny, nor that a
 # route-level policy without `mergeType` REPLACES it wholesale for the routes
 # it selects — so the exact footgun the sso-gate fix is about scored a clean
 # pass. The tests below lock both halves — object scoping, and the override —
-# plus, since round 3, that the override does not swallow a NodePort found with
+# plus that the override does not swallow a NodePort found with
 # it.
 @test "a route-level SecurityPolicy without mergeType cancels the gateway's deny" {
   _spec ovr <<'YAML'
@@ -1179,7 +1179,7 @@ YAML
   assert_equal "$(_sev_of exposed-endpoints)" "high"
 }
 
-# MASKED-FINDING REGRESSION (subagent review round 3, PR #140): the override
+# MASKED-FINDING REGRESSION (PR #140): the override
 # branch above used to `return 0` before the NodePort branch could run, so a
 # cluster with BOTH holes was told about one of them. The operator fixed the
 # mergeType, re-ran the audit, and only then met the node port. Two independent
@@ -1342,7 +1342,7 @@ YAML
   assert_equal "$(_status_of exposed-endpoints)" "warn"
 }
 
-# ROUND 2: the mergeType test above only proved a GOOD value passes. The check
+# The mergeType test above only proved a GOOD value passes. The check
 # read presence, and the CRD has no enum for this field — its only validation
 # is the CEL rule `self != 'Replace'` — so every value below is admitted by the
 # apiserver, merges NOTHING, and used to score a clean pass. One case per shape
@@ -1433,7 +1433,7 @@ YAML
   assert_equal "$(_status_of exposed-endpoints)" "pass"
 }
 
-# ROUND 2, false positive: the route policy replaces the gateway's deny with a
+# A false positive: the route policy replaces the gateway's deny with a
 # deny of its own. Nothing became reachable that was not reachable before, and
 # a security gate that fires on a safe configuration teaches people to ignore
 # it. Must not be counted.
@@ -1737,7 +1737,7 @@ YAML
   assert_equal "$(_status_of k8s-version-support)" "warn"
 }
 
-# Copilot review round 2 (audit:636): prod-intent semantics — the doc says
+# audit::_prod_intent: prod-intent semantics — the doc says
 # "everything except kind=lo is prod-intent"; the code treated an EMPTY kind as
 # dev. Now they agree, fail-closed: only kind=lo is dev; empty/unknown kinds
 # are scored like production.

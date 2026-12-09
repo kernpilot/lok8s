@@ -107,7 +107,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string) error {
 		return err
 	}
 
-	// Item D: the dry-run sentinel must be live BEFORE driver::export runs
+	// The dry-run sentinel must be live BEFORE driver::export runs
 	// — Export can write project state of its own (the Lo driver's
 	// .registries.json, gated on this exact variable), and that write
 	// happens here, OUTSIDE Engine.Apply, well before Apply gets a chance

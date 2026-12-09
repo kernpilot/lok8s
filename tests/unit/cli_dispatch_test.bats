@@ -3,7 +3,8 @@
 #
 # Regression guard for the inert-dispatch class: `lo image` and `lo gitops`
 # once called :usage without the follow-up "${usage[@]}" — every subcommand
-# parsed, did nothing, and exited 0 (argsh-conformance review, fixed 2026-07-10).
+# parsed, did nothing, and exited 0. The fix (2026-07-10) adds the follow-up
+# call to both commands.
 # The static check makes the whole class impossible to reintroduce; the live
 # tests pin the two commands' real behavior through the actual CLI.
 
@@ -86,7 +87,7 @@ _run_lo() {
   [[ "$output" != *"Usage:"* ]]
 }
 
-# Review round 4, item C(f): a dry run's flag error is rc 2 through the real
+# A dry run's flag error is rc 2 through the real
 # entrypoint, at both command boundaries (lo bootstrap, lo provision
 # --bootstrap): `--only=` (given but blank) and `--with-restore` without
 # --only. A real run's flag error stays rc 1. The Go twin:

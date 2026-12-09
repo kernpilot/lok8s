@@ -1,7 +1,7 @@
 package secrets
 
-// decrypt_compare_test.go: the failure paths of the decrypt compare (review
-// round 1 of lok8s#298). A MAC mismatch must not print the two MACs: they
+// decrypt_compare_test.go: the failure paths of the decrypt compare
+// (lok8s#298). A MAC mismatch must not print the two MACs: they
 // are unkeyed SHA-512 digests of the plaintext. A plaintext that cannot be
 // read is named as such, not as a decrypt failure.
 

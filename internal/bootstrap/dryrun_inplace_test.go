@@ -1,6 +1,6 @@
 package bootstrap
 
-// dryrun_round3_test.go — review round 3 on #268, the in-place redesign:
+// dryrun_inplace_test.go (#268): the dry run that renders in place. It tests
 // the entry env that may not set lo's own variables (dry and real run), the
 // non-repeatable report of the secrets plugin, the hardened --render-dir,
 // the restore.d decrypt failure (exit 2, never a warning), and a dry run
@@ -212,8 +212,8 @@ func TestRenderDirHardening(t *testing.T) {
 }
 
 // A restore.d file that does not decrypt is an error: the run exits 2,
-// never a warning and exit 0 (round 2 warned and dropped the file from the
-// preview).
+// never a warning and exit 0 (an earlier version warned and dropped the
+// file from the preview).
 func TestDryRunRestoreDDecryptFailureIsExitTwo(t *testing.T) {
 	e, f, spec, kc := dryEngine(t, "testcni")
 	testutil.WriteFile(t, filepath.Join(e.Paths.Clusters, "test.lok8s.dev", "restore.d", "wildcard-tls.sops.yaml"), "sops: {}\n")

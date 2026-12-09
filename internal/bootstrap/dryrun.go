@@ -298,7 +298,7 @@ func topoOrder(nodes []*node) []int {
 // narrowed the run — restore.d is out of scope either way; see Apply).
 func (e *Engine) runDryRun(ctx context.Context, nodes []*node, base Job, restoreD *dryResult) error {
 	// --render-dir is prepared earlier now (applyIsolated, BEFORE the
-	// restore.d preview — item G): restore.d's own diffManifest call
+	// restore.d preview): restore.d's own diffManifest call
 	// needs a writable, already-owned directory too, and used to run
 	// before this ever created one.
 	stdout, stderr := e.stdout(), e.stderr()
@@ -339,7 +339,7 @@ func (e *Engine) runDryRun(ctx context.Context, nodes []*node, base Job, restore
 			fmt.Fprintf(stdout, "bootstrap dry-run: %s: non-deterministic (regenerated on every apply): %s\n", label, obj)
 		}
 	}
-	// Review round 2, item F: inconclusive (needs-crd) is counted
+	// Inconclusive (needs-crd) is counted
 	// SEPARATELY from differs now — it proves nothing either way, so
 	// folding it into "differs" would overstate what the run actually
 	// found. Both it and errors move the exit to 2 (below).
@@ -813,7 +813,7 @@ func (e *Engine) diffManifest(ctx context.Context, kubeconfig, rendered, diffInp
 			return dryResult{status: dryError}
 		}
 	}
-	// Review round 2, item F: classify the PROCESS RESULT directly, no
+	// Classify the PROCESS RESULT directly, no
 	// stdout-shape heuristic — the old "`--- ` header or it's an error"
 	// rule broke KUBECTL_EXTERNAL_DIFF (a `diff -q` exits 1 on a real
 	// difference with NO header at all, and was misclassified as error).
@@ -898,8 +898,7 @@ func shQuote(s string) string {
 // renderDirMarker names the file a dry run writes into a fresh/emptied
 // --render-dir, so a LATER prepareRenderDir call (this same run's
 // restore.d step, or a future run reusing the directory) can tell "a dry
-// run's own output" apart from "whatever else lives here" (review round 2,
-// item G).
+// run's own output" apart from "whatever else lives here".
 const renderDirMarker = ".lo-dry-run"
 
 // prepareRenderDir prepares dir for a dry run's writes (bash:
@@ -995,8 +994,8 @@ var renderOwnedRe = regexp.MustCompile(`^(restore\.d|[0-9]+-.+)\.(yaml|diff)$`)
 // writeGuarded writes data to path UNLESS path already exists as a
 // symlink: a --render-dir is lok8s' own, never meant to hold anything but
 // its own output files, so a symlink there is either stale or hostile —
-// refuse rather than write through it (item G: "never follow symlinks
-// inside it"). This is a check-then-write, not O_NOFOLLOW; good enough for
+// refuse rather than write through it (it never follows a symlink
+// inside it). This is a check-then-write, not O_NOFOLLOW; good enough for
 // a directory nothing else is expected to be racing against.
 func writeGuarded(path string, data []byte, perm os.FileMode) error {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {

@@ -582,9 +582,10 @@ func TestTLSNonBooleanRejected(t *testing.T) {
 // A bootstrap dry run (LOK8S_BOOTSTRAP_DRYRUN=1) computes the same
 // .registries.json document a real run writes, never writes the file, and
 // regFile serves the in-memory document — so exportSpecEnvs exports the
-// registry values a real run reads back from the file (the round-2 dry run
-// exported them empty). A real run writes the file and drops the dry run's
-// document. The bash twin: registry_lifecycle_test.bats.
+// registry values a real run reads back from the file (an earlier version
+// of the code exported them empty in a dry run). A real run writes the
+// file and drops the dry run's document. The bash twin:
+// registry_lifecycle_test.bats.
 func TestConfigGenerateDryRunKeepsTheDocumentInMemory(t *testing.T) {
 	_, _, errBuf, p := testDriver(t)
 	cy := loadFixture(t, p.Clusters, "lo-cluster-network.lok8s.yaml")

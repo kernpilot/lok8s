@@ -571,7 +571,7 @@ teardown() {
   run bash --posix "${RUNNER}"
   assert_success
   # Both stub nodes present AND both mapped — `unique` alone could pass on a
-  # one-node payload (review round 1 nit).
+  # one-node payload.
   run command jq -r '.nodes | length' "${STUB_PAYLOAD_OUT}"
   assert_output "2"
   run command jq -r '[.nodes[].status] | unique | .[]' "${STUB_PAYLOAD_OUT}"
@@ -579,7 +579,7 @@ teardown() {
 }
 
 @test "heartbeat: a NotReady node maps the raw False to \"NotReady\"" {
-  # Round-2 mutation check: breaking the False arm passed the suite — this
+  # A mutation check: breaking the False arm passed the suite — this
   # pins it. The stub reports False for every node this run.
   export STUB_READY_STATUS="False"
   run bash --posix "${RUNNER}"

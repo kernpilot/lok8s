@@ -1048,7 +1048,7 @@ parity::stub_kubectl_fail "${PROJ}"
 unset PARITY_KUSTOMIZE_LOG
 
 # ── lo bootstrap — the staged values, byte for byte ──────────────────────────
-# Review round 6, item 1: the values staging keeps yq's bytes. The last value
+# The values staging keeps yq's bytes. The last value
 # of the merged values and of chart.yaml is a keep-chomped block scalar
 # (`|+`), whose trailing newlines are part of the value. The stub kustomize
 # copies the staged chart.yaml and values.merged.yaml out of the build copy
@@ -1408,7 +1408,7 @@ name="$(basename "${dir}")"
 if [[ -f "${dir}/chart.yaml" ]]; then
   name="$(sed -n 's/^  name: //p' "${dir}/chart.yaml" | head -1)"
 fi
-# What the render saw (round 3): the registry value a real run reads back
+# What the render saw: the registry value a real run reads back
 # from .registries.json, the sentinel, the plugin home, the flags.
 if [[ -n "${PARITY_RENDER_LOG:-}" ]]; then
   echo "BUILD_HOST=${LOK8S_SPEC_REGISTRY_BUILD_HOST:-<unset>} DRYRUN=${LOK8S_BOOTSTRAP_DRYRUN:-<unset>} HOME=${KUSTOMIZE_PLUGIN_HOME:-<unset>} PATH0=${PATH%%:*} HELMP=${HELM_PLUGINS:-<unset>} TMP=${TMPDIR:-<unset>} STORE=${LOK8S_BOOTSTRAP_DRYRUN_STORE:-<unset>} ARGS=$*" >> "${PARITY_RENDER_LOG}"
@@ -1419,7 +1419,7 @@ if [[ -n "${PARITY_SLOW_MARK:-}" ]]; then
   sleep 2
 fi
 printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n  namespace: kube-system\n' "${name}"
-# Round 4: a CA Secret whose data changes on every render (a chart that
+# A CA Secret whose data changes on every render (a chart that
 # mints TLS material per render, as Cilium does).
 if [[ -n "${PARITY_ND_COUNTER:-}" ]]; then
   echo x >> "${PARITY_ND_COUNTER}"
@@ -2710,9 +2710,9 @@ for side in bash go; do
 done
 unset PARITY_HOOKS PARITY_STDIN_LOG
 
-# ── Review round 3: the in-place dry run ─────────────────────────────────────
+# ── The in-place dry run ─────────────────────────────────────────────────────
 # A dry run renders IN PLACE, exactly as a real run does. The project now
-# carries what the round-2 whole-project copy could not survive — a dangling
+# carries what the old whole-project copy could not survive — a dangling
 # symlink, a directory nobody may read, an 8 GiB sparse file in an ignored
 # cache directory: the dry run never walks the project, never writes into it
 # (no .registries.json either), and still exports the registry values a real
@@ -2761,7 +2761,7 @@ unset PARITY_RENDER_LOG PARITY_PROBE_LOG
 
 # An entry's env: may not set lo's own variables — checked before anything
 # of it is exported: an entry error (dry run rc 2, real run rc 1), and the
-# render never runs. The round-2 escapes are the names below.
+# render never runs. The earlier escapes are the names below.
 mkdir -p "${PROJ}/clusters/envx.dev/targets/app"
 printf 'resources: []\n' > "${PROJ}/clusters/envx.dev/targets/app/kustomization.yaml"
 : > "${PROJ}/.kubeconfig/envxc.yaml"
@@ -2807,7 +2807,7 @@ dry_expect_rc 2 provision --domain dry.dev --dry-run
 dry_check - bootstrap --domain dry.dev --dry-run --bogus
 dry_expect_rc 2 bootstrap --domain dry.dev --dry-run --bogus
 dry_expect_rc 2 provision --domain dry.dev --bootstrap --dry-run --bogus
-# Review round 4, item C(f): the flag errors of a dry run are rc 2 too —
+# The flag errors of a dry run are rc 2 too —
 # --only given but blank, --with-restore without --only — at both command
 # boundaries; --ignore-nondeterministic needs --bootstrap and --dry-run (a
 # real run's flag error stays rc 1).
@@ -2833,7 +2833,7 @@ done
 dry_check - provision --domain dry.dev --dry-run --ignore-nondeterministic
 dry_expect_rc 2 provision --domain dry.dev --dry-run --ignore-nondeterministic
 
-# Review round 4, item A8: every entry renders twice; an object whose content
+# Every entry renders twice; an object whose content
 # differs between the two renders is listed as regenerated on every apply.
 # The verdict stays honest (the stub's diff sees the Secret: rc 1);
 # --ignore-nondeterministic judges the entry without it (rc 0) and still
