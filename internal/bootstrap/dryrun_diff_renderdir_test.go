@@ -1,11 +1,10 @@
 package bootstrap
 
-// dryrun_round2_test.go — review round 2 on #268: the kubectl-diff
-// reclassification (item F: inconclusive vs. differs vs. error, dropping
-// the "--- " heuristic), the render-dir marker/ownership and symlink guard
-// (item G), the restore.d/--only/--with-restore policy (item H) and the
-// unmarked repeatable entry (item I). Round 3 (the in-place redesign) is in
-// dryrun_round3_test.go.
+// dryrun_diff_renderdir_test.go: the kubectl-diff reclassification
+// (inconclusive vs. differs vs. error, dropping the "--- " heuristic), the
+// render-dir marker/ownership and symlink guard, the restore.d/--only/
+// --with-restore policy and the unmarked repeatable entry. The in-place
+// dry run is in dryrun_inplace_test.go.
 
 import (
 	"errors"
@@ -28,7 +27,7 @@ type launchFailError struct{}
 
 func (launchFailError) Error() string { return "exec: \"kubectl\": executable file not found in $PATH" }
 
-// ── Item F: classify the process result directly ──────────────────────
+// ── Classify the process result directly ──────────────────────────────
 
 func TestDryRunInconclusiveDoesNotCountAsDiffers(t *testing.T) {
 	e, f, spec, kc := dryEngine(t, "testcni")
@@ -103,7 +102,7 @@ func TestDryRunLaunchFailureIsError(t *testing.T) {
 	}
 }
 
-// ── Item G: render-dir ownership (marker) + never follow a symlink ────
+// ── Render-dir ownership (marker) + never follow a symlink ────────────
 
 func TestRenderDirRefusesForeignNonEmptyDir(t *testing.T) {
 	e, _, spec, kc := dryEngine(t, "testcni")
@@ -150,8 +149,7 @@ func TestRenderDirMarkerAllowsReuseAndClearsOwnedFiles(t *testing.T) {
 }
 
 // writeGuarded itself: refuses to write through an existing symlink
-// (item G, "never follow symlinks inside it") rather than following it to
-// whatever it points at.
+// rather than following it to whatever it points at.
 func TestWriteGuardedRefusesExistingSymlink(t *testing.T) {
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "escape.yaml")
@@ -222,7 +220,7 @@ func TestRenderDirClearingNeverFollowsAnOwnedSymlink(t *testing.T) {
 	}
 }
 
-// ── Item H: restore.d stays out of --only unless --with-restore ───────
+// ── restore.d stays out of --only unless --with-restore ───────────────
 
 // restoreCopy is the store working copy of the restore.d entry tls-a in
 // the --only tests; lo applies it on the stdin of kubectl.
@@ -302,8 +300,8 @@ func TestOnlyDryRunSkipsRestoreDPlainMessage(t *testing.T) {
 	}
 }
 
-// ── Item I: non-repeatable marking (the round-3 report-file plumbing is
-// in dryrun_round3_test.go) ────────────────────────────────────────────
+// ── Non-repeatable marking (the report-file plumbing of the in-place
+// dry run is in dryrun_inplace_test.go) ────────────────────────────────
 
 // An entry that mints NOTHING is not marked.
 func TestDryRunDoesNotMarkNonRepeatableWhenNothingMinted(t *testing.T) {

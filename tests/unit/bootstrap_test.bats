@@ -6210,7 +6210,7 @@ _entry_only_case() {
 # suppressed at their source (the secrets plugin reports what it generated in
 # memory to the boundary's report file), and executable addon code is refused
 # at the boundary (the plugin home, no --enable-exec, the refusing docker and
-# git). The Go twin is internal/bootstrap/dryrun_round3_test.go and
+# git). The Go twin is internal/bootstrap/dryrun_inplace_test.go and
 # internal/addons/dryrun_*_test.go.
 
 # The secrets plugin reports a value it generated in memory: the entry is
@@ -8186,7 +8186,7 @@ SH
 }
 
 # --- Review round 4: accidental side effects, not a security boundary --------
-# The Go twin is internal/bootstrap/dryrun_round4_test.go and
+# The Go twin is internal/bootstrap/dryrun_sideeffects_test.go and
 # internal/addons/dryrun_*_test.go.
 
 # Item A4 (Astra): an entry's env: reaches only the render's processes.
@@ -8500,7 +8500,7 @@ SH
 }
 
 # --- Review round 5 -----------------------------------------------------------
-# The Go twin is internal/bootstrap/dryrun_round5_test.go,
+# The Go twin is internal/bootstrap/dryrun_union_and_krm_test.go,
 # internal/addons/render_test.go and internal/render/chartgate_test.go.
 
 # The staging copy keeps symlinks, and chart.yaml, which the staging
@@ -8797,7 +8797,7 @@ SH
 # plugin, a producer entry and a consumer entry of one run).
 
 # --- Review round 8 -----------------------------------------------------------
-# The Go twin is internal/bootstrap/dryrun_round8_test.go.
+# The Go twin is internal/bootstrap/dryrun_renderdir_restore_test.go.
 
 # --render-dir together with restore.d: the render dir is prepared (created,
 # or a reused dry-run dir cleared of its owned files) BEFORE the restore.d

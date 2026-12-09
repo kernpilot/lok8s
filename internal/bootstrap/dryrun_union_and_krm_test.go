@@ -1,6 +1,6 @@
 package bootstrap
 
-// dryrun_round5_test.go — review round 5 on #268: non-determinism over the
+// dryrun_union_and_krm_test.go: non-determinism over the
 // union of both renders' objects, and the KRM `partial` hint along the
 // kustomization graph.
 
@@ -71,9 +71,9 @@ func TestDryRunListsAnObjectOnlyTheSecondRenderHas(t *testing.T) {
 // The KRM hint follows the kustomization graph: a function declared in a
 // base the entry references (../base), in a component, or in a transformer
 // file outside the entry's directory marks the entry partial. A reference
-// outside the project, or a remote one, is not read; since review round 6
-// (item 5) it marks the entry partial too, because the hint cannot rule a
-// function out there, with its own label since review round 7 (item 3).
+// outside the project, or a remote one, is not read. It marks the entry
+// partial too, because the hint cannot rule a function out there, and it has
+// its own label.
 const (
 	functionMark = " (partial: KRM function skipped)"
 	unreadMark   = " (partial: a reference outside the project was not inspected)"
@@ -110,7 +110,7 @@ func TestDryRunKRMHintFollowsTheKustomizationGraph(t *testing.T) {
 		{"remote only", map[string]string{
 			"entry/kustomization.yaml": "resources:\n- https://github.com/example/repo//base?ref=v1\n- github.com/example/repo/base\n",
 		}, unreadMark},
-		{"inline function in an extensionless Kustomization (round 6, item 4)", map[string]string{
+		{"inline function in an extensionless Kustomization", map[string]string{
 			"entry/Kustomization": "resources:\n- cm.yaml\ntransformers:\n- |-\n  apiVersion: example.test/v1\n  kind: Fn\n  metadata:\n    name: fn\n    annotations:\n      config.kubernetes.io/function: |\n        exec:\n          path: ./fn\n",
 		}, functionMark},
 		{"plain", map[string]string{
@@ -137,8 +137,7 @@ func TestDryRunKRMHintFollowsTheKustomizationGraph(t *testing.T) {
 		}
 	}
 
-	// Outside the project: not read, and marked partial with its own label
-	// (round 6, item 5; round 7, item 3).
+	// Outside the project: not read, and marked partial with its own label.
 	e, f, _, _, p := testEngine(t)
 	outside := t.TempDir()
 	testutil.WriteFile(t, filepath.Join(outside, "base", "kustomization.yaml"), "transformers:\n- fn.yaml\n")
