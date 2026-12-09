@@ -16,13 +16,19 @@
 # (1.35.x). NOTE: the chart's Chart.yaml only constrains `kubeVersion: '>=
 # 1.25.0-0'` (satisfied by 1.35.5); the informational
 # `catalog.cattle.io/kube-version` annotation is not enforced by helm.
+#
+# The repository is the OCI registry, not https://charts.rancher.io. The index
+# of charts.rancher.io gives each chart version an oci:// URL. khelm makes a
+# registry client only when the repository is oci://, so a chart that the
+# https index sends to an oci:// URL stops khelm with a nil pointer panic in
+# helm's registry client. This is the same chart artifact that the index names.
 apiVersion: khelm.mgoltzsche.github.com/v2
 kind: ChartRenderer
 metadata:
   name: system-upgrade-controller
   namespace: cattle-system
 kubeVersion: "1.35.5"
-repository: https://charts.rancher.io
+repository: oci://registry.suse.com/rancher/catalog
 chart: system-upgrade-controller
 version: 110.0.0
 valueFiles:
