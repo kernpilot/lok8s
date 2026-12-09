@@ -72,7 +72,7 @@ var guideRepoAliases = map[string]string{
 	"https://charts.rook.io/release":                  "rook-release",
 	"https://ceph.github.io/ceph-csi-operator":        "",
 	"https://ot-container-kit.github.io/helm-charts/": "ot-container-kit",
-	"https://charts.rancher.io":                       "rancher",
+	"oci://registry.suse.com/rancher/catalog":         "rancher",
 }
 
 // guideAddonsWithoutRow are the addons with a pinned chart that the table
