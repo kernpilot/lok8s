@@ -938,7 +938,7 @@ addons::_reserved_env_name() {
 # Runs command with the KEY=value pairs exported. Called as one element of a
 # pipeline, so the exports stay in that subshell. No local variable: an
 # entry's env (KEY=value) can therefore never shadow a name this function
-# reads (an outside review: `env: {stem: …}`).
+# reads (for example an entry with `env: {stem: …}`).
 addons::_with_env() {
   while (( ${#} )) && [[ "${1}" != "--" ]]; do
     # shellcheck disable=SC2163 # ${1} is KEY=value: export sets and exports KEY
