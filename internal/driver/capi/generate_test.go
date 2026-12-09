@@ -105,7 +105,7 @@ func TestGenerateMatchesBashGolden(t *testing.T) {
 }
 
 func TestGenerateLeavesProcessEnvUntouched(t *testing.T) {
-	// POST-REVIEW finding 6: the bash confined the exports to a subshell so
+	// The bash confined the exports to a subshell so
 	// CLUSTER_NAME / K8S_VERSION never leak (they are read by the kubeone
 	// driver; a leaked value renders the WRONG cluster on the next call in
 	// the same process). The Go render never touches the process env — pin

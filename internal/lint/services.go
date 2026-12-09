@@ -19,8 +19,8 @@ package lint
 // one-for-one. (They also mirror the bash `_LINT_*` arrays in .lok8s/libs/lint
 // while both implementations ship.)
 //
-// DELTA (intentional): `components` is a NEW per-service key (review P1.2 /
-// multi-image). lint validates it now; the Starlark `_validate_service` does
+// DELTA (intentional): `components` is a NEW per-service key for multi-image
+// services. lint validates it now; the Starlark `_validate_service` does
 // not yet iterate it. When the extension gains `components` support, this
 // delta disappears — the allow-lists converge again.
 // -----------------------------------------------------------------------------

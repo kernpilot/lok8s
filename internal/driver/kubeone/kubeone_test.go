@@ -637,7 +637,7 @@ func TestApplyRefusesAKeysOnlySecretInAnAddon(t *testing.T) {
 }
 
 // bats: "kubeone::apply: kubeone reads the checked copy of the addons, not
-// the shared files". The recipe of the review: a KubeOne that pauses
+// the shared files". The case: a KubeOne that pauses
 // before it reads the addons; meanwhile the shared files in the work dir
 // get a keys-only Secret; then it reads. It reads the checked bytes: lo
 // copied them into a private run directory (0700, files 0600, the empty

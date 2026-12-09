@@ -23,7 +23,7 @@ main::provision() {
   # --print-token goes down to kubehz::register_cluster as an argument of
   # provision::dispatch, not through dynamic scope.
   local print_token=0
-  # Review round 2, item E: see bootstrap::_flag_given's doc comment.
+  # Whether --only was given: see bootstrap::_flag_given's doc comment.
   local _only_given=0
   bootstrap::_flag_given only "${@}" && _only_given=1
   local -a args=(
@@ -763,7 +763,7 @@ provision::dispatch() {
     debug "Re-applying spec.bootstrap on ${domain} (skipping infra reconcile)"
   else
     # Source the infrastructure provider when the driver needs one
-    # (review A1: provider loading belongs to the dispatch, not behind
+    # (provider loading belongs to the dispatch, not behind
     # --remote). Rules:
     #   - lo: the provider is only relevant with --remote (provision a
     #     cloud VM that runs kind); plain local runs ignore it so the
@@ -814,7 +814,7 @@ provision::dispatch() {
     fi
   fi
 
-  # Review round 2, item D: live BEFORE driver::export — Export can write
+  # The dry-run sentinel is live BEFORE driver::export — Export can write
   # project state of its own (the Lo driver's .registries.json, gated on
   # this exact sentinel), and that write happens here, well before
   # bootstrap::apply (which also sets it, idempotently, for a direct

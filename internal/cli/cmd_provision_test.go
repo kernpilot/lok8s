@@ -159,7 +159,7 @@ func TestProvisionBootstrapDryRunIsNotGated(t *testing.T) {
 // unfiltered apply.
 func TestBootstrapOnlyBlankIsAnError(t *testing.T) {
 	p, _, exits := orchestrateProject(t)
-	// "" is the review round-2 escape (item E): pflag's StringSliceVar
+	// "" is the empty-value case: pflag's StringSliceVar
 	// parses an EMPTY value through a CSV reader that returns ZERO
 	// elements for "" — len(f.only) alone cannot tell "--only ''" apart
 	// from "--only never given" at all; only cmd.Flags().Changed can.
@@ -172,7 +172,7 @@ func TestBootstrapOnlyBlankIsAnError(t *testing.T) {
 }
 
 // --with-restore requires --only (and, transitively, --bootstrap on
-// `lo provision`) — review round 2, item H's flag.
+// `lo provision`).
 func TestWithRestoreRequiresOnly(t *testing.T) {
 	p, _, exits := orchestrateProject(t)
 	_, stderr, err := runLo(t, NewRoot(p), "bootstrap", "--with-restore", "--domain", "alpha.dev")

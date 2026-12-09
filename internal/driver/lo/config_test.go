@@ -582,7 +582,7 @@ func TestTLSNonBooleanRejected(t *testing.T) {
 // A bootstrap dry run (LOK8S_BOOTSTRAP_DRYRUN=1) computes the same
 // .registries.json document a real run writes, never writes the file, and
 // regFile serves the in-memory document — so exportSpecEnvs exports the
-// registry values a real run reads back from the file (the round-2 dry run
+// registry values a real run reads back from the file (an earlier dry run
 // exported them empty). A real run writes the file and drops the dry run's
 // document. The bash twin: registry_lifecycle_test.bats.
 func TestConfigGenerateDryRunKeepsTheDocumentInMemory(t *testing.T) {

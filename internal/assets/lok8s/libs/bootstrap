@@ -52,7 +52,7 @@ main::bootstrap() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local dry_run=0 render_dir="" no_diff=0 only="" allow_generators=0 with_restore=0 ignore_nondeterministic=0
   local skip_client_side_owned=0 allow_unpinned_submodules=0
-  # Review round 2, item E: whether --only was GIVEN at all, read from the
+  # Whether --only was GIVEN at all, read from the
   # RAW argv before :args ever touches it — :args alone cannot tell
   # "--only ''" apart from "--only never given" (both leave `only` empty).
   local _only_given=0
@@ -117,7 +117,7 @@ bootstrap::_dry_run_exit() {
 
 # bootstrap::_flag_given <flag> <args...>
 # Reports (via return code) whether --<flag> appears literally in the raw
-# argv, as a bare "--flag" or "--flag=value" — review round 2, item E: the
+# argv, as a bare "--flag" or "--flag=value". The
 # argsh :args parse alone cannot tell "--only ''" apart from "--only never
 # given" (both leave the parsed var empty), so this checks the RAW argv,
 # before :args ever consumes it, the same way cobra's Flags().Changed does
@@ -136,7 +136,7 @@ bootstrap::_flag_given() {
 # through dynamic scoping: dry_run, render_dir, no_diff, only,
 # allow_generators, with_restore, ignore_nondeterministic,
 # skip_client_side_owned). only_given is bootstrap::_flag_given's
-# result (item E — see above), NOT `[[ -n "${only:-}" ]]`. On provision
+# result (see above), NOT `[[ -n "${only:-}" ]]`. On provision
 # every mode flag needs --bootstrap; --render-dir, --no-diff and
 # --allow-generators need --dry-run; --with-restore needs --only. Prints
 # the error and returns 1 (the Go cli prints the same lines).
@@ -164,7 +164,7 @@ bootstrap::mode_check() {
     error "--skip-client-side-owned does not work with --no-diff: --no-diff does not read the cluster"
     return 1
   fi
-  # --with-restore only means anything alongside --only (item H).
+  # --with-restore only means anything alongside --only.
   if (( ${with_restore:-0} )) && (( ! _only_given )); then
     error "--with-restore requires --only"
     return 1
@@ -298,7 +298,7 @@ bootstrap::dispatch() {
   # shellcheck source=/dev/null
   source "${kind_script}"
 
-  # Review round 2, item D: live BEFORE driver::export — Export can write
+  # The dry-run sentinel is live BEFORE driver::export — Export can write
   # project state of its own (the Lo driver's .registries.json, gated on
   # this exact sentinel), and that write happens here, well before
   # bootstrap::apply (which also sets it, idempotently, for a direct
@@ -3254,7 +3254,7 @@ bootstrap::_select_only() {
 
 # bootstrap::_warn_restore_d_skipped <domain> <file...>
 # The LOUD form of the --only/restore.d notice, printed on a REAL (non-dry)
-# run (review round 2, item H): skipping restore.d is a DR/renewal-posture
+# run: skipping restore.d is a DR/renewal-posture
 # decision, not a quiet aside — naming an addon with --only must never
 # silently leave a wildcard TLS Secret un-restored and let its owner
 # ACME-reissue instead, which can hit the Let's Encrypt rate limit on a
@@ -3345,8 +3345,8 @@ bootstrap::_prepare_render_dir() {
 # Writes stdin to path UNLESS path already exists as a symlink: a
 # --render-dir is lok8s' own, never meant to hold anything but its own
 # output files, so a symlink there is either stale or hostile — refuse
-# rather than write through it (review round 2, item G: "never follow
-# symlinks inside it"). A check-then-write, not O_NOFOLLOW; good enough for
+# rather than write through it (it never follows
+# a symlink inside it). A check-then-write, not O_NOFOLLOW; good enough for
 # a directory nothing else is expected to be racing against. Takes stdin
 # (not an argument) so a caller writing an EMPTY file (`: | …`) and one
 # writing exact bytes (`printf '%s\n' "${x}" | …`) share one code path
@@ -3816,7 +3816,7 @@ bootstrap::_diff_manifest() {
   fi
   umask "${_prior_umask}"
 
-  # Review round 2, item F: classify the PROCESS RESULT directly, no
+  # Classify the PROCESS RESULT directly, no
   # stdout-shape heuristic — the old "`--- ` header or it's an error" rule
   # broke KUBECTL_EXTERNAL_DIFF (a `diff -q` exits 1 on a real difference
   # with NO header at all, and was misclassified as error).
@@ -4140,7 +4140,7 @@ bootstrap::_dry_run_restore_d() {
 # change, 1 when something would, 2 when an entry failed to render or diff.
 bootstrap::_run_dry() {
   # --render-dir is prepared earlier now (bootstrap::apply, BEFORE the
-  # restore.d preview — item G): restore.d's own diff needs a writable,
+  # restore.d preview): restore.d's own diff needs a writable,
   # already-owned directory too, and used to run before this ever created
   # one.
   local _width=${#n}
@@ -4151,7 +4151,7 @@ bootstrap::_run_dry() {
   local -a _dl _ndlines
   # restore.d's own entry (computed by bootstrap::apply before narrowing to
   # --only — see there), reported FIRST: a real run applies it before any
-  # addon too. Review round 2, item F: inconclusive (needs-crd) is counted
+  # addon too. Inconclusive (needs-crd) is counted
   # SEPARATELY from differs now — it proves nothing either way, so folding
   # it into "differs" would overstate what the run actually found. _total
   # (not _seq — that drives the DAG loop below and its NN numbering) is the
@@ -5711,7 +5711,7 @@ bootstrap::apply() {
   # (bootstrap::_select_only already returned above on an unknown name).
   # --only also takes restore.d out of scope by DEFAULT — it names addons,
   # never restore.d — so a run scoped to one addon must not have restore.d
-  # silently come along uninvited; --with-restore opts back in (item H),
+  # silently come along uninvited; --with-restore opts back in,
   # applying/diffing restore.d exactly as if --only were absent.
   local _restore_d_dry_status=""
   if [[ -n "${bootstrap_select:-}" ]] && (( ! ${bootstrap_with_restore:-0} )); then

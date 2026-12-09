@@ -88,7 +88,7 @@ capi::generate() {
   # template::envsubst's GNU path renders in a child process — but they must not
   # survive the call: CLUSTER_NAME and K8S_VERSION are read by the kubeone driver
   # too, and a leaked value from an earlier capi::generate would render the wrong
-  # cluster (POST-REVIEW finding 6). This is the idiom template::render already
+  # cluster. This is the idiom template::render already
   # uses, and it needs no unset list to keep in sync.
   #
   # `|| return 1` on the assignment is not decoration: libs/provision runs the

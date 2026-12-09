@@ -4,7 +4,7 @@ package cli
 // --bootstrap --dry-run` through the REAL command dispatch (the cobra tree,
 // the bootstrap/provision dispatchers, the Lo driver's Export, the engine,
 // the addon render), with only the exec seam faked: kustomize answers a
-// canned manifest, kubectl answers the diff. Review round 3 on #268.
+// canned manifest, kubectl answers the diff.
 
 import (
 	"crypto/sha256"

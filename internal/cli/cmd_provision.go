@@ -58,7 +58,7 @@ func (f *bootstrapModeFlags) bind(cmd *cobra.Command) {
 
 // options validates the combination and returns the engine's Options. A
 // flag that needs another is the bash `error` line + rc 1. onlyChanged is
-// cmd.Flags().Changed("only") (review round 2, item E): pflag's
+// cmd.Flags().Changed("only"): pflag's
 // StringSliceVar parses an EMPTY value (`--only ""`) through a CSV reader
 // that returns ZERO elements for an empty string, so f.only alone cannot
 // tell an empty "--only" value apart from "--only never given" — only Changed can.

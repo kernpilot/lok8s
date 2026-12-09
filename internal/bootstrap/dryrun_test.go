@@ -1353,7 +1353,7 @@ func TestDryRunChangesNothingOnDisk(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(e.Paths.Clusters, "test.lok8s.dev", "secrets", "Secret.app.default.TOKEN"), "ENC[token]\n")
 	// barechart is mkChartAddon's bare chart.yaml with NO values overlay —
 	// the "nothing to stack" render.go branch (forceCopy-only, no merge)
-	// a review-round-2 mutation found the disk-safety test never exercised.
+	// that the disk-safety test did not exercise before.
 	mkChartAddon(t, e.Paths, "barechart")
 	diffAnswers(t, f, 0, 0, 0)
 

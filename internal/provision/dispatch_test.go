@@ -115,7 +115,7 @@ func TestDispatchBootstrapOnlyNeedsExistingCluster(t *testing.T) {
 
 // dryRunEnvCapturingDriver's Export records LOK8S_BOOTSTRAP_DRYRUN/
 // LOK8S_BOOTSTRAP_ALLOW_GENERATORS at the instant it runs — the ONLY way
-// to prove ordering (review round 2, item D), since a later read in the
+// to prove ordering, since a later read in the
 // test body would see runTail's own defer having already restored them.
 type dryRunEnvCapturingDriver struct {
 	*fakeDriver
@@ -128,7 +128,7 @@ func (d dryRunEnvCapturingDriver) Export(ctx context.Context, domain string) err
 	return nil
 }
 
-// Review round 2, item D: through the REAL dispatch path (runTail), not
+// Through the REAL dispatch path (runTail), not
 // Engine.Apply alone — LOK8S_BOOTSTRAP_DRYRUN/ALLOW_GENERATORS must be
 // live BEFORE driver::export runs, so Export's own writes (the Lo driver's
 // .registries.json) are gated too, and restored once Dispatch returns.

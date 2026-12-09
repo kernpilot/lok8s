@@ -271,8 +271,8 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string, bootstrapO
 }
 
 // loadSpecProvider loads and validates the spec's provider into deps for
-// the provision path. Provider loading rules (review A1: provider loading
-// belongs to the dispatch, not behind --remote):
+// the provision path. Provider loading belongs to the dispatch, not
+// behind --remote. The rules:
 //   - lo: only relevant with --remote (provision a cloud VM that runs
 //     kind); plain local runs ignore it.
 //   - every other driver (kubeone, capi, kkp): load whenever
@@ -331,7 +331,7 @@ func (d *Dispatcher) bootstrapOnlyGuard(clusterYAML, domainName string) error {
 func (d *Dispatcher) runTail(ctx context.Context, drv driver.Driver, domainName, clusterYAML, kind string, bootstrapOnly, dryRun bool) error {
 	stderr := d.errWriter()
 
-	// Item D: live BEFORE Export, not after — Export can write project
+	// The sentinel is live BEFORE Export, not after — Export can write project
 	// state of its own (the Lo driver's .registries.json) gated on this
 	// exact sentinel, and that write happens here, well before the
 	// bootstrap hook (which used to be the only place this was set) ever

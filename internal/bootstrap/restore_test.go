@@ -2,7 +2,7 @@ package bootstrap
 
 // restore_test.go — the Go port of the bootstrap::_restore_d bats block:
 // the pre-bootstrap DR restore of sops-encrypted manifests. Decryption is
-// IN MEMORY via the seam (never a sops|kubectl pipe — the round-1 bash
+// IN MEMORY via the seam (never a sops|kubectl pipe — an earlier bash
 // regression this design forecloses entirely); kubectl runs through the
 // fake runner.
 
@@ -91,7 +91,7 @@ func TestRestoreDSopsFallbackDecryptsInMemory(t *testing.T) {
 		t.Errorf("apply args = %q", gotArgs)
 	}
 	// The plaintext reaches kubectl EXACTLY — no sops warnings, no pipe
-	// contamination (the bash round-1 regression), no added newline.
+	// contamination (the earlier bash regression), no added newline.
 	if gotStdin != "kind: Secret\n" {
 		t.Errorf("kubectl stdin = %q, want the pure payload", gotStdin)
 	}

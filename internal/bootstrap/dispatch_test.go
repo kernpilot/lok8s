@@ -89,7 +89,7 @@ func TestDispatchRunsDriverExportBeforeApply(t *testing.T) {
 	}
 }
 
-// Review round 2, item D: the standalone `lo bootstrap --dry-run` path
+// The standalone `lo bootstrap --dry-run` path
 // must set LOK8S_BOOTSTRAP_DRYRUN BEFORE driver::export runs too — Export
 // can write project state of its own (the Lo driver's .registries.json),
 // and that write happens here, not inside Engine.Apply.

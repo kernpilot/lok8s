@@ -59,7 +59,7 @@ func ExitCode(err error) int {
 // started, …) rather than ran and exited non-zero. ExitCode folds this
 // case into a bare 1 for the common "$?" caller; a classifier that needs
 // to tell "launched and differed/erred" apart from "never ran" (dry-run
-// diff classification, review round 2 item F) checks this FIRST.
+// diff classification) checks this FIRST.
 func LaunchFailed(err error) bool {
 	if err == nil {
 		return false

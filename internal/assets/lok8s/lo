@@ -323,7 +323,7 @@ main::up() {
   tilt::up
   # NOTE: not `tilt::up && (( open_tilt )) && {…}` — with --open unset the
   # arithmetic evaluates 0 as the function's LAST command, so a successful
-  # interactive `lo up` exited 1 (review find, 2026-07-09).
+  # interactive `lo up` exited 1.
   if (( open_tilt )); then
     local port
     port=$(tilt::port)

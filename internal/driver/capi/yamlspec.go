@@ -63,8 +63,8 @@ func (d specDoc) poolField(pool, field, def string) string {
 // envsubstMap is template::envsubst with the values held in a LOCAL map
 // instead of the process environment. The bash confines its exports to a
 // subshell so CLUSTER_NAME / K8S_VERSION never leak into the caller
-// (POST-REVIEW finding 6 — a leaked value renders the WRONG cluster on the
-// kubeone driver's next read); the Go render never touches the process env
+// (a leaked value renders the WRONG cluster on the kubeone driver's next
+// read); the Go render never touches the process env
 // at all, which is the same containment enforced structurally. Semantics
 // are the GNU SHELL-FORMAT contract: replace exactly the literal `${NAME}`
 // and identifier-boundary bare `$NAME` tokens of the listed vars, pass
