@@ -11,10 +11,12 @@
 #     move the pools (KUBEHZ_MD_NAMESPACE), move this Role's namespace with
 #     them;
 #   - machinedeployments.cluster.k8s.io (the legacy machine-api group KubeOne
-#     uses, NOT cluster.x-k8s.io): list + patch. Patch covers the two fields
-#     the executors edit — spec.replicas (P3 scaling) and
-#     spec.template.spec.versions.kubelet (P6 worker rolls). No update (patch
-#     is what the executor sends), no create, no delete;
+#     uses, NOT cluster.x-k8s.io): list + patch. Patch covers the two spec
+#     fields the executors edit (spec.replicas for P3 scaling,
+#     spec.template.spec.versions.kubelet for P6 worker rolls) and one
+#     annotation, kubehz.dev/heal-ledger (the P5 healing state; metadata, so
+#     it starts no roll). No update (patch is what the executor sends), no
+#     create, no delete;
 #   - machines.cluster.k8s.io: list for the machineIssues collector
 #     (surfacing machine-controller provisioning failures on the heartbeat)
 #     and the P5/P6 loops' pool/health/progress reads — PLUS delete, below.
@@ -36,11 +38,13 @@
 # server churn — the agent still holds no cloud credential). The blast
 # radius is bounded by the executor's hard guardrails (all unit-tested):
 # server-gated (execution.healing + the served policy), never control-plane,
-# storm brake above maxUnhealthy, per-pool cooldown (never below five
-# minutes) with a fresh-cooldown restart baseline, at most maxUnhealthy
-# disruptions in flight, at most a third of a pool out of service at once,
-# simultaneous failures refused, autoscaler pools refused, unowned machines
-# refused. If you do not want the platform
+# storm brake above maxUnhealthy per pool, per-pool cooldown (never below
+# five minutes) with a backoff and a fresh-cooldown restart baseline, at
+# most 2 heals per pool and 4 per cluster in one hour, a frozen pool after
+# a replacement that does not join, at most maxUnhealthy disruptions of a
+# pool in flight, at most a third of a pool out of service at once,
+# simultaneous failures refused, rolling pools left alone, autoscaler pools
+# refused, unowned machines refused. If you do not want the platform
 # to EVER delete a machine, remove the delete verb below — healing then
 # fails closed with a reported Forbidden and everything else keeps working.
 apiVersion: rbac.authorization.k8s.io/v1

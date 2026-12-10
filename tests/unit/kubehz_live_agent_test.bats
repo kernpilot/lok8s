@@ -1483,12 +1483,12 @@ _bindings() {
 
 # ══ 6. The image (digest-pinning discipline) ══════════════════════════════
 
-# The exact digest, pinned: the kubehz-agent v0.2.0 release (digest.txt at
-# https://github.com/kernpilot/kubehz-agent/releases/tag/v0.2.0). The RBAC
+# The exact digest, pinned: the kubehz-agent v0.3.0 release (digest.txt at
+# https://github.com/kernpilot/kubehz-agent/releases/tag/v0.3.0). The RBAC
 # above is pinned rule for rule; the image the RBAC was reviewed against is
 # pinned the same way, so a digest bump and its RBAC re-read land together.
 # A re-pin updates this line in the same change as deployment.yaml.
-PINNED_AGENT_IMAGE='ghcr.io/kernpilot/kubehz-agent@sha256:54bba61ef3e7900f8cd7af8439e3a2164b7968024c336a9d836c269598b24080'
+PINNED_AGENT_IMAGE='ghcr.io/kernpilot/kubehz-agent@sha256:ded49bb7cefadcfd07331b71a4a23e89d6a665134a1fd67b85c5b3e1e86bca3d'
 
 @test "image: the live agent is pinned to a public GHCR digest, never a tag" {
   run bash -c "command kustomize build '${LIVE_DIR}/base' | command yq -r 'select(.kind==\"Deployment\") | .spec.template.spec.containers[0].image'"

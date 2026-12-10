@@ -1138,8 +1138,11 @@ registered tier does not act.
 With `access: managed` it also gets:
 
 - In `kube-system`, `list` and `patch` on `machinedeployments.cluster.k8s.io`.
-  The patch changes two fields only: the replica count (scaling) and the
-  kubelet version (worker upgrades). No `create`, no `delete`.
+  The patch changes two fields of the spec: the replica count (scaling) and
+  the kubelet version (worker upgrades). It also writes one annotation,
+  `kubehz.dev/heal-ledger`, which holds the state of self-healing for that
+  pool. An annotation is metadata, so it starts no roll. No `create`, no
+  `delete`.
 - In `kube-system`, `list` **and `delete`** on `machines.cluster.k8s.io`. The
   `delete` verb exists for one reason: self-healing removes an unhealthy worker
   Machine so your MachineSet rebuilds it. It is the sharpest permission the
@@ -1164,7 +1167,7 @@ the new image together with the Lease Role and its binding, so the new agent
 can act.
 
 Every one of these is documented at the rule in
-[`rbac-managed.yaml`](https://github.com/kernpilot/kubehz-agent/blob/v0.2.0/deploy/managed/rbac-managed.yaml),
+[`rbac-managed.yaml`](https://github.com/kernpilot/kubehz-agent/blob/v0.3.0/deploy/managed/rbac-managed.yaml),
 and lok8s ships that file byte-identical to the agent's own repo: the
 permissions you grant are the ones the public source documents. That link
 points at the exact release tag lok8s vendored, which is what makes
