@@ -551,7 +551,9 @@ merge key before an anchor or an alias. One elsewhere, for example under
 `spec.kubeone` or in another field of the root mapping, changes no entry,
 and lo accepts it. Each other form counts under `spec.bootstrap` only.
 
-lo shows the first form that it finds, in the order of this table:
+lo shows the first form that it finds, in the order of this table. Two
+forms of `YAML that lo cannot read` come earlier: a NUL byte comes before
+a byte order mark, and the character NEL, LS or PS before a directive.
 
 | Form | Examples | Why lo refuses it |
 |------|----------|-------------------|
@@ -595,7 +597,20 @@ These forms are `YAML that lo cannot read` too:
   plain key (`{a:[b]}`). yaml.v3 and the yaml.v2 of Helm end a plain
   scalar at a `?` in a flow collection and cannot read the file;
 - a key of a block mapping whose colon is more than 1024 characters after
-  the start of the key.
+  the start of the key;
+- a `#` in a flow collection, also in a quoted scalar there (`[a#b]`,
+  `["# x"]`, `[a, # c` then `b]`), and a `#` directly after the end
+  quote of a quoted scalar or the end of a flow collection (`a: "x"# c`,
+  `a: [b]# c`). yaml.v3 reads `"x"# c` as `"x"` and a comment, and yq
+  cannot read it. The readers agree on a quoted `#` such as `["# x"]`,
+  but lo cannot tell a `#` in a flow collection from the start of a
+  comment, so it refuses each one;
+- a `#` directly after the header of a block scalar (`k: |# c`,
+  `k: >-# c`, `k: |2+# c`). yaml.v3 reads the `#` as the start of a
+  comment, and yq cannot read the file.
+
+Outside a flow collection, a `#` after a blank starts a comment, and lo
+accepts it: `a: "x" # c`, `a: [b] # c`, `k: | # c`.
 
 A plain key that is only text, such as `a_b:`, `1.2.3:` or
 `10.0.0.0/8:`, is a string for each reader, and lo accepts it. A `?` in a
