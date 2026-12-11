@@ -25,6 +25,7 @@ package yqsem
 
 import (
 	"os"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -115,12 +116,7 @@ func HasRepeatedKey(n *yaml.Node) bool {
 			seen[n.Content[i].Value] = true
 		}
 	}
-	for _, c := range n.Content {
-		if HasRepeatedKey(c) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(n.Content, HasRepeatedKey)
 }
 
 // Lookup walks a mapping path from n; nil as soon as one hop is missing or

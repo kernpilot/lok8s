@@ -95,7 +95,7 @@ DOMAIN_YQ_IS_MERGE='select((kind == "alias") or ((tostring) == "<<") or (tag == 
 # name twice, then a mapping that `...` visits has one too (the outermost
 # one), so the rule finds each such file. It has no if, so yq v4.53 reads it
 # as v4.54 does.
-# shellcheck disable=SC2016 # $doc is a yq variable, not a shell one
+# shellcheck disable=SC2016,SC2034 # $doc is a yq variable, not a shell one; other files read the rule
 DOMAIN_YQ_REPEATED='([$doc | ... | select(kind == "map") | ([keys[] | alias] | length) > ([keys[] | alias] | unique | length)] | any)'
 
 # The kind key in yq (Go twin: isKindKey in internal/domain): a scalar key
