@@ -390,7 +390,8 @@ func TestReEnrollRefusedRotation(t *testing.T) {
 // 403 is the next stderr line; stdout stays empty. The code and the message
 // come from the server: a code of another shape is dropped, a message that
 // is not a string is left out, and the message prints on one line, with no
-// unshown characters, clipped at 256 runes. So a message cannot print a
+// unshown characters, clipped at 256 runes. Only the first JSON value of the
+// body counts. So a message cannot print a
 // line such as "[info] kubehz: agent token re-enrolled" of its own. The
 // bats twin is the re-enroll refusals of tests/unit/kubehz_claim_test.bats.
 func TestReEnrollRefusalLines(t *testing.T) {
@@ -419,8 +420,17 @@ func TestReEnrollRefusalLines(t *testing.T) {
 			`{"statusCode":400,"data":"oops","code":"BAD_REQUEST","message":{"a":1}}`,
 			lookup + "(HTTP 400 BAD_REQUEST)\n"},
 		{"lookup with a line break in the code", list, 400,
-			`{"statusCode":400,"data":{"code":"BAD_REQUEST\n","message":"slug: invalid\n"}}`,
-			lookup + "(HTTP 400): slug: invalid \n"},
+			`{"statusCode":400,"data":{"code":"BAD_REQUEST\n","message":"slug:\ninvalid"}}`,
+			lookup + "(HTTP 400): slug: invalid\n"},
+		{"lookup with two JSON values", list, 409,
+			`{"message":"a"}{"message":"[info] kubehz: agent token re-enrolled"}`,
+			lookup + "(HTTP 409): a\n"},
+		{"lookup with two JSON values with a code", list, 409,
+			`{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}`,
+			lookup + "(HTTP 409 FIRST): a\n"},
+		{"lookup with text after the JSON value", list, 409,
+			`{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text`,
+			lookup + "(HTTP 409 CONFLICT): taken\n"},
 		{"rotation by an agent key", post, 403,
 			`{"statusCode":403,"data":{"code":"TOKEN_NOT_ALLOWED","message":"Agent keys cannot rotate the agent token"}}`,
 			rotation + "(HTTP 403 TOKEN_NOT_ALLOWED): Agent keys cannot rotate the agent token\n" + reEnrollScopeText + "\n"},

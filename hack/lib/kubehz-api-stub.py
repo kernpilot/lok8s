@@ -324,7 +324,8 @@ MINTS = {
 # GET /api/clusters?domain=<domain>, for the re-enroll cases of the harness:
 # a refused lookup (a token without the read scope, server strings, the code
 # and the message outside .data, a .data string and a message object, a line
-# break in the code), and one cluster for each of the two domains whose
+# break in the code, two JSON values, text after the JSON value), and one
+# cluster for each of the two domains whose
 # rotation the stub refuses (POST /api/clusters/<id>/agent-token in ROUTES).
 FORGED = "Te\u001b]0;x\u0007a\r\n[info] kubehz: agent token re-enrolled " + "x" * 300
 
@@ -340,7 +341,11 @@ REENROLL_LISTS = {
     "reenroll-hostile.dev": refusal(418, "not a code", FORGED),
     "reenroll-bare.dev": (401, {"statusCode": 401, "code": "UNAUTHORIZED", "message": "Invalid or expired API token"}),
     "reenroll-odd.dev": (400, {"statusCode": 400, "data": "oops", "code": "BAD_REQUEST", "message": {"a": 1}}),
-    "reenroll-nlcode.dev": (400, {"statusCode": 400, "data": {"code": "BAD_REQUEST\n", "message": "slug: invalid\n"}}),
+    "reenroll-nlcode.dev": (400, {"statusCode": 400, "data": {"code": "BAD_REQUEST\n", "message": "slug:\ninvalid"}}),
+    # Two JSON values, and text after one: lo reads the first value only.
+    "reenroll-twovalue.dev": (409, RawJSON('{"message":"a"}{"message":"[info] kubehz: agent token re-enrolled"}')),
+    "reenroll-twocode.dev": (409, RawJSON('{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}')),
+    "reenroll-trailing.dev": (409, RawJSON('{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text')),
     "reenroll-rotate.dev": one_cluster("cl-0e0e0001", "reenroll-rotate.dev"),
     "reenroll-long.dev": one_cluster("cl-0e0e0002", "reenroll-long.dev"),
 }

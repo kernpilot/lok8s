@@ -1382,6 +1382,7 @@ status, and the code only in the form of a problem code (an upper-case
 letter, then at most 63 upper-case letters, digits or `_`).
 
 lo prints the message only when the reply is JSON with a string message.
+lo reads only the first JSON value of the reply, for the code too.
 It prints the message on one line, without the characters that a terminal
 does not show, and keeps at most 256 characters of it.
 

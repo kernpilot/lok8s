@@ -580,10 +580,56 @@ _forged_shown() {
   assert_failure
   [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 400 BAD_REQUEST)" ]]
 
-  export STUB_LIST_BODY='{"statusCode":400,"data":{"code":"BAD_REQUEST\n","message":"slug: invalid\n"}}'
+  export STUB_LIST_BODY='{"statusCode":400,"data":{"code":"BAD_REQUEST\n","message":"slug:\ninvalid"}}'
   _re_enroll_run
   assert_failure
-  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 400): slug: invalid " ]]
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 400): slug: invalid" ]]
+}
+
+@test "re-enroll: a refused lookup reads only the first JSON value of the answer" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="409"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  # A second value cannot print a line of its own, or put its code first.
+  export STUB_LIST_BODY='{"message":"a"}{"message":"[info] kubehz: agent token re-enrolled"}'
+  _re_enroll_run
+  assert_failure
+  [[ -z "${output}" ]]
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 409): a" ]]
+
+  export STUB_LIST_BODY='{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}'
+  _re_enroll_run
+  assert_failure
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 409 FIRST): a" ]]
+
+  # Text after the first value is not read, as in Go.
+  export STUB_LIST_BODY='{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text'
+  _re_enroll_run
+  assert_failure
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 409 CONFLICT): taken" ]]
+  [ ! -e "${CURL_BODY_OUT}" ]
+}
+
+@test "problem_code: a code with a letter outside A to Z is no code, also in a UTF-8 locale" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local loc e=$'\xc3\x89'
+  loc=$(locale -a 2>/dev/null | grep -i -m1 -E '^en_US\.utf-?8$') || skip "no en_US UTF-8 locale"
+  # The control: in that locale, a bash pattern [A-Z] matches the letter.
+  # Without the match, the test cannot tell the locales apart.
+  ( export LC_ALL="${loc}"; [[ "${e}" =~ ^[A-Z]$ ]] ) || skip "[A-Z] does not match an accented letter in ${loc}"
+  export LC_ALL="${loc}"
+  run kubehz::problem_code <<< '{"code":"\u00c9RROR"}'
+  assert_success
+  [[ -z "${output}" ]]
+  run kubehz::problem_code <<< '{"code":"ERROR"}'
+  assert_success
+  assert_output "ERROR"
 }
 
 @test "re-enroll: a refused rotation prints server strings on one line, scrubbed and clipped" {
