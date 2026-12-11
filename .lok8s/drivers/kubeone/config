@@ -1341,7 +1341,12 @@ kubeone::render_addons() {
 
 # Name each bare-metal Robot server to match its node hostname (the CCM
 # matches Robot servers by name). Usage: kubeone::_name_robot_workers <manifest>
+# The function puts the Robot user and password into the curl config, so it
+# starts with the two trace lines of utils/keysonly.sh: a trace of a caller
+# shows neither, also when the caller has no guard of its own.
 kubeone::_name_robot_workers() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the Robot user and password
   local manifest="${1}"
   [[ -n "${HROBOT_USER:+set}" && -n "${HROBOT_PASSWORD:+set}" ]] || return 0
   http::credential_ok HROBOT_USER HROBOT_PASSWORD || return 1

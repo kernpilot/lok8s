@@ -702,3 +702,17 @@ _hcloud_token_log() {
   assert_equal "$(trace_run_counts "${REQ_LOG}" '^env-file: access-key-id=AKIASENTINEL1K2L;secret-access-key=aws-secret-SENTINEL/3m4n;region=eu-central-1$')" "1 1 1 1 1 0"
   _no_sentinel_in_traces
 }
+
+# The worker naming runs under kubeone::apply, which has the guard; the
+# probe calls the function itself, with no guarded caller.
+@test "trace: the kubeone worker naming under a caller's trace or trap shows no Robot credential" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+  local manifest="${BATS_TEST_TMPDIR}/kubeone.yaml"
+  printf 'staticWorkers:\n  hosts:\n    - hostname: worker-0\n      publicAddress: 203.0.113.10\n' > "${manifest}"
+  _naming_run() { echo run >> "${REQ_LOG}"; kubeone::_name_robot_workers "${1}"; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _naming_run "${manifest}"
+  _no_sentinel_in_traces
+  # Each run lists the servers and names one, each with the user and the
+  # password in the curl config.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" 'robot-ws[.]your-server[.]de/server.* [|] user=robot-user-5e6f:robot-pw-SENTINEL-7g8h')" "2 2 2 2 2 0"
+}

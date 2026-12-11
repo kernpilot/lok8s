@@ -429,19 +429,21 @@ KUBEHZ_TRACE_ENTRIES=(
 # The functions outside the kubehz libs that hold a provider credential and
 # the trace guard, as "<file under .lok8s> <function>". The probes of
 # tests/unit/credentials_argv_test.bats and curl_user_config_test.bats run
-# each guard; this list pins the two lines in each of them.
+# each guard; this list pins the two lines in each of them. The kubeone
+# driver has more guarded functions; the list holds its Robot call only.
 PROVIDER_TRACE_ENTRIES=(
   "utils/http.sh http::credential_ok"
   "providers/hetzner/main hetzner::_robot_curl"
   "providers/hetzner/main provider::credential_data"
   "libs/provision provision::load_provider_creds"
   "drivers/capi/generate capi::ensure_credentials"
+  "drivers/kubeone/config kubeone::_name_robot_workers"
 )
 
 # Each listed function starts with the trace guard of utils/keysonly.sh,
 # then the line that clears set -x and set -a for its own run. The list
-# holds each function with the guard in the files of the list, so a new
-# guard there needs a row here.
+# holds each function with the guard in the files of the list (not in the
+# kubeone driver), so a new guard there needs a row here.
 @test "each provider credential function starts with the two trace guard lines" {
   local te entry fn guarded
   local -a lines files=() uniq=()
@@ -454,10 +456,10 @@ PROVIDER_TRACE_ENTRIES=(
     [[ "${lines[0]-}" == "${te}" ]] || { echo "${fn}: the first line is not the trace guard: ${lines[0]-}"; return 1; }
     [[ "${lines[1]-}" == '  [[ $- != *[xa]* ]] || { local -; set +xa; }  # '?* ]] ||
       { echo "${fn}: the second line does not clear x and a: ${lines[1]-}"; return 1; }
-    files+=("${entry%% *}")
+    [[ "${entry}" == "drivers/kubeone/config "* ]] || files+=("${entry%% *}")
   done
   mapfile -t uniq < <(printf '%s\n' "${files[@]}" | sort -u)
   guarded="$(cd "${_PROJECT_ROOT}/.lok8s" &&
     awk '/^[A-Za-z_:.-]+[(][)] [{]$/ { fn = $1; sub(/[(][)]$/, "", fn); getline l; if (l ~ /_ko_traps="/) print FILENAME " " fn }' "${uniq[@]}" | sort)"
-  assert_equal "${guarded}" "$(printf '%s\n' "${PROVIDER_TRACE_ENTRIES[@]}" | sort)"
+  assert_equal "${guarded}" "$(printf '%s\n' "${PROVIDER_TRACE_ENTRIES[@]}" | grep -v '^drivers/kubeone/config ' | sort)"
 }
