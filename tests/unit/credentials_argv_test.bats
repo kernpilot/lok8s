@@ -611,6 +611,60 @@ _kkp_cluster_yaml() {
   assert_equal "$(trace_run_counts "${REQ_LOG}" '^GET https://kkp[.]example/api/v2/projects/p/clusters/c1 [|].*Authorization: Bearer kkp-SENTINEL-9i0j')" "1 1 1 1 1 0"
 }
 
+# The cloud spec and the payload are the answer of the functions: they go
+# to REQ_LOG.
+@test "trace: the KKP cloud spec and cluster payload under a caller's trace or trap show no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  local yaml
+  yaml="$(_kkp_cluster_yaml hetzner)"
+  _cloud_run() { echo run >> "${REQ_LOG}"; _build_cloud_spec "${1}" "" "" >> "${REQ_LOG}"; echo end >> "${REQ_LOG}"; }
+  _payload_run() { echo run >> "${REQ_LOG}"; _build_cluster_json d 1.33.0 dc hetzner "${1}" >> "${REQ_LOG}"; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _cloud_run hetzner
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '"token": "hcloud-SENTINEL-1a2b"$')" "1 1 1 1 1 0"
+  : > "${REQ_LOG}"
+  assert_no_trace_leak "aws-secret-SENTINEL" _cloud_run aws
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '"(accessKeyID": "AKIASENTINEL1K2L",|secretAccessKey": "aws-secret-SENTINEL/3m4n")$')" "2 2 2 2 2 0"
+  : > "${REQ_LOG}"
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _payload_run "${yaml}"
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '"token": "hcloud-SENTINEL-1a2b"$')" "1 1 1 1 1 0"
+  _kkp_traces_clean
+}
+
+# A provision with a KKP stand-in that gives the create an id; the wait and
+# the worker pools are stand-ins. Each run starts with no saved cluster id,
+# so each run sends the create.
+@test "trace: the KKP provision under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  _kkp_cluster_yaml hetzner > /dev/null
+  :args() { domain="${2}"; }
+  kkp::wait_ready() { return 0; }
+  _create_worker_pools() { return 0; }
+  curl_respond() {
+    ARGV_LOG="" curl_capture "$@"
+    printf '%s %s | headers=%s | body=%s\n' "${CURL_METHOD:-GET}" "${CURL_URL}" \
+      "${CURL_HEADERS//$'\n'/; }" "${CURL_BODY//$'\n'/ }" >> "${REQ_LOG}"
+    case "${CURL_URL}" in
+      */api/v2/projects/p/clusters) printf '{"id":"c1"}\n201' ;;
+      *) printf 'apiVersion: v1\n200' ;;
+    esac
+  }
+  export -f curl_respond
+  _provision_run() {
+    echo run >> "${REQ_LOG}"
+    rm -rf -- "${PATH_CLUSTERS}/d.example/.kkp"
+    driver::provision d.example
+    echo end >> "${REQ_LOG}"
+  }
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _provision_run
+  _kkp_traces_clean
+  # Each run sent one create with the token in the body and the bearer in
+  # the header.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^POST https://kkp[.]example/api/v2/projects/p/clusters [|] headers=.*Authorization: Bearer kkp-SENTINEL-9i0j[; ]* [|] body=.*"token": "hcloud-SENTINEL-1a2b"')" "1 1 1 1 1 0"
+  [ "$(cat "${PATH_CLUSTERS}/d.example/.kkp/cluster_id")" = c1 ]
+}
+
 @test "CAPI: the credentials Secret gets its values from an env file on stdin" {
   source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
   source "${_PROJECT_ROOT}/.lok8s/utils/kapply.sh"
