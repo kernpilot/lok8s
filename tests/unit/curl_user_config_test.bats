@@ -104,14 +104,17 @@ teardown() {
     libs/image drivers/lo/libs/registry; do
     assert_output --partial "/.lok8s/${f}:"
   done
-  [ "$(grep -c "/.lok8s/libs/kubehz/main:[0-9]* credential$" <<<"${output}")" -eq 14 ]
+  # libs/kubehz/main has 15: kubehz::resolve_cluster_id has two calls, the
+  # list (-f) and, with --refusal, the list with its status (-w), which
+  # re-enroll uses. The family case "kubehz api" runs both.
+  [ "$(grep -c "/.lok8s/libs/kubehz/main:[0-9]* credential$" <<<"${output}")" -eq 15 ]
   [ "$(grep -c "/.lok8s/libs/kubehz/hosted:[0-9]* credential$" <<<"${output}")" -eq 5 ]
   [ "$(grep -c "/.lok8s/drivers/kubeone/config:[0-9]* credential$" <<<"${output}")" -eq 2 ]
   [ "$(grep -c "/.lok8s/libs/kubehz/manifests/agent/cronjob.yaml:[0-9]* credential$" <<<"${output}")" -eq 4 ]
   [ "$(grep -c "/.lok8s/providers/hetzner/cloud-init/cloud.d/ci/write_files/bootstrap/install-tools.sh:[0-9]*$" <<<"${output}")" -eq 6 ]
   [ "$(grep -c "/.lok8s/libs/image:[0-9]*$" <<<"${output}")" -eq 2 ]
-  [ "$(grep -c ' credential$' <<<"${output}")" -eq 29 ]
-  [ "${#lines[@]}" -eq 41 ]
+  [ "$(grep -c ' credential$' <<<"${output}")" -eq 30 ]
+  [ "${#lines[@]}" -eq 42 ]
 }
 
 @test "curl gate: each curl call in the bash tree passes -q first" {
