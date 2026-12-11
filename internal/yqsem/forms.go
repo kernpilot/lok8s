@@ -310,7 +310,7 @@ func BootstrapProblem(src []byte) string {
 	var roots []*yaml.Node
 	for _, d := range docs {
 		pathForms(d, &path)
-		if n := mapValue(Lookup(d, "spec"), "bootstrap"); n != nil {
+		if n := MapValue(Lookup(d, "spec"), "bootstrap"); n != nil {
 			roots = append(roots, n)
 		}
 	}
@@ -338,7 +338,7 @@ func pathForms(d *yaml.Node, f *Forms) {
 		}
 		n = n.Content[0]
 	}
-	for _, m := range []*yaml.Node{n, mapValue(n, "spec")} {
+	for _, m := range []*yaml.Node{n, MapValue(n, "spec")} {
 		if m == nil {
 			continue
 		}
@@ -359,20 +359,6 @@ func pathForms(d *yaml.Node, f *Forms) {
 			}
 		}
 	}
-}
-
-// mapValue returns the value node of the first key key of the mapping n,
-// as the file writes it (an alias stays an alias), or nil.
-func mapValue(n *yaml.Node, key string) *yaml.Node {
-	if n == nil || n.Kind != yaml.MappingNode {
-		return nil
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if k := Deref(n.Content[i]); k != nil && k.Value == key {
-			return n.Content[i+1]
-		}
-	}
-	return nil
 }
 
 // byteProblem returns the text of the first form in the bytes of src, or ""

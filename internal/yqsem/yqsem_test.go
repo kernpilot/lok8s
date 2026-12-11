@@ -1,12 +1,18 @@
 package yqsem
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/kernpilot/lok8s/internal/testutil"
 )
 
 const fixture = `
@@ -133,8 +139,12 @@ func TestWalkers(t *testing.T) {
 	if !HasKey(root, "map") || HasKey(root, "nope") || HasKey(Lookup(root, "str"), "x") {
 		t.Error("HasKey")
 	}
-	if got := Scalar(MapGet(root, "anchored")); got != "keyed" {
-		t.Errorf("aliased key resolves by its anchored text: got %q", got)
+	// An alias key has its own name (*a is the key a), as in yq.
+	if got := Scalar(MapGet(root, "a")); got != "keyed" || !HasKey(root, "a") {
+		t.Errorf("an alias key matches its own name: got %q", got)
+	}
+	if MapGet(root, "anchored") != nil || HasKey(root, "anchored") {
+		t.Error("an alias key must not match the text that it names")
 	}
 	keys, ok := MapKeys(Lookup(root, "map"))
 	if !ok || !reflect.DeepEqual(keys, []string{"k"}) {
@@ -274,5 +284,88 @@ func TestLookupMergedStopsOnAMergeCycle(t *testing.T) {
 	root := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "m"}, m}}
 	if n, err := LookupMerged(root, "m", "k"); err == nil {
 		t.Fatalf("LookupMerged on a merge cycle = %v, nil error", n)
+	}
+}
+
+// lookupCases are the key names and the repeated keys of a yq path read,
+// pinned to the pinned yq (TestLookupMatchesYq): want is what
+// `yq -r '<path> | tostring'` prints, has what `has("<last key>")` prints on
+// the mapping before the last key. A key name twice in one mapping is not
+// valid YAML, but yq and yaml.v3 read it, and yq reads the last entry.
+var lookupCases = []struct {
+	name, src string
+	path      []string
+	want      string
+	has       bool
+}{
+	{"the last of two entries", "k: 1\nk: 2\n", []string{"k"}, "2", true},
+	{"another key between the two entries", "k: 1\no: 2\nk: 3\n", []string{"k"}, "3", true},
+	{"a plain and a quoted key are one name", "a: 1\n'a': 2\n\"a\": 3\n", []string{"a"}, "3", true},
+	{"a tag on the key", "a: 1\n!!str a: 2\n", []string{"a"}, "2", true},
+	{"a number and its quoted text are one name", "1: one\n\"1\": two\n", []string{"1"}, "two", true},
+	{"a bool and its quoted text are one name", "true: t1\n\"true\": t2\n", []string{"true"}, "t2", true},
+	{"an escape and its text are one name", "\"a\\x62\": 1\nab: 2\n", []string{"ab"}, "2", true},
+	{"~ and null are two names: ~", "~: 1\nnull: 2\n", []string{"~"}, "1", true},
+	{"~ and null are two names: null", "~: 1\nnull: 2\n", []string{"null"}, "2", true},
+	{"1 and 01 are two names", "1: 1\n01: 2\n", []string{"1"}, "1", true},
+	{"a mapping as a key has the empty name", "? {x: 1}\n: m\n\"\": e\n", []string{""}, "e", true},
+	{"a list as a key after the empty key", "\"\": e\n? [1]\n: s\n", []string{""}, "s", true},
+	{"an alias key matches its own name", "m: &m first\n*m : second\n", []string{"m"}, "second", true},
+	{"an alias key does not match the text that it names", "k: &m first\n*m : second\n", []string{"first"}, "null", false},
+	{"a repeated key on the path: the last mapping", "a: {x: 1}\na: {y: 2}\n", []string{"a", "y"}, "2", true},
+	{"a repeated key on the path: the earlier mapping is skipped", "a: {x: 1}\na: {y: 2}\n", []string{"a", "x"}, "null", false},
+	{"a repeated key in a JSON object", `{"cluster_name": "x", "cluster_name": "prod"}`, []string{"cluster_name"}, "prod", true},
+	{"a missing key", "a: 1\n", []string{"b"}, "null", false},
+}
+
+func TestLookupReadsTheLastEntry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range lookupCases {
+		root := parseYAML(t, tc.src)
+		if got := ToString(Lookup(root, tc.path...)); got != tc.want {
+			t.Errorf("%s: Lookup = %q, want %q", tc.name, got, tc.want)
+		}
+		parent := Lookup(root, tc.path[:len(tc.path)-1]...)
+		if got := HasKey(parent, tc.path[len(tc.path)-1]); got != tc.has {
+			t.Errorf("%s: HasKey = %v, want %v", tc.name, got, tc.has)
+		}
+	}
+}
+
+// yqPath is the yq path of keys: .["a"] | .["b"]; "." for no key.
+func yqPath(keys []string) string {
+	if len(keys) == 0 {
+		return "."
+	}
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = ".[" + strconv.Quote(k) + "]"
+	}
+	return strings.Join(parts, " | ")
+}
+
+// TestLookupMatchesYq runs the pinned yq on every lookup case. It needs
+// .bin/yq; it skips without it, and fails without it under CI=true.
+func TestLookupMatchesYq(t *testing.T) {
+	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
+	if _, err := os.Stat(yq); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("the pinned yq is missing under CI: %v", err)
+		}
+		t.Skip("no .bin/yq (b install)")
+	}
+	dir := t.TempDir()
+	for i, tc := range lookupCases {
+		path := filepath.Join(dir, fmt.Sprintf("case%d.yaml", i))
+		writeFile(t, path, tc.src)
+		last := tc.path[len(tc.path)-1]
+		expr := "(" + yqPath(tc.path) + " | tostring), (" + yqPath(tc.path[:len(tc.path)-1]) + " | has(" + strconv.Quote(last) + "))"
+		out, err := exec.CommandContext(t.Context(), yq, "-r", expr, path).Output()
+		if err != nil {
+			t.Fatalf("case %d (%s): yq: %v", i, tc.name, err)
+		}
+		if got, want := string(out), tc.want+"\n"+strconv.FormatBool(tc.has)+"\n"; got != want {
+			t.Errorf("%s: yq prints %q, the case says %q", tc.name, got, want)
+		}
 	}
 }

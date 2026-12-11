@@ -59,63 +59,51 @@ func YAML11Bool(s string) bool {
 	return false
 }
 
-// MapGet returns the (dereferenced) value for key in a mapping node — first
-// match, document order — or nil when the key is absent or n is not a
-// mapping. Keys are dereferenced too, so an aliased key matches by its
-// anchored text the way yq resolves it.
+// MapGet returns the (dereferenced) value for key in a mapping node, or nil
+// when the key is absent or n is not a mapping. It matches a key as a yq
+// path read (.key) does (MapValue): the last entry of the name counts.
 func MapGet(n *yaml.Node, key string) *yaml.Node {
+	return Deref(MapValue(n, key))
+}
+
+// MapValue returns the value node of the last entry of key in the mapping
+// n (n dereferenced), as the file writes it: an alias stays an alias. Nil
+// when the key is absent or n is not a mapping. yq names a key by the text
+// of its node as it is, the Value of a yaml.v3 node (the yq operator alias
+// gives the same text):
+//
+//   - a scalar by its text after the quotes and escapes: a, 'a', "a" and
+//     !!str a are one name, and so are 1 and "1", true and "true", "a\x62"
+//     and ab. ~ and null are two names, and so are 1 and 01;
+//   - an alias by its own name: *m is the key m, whatever m names;
+//   - a mapping or a list as a key by the empty name, as the key "".
+//
+// With a key name twice in one mapping (YAML forbids it, yq and yaml.v3
+// read it), a yq path read and `...` give the last entry of the name and
+// skip the earlier ones; keys and to_entries list each entry.
+func MapValue(n *yaml.Node, key string) *yaml.Node {
 	n = Deref(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
+	var v *yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if k := Deref(n.Content[i]); k != nil && k.Value == key {
-			return Deref(n.Content[i+1])
+		if n.Content[i].Value == key {
+			v = n.Content[i+1]
 		}
 	}
-	return nil
+	return v
 }
 
-// Lookup walks a mapping path from n; nil as soon as one hop is missing or
-// not a mapping (yq: `.a.b.c` on a missing key reads null).
-func Lookup(n *yaml.Node, path ...string) *yaml.Node {
-	n = Deref(n)
-	for _, key := range path {
-		n = MapGet(n, key)
-		if n == nil {
-			return nil
-		}
-	}
-	return n
-}
-
-// LookupMerged is Lookup through MapGetMerged (merge.go): yq's `.a.b.c`
-// with --yaml-fix-merge-anchor-to-spec on a spec with merge keys. Nil when a
-// key on the path is missing; MapGetMerged's error (a merge cycle, a merge
-// key that names no map) when the walk meets one.
-func LookupMerged(n *yaml.Node, path ...string) (*yaml.Node, error) {
-	n = Deref(n)
-	for _, key := range path {
-		v, found, err := MapGetMerged(n, key)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			return nil, nil
-		}
-		n = v
-	}
-	return n, nil
-}
-
-// HasKey reports whether the mapping node carries key (yq: `has("k")`).
+// HasKey reports whether the mapping node carries key (yq: `has("k")`),
+// with the key names of MapValue: an alias key has its own name.
 func HasKey(n *yaml.Node, key string) bool {
 	n = Deref(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return false
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if k := Deref(n.Content[i]); k != nil && k.Value == key {
+		if n.Content[i].Value == key {
 			return true
 		}
 	}
