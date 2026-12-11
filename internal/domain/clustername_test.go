@@ -314,9 +314,9 @@ func TestClusterNameUsersRefuseAMergeKeyOnThePath(t *testing.T) {
 		{"an alias key that names a quoted <<", map[string]string{
 			"cluster.lok8s.yaml": "x: &k '<<'\nspec:\n  provider:\n    config:\n      *k : {cluster_name: prod}\n",
 		}, "merge", "merge"},
-		// An alias key counts whatever it names: yq matches it by its own
-		// name, yaml.v3 by the text that it names. yq skips the earlier key
-		// m of the first row, so it cannot see the "<<" that the alias names.
+		// An alias key counts whatever it names (IsMergeKey). yq skips the
+		// earlier key m of the first row, so it cannot see the "<<" that the
+		// alias names.
 		{"an alias key that hides an earlier key of its name", map[string]string{
 			"hetzner.json": "m: &m \"<<\"\n*m : {cluster_name: prod}\n",
 		}, "merge", "merge"},

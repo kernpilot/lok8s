@@ -306,8 +306,9 @@ _driver_cases() {
 
 # An alias key in the top mapping is rc 2 whatever it names: it counts as a
 # merge key (DOMAIN_YQ_IS_MERGE), the rule of the cluster_name reads and of
-# the name read of lo bootstrap too. yq matches an alias key by its own name,
-# yaml.v3 by the text that it names. Before the alias rule, the kind read
+# the name read of lo bootstrap too. yq and the Go twin match an alias key
+# by its own name, but yq skips an earlier key of that name in `...`.
+# Before the alias rule, the kind read
 # gave lo for the first two rows. An alias key below the top mapping does
 # not count. Go twin: the rows of the alias keys in TestSpecDriverKindShapes
 # (internal/domain).

@@ -153,13 +153,13 @@ func (d *Dispatcher) driverFactory(kind string) (driver.Factory, bool) {
 // name read of bootstrap::dispatch). It gives the text of a scalar name that
 // is not a null, under a mapping metadata in the top mapping, when neither
 // mapping has a merge key or an alias key (domain.IsMergeKey: yq follows a
-// merge key, yaml.v3 does not, and yq matches an alias key by its own name,
-// yaml.v3 by the text that it names). It gives "" in all other cases, and
+// merge key, yaml.v3 does not, and an alias key counts whatever it names).
+// The keys match as in yq (yqsem.MapGet). It gives "" in all other cases, and
 // Dispatch refuses "" and the name null. An alias as metadata or as the
 // name counts with the node that it names.
 func specMetadataName(doc *yaml.Node) string {
-	meta := yqsem.Deref(pathValue(mapWithoutMerge(yqsem.Deref(doc)), "metadata"))
-	n := yqsem.Deref(pathValue(mapWithoutMerge(meta), "name"))
+	meta := yqsem.MapGet(mapWithoutMerge(yqsem.Deref(doc)), "metadata")
+	n := yqsem.MapGet(mapWithoutMerge(meta), "name")
 	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() == "!!null" {
 		return ""
 	}
@@ -180,7 +180,7 @@ func nameMergeKey(doc *yaml.Node) string {
 	if mapWithoutMerge(top) == nil {
 		return "at the top of the file"
 	}
-	if meta := yqsem.Deref(pathValue(top, "metadata")); meta != nil && meta.Kind == yaml.MappingNode && mapWithoutMerge(meta) == nil {
+	if meta := yqsem.MapGet(top, "metadata"); meta != nil && meta.Kind == yaml.MappingNode && mapWithoutMerge(meta) == nil {
 		return "in metadata"
 	}
 	return ""
@@ -198,23 +198,6 @@ func mapWithoutMerge(n *yaml.Node) *yaml.Node {
 		}
 	}
 	return n
-}
-
-// pathValue gives the value of the key in the mapping n as yq's path .key
-// reads it: a key matches by its own text, so an alias as a key matches by
-// its own name (yqsem.MapGet matches it by the key that it names), and of
-// two keys with that text the last one counts. Nil for a nil n or no match.
-func pathValue(n *yaml.Node, key string) *yaml.Node {
-	if n == nil {
-		return nil
-	}
-	var v *yaml.Node
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		if n.Content[i].Value == key {
-			v = n.Content[i+1]
-		}
-	}
-	return v
 }
 
 // ApplyHook returns bootstrap::apply for a caller that did not read the

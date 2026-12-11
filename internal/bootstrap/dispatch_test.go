@@ -232,8 +232,7 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 		{"a merge key in the top mapping", "b: &b {metadata: {name: e2e-test}}\n<<: *b\nkind: Lo\n" + tail, true, "at the top of the file"},
 		{"a merge key in the top mapping and a name", "b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: e2e-test\n" + tail, true, "at the top of the file"},
 		{"a merge key in the top mapping and in metadata", "b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata: {<<: *b, name: e2e-test}\n" + tail, true, "at the top of the file"},
-		// An alias key counts whatever it names: yq matches it by its own
-		// name, yaml.v3 by the text that it names.
+		// An alias key counts whatever it names (domain.IsMergeKey).
 		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true, "in metadata"},
 		{"an alias key with the name name", "x: &name other\nkind: Lo\nmetadata: {*name : e2e-test}\n" + tail, true, "in metadata"},
 		{"an alias key with the name metadata", "x: &metadata {name: other}\nkind: Lo\n*metadata : {name: e2e-test}\n" + tail, true, "at the top of the file"},

@@ -188,9 +188,9 @@ _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: 
   # an alias key that names a plain or a quoted <<
   _scan_case merge 'cluster.lok8s.yaml=x: &k <<\nspec:\n  provider:\n    config:\n      *k : {cluster_name: prod}\n'
   _scan_case merge "cluster.lok8s.yaml=x: &k '<<'\nspec:\n  provider:\n    config:\n      *k : {cluster_name: prod}\n"
-  # an alias key, whatever it names: yq matches it by its own name, the Go
-  # twin by the text that it names. yq skips the earlier key m of the first
-  # case, so it cannot see the "<<" that the alias names.
+  # an alias key, whatever it names (DOMAIN_YQ_IS_MERGE). yq skips the
+  # earlier key m of the first case, so it cannot see the "<<" that the
+  # alias names.
   _scan_case merge 'hetzner.json=m: &m "<<"\n*m : {cluster_name: prod}\n'
   _scan_case merge 'hetzner.json=k: &m other\n*m : x\ncluster_name: prod\n'
   _scan_case merge 'hetzner.json=x: &cluster_name other\n*cluster_name : prod\n'

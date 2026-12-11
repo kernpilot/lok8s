@@ -65,10 +65,10 @@ domain::resolve() {
 # merges such a key too), or an alias as a key. The text compare uses
 # tostring: yq's == is false for a node with the tag !!null, also for
 # `!!null "<<"`, and IsMergeKey reads the text of that key as "<<". An alias
-# key counts whatever it names (fail closed): yq matches it by its own name
-# (*m is the key m), and the Go twin by the text that it names. yq also
-# skips an earlier key of that name and its value in `...` and in a path
-# read, so DOMAIN_YQ_DEREF cannot find an anchor on that value. Four reads
+# key counts whatever it names (fail closed): yq and the Go twin
+# (yqsem.MapValue) match it by its own name (*m is the key m), but yq skips
+# an earlier key of that name and its value in `...` and in a path read, so
+# DOMAIN_YQ_DEREF cannot find an anchor on that value. Four reads
 # use the rule: the kind (domain::spec_driver), the cluster_name of the
 # other domains (provision::_cluster_name_users), the cluster_name of the
 # recover (recover::_config_name) and the metadata.name of lo bootstrap
