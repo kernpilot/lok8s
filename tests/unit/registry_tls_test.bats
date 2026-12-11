@@ -832,6 +832,63 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
   assert_output "$(_pem CERTIFICATE FAKECRT)"
   run grep -c '^docker cp -L ' "${DOCKER_LOG}"
   assert_output "0"
+  [ ! -e "${legacy}/tls.crt" ]   # the mint removed it
+  [ ! -L "${legacy}/tls.crt" ]
+}
+
+# A legacy pair that an import left (the volume holds the same pair, so
+# nothing was minted) goes with the next mint: tls.key, then tls.crt. A
+# linked file loses its link, and its target stays.
+# Go twin: TestRegistriesTLSCertNextMintRetiresALeftoverLegacyPair.
+@test "registries_tls_cert: the next mint removes the legacy pair that the import left, a link and not its target" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" target="${BATS_TEST_TMPDIR}/elsewhere/key.pem"
+  mkdir -p "${legacy}" "${target%/*}"
+  _pem "PRIVATE KEY" LEGACYKEY > "${target}"
+  _pem CERTIFICATE LEGACYCRT > "${legacy}/tls.crt"
+  ln -s "${target}" "${legacy}/tls.key"
+  lo::registry_tls_sans > "${legacy}/.sans"
+
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_success
+  [ ! -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]   # the import, no mint
+  [ -f "${legacy}/tls.crt" ]
+  [ -L "${legacy}/tls.key" ]
+
+  echo "lok8s.local" > "${FAKE_VOL}/volumes/lok8s-registry-tls/.sans"   # minted for another set
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_success
+  [ -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]
+  [ ! -e "${legacy}/tls.key" ]
+  [ ! -L "${legacy}/tls.key" ]
+  [ ! -e "${legacy}/tls.crt" ]
+  [ -d "${legacy}" ]
+  [ -f "${target}" ]
+}
+
+# A legacy file that lo cannot remove fails the mint loudly. tls.key goes
+# first, so a tls.key that is a directory keeps tls.crt in place. The
+# directory is empty: rm -f refuses it, as the Go twin does.
+# Go twin: TestRegistriesTLSCertFailsWhenALegacyFileStays.
+@test "registries_tls_cert: a legacy file that lo cannot remove fails the mint, tls.key first" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries"
+  mkdir -p "${legacy}/tls.key"
+  _pem CERTIFICATE LEGACYCRT > "${legacy}/tls.crt"
+
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_failure
+  [ -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]   # the mint ran first
+  assert_line "error: registry TLS: lo cannot remove the legacy file ${legacy}/tls.key. Next: remove it by hand"
+  [ -f "${legacy}/tls.crt" ]
 }
 
 @test "registries_tls_cert: the import warns once with the legacy dir and the recreate command" {
@@ -1067,6 +1124,38 @@ STUB
   refute_output --partial "docker volume create"
   assert_output --partial "docker restart lok8s-registry-build"
   refute_output --partial "docker restart lok8s-registry-io-docker"
+}
+
+# Renew removes a legacy pair, as each mint does, and does not restart a
+# container that bind-mounts the legacy directory: a restart would not find
+# the pair. A [warn] names the recreate command.
+# Go twin: TestRegistryTLSRenewKeepsALegacyMountAndRetiresThePair.
+@test "tls renew: a container with the legacy mount is not restarted, and the legacy pair goes" {
+  _write_tls_spec true
+  _source_registry_lib
+  _stub_secret_plugin
+  _stub_docker
+
+  lo::registries_tls_cert test.lok8s.dev
+  lo::registries test.lok8s.dev "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml" >/dev/null
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries"
+  mkdir -p "${legacy}"
+  _pem CERTIFICATE LEGACYCRT > "${legacy}/tls.crt"
+  _pem "PRIVATE KEY" LEGACYKEY > "${legacy}/tls.key"
+  printf 'running\n\nbind|%s\n' "${legacy}" > "${FAKE_VOL}/containers/lok8s-registry-cache"
+  : > "${DOCKER_LOG}"
+
+  run tls::renew
+  assert_success
+  assert_output --partial "registry TLS: lok8s-registry-cache mounts the legacy directory ${legacy} and keeps the old certificate. Next: lo registry down && lo registry up"
+  [ "$(grep -c '\[warn\]' <<<"${output}")" -eq 1 ]
+  assert_line "restarted lok8s-registry-build"
+  refute_output --partial "restarted lok8s-registry-cache"
+  [ ! -e "${legacy}/tls.key" ]
+  [ ! -e "${legacy}/tls.crt" ]
+  run cat "${DOCKER_LOG}"
+  assert_output --partial "docker restart lok8s-registry-build"
+  refute_output --partial "docker restart lok8s-registry-cache"
 }
 
 @test "tls renew: refuses in plain mode" {

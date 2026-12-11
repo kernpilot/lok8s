@@ -822,7 +822,8 @@ Migrate an existing project in three steps:
 
 2. Run `lo up`. The first run imports the registry certificate from
    `.secrets/tls/registries/` into the volume and prints one `[warn]` line: the
-   running registry containers still mount the old directory.
+   running registry containers still mount the old directory. The next mint
+   into the volume removes `tls.key` and `tls.crt` from that directory.
 3. Run `lo registry down && lo registry up`. The registries come back with the
    volume mounted. `lo registry tls status` shows `volume` for each container.
 4. Add `clusters/*/.registry-tls-tmp.*/` to the project `.gitignore`. The mint

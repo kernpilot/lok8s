@@ -295,8 +295,9 @@ lo::registry_tls_store() {
 
 # lo::registry_tls_import <vol> — create the volume from the legacy
 # ${PATH_BASE}/.secrets/tls/registries pair (a release before v0.4.0), byte
-# for byte. The files stay: the running containers still bind-mount them until
-# the operator recreates the set. Returns 2 when there is nothing to import.
+# for byte. The files stay until the next mint (lo::registry_tls_retire_legacy):
+# the running containers still bind-mount them until the operator recreates
+# the set. Returns 2 when there is nothing to import.
 lo::registry_tls_import() {
   local vol="${1}" legacy="${PATH_BASE}/.secrets/tls/registries"
   local has_crt=0 has_key=0
@@ -462,6 +463,28 @@ EOF
   crt=$(cat "${scratch}/tls.crt"; printf '\001')
   LO_REGISTRY_TLS_CRT="${crt%$'\001'}"
   debug "minted registry TLS cert with SANs: ${sans[*]}"
+  lo::registry_tls_retire_legacy || return 1
+}
+
+# lo::registry_tls_retire_legacy: after a mint into the volume, remove the
+# legacy pair of ${PATH_BASE}/.secrets/tls/registries: tls.key first, then
+# tls.crt (Go: registryTLSRetireLegacy). The volume holds the certificate
+# since v0.4.0. A container that still bind-mounts the directory serves the
+# certificate that it read at its start: lo up recreates it (the new
+# certificate changes its config hash), and tls::renew does not restart it.
+# A link goes, not its target. A file that lo cannot remove, or a directory
+# in its place (rm without -r refuses it), fails the mint.
+lo::registry_tls_retire_legacy() {
+  local legacy="${PATH_BASE}/.secrets/tls/registries" name path
+  for name in tls.key tls.crt; do
+    path="${legacy}/${name}"
+    [[ -e "${path}" || -L "${path}" ]] || continue
+    if ! rm -f -- "${path}" 2>/dev/null; then
+      echo "error: registry TLS: lo cannot remove the legacy file ${path}. Next: remove it by hand" >&2
+      return 1
+    fi
+    debug "registry TLS: removed the legacy file ${path}"
+  done
 }
 
 # lo::registry_cert_mount <container> — what the container mounts at

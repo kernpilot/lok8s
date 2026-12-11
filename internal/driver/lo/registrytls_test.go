@@ -456,6 +456,9 @@ func TestRegistriesTLSCertIncompleteLegacyPairWarnsAndMints(t *testing.T) {
 	if slices.ContainsFunc(fd.log, func(l string) bool { return strings.HasPrefix(l, "docker cp -L ") }) {
 		t.Fatalf("something was imported from the incomplete pair:\n%s", strings.Join(fd.log, "\n"))
 	}
+	if _, err := os.Lstat(filepath.Join(legacy, "tls.crt")); err == nil {
+		t.Fatal("the legacy tls.crt is still there after the mint")
+	}
 }
 
 func TestRegistriesTLSCertSANChangeRemints(t *testing.T) {
@@ -590,6 +593,86 @@ func TestRegistriesTLSCertImportWithStaleSANsRemints(t *testing.T) {
 	}
 	if n := strings.Count(strings.Join(fd.log, "\n"), "docker volume create "+tlsVol); n != 1 {
 		t.Fatalf("volume created %d times", n)
+	}
+	// The mint removed the legacy pair; the directory stays.
+	for _, name := range []string{"tls.key", "tls.crt"} {
+		if _, err := os.Lstat(filepath.Join(legacy, name)); err == nil {
+			t.Fatalf("the legacy %s is still there after the mint", name)
+		}
+	}
+	if !fsutil.DirExists(legacy) {
+		t.Fatal("the mint removed the legacy directory")
+	}
+}
+
+// A legacy pair that an import left (the volume holds the same pair, so
+// nothing was minted) goes with the next mint: tls.key, then tls.crt. A
+// linked file loses its link, and its target stays.
+func TestRegistriesTLSCertNextMintRetiresALeftoverLegacyPair(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	target := filepath.Join(p.Base, "elsewhere", "key.pem")
+	testutil.WriteFile(t, target, fakePEM("PRIVATE KEY", "LEGACYKEY"))
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), fakePEM("CERTIFICATE", "LEGACYCRT"))
+	if err := os.Symlink(target, filepath.Join(legacy, "tls.key")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(registryTLSSANs(rf), "\n")+"\n")
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("import: %v\n%s", err, errBuf.String())
+	}
+	if rec.Manifest != "" || !fsutil.FileExists(filepath.Join(legacy, "tls.crt")) {
+		t.Fatal("the import minted, or removed the legacy pair")
+	}
+
+	// The volume was minted for another SAN set: the next run mints.
+	os.WriteFile(filepath.Join(fd.volumePath(tlsVol), ".sans"), []byte("lok8s.local\n"), 0o644)
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("mint: %v\n%s", err, errBuf.String())
+	}
+	if rec.Manifest == "" {
+		t.Fatal("no mint after the SAN change")
+	}
+	for _, name := range []string{"tls.key", "tls.crt"} {
+		if _, err := os.Lstat(filepath.Join(legacy, name)); err == nil {
+			t.Fatalf("the legacy %s is still there after the mint", name)
+		}
+	}
+	if !fsutil.FileExists(target) {
+		t.Fatal("the mint removed the target of the linked legacy key")
+	}
+}
+
+// A legacy file that lo cannot remove fails the mint loudly. tls.key goes
+// first, so a tls.key that is a directory keeps tls.crt in place. The
+// directory is empty: os.Remove would remove it, rm -f in bash does not.
+func TestRegistriesTLSCertFailsWhenALegacyFileStays(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), fakePEM("CERTIFICATE", "LEGACYCRT"))
+	if err := os.MkdirAll(filepath.Join(legacy, "tls.key"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+	if err == nil {
+		t.Fatalf("the mint passed with a legacy tls.key that stays:\n%s", errBuf.String())
+	}
+	if rec.Manifest == "" {
+		t.Fatal("no mint before the removal")
+	}
+	want := "error: registry TLS: lo cannot remove the legacy file " + filepath.Join(legacy, "tls.key") + ". Next: remove it by hand\n"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want %q, got:\n%s", want, errBuf.String())
+	}
+	if !fsutil.FileExists(filepath.Join(legacy, "tls.crt")) {
+		t.Fatal("tls.crt went before tls.key")
 	}
 }
 
@@ -876,6 +959,48 @@ func TestRegistryTLSRenewRemintsAndRestartsTheSet(t *testing.T) {
 	for _, name := range []string{"lok8s-registry-build", "lok8s-registry-cache"} {
 		if !slices.Contains(fd.log, "docker restart "+name) {
 			t.Fatalf("%s not restarted:\n%s", name, strings.Join(fd.log, "\n"))
+		}
+	}
+}
+
+// Renew removes a legacy pair, as each mint does, and does not restart a
+// container that bind-mounts the legacy directory: a restart would not find
+// the pair. A [warn] names the recreate command.
+func TestRegistryTLSRenewKeepsALegacyMountAndRetiresThePair(t *testing.T) {
+	d, runner, fd, errBuf, p, cy := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatal(err)
+	}
+	var sink bytes.Buffer
+	if err := d.registries(t.Context(), &sink, errBuf, tlsDomain, cy); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), fakePEM("CERTIFICATE", "LEGACYCRT"))
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), fakePEM("PRIVATE KEY", "LEGACYKEY"))
+	fd.setContainerMount("lok8s-registry-cache", "bind|"+legacy)
+	rec.Crt = fakePEM("CERTIFICATE", "RENEWED")
+	fd.log = nil
+	errBuf.Reset()
+
+	var out bytes.Buffer
+	if err := d.RegistryTLSRenew(t.Context(), tlsDomain, &out, errBuf); err != nil {
+		t.Fatalf("renew: %v\n%s", err, errBuf.String())
+	}
+	if slices.Contains(fd.log, "docker restart lok8s-registry-cache") || strings.Contains(out.String(), "restarted lok8s-registry-cache") {
+		t.Fatalf("renew restarted the container with the legacy mount:\n%s", out.String())
+	}
+	if !slices.Contains(fd.log, "docker restart lok8s-registry-build") {
+		t.Fatalf("lok8s-registry-build not restarted:\n%s", strings.Join(fd.log, "\n"))
+	}
+	want := "registry TLS: lok8s-registry-cache mounts the legacy directory " + legacy + " and keeps the old certificate. Next: lo registry down && lo registry up"
+	if strings.Count(errBuf.String(), "[warn]") != 1 || !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want one [warn] %q, got:\n%s", want, errBuf.String())
+	}
+	for _, name := range []string{"tls.key", "tls.crt"} {
+		if _, err := os.Lstat(filepath.Join(legacy, name)); err == nil {
+			t.Fatalf("the legacy %s is still there after renew", name)
 		}
 	}
 }

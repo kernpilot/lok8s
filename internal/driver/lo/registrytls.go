@@ -171,8 +171,9 @@ func (d *Driver) registriesTLSCert(ctx context.Context, domain string, errOut io
 // registryTLSImport creates the volume from the legacy directory
 // `<Base>/.secrets/tls/registries` when that holds a pair (a project that
 // ran a release before v0.4.0 or the bash tree), byte for byte. The files
-// stay: the running containers still bind-mount them until the operator
-// recreates the set. Returns false when there is nothing to import.
+// stay until the next mint (registryTLSRetireLegacy): the running
+// containers still bind-mount them until the operator recreates the set.
+// Returns false when there is nothing to import.
 func (d *Driver) registryTLSImport(ctx context.Context, vol string, errOut io.Writer) (bool, error) {
 	legacy := filepath.Join(d.deps.Paths.Base, filepath.FromSlash(legacyRegistryTLSRel))
 	hasCrt := fsutil.FileExists(filepath.Join(legacy, "tls.crt"))
@@ -344,7 +345,41 @@ cert:
 	}
 	d.tlsCrt = crtRaw
 	ui.DebugTo(errOut, "minted registry TLS cert with SANs: %s", strings.Join(sans, " "))
+	if err := d.registryTLSRetireLegacy(errOut); err != nil {
+		return nil, err
+	}
 	return crtRaw, nil
+}
+
+// registryTLSRetireLegacy removes the legacy pair of
+// `<Base>/.secrets/tls/registries` after a mint into the volume: tls.key
+// first, then tls.crt (bash: lo::registry_tls_retire_legacy). The volume
+// holds the certificate since v0.4.0. A container that still bind-mounts
+// the directory serves the certificate that it read at its start: lo up
+// recreates it (the new certificate changes its config hash), and lo
+// registry tls renew does not restart it. A link goes, not its target. A
+// file that lo cannot remove, or a directory in its place, fails the mint.
+func (d *Driver) registryTLSRetireLegacy(errOut io.Writer) error {
+	legacy := filepath.Join(d.deps.Paths.Base, filepath.FromSlash(legacyRegistryTLSRel))
+	for _, name := range []string{"tls.key", "tls.crt"} {
+		path := filepath.Join(legacy, name)
+		fi, err := os.Lstat(path)
+		if err != nil {
+			continue // not there (bash: neither -e nor -L)
+		}
+		if fi.IsDir() {
+			// os.Remove would remove an empty directory; bash's rm -f refuses it.
+			err = fmt.Errorf("%s is a directory", path)
+		} else {
+			err = os.Remove(path)
+		}
+		if err != nil {
+			fmt.Fprintf(errOut, "error: registry TLS: lo cannot remove the legacy file %s. Next: remove it by hand\n", path)
+			return ui.Handled(fmt.Errorf("remove the legacy file %s: %w", path, err))
+		}
+		ui.DebugTo(errOut, "registry TLS: removed the legacy file %s", path)
+	}
+	return nil
 }
 
 // registryTLSStore copies the registryTLSFiles present in dir into the
@@ -579,7 +614,9 @@ func (d *Driver) RegistryTLSStatus(ctx context.Context, domain string, out, errO
 // the set's containers (`lo registry tls renew`, Go-only). The containers
 // keep their config-hash label, which carries the old cert signature, so
 // the next `lo up` recreates them with the new one; the cluster nodes need
-// nothing, they trust the dev CA.
+// nothing, they trust the dev CA. A container that bind-mounts the legacy
+// directory is not restarted: the mint removed the legacy pair, and a
+// restart would not find it. A [warn] names the recreate command.
 func (d *Driver) RegistryTLSRenew(ctx context.Context, domain string, out, errOut io.Writer) error {
 	if err := d.registryInit(domain, errOut); err != nil {
 		return err
@@ -605,6 +642,10 @@ func (d *Driver) RegistryTLSRenew(ctx context.Context, domain string, out, errOu
 	fmt.Fprintf(out, "registry TLS renewed: volume %s, %d SANs\n", vol, len(sans))
 	for _, m := range d.registryCertMounts(ctx, rf) {
 		if m.Kind == "absent" {
+			continue
+		}
+		if m.Kind == "bind" {
+			ui.WarnTo(errOut, "registry TLS: %s mounts the legacy directory %s and keeps the old certificate. Next: lo registry down && lo registry up", m.Container, m.Source)
 			continue
 		}
 		if err := d.runQuiet(ctx, "docker", "restart", m.Container); err != nil {
