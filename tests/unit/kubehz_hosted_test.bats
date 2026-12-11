@@ -1109,12 +1109,18 @@ _hosted_bearer_stub() {
   local canary="hosted_create_canary_3e9d"
   export KUBEHZ_TOKEN="khzt_${canary}"
   export CREATE_STATUS=400 CREATE_BODY='{"data":{"code":"CLUSTER_LIMIT_REACHED","message":"refused"}}'
-  _create_accepted() { CREATE_STATUS=201 CREATE_BODY='{"data":{"id":"cl-1","status":"Running"}}' kubehz::provision_hosted "$@"; }
+  _create_accepted() {
+    echo run >> "${CALLS}"
+    CREATE_STATUS=201 CREATE_BODY='{"data":{"id":"cl-1","status":"Running"}}' kubehz::provision_hosted "$@"
+    echo end >> "${CALLS}"
+  }
   local -a trace_fail=(kubehz::provision_hosted test.kubehz.dev "${SPEC}")
   assert_no_trace_leak "${canary}" _create_accepted test.kubehz.dev "${SPEC}"
   ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
-  # The bearer was in flight: the list read, the create and the download.
-  (( $(grep -c -x bearer "${CALLS}") >= 3 * 5 )) || fail "the bearer was not sent in each run: $(cat "${CALLS}")"
+  # The bearer was in flight in each run: the list read, the create and the
+  # download in each of the five runs, the list read and the refused create
+  # in the sixth.
+  assert_equal "$(trace_run_counts "${CALLS}" '^bearer$')" "3 3 3 3 3 2"
   assert_equal "$(grep -c -x 'get kubeconfig' "${CALLS}")" 5
   grep -qF -- "Failed to create hosted cluster via kubehz API (HTTP 400 CLUSTER_LIMIT_REACHED): refused" "${BATS_TEST_TMPDIR}"/trace.*/stderr.errfail ||
     fail "the api did not refuse the create in the errexit run"
@@ -1153,13 +1159,18 @@ _destroy_trace_stub() {
   _destroy_trace_stub
   local canary="hosted_delete_canary_8b41"
   export KUBEHZ_TOKEN="khzt_${canary}" DELETE_REFUSE=1
-  _destroy_accepted() { DELETE_REFUSE=0 kubehz::destroy_hosted "$@"; }
+  _destroy_accepted() {
+    echo run >> "${DESTROY_CALLS}"
+    DELETE_REFUSE=0 kubehz::destroy_hosted "$@"
+    echo end >> "${DESTROY_CALLS}"
+  }
   local -a trace_fail=(kubehz::destroy_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml")
   assert_no_trace_leak "${canary}" _destroy_accepted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
   ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
-  # The bearer was in flight: the registry read and the delete.
-  (( $(grep -c -x bearer "${DESTROY_CALLS}") >= 2 * 5 )) || fail "the bearer was not sent in each run: $(cat "${DESTROY_CALLS}")"
-  assert_equal "$(grep -c -x delete "${DESTROY_CALLS}")" 6
+  # The bearer was in flight in each run, also in the sixth: the registry
+  # read and the delete.
+  assert_equal "$(trace_run_counts "${DESTROY_CALLS}" '^bearer$')" "2 2 2 2 2 2"
+  assert_equal "$(trace_run_counts "${DESTROY_CALLS}" '^delete$')" "1 1 1 1 1 1"
   grep -qF -- "CLUSTER_BUSY" "${BATS_TEST_TMPDIR}"/trace.*/stderr.errfail ||
     fail "the api did not refuse the delete in the errexit run"
 }

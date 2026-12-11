@@ -1816,14 +1816,11 @@ _refuse_flag() {
 
 # ── remove ───────────────────────────────────────────────
 
-# node::remove starts with the two trace lines of utils/keysonly.sh: under
-# a caller's trace, and under a caller's functrace or errtrace with a trap
-# that turns tracing on again (assert_no_trace_leak), the preflight and the
-# delete show no bearer.
-@test "trace: remove under a caller's trace or trap shows no token" {
-  _stub_all
-  local canary="node_trace_canary_27ad"
-  export KUBEHZ_TOKEN="khzt_${canary}" BEARERS="${BATS_TEST_TMPDIR}/bearers"
+# _node_bearer_stub: the curl stub of _stub_curl, and a line "bearer" in
+# BEARERS for each call whose config on stdin holds the bearer of
+# KUBEHZ_TOKEN.
+_node_bearer_stub() {
+  export BEARERS="${BATS_TEST_TMPDIR}/bearers"
   : > "${BEARERS}"
   eval "_node_curl_stub() $(declare -f curl | tail -n +2)"
   curl() {
@@ -1833,10 +1830,22 @@ _refuse_flag() {
     _node_curl_stub "$@"
   }
   export -f curl _node_curl_stub
-  assert_no_trace_leak "${canary}" node::remove --name box-1
+}
+
+# node::remove starts with the two trace lines of utils/keysonly.sh: under
+# a caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again (assert_no_trace_leak), the preflight and the
+# delete show no bearer.
+@test "trace: remove under a caller's trace or trap shows no token" {
+  _stub_all
+  local canary="node_trace_canary_27ad"
+  export KUBEHZ_TOKEN="khzt_${canary}"
+  _node_bearer_stub
+  _remove_run() { echo run >> "${BEARERS}"; node::remove --name box-1; echo end >> "${BEARERS}"; }
+  assert_no_trace_leak "${canary}" _remove_run
   ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
   # The bearer was in flight in each run: the registry read and the delete.
-  (( $(grep -c -x bearer "${BEARERS}") >= 2 * 5 )) || fail "the bearer was not sent in each run: $(cat "${BEARERS}")"
+  assert_equal "$(trace_run_counts "${BEARERS}" '^bearer$')" "2 2 2 2 2 0"
   assert_equal "$(grep -c -x 'DELETE https://api.example.test/api/clusters/cl-1234abcd/nodes/box-1' "${CURL_LOG}")" 5
 }
 

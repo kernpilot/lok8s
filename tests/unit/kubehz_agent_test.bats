@@ -518,10 +518,11 @@ EOF
   route GET /api/spaces 200 '{"ok":true,"data":[]}'
   local canary="agent_trace_canary_9f02"
   export KUBEHZ_TOKEN="khzt_${canary}" KUBEHZ_AGENT_CLIENT_ID="" KUBEHZ_AGENT_CLIENT_SECRET=""
-  assert_no_trace_leak "${canary}" kubehz::space::list
+  _list_run() { echo run >> "${CURL_STDIN}"; kubehz::space::list; echo end >> "${CURL_STDIN}"; }
+  assert_no_trace_leak "${canary}" _list_run
   ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
   # The bearer was in flight in each run.
-  assert_equal "$(grep -c -F "Bearer khzt_${canary}" "${CURL_STDIN}")" 5
+  assert_equal "$(trace_run_counts "${CURL_STDIN}" "Bearer khzt_${canary}")" "1 1 1 1 1 0"
 }
 
 @test "KUBEHZ_TOKEN is the bearer without a key; the key wins when both are set" {

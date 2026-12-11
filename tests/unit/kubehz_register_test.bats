@@ -814,12 +814,13 @@ _status_hosted_case() {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   # The argsh parser: the domain comes from the environment.
   :args() { :; }
-  assert_no_trace_leak "${canary}" kubehz::status
+  _status_run() { echo run >> "${CALLS}"; kubehz::status; echo end >> "${CALLS}"; }
+  assert_no_trace_leak "${canary}" _status_run
   ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
   grep -qF -- "Status:  Running (id: cl-old)" "${BATS_TEST_TMPDIR}"/trace.*/stdout.ret || fail "the ret run did not read the live status"
   # The bearer was in flight in each run: the list read and the live read.
-  assert_equal "$(grep -c '^bearer .*perPage=500&domain=test.kubehz.dev$' "${CALLS}")" 5
-  assert_equal "$(grep -c '^bearer .*/api/clusters/cl-old$' "${CALLS}")" 5
+  assert_equal "$(trace_run_counts "${CALLS}" '^bearer .*perPage=500&domain=test[.]kubehz[.]dev$')" "1 1 1 1 1 0"
+  assert_equal "$(trace_run_counts "${CALLS}" '^bearer .*/api/clusters/cl-old$')" "1 1 1 1 1 0"
 }
 
 @test "status: a part of the list is unknown, not not registered" {

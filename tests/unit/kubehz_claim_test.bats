@@ -391,11 +391,12 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   local canary="assess_trace_canary_c4e8"
   export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev" KUBEHZ_TOKEN="khzt_${canary}"
-  assert_no_trace_leak "${canary}" kubehz::assess
+  _assess_run() { echo run >> "${ASSESS_LOG}"; kubehz::assess; echo end >> "${ASSESS_LOG}"; }
+  assert_no_trace_leak "${canary}" _assess_run
   ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
   # The bearer was in flight in each run: the list read and the assessment.
-  assert_equal "$(grep -c '^bearer https://api.kubehz.dev/api/clusters/cl-old/assessment$' "${ASSESS_LOG}")" 5
-  assert_equal "$(grep -c -v '/assessment$' "${ASSESS_LOG}")" 5
+  assert_equal "$(trace_run_counts "${ASSESS_LOG}" '^bearer https://api[.]kubehz[.]dev/api/clusters/cl-old/assessment$')" "1 1 1 1 1 0"
+  assert_equal "$(trace_run_counts "${ASSESS_LOG}" '^bearer https://api[.]kubehz[.]dev/api/clusters[?]')" "1 1 1 1 1 0"
 }
 
 @test "assess: several clusters of the domain: warns and uses the oldest; a bad oldest id stops" {
