@@ -593,6 +593,16 @@ _kkp_cluster_yaml() {
   assert_output --partial "KKP_TOKEN env var is required"
 }
 
+@test "trace: kkp::api under a caller's trace or trap shows no KKP token" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
+  export KKP_API_URL="https://kkp.example"
+  _kkp_api_run() { echo run >> "${REQ_LOG}"; kkp::api GET /api/v2/projects/p/clusters/c1 > /dev/null; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "kkp-SENTINEL-9i0j" _kkp_api_run
+  _kkp_traces_clean
+  # curl got the bearer in its config in each run.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^GET https://kkp[.]example/api/v2/projects/p/clusters/c1 [|].*Authorization: Bearer kkp-SENTINEL-9i0j')" "1 1 1 1 1 0"
+}
+
 @test "CAPI: the credentials Secret gets its values from an env file on stdin" {
   source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
   source "${_PROJECT_ROOT}/.lok8s/utils/kapply.sh"
