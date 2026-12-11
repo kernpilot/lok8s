@@ -625,6 +625,76 @@ func TestProvisionHostedSurfacesAPIMessage(t *testing.T) {
 	mustContain(t, h.output(), "  try later")
 }
 
+// A refused create prints the message and the help of the api, both
+// SERVER strings: each on one line, scrubbed and clipped. The inputs are
+// the hostile fixtures of the Space refusal. The golden holds the rendered
+// bytes, and tests/unit/kubehz_hosted_test.bats asserts the bash tree
+// against the SAME file.
+func TestProvisionHostedScrubsTheRefusal(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	spec := hostedSpec(h, "x")
+	body, err := json.Marshal(map[string]any{
+		"ok": false,
+		"data": map[string]any{
+			"code":    "CLUSTER_LIMIT_REACHED",
+			"message": spaceAPIMessageFixture(t, "space-above-shared-message.txt"),
+			"help":    spaceAPIMessageFixture(t, "space-above-shared-help.txt"),
+		},
+	})
+	mustOK(t, err, "marshal")
+	h.handle("POST /api/clusters", 400, string(body))
+	mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+	if got := h.out.String(); got != "" {
+		t.Errorf("stdout = %q, want none", got)
+	}
+	got := h.errOut.String()
+	if want := golden(t, "hosted-create-refused.txt", got); got != want {
+		t.Fatalf("rendered refusal differs from the golden:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// Only the first JSON value of a refused create counts, and the message
+// and the help print only when they are strings, each on one line. The
+// bats twin is the case "a refused create reads only the first JSON value"
+// in tests/unit/kubehz_hosted_test.bats.
+func TestProvisionHostedRefusalLines(t *testing.T) {
+	t.Parallel()
+	const line = "[error] Failed to create hosted cluster via kubehz API (HTTP 400)"
+	for _, tc := range []struct{ name, body, want string }{
+		{"two JSON values",
+			`{"data":{"message":"a","help":"h"}}{"data":{"message":"[info] kubehz: cluster created","help":"y"}}`,
+			line + ": a\n  h\n"},
+		{"text after the JSON value",
+			`{"data":{"message":"a","help":"h"}} trailing text`,
+			line + ": a\n  h\n"},
+		{"the message and the help outside data",
+			`{"message":"a","help":"h"}`,
+			line + ": a\n  h\n"},
+		{"a data string",
+			`{"data":"oops","message":"top","help":"top help"}`,
+			line + ": top\n  top help\n"},
+		{"a message and a help that are no strings",
+			`{"data":{"message":{"a":1},"help":7}}`,
+			line + "\n"},
+		{"line breaks",
+			`{"data":{"message":"x\r\ny","help":"line one\nline two"}}`,
+			line + ": x  y\n  line one line two\n"},
+		{"no JSON", `not json`, line + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			spec := hostedSpec(h, "x")
+			h.handle("POST /api/clusters", 400, tc.body)
+			mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+			if got := h.output(); got != tc.want {
+				t.Fatalf("output:\n got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // hostedCount counts the requests of one method to one exact path.
 func hostedCount(h *harness, method, path string) int {
 	n := 0

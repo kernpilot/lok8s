@@ -301,11 +301,15 @@ kubehz::provision_hosted() {
   esac
 
   # Any other non-2xx: surface the api's own message + help when it carries them
-  # (the {code,message,help} envelope — help is the actionable half).
+  # (the {code,message,help} envelope: help is the actionable half). Both
+  # come from the server: each prints on one line, scrubbed and clipped, and
+  # only the first JSON value of the answer counts (kubehz::problem_message,
+  # kubehz::problem_help). +x +i and the refusal: as in
+  # kubehz::space_api_call. Go twin: problemMessage and problemHelp.
   if [[ "${http_code}" != 2* ]]; then
-    local msg help
-    msg=$(echo "${response}" | jq -r '.data.message // .message // empty' 2>/dev/null) || msg=""
-    help=$(echo "${response}" | jq -r '.data.help // .help // empty' 2>/dev/null) || help=""
+    local +x +i msg help || { error "kubehz::provision_hosted: the api refused the create (HTTP ${http_code}), and a local cannot be declared (a readonly name or a nameref of the caller), so its message is not shown"; return 1; }
+    msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
+    help=$(printf '%s\n' "${response}" | kubehz::problem_help) || help=""
     error "Failed to create hosted cluster via kubehz API (HTTP ${http_code})${msg:+: ${msg}}"
     [[ -n "${help}" ]] && echo "  ${help}" >&2
     return 1

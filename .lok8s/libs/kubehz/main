@@ -1557,7 +1557,23 @@ kubehz::problem_code() {
 # as kubehz::problem_code does. Go twin: newAPIError (problemMessage).
 # Usage: printf '%s\n' "${body}" | kubehz::problem_message
 kubehz::problem_message() {
-  jq -r -n "${KUBEHZ_SCRUB_JQ}"'input | (.data?.message? // .message? // empty) | strings
+  kubehz::_problem_line message
+}
+
+# kubehz::problem_help: the help of the api answer on stdin (`.data.help //
+# .help`), read as kubehz::problem_message reads the message: a string of
+# the first JSON value only, on one line, scrubbed and clipped. Go twin:
+# problemHelp.
+# Usage: printf '%s\n' "${body}" | kubehz::problem_help
+kubehz::problem_help() {
+  kubehz::_problem_line help
+}
+
+# kubehz::_problem_line <field>: `.data.<field> // .<field>` of the first
+# JSON value on stdin when it is a string, else nothing. The steps are those
+# of kubehz::problem_message. Go twin: problemLine.
+kubehz::_problem_line() {
+  jq -r -n --arg f "${1}" "${KUBEHZ_SCRUB_JQ}"'input | (.data?[$f]? // .[$f]? // empty) | strings
     | explode | map(if . == 10 or . == 13 then 32 else . end) | implode | scrub
     | if length > 256 then .[:256] + "\u2026" else . end' 2>/dev/null || true
   cat >/dev/null || :

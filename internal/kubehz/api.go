@@ -153,11 +153,25 @@ var lineBreaksAsSpaces = strings.NewReplacer("\r", " ", "\n", " ")
 // scrub and clip run: the message prints on one line, so a server message
 // cannot print a line of its own. The bash twin is kubehz::problem_message.
 func problemMessage(body []byte) string {
+	return problemLine(body, "message")
+}
+
+// problemHelp is `.data.help // .help` of a body, read as problemMessage
+// reads the message: a string only, on one line, scrubbed and clipped. The
+// bash twin is kubehz::problem_help.
+func problemHelp(body []byte) string {
+	return problemLine(body, "help")
+}
+
+// problemLine is `.data.<key> // .<key>` of a body when it is a string,
+// else "", with the steps of problemMessage. The bash twin is
+// kubehz::_problem_line.
+func problemLine(body []byte, key string) string {
 	v, ok := parseJSON(body)
 	if !ok {
 		return ""
 	}
-	s, _ := jalt("", jget(v, "data", "message"), jget(v, "message")).(string)
+	s, _ := jalt("", jget(v, "data", key), jget(v, key)).(string)
 	return clip(scrub(lineBreaksAsSpaces.Replace(s)))
 }
 

@@ -543,6 +543,9 @@ clusters:
   export -f yq
 
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the problem
+  # readers comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   _hosted_no_cluster
 
@@ -570,6 +573,9 @@ _hosted_list_setup() {
   command -v yq &>/dev/null || skip "yq not available"
   command -v jq &>/dev/null || skip "jq not available"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the problem
+  # readers of a refused create comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/node"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token"
@@ -1003,6 +1009,102 @@ $(_hosted_unknown_tail)"
   assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 502): The answer of the backend was lost
   kubehz checks the create."
   assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+}
+
+# A refused create: the message and the help of the api are server
+# strings. Each prints on one line, scrubbed and clipped, and only the
+# first JSON value of the answer counts. The inputs of the first case are
+# the hostile fixtures of the Space refusal (space-above-shared-message.txt
+# and space-above-shared-help.txt), and hosted-create-refused.txt holds the
+# bytes that both implementations print. Go twins:
+# TestProvisionHostedScrubsTheRefusal and TestProvisionHostedRefusalLines.
+@test "provision_hosted: a refused create prints the message and the help of the api on one line each, scrubbed and clipped" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  local golden_dir="${_PROJECT_ROOT}/internal/kubehz/testdata/golden"
+  CREATE_BODY=$(command jq -n -c \
+    --arg m "$(cat "${golden_dir}/space-above-shared-message.txt")" \
+    --arg h "$(cat "${golden_dir}/space-above-shared-help.txt")" \
+    '{ok: false, data: {code: "CLUSTER_LIMIT_REACHED", message: $m, help: $h}}')
+  export CREATE_STATUS=400 CREATE_BODY
+  run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "$(cat "${golden_dir}/hosted-create-refused.txt")"
+  assert_equal "$(grep -c '^create' "${CALLS}")" 1
+}
+
+# _create_refused <body>: provision_hosted, and the create gets HTTP 400
+# with <body>.
+_create_refused() {
+  export CREATE_STATUS=400 CREATE_BODY="${1}"
+  run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+}
+
+@test "provision_hosted: a refused create reads only the first JSON value, and a message and a help only as strings" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  local line="[error] Failed to create hosted cluster via kubehz API (HTTP 400)"
+
+  _create_refused '{"data":{"message":"a","help":"h"}}{"data":{"message":"[info] kubehz: cluster created","help":"y"}}'
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${line}: a
+  h"
+  _create_refused '{"data":{"message":"a","help":"h"}} trailing text'
+  assert_equal "${stderr}" "${line}: a
+  h"
+  _create_refused '{"message":"a","help":"h"}'
+  assert_equal "${stderr}" "${line}: a
+  h"
+  _create_refused '{"data":"oops","message":"top","help":"top help"}'
+  assert_equal "${stderr}" "${line}: top
+  top help"
+  _create_refused '{"data":{"message":{"a":1},"help":7}}'
+  assert_equal "${stderr}" "${line}"
+  _create_refused '{"data":{"message":"x\r\ny","help":"line one\nline two"}}'
+  assert_equal "${stderr}" "${line}: x  y
+  line one line two"
+  _create_refused 'not json'
+  assert_failure 1
+  assert_equal "${stderr}" "${line}"
+}
+
+# A readonly name of the caller: the refusal line still names the status of
+# the refused create.
+_create_readonly() {
+  declare -gr help=caller-help
+  kubehz::provision_hosted "$@"
+}
+
+@test "provision_hosted: a readonly name of the caller still names the refused create" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  export CREATE_STATUS=400 CREATE_BODY='{"data":{"message":"refused"}}'
+  run --separate-stderr _create_readonly test.kubehz.dev "${SPEC}"
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${#stderr_lines[@]}" 2
+  [[ "${stderr_lines[0]}" == *"local: help: readonly variable" ]]
+  assert_equal "${stderr_lines[1]}" "[error] kubehz::provision_hosted: the api refused the create (HTTP 400), and a local cannot be declared (a readonly name or a nameref of the caller), so its message is not shown"
+}
+
+# msg and help are local +x: an exported name of the caller gives the jq
+# of the help reader, which runs after the message is set, no server
+# string. The CREATE_BODY lines of the stub are left out.
+@test "provision_hosted: the message of a refused create reaches no child, also with exported names of the caller" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  export CHILD_ENV="${BATS_TEST_TMPDIR}/child.env"
+  jq() { env >> "${CHILD_ENV}"; command jq "$@"; }
+  export -f jq
+  export msg=caller-msg help=caller-help
+  _create_refused '{"data":{"message":"refusal-canary","help":"help-canary"}}'
+  assert_failure 1
+  assert_equal "${stderr}" "[error] Failed to create hosted cluster via kubehz API (HTTP 400): refusal-canary
+  help-canary"
+  grep -qxF "msg=caller-msg" "${CHILD_ENV}" || fail "no jq child ran with the names of the caller"
+  assert_equal "$(grep -v -E '^CREATE_BODY=' "${CHILD_ENV}" | grep -c -F -e refusal-canary -e help-canary || true)" "0"
 }
 
 @test "provision_hosted: a create that did not leave this machine made no cluster, and lo does not read the list again" {
