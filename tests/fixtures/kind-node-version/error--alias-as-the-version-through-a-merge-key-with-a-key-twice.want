@@ -1,0 +1,1 @@
+error spec.kubernetes.version cannot be read: the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias.

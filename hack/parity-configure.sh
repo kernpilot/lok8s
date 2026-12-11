@@ -217,6 +217,15 @@ kver_spec kblock.dev  '  kubernetes:\n    version: |\n      v1.31.4\n'          
 kver_spec klist.dev   '  kubernetes: []\n'                                        # a list: cannot be read
 kver_spec kcycle.dev  '  kubernetes:\n    <<: *k\n    version: v1.31.4\n' 'k: &k\n  <<: *k\n'  # a merge cycle: bounded, refused
 kver_spec knul.dev    '  kubernetes:\n    version: "v1.31.4\\0"\n'          # a NUL byte: refused, never unset
+# A spec with a key name twice in one mapping: the bash reader finds the
+# merge keys and the anchors with yq's `...`, which visits only the last
+# entry of a name. A merge of a scalar in an earlier entry is clean in both
+# (the Go reader refused it), and an alias to an anchor in an earlier entry
+# is refused in both (the bash reader read the text x, the Go reader the
+# version).
+kver_spec krep.dev    '  kubernetes:\n    version: v1.31.4\n' 'a: {<<: 1}\na: {x: 1}\n'          # clean
+kver_spec khide.dev   '  kubernetes: *k\n' 'b: &k x\no: {m: &k {version: v1.31.4}, m: 1}\n'      # refused
+kver_spec kshare.dev  '  <<: {x: 1}\n  <<: {kubernetes: {version: v1.31.4}}\n'                 # a merge key twice: refused
 
 # l*.dev — the document layout of the spec file (domain.SpecLayout,
 # domain::spec_layout). Only one YAML document reads the same in the Go
@@ -388,6 +397,9 @@ kver_clean   kblock.dev
 kver_problem klist.dev  "spec.kubernetes.version cannot be read: spec.kubernetes is a list, not a map. Write spec.kubernetes as a YAML map."
 kver_problem kcycle.dev "spec.kubernetes.version cannot be read: the merge keys (<<) on the path to the value form a cycle. Remove the cycle."
 kver_problem knul.dev   "spec.kubernetes.version 'v1.31.4?' contains a control character (shown as '?'). Remove the control character."
+kver_clean   krep.dev
+kver_problem khide.dev  "spec.kubernetes.version cannot be read: the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias."
+kver_problem kshare.dev "spec.kubernetes.version cannot be read: a mapping in the spec file has a merge key (<<) and another key with the same name. Write each key once."
 kver_clean   llead.dev
 lay_problem() {  # <domain> <the problem, after the spec path>
   check - lint --domain "${1}"

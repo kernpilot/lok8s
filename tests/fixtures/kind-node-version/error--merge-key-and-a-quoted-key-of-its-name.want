@@ -1,0 +1,1 @@
+error spec.kubernetes.version cannot be read: a mapping in the spec file has a merge key (<<) and another key with the same name. Write each key once.

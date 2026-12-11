@@ -1,0 +1,11 @@
+v: &v v1.31.1
+o:
+  m: &v v1.31.2
+  m: 1
+kind: Lo
+metadata:
+  name: kver
+spec:
+  runtime: kind
+  kubernetes:
+    version: *v

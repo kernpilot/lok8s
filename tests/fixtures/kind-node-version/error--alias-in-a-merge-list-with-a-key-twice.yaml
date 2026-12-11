@@ -1,0 +1,10 @@
+b: &b {x: 1}
+o: {k: 1, k: 2}
+kind: Lo
+metadata:
+  name: kver
+spec:
+  runtime: kind
+  kubernetes:
+    <<: [{y: 1}, *b]
+    version: v1.31.4

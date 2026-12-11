@@ -340,6 +340,26 @@ _SPEC_KVER_ID='((line | tostring) + ":" + (column | tostring))'
 # The number of merge keys in the file whose value (an alias resolved once)
 # is not a map or a list of maps: yq skips those without an error.
 _SPEC_KVER_MERGES=". as \$root | [... | select(kind == \"map\") | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | select(kind != \"map\" and (kind != \"seq\" or ([.[]? | ${_SPEC_KVER_NODE} | select(kind != \"map\")] | length) > 0))] | length"
+# A spec file with a key name twice in one mapping (DOMAIN_YQ_REPEATED):
+# `...` visits only the last entry of a name, so _SPEC_KVER_MERGES and
+# _SPEC_KVER_EDGES do not see the merge keys in the value of an earlier
+# entry, and _SPEC_KVER_DEREF does not find an anchor in it. A yq path read
+# uses such an entry: it merges the value of every merge key, and it
+# follows an alias to its anchor. spec::_kver_read refuses these shapes
+# (Go twin: yqsem.DescentMergeProblem and the hops of
+# lodriver.KubernetesVersion):
+#   - _SPEC_KVER_SHARED (true or false): a mapping that `...` visits has a
+#     merge key and another key with the same name;
+#   - _SPEC_KVER_ALIASES (true or false): a merge key of a mapping that
+#     `...` visits has an alias as its value, or a list with an alias as an
+#     item. Refused in a file with a key name twice only, as an alias on
+#     the path to the value (the walk of spec::_kver_read).
+# A name is the text that yq's alias gives a key (DOMAIN_YQ_REPEATED). yq
+# collects `[...]` also after an empty step, so a mapping with no merge key
+# adds a 0 to the counts of _SPEC_KVER_SHARED, never a 1.
+# shellcheck disable=SC2016  # yq program text: $names and $n are yq variables
+_SPEC_KVER_SHARED='([... | select(kind == "map") | [keys[] | alias] as $names | keys[] | select(tag == "!!merge") | (alias) as $n | ([$names[] | select(. == $n)] | length) > 1] | any)'
+_SPEC_KVER_ALIASES='(([... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge") | .value | (select(kind == "alias"), (select(kind == "seq") | .[] | select(kind == "alias")))] | length) > 0)'
 # The merge graph: one line "<map> <merged map>" per map that a merge key
 # names (by position, line:column), once per merge key and list item.
 _SPEC_KVER_EDGES=". as \$root | ... | select(kind == \"map\") | ${_SPEC_KVER_ID} as \$id | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | ((select(kind == \"map\") | \$id + \" \" + ${_SPEC_KVER_ID}), (select(kind == \"seq\") | .[] | ${_SPEC_KVER_NODE} | \$id + \" \" + ${_SPEC_KVER_ID}))"
@@ -379,8 +399,9 @@ spec::_kver_reads() {
 # unset version, or two lines: the value as a problem shows it, and the
 # value. On a problem prints it (no prefix, no indent) and returns 1.
 spec::_kver_read() {
-  local cluster_yaml="${1}" out at path name k t id from to
+  local cluster_yaml="${1}" out at path name k t id from to repeated shared aliases
   local unreadable="spec.kubernetes.version cannot be read:"
+  local alias_text="the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias."
   local -a lines
   local -A _kver_edges=() _kver_state=() _kver_count=()
   local _kver_n=0
@@ -392,8 +413,25 @@ spec::_kver_read() {
     return 1
   fi
 
+  # A key name twice in one mapping (_SPEC_KVER_SHARED, _SPEC_KVER_ALIASES):
+  # three words, true or false. A word that is not false refuses the file.
+  out=$(spec::_kver_yq "${cluster_yaml}" -r ". as \$doc | (${DOMAIN_YQ_REPEATED} | tostring) + \" \" + (${_SPEC_KVER_SHARED} | tostring) + \" \" + (${_SPEC_KVER_ALIASES} | tostring)") || {
+    printf '%s\n' "${out}"
+    return 1
+  }
+  read -r repeated shared aliases <<<"${out}"
+  if [[ "${shared}" != false ]]; then
+    printf '%s a mapping in the spec file has a merge key (<<) and another key with the same name. Write each key once.\n' "${unreadable}"
+    return 1
+  fi
+  if [[ "${repeated}" != false && "${aliases}" != false ]]; then
+    printf '%s %s\n' "${unreadable}" "${alias_text}"
+    return 1
+  fi
+
   # A merge key that yq would skip without an error (its value is not a map
-  # or a list of maps) could hide a version: refuse it, anywhere in the file.
+  # or a list of maps) could hide a version: refuse it, anywhere in the file
+  # (each mapping that `...` visits).
   out=$(spec::_kver_yq "${cluster_yaml}" -r "${_SPEC_KVER_MERGES}") || { printf '%s\n' "${out}"; return 1; }
   if [[ "${out}" != "0" ]]; then
     printf '%s a merge key (<<) in the spec file does not refer to a map or a list of maps. Correct the merge key.\n' "${unreadable}"
@@ -407,8 +445,17 @@ spec::_kver_read() {
   # Walk the path. Each hop prints "<kind> <tag> <line:column>" of its node
   # (an alias as the node it names); the walk stops at the first null (unset)
   # and at the first node that is not a map. The merge keys of a map are
-  # counted before yq reads a key in it.
+  # counted before yq reads a key in it. In a file with a key name twice, an
+  # alias on the path is refused before _SPEC_KVER_DEREF reads it: a yq path
+  # read gives an alias as an alias, also through a merge key.
   for path in . .spec .spec.kubernetes .spec.kubernetes.version; do
+    if [[ "${repeated}" != false && "${path}" != . ]]; then
+      out=$(spec::_kver_yq "${cluster_yaml}" -r "${path} | kind") || { printf '%s\n' "${out}"; return 1; }
+      if [[ "${out}" == alias ]]; then
+        printf '%s %s\n' "${unreadable}" "${alias_text}"
+        return 1
+      fi
+    fi
     out=$(spec::_kver_yq "${cluster_yaml}" -r ". as \$root | ${path} | ${_SPEC_KVER_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}") || {
       printf '%s\n' "${out}"
       return 1
@@ -472,7 +519,10 @@ spec::_kver_read() {
 # key that does not name a map or a list of maps, merge keys on the path that
 # form a cycle or need more than _SPEC_KVER_MAX_READS map reads, a spec or
 # spec.kubernetes that is not a map, a version that is a map or a list, a
-# value with a control character. On an error the function prints the
+# value with a control character. In a file with a key name twice in one
+# mapping: a merge key and another key with the same name in one mapping,
+# and an alias in a merge key or on the path to the value
+# (_SPEC_KVER_SHARED, _SPEC_KVER_ALIASES). On an error the function prints the
 # problem (no prefix, no indent) on stdout and returns 1.
 spec::kubernetes_version() {
   local out
