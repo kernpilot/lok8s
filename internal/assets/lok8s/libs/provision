@@ -613,11 +613,15 @@ provision::resolve_clusterref() {
 # Idempotent + phase-agnostic: shared by provision::dispatch AND `lo recover`,
 # which must have creds BEFORE its doctor/rebuild phases (they resolve node IPs)
 # — provision loads them too but only runs after rebuild, too late for recover.
+# The function reads and exports the values, so it starts with the two trace
+# lines of utils/keysonly.sh: a trace of a caller shows no value.
 provision::load_provider_creds() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the hcloud token and the Robot user and password
   local domain="${1}"
   local secrets_dir="${PATH_CLUSTERS}/${domain}/secrets" k v f rc
   for k in HCLOUD_TOKEN HROBOT_USER HROBOT_PASSWORD; do
-    [[ -n "${!k:-}" ]] && continue
+    [[ -n "${!k:+set}" ]] && continue
     f="${secrets_dir}/Secret.hetzner.provisioning.${k}"
     if ! v="$(cat "${f}" 2>/dev/null)"; then
       [[ -f "${f}.enc" ]] || continue
@@ -630,8 +634,8 @@ provision::load_provider_creds() {
     fi
     [[ -n "${v}" ]] && export "${k}=${v}"
   done
-  [[ -n "${HROBOT_USER:-}" ]]     && export ROBOT_USER="${HROBOT_USER}"         HETZNER_ROBOT_USER="${HROBOT_USER}"
-  [[ -n "${HROBOT_PASSWORD:-}" ]] && export ROBOT_PASSWORD="${HROBOT_PASSWORD}" HETZNER_ROBOT_PASSWORD="${HROBOT_PASSWORD}"
+  [[ -n "${HROBOT_USER:+set}" ]]     && export ROBOT_USER="${HROBOT_USER}"         HETZNER_ROBOT_USER="${HROBOT_USER}"
+  [[ -n "${HROBOT_PASSWORD:+set}" ]] && export ROBOT_PASSWORD="${HROBOT_PASSWORD}" HETZNER_ROBOT_PASSWORD="${HROBOT_PASSWORD}"
   # Always succeed: the trailing `[[ -n ]] && export` is FALSE (returns 1) when
   # the Robot creds aren't set (cloud-only provisions) — as the function's last
   # command that would become its return value and abort the unguarded callers

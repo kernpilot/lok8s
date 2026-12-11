@@ -61,7 +61,7 @@ setup() {
   export AWS_SECRET_ACCESS_KEY="aws-secret-SENTINEL/3m4n"
   export AGENT_TOKEN_IN_CLUSTER="khz_agt_SENTINEL_5o6p"
   ACCESS_TOKEN="access-SENTINEL-7q8r"
-  SENTINELS=(hcloud-SENTINEL-1a2b khzt_SENTINEL_3c4d robot-pw-SENTINEL-7g8h kkp-SENTINEL-9i0j
+  SENTINELS=(hcloud-SENTINEL-1a2b khzt_SENTINEL_3c4d robot-user-5e6f robot-pw-SENTINEL-7g8h kkp-SENTINEL-9i0j
     AKIASENTINEL1K2L aws-secret-SENTINEL khz_agt_SENTINEL_5o6p access-SENTINEL-7q8r)
 
   # The real curl, for the test that runs one (resolved before the spies).
@@ -576,4 +576,165 @@ YAML
   assert_failure
   assert_output --partial "environment variable HCLOUD_TOKEN must not contain a newline"
   [ "$(ARGV_LOG="" grep -c '^kubectl' "${ARGV_LOG}")" = 0 ]
+}
+
+# ── a trace of the provider credentials ──
+#
+# assert_no_trace_leak (tests/test_helper.bash) runs a command under a
+# caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again. The command of each probe writes "run" and
+# "end" to REQ_LOG around its call, and trace_run_counts counts the
+# credential that reached a stand-in in each run: a run that sent nothing
+# would pass the absence check without measuring anything.
+
+# _no_sentinel_in_traces: no file of the trace runs holds a sentinel.
+_no_sentinel_in_traces() {
+  local v
+  for v in "${SENTINELS[@]}"; do
+    if ARGV_LOG="" grep -rqF -- "${v}" "${BATS_TEST_TMPDIR}"/trace.*; then
+      echo "a file of the trace runs holds ${v}" >&2
+      return 1
+    fi
+  done
+}
+
+# _hcloud_token_log: the hcloud stand-in logs each server-type list with
+# the token in its environment.
+_hcloud_token_log() {
+  hcloud_respond() {
+    [[ "$1 $2" != "server-type list" ]] || printf 'hcloud server-type list | token=%s\n' "${HCLOUD_TOKEN}" >> "${REQ_LOG}"
+    return 0
+  }
+  export -f hcloud_respond
+}
+
+@test "trace: credentials::require under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" credentials::require hetzner
+  assert_no_trace_leak "AKIASENTINEL1K2L" credentials::require aws
+  assert_no_trace_leak "aws-secret-SENTINEL" credentials::require aws
+  _no_sentinel_in_traces
+  # Each run checked a set credential: an empty one fails the check.
+  HCLOUD_TOKEN="" run credentials::require hetzner
+  assert_failure
+  AWS_SECRET_ACCESS_KEY="" run credentials::require aws
+  assert_failure
+}
+
+@test "trace: provider::validate under a caller's trace or trap shows no hcloud token" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  _robot_fixture
+  _hcloud_token_log
+  _validate_run() { echo run >> "${REQ_LOG}"; provider::validate; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _validate_run
+  _no_sentinel_in_traces
+  # hcloud got the token in each run: the read that proves it works.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^hcloud server-type list [|] token=hcloud-SENTINEL-1a2b$')" "1 1 1 1 1 0"
+}
+
+@test "trace: hetzner::_robot_curl under a caller's trace or trap shows no Robot credential" {
+  _robot_fixture
+  _robot_run() { echo run >> "${REQ_LOG}"; hetzner::_robot_curl -f -sS "${HROBOT_API}/server" > /dev/null; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _robot_run
+  _no_sentinel_in_traces
+  # The user and the password reached curl in each run, in its config.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" 'user=robot-user-5e6f:robot-pw-SENTINEL-7g8h')" "1 1 1 1 1 0"
+}
+
+@test "trace: provider::credential_data under a caller's trace or trap shows no credential" {
+  _robot_fixture
+  # The key=value lines are the answer of the function: they go to REQ_LOG.
+  _data_run() { echo run >> "${REQ_LOG}"; provider::credential_data >> "${REQ_LOG}"; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _data_run
+  _no_sentinel_in_traces
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^(hcloud-token=hcloud-SENTINEL-1a2b|robot-user=robot-user-5e6f|robot-password=robot-pw-SENTINEL-7g8h)')" "3 3 3 3 3 0"
+}
+
+# hetzner::_doctor_checks with no descriptor runs its first two checks only:
+# the hcloud read and the Robot read.
+@test "trace: the hetzner doctor checks under a caller's trace or trap show no credential" {
+  _robot_fixture
+  _hcloud_token_log
+  _doctor_run() { echo run >> "${REQ_LOG}"; hetzner::_doctor_checks "${BATS_TEST_TMPDIR}/none.json" > /dev/null; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _doctor_run
+  _no_sentinel_in_traces
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '(token=hcloud-SENTINEL-1a2b$|user=robot-user-5e6f:robot-pw-SENTINEL-7g8h)')" "2 2 2 2 2 0"
+}
+
+# The store holds the hcloud token and the Robot user as files, and the
+# Robot password only as an encrypted entry: a stand-in decrypt prints it.
+# After each call, printenv writes the exported values to REQ_LOG, outside
+# the trace.
+@test "trace: provision::load_provider_creds under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/provision"
+  local secd="${PATH_CLUSTERS}/d.example/secrets"
+  mkdir -p "${secd}"
+  printf '%s' "${HCLOUD_TOKEN}" > "${secd}/Secret.hetzner.provisioning.HCLOUD_TOKEN"
+  printf '%s' "${HROBOT_USER}" > "${secd}/Secret.hetzner.provisioning.HROBOT_USER"
+  : > "${secd}/Secret.hetzner.provisioning.HROBOT_PASSWORD.enc"
+  printf '%s' "${HROBOT_PASSWORD}" > "${BATS_TEST_TMPDIR}/password.plain"
+  secrets::decrypt_entry() { cat "${BATS_TEST_TMPDIR}/password.plain"; }
+  unset HCLOUD_TOKEN HROBOT_USER HROBOT_PASSWORD ROBOT_USER ROBOT_PASSWORD HETZNER_ROBOT_USER HETZNER_ROBOT_PASSWORD
+  _load_run() {
+    echo run >> "${REQ_LOG}"
+    provision::load_provider_creds d.example
+    printenv HCLOUD_TOKEN ROBOT_USER HETZNER_ROBOT_PASSWORD >> "${REQ_LOG}"
+    echo end >> "${REQ_LOG}"
+  }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _load_run
+  _no_sentinel_in_traces
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^(hcloud-SENTINEL-1a2b|robot-user-5e6f|robot-pw-SENTINEL-7g8h)')" "3 3 3 3 3 0"
+}
+
+@test "trace: capi::ensure_credentials under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  source "${_PROJECT_ROOT}/.lok8s/utils/kapply.sh"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/capi/generate"
+  local yaml="${PATH_CLUSTERS}/d.example/cluster.lok8s.yaml"
+  printf 'kind: CAPI\nmetadata:\n  name: d\n' > "${yaml}"
+  export AWS_REGION=eu-central-1
+  _capi_run() { echo run >> "${REQ_LOG}"; capi::ensure_credentials "${yaml}" "${1}" "${BATS_TEST_TMPDIR}/kc"; echo end >> "${REQ_LOG}"; }
+  # kubectl reads the env file on stdin in each run.
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _capi_run hetzner
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^env-file: hcloud-token=hcloud-SENTINEL-1a2b;robot-user=robot-user-5e6f;robot-password=robot-pw-SENTINEL-7g8h')" "1 1 1 1 1 0"
+  : > "${REQ_LOG}"
+  assert_no_trace_leak "aws-secret-SENTINEL" _capi_run aws
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^env-file: access-key-id=AKIASENTINEL1K2L;secret-access-key=aws-secret-SENTINEL/3m4n;region=eu-central-1$')" "1 1 1 1 1 0"
+  _no_sentinel_in_traces
+}
+
+# The worker naming runs under kubeone::apply, which has the guard; the
+# probe calls the function itself, with no guarded caller.
+@test "trace: the kubeone worker naming under a caller's trace or trap shows no Robot credential" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+  local manifest="${BATS_TEST_TMPDIR}/kubeone.yaml"
+  printf 'staticWorkers:\n  hosts:\n    - hostname: worker-0\n      publicAddress: 203.0.113.10\n' > "${manifest}"
+  _naming_run() { echo run >> "${REQ_LOG}"; kubeone::_name_robot_workers "${1}"; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _naming_run "${manifest}"
+  _no_sentinel_in_traces
+  # Each run lists the servers and names one, each with the user and the
+  # password in the curl config.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" 'robot-ws[.]your-server[.]de/server.* [|] user=robot-user-5e6f:robot-pw-SENTINEL-7g8h')" "2 2 2 2 2 0"
+}
+
+# The errexit path: the sixth run of assert_no_trace_leak (trace_fail)
+# calls the Robot call against a URL where curl fails, under the caller's
+# errexit and errtrace and an ERR trap that turns tracing on. The call
+# fails, the trap of the caller runs once, and no trace shows a credential.
+@test "trace: hetzner::_robot_curl that fails under a caller's errexit and ERR trap shows no Robot credential" {
+  _robot_fixture
+  curl_respond() {
+    ARGV_LOG="" curl_capture "$@"
+    printf '%s %s | user=%s\n' "${CURL_METHOD:-GET}" "${CURL_URL}" "${CURL_USER}" >> "${REQ_LOG}"
+    [[ "${CURL_URL}" != */fail ]] || return 22
+    printf '[]'
+  }
+  export -f curl_respond
+  _robot_ok_run() { echo run >> "${REQ_LOG}"; hetzner::_robot_curl -f -sS "${HROBOT_API}/server" > /dev/null; echo end >> "${REQ_LOG}"; }
+  local -a trace_fail=(hetzner::_robot_curl -f -sS "${HROBOT_API}/fail")
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _robot_ok_run
+  _no_sentinel_in_traces
+  # curl got the user and the password in each run, also in the run that
+  # fails (the last number).
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '[|] user=robot-user-5e6f:robot-pw-SENTINEL-7g8h')" "1 1 1 1 1 1"
 }

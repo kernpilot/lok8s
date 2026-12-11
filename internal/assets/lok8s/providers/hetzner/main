@@ -101,7 +101,7 @@ provider::validate() {
   # the credentials actually work with a cheap read call.
   local context
   context="$(hcloud context active 2>/dev/null || echo "")"
-  if [[ -z "${HCLOUD_TOKEN:-}" && -z "${context}" ]]; then
+  if [[ -z "${HCLOUD_TOKEN:+set}" && -z "${context}" ]]; then
     error "No hcloud credentials: set HCLOUD_TOKEN or run: hcloud context create <name>"
     return 1
   fi
@@ -112,11 +112,16 @@ provider::validate() {
   debug "hetzner provider validated (${context:+context: ${context}}${context:-HCLOUD_TOKEN env})"
 }
 
+# provider::credential_data prints the hcloud token and the Robot user and
+# password as key=value lines (the Go provider bridge reads them). It starts
+# with the two trace lines of utils/keysonly.sh: a trace shows no value.
 provider::credential_data() {
-  [[ -n "${HCLOUD_TOKEN:-}" ]] || { error "HCLOUD_TOKEN not set"; return 1; }
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the hcloud token and the Robot user and password
+  [[ -n "${HCLOUD_TOKEN:+set}" ]] || { error "HCLOUD_TOKEN not set"; return 1; }
   echo "hcloud-token=${HCLOUD_TOKEN}"
-  [[ -z "${HROBOT_USER:-}" ]]     || echo "robot-user=${HROBOT_USER}"
-  [[ -z "${HROBOT_PASSWORD:-}" ]] || echo "robot-password=${HROBOT_PASSWORD}"
+  [[ -z "${HROBOT_USER:+set}" ]]     || echo "robot-user=${HROBOT_USER}"
+  [[ -z "${HROBOT_PASSWORD:+set}" ]] || echo "robot-password=${HROBOT_PASSWORD}"
 }
 
 provider::provision() {
@@ -874,7 +879,7 @@ provider::rebuild() {
 
     if [[ "${is_root}" == "true" ]]; then
       # ── Bare-metal: resolve to exactly ONE Robot server BY IP ──
-      if [[ -z "${HROBOT_USER:-}" || -z "${HROBOT_PASSWORD:-}" ]]; then
+      if [[ -z "${HROBOT_USER:+set}" || -z "${HROBOT_PASSWORD:+set}" ]]; then
         error "rebuild: bare-metal node '${name}' needs Robot creds (HROBOT_USER/HROBOT_PASSWORD)"; return 1
       fi
       # Here, not in hetzner::_robot_curl only: the Robot calls below send
@@ -1154,8 +1159,12 @@ hetzner::_rescue_fingerprint() {
 # curl obeys -q only as its first argument. In the subshell,
 # http::tls_log_vars_unset clears the TLS log and trace controls for curl
 # only (utils/http.sh). A readonly name in that list stops the call before
-# curl runs (status 1).
+# curl runs (status 1). The function holds the user and the password, so it
+# starts with the two trace lines of utils/keysonly.sh: a trace of a caller
+# shows neither.
 hetzner::_robot_curl() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the Robot user and password
   http::credential_ok HROBOT_USER HROBOT_PASSWORD || return 1
   http::curl_config user "${HROBOT_USER}:${HROBOT_PASSWORD}" | (
     http::tls_log_vars_unset &&
@@ -1277,7 +1286,7 @@ hetzner::_doctor_checks() {
   # 1) hcloud credentials + API reachability.
   local ctx=""
   ctx="$(hcloud context active 2>/dev/null || echo "")"
-  if [[ -n "${HCLOUD_TOKEN:-}" || -n "${ctx}" ]]; then
+  if [[ -n "${HCLOUD_TOKEN:+set}" || -n "${ctx}" ]]; then
     if hcloud server-type list -o noheader >/dev/null 2>&1; then
       printf 'ok\thcloud API reachable\n'
     else
@@ -1291,7 +1300,7 @@ hetzner::_doctor_checks() {
   #    distinguish "API unreachable/errored" from a genuine negative result
   #    (e.g. key not registered) instead of conflating the two.
   local have_robot=0 robot_api_ok=0
-  if [[ -n "${HROBOT_USER:-}" && -n "${HROBOT_PASSWORD:-}" ]]; then
+  if [[ -n "${HROBOT_USER:+set}" && -n "${HROBOT_PASSWORD:+set}" ]]; then
     have_robot=1
     # The Robot call below sends its stderr to /dev/null: a readonly TLS
     # log variable or an empty list is named here, not the credentials
