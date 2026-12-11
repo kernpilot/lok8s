@@ -589,16 +589,33 @@ _kkp_cluster_yaml() {
   printf '%s' "${yaml}"
 }
 
-@test "trace: kkp::validate_credentials under a caller's trace or trap shows no KKP token" {
+# kkp::validate_credentials has no trace guard: each check that a
+# credential is set reads ${NAME:+set}, also the checks of the cloud
+# credentials in credentials::require (hetzner, aws).
+@test "trace: kkp::validate_credentials under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
   local yaml
-  yaml="$(_kkp_cluster_yaml byo)"
-  assert_no_trace_leak "kkp-SENTINEL-9i0j" kkp::validate_credentials "${yaml}"
+  yaml="$(_kkp_cluster_yaml hetzner)"
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" kkp::validate_credentials "${yaml}"
   _kkp_traces_clean
-  # Each run checked a set token: an empty one fails the check.
+  # Each run checked a set KKP token and a set hcloud token: an empty one
+  # fails its check.
   KKP_TOKEN="" run kkp::validate_credentials "${yaml}"
   assert_failure
   assert_output --partial "KKP_TOKEN env var is required"
+  HCLOUD_TOKEN="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "required environment variable HCLOUD_TOKEN is not set"
+  yaml="$(_kkp_cluster_yaml aws)"
+  assert_no_trace_leak "aws-secret-SENTINEL" kkp::validate_credentials "${yaml}"
+  _kkp_traces_clean
+  AWS_ACCESS_KEY_ID="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "required environment variable AWS_ACCESS_KEY_ID is not set"
+  AWS_SECRET_ACCESS_KEY="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "required environment variable AWS_SECRET_ACCESS_KEY is not set"
 }
 
 @test "trace: kkp::api under a caller's trace or trap shows no KKP token" {
