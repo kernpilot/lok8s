@@ -603,6 +603,48 @@ _deregister_refused() {
 
 # ── deregister_cluster: refuses plain-HTTP (no curl) ─────
 
+# deregister declares response, http_code, keys, code and msg with
+# local +x +i at its start: an exported name of the caller gives no child
+# the status or the answer of the delete. After the delete, the problem
+# readers (a refusal) and the key delete (each answer) run jq and curl.
+# The bash twin of the exported names case of destroy_hosted.
+@test "deregister_cluster: the status and the answer of the delete reach no child, also with exported names of the caller" {
+  bats_require_minimum_version 1.5.0
+  export CHILD_ENV="${BATS_TEST_TMPDIR}/child.env" DELETE_BODY_FILE="${BATS_TEST_TMPDIR}/delete-body" DELETE_STATUS=""
+  jq() { env >> "${CHILD_ENV}"; command jq "$@"; }
+  export -f jq
+  curl() {
+    if [[ " $* " == *" DELETE "* ]]; then
+      cat "${DELETE_BODY_FILE}"
+      printf '\n%s' "${DELETE_STATUS}"
+    elif [[ "$*" == *"/v1/ssh_keys"* ]]; then
+      { printf '# keys\n' && env; } >> "${CHILD_ENV}"
+      printf '%s' '{"ssh_keys":[]}'
+    else
+      _deregister_list_fixture
+    fi
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token" HCLOUD_TOKEN="hcloud-test-token"
+  export response=caller-response http_code=caller-code keys=caller-keys code=caller-code msg=caller-msg
+
+  local st
+  for st in 200 409; do
+    rm -f -- "${CHILD_ENV}"
+    DELETE_STATUS="${st}"
+    printf '%s' '{"statusCode":'"${st}"',"data":{"code":"CLUSTER_HAS_NODES","message":"refusal-canary","note":"answer-canary"}}' > "${DELETE_BODY_FILE}"
+    run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+    if [[ "${st}" == 200 ]]; then assert_success; else assert_failure 1; fi
+    grep -qxF "# keys" "${CHILD_ENV}" || fail "the key list did not run after the delete (HTTP ${st})"
+    run grep -c -F -e answer-canary -e refusal-canary -e CLUSTER_HAS_NODES -e "http_code=${st}" "${CHILD_ENV}"
+    assert_output "0"
+  done
+}
+
 @test "deregister_cluster: refuses a plain-HTTP apiUrl (no curl, returns 1)" {
   # The KUBEHZ_TOKEN bearer travels on this URL, and deregister skips
   # validate_config (reachable standalone), so it must re-assert HTTPS itself.

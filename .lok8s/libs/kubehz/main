@@ -2074,8 +2074,13 @@ kubehz::re-enroll() {
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # KUBEHZ_TOKEN, the agent token, its hash and the response
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl, sha256sum) would get the value. +i and the refusal:
-  # as in kubehz::space_api_call.
-  local +x +i agent_token token_hash response body || { error "kubehz::re-enroll: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  # as in kubehz::space_api_call. Each name that holds the agent token, its
+  # hash, a value of the lookup or of the answer is declared here, so a
+  # readonly name or a nameref of the caller stops the command with the
+  # refusal line before the token read and before any request.
+  local +x +i agent_token token_hash response body http_code cluster_id resolve_rc \
+    refused_line refused_status refused_code refused_msg code msg rotated \
+    || { error "kubehz::re-enroll: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
     'domain|:^~domain'  'Domain to use'
@@ -2133,7 +2138,7 @@ kubehz::re-enroll() {
   # The agent-token route takes the canonical cl-<uuid8> id only (unlike the
   # heartbeat, which also accepts the domain) — resolve it from the registry
   # the way `lo kubehz assess` does.
-  local +x +i cluster_id resolve_rc=0 refused_line refused_status refused_code refused_msg="" || return 1
+  resolve_rc=0 refused_msg=""
   cluster_id=$(kubehz::_resolve_oldest "${domain}" "${api_url}" --refusal) || resolve_rc=$?
   if (( resolve_rc == 4 )); then
     # The api refused the list, for example a token without the read
@@ -2161,7 +2166,6 @@ kubehz::re-enroll() {
   # -q first and the subshell with http::tls_log_vars_unset: curl reads no
   # config file of the user and gets no TLS log or trace control
   # (utils/http.sh).
-  local http_code
   response=$(jq -n --arg h "${token_hash}" '{agentTokenHash: $h}' | (
     http::tls_log_vars_unset &&
       curl -q -sSL -w $'\n%{http_code}' -X POST "${api_url}/api/clusters/${cluster_id}/agent-token" \
@@ -2178,7 +2182,6 @@ kubehz::re-enroll() {
   if [[ "${http_code}" != "200" ]]; then
     # The code only in the shape of a problem code, the message on one
     # line, scrubbed and clipped: both come from the server.
-    local +x +i code msg || return 1
     code=$(printf '%s\n' "${body}" | kubehz::problem_code) || code=""
     msg=$(printf '%s\n' "${body}" | kubehz::problem_message) || msg=""
     error "kubehz: re-enroll refused (HTTP ${http_code}${code:+ ${code}})${msg:+: ${msg}}"
@@ -2186,7 +2189,6 @@ kubehz::re-enroll() {
     return 1
   fi
 
-  local rotated
   rotated=$(printf '%s' "${body}" | jq -r '.rotated // false' 2>/dev/null) || rotated=""
   if [[ "${rotated}" == "true" ]]; then
     echo "kubehz: agent token re-enrolled for ${domain} (${cluster_id})."

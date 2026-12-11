@@ -1454,13 +1454,15 @@ _destroy_allexport() {
 }
 
 # A readonly name of the caller: the locals of the function cannot be
-# declared, so it prints one line and sends no request.
+# declared. bash names the variable, then the function prints its refusal
+# line and sends no request.
 _destroy_readonly() {
   declare -gr msg=caller-msg
   kubehz::destroy_hosted "$@"
 }
 
-@test "destroy_hosted: a readonly name of the caller stops it with one line before any request" {
+@test "destroy_hosted: a readonly name of the caller stops it with a refusal line before any request" {
+  bats_require_minimum_version 1.5.0
   export CURL_CALLED="${BATS_TEST_TMPDIR}/curl.called"
   curl() { : > "${CURL_CALLED}"; }
   export -f curl
@@ -1469,9 +1471,12 @@ _destroy_readonly() {
   export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
   export KUBEHZ_TOKEN="test-token"
 
-  run _destroy_readonly "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  run --separate-stderr _destroy_readonly "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
   assert_failure 1
-  assert_output --partial "[error] kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"
+  assert_equal "${output}" ""
+  assert_equal "${#stderr_lines[@]}" 2
+  [[ "${stderr_lines[0]}" == *"local: msg: readonly variable" ]]
+  assert_equal "${stderr_lines[1]}" "[error] kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"
   [ ! -e "${CURL_CALLED}" ]
 }
 
