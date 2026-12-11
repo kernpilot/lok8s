@@ -1534,7 +1534,8 @@ KUBEHZ_PROBLEM_CODE_RE='^[A-Z][A-Z0-9_]{0,63}$'
 # escapes of a string, so a value that is not a string, or a string with a
 # line break, does not pass. A .data that is not an object counts as no
 # .data. LC_ALL=C: in another locale, [A-Z] can match a letter with an
-# accent. The function reads all of stdin first, and jq reads it through
+# accent. A readonly LC_ALL of the caller stops that local: then the
+# function fails and prints no code. The function reads all of stdin first, and jq reads it through
 # a process substitution (no here-string: utils/keysonly.sh). Under
 # pipefail, the writer of a long answer must not die of SIGPIPE when jq
 # stops after the first value, or the `|| code=""` of the caller drops the
@@ -1544,7 +1545,7 @@ KUBEHZ_PROBLEM_CODE_RE='^[A-Z][A-Z0-9_]{0,63}$'
 # Usage: printf '%s\n' "${body}" | kubehz::problem_code
 kubehz::problem_code() {
   local +x +i reply raw code || return 1
-  local LC_ALL=C
+  local LC_ALL=C || return 1
   reply=$(cat)
   [[ "${reply}" != $'\xef\xbb\xbf'* ]] || return 0
   raw=$(jq -c -n 'input | .data?.code? // .code? // empty' < <(printf '%s\n' "${reply}") 2>/dev/null) || raw=""

@@ -661,6 +661,21 @@ _forged_shown() {
   assert_output "ERROR"
 }
 
+# kubehz::problem_code sets LC_ALL=C for its check. A readonly LC_ALL of
+# the caller stops that local, and [A-Z] would then follow the locale of
+# the caller: the function fails and prints no code.
+@test "problem_code: a readonly LC_ALL of the caller gives no code" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  run --separate-stderr kubehz::problem_code <<< '{"code":"ERROR"}'
+  assert_success
+  assert_output "ERROR"
+  _readonly_lc_all() { export LC_ALL=C.UTF-8; readonly LC_ALL; "$@"; }
+  run --separate-stderr _readonly_lc_all kubehz::problem_code <<< '{"code":"ERROR"}'
+  assert_failure 1
+  assert_equal "${output}" ""
+}
+
 # jq reads past a UTF-8 byte order mark at the start of its input, and the
 # Go decoder does not: such a reply is no JSON, so the problem readers take
 # no code, no message and no help from it. Go twin: parseJSON.
