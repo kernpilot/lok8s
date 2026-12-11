@@ -6,8 +6,8 @@
 # render. The render pins of build::artifacts and addons::render, and
 # build::keys_only itself, are tested in build_test.bats and
 # bootstrap_test.bats. The last tests are the bash version check of the
-# tracing rules in utils/keysonly.sh, the trace guard under errexit, and
-# the pin of the copies of that guard.
+# tracing rules in utils/keysonly.sh, the trace guard under errexit and
+# under a caller's set -a, and the pins of the copies of that guard.
 
 setup() {
   load "../test_helper"
@@ -256,7 +256,7 @@ _run_lo_stubbed() {
   {
     printf 'probe() {\n%s\n' "${guard}"
     # shellcheck disable=SC2016 # the lines of the probe
-    printf '%s\n' '  [[ $- != *x* ]] || { local -; set +x; }' \
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
       '  local value="unwind-canary"' \
       '  probe_step "${value}"' \
       '  echo "probe went on" >> "${UNWIND_DIR}/after"' \
@@ -308,7 +308,7 @@ _run_lo_stubbed() {
   {
     printf 'outer() {\n%s\n' "${guard}"
     # shellcheck disable=SC2016 # the lines of the probe
-    printf '%s\n' '  [[ $- != *x* ]] || { local -; set +x; }' \
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
       '  trap '\''echo cleanup >> "${NESTED_DIR}/log"'\'' RETURN' \
       '  echo in | inner pipe' \
       '  local got; got="$(inner comsub < /dev/null)"; echo "${got}" >> "${NESTED_DIR}/log"' \
@@ -317,7 +317,7 @@ _run_lo_stubbed() {
       '}'
     printf 'inner() {\n%s\n' "${guard}"
     # shellcheck disable=SC2016 # the lines of the probe
-    printf '%s\n' '  [[ $- != *x* ]] || { local -; set +x; }' \
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
       '  cat > /dev/null' \
       '  [[ "${1}" == comsub ]] && echo "inner ${1}" || echo "inner ${1}" >> "${NESTED_DIR}/log"' \
       '}'
@@ -333,6 +333,57 @@ _run_lo_stubbed() {
   assert_success
   [ "$(cat "${dir}/log")" = $'inner pipe\ninner comsub\ninner plain\nouter went on\ncleanup\ncaller went on' ] \
     || { cat "${dir}/log"; return 1; }
+}
+
+# The second line of the guard turns off allexport (set -a) too: under
+# allexport each assignment of a function, also to a local, goes into the
+# environment of each child that it starts (utils/keysonly.sh). Each trace
+# guard has that line next, and no line of the bash tree turns off tracing
+# only, or allexport only.
+@test "each trace guard has the line that turns off tracing and allexport next" {
+  local second='  [[ $- != *[xa]* ]] || { local -; set +xa; }' hits i rest
+  local -a pairs
+  hits="$(grep -rnF --exclude-dir=legacy --exclude='Secret.*' -e '|| { local -; set +x; }' -e '|| { local -; set +a; }' \
+    "${_PROJECT_ROOT}/.lok8s" | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  [[ -z "${hits}" ]] || { printf '%s\n' "${hits}"; return 1; }
+  mapfile -t pairs < <(grep -rh -A1 --no-group-separator --exclude-dir=legacy --exclude='Secret.*' -F '_ko_traps="' \
+    "${_PROJECT_ROOT}/.lok8s")
+  (( ${#pairs[@]} % 2 == 0 && ${#pairs[@]} >= 2 * 103 )) || { echo "${#pairs[@]} lines"; return 1; }
+  # The line, then nothing, or two spaces or more and a comment.
+  for ((i = 1; i < ${#pairs[@]}; i += 2)); do
+    rest="${pairs[i]#"${second}"}"
+    [[ "${pairs[i]}" == "${second}"* && ( -z "${rest}" || ( "${rest}" == '  '*'#'* && "${rest%%#*}" != *[!' ']* ) ) ]] ||
+      { echo "after a trace guard: ${pairs[i]}"; return 1; }
+  done
+}
+
+# Under a caller's set -a, bash exports each assignment, also to a local,
+# so each child of a function would get the values that the function holds.
+# Here two guarded functions hold an artifact with a Secret value and run yq
+# on it (keysonly::has_marker). The yq first on PATH writes its environment
+# to a file, then runs the real yq. The value is in no such environment,
+# both functions give the copy back, and the caller keeps set -a.
+@test "under a caller's set -a, a guarded function puts no Secret value into the environment of a child" {
+  local dir="${BATS_TEST_TMPDIR}/allexport" real
+  real="$(command -v yq)"
+  mkdir -p "${dir}/bin"
+  printf '#!/usr/bin/env bash\nenv >> "%s/env.log"\nexec "%s" "$@"\n' "${dir}" "${real}" > "${dir}/bin/yq"
+  chmod +x "${dir}/bin/yq"
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\nstringData:\n  password: allexport-canary-7q2w\n' > "${dir}/artifact.yaml"
+  : > "${dir}/env.log"
+  # shellcheck disable=SC2016 # the script of the new bash
+  PATH="${dir}/bin:${PATH}" run bash -c '
+    source "$1/utils/verbose.sh"; source "$1/utils/keysonly.sh"
+    set -a
+    keysonly::read_checked_artifact d.dev "$2" > "$3/a.out" || exit 1
+    keysonly::read_checked_file lo "the artifact" "$2" > "$3/f.out" || exit 1
+    if [[ $- == *a* ]]; then echo "allexport: on"; else echo "allexport: off"; fi' _ "${_PROJECT_ROOT}/.lok8s" "${dir}/artifact.yaml" "${dir}"
+  assert_success
+  assert_output "allexport: on"
+  cmp "${dir}/artifact.yaml" "${dir}/a.out"
+  cmp "${dir}/artifact.yaml" "${dir}/f.out"
+  (( $(grep -c '^PATH=' "${dir}/env.log") >= 2 )) || { echo "yq ran $(grep -c '^PATH=' "${dir}/env.log") times"; return 1; }
+  ! grep -q 'allexport-canary-7q2w' "${dir}/env.log" || { echo "a child of the function got the value"; return 1; }
 }
 
 # Each copy of the trace guard in the bash tree is the same line, so the

@@ -429,8 +429,7 @@ kubeone::_inject_audit_log() {
 # behind.
 kubeone::_yq_edit() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show the manifest (utils/keysonly.sh)
-  [[ $- != *a* ]] || { local -; set +a; }  # set -a would export the manifest held below
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the manifest: in no trace and in no child (utils/keysonly.sh)
   local +x +i +l +u _ye_file="${1}" _ye_expr="${2}" _ye_nl=$'\n' _ye_out _ye_n _ye_refs _ye_arrays \
     || { error "kubeone::_yq_edit: a local cannot be declared (a readonly name)"; return 1; }
   shift 2
@@ -532,8 +531,7 @@ kubeone::_audit_shown() {
 # Usage: kubeone::_inject_registry_auth <kubeone.yaml> <cluster_yaml>
 kubeone::_inject_registry_auth() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the registry credentials (utils/keysonly.sh)
-  [[ $- != *a* ]] || { local -; set +a; }  # set -a would export the registry credentials
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the registry credentials: in no trace and in no child (utils/keysonly.sh)
   local manifest="${1}" cluster_yaml="${2}" host sname sns
   # No-op unless the spec declares registries (omitted => anonymous pulls; a
   # test/CI run without DOMAIN_NAME must not error here).
@@ -829,7 +827,7 @@ kubeone::_render_manifest() {
 # already is not written: it stays.
 kubeone::_stage_run() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the addons hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the addons hold Secret values (utils/keysonly.sh)
   local work_dir="${1}" manifest path src made abs copy content
   if ! manifest="$(cat -- "${work_dir}/kubeone.yaml" 2>/dev/null && printf .)"; then
     error "kubeone: cannot read ${work_dir}/kubeone.yaml"
@@ -988,7 +986,7 @@ kubeone::_copy_checked() {
 # them, as a read could wait on a FIFO or never end.
 kubeone::_copy_dir() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the addons hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the addons hold Secret values (utils/keysonly.sh)
   local dir="${1}" shown="${2}" dst="${3}" entry name content
   local -a entries=()
   mkdir -m 700 -- "${dst}" || return 1
@@ -1036,7 +1034,7 @@ kubeone::_copy_dir() {
 # Expects: kubeone.yaml + output.json in work_dir
 kubeone::apply() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the Robot credentials (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the Robot credentials (utils/keysonly.sh)
   local work_dir="${1}" cluster_yaml="${2:-}"
 
   if [[ ! -f "${work_dir}/kubeone.yaml" ]]; then
@@ -1171,7 +1169,7 @@ kubeone::_inline_values() {
 # Usage: kubeone::render_addons <work_dir> [cluster_yaml]
 kubeone::render_addons() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the credentials and the renders (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the credentials and the renders (utils/keysonly.sh)
   local work_dir="${1}" cluster_yaml="${2:-}"
   local manifest="${work_dir}/kubeone.yaml"
   # The cluster's OWN inline bootstrap values must ride every addon we render

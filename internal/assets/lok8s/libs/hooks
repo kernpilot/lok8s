@@ -87,7 +87,7 @@ hooks::_yq_filter() {
 # see, so the sources are not compared.
 hooks::_select() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local domain="${1}" selector="${2}"
   local filter; filter="$(hooks::_yq_filter "${selector}")" || return 1
   local artifact="${PATH_CLUSTERS}/${domain}/artifacts.yaml"
@@ -119,7 +119,7 @@ hooks::_select() {
 # Pure: the caller does the cluster lookup, so this half is unit-testable.
 hooks::_overlay_images() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local live="${1:-[]}"
   # $live below is a YQ variable, bound by `as $live` inside the program — not a
   # shell expansion. The single quotes are load-bearing: the shell must not touch
@@ -138,7 +138,7 @@ hooks::_overlay_images() {
 # exist yet (a first-ever apply has nothing to preserve).
 hooks::_live_images() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local kind="${1}" name="${2}" ns="${3}" live
   [[ -n "${kind}" && -n "${name}" ]] || { printf '[]'; return 0; }
   live="$(kubectl get "${kind}" "${name}" ${ns:+-n "${ns}"} -o json 2>/dev/null)" || { printf '[]'; return 0; }
@@ -153,7 +153,7 @@ hooks::_live_images() {
 # live image refs overlaid (see hooks::_overlay_images).
 hooks::_preserve_images() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local objs; objs="$(cat && printf .)"; objs="${objs%.}"
   local -a idx; mapfile -t idx < <(printf '%s' "${objs}" | yq 'documentIndex' 2>/dev/null)
   [[ ${#idx[@]} -gt 0 ]] || { printf '%s' "${objs}"; return 0; }
@@ -176,7 +176,7 @@ hooks::_preserve_images() {
 # hooks::_object_names — the metadata.name of every selected object, one per line.
 hooks::_object_names() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   # yq prints a `---` between documents; left in, it becomes a bogus name, every
   # tilt::has_resource lookup for it fails, and _tilt_can_recreate silently says
   # "Tilt does not own this" for EVERY multi-object selection — disabling the
@@ -190,7 +190,7 @@ hooks::_object_names() {
 # subtler version of the bug this exists to avoid.
 hooks::_tilt_can_recreate() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local objs="${1}" name any=0
   declare -F tilt::has_resource >/dev/null || return 1
   for name in $(hooks::_object_names "${objs}"); do
@@ -202,7 +202,7 @@ hooks::_tilt_can_recreate() {
 
 hooks::recreate() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local selector=''
   local -a args=(
     'selector|'  'Label selector (k=v,k2=v2)'
@@ -257,7 +257,7 @@ hooks::recreate() {
 
 hooks::apply() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local selector=''
   local -a args=(
     'selector|'  'Label selector (k=v,k2=v2)'
@@ -276,7 +276,7 @@ hooks::apply() {
 
 hooks::restart() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the objects can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the objects can hold Secret values (utils/keysonly.sh)
   local selector=''
   local -a args=(
     'selector|'  'Label selector (k=v,k2=v2)'
