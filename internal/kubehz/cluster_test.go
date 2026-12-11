@@ -357,6 +357,33 @@ func TestReEnrollConflict(t *testing.T) {
 	h.handle("POST /api/clusters/cl-123/agent-token", 409, `{"statusCode":409,"data":{"code":"AGENT_TOKEN_CONFLICT","message":"That agent token is already registered"}}`)
 	mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
 	mustContain(t, h.output(), "re-enroll refused (HTTP 409 AGENT_TOKEN_CONFLICT): That agent token is already registered")
+	mustNotContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
+}
+
+// A 403 of the rotation names both scopes. The code and the message of a
+// refusal come from the server: a code of another shape is dropped, and the
+// message loses its unshown characters.
+func TestReEnrollRefusedRotation(t *testing.T) {
+	t.Run("scope missing", func(t *testing.T) {
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("POST /api/clusters/cl-123/agent-token", 403, `{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the clusters:write scope"}}`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "re-enroll refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the clusters:write scope")
+		mustContain(t, h.output(), "An agent key cannot rotate the agent token.")
+		mustContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
+	})
+	t.Run("server strings", func(t *testing.T) {
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("POST /api/clusters/cl-123/agent-token", 409, `{"statusCode":409,"data":{"code":"not a code","message":"\u001b[2Jcleared"}}`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "re-enroll refused (HTTP 409): [2Jcleared")
+		mustNotContain(t, h.output(), "not a code")
+		mustNotContain(t, h.output(), "\x1b")
+	})
 }
 
 func TestReEnrollPreconditions(t *testing.T) {
@@ -391,18 +418,34 @@ func TestReEnrollPreconditions(t *testing.T) {
 		h.handle("GET /api/clusters", 200, `{"data":[]}`)
 		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
 		mustContain(t, h.output(), "no cluster found for test.kubehz.dev")
-		mustContain(t, h.output(), "does it have the read scope?")
+		mustNotContain(t, h.output(), "was refused")
 	})
 	t.Run("token without the read scope", func(t *testing.T) {
 		// The lookup of the cluster id reads the registry, so a token with
-		// clusters:write alone stops there, before the POST.
+		// clusters:write alone stops there, before the POST, with the code
+		// and the message of the api.
 		h := newHarness(t)
 		reEnrollSpec(h, h.apiURL())
 		kubectlStub(h, false, false)
 		h.handle("GET /api/clusters", 403, `{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the read scope"}}`)
 		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
-		mustContain(t, h.output(), "no cluster found for test.kubehz.dev")
-		mustContain(t, h.output(), "does it have the read scope?")
+		mustContain(t, h.output(), "the cluster lookup for test.kubehz.dev was refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the read scope")
+		mustContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
+		mustNotContain(t, h.output(), "no cluster found")
+		if h.anyReq("POST", "/agent-token") {
+			t.Fatalf("requests: %+v", h.reqs())
+		}
+	})
+	t.Run("lookup refused with no problem body", func(t *testing.T) {
+		// A 500 with no JSON: the status alone, and no scope help.
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("GET /api/clusters", 500, `upstream failed`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "the cluster lookup for test.kubehz.dev was refused (HTTP 500)\n")
+		mustNotContain(t, h.output(), "upstream failed")
+		mustNotContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
 		if h.anyReq("POST", "/agent-token") {
 			t.Fatalf("requests: %+v", h.reqs())
 		}

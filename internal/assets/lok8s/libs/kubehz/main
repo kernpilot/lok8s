@@ -1534,13 +1534,21 @@ kubehz::claim-code() {
 #         drops an empty last line). Deregister, destroy and the node
 #         commands stop; assess and re-enroll use the oldest
 #         (kubehz::_resolve_oldest).
+#   rc 4  only with --refusal: the api refused the list (HTTP 400 or more).
+#         Prints the status and the problem code (or nothing) on one line,
+#         divided by a space, then the message as the api sent it. The
+#         caller bounds the message (kubehz::space_bound_string) outside
+#         the LC_ALL=C of this function, so that the clip counts
+#         characters. Without --refusal a refused list is rc 1. re-enroll
+#         uses it.
 # Deregister/destroy branch on the distinction so a lookup FAILURE is never
-# reported as "not registered". Go twin: ResolveClusterID.
-# Usage: kubehz::resolve_cluster_id <domain> <api_url>
+# reported as "not registered". Go twin: ResolveClusterID (a refused list
+# is an *apiError there).
+# Usage: kubehz::resolve_cluster_id <domain> <api_url> [--refusal]
 kubehz::resolve_cluster_id() {
   # +x +i: a caller that exports a variable of the same name, or declares
   # it an integer, gets no value into a child and no arithmetic of a line.
-  local +x +i domain="${1}" api_url="${2}" url response total n lines line id || return 1
+  local +x +i domain="${1}" api_url="${2}" refusal="${3:-}" url response total n lines line id status code msg || return 1
   local +x +i -a ids=() || return 1
   local LC_ALL=C
   http::credential_ok KUBEHZ_TOKEN || return 1
@@ -1548,10 +1556,28 @@ kubehz::resolve_cluster_id() {
   # -q first and the subshell with http::tls_log_vars_unset: curl reads no
   # config file of the user and gets no TLS log or trace control
   # (utils/http.sh).
-  response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-    http::tls_log_vars_unset &&
-      curl -q -K - -fsSL "${url}" 2>/dev/null
-  ) ) || return 1
+  if [[ "${refusal}" != "--refusal" ]]; then
+    response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
+      http::tls_log_vars_unset &&
+        curl -q -K - -fsSL "${url}" 2>/dev/null
+    ) ) || return 1
+  else
+    # The status too, so that a refusal keeps its code and its message.
+    response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
+      http::tls_log_vars_unset &&
+        curl -q -K - -sSL -w $'\n%{http_code}' "${url}" 2>/dev/null
+    ) ) || return 1
+    status="${response##*$'\n'}"
+    response="${response%$'\n'*}"
+    [[ "${status}" =~ ^[0-9]{3}$ ]] || return 1
+    if (( 10#${status} >= 400 )); then
+      code=$(jq -r '.data.code // .code // empty' <<<"${response}" 2>/dev/null) || code=""
+      [[ "${code}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || code=""
+      msg=$(jq -r '.data.message // .message // empty' <<<"${response}" 2>/dev/null) || msg=""
+      printf '%s %s\n%s\n' "$(( 10#${status} ))" "${code}" "${msg}"
+      return 4
+    fi
+  fi
   # `.data?` (not `.data // .`): `//` does not rescue a jq ERROR, and `.data`
   # on a bare-list body aborts the whole program before the alternative runs
   # (the trap the old hosted-destroy lookup documented). `?` suppresses it.
@@ -1633,15 +1659,20 @@ kubehz::_cluster_ids_print() {
   done
 }
 
-# kubehz::_resolve_oldest <domain> <api_url>: kubehz::resolve_cluster_id
-# for assess and re-enroll. With more than one cluster for the domain, lo
-# warns, names the clusters and prints the id of the oldest: the server
-# binds the agent to it. rc 1 when the oldest has an id that lo does not
-# take. Go twin: resolveOldest.
+# kubehz::_resolve_oldest <domain> <api_url> [--refusal]:
+# kubehz::resolve_cluster_id for assess and re-enroll. With more than one
+# cluster for the domain, lo warns, names the clusters and prints the id of
+# the oldest: the server binds the agent to it. rc 1 when the oldest has an
+# id that lo does not take. With --refusal, rc 4 and its lines pass
+# through. Go twin: resolveOldest.
 kubehz::_resolve_oldest() {
   local +x +i out rc=0 || return 1
   local +x +i -a ids=() || return 1
-  out=$(kubehz::resolve_cluster_id "${1}" "${2}") || rc=$?
+  out=$(kubehz::resolve_cluster_id "${1}" "${2}" "${3:-}") || rc=$?
+  if (( rc == 4 )); then
+    printf '%s\n' "${out}"
+    return 4
+  fi
   if (( rc == 3 )); then
     mapfile -t ids <<<"${out}"
     [[ "${ids[0]:--}" != "-" ]] || return 1
@@ -1949,6 +1980,13 @@ kubehz::token_emit() {
 
 # ── Agent-token re-enrollment (agent-identity contract R2) ─
 
+# kubehz::_re_enroll_scope_help <status>: the help of re-enroll under a 403
+# of the lookup or of the rotation. Go twin: reEnrollScopeHelp.
+kubehz::_re_enroll_scope_help() {
+  [[ "${1}" == "403" ]] || return 0
+  echo "  re-enroll needs an API token of the owning tenant in KUBEHZ_TOKEN: the read scope for the lookup and the clusters:write scope for the rotation. An agent key cannot rotate the agent token." >&2
+}
+
 # Re-enroll a REGENERATED in-cluster agent token with the platform via
 # `lo kubehz re-enroll`. The recovery for a real incident class: the
 # kubehz-system namespace (and with it Secret kubehz-agent) is lost, the
@@ -2032,11 +2070,26 @@ kubehz::re-enroll() {
   # The agent-token route takes the canonical cl-<uuid8> id only (unlike the
   # heartbeat, which also accepts the domain) — resolve it from the registry
   # the way `lo kubehz assess` does.
-  local cluster_id
-  cluster_id=$(kubehz::_resolve_oldest "${domain}" "${api_url}") || {
-    error "kubehz: no cluster found for ${domain}. Is it registered and claimed, does KUBEHZ_TOKEN belong to the owning tenant, and does it have the read scope?"
+  local cluster_id resolve_rc=0 refused_line refused_status refused_code refused_msg=""
+  cluster_id=$(kubehz::_resolve_oldest "${domain}" "${api_url}" --refusal) || resolve_rc=$?
+  if (( resolve_rc == 4 )); then
+    # The api refused the list, for example a token without the read
+    # scope: its status, its code and its message, not "no cluster". The
+    # message comes from the server: scrubbed and clipped here.
+    refused_line="${cluster_id%%$'\n'*}"
+    [[ "${refused_line}" == *" "* ]] || refused_line+=" "
+    refused_status="${refused_line%% *}"
+    refused_code="${refused_line#* }"
+    [[ "${cluster_id}" != *$'\n'* ]] || refused_msg="${cluster_id#*$'\n'}"
+    [[ -z "${refused_msg}" ]] || refused_msg=$(kubehz::space_bound_string "${refused_msg}") || refused_msg=""
+    error "kubehz: the cluster lookup for ${domain} was refused (HTTP ${refused_status}${refused_code:+ ${refused_code}})${refused_msg:+: ${refused_msg}}"
+    kubehz::_re_enroll_scope_help "${refused_status}"
     return 1
-  }
+  fi
+  if (( resolve_rc != 0 )); then
+    error "kubehz: no cluster found for ${domain}. Is it registered and claimed, and does KUBEHZ_TOKEN belong to the owning tenant?"
+    return 1
+  fi
 
   # Capture body AND status so a refusal is reported honestly: 409
   # AGENT_TOKEN_CONFLICT = the hash is already registered/revoked (generate a
@@ -2060,10 +2113,15 @@ kubehz::re-enroll() {
   body="${response%$'\n'*}"
 
   if [[ "${http_code}" != "200" ]]; then
+    # The code only in the shape of a problem code, the message scrubbed
+    # and clipped: both come from the server.
     local code msg
-    code=$(printf '%s' "${body}" | jq -r '.data.code // empty' 2>/dev/null) || code=""
-    msg=$(printf '%s' "${body}" | jq -r '.data.message // empty' 2>/dev/null) || msg=""
+    code=$(printf '%s' "${body}" | jq -r '.data.code // .code // empty' 2>/dev/null) || code=""
+    [[ "${code}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || code=""
+    msg=$(printf '%s' "${body}" | jq -r '.data.message // .message // empty' 2>/dev/null) || msg=""
+    [[ -z "${msg}" ]] || msg=$(kubehz::space_bound_string "${msg}") || msg=""
     error "kubehz: re-enroll refused (HTTP ${http_code}${code:+ ${code}})${msg:+: ${msg}}"
+    kubehz::_re_enroll_scope_help "${http_code}"
     return 1
   fi
 

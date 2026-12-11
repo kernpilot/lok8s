@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -529,6 +530,17 @@ func (c *Context) Claim(ctx context.Context, nonce string) error {
 	return nil
 }
 
+// reEnrollScopeText is the help of re-enroll under a 403 of the lookup or
+// of the rotation. The bash twin is kubehz::_re_enroll_scope_help.
+const reEnrollScopeText = "  re-enroll needs an API token of the owning tenant in KUBEHZ_TOKEN: the read scope for the lookup and the clusters:write scope for the rotation. An agent key cannot rotate the agent token."
+
+// reEnrollScopeHelp prints reEnrollScopeText after a 403.
+func (c *Context) reEnrollScopeHelp(status int) {
+	if status == http.StatusForbidden {
+		c.echoErr(reEnrollScopeText)
+	}
+}
+
 // ReEnroll is `lo kubehz re-enroll`: re-enroll a REGENERATED in-cluster
 // agent token with the platform (POST /api/clusters/{id}/agent-token with
 // the USER's bearer). The bearer is an API token of the tenant that owns the
@@ -586,8 +598,15 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 	tokenHash := hex.EncodeToString(sum[:])
 
 	clusterID, err := c.resolveOldest(ctx, domain, apiURL)
+	if refused, ok := errors.AsType[*apiError](err); ok {
+		// The api refused the list, for example a token without the read
+		// scope: its status, its code and its message, not "no cluster".
+		c.errorf("kubehz: the cluster lookup for %s was refused (HTTP %d%s)%s", domain, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", refused.Message))
+		c.reEnrollScopeHelp(refused.Status)
+		return ErrHandled
+	}
 	if err != nil {
-		c.errorf("kubehz: no cluster found for %s. Is it registered and claimed, does KUBEHZ_TOKEN belong to the owning tenant, and does it have the read scope?", domain)
+		c.errorf("kubehz: no cluster found for %s. Is it registered and claimed, and does KUBEHZ_TOKEN belong to the owning tenant?", domain)
 		return ErrHandled
 	}
 
@@ -598,10 +617,14 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 		return ErrHandled
 	}
 	if res.Status != 200 {
-		v, _ := parseJSON(res.Body)
-		code := jstrOr(v, "", "data", "code")
-		msg := jstrOr(v, "", "data", "message")
-		c.errorf("kubehz: re-enroll refused (HTTP %d%s)%s", res.Status, optSuffix(" ", code), optSuffix(": ", msg))
+		// The code only in the shape of a problem code, the message
+		// scrubbed and clipped: both come from the server.
+		code := apiCode(res.Body)
+		if !problemCodeRe.MatchString(code) {
+			code = ""
+		}
+		c.errorf("kubehz: re-enroll refused (HTTP %d%s)%s", res.Status, optSuffix(" ", code), optSuffix(": ", clip(scrub(apiMessage(res.Body)))))
+		c.reEnrollScopeHelp(res.Status)
 		return ErrHandled
 	}
 	v, _ := parseJSON(res.Body)

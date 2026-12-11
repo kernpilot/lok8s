@@ -118,15 +118,18 @@ func (c *Context) fetchStatus(ctx context.Context, method, url string, auth bear
 }
 
 // apiError is a refused call (status >= 400). It keeps what the answer
-// says about the refusal: the status, the problem code of the body and
-// the Retry-After header. The text stays "http status <n>": the code and
-// the wait come from the server, and only the callers that check them
-// print them.
+// says about the refusal: the status, the problem code and the message of
+// the body, and the Retry-After header. The text stays "http status <n>":
+// the code, the message and the wait come from the server, and only the
+// callers that check them print them.
 type apiError struct {
 	Status int
 	// Code is `.data.code // .code` of the body (the problem shape of the
 	// api), or "" when the value does not look like a code (problemCodeRe).
 	Code string
+	// Message is `.data.message // .message` of the body, scrubbed and
+	// clipped (clip, scrub) for the terminal, or "".
+	Message string
 	// RetryAfter is the Retry-After header; HasRetryAfter tells whether the
 	// answer carried one in the delta-seconds form (see retryAfter).
 	RetryAfter    time.Duration
@@ -145,6 +148,7 @@ func newAPIError(res *httpResult) *apiError {
 	if code := apiCode(res.Body); problemCodeRe.MatchString(code) {
 		e.Code = code
 	}
+	e.Message = clip(scrub(apiMessage(res.Body)))
 	e.RetryAfter, e.HasRetryAfter = retryAfter(res.Header)
 	return e
 }

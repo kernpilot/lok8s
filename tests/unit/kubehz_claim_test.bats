@@ -122,11 +122,14 @@ _stub_curl() {
     # GET /api/clusters (registry list) — two rows so the client-side domain
     # filter is what picks the right one (never .data[0]). STUB_LIST_BODY
     # replaces the list.
+    # The lookup of re-enroll asks for the status (-w): STUB_LIST_CODE.
     if [[ -n "${STUB_LIST_BODY:-}" ]]; then
       printf '%s' "${STUB_LIST_BODY}"
-      return 0
+    else
+      printf '%s' '{"data":[{"id":"cl-999","domain":"other.kubehz.dev"},{"id":"cl-123","domain":"test.kubehz.dev"}]}'
     fi
-    printf '%s' '{"data":[{"id":"cl-999","domain":"other.kubehz.dev"},{"id":"cl-123","domain":"test.kubehz.dev"}]}'
+    [[ " $* " != *'%{http_code}'* ]] || printf '\n%s' "${STUB_LIST_CODE:-200}"
+    return 0
   }
   export -f curl
 }
@@ -284,6 +287,7 @@ _stub_curl() {
   export STUB_AT_CODE="409"
   export STUB_AT_BODY='{"statusCode":409,"data":{"code":"AGENT_TOKEN_CONFLICT","message":"That agent token is already registered"}}'
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
   export KUBEHZ_TOKEN="khzt_bats"
@@ -401,7 +405,7 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
 @test "re-enroll: an unresolvable cluster id fails with registry guidance" {
   _stub_config
   _stub_kubectl
-  curl() { printf '%s' '{"data":[]}'; }
+  curl() { printf '%s' '{"data":[]}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
   export -f curl
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
 
@@ -411,5 +415,86 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
   run kubehz::re-enroll
   assert_failure
   assert_output --partial "no cluster found for test.kubehz.dev"
-  assert_output --partial "does it have the read scope?"
+  refute_output --partial "was refused"
+}
+
+# The lookup of re-enroll reads the registry, so a token with clusters:write
+# alone stops there, before the POST, with the code and the message of the
+# api and the help that names both scopes.
+@test "re-enroll: a refused lookup prints the code and the message of the api" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="403"
+  export STUB_LIST_BODY='{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the read scope"}}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  run kubehz::re-enroll
+  assert_failure
+  assert_output --partial "the cluster lookup for test.kubehz.dev was refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the read scope"
+  assert_output --partial "the read scope for the lookup and the clusters:write scope for the rotation"
+  refute_output --partial "no cluster found"
+  [ ! -e "${CURL_BODY_OUT}" ]
+}
+
+@test "re-enroll: a lookup refused with no problem body prints the status alone" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="500"
+  export STUB_LIST_BODY='upstream failed'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  run kubehz::re-enroll
+  assert_failure
+  assert_output --partial "the cluster lookup for test.kubehz.dev was refused (HTTP 500)"
+  refute_output --partial "upstream failed"
+  refute_output --partial "the read scope for the lookup and the clusters:write scope for the rotation"
+}
+
+@test "re-enroll: a 403 of the rotation names both scopes" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_AT_CODE="403"
+  export STUB_AT_BODY='{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the clusters:write scope"}}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  run kubehz::re-enroll
+  assert_failure
+  assert_output --partial "re-enroll refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the clusters:write scope"
+  assert_output --partial "An agent key cannot rotate the agent token."
+  assert_output --partial "the read scope for the lookup and the clusters:write scope for the rotation"
+}
+
+@test "re-enroll: the code and the message of a refusal are server strings" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_AT_CODE="409"
+  export STUB_AT_BODY='{"statusCode":409,"data":{"code":"not a code","message":"\u001b[2Jcleared"}}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  run kubehz::re-enroll
+  assert_failure
+  assert_output --partial "re-enroll refused (HTTP 409): [2Jcleared"
+  refute_output --partial "not a code"
+  refute_output --partial $'\e'
+  refute_output --partial "the read scope for the lookup and the clusters:write scope for the rotation"
 }

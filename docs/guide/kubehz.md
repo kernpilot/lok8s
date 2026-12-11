@@ -835,8 +835,10 @@ a CI run), lo prints a placeholder in place of the ticket:
   So a child process (`curl`, `jq`, `mkdir`, `rm`) does not get these
   values in its environment, also when the caller exported a name with
   the same spelling. Other names and other functions are not covered.
-- `lo kubehz re-enroll` prints the code and the message of a refusal as
-  the platform sends them. lo does not sanitize this text.
+- `lo kubehz re-enroll` prints the code and the message of a refusal.
+  lo prints a code only in the form of a problem code. It removes the
+  characters that a terminal does not show from the message, and it keeps
+  at most 256 characters of it. The other text is as the platform sent it.
 - The Go `lo mcp` does not offer `--print-token` to an agent. The bash
   `lo mcp` (argsh) offers it, because argsh cannot remove one flag from
   its MCP tools. So an MCP client of the bash server can get the live
@@ -1372,7 +1374,8 @@ hash. It needs `KUBEHZ_TOKEN`: an API token of the owning tenant with the
 
 The lookup of the cluster uses the `read` scope, and the rotation uses the
 `clusters:write` scope. The platform does not accept an agent key for the
-rotation.
+rotation. When the platform refuses the lookup or the rotation, lo prints
+the HTTP status, the code and the message of the platform.
 
 The shipped manifest of the ConfigMap has no annotations. A reset deletes
 all the markers:

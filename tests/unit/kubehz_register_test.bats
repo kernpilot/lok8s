@@ -1869,7 +1869,10 @@ _claim_sandbox() {
           printf '%s' "${CLAIM_KEYS}"
         fi
         ;;
-      */api/clusters\?perPage=500\&domain=test.kubehz.dev) _deregister_list_fixture ;;
+      */api/clusters\?perPage=500\&domain=test.kubehz.dev)
+        _deregister_list_fixture
+        # The lookup of re-enroll asks for the status.
+        [[ " $* " != *'%{http_code}'* ]] || printf '\n200' ;;
       */agent-token)
         printf 'AGENT %s\n' "$(printf '%s' "${CURL_BODY}" | jq -c .)" >> "${CLAIM_CALLS}"
         printf '{"rotated":true}\n200'
