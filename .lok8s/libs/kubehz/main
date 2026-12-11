@@ -834,7 +834,7 @@ kubehz::direct_claim() {
 
   # Optionally connect the hcloud token for dashboard-driven provisioning.
   if [[ "${LOK8S_KUBEHZ_CONNECT_TOKEN:-false}" == "true" ]]; then
-    if [[ -z "${HCLOUD_TOKEN:-}" ]]; then
+    if [[ -z "${HCLOUD_TOKEN:+set}" ]]; then
       warn "spec.kubehz.connectHcloudToken is true but HCLOUD_TOKEN is unset — skipping token connect."
       return 0
     fi
@@ -928,7 +928,7 @@ kubehz::register_cluster() {
   # _kubehz_answer: the refusal a mode got ("HTTP <status>[ <code>]"), set by
   # direct_claim and ensure_claim_key through bash's dynamic scope.
   local rc _kubehz_answer
-  if [[ -n "${KUBEHZ_TOKEN:-}" ]]; then
+  if [[ -n "${KUBEHZ_TOKEN:+set}" ]]; then
     rc=0 _kubehz_answer=""
     kubehz::direct_claim "${domain}" "${cluster_yaml}" "${api_url}" "${next}" || rc=$?
     case "${rc}" in 0) return 0 ;; 3) return 1 ;; esac
@@ -938,7 +938,7 @@ kubehz::register_cluster() {
   # SECONDARY (anonymous, hcloud-backed): API-minted claim key — the token is in
   # env during provisioning; a human claims fingerprint-solo in the dashboard.
   # Falls through to the legacy server-key fingerprint announce when unavailable.
-  if [[ -n "${HCLOUD_TOKEN:-}" ]]; then
+  if [[ -n "${HCLOUD_TOKEN:+set}" ]]; then
     rc=0 _kubehz_answer=""
     kubehz::ensure_claim_key "${domain}" "${api_url}" "${next}" "${show_ticket}" || rc=$?
     case "${rc}" in 0) return 0 ;; 3) return 1 ;; esac
@@ -1070,7 +1070,7 @@ kubehz::deregister_cluster() {
   # deregister has no register response to read .claimKey.name from. Only a
   # key with this cluster's label goes (kubehz::claim_key_own); a refused key
   # leaves the return code as it is.
-  if [[ -n "${HCLOUD_TOKEN:-}" ]]; then
+  if [[ -n "${HCLOUD_TOKEN:+set}" ]]; then
     local hcloud_api="${HCLOUD_API_BASE:-https://api.hetzner.cloud}" key_id
     if http::require_https "${hcloud_api}" "HCLOUD_API_BASE" && http::credential_ok HCLOUD_TOKEN; then
       # -q first and the subshell with http::tls_log_vars_unset (utils/http.sh).
@@ -1892,7 +1892,10 @@ kubehz::token() {
 # the https gate, the key from the environment (or the secret file), the
 # cache, then client_credentials. The caller resolves the token url and the
 # scope. The result travels in globals, never on stdout: a `$(...)` capture
-# would lose a refusal's status. The Go twin is agentAccessToken.
+# would lose a refusal's status. The Go twin is agentAccessToken. jq reads
+# each value through a process substitution, not a here-string
+# (utils/keysonly.sh): bash 4.4 and 5.0 write a here-string to a file in
+# TMPDIR, and a later bash does the same for one larger than the pipe buffer.
 # Usage: kubehz::token_access <token_url> <scope> <secret_file> <no_cache>
 # Sets: KUBEHZ_TOKEN_ACCESS KUBEHZ_TOKEN_EXPIRES (epoch s)
 kubehz::token_access() {
@@ -1931,8 +1934,8 @@ kubehz::token_access() {
     fi
   fi
   if [[ -n "${cache_file}" ]] && entry=$(kubehz::token_cache_read "${cache_file}"); then
-    access_token=$(jq -r '.access_token' <<<"${entry}")
-    expires_at=$(jq -r '.expires_at' <<<"${entry}")
+    access_token=$(jq -r '.access_token' < <(printf '%s\n' "${entry}"))
+    expires_at=$(jq -r '.expires_at' < <(printf '%s\n' "${entry}"))
     if (( expires_at - now > 300 )); then
       KUBEHZ_TOKEN_ACCESS="${access_token}"
       KUBEHZ_TOKEN_EXPIRES="${expires_at}"
@@ -1963,12 +1966,12 @@ kubehz::token_access() {
       [[ "${status}" == "200" ]] && break
       # Control characters become spaces inside jq: a NUL would not
       # survive the command substitution (Go's printable does the same).
-      reason=$(jq -r '(.error // "") + " " + (.error_description // "") | explode | map(if . < 32 or . == 127 then 32 else . end) | implode' <<<"${answer}" 2>/dev/null) || reason=""
+      reason=$(jq -r '(.error // "") + " " + (.error_description // "") | explode | map(if . < 32 or . == 127 then 32 else . end) | implode' < <(printf '%s\n' "${answer}") 2>/dev/null) || reason=""
       reason="${reason#"${reason%%[![:space:]]*}"}"
       reason="${reason%"${reason##*[![:space:]]}"}"
       [[ -n "${reason}" ]] || reason="no reason given"
       msg="token request refused: HTTP ${status}: ${reason:0:200}"
-      code=$(jq -r '.error // empty' <<<"${answer}" 2>/dev/null) || code=""
+      code=$(jq -r '.error // empty' < <(printf '%s\n' "${answer}") 2>/dev/null) || code=""
       if (( 10#${status} >= 500 )) || [[ "${code}" == "invalid_client" ]]; then
         retry=1
       fi
@@ -1985,10 +1988,10 @@ kubehz::token_access() {
     debug "token request failed, trying again: ${msg}"
     sleep "${delays[attempt]}"
   done
-  access_token=$(jq -r '.access_token // empty' <<<"${answer}" 2>/dev/null) || access_token=""
+  access_token=$(jq -r '.access_token // empty' < <(printf '%s\n' "${answer}") 2>/dev/null) || access_token=""
   # Floor and clamp in jq: a huge number would print as 1e+30, and Go clamps
   # it to a day.
-  expires_in=$(jq -r '(.expires_in // 0) | floor | if . > 86400 then 86400 else . end' <<<"${answer}" 2>/dev/null) || expires_in=0
+  expires_in=$(jq -r '(.expires_in // 0) | floor | if . > 86400 then 86400 else . end' < <(printf '%s\n' "${answer}") 2>/dev/null) || expires_in=0
   if [[ -z "${access_token}" || ! "${expires_in}" =~ ^[0-9]+$ ]] || (( expires_in <= 0 )); then
     error "token endpoint answered without an access token or a lifetime"
     return 1
@@ -2122,7 +2125,7 @@ kubehz::re-enroll() {
   # KUBEHZ_TOKEN + the token hash travel on this URL — never over plain HTTP.
   http::require_https "${api_url}" "spec.kubehz.apiUrl" || return 1
   http::credential_ok KUBEHZ_TOKEN || return 1
-  [[ -n "${KUBEHZ_TOKEN:-}" ]] || {
+  [[ -n "${KUBEHZ_TOKEN:+set}" ]] || {
     error "KUBEHZ_TOKEN is required to re-enroll (an API token with the read scope and the clusters:write scope, from the dashboard's Access -> API Tokens)"
     return 1
   }
