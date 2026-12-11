@@ -155,6 +155,15 @@ its check fails, kubehz tries again about 15 minutes later. Do not run
 `lo provision` again before kubehz keeps or removes the cluster. Then run it
 again: lo downloads the kubeconfig of a kept cluster, or creates a new one.
 
+When the api refuses the create, lo prints the HTTP status, the code only in
+the form of a problem code, the message of the reply and, on a second line,
+its help.
+
+lo prints the message and the help only when the reply is JSON and each is
+a string. Each prints on one line, without the characters that a terminal
+does not show, and at most 256 characters of it. lo reads only the first
+JSON value of the reply.
+
 While kubehz checks a create, it refuses each change of that cluster with
 `409 CLUSTER_CREATE_UNCONFIRMED`. A command that changes the cluster (for
 example `lo kubehz node join`) then says to wait, not to create the cluster

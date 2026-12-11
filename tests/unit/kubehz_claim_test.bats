@@ -648,3 +648,79 @@ _forged_shown() {
   [[ -z "${output}" ]]
   [[ "${stderr}" == "[error] kubehz: re-enroll refused (HTTP 409 AGENT_TOKEN_CONFLICT): $(_forged_shown)" ]]
 }
+
+# re-enroll and the names of the caller.
+# re-enroll declares each name that holds the agent token, its hash, or a
+# value of the lookup or of the answer with local +x +i at its start. So an
+# exported name of the caller gives a child (jq, curl) no value of the
+# command, and a readonly name stops the command before the token read and
+# before any request.
+
+# _re_enroll_child_hits <grep -e args...>: the count of the lines of the
+# child environments that match. The STUB_AT_* lines of the stub are left
+# out: the test exports the answer for the curl stub.
+_re_enroll_child_hits() {
+  grep -v -E '^STUB_AT_' "${CHILD_ENV}" | grep -c -F "$@" || true
+}
+
+@test "re-enroll: the status and the answer reach no child, also with exported names of the caller" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export CHILD_ENV="${BATS_TEST_TMPDIR}/child.env"
+  jq() { env >> "${CHILD_ENV}"; command jq "$@"; }
+  export -f jq
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export http_code=caller-code body=caller-body response=caller-response cluster_id=caller-id
+  export code=caller-code msg=caller-msg rotated=caller-rotated
+
+  # A rotation: jq reads .rotated after the status is set.
+  rm -f -- "${CHILD_ENV}"
+  export STUB_AT_CODE="200" STUB_AT_BODY='{"rotated":true,"clusterId":"cl-123","note":"answer-canary"}'
+  _re_enroll_run
+  assert_success
+  [ -s "${CHILD_ENV}" ]
+  assert_equal "$(_re_enroll_child_hits -e answer-canary -e 'http_code=200' -e 'cluster_id=cl-123')" "0"
+
+  # A refused rotation: the problem readers run after the status is set.
+  rm -f -- "${CHILD_ENV}"
+  export STUB_AT_CODE="409" STUB_AT_BODY='{"statusCode":409,"data":{"code":"AGENT_TOKEN_CONFLICT","message":"refusal-canary"}}'
+  _re_enroll_run
+  assert_failure 1
+  [ -s "${CHILD_ENV}" ]
+  assert_equal "$(_re_enroll_child_hits -e refusal-canary -e AGENT_TOKEN_CONFLICT -e 'http_code=409' -e 'cluster_id=cl-123')" "0"
+}
+
+# _re_enroll_readonly <name>: re-enroll under a readonly global <name> of
+# the caller.
+_re_enroll_readonly() {
+  declare -gr "${1}=caller-value"
+  kubehz::re-enroll
+}
+
+@test "re-enroll: a readonly name of the caller stops it with a refusal line before the token read and any request" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  export CURL_CALLED="${BATS_TEST_TMPDIR}/curl.called"
+  curl() { : > "${CURL_CALLED}"; }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev" KUBEHZ_TOKEN="khzt_bats"
+
+  local name
+  for name in http_code cluster_id refused_msg code msg rotated; do
+    rm -f -- "${KUBECTL_LOG}" "${CURL_CALLED}"
+    run --separate-stderr _re_enroll_readonly "${name}"
+    assert_failure 1
+    assert_equal "${output}" ""
+    # bash names the variable first, then the command prints its refusal.
+    assert_equal "${#stderr_lines[@]}" 2
+    [[ "${stderr_lines[0]}" == *"local: ${name}: readonly variable" ]]
+    assert_equal "${stderr_lines[1]}" "[error] kubehz::re-enroll: a local cannot be declared (a readonly name or a nameref of the caller)"
+    [ ! -e "${KUBECTL_LOG}" ]
+    [ ! -e "${CURL_CALLED}" ]
+  done
+}
