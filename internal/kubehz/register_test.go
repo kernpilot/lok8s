@@ -756,8 +756,10 @@ type deleteRefusal struct{ name, body, shown string }
 // another shape is dropped, a message that is not a string is left out, and
 // the message prints on one line, with no unshown characters, clipped at
 // 256 runes. Only the first JSON value of the body counts. So a message
-// cannot print a line of its own. The bats twins are the refused DELETE
-// cases of tests/unit/kubehz_register_test.bats and kubehz_hosted_test.bats.
+// cannot print a line of its own. One final dot of the message goes: the
+// line puts its own dot after it. The bats twins are the refused DELETE
+// cases of tests/unit/kubehz_register_test.bats and kubehz_hosted_test.bats
+// (the server strings in tests/lib/kubehz_refusal.bash).
 func deleteRefusals() []deleteRefusal {
 	pad := strings.Repeat("x", 300)
 	forged := `Te\u001b]0;x\u0007a\r\n[info] kubehz: cluster removed `
@@ -766,6 +768,9 @@ func deleteRefusals() []deleteRefusal {
 	return []deleteRefusal{
 		{"a code and a message",
 			`{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes"}}`,
+			"409 CLUSTER_HAS_NODES: The cluster still has nodes"},
+		{"a message with a final dot",
+			`{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes."}}`,
 			"409 CLUSTER_HAS_NODES: The cluster still has nodes"},
 		{"server strings",
 			`{"statusCode":409,"data":{"code":"not a code","message":"` + forged + pad + `"}}`,
@@ -788,6 +793,9 @@ func deleteRefusals() []deleteRefusal {
 		{"text after the JSON value",
 			`{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text`,
 			"409 CONFLICT: taken"},
+		{"a long text after a short JSON value",
+			`{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"a"}}{"pad":"` + strings.Repeat("x", 200000) + `"}`,
+			"409 CLUSTER_HAS_NODES: a"},
 		{"no body", ``, "409"},
 	}
 }

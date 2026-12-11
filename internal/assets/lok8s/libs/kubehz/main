@@ -1002,9 +1002,10 @@ kubehz::deregister_cluster() {
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the tokens, the response and the key list
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
-  # as in kubehz::space_api_call. code and msg: the platform's code and
-  # text of a refused delete (the key delete below runs curl after it).
-  local +x +i response keys code msg || { error "kubehz::deregister_cluster: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  # as in kubehz::space_api_call. response, http_code, code and msg: the
+  # answer of the delete, and the platform's code and text of a refused
+  # delete (the key delete below runs curl after it).
+  local +x +i response http_code keys code msg || { error "kubehz::deregister_cluster: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
   local rc=0
@@ -1038,7 +1039,6 @@ kubehz::deregister_cluster() {
       # -q first and the subshell with http::tls_log_vars_unset: curl reads
       # no config file of the user and gets no TLS log or trace control
       # (utils/http.sh).
-      local http_code
       if ! response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
         http::tls_log_vars_unset &&
           curl -q -K - -sSL -w $'\n%{http_code}' -X DELETE \
@@ -1052,9 +1052,12 @@ kubehz::deregister_cluster() {
           echo "kubehz: cluster ${domain} (${cluster_id}) removed from the platform."
         else
           # The code only in the shape of a problem code, the message on
-          # one line, scrubbed and clipped: both come from the server.
+          # one line, scrubbed and clipped: both come from the server. One
+          # final dot of the message goes: the line puts its own dot after
+          # it.
           code=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_code) || code=""
           msg=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_message) || msg=""
+          msg="${msg%.}"
           error "kubehz: delete refused for ${domain} (${cluster_id}): HTTP ${http_code}${code:+ ${code}}${msg:+: ${msg}}. The registration was not removed."
           rc=1
         fi
@@ -1527,12 +1530,16 @@ KUBEHZ_PROBLEM_CODE_RE='^[A-Z][A-Z0-9_]{0,63}$'
 # escapes of a string, so a value that is not a string, or a string with a
 # line break, does not pass. A .data that is not an object counts as no
 # .data. LC_ALL=C: in another locale, [A-Z] can match a letter with an
-# accent. Go twin: newAPIError (apiCode and problemCodeRe).
+# accent. jq stops after the first value, so the function then reads the
+# rest of stdin: under pipefail, the writer of a long answer must not die
+# of SIGPIPE, or the `|| code=""` of the caller drops the code. Go twin:
+# newAPIError (apiCode and problemCodeRe).
 # Usage: printf '%s\n' "${body}" | kubehz::problem_code
 kubehz::problem_code() {
   local +x +i raw code || return 1
   local LC_ALL=C
-  raw=$(jq -c -n 'input | .data?.code? // .code? // empty' 2>/dev/null) || return 0
+  raw=$(jq -c -n 'input | .data?.code? // .code? // empty' 2>/dev/null) || raw=""
+  cat >/dev/null || :
   [[ "${raw}" == \"*\" ]] || return 0
   code="${raw:1:${#raw}-2}"
   [[ "${code}" =~ ${KUBEHZ_PROBLEM_CODE_RE} ]] || return 0
@@ -1546,12 +1553,14 @@ kubehz::problem_code() {
 # unshown characters (KUBEHZ_SCRUB_JQ), and clips the result at 256
 # characters, then one ellipsis. Thus the message prints on one line, and
 # a server message cannot print a line of its own. jq counts characters,
-# not bytes, in every locale. Go twin: newAPIError (problemMessage).
+# not bytes, in every locale. Then the function reads the rest of stdin,
+# as kubehz::problem_code does. Go twin: newAPIError (problemMessage).
 # Usage: printf '%s\n' "${body}" | kubehz::problem_message
 kubehz::problem_message() {
   jq -r -n "${KUBEHZ_SCRUB_JQ}"'input | (.data?.message? // .message? // empty) | strings
     | explode | map(if . == 10 or . == 13 then 32 else . end) | implode | scrub
     | if length > 256 then .[:256] + "\u2026" else . end' 2>/dev/null || true
+  cat >/dev/null || :
 }
 
 # Resolve the platform cluster id (cl-<uuid8>) for a domain from the tenant's
