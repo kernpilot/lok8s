@@ -148,12 +148,14 @@ scope.
 
 A create can get no answer after the request left your machine: the
 connection ends, or a gateway in front of the api answers `502`, `503` or
-`504` without an api code. Then kubehz can have made the cluster. lo reads
-the list again and names what it shows. If kubehz is still checking the
-create, it usually keeps or removes the cluster in about 3 minutes. When
-its check fails, kubehz tries again about 15 minutes later. Do not run
-`lo provision` again before kubehz keeps or removes the cluster. Then run it
-again: lo downloads the kubeconfig of a kept cluster, or creates a new one.
+`504`. lo takes such a reply as the answer of a gateway when the first JSON
+value of the reply has no problem code. Then kubehz can have made the
+cluster. lo reads the list again and names what it shows. If kubehz is
+still checking the create, it usually keeps or removes the cluster in about
+3 minutes. When its check fails, kubehz tries again about 15 minutes later.
+Do not run `lo provision` again before kubehz keeps or removes the cluster.
+Then run it again: lo downloads the kubeconfig of a kept cluster, or
+creates a new one.
 
 When the api refuses the create, lo prints the HTTP status, the code only in
 the form of a problem code, the message of the reply and, on a second line,
@@ -163,6 +165,12 @@ lo prints the message and the help only when the reply is JSON and each is
 a string. Each prints on one line, without the characters that a terminal
 does not show, and at most 256 characters of it. lo reads only the first
 JSON value of the reply.
+
+When the api accepts the create, lo takes the id of the new cluster only
+from the first JSON value of the reply, and only in the form of a cluster
+id: `cl-` and 1 to 64 ASCII letters, digits or hyphens. Any other reply
+stops lo with `kubehz API did not return a cluster ID`, before the wait
+and the download.
 
 While kubehz checks a create, it refuses each change of that cluster with
 `409 CLUSTER_CREATE_UNCONFIRMED`. A command that changes the cluster (for
