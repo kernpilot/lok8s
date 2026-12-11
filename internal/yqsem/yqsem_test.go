@@ -345,7 +345,9 @@ func yqPath(keys []string) string {
 }
 
 // TestLookupMatchesYq runs the pinned yq on every lookup case. It needs
-// .bin/yq; it skips without it, and fails without it under CI=true.
+// .bin/yq; it skips without it, and fails without it under CI=true. The
+// has comes first: a yq read of a missing key adds that key to the
+// document, so a has after it finds the key.
 func TestLookupMatchesYq(t *testing.T) {
 	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
 	if _, err := os.Stat(yq); err != nil {
@@ -359,12 +361,12 @@ func TestLookupMatchesYq(t *testing.T) {
 		path := filepath.Join(dir, fmt.Sprintf("case%d.yaml", i))
 		writeFile(t, path, tc.src)
 		last := tc.path[len(tc.path)-1]
-		expr := "(" + yqPath(tc.path) + " | tostring), (" + yqPath(tc.path[:len(tc.path)-1]) + " | has(" + strconv.Quote(last) + "))"
+		expr := "(" + yqPath(tc.path[:len(tc.path)-1]) + " | has(" + strconv.Quote(last) + ")), (" + yqPath(tc.path) + " | tostring)"
 		out, err := exec.CommandContext(t.Context(), yq, "-r", expr, path).Output()
 		if err != nil {
 			t.Fatalf("case %d (%s): yq: %v", i, tc.name, err)
 		}
-		if got, want := string(out), tc.want+"\n"+strconv.FormatBool(tc.has)+"\n"; got != want {
+		if got, want := string(out), strconv.FormatBool(tc.has)+"\n"+tc.want+"\n"; got != want {
 			t.Errorf("%s: yq prints %q, the case says %q", tc.name, got, want)
 		}
 	}
