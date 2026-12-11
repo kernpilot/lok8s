@@ -1375,8 +1375,15 @@ hash. It needs `KUBEHZ_TOKEN`: an API token of the owning tenant with the
 
 The lookup of the cluster uses the `read` scope, and the rotation uses the
 `clusters:write` scope. The platform does not accept an agent key for the
-rotation. When the platform refuses the lookup or the rotation, lo prints
-the HTTP status, the code and the message of the platform.
+rotation.
+
+When the platform refuses the lookup or the rotation, lo prints the HTTP
+status, and the code only in the form of a problem code (an upper-case
+letter, then at most 63 upper-case letters, digits or `_`).
+
+lo prints the message only when the reply is JSON with a string message.
+It prints the message on one line, without the characters that a terminal
+does not show, and keeps at most 256 characters of it.
 
 The shipped manifest of the ConfigMap has no annotations. A reset deletes
 all the markers:
