@@ -356,7 +356,8 @@ before anything is deleted:
    reads the last entry, as yq does. An alias on the path in a file with a
    key name twice in one mapping also stops the destroy: yq skips the
    earlier entries of such a name, so the bash implementation cannot
-   always find the mapping that the alias names. The destroy also stops
+   always find the mapping that the alias names. Remove that alias, or
+   write each key of that file once. The destroy also stops
    when `lo` cannot list or search a directory that it must read:
    `clusters/`, the
    directory of a domain, or a directory on the way to a

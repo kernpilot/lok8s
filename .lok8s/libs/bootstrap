@@ -221,14 +221,13 @@ bootstrap::dispatch() {
   # The read gives a line only for a scalar name that is not a null, under a
   # mapping metadata in the top mapping, when neither mapping has a merge key
   # or an alias key (DOMAIN_YQ_IS_MERGE: yq follows a merge key, yaml.v3 does
-  # not, and yq matches an alias key by its own name, yaml.v3 by the text
-  # that it names). An alias as metadata or as the name counts with the node
-  # that it names (DOMAIN_YQ_DEREF), as yaml.v3 reads it, except in a file
-  # with a key name twice in one mapping (DOMAIN_YQ_REPEATED): there an alias
-  # as metadata or as the name gives no name (name_hidden), because
-  # DOMAIN_YQ_DEREF cannot find an anchor in an earlier entry of a repeated
-  # name. So a list, a mapping or a null as
-  # the name gives no name, the same as in the Go twin (specMetadataName). No
+  # not, and an alias key counts whatever it names). An alias as metadata or
+  # as the name counts with the node that it names (DOMAIN_YQ_DEREF), as
+  # yaml.v3 reads it, except in a file with a key name twice in one mapping
+  # (DOMAIN_YQ_REPEATED): there an alias as metadata or as the name gives no
+  # name (name_hidden), because DOMAIN_YQ_DEREF cannot find an anchor in an
+  # earlier entry of a repeated name. So a list, a mapping or a null as the
+  # name gives no name, the same as in the Go twin (specMetadataName). No
   # name, an empty name and the name null stop the run: the kubeconfig would
   # be .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs
   # with no name.

@@ -29,8 +29,7 @@ package domain
 // quoted or not. A key with the explicit tag !!merge (`!!merge base: *b`)
 // is a merge key for yq too, so it counts. An alias on the path counts with
 // the mapping that it names. An alias as a key counts whatever it names
-// (IsMergeKey): yq matches it by its own name, yaml.v3 by the text that it
-// names.
+// (IsMergeKey has the reason).
 //
 // A key name twice in one mapping reads as yq reads it: the last entry
 // counts (yqsem.MapGet). An alias on the path, in a file with a key name
@@ -98,11 +97,10 @@ func UnreadableDir(err error, fallback string) string {
 
 // IsMergeKey: a key whose text is "<<" (a merge key, or the quoted text), a
 // key whose tag is !!merge, or an alias key (bash: DOMAIN_YQ_IS_MERGE). An
-// alias key counts whatever it names (fail closed). yq matches an alias key
-// by its own name (*m is the key m), and yaml.v3 by the text that it names,
-// so the key that yq and the provider read can differ from the key that lo
-// reads. yq also skips an earlier key of that name and its value in `...`
-// and in a path read, so the bash rule cannot find an anchor on that value.
+// alias key counts whatever it names (fail closed). yq and yqsem (MapValue)
+// match an alias key by its own name (*m is the key m), but yq skips an
+// earlier key of that name and its value in `...` and in a path read, so
+// the bash rule cannot find an anchor on that value.
 // Four reads use the rule: this scan (mergeOnPath), the recover guard's own
 // read of the provider config (configClusterName), the kind read (specKind)
 // and the name read of lo bootstrap (bootstrap.specMetadataName).

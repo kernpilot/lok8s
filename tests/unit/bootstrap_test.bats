@@ -2621,8 +2621,8 @@ YAML
 
 # A merge key in the top mapping or in metadata gives no name too (yq
 # follows a merge key, yaml.v3 does not), also next to a name. So does an
-# alias key there, whatever it names (DOMAIN_YQ_IS_MERGE: yq matches it by
-# its own name, yaml.v3 by the text that it names). The line names that key,
+# alias key there, whatever it names (DOMAIN_YQ_IS_MERGE has the reason).
+# The line names that key,
 # not a missing name, and names the top when both mappings have one. A spec
 # with no such key gets the line of a missing name ("refuses a spec with no
 # metadata.name" above). The read of the kind is stubbed to fail:
