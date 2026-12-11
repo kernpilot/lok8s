@@ -1928,6 +1928,25 @@ _node_bearer_stub() {
 
 # ── status ───────────────────────────────────────────────
 
+# node::status starts with the two trace lines of utils/keysonly.sh: under
+# a caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again (assert_no_trace_leak), the preflight and the
+# read of the node list show no bearer.
+@test "trace: status under a caller's trace or trap shows no token" {
+  _stub_all
+  STUB_NODES_BODY='{"ok":true,"data":{"nodes":[{"name":"box-1","pool":"metal","status":"Ready","joinedAt":"2026-08-30T10:00:00Z"}],"usage":{"nodes":1,"maxStaticNodes":20},"discoveryReady":true}}'
+  local canary="node_status_canary_6d13"
+  export KUBEHZ_TOKEN="khzt_${canary}"
+  _node_bearer_stub
+  _status_run() { echo run >> "${BEARERS}"; node::status; echo end >> "${BEARERS}"; }
+  assert_no_trace_leak "${canary}" _status_run
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  grep -qF -- "box-1" "${BATS_TEST_TMPDIR}"/trace.*/stdout.ret || fail "the ret run did not read the node list"
+  # The bearer was in flight in each run: the registry read and the node
+  # list.
+  assert_equal "$(trace_run_counts "${BEARERS}" '^bearer$')" "2 2 2 2 2 0"
+}
+
 @test "status: renders the slot count and one row per node" {
   _stub_all
   STUB_NODES_BODY='{"ok":true,"data":{"nodes":[{"name":"box-1","pool":"metal","status":"Ready","joinedAt":"2026-08-30T10:00:00Z"},{"name":"box-2","pool":"metal","status":"Joining","joinedAt":null}],"usage":{"nodes":2,"maxStaticNodes":20},"discoveryReady":true}}'

@@ -512,8 +512,9 @@ EOF
 # The agent commands start with the two trace lines of utils/keysonly.sh:
 # under a caller's trace, and under a caller's functrace or errtrace with a
 # trap that turns tracing on again (assert_no_trace_leak), a command shows
-# no bearer. space list stands for all ten: each starts with the same two
-# lines.
+# no bearer. space list stands for all ten: the test "each kubehz entry
+# that sends a credential starts with the two trace guard lines"
+# (secrets_keys_only_test.bats) pins the two lines in each of them.
 @test "trace: space list under a caller's trace or trap shows no token" {
   route GET /api/spaces 200 '{"ok":true,"data":[]}'
   local canary="agent_trace_canary_9f02"

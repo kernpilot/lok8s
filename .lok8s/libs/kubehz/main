@@ -1852,6 +1852,8 @@ kubehz::claim() {
 # moment ago) is tried again after 0.25, 0.5 and 1 s; an attempt that ran
 # out of time (curl exit 28) is not. Only the last failure is printed.
 kubehz::token() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the agent key and the access token
   local token_url="" scope="" secret_file="" format="exec-credential" no_cache=0
   local -a args=(
     'token-url|'    'The platform token endpoint (https), or set KUBEHZ_AGENT_TOKEN_URL'

@@ -105,6 +105,38 @@ calls() { [[ -f "${CURL_CALLS}" ]] && wc -l < "${CURL_CALLS}" | tr -d ' ' || ech
   assert_output --partial 'scope=scope'
 }
 
+# kubehz::token starts with the two trace lines of utils/keysonly.sh: under
+# a caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again (assert_no_trace_leak), the request shows no
+# client secret, and only stdout holds the access token. The sixth run is
+# a refused request under errexit and errtrace.
+@test "trace: token under a caller's trace or trap shows no client secret and no access token" {
+  local canary="token_secret_canary_5a90" access="token_access_canary_e217" i
+  export KUBEHZ_AGENT_CLIENT_SECRET="${canary}" STUB_SEQ="${BATS_TEST_TMPDIR}/seq"
+  # Calls 1 to 5 (the five runs) get a token, call 6 (the sixth run) a
+  # refusal. The replies come from a file: a traced line of the test holds
+  # no token.
+  for i in 1 2 3 4 5; do
+    printf '200 {"access_token":"%s","token_type":"Bearer","expires_in":43199}\n' "${access}"
+  done > "${STUB_SEQ}"
+  printf '400 {"error":"invalid_scope"}\n' >> "${STUB_SEQ}"
+  _token_run() {
+    echo run >> "${CURL_STDIN}"
+    kubehz::token --token-url "${URL}" --scope scope --no-cache
+    echo end >> "${CURL_STDIN}"
+  }
+  local -a trace_fail=(kubehz::token --token-url "${URL}" --scope scope --no-cache)
+  assert_no_trace_leak "${canary}" _token_run
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the client secret"
+  grep -qF -- "${access}" "${BATS_TEST_TMPDIR}"/trace.*/stdout.ret || fail "the ret run printed no access token"
+  ! grep -qF -- "${access}" "${BATS_TEST_TMPDIR}"/trace.*/stderr.* "${BATS_TEST_TMPDIR}"/trace.*/trace.fd ||
+    fail "a trace or a stderr holds the access token"
+  # The client secret was in flight in each run, also in the refused one.
+  assert_equal "$(trace_run_counts "${CURL_STDIN}" "^user = \"cid:${canary}\"\$")" "1 1 1 1 1 1"
+  grep -qF -- "invalid_scope" "${BATS_TEST_TMPDIR}"/trace.*/stderr.errfail ||
+    fail "the endpoint did not refuse the request in the errexit run"
+}
+
 @test "token: the cache file has the Go twin's name, shape and mode, and is reused" {
   run kubehz::token --token-url "${URL}" --scope scope
   assert_success
