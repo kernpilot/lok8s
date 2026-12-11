@@ -134,7 +134,11 @@ var kindTextRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 //     than !!str or !!null (a bool, a number, a custom tag, the tag !); or
 //     a text that is not a bare name (kindTextRe).
 //
-// An alias as the kind counts with the node that it names. These shapes are
+// An alias as the kind counts with the node that it names. In a file with a
+// key name twice in one mapping (yqsem.HasRepeatedKey), an alias as the kind
+// is ErrMalformedDriver: the bash twin finds the anchor with yq's `...`
+// (DOMAIN_YQ_DEREF), which skips an earlier entry of a repeated name, so it
+// can read another node than yaml.v3. These shapes are
 // malformed because yq and yaml.v3 can read them as two different kinds, or
 // read a kind that is not text as text: yq's path .kind matches an alias key
 // by its own name, follows a merge key and gives the last of two kind keys,
@@ -180,6 +184,9 @@ func specKind(specPath string) (string, error) {
 	case keys == 0:
 		return "", nil
 	case keys > 1:
+		return "", ErrMalformedDriver
+	}
+	if value.Kind == yaml.AliasNode && yqsem.HasRepeatedKey(docs[0]) {
 		return "", ErrMalformedDriver
 	}
 	v := yqsem.Deref(value)

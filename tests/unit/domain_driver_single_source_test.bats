@@ -374,6 +374,13 @@ _driver_cases() {
   _driver_cases none 'base: &d ~\nkind: *d\n'
   # Pin rows: refused before this rule too (as the text *d).
   _driver_cases malformed 'base: &d [lo]\nkind: *d\n' 'base: &d false\nkind: *d\n' 'base: &d !x lo\nkind: *d\n'
+  # In a file with a key name twice in one mapping, an alias as the kind is
+  # rc 2: DOMAIN_YQ_DEREF finds the anchor with `...`, which skips an earlier
+  # entry of a repeated name. In the first file it read Lo, and the Go twin
+  # reads KubeOne (the anchor in the earlier entry of o.m).
+  _driver_cases malformed 'a: &k Lo\no: {m: &k KubeOne, m: 1}\nkind: *k\n' 'a: &k Lo\nkind: *k\nx: {k: 1, k: 2}\n'
+  # Pin row: a key twice and no alias.
+  _driver_cases lo 'x: {k: 1, k: 2}\nkind: Lo\n'
 }
 
 # A null or empty kind is no kind. The empty kind before a key with the tag

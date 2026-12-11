@@ -424,6 +424,19 @@ for side in bash go; do
     "/clusters/kdname.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap."
   kver_pin "${side}: kdname.dev runs no rule of the driver" "${WORK}/${side}.err" "spec.kubernetes.version 'kindest" absent
 done
+# kdalias.dev: an alias as the kind in a file with a key name twice in one
+# mapping is a malformed kind in both. The bash reader finds the anchor with
+# yq's `...`, which skips the earlier entry of o.m: it read Lo, and the Go
+# reader KubeOne.
+mkdir -p "${CL}/kdalias.dev"
+printf 'a: &k Lo\no: {m: &k KubeOne, m: 1}\nkind: *k\napiVersion: lok8s.dev/v1\nmetadata:\n  name: kdalias\nspec:\n  kubernetes:\n    version: kindest/node:v1.31.4\n  bootstrap: []\n' \
+  > "${CL}/kdalias.dev/cluster.lok8s.yaml"
+check - lint --domain kdalias.dev
+for side in bash go; do
+  kver_pin "${side}: kdalias.dev reports the kind" "${WORK}/${side}.err" \
+    "/clusters/kdalias.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap."
+  kver_pin "${side}: kdalias.dev runs no rule of the driver" "${WORK}/${side}.err" "spec.kubernetes.version 'kindest" absent
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

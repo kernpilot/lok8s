@@ -59,8 +59,10 @@ shapes in different ways, so lo refuses them and never reads them as `Lo`:
   the tag `!!merge`
 - an alias as a key at the top of the file (`*name : value`), whatever it
   names
+- an alias as the value in a file that has a key twice in one mapping (for
+  example `a: 1` and `a: 2` in one map)
 
-An alias as the value counts with the value that it names.
+Otherwise, an alias as the value counts with the value that it names.
 
 ### Common fields (all cluster kinds)
 
