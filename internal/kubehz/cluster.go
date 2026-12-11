@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -133,7 +134,7 @@ func (c *Context) statusReport(ctx context.Context, cfg *Config, domain, cy stri
 		return nil
 	}
 	if !is2xx(res.Status) {
-		c.echo("Status:  unknown (HTTP %d — set KUBEHZ_TOKEN to a clusters:write token of the owning tenant)", res.Status)
+		c.echo("Status:  unknown (HTTP %d: set KUBEHZ_TOKEN to a token of the owning tenant with the read scope)", res.Status)
 		return nil
 	}
 
@@ -529,10 +530,24 @@ func (c *Context) Claim(ctx context.Context, nonce string) error {
 	return nil
 }
 
+// reEnrollScopeText is the help of re-enroll under a 403 of the lookup or
+// of the rotation. The bash twin is kubehz::_re_enroll_scope_help.
+const reEnrollScopeText = "  re-enroll needs an API token of the owning tenant in KUBEHZ_TOKEN: the read scope for the lookup and the clusters:write scope for the rotation. An agent key cannot rotate the agent token."
+
+// reEnrollScopeHelp prints reEnrollScopeText after a 403.
+func (c *Context) reEnrollScopeHelp(status int) {
+	if status == http.StatusForbidden {
+		c.echoErr(reEnrollScopeText)
+	}
+}
+
 // ReEnroll is `lo kubehz re-enroll`: re-enroll a REGENERATED in-cluster
 // agent token with the platform (POST /api/clusters/{id}/agent-token with
-// the USER's bearer). The token plaintext never leaves this machine and is
-// never printed; only its sha256 is sent, HTTPS-only.
+// the USER's bearer). The bearer is an API token of the tenant that owns the
+// cluster: the cluster lookup needs the read scope and the POST needs the
+// clusters:write scope. The platform refuses an agent key on this route. The
+// token plaintext never leaves this machine and is never printed; only its
+// sha256 is sent, HTTPS-only.
 func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 	cy, err := c.requireDomainSpec(domain)
 	if err != nil {
@@ -565,7 +580,7 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 	}
 	token := c.getenv("KUBEHZ_TOKEN")
 	if token == "" {
-		c.errorf("KUBEHZ_TOKEN is required to re-enroll (a clusters:write API token from the dashboard's Access -> API Tokens)")
+		c.errorf("KUBEHZ_TOKEN is required to re-enroll (an API token with the read scope and the clusters:write scope, from the dashboard's Access -> API Tokens)")
 		return ErrHandled
 	}
 
@@ -583,8 +598,15 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 	tokenHash := hex.EncodeToString(sum[:])
 
 	clusterID, err := c.resolveOldest(ctx, domain, apiURL)
+	if refused, ok := errors.AsType[*apiError](err); ok {
+		// The api refused the list, for example a token without the read
+		// scope: its status, its code and its message, not "no cluster".
+		c.errorf("kubehz: the cluster lookup for %s was refused (HTTP %d%s)%s", domain, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", refused.Message))
+		c.reEnrollScopeHelp(refused.Status)
+		return ErrHandled
+	}
 	if err != nil {
-		c.errorf("kubehz: no cluster found for %s — is it registered + claimed, and does KUBEHZ_TOKEN belong to the owning tenant?", domain)
+		c.errorf("kubehz: no cluster found for %s. Is it registered and claimed, and does KUBEHZ_TOKEN belong to the owning tenant?", domain)
 		return ErrHandled
 	}
 
@@ -595,10 +617,12 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 		return ErrHandled
 	}
 	if res.Status != 200 {
-		v, _ := parseJSON(res.Body)
-		code := jstrOr(v, "", "data", "code")
-		msg := jstrOr(v, "", "data", "message")
-		c.errorf("kubehz: re-enroll refused (HTTP %d%s)%s", res.Status, optSuffix(" ", code), optSuffix(": ", msg))
+		// The code only in the shape of a problem code, the message on
+		// one line, scrubbed and clipped: both come from the server
+		// (newAPIError).
+		refused := newAPIError(res)
+		c.errorf("kubehz: re-enroll refused (HTTP %d%s)%s", refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", refused.Message))
+		c.reEnrollScopeHelp(refused.Status)
 		return ErrHandled
 	}
 	v, _ := parseJSON(res.Body)

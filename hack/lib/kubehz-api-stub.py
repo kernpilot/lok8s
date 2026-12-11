@@ -25,6 +25,10 @@ One server for the two sections of the harness that need an api:
   429 with a Retry-After of zero seconds (so the retries do not wait; "00"
   checks that a leading zero reads as decimal), a 503 without Retry-After,
   one with the date form, and one whose code is an escape sequence.
+- The re-enroll cases: GET /api/clusters answers by the domain of the
+  query (REENROLL_LISTS), with a refusal or with one cluster, and POST
+  /api/clusters/<id>/agent-token refuses the rotation of those two
+  clusters. These routes need the minted bearer.
 
 Every request is appended to a log as one JSON line: the method, the path,
 the credential (none, the minted bearer, another bearer, or another scheme;
@@ -317,6 +321,36 @@ MINTS = {
                           "Nothing was minted. Retry after the Retry-After interval.", None),
 }
 
+# GET /api/clusters?domain=<domain>, for the re-enroll cases of the harness:
+# a refused lookup (a token without the read scope, server strings, the code
+# and the message outside .data, a .data string and a message object, a line
+# break in the code, two JSON values, text after the JSON value), and one
+# cluster for each of the two domains whose
+# rotation the stub refuses (POST /api/clusters/<id>/agent-token in ROUTES).
+FORGED = "Te\u001b]0;x\u0007a\r\n[info] kubehz: agent token re-enrolled " + "x" * 300
+
+
+def one_cluster(cluster_id, domain):
+    return 200, ok([{"id": cluster_id, "domain": domain, "createdAt": "2026-10-04T12:00:00.000Z"}],
+                   {"pagination": {"page": 1, "perPage": 500, "total": 1, "pages": 1}})
+
+
+REENROLL_LISTS = {
+    "reenroll-read.dev": refusal(403, "TOKEN_SCOPE_MISSING", "This endpoint requires the 'read' scope",
+                                 "The presented API token lacks the 'read' scope. Mint a token carrying it (POST /api/tokens)."),
+    "reenroll-hostile.dev": refusal(418, "not a code", FORGED),
+    "reenroll-bare.dev": (401, {"statusCode": 401, "code": "UNAUTHORIZED", "message": "Invalid or expired API token"}),
+    "reenroll-odd.dev": (400, {"statusCode": 400, "data": "oops", "code": "BAD_REQUEST", "message": {"a": 1}}),
+    "reenroll-nlcode.dev": (400, {"statusCode": 400, "data": {"code": "BAD_REQUEST\n", "message": "slug:\ninvalid"}}),
+    # Two JSON values, and text after one: lo reads the first value only.
+    "reenroll-twovalue.dev": (409, RawJSON('{"message":"a"}{"message":"[info] kubehz: agent token re-enrolled"}')),
+    "reenroll-twocode.dev": (409, RawJSON('{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}')),
+    "reenroll-trailing.dev": (409, RawJSON('{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text')),
+    "reenroll-rotate.dev": one_cluster("cl-0e0e0001", "reenroll-rotate.dev"),
+    "reenroll-long.dev": one_cluster("cl-0e0e0002", "reenroll-long.dev"),
+}
+
+
 ROUTES = {
     **{("DELETE", REMOVE_PREFIX + name): answer for name, answer in REMOVES.items()},
     ("GET", "/api/spaces"): (200, ok([SPACE, ODD_SPACE], {"pagination": {"page": 1, "perPage": 500, "total": 2, "pages": 1}})),
@@ -347,6 +381,9 @@ ROUTES = {
     ("GET", "/api/clusters/cl-1a2b3c4d/kubeconfig/agent"): (200, KUBECONFIG),
     ("GET", "/api/clusters/cl-pending1/kubeconfig/agent"): refusal(409, "KUBECONFIG_NOT_READY", "Kubeconfig is not ready yet — the control plane is still provisioning",
                                                                    "Poll GET /clusters/cl-pending1 until phase is \"Running\", then retry."),
+    ("POST", "/api/clusters/cl-0e0e0001/agent-token"): refusal(403, "TOKEN_NOT_ALLOWED", "Agent keys cannot rotate the agent token",
+                                                               "Use an API token with the clusters:write scope."),
+    ("POST", "/api/clusters/cl-0e0e0002/agent-token"): (409, {"statusCode": 409, "code": "AGENT_TOKEN_CONFLICT", "message": FORGED}),
 }
 
 # POST /api/spaces answers by the slug it was sent.
@@ -459,6 +496,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(201, ok({"token": ticket, "expiresAt": "2026-10-04T13:00:00.000Z"}))
         if self.command == "POST" and path == "/api/spaces" and isinstance(body, dict):
             return self.answer(*CREATES.get(body.get("slug"), refusal(400, "BAD_REQUEST", "slug: invalid")))
+        if self.command == "GET" and path == "/api/clusters":
+            domain = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("domain", [""])[0]
+            if domain in REENROLL_LISTS:
+                return self.answer(*REENROLL_LISTS[domain])
         return self.answer(*ROUTES.get((self.command, path), refusal(404, "NOT_FOUND", "Not found")))
 
     do_GET = do_POST = do_PATCH = do_DELETE = route

@@ -127,7 +127,7 @@ func TestStatusNon2xxIsUnknown(t *testing.T) {
 	registeredSpec(h)
 	h.handle("GET /api/clusters", 401, `{"ok":false}`)
 	mustOK(t, h.ctx.Status(t.Context(), "test.kubehz.dev"), h.output())
-	mustContain(t, h.output(), "unknown (HTTP 401")
+	mustContain(t, h.output(), "unknown (HTTP 401: set KUBEHZ_TOKEN to a token of the owning tenant with the read scope)")
 }
 
 func TestStatusStaleBeatAndNoBeat(t *testing.T) {
@@ -357,6 +357,104 @@ func TestReEnrollConflict(t *testing.T) {
 	h.handle("POST /api/clusters/cl-123/agent-token", 409, `{"statusCode":409,"data":{"code":"AGENT_TOKEN_CONFLICT","message":"That agent token is already registered"}}`)
 	mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
 	mustContain(t, h.output(), "re-enroll refused (HTTP 409 AGENT_TOKEN_CONFLICT): That agent token is already registered")
+	mustNotContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
+}
+
+// A 403 of the rotation names both scopes. The code and the message of a
+// refusal come from the server: a code of another shape is dropped, and the
+// message loses its unshown characters.
+func TestReEnrollRefusedRotation(t *testing.T) {
+	t.Run("scope missing", func(t *testing.T) {
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("POST /api/clusters/cl-123/agent-token", 403, `{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the clusters:write scope"}}`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "re-enroll refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the clusters:write scope")
+		mustContain(t, h.output(), "An agent key cannot rotate the agent token.")
+		mustContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
+	})
+	t.Run("server strings", func(t *testing.T) {
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("POST /api/clusters/cl-123/agent-token", 409, `{"statusCode":409,"data":{"code":"not a code","message":"\u001b[2Jcleared"}}`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "re-enroll refused (HTTP 409): [2Jcleared")
+		mustNotContain(t, h.output(), "not a code")
+		mustNotContain(t, h.output(), "\x1b")
+	})
+}
+
+// Each refusal of re-enroll is one [error] line on stderr, and the help of a
+// 403 is the next stderr line; stdout stays empty. The code and the message
+// come from the server: a code of another shape is dropped, a message that
+// is not a string is left out, and the message prints on one line, with no
+// unshown characters, clipped at 256 runes. Only the first JSON value of the
+// body counts. So a message cannot print a
+// line such as "[info] kubehz: agent token re-enrolled" of its own. The
+// bats twin is the re-enroll refusals of tests/unit/kubehz_claim_test.bats.
+func TestReEnrollRefusalLines(t *testing.T) {
+	pad := strings.Repeat("x", 300)
+	forged := `Te\u001b]0;x\u0007a\r\n[info] kubehz: agent token re-enrolled `
+	shown := "Te]0;xa  [info] kubehz: agent token re-enrolled "
+	clipped := shown + pad[:256-len(shown)] + "\u2026"
+	lookup := "[error] kubehz: the cluster lookup for test.kubehz.dev was refused "
+	rotation := "[error] kubehz: re-enroll refused "
+	const list, post = "GET /api/clusters", "POST /api/clusters/cl-123/agent-token"
+	for _, tc := range []struct {
+		name, route string
+		status      int
+		body, want  string
+	}{
+		{"lookup without the read scope", list, 403,
+			`{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the read scope"}}`,
+			lookup + "(HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the read scope\n" + reEnrollScopeText + "\n"},
+		{"lookup with server strings", list, 418,
+			`{"statusCode":418,"data":{"code":"not a code","message":"` + forged + pad + `"}}`,
+			lookup + "(HTTP 418): " + clipped + "\n"},
+		{"lookup with the code and the message outside data", list, 401,
+			`{"statusCode":401,"code":"UNAUTHORIZED","message":"Invalid or expired API token"}`,
+			lookup + "(HTTP 401 UNAUTHORIZED): Invalid or expired API token\n"},
+		{"lookup with a data string and a message object", list, 400,
+			`{"statusCode":400,"data":"oops","code":"BAD_REQUEST","message":{"a":1}}`,
+			lookup + "(HTTP 400 BAD_REQUEST)\n"},
+		{"lookup with a line break in the code", list, 400,
+			`{"statusCode":400,"data":{"code":"BAD_REQUEST\n","message":"slug:\ninvalid"}}`,
+			lookup + "(HTTP 400): slug: invalid\n"},
+		{"lookup with two JSON values", list, 409,
+			`{"message":"a"}{"message":"[info] kubehz: agent token re-enrolled"}`,
+			lookup + "(HTTP 409): a\n"},
+		{"lookup with two JSON values with a code", list, 409,
+			`{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}`,
+			lookup + "(HTTP 409 FIRST): a\n"},
+		{"lookup with text after the JSON value", list, 409,
+			`{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text`,
+			lookup + "(HTTP 409 CONFLICT): taken\n"},
+		{"rotation by an agent key", post, 403,
+			`{"statusCode":403,"data":{"code":"TOKEN_NOT_ALLOWED","message":"Agent keys cannot rotate the agent token"}}`,
+			rotation + "(HTTP 403 TOKEN_NOT_ALLOWED): Agent keys cannot rotate the agent token\n" + reEnrollScopeText + "\n"},
+		{"rotation with server strings outside data", post, 409,
+			`{"statusCode":409,"code":"AGENT_TOKEN_CONFLICT","message":"` + forged + pad + `"}`,
+			rotation + "(HTTP 409 AGENT_TOKEN_CONFLICT): " + clipped + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			reEnrollSpec(h, h.apiURL())
+			kubectlStub(h, false, false)
+			h.handle(tc.route, tc.status, tc.body)
+			mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+			if got := h.out.String(); got != "" {
+				t.Errorf("stdout = %q, want none", got)
+			}
+			if got := h.errOut.String(); got != tc.want {
+				t.Errorf("stderr = %q, want %q", got, tc.want)
+			}
+			if tc.route == list && h.anyReq("POST", "/agent-token") {
+				t.Errorf("a refused lookup sent the rotation: %+v", h.reqs())
+			}
+		})
+	}
 }
 
 func TestReEnrollPreconditions(t *testing.T) {
@@ -366,6 +464,7 @@ func TestReEnrollPreconditions(t *testing.T) {
 		delete(h.env, "KUBEHZ_TOKEN")
 		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
 		mustContain(t, h.output(), "KUBEHZ_TOKEN is required")
+		mustContain(t, h.output(), "an API token with the read scope and the clusters:write scope")
 	})
 	t.Run("missing secret", func(t *testing.T) {
 		h := newHarness(t)
@@ -390,6 +489,37 @@ func TestReEnrollPreconditions(t *testing.T) {
 		h.handle("GET /api/clusters", 200, `{"data":[]}`)
 		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
 		mustContain(t, h.output(), "no cluster found for test.kubehz.dev")
+		mustNotContain(t, h.output(), "was refused")
+	})
+	t.Run("token without the read scope", func(t *testing.T) {
+		// The lookup of the cluster id reads the registry, so a token with
+		// clusters:write alone stops there, before the POST, with the code
+		// and the message of the api.
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("GET /api/clusters", 403, `{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the read scope"}}`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "the cluster lookup for test.kubehz.dev was refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the read scope")
+		mustContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
+		mustNotContain(t, h.output(), "no cluster found")
+		if h.anyReq("POST", "/agent-token") {
+			t.Fatalf("requests: %+v", h.reqs())
+		}
+	})
+	t.Run("lookup refused with no problem body", func(t *testing.T) {
+		// A 500 with no JSON: the status alone, and no scope help.
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("GET /api/clusters", 500, `upstream failed`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "the cluster lookup for test.kubehz.dev was refused (HTTP 500)\n")
+		mustNotContain(t, h.output(), "upstream failed")
+		mustNotContain(t, h.output(), "the read scope for the lookup and the clusters:write scope for the rotation")
+		if h.anyReq("POST", "/agent-token") {
+			t.Fatalf("requests: %+v", h.reqs())
+		}
 	})
 	t.Run("shared and none", func(t *testing.T) {
 		h := newHarness(t)

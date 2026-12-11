@@ -122,11 +122,14 @@ _stub_curl() {
     # GET /api/clusters (registry list) — two rows so the client-side domain
     # filter is what picks the right one (never .data[0]). STUB_LIST_BODY
     # replaces the list.
+    # The lookup of re-enroll asks for the status (-w): STUB_LIST_CODE.
     if [[ -n "${STUB_LIST_BODY:-}" ]]; then
       printf '%s' "${STUB_LIST_BODY}"
-      return 0
+    else
+      printf '%s' '{"data":[{"id":"cl-999","domain":"other.kubehz.dev"},{"id":"cl-123","domain":"test.kubehz.dev"}]}'
     fi
-    printf '%s' '{"data":[{"id":"cl-999","domain":"other.kubehz.dev"},{"id":"cl-123","domain":"test.kubehz.dev"}]}'
+    [[ " $* " != *'%{http_code}'* ]] || printf '\n%s' "${STUB_LIST_CODE:-200}"
+    return 0
   }
   export -f curl
 }
@@ -284,6 +287,7 @@ _stub_curl() {
   export STUB_AT_CODE="409"
   export STUB_AT_BODY='{"statusCode":409,"data":{"code":"AGENT_TOKEN_CONFLICT","message":"That agent token is already registered"}}'
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
   export KUBEHZ_TOKEN="khzt_bats"
@@ -306,6 +310,7 @@ _stub_curl() {
   run kubehz::re-enroll
   assert_failure
   assert_output --partial "KUBEHZ_TOKEN is required"
+  assert_output --partial "an API token with the read scope and the clusters:write scope"
 }
 
 @test "re-enroll: a missing in-cluster Secret errors with agent guidance" {
@@ -400,7 +405,7 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
 @test "re-enroll: an unresolvable cluster id fails with registry guidance" {
   _stub_config
   _stub_kubectl
-  curl() { printf '%s' '{"data":[]}'; }
+  curl() { printf '%s' '{"data":[]}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
   export -f curl
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
 
@@ -410,4 +415,236 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
   run kubehz::re-enroll
   assert_failure
   assert_output --partial "no cluster found for test.kubehz.dev"
+  refute_output --partial "was refused"
+}
+
+# The lookup of re-enroll reads the registry, so a token with clusters:write
+# alone stops there, before the POST, with the code and the message of the
+# api and the help that names both scopes.
+@test "re-enroll: a refused lookup prints the code and the message of the api" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="403"
+  export STUB_LIST_BODY='{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the read scope"}}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr kubehz::re-enroll
+  assert_failure
+  # The refusal and the help on stderr, nothing on stdout.
+  [[ -z "${output}" ]]
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the read scope
+  re-enroll needs an API token of the owning tenant in KUBEHZ_TOKEN: the read scope for the lookup and the clusters:write scope for the rotation. An agent key cannot rotate the agent token." ]]
+  [ ! -e "${CURL_BODY_OUT}" ]
+}
+
+@test "re-enroll: a lookup refused with no problem body prints the status alone" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="500"
+  export STUB_LIST_BODY='upstream failed'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  run kubehz::re-enroll
+  assert_failure
+  assert_output --partial "the cluster lookup for test.kubehz.dev was refused (HTTP 500)"
+  refute_output --partial "upstream failed"
+  refute_output --partial "the read scope for the lookup and the clusters:write scope for the rotation"
+  # The lookup stops re-enroll: no rotation.
+  [ ! -e "${CURL_BODY_OUT}" ]
+}
+
+@test "re-enroll: a 403 of the rotation names both scopes" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_AT_CODE="403"
+  export STUB_AT_BODY='{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the clusters:write scope"}}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr kubehz::re-enroll
+  assert_failure
+  # The refusal and the help on stderr, nothing on stdout.
+  [[ -z "${output}" ]]
+  [[ "${stderr}" == "[error] kubehz: re-enroll refused (HTTP 403 TOKEN_SCOPE_MISSING): This API token does not have the clusters:write scope
+  re-enroll needs an API token of the owning tenant in KUBEHZ_TOKEN: the read scope for the lookup and the clusters:write scope for the rotation. An agent key cannot rotate the agent token." ]]
+}
+
+@test "re-enroll: the code and the message of a refusal are server strings" {
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_AT_CODE="409"
+  export STUB_AT_BODY='{"statusCode":409,"data":{"code":"not a code","message":"\u001b[2Jcleared"}}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+
+  run kubehz::re-enroll
+  assert_failure
+  assert_output --partial "re-enroll refused (HTTP 409): [2Jcleared"
+  refute_output --partial "not a code"
+  refute_output --partial $'\e'
+  refute_output --partial "the read scope for the lookup and the clusters:write scope for the rotation"
+}
+
+# The refusals of re-enroll as the Go twin prints them
+# (TestReEnrollRefusalLines): one [error] line on stderr, the help of a 403
+# on the next stderr line, nothing on stdout. The message prints on one
+# line, with no unshown characters, clipped at 256 characters, so it cannot
+# print a line such as "[info] kubehz: agent token re-enrolled" of its own.
+_re_enroll_run() {
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev"
+  export KUBEHZ_TOKEN="khzt_bats"
+  run --separate-stderr kubehz::re-enroll
+}
+
+# The JSON of a forged line: an OSC title, a BEL, CR and LF, then a line
+# of lo, and 300 x after it.
+_forged_message() {
+  printf '%s' 'Te\u001b]0;x\u0007a\r\n[info] kubehz: agent token re-enrolled '
+  printf 'x%.0s' {1..300}
+}
+
+# What lo prints of it: the CR and the LF are spaces, the OSC introducer
+# and the BEL are gone, and the clip keeps 256 characters, then one ellipsis.
+_forged_shown() {
+  local shown="Te]0;xa  [info] kubehz: agent token re-enrolled " pad
+  pad=$(printf 'x%.0s' {1..300})
+  printf '%s%s' "${shown}" "${pad:0:$(( 256 - ${#shown} ))}"
+  printf '\xe2\x80\xa6'
+}
+
+@test "re-enroll: a refused lookup prints server strings on one line, scrubbed and clipped" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="418"
+  STUB_LIST_BODY='{"statusCode":418,"data":{"code":"not a code","message":"'"$(_forged_message)"'"}}'
+  export STUB_LIST_BODY
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  _re_enroll_run
+  assert_failure
+  [[ -z "${output}" ]]
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 418): $(_forged_shown)" ]]
+  [ ! -e "${CURL_BODY_OUT}" ]
+}
+
+@test "re-enroll: a refused lookup reads the code and the message outside .data" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="401"
+  export STUB_LIST_BODY='{"statusCode":401,"code":"UNAUTHORIZED","message":"Invalid or expired API token"}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  _re_enroll_run
+  assert_failure
+  [[ -z "${output}" ]]
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 401 UNAUTHORIZED): Invalid or expired API token" ]]
+}
+
+@test "re-enroll: a refused lookup takes only a string message and a code without a line break" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="400"
+  export STUB_LIST_BODY='{"statusCode":400,"data":"oops","code":"BAD_REQUEST","message":{"a":1}}'
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  _re_enroll_run
+  assert_failure
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 400 BAD_REQUEST)" ]]
+
+  export STUB_LIST_BODY='{"statusCode":400,"data":{"code":"BAD_REQUEST\n","message":"slug:\ninvalid"}}'
+  _re_enroll_run
+  assert_failure
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 400): slug: invalid" ]]
+}
+
+@test "re-enroll: a refused lookup reads only the first JSON value of the answer" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_LIST_CODE="409"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  # A second value cannot print a line of its own, or put its code first.
+  export STUB_LIST_BODY='{"message":"a"}{"message":"[info] kubehz: agent token re-enrolled"}'
+  _re_enroll_run
+  assert_failure
+  [[ -z "${output}" ]]
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 409): a" ]]
+
+  export STUB_LIST_BODY='{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}'
+  _re_enroll_run
+  assert_failure
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 409 FIRST): a" ]]
+
+  # Text after the first value is not read, as in Go.
+  export STUB_LIST_BODY='{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text'
+  _re_enroll_run
+  assert_failure
+  [[ "${stderr}" == "[error] kubehz: the cluster lookup for test.kubehz.dev was refused (HTTP 409 CONFLICT): taken" ]]
+  [ ! -e "${CURL_BODY_OUT}" ]
+}
+
+@test "problem_code: a code with a letter outside A to Z is no code, also in a UTF-8 locale" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local loc e=$'\xc3\x89'
+  loc=$(locale -a 2>/dev/null | grep -i -m1 -E '^en_US\.utf-?8$') || skip "no en_US UTF-8 locale"
+  # The control: in that locale, a bash pattern [A-Z] matches the letter.
+  # Without the match, the test cannot tell the locales apart.
+  ( export LC_ALL="${loc}"; [[ "${e}" =~ ^[A-Z]$ ]] ) || skip "[A-Z] does not match an accented letter in ${loc}"
+  export LC_ALL="${loc}"
+  run kubehz::problem_code <<< '{"code":"\u00c9RROR"}'
+  assert_success
+  [[ -z "${output}" ]]
+  run kubehz::problem_code <<< '{"code":"ERROR"}'
+  assert_success
+  assert_output "ERROR"
+}
+
+@test "re-enroll: a refused rotation prints server strings on one line, scrubbed and clipped" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  _stub_curl
+  export STUB_AT_CODE="409"
+  STUB_AT_BODY='{"statusCode":409,"code":"AGENT_TOKEN_CONFLICT","message":"'"$(_forged_message)"'"}'
+  export STUB_AT_BODY
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+
+  _re_enroll_run
+  assert_failure
+  [[ -z "${output}" ]]
+  [[ "${stderr}" == "[error] kubehz: re-enroll refused (HTTP 409 AGENT_TOKEN_CONFLICT): $(_forged_shown)" ]]
 }

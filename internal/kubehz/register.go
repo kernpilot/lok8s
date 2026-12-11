@@ -486,7 +486,7 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 			c.echoErr("  Select the cluster in the dashboard and remove it there.")
 			rc = ErrHandled
 		case err != nil:
-			c.errorf("kubehz: cannot read the cluster registry at %s — the registration for %s was not removed. Set KUBEHZ_TOKEN to a clusters:write token of the owning tenant, then retry.", apiURL, domain)
+			c.errorf("kubehz: cannot read the cluster registry at %s, so the registration for %s was not removed. Set KUBEHZ_TOKEN to a token of the owning tenant with the read scope and the clusters:write scope, then retry.", apiURL, domain)
 			rc = ErrHandled
 		default:
 			// Status + body captured: a refused delete must surface with the

@@ -732,6 +732,7 @@ func TestDeregisterLookupFailureNeverDeletes(t *testing.T) {
 	h.handle("GET /api/clusters", 500, `{}`)
 	mustErr(t, h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", ""))
 	mustContain(t, h.output(), "was not removed")
+	mustContain(t, h.output(), "Set KUBEHZ_TOKEN to a token of the owning tenant with the read scope and the clusters:write scope, then retry.")
 	if h.anyReq("DELETE", "/api/clusters") {
 		t.Fatal("DELETE must not run when the lookup failed")
 	}

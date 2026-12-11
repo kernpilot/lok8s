@@ -1347,6 +1347,85 @@ EOF
   unset SSL_CERT_FILE CURL_CA_BUNDLE KUBEHZ_TOKEN
 fi
 
+# ── re-enroll against the https stub: a refused lookup and rotation ─────────
+# The stub answers the cluster list by the domain of the query. It refuses
+# the lookup of reenroll-read.dev (a token without the read scope: the help
+# names both scopes), reenroll-hostile.dev (an OSC title, a BEL, a CR and
+# a LF before a line of lo, a code that is not a code, and a message past
+# 256 characters), reenroll-bare.dev (the code and the message outside
+# .data), reenroll-odd.dev (a .data string and a message object),
+# reenroll-nlcode.dev (a line break in the code and in the message),
+# reenroll-twovalue.dev and reenroll-twocode.dev (two JSON values: the second
+# one holds a line of lo, or another code) and reenroll-trailing.dev (text
+# after the JSON value). lo reads only the first JSON value of an answer.
+# reenroll-rotate.dev and reenroll-long.dev have one cluster each, and the
+# stub refuses their rotation: a 403 of an agent key, and a 409 with the
+# hostile message outside .data. kubectl gives both implementations the
+# same agent token, so the request logs also compare the hash of the POST.
+# reenroll_line <case> <line>: both stderr files hold the line as a whole.
+reenroll_line() {
+  if grep -qxF -- "${2}" "${WORK}/go.err" && grep -qxF -- "${2}" "${WORK}/bash.err"; then
+    echo "ok: re-enroll ${1} prints: ${2}"
+  else
+    fail "re-enroll ${1}: want the line ${2} in both, got: $(head -c 300 "${WORK}/go.err")"
+  fi
+}
+REENROLL_CASES=(read hostile bare odd nlcode twovalue twocode trailing rotate long)
+if [[ -n "${STUB_PORT}" ]]; then
+  for c in "${REENROLL_CASES[@]}"; do
+    mk "reenroll-${c}.dev" <<EOF2
+kind: KubeOne
+metadata:
+  name: reenroll-${c}
+spec:
+  kubehz:
+    access: registered
+    apiUrl: https://127.0.0.1:${STUB_PORT}
+EOF2
+  done
+  parity::stub "${PROJ}" kubectl <<'SH'
+#!/usr/bin/env bash
+# Parity stub: the agent token of re-enroll (base64 of khz_agt_parity), and
+# no other call.
+[[ "$*" == "-n kubehz-system get secret kubehz-agent -o jsonpath={.data.agent-token}" ]] || exit 1
+printf '%s' a2h6X2FndF9wYXJpdHk=
+SH
+  export SSL_CERT_FILE="${WORK}/stub.pem" CURL_CA_BUNDLE="${WORK}/stub.pem" KUBEHZ_TOKEN=parity-jwt
+  for c in "${REENROLL_CASES[@]}"; do
+    check_api - kubehz re-enroll --domain "reenroll-${c}.dev"
+    refused="[error] kubehz: the cluster lookup for reenroll-${c}.dev was refused"
+    case "${c}" in
+      read | rotate)
+        kc_reason "re-enroll ${c}, the help of a 403" \
+          "the read scope for the lookup and the clusters:write scope for the rotation" ;;
+      hostile | long)
+        # Two equal outputs could both show the server string as it came.
+        if grep -q -e $'\e' -e $'\a' -e '^\[info\]' "${WORK}/go.out" "${WORK}/go.err" "${WORK}/bash.out" "${WORK}/bash.err"; then
+          fail "re-enroll ${c}: a control character or a line of the server string"
+        elif ! grep -qF -- $'x\xe2\x80\xa6' "${WORK}/go.err"; then
+          fail "re-enroll ${c}: the message is not clipped"
+        else
+          echo "ok: re-enroll ${c} prints the server string on one line, clipped"
+        fi ;;
+      bare) reenroll_line "${c}" "${refused} (HTTP 401 UNAUTHORIZED): Invalid or expired API token" ;;
+      odd) reenroll_line "${c}" "${refused} (HTTP 400 BAD_REQUEST)" ;;
+      nlcode) reenroll_line "${c}" "${refused} (HTTP 400): slug: invalid" ;;
+      twovalue)
+        reenroll_line "${c}" "${refused} (HTTP 409): a"
+        if grep -q -e '^\[info\]' "${WORK}/go.out" "${WORK}/go.err" "${WORK}/bash.out" "${WORK}/bash.err"; then
+          fail "re-enroll ${c}: the second JSON value printed a line"
+        fi ;;
+      twocode) reenroll_line "${c}" "${refused} (HTTP 409 FIRST): a" ;;
+      trailing) reenroll_line "${c}" "${refused} (HTTP 409 CONFLICT): taken" ;;
+    esac
+  done
+  # The contract on the Go side alone: 1 on each refusal.
+  expect_rc 1 kubehz re-enroll --domain reenroll-read.dev
+  expect_rc 1 kubehz re-enroll --domain reenroll-rotate.dev
+  parity::stub_kubectl_fail "${PROJ}"
+  unset SSL_CERT_FILE CURL_CA_BUNDLE KUBEHZ_TOKEN
+fi
+
 # ── register: lo sends its stored bind secret ──────────────────────────────
 # Every register mode sends the value of .kubehz-bind as bindSecret, so a
 # re-run keeps the same cluster record. These cases need an api, so they run

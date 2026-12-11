@@ -118,15 +118,19 @@ func (c *Context) fetchStatus(ctx context.Context, method, url string, auth bear
 }
 
 // apiError is a refused call (status >= 400). It keeps what the answer
-// says about the refusal: the status, the problem code of the body and
-// the Retry-After header. The text stays "http status <n>": the code and
-// the wait come from the server, and only the callers that check them
-// print them.
+// says about the refusal: the status, the problem code and the message of
+// the body, and the Retry-After header. The text stays "http status <n>":
+// the code, the message and the wait come from the server, and only the
+// callers that check them print them.
 type apiError struct {
 	Status int
 	// Code is `.data.code // .code` of the body (the problem shape of the
 	// api), or "" when the value does not look like a code (problemCodeRe).
 	Code string
+	// Message is `.data.message // .message` of the body when it is a
+	// string, on one line, scrubbed and clipped for the terminal
+	// (problemMessage), or "".
+	Message string
 	// RetryAfter is the Retry-After header; HasRetryAfter tells whether the
 	// answer carried one in the delta-seconds form (see retryAfter).
 	RetryAfter    time.Duration
@@ -137,14 +141,32 @@ func (e *apiError) Error() string { return "http status " + strconv.Itoa(e.Statu
 
 // problemCodeRe is the shape of an api problem code (REGISTRATION_UNAVAILABLE,
 // RATE_LIMITED). The code comes from the server and goes to the terminal, so
-// any other value (an escape sequence, a long text) is dropped.
+// any other value (an escape sequence, a long text, a line break) is
+// dropped. The bash twin is KUBEHZ_PROBLEM_CODE_RE (kubehz::problem_code).
 var problemCodeRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+// lineBreaksAsSpaces changes each carriage return and line feed to a space.
+var lineBreaksAsSpaces = strings.NewReplacer("\r", " ", "\n", " ")
+
+// problemMessage is `.data.message // .message` of a body when it is a
+// string, else "". Each carriage return and line feed becomes a space, then
+// scrub and clip run: the message prints on one line, so a server message
+// cannot print a line of its own. The bash twin is kubehz::problem_message.
+func problemMessage(body []byte) string {
+	v, ok := parseJSON(body)
+	if !ok {
+		return ""
+	}
+	s, _ := jalt("", jget(v, "data", "message"), jget(v, "message")).(string)
+	return clip(scrub(lineBreaksAsSpaces.Replace(s)))
+}
 
 func newAPIError(res *httpResult) *apiError {
 	e := &apiError{Status: res.Status}
 	if code := apiCode(res.Body); problemCodeRe.MatchString(code) {
 		e.Code = code
 	}
+	e.Message = problemMessage(res.Body)
 	e.RetryAfter, e.HasRetryAfter = retryAfter(res.Header)
 	return e
 }

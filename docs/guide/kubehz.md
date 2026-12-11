@@ -835,8 +835,11 @@ a CI run), lo prints a placeholder in place of the ticket:
   So a child process (`curl`, `jq`, `mkdir`, `rm`) does not get these
   values in its environment, also when the caller exported a name with
   the same spelling. Other names and other functions are not covered.
-- `lo kubehz re-enroll` prints the code and the message of a refusal as
-  the platform sends them. lo does not sanitize this text.
+- `lo kubehz re-enroll` prints the code and the message of a refusal.
+  lo prints a code only in the form of a problem code. It prints the
+  message on one line: each line break becomes a space. It removes the
+  characters that a terminal does not show from the message, and it keeps
+  at most 256 characters of it. The other text is as the platform sent it.
 - The Go `lo mcp` does not offer `--print-token` to an agent. The bash
   `lo mcp` (argsh) offers it, because argsh cannot remove one flag from
   its MCP tools. So an MCP client of the bash server can get the live
@@ -1366,6 +1369,23 @@ with new values, and the platform refuses the beats of the new token until
 you run `lo kubehz re-enroll`. Read the new claim code with
 `lo kubehz claim-code` if the cluster is not claimed yet.
 
+`lo kubehz re-enroll` reads the new token in the cluster and sends only its
+hash. It needs `KUBEHZ_TOKEN`: an API token of the owning tenant with the
+`read` scope and the `clusters:write` scope.
+
+The lookup of the cluster uses the `read` scope, and the rotation uses the
+`clusters:write` scope. The platform does not accept an agent key for the
+rotation.
+
+When the platform refuses the lookup or the rotation, lo prints the HTTP
+status, and the code only in the form of a problem code (an upper-case
+letter, then at most 63 upper-case letters, digits or `_`).
+
+lo prints the message only when the reply is JSON with a string message.
+lo reads only the first JSON value of the reply, for the code too.
+It prints the message on one line, without the characters that a terminal
+does not show, and keeps at most 256 characters of it.
+
 The shipped manifest of the ConfigMap has no annotations. A reset deletes
 all the markers:
 
@@ -1390,9 +1410,10 @@ last heartbeat. `deregister` deletes the platform registration: it resolves
 the cluster id from your registry and sends `DELETE /api/clusters/<id>`
 (and runs automatically during `lo destroy` when `access != none`). Both
 look the cluster up through the tenant registry, so both need
-`KUBEHZ_TOKEN` set to a `clusters:write` token of the owning tenant.
-Without it, `status` reports the HTTP refusal and `deregister` refuses
-without deleting anything.
+`KUBEHZ_TOKEN` set to an API token of the owning tenant with the `read`
+scope. `deregister` also needs the `clusters:write` scope for the delete.
+Without the token, `status` reports the HTTP refusal and `deregister`
+refuses without deleting anything.
 
 lo finds the cluster by its domain. It sends the domain filter of the api
 and also compares the domain of each cluster itself. When your account has
@@ -1413,11 +1434,12 @@ live status, it shows the status of the list and says so.
 
 ### `KUBEHZ_TOKEN`: claim at provision time
 
-`KUBEHZ_TOKEN` is a `clusters:write` API token you mint in the dashboard
+`KUBEHZ_TOKEN` is an API token of your tenant that you mint in the dashboard
 (**Access → API Tokens**). When you set it during `lo provision`, the platform
 **claims the cluster directly to your tenant at registration**: no claim code
-to paste, no fingerprint step. It shows up in your dashboard already owned. Pair
-it with `spec.kubehz.connectHcloudToken: true` to also wire dashboard-driven
+to paste, no fingerprint step. It shows up in your dashboard already owned.
+This claim needs the `clusters:write` scope of the token. Pair it with
+`spec.kubehz.connectHcloudToken: true` to also wire dashboard-driven
 provisioning in the same run. Without `KUBEHZ_TOKEN`, `lo provision` registers
 a self-hosted cluster anonymously and you [claim](#claiming) the cluster
 afterwards. A hosted cluster always needs the token: the platform creates it
