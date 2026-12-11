@@ -354,9 +354,11 @@ kubehz::provision_hosted() {
 
 # kubehz::_hosted_id_ok <id>: whether <id> has the shape of a cluster id
 # of the api (^cl-[A-Za-z0-9-]{1,64}$, in ASCII: LC_ALL=C keeps a letter
-# of another script out of the ranges). Go twin: kindCluster.id.
+# or a digit of another script out of the ranges). A readonly LC_ALL of the
+# caller refuses each id: the ranges would follow its locale. Go twin:
+# kindCluster.id.
 kubehz::_hosted_id_ok() {
-  local LC_ALL=C
+  local LC_ALL=C || return 1
   [[ "${1}" =~ ^cl-[A-Za-z0-9-]{1,64}$ ]]
 }
 

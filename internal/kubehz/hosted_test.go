@@ -518,6 +518,7 @@ func TestProvisionHostedTakesAnIDOnlyInItsShape(t *testing.T) {
 		{"an empty id before the id outside data", `{"data":{"id":""},"id":"cl-1"}`, ""},
 		{"a number", `{"data":{"id":7}}`, ""},
 		{"a letter outside ASCII", `{"data":{"id":"cl-\u00e9"}}`, ""},
+		{"a digit outside ASCII", `{"data":{"id":"cl-\u0661\u0662"}}`, ""},
 		{"an id in a later JSON value only", `{"data":{"id":"x"}}{"data":{"id":"cl-1"}}`, ""},
 		{"no id", `{"data":{}}`, ""},
 		{"no JSON", `not json`, ""},

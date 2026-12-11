@@ -1073,6 +1073,7 @@ get kubeconfig"
     '{"data":{"id":"cl-1\nx"}}' '{"data":{"id":"cl-1\n"}}' '{"data":{"id":"cl-1\""}}' \
     '{"data":{"id":""},"id":"cl-1"}' '{"data":{"id":7}}' '{"data":{"id":"cl-\u00e9"}}' \
     '{"data":{"id":"x"}}{"data":{"id":"cl-1"}}' '{"data":{}}' 'not json' \
+    '{"data":{"id":"cl-\u0661\u0662"}}' \
     "{\"data\":{\"id\":\"${long65}\"}}"; do
     : > "${CALLS}"
     export CREATE_BODY="${body}"
@@ -1082,6 +1083,43 @@ get kubeconfig"
     assert_equal "${stderr}" "[error] kubehz API did not return a cluster ID"
     assert_equal "$(grep -c -E '^(wait|get kubeconfig)' "${CALLS}" || true)" "0"
   done
+}
+
+# The ranges of the id check are ASCII in each locale of the caller: in
+# en_US.UTF-8, bash matches a letter with an accent against [A-Za-z] and
+# an Arabic-Indic digit against [0-9]. Go twin: the rows "a letter outside
+# ASCII" and "a digit outside ASCII" of
+# TestProvisionHostedTakesAnIDOnlyInItsShape.
+@test "provision_hosted: the id check refuses a letter or a digit of another script, also in a UTF-8 locale" {
+  bats_require_minimum_version 1.5.0
+  local loc e=$'\xc3\xa9' d=$'\xd9\xa1' body
+  loc=$(locale -a 2>/dev/null | grep -i -m1 -E '^en_US\.utf-?8$') || skip "no en_US UTF-8 locale"
+  # The control: in that locale, the ranges match the letter and the digit.
+  # Without the match, the test cannot tell the locales apart.
+  ( export LC_ALL="${loc}"; [[ "${e}" =~ ^[A-Za-z]$ && "${d}" =~ ^[0-9]$ ]] ) ||
+    skip "the ranges of ${loc} do not match a letter or a digit of another script"
+  _hosted_list_setup
+  export LC_ALL="${loc}"
+  for body in '{"data":{"id":"cl-\u00e9"}}' '{"data":{"id":"cl-\u0661\u0662"}}'; do
+    : > "${CALLS}"
+    export CREATE_BODY="${body}"
+    run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure 1
+    assert_equal "${stderr}" "[error] kubehz API did not return a cluster ID"
+    assert_equal "$(grep -c -E '^(wait|get kubeconfig)' "${CALLS}" || true)" "0"
+  done
+}
+
+# kubehz::_hosted_id_ok sets LC_ALL=C for its check. A readonly LC_ALL of
+# the caller stops that local, and the ranges would follow the locale of
+# the caller: then each id is refused.
+@test "kubehz::_hosted_id_ok: a readonly LC_ALL of the caller refuses each id" {
+  _hosted_list_setup
+  run kubehz::_hosted_id_ok cl-1
+  assert_success
+  _readonly_lc_all() { export LC_ALL=C.UTF-8; readonly LC_ALL; "$@"; }
+  run _readonly_lc_all kubehz::_hosted_id_ok cl-1
+  assert_failure 1
 }
 
 # _hosted_bearer_stub: the curl stub of _hosted_list_setup, and a line
