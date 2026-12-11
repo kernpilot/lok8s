@@ -406,17 +406,20 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
   assert_output "$(_pem CERTIFICATE FAKECRT)"
   run _vol_file lok8s-registry-tls tls.key
   assert_output "$(_pem "PRIVATE KEY" FAKEKEY)"
+  # The SAN set names only the local registry hosts: per entry the hostname
+  # of a framework registry, then its IP. The mirror adds its IP only, not
+  # its upstream domain. Go twin: TestRegistryTLSSANsNameOnlyTheLocalHosts.
   run _vol_file lok8s-registry-tls .sans
-  assert_output --partial "lok8s.local"
+  assert_output $'lok8s.local\n10.125.50.101\nlok8s.cache\n10.125.50.102\n10.125.200.2'
   [ ! -e "${BATS_TEST_TMPDIR}/.secrets" ]
 
-  # SANs handed to the plugin as cert.hosts: framework hostnames, mirror domain, IPs.
+  # SANs handed to the plugin as cert.hosts: the same local hosts.
   run cat "${BATS_TEST_TMPDIR}/plugin-manifest.yaml"
   assert_output --partial "lok8s.local"
   assert_output --partial "lok8s.cache"
-  assert_output --partial "docker.io"
   assert_output --partial "10.125.50.101"
   assert_output --partial "10.125.50.102"
+  refute_output --partial "docker.io"
 
   # The docker sequence, in order: inspect (absent), create the volume,
   # check the registry image (local in this stub: no pull), populate the
@@ -1053,7 +1056,7 @@ STUB
 
   run tls::renew
   assert_success
-  assert_line --index 0 "registry TLS renewed: volume lok8s-registry-tls, 6 SANs"
+  assert_line --index 0 "registry TLS renewed: volume lok8s-registry-tls, 5 SANs"
   assert_line --index 1 "restarted lok8s-registry-build"
   assert_line --index 2 "restarted lok8s-registry-cache"
   assert_line --index 3 "Next: run 'lo up' in each cluster that uses the set. It picks the certificate up there."

@@ -67,18 +67,17 @@ var registryTLSFiles = []string{"tls.crt", "tls.key", ".sans"}
 // tlsVolume is the set's cert volume.
 func (f *RegistryFile) tlsVolume() string { return f.ProjectNetwork + registryTLSVolumeSuffix }
 
-// registryTLSSANs builds the SAN list (hostnames first per entry, then its
-// IP; deduplicated, order kept). Framework registries contribute their
-// canonical hostname; mirrors contribute the upstream domain they
-// impersonate. Every registry contributes its IP.
+// registryTLSSANs builds the SAN list (per entry its hostname, then its IP;
+// deduplicated, order kept). The leaf names only the local registry hosts:
+// the canonical hostname of each framework registry and the IP of each
+// registry. A mirror adds its IP only: containerd reaches it at
+// https://<IP>, from the certs.d entry of its upstream domain (writeCertsD).
+// Bash twin: lo::registry_tls_sans.
 func registryTLSSANs(rf *RegistryFile) []string {
 	var sans []string
 	for _, r := range rf.Registries {
 		if r.Host != "" {
 			sans = append(sans, r.Host)
-		}
-		if r.Domain != "" {
-			sans = append(sans, r.Domain)
 		}
 		if r.IP != "" {
 			sans = append(sans, r.IP)

@@ -165,16 +165,17 @@ lo::registry_tls_volume() {
 }
 
 # lo::registry_tls_sans — the SAN list, one per line: hostnames first per
-# entry, then its IP (framework registries contribute their canonical
-# hostname, mirrors the upstream domain they impersonate, every registry its
-# IP); deduplicated, order kept.
+# entry, then its IP; deduplicated, order kept. The leaf names only the
+# local registry hosts: the canonical hostname of each framework registry
+# and the IP of each registry. A mirror adds its IP only: containerd reaches
+# it at https://<IP>, from the certs.d entry of its upstream domain
+# (lo::write_certs_d). Go twin: registryTLSSANs.
 lo::registry_tls_sans() {
   local -a sans=()
   _lo_registry_san() {
     # reg_domain: keep the per-entry field from shadowing an inherited `domain`.
     local name="${1}" ip="${2}" url="${3}" reg_domain="${4}" host="${5}" type="${6}"
     if [[ -n "${host}" ]]; then sans+=("${host}"); fi
-    if [[ -n "${reg_domain}" ]]; then sans+=("${reg_domain}"); fi
     if [[ -n "${ip}" ]]; then sans+=("${ip}"); fi
   }
   registry::each _lo_registry_san

@@ -128,6 +128,27 @@ func envValue(env []string, key string) (string, bool) {
 	return "", false
 }
 
+// The leaf names only the local registry hosts: per entry the hostname of a
+// framework registry, then the IP of each registry, in the order of the
+// entries and without repeats. A mirror adds its IP only, not its upstream
+// domain. Bash twin: "registries_tls_cert: mints into the volume through
+// the io container, scratch store gone" pins the .sans of such a set.
+func TestRegistryTLSSANsNameOnlyTheLocalHosts(t *testing.T) {
+	t.Parallel()
+	rf := &RegistryFile{Registries: []Registry{
+		{Name: "build", IP: "10.125.50.101", Host: "lok8s.local", Type: "framework"},
+		{Name: "cache", IP: "10.125.50.102", Host: "lok8s.cache", Type: "framework"},
+		{Name: "io-docker", IP: "10.125.200.2", URL: "https://registry-1.docker.io", Domain: "docker.io", Type: "mirror"},
+		{Name: "io-ghcr", IP: "10.125.200.3", URL: "https://ghcr.io", Domain: "ghcr.io", Type: "mirror"},
+		{Name: "io-quay", URL: "https://quay.io", Domain: "quay.io", Type: "mirror"},
+		{Name: "again", IP: "10.125.50.101", Host: "lok8s.local", Type: "framework"},
+	}}
+	want := []string{"lok8s.local", "10.125.50.101", "lok8s.cache", "10.125.50.102", "10.125.200.2", "10.125.200.3"}
+	if got := registryTLSSANs(rf); !slices.Equal(got, want) {
+		t.Errorf("registryTLSSANs = %v, want %v", got, want)
+	}
+}
+
 func TestRegistriesTLSCertMintsIntoTheVolume(t *testing.T) {
 	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
 	_, rec := stubSecretPlugin(t, runner, p.Base)
@@ -151,12 +172,15 @@ func TestRegistriesTLSCertMintsIntoTheVolume(t *testing.T) {
 		t.Fatalf("scratch dirs left behind: %v", left)
 	}
 
-	// SANs handed to the plugin as cert.hosts: framework hostnames, mirror
-	// domain, IPs.
-	for _, want := range []string{"lok8s.local", "lok8s.cache", "docker.io", "10.125.50.101", "10.125.50.102"} {
+	// SANs handed to the plugin as cert.hosts: the local registry hosts
+	// (framework hostnames, IPs), and not the upstream domain of the mirror.
+	for _, want := range []string{"lok8s.local", "lok8s.cache", "10.125.50.101", "10.125.50.102"} {
 		if !strings.Contains(rec.Manifest, want) {
 			t.Errorf("SAN %q missing from plugin manifest:\n%s", want, rec.Manifest)
 		}
+	}
+	if strings.Contains(rec.Manifest, "docker.io") {
+		t.Errorf("the upstream domain of the mirror is in the plugin manifest:\n%s", rec.Manifest)
 	}
 
 	// The volume is the only store: the extracted pair and the SAN set
@@ -678,10 +702,10 @@ func TestRegistriesTLSCertMintsInProcess(t *testing.T) {
 	if leaf.IsCA {
 		t.Fatal("minted a CA, not a leaf")
 	}
-	for _, want := range []string{"lok8s.local", "lok8s.cache", "docker.io"} {
-		if !slices.Contains(leaf.DNSNames, want) {
-			t.Errorf("DNS SAN %q missing (have %v)", want, leaf.DNSNames)
-		}
+	// The DNS names of the leaf are the framework hostnames only, not the
+	// upstream domain of the mirror.
+	if got, want := slices.Sorted(slices.Values(leaf.DNSNames)), []string{"lok8s.cache", "lok8s.local"}; !slices.Equal(got, want) {
+		t.Errorf("DNS SANs = %v, want %v", got, want)
 	}
 	for _, want := range []string{"10.125.50.101", "10.125.50.102"} {
 		found := false
@@ -746,7 +770,7 @@ func TestRegistryTLSStatusShowsTheCertAndTheMounts(t *testing.T) {
 		"volume        " + tlsVol,
 		"not before    20",
 		"not after     20",
-		"sans          lok8s.local lok8s.cache docker.io 10.125.50.101 10.125.50.102 10.125.200.2\n",
+		"sans          lok8s.local lok8s.cache 10.125.50.101 10.125.50.102 10.125.200.2\n",
 		"lok8s-registry-build         volume " + tlsVol,
 		"lok8s-registry-cache         bind /home/me/proj/.secrets/tls/registries (legacy). Next: lo registry down && lo registry up",
 		"lok8s-registry-io-docker     volume " + tlsVol,
@@ -836,7 +860,7 @@ func TestRegistryTLSRenewRemintsAndRestartsTheSet(t *testing.T) {
 		t.Fatal("renew re-created the existing volume")
 	}
 	for _, want := range []string{
-		"registry TLS renewed: volume " + tlsVol + ", 6 SANs",
+		"registry TLS renewed: volume " + tlsVol + ", 5 SANs",
 		"restarted lok8s-registry-build",
 		"restarted lok8s-registry-cache",
 		"Next: run 'lo up' in each cluster that uses the set.",
