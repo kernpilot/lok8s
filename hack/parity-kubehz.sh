@@ -1437,12 +1437,14 @@ fi
 # line of lo, more than 256 characters) and a code of another shape, and
 # delete-twovalue.dev with two JSON values, the second one holding the line
 # of a removed cluster. lo reads only the first JSON value of an answer.
-# HCLOUD_TOKEN is not set here, so deregister makes no Hetzner call.
+# HCLOUD_TOKEN is not set here, so deregister makes no Hetzner call. Neither
+# implementation of deregister reads the kind; KubeOne is the kind of the
+# other registered domains here (reg.dev).
 DELETE_CASES=(hostile twovalue)
 if [[ -n "${STUB_PORT}" ]]; then
   for c in "${DELETE_CASES[@]}"; do
     mk "delete-${c}.dev" <<EOF2
-kind: Lo
+kind: KubeOne
 metadata:
   name: delete-${c}
 spec:
