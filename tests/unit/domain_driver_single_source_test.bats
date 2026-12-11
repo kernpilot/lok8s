@@ -649,7 +649,7 @@ _allowed_kind_reads() {
 .lok8s/libs/build|doc_count=$(yq -N '.kind' "${artifact}"
 .lok8s/libs/hooks|kind="$(printf '%s' "${doc}" | yq -r '.kind // ""')"
 .lok8s/libs/lint|spec_kind=$(yq -r '.kind // ""' "${spec_file}")
-.lok8s/libs/lint|spec_runtime=$(yq -r '.spec.kind // .kind // ""' "${spec_file}")
+.lok8s/libs/lint|spec_runtime=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.kind // .kind // ""' "${spec_file}")
 .lok8s/libs/kubehz/hosted|kind=$(yq -r '.kind' "${cluster_yaml}")
 .lok8s/utils/kapply.sh|yq -r 'select(.kind == "Deployment"
 .lok8s/utils/kapply.sh|label=$(printf '%s' "${sel}" | yq 'select(document_index == 0) | .kind + "/" + .metadata.name'

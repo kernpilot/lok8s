@@ -395,9 +395,13 @@ lint::schema() {
     errs=$(( errs + 1 ))
   fi
 
+  # The merge rule of the YAML spec (--yaml-fix-merge-anchor-to-spec), as in
+  # the version reader: an own spec.kind wins over a merge key, as in the Go
+  # twin, which reads no merge key here, and yq v4.54 prints no warning for
+  # a merge key in spec.
   if [[ -f "${domain_dir}/cluster.lok8s.yaml" ]]; then
     local spec_runtime
-    spec_runtime=$(yq -r '.spec.kind // .kind // ""' "${spec_file}")
+    spec_runtime=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.kind // .kind // ""' "${spec_file}")
     if [[ -z "${spec_runtime}" || "${spec_runtime}" == "null" ]]; then
       warn "  Missing spec.kind (cluster runtime type)"
     fi

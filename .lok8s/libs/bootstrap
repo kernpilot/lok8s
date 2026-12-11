@@ -376,10 +376,15 @@ bootstrap::_resolve_entries() {
   # ResolveEntries). The read gives the number of the entries on its first
   # line, then one line for each entry. A read that ends early, an entry
   # that is not one complete JSON value, or a has() that is not true or
-  # false is the same error.
+  # false is the same error. The entry read uses the merge rule of the YAML
+  # spec (--yaml-fix-merge-anchor-to-spec), as the version reader does: an
+  # own key of spec wins over a merge key, as in the Go twin, which reads no
+  # merge key here. Without the flag, a merge key in spec made yq v4.54
+  # print a warning on stderr, and a merge key after `bootstrap: []` gave
+  # its entries.
   local _n
   local -a _lines=()
-  if ! out="$(yq -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" && printf .)" \
+  if ! out="$(yq --yaml-fix-merge-anchor-to-spec -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" && printf .)" \
      || ! has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}")"; then
     error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
     return 1

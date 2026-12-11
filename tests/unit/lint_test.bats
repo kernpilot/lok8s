@@ -129,15 +129,16 @@ teardown() {
   teardown_secrets_home
 }
 
-# The read of the bootstrap entries (bootstrap::_resolve_entries) puts two
-# flags before the query: yq -o=json -I=0 '<query>' <file>. Each yq mock below
+# The read of the bootstrap entries (bootstrap::_resolve_entries) puts three
+# flags before the query: yq --yaml-fix-merge-anchor-to-spec -o=json -I=0
+# '<query>' <file>. Each yq mock below
 # answers it with this helper first: the number of the entries, 0 (the
 # fixtures have no entry), and no entry line. lint counts a failed read of the
 # entries as an error, so a mock that gives this read an empty answer fails
 # the lint run. The helper returns 1 for any other call.
 _mock_yq_entries_read() {
-  [[ "${1-}" == "-o=json" && "${2-}" == "-I=0" \
-     && "${3-}" == '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' ]] || return 1
+  [[ "${1-}" == "--yaml-fix-merge-anchor-to-spec" && "${2-}" == "-o=json" && "${3-}" == "-I=0" \
+     && "${4-}" == '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' ]] || return 1
   echo "0"
 }
 export -f _mock_yq_entries_read
@@ -149,11 +150,14 @@ export -f _mock_yq_entries_read
 
 # Helper: create a yq mock that dispatches on the query argument.
 # yq is called as: yq -r '<query>' <file>
-# So $1=-r, $2=<query>, $3=<file>
+# So $1=-r, $2=<query>, $3=<file>. The read of spec.kind (lint::schema) puts
+# the merge flag first (yq --yaml-fix-merge-anchor-to-spec -r ...): each mock
+# drops it before it reads the query.
 _mock_yq_valid() {
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -245,6 +249,30 @@ YAML
   run lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
   assert_success
   refute_output --partial "not found"
+}
+
+# A merge key in spec: the read of spec.kind uses the merge rule of the YAML
+# spec (--yaml-fix-merge-anchor-to-spec), so an own spec.kind: null wins over
+# the merge key after it, and the warning comes (the file has no kind, so
+# there is no fallback). Without the flag, yq gave the merged text. yq prints
+# no warning of its own. Go twin: TestSchemaOwnSpecKindNextToAMergeKey
+# (internal/lint).
+@test "lint::schema reads an own spec.kind next to a merge key, and yq prints no warning" {
+  local domain_dir="${PATH_CLUSTERS}/mergekind"
+  mkdir -p "${domain_dir}"
+  printf 'apiVersion: lok8s.dev/v1\nmetadata:\n  name: mergekind\nspec:\n  kind: null\n  <<: {kind: kind}\n' \
+    > "${domain_dir}/cluster.lok8s.yaml"
+  run lint::schema "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+  [ "${status}" -eq 1 ]
+  assert_output --partial "Missing required field: kind"
+  assert_output --partial "Missing spec.kind (cluster runtime type)"
+  refute_output --partial "level=WARN"
+  printf 'apiVersion: lok8s.dev/v1\nkind: Lo\nmetadata:\n  name: mergekind\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  kind: kind\n' \
+    > "${domain_dir}/cluster.lok8s.yaml"
+  run lint::schema "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+  assert_success
+  refute_output --partial "Missing spec.kind"
+  refute_output --partial "level=WARN"
 }
 
 @test "lint::bootstrap rejects an unknown addon name" {
@@ -358,6 +386,7 @@ YAML
   yq() {
     _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -389,6 +418,7 @@ YAML
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -432,6 +462,7 @@ YAML
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -464,6 +495,7 @@ YAML
   yq() {
     _kind_read_reply "" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -496,6 +528,7 @@ YAML
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -554,6 +587,7 @@ YAML
   yq() {
     _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -582,6 +616,7 @@ YAML
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -622,6 +657,7 @@ YAML
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -666,6 +702,7 @@ YAML
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -712,6 +749,7 @@ YAML
   yq() {
     _kind_read_reply "Lo" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -837,6 +875,7 @@ YAML
   yq() {
     _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -900,6 +939,7 @@ YAML
   yq() {
     _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in
@@ -963,6 +1003,7 @@ YAML
   yq() {
     _kind_read_reply "Deploy" "$@" && return
     _mock_yq_entries_read "$@" && return 0
+    [[ "${1-}" != --yaml-fix-merge-anchor-to-spec ]] || shift
     local query="$2"
     local file="$3"
     case "${query}" in

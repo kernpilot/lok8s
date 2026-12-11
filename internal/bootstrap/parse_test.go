@@ -100,6 +100,28 @@ func TestResolveEntriesExplicitEmptyOptsOut(t *testing.T) {
 	}
 }
 
+// An own spec.bootstrap next to a merge key in spec wins, in both orders:
+// ResolveEntries reads no merge key here, and the bash twin reads with the
+// merge rule of the YAML spec (--yaml-fix-merge-anchor-to-spec). Bash twin:
+// "_resolve_entries: an own spec.bootstrap next to a merge key wins, and yq
+// prints no warning".
+func TestResolveEntriesOwnKeyNextToAMergeKey(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{
+		"kind: Lo\nspec:\n  bootstrap: []\n  <<: {bootstrap: [a]}\n",
+		"kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: []\n",
+		"kind: Lo\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  bootstrap: []\n",
+	} {
+		if got := resolveFromSpec(t, src, "lo"); len(got) != 0 {
+			t.Errorf("%q: entries %v, want none", src, got)
+		}
+	}
+	got := resolveFromSpec(t, "kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: [cilium]\n", "lo")
+	if len(got) != 1 || got[0] != `"cilium"` {
+		t.Errorf("entries %v, want [\"cilium\"]", got)
+	}
+}
+
 func TestResolveEntriesAbsentDefaultsToCiliumForLo(t *testing.T) {
 	t.Parallel()
 	got := resolveFromSpec(t, "kind: Lo\nspec:\n  network: {cidr: 10.0.0.0/16}\n", "lo")

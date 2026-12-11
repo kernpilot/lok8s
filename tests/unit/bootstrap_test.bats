@@ -411,6 +411,30 @@ YAML
   [ -z "$output" ]
 }
 
+# A merge key in spec: the entry read uses the merge rule of the YAML spec
+# (--yaml-fix-merge-anchor-to-spec), so an own spec.bootstrap wins over a
+# merge key in both orders, and yq prints no warning on stderr. Without the
+# flag, yq v4.54 gave the entries of the merge key after `bootstrap: []`,
+# and it printed a warning for each merge key in spec. Go twin:
+# TestResolveEntriesOwnKeyNextToAMergeKey (internal/bootstrap).
+@test "_resolve_entries: an own spec.bootstrap next to a merge key wins, and yq prints no warning" {
+  local src
+  for src in 'kind: Lo\nspec:\n  bootstrap: []\n  <<: {bootstrap: [a]}\n' \
+    'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: []\n' \
+    'kind: Lo\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  bootstrap: []\n'; do
+    printf '%b' "${src}" > "${CLUSTER_YAML}"
+    run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+    assert_success
+    [ -z "${output}" ] || { echo "entries for ${src}: ${output}"; return 1; }
+    [ -z "${stderr}" ] || { echo "stderr for ${src}: ${stderr}"; return 1; }
+  done
+  printf 'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: [cilium]\n' > "${CLUSTER_YAML}"
+  run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+  assert_success
+  [ "${output}" = '"cilium"' ]
+  [ -z "${stderr}" ]
+}
+
 @test "_resolve_entries: absent bootstrap defaults to cilium for lo" {
   cat > "${CLUSTER_YAML}" <<'YAML'
 kind: Lo
