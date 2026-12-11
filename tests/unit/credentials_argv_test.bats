@@ -660,3 +660,28 @@ _hcloud_token_log() {
   _no_sentinel_in_traces
   assert_equal "$(trace_run_counts "${REQ_LOG}" '(token=hcloud-SENTINEL-1a2b$|user=robot-user-5e6f:robot-pw-SENTINEL-7g8h)')" "2 2 2 2 2 0"
 }
+
+# The store holds the hcloud token and the Robot user as files, and the
+# Robot password only as an encrypted entry: a stand-in decrypt prints it.
+# After each call, printenv writes the exported values to REQ_LOG, outside
+# the trace.
+@test "trace: provision::load_provider_creds under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/provision"
+  local secd="${PATH_CLUSTERS}/d.example/secrets"
+  mkdir -p "${secd}"
+  printf '%s' "${HCLOUD_TOKEN}" > "${secd}/Secret.hetzner.provisioning.HCLOUD_TOKEN"
+  printf '%s' "${HROBOT_USER}" > "${secd}/Secret.hetzner.provisioning.HROBOT_USER"
+  : > "${secd}/Secret.hetzner.provisioning.HROBOT_PASSWORD.enc"
+  printf '%s' "${HROBOT_PASSWORD}" > "${BATS_TEST_TMPDIR}/password.plain"
+  secrets::decrypt_entry() { cat "${BATS_TEST_TMPDIR}/password.plain"; }
+  unset HCLOUD_TOKEN HROBOT_USER HROBOT_PASSWORD ROBOT_USER ROBOT_PASSWORD HETZNER_ROBOT_USER HETZNER_ROBOT_PASSWORD
+  _load_run() {
+    echo run >> "${REQ_LOG}"
+    provision::load_provider_creds d.example
+    printenv HCLOUD_TOKEN ROBOT_USER HETZNER_ROBOT_PASSWORD >> "${REQ_LOG}"
+    echo end >> "${REQ_LOG}"
+  }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _load_run
+  _no_sentinel_in_traces
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^(hcloud-SENTINEL-1a2b|robot-user-5e6f|robot-pw-SENTINEL-7g8h)')" "3 3 3 3 3 0"
+}
