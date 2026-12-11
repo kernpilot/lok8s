@@ -1031,7 +1031,7 @@ kubehz::deregister_cluster() {
       echo "  Select the cluster in the dashboard and remove it there." >&2
       rc=1
     elif (( resolve_rc != 0 )); then
-      error "kubehz: cannot read the cluster registry at ${api_url} — the registration for ${domain} was not removed. Set KUBEHZ_TOKEN to a clusters:write token of the owning tenant, then retry."
+      error "kubehz: cannot read the cluster registry at ${api_url}, so the registration for ${domain} was not removed. Set KUBEHZ_TOKEN to a token of the owning tenant with the read scope and the clusters:write scope, then retry."
       rc=1
     else
       # Status + body captured (the re-enroll idiom): a refused delete must
@@ -1224,7 +1224,7 @@ kubehz::status() {
   http_code="${raw##*$'\n'}"
   response="${raw%$'\n'*}"
   if [[ "${http_code}" != 2* ]]; then
-    echo "Status:  unknown (HTTP ${http_code} — set KUBEHZ_TOKEN to a clusters:write token of the owning tenant)"
+    echo "Status:  unknown (HTTP ${http_code}: set KUBEHZ_TOKEN to a token of the owning tenant with the read scope)"
     return 0
   fi
 
@@ -1957,9 +1957,10 @@ kubehz::token_emit() {
 # fail the platform's hash ratchet, which still expects the old hash. This
 # command reads the CURRENT in-cluster token, hashes it (sha256, lowercase
 # hex) and registers the hash via POST /api/clusters/{id}/agent-token,
-# authenticated with the USER's platform bearer (KUBEHZ_TOKEN — the same
-# clusters:write credential `lo kubehz register` uses; the tenant must own
-# the cluster). The server revokes the prior token and arms the new one;
+# authenticated with the USER's platform bearer (KUBEHZ_TOKEN: an API
+# token of the tenant that owns the cluster, with the read scope for the
+# cluster lookup and the clusters:write scope for the POST; an agent key
+# cannot re-enroll). The server revokes the prior token and arms the new one;
 # heartbeats resume on the agent's next tick.
 #
 # Deliberately an OPERATOR action from OUTSIDE the cluster: the agent's own
@@ -2001,7 +2002,7 @@ kubehz::re-enroll() {
   http::require_https "${api_url}" "spec.kubehz.apiUrl" || return 1
   http::credential_ok KUBEHZ_TOKEN || return 1
   [[ -n "${KUBEHZ_TOKEN:-}" ]] || {
-    error "KUBEHZ_TOKEN is required to re-enroll (a clusters:write API token from the dashboard's Access -> API Tokens)"
+    error "KUBEHZ_TOKEN is required to re-enroll (an API token with the read scope and the clusters:write scope, from the dashboard's Access -> API Tokens)"
     return 1
   }
 
@@ -2033,7 +2034,7 @@ kubehz::re-enroll() {
   # the way `lo kubehz assess` does.
   local cluster_id
   cluster_id=$(kubehz::_resolve_oldest "${domain}" "${api_url}") || {
-    error "kubehz: no cluster found for ${domain} — is it registered + claimed, and does KUBEHZ_TOKEN belong to the owning tenant?"
+    error "kubehz: no cluster found for ${domain}. Is it registered and claimed, does KUBEHZ_TOKEN belong to the owning tenant, and does it have the read scope?"
     return 1
   }
 

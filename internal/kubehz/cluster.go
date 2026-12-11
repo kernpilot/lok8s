@@ -133,7 +133,7 @@ func (c *Context) statusReport(ctx context.Context, cfg *Config, domain, cy stri
 		return nil
 	}
 	if !is2xx(res.Status) {
-		c.echo("Status:  unknown (HTTP %d — set KUBEHZ_TOKEN to a clusters:write token of the owning tenant)", res.Status)
+		c.echo("Status:  unknown (HTTP %d: set KUBEHZ_TOKEN to a token of the owning tenant with the read scope)", res.Status)
 		return nil
 	}
 
@@ -531,8 +531,11 @@ func (c *Context) Claim(ctx context.Context, nonce string) error {
 
 // ReEnroll is `lo kubehz re-enroll`: re-enroll a REGENERATED in-cluster
 // agent token with the platform (POST /api/clusters/{id}/agent-token with
-// the USER's bearer). The token plaintext never leaves this machine and is
-// never printed; only its sha256 is sent, HTTPS-only.
+// the USER's bearer). The bearer is an API token of the tenant that owns the
+// cluster: the cluster lookup needs the read scope and the POST needs the
+// clusters:write scope. The platform refuses an agent key on this route. The
+// token plaintext never leaves this machine and is never printed; only its
+// sha256 is sent, HTTPS-only.
 func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 	cy, err := c.requireDomainSpec(domain)
 	if err != nil {
@@ -565,7 +568,7 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 	}
 	token := c.getenv("KUBEHZ_TOKEN")
 	if token == "" {
-		c.errorf("KUBEHZ_TOKEN is required to re-enroll (a clusters:write API token from the dashboard's Access -> API Tokens)")
+		c.errorf("KUBEHZ_TOKEN is required to re-enroll (an API token with the read scope and the clusters:write scope, from the dashboard's Access -> API Tokens)")
 		return ErrHandled
 	}
 
@@ -584,7 +587,7 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 
 	clusterID, err := c.resolveOldest(ctx, domain, apiURL)
 	if err != nil {
-		c.errorf("kubehz: no cluster found for %s — is it registered + claimed, and does KUBEHZ_TOKEN belong to the owning tenant?", domain)
+		c.errorf("kubehz: no cluster found for %s. Is it registered and claimed, does KUBEHZ_TOKEN belong to the owning tenant, and does it have the read scope?", domain)
 		return ErrHandled
 	}
 

@@ -475,6 +475,7 @@ EOF
   run kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
   assert_failure
   assert_output --partial "was not removed"
+  assert_output --partial "Set KUBEHZ_TOKEN to a token of the owning tenant with the read scope and the clusters:write scope, then retry."
 }
 
 @test "deregister_cluster: a refused DELETE reports the HTTP status and returns 1" {
@@ -775,7 +776,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 
   run kubehz::status
   assert_success
-  assert_output --partial "unknown (HTTP 401"
+  assert_output --partial "unknown (HTTP 401: set KUBEHZ_TOKEN to a token of the owning tenant with the read scope)"
 }
 
 # ── register subcommand: rejects access none ─────────────

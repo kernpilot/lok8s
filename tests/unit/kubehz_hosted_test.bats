@@ -1153,6 +1153,7 @@ EOF
     run kubehz::destroy_hosted "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
     assert_failure
     assert_output --partial "cannot read the cluster registry"
+    assert_output --partial "Set KUBEHZ_TOKEN to a token of the owning tenant with the read scope and the clusters:write scope, then retry."
     [ ! -e "${DELETE_MARK}" ]
     [ -f "${BATS_TEST_TMPDIR}/.kubeconfig/test.kubehz.dev.yaml" ]
   done

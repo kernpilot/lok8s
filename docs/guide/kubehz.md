@@ -1366,6 +1366,14 @@ with new values, and the platform refuses the beats of the new token until
 you run `lo kubehz re-enroll`. Read the new claim code with
 `lo kubehz claim-code` if the cluster is not claimed yet.
 
+`lo kubehz re-enroll` reads the new token in the cluster and sends only its
+hash. It needs `KUBEHZ_TOKEN`: an API token of the owning tenant with the
+`read` scope and the `clusters:write` scope.
+
+The lookup of the cluster uses the `read` scope, and the rotation uses the
+`clusters:write` scope. The platform does not accept an agent key for the
+rotation.
+
 The shipped manifest of the ConfigMap has no annotations. A reset deletes
 all the markers:
 
@@ -1390,9 +1398,10 @@ last heartbeat. `deregister` deletes the platform registration: it resolves
 the cluster id from your registry and sends `DELETE /api/clusters/<id>`
 (and runs automatically during `lo destroy` when `access != none`). Both
 look the cluster up through the tenant registry, so both need
-`KUBEHZ_TOKEN` set to a `clusters:write` token of the owning tenant.
-Without it, `status` reports the HTTP refusal and `deregister` refuses
-without deleting anything.
+`KUBEHZ_TOKEN` set to an API token of the owning tenant with the `read`
+scope. `deregister` also needs the `clusters:write` scope for the delete.
+Without the token, `status` reports the HTTP refusal and `deregister`
+refuses without deleting anything.
 
 lo finds the cluster by its domain. It sends the domain filter of the api
 and also compares the domain of each cluster itself. When your account has

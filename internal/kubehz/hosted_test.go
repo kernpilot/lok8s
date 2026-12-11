@@ -1244,6 +1244,7 @@ func TestDestroyHostedRefusesOnLookupFailure(t *testing.T) {
 	_ = os.WriteFile(kc, []byte("kc"), 0o600)
 	mustErr(t, h.ctx.DestroyHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
 	mustContain(t, h.output(), "nothing was deleted")
+	mustContain(t, h.output(), "Set KUBEHZ_TOKEN to a token of the owning tenant with the read scope and the clusters:write scope, then retry.")
 	if h.anyReq("DELETE", "/api/clusters") {
 		t.Fatal("DELETE must not run when the lookup failed")
 	}

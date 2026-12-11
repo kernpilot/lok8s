@@ -306,6 +306,7 @@ _stub_curl() {
   run kubehz::re-enroll
   assert_failure
   assert_output --partial "KUBEHZ_TOKEN is required"
+  assert_output --partial "an API token with the read scope and the clusters:write scope"
 }
 
 @test "re-enroll: a missing in-cluster Secret errors with agent guidance" {
@@ -410,4 +411,5 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
   run kubehz::re-enroll
   assert_failure
   assert_output --partial "no cluster found for test.kubehz.dev"
+  assert_output --partial "does it have the read scope?"
 }

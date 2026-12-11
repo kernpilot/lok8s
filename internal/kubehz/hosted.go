@@ -873,7 +873,7 @@ func (c *Context) DestroyHosted(ctx context.Context, cfg *Config, domain, cluste
 		return ErrHandled
 	}
 	if err != nil && !errors.Is(err, errNotRegistered) {
-		c.errorf("kubehz: cannot read the cluster registry at %s — nothing was deleted for %s and the local kubeconfigs are kept. Set KUBEHZ_TOKEN to a clusters:write token of the owning tenant, then retry.", apiURL, domain)
+		c.errorf("kubehz: cannot read the cluster registry at %s, so nothing was deleted for %s and the local kubeconfigs are kept. Set KUBEHZ_TOKEN to a token of the owning tenant with the read scope and the clusters:write scope, then retry.", apiURL, domain)
 		return ErrHandled
 	}
 	if errors.Is(err, errNotRegistered) {

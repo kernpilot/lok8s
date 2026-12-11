@@ -127,7 +127,7 @@ func TestStatusNon2xxIsUnknown(t *testing.T) {
 	registeredSpec(h)
 	h.handle("GET /api/clusters", 401, `{"ok":false}`)
 	mustOK(t, h.ctx.Status(t.Context(), "test.kubehz.dev"), h.output())
-	mustContain(t, h.output(), "unknown (HTTP 401")
+	mustContain(t, h.output(), "unknown (HTTP 401: set KUBEHZ_TOKEN to a token of the owning tenant with the read scope)")
 }
 
 func TestStatusStaleBeatAndNoBeat(t *testing.T) {
@@ -366,6 +366,7 @@ func TestReEnrollPreconditions(t *testing.T) {
 		delete(h.env, "KUBEHZ_TOKEN")
 		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
 		mustContain(t, h.output(), "KUBEHZ_TOKEN is required")
+		mustContain(t, h.output(), "an API token with the read scope and the clusters:write scope")
 	})
 	t.Run("missing secret", func(t *testing.T) {
 		h := newHarness(t)
@@ -390,6 +391,21 @@ func TestReEnrollPreconditions(t *testing.T) {
 		h.handle("GET /api/clusters", 200, `{"data":[]}`)
 		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
 		mustContain(t, h.output(), "no cluster found for test.kubehz.dev")
+		mustContain(t, h.output(), "does it have the read scope?")
+	})
+	t.Run("token without the read scope", func(t *testing.T) {
+		// The lookup of the cluster id reads the registry, so a token with
+		// clusters:write alone stops there, before the POST.
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		h.handle("GET /api/clusters", 403, `{"statusCode":403,"data":{"code":"TOKEN_SCOPE_MISSING","message":"This API token does not have the read scope"}}`)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		mustContain(t, h.output(), "no cluster found for test.kubehz.dev")
+		mustContain(t, h.output(), "does it have the read scope?")
+		if h.anyReq("POST", "/agent-token") {
+			t.Fatalf("requests: %+v", h.reqs())
+		}
 	})
 	t.Run("shared and none", func(t *testing.T) {
 		h := newHarness(t)
