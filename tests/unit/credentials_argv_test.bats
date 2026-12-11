@@ -631,3 +631,32 @@ _hcloud_token_log() {
   # hcloud got the token in each run: the read that proves it works.
   assert_equal "$(trace_run_counts "${REQ_LOG}" '^hcloud server-type list [|] token=hcloud-SENTINEL-1a2b$')" "1 1 1 1 1 0"
 }
+
+@test "trace: hetzner::_robot_curl under a caller's trace or trap shows no Robot credential" {
+  _robot_fixture
+  _robot_run() { echo run >> "${REQ_LOG}"; hetzner::_robot_curl -f -sS "${HROBOT_API}/server" > /dev/null; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _robot_run
+  _no_sentinel_in_traces
+  # The user and the password reached curl in each run, in its config.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" 'user=robot-user-5e6f:robot-pw-SENTINEL-7g8h')" "1 1 1 1 1 0"
+}
+
+@test "trace: provider::credential_data under a caller's trace or trap shows no credential" {
+  _robot_fixture
+  # The key=value lines are the answer of the function: they go to REQ_LOG.
+  _data_run() { echo run >> "${REQ_LOG}"; provider::credential_data >> "${REQ_LOG}"; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _data_run
+  _no_sentinel_in_traces
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^(hcloud-token=hcloud-SENTINEL-1a2b|robot-user=robot-user-5e6f|robot-password=robot-pw-SENTINEL-7g8h)')" "3 3 3 3 3 0"
+}
+
+# hetzner::_doctor_checks with no descriptor runs its first two checks only:
+# the hcloud read and the Robot read.
+@test "trace: the hetzner doctor checks under a caller's trace or trap show no credential" {
+  _robot_fixture
+  _hcloud_token_log
+  _doctor_run() { echo run >> "${REQ_LOG}"; hetzner::_doctor_checks "${BATS_TEST_TMPDIR}/none.json" > /dev/null; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _doctor_run
+  _no_sentinel_in_traces
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '(token=hcloud-SENTINEL-1a2b$|user=robot-user-5e6f:robot-pw-SENTINEL-7g8h)')" "2 2 2 2 2 0"
+}
