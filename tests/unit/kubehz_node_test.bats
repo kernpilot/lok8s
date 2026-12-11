@@ -1816,6 +1816,30 @@ _refuse_flag() {
 
 # ── remove ───────────────────────────────────────────────
 
+# node::remove starts with the two trace lines of utils/keysonly.sh: under
+# a caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again (assert_no_trace_leak), the preflight and the
+# delete show no bearer.
+@test "trace: remove under a caller's trace or trap shows no token" {
+  _stub_all
+  local canary="node_trace_canary_27ad"
+  export KUBEHZ_TOKEN="khzt_${canary}" BEARERS="${BATS_TEST_TMPDIR}/bearers"
+  : > "${BEARERS}"
+  eval "_node_curl_stub() $(declare -f curl | tail -n +2)"
+  curl() {
+    local cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    _node_curl_stub "$@"
+  }
+  export -f curl _node_curl_stub
+  assert_no_trace_leak "${canary}" node::remove --name box-1
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight in each run: the registry read and the delete.
+  (( $(grep -c -x bearer "${BEARERS}") >= 2 * 5 )) || fail "the bearer was not sent in each run: $(cat "${BEARERS}")"
+  assert_equal "$(grep -c -x 'DELETE https://api.example.test/api/clusters/cl-1234abcd/nodes/box-1' "${CURL_LOG}")" 5
+}
+
 @test "remove: says the node drains, the slot is free, and the machine is kept" {
   _stub_all
 

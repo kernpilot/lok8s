@@ -1166,6 +1166,8 @@ kubehz::deregister() {
 
 # Check kubehz registration status via `lo kubehz status`.
 kubehz::status() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # KUBEHZ_TOKEN and the reply of the cluster list
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
     'domain|:^~domain'  'Domain to use'
@@ -1343,6 +1345,8 @@ kubehz::join() {
 # in-cluster (the heartbeat agent) at most once per 24h — request a refresh
 # in the dashboard when the shown assessment is stale.
 kubehz::assess() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # KUBEHZ_TOKEN and the reply of the assessment
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
     'domain|:^~domain'  'Domain to use'

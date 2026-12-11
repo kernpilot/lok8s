@@ -509,6 +509,21 @@ EOF
   assert_output --partial '--max-time 60 -K - -X GET -H Accept: application/json'
 }
 
+# The agent commands start with the two trace lines of utils/keysonly.sh:
+# under a caller's trace, and under a caller's functrace or errtrace with a
+# trap that turns tracing on again (assert_no_trace_leak), a command shows
+# no bearer. space list stands for all ten: each starts with the same two
+# lines.
+@test "trace: space list under a caller's trace or trap shows no token" {
+  route GET /api/spaces 200 '{"ok":true,"data":[]}'
+  local canary="agent_trace_canary_9f02"
+  export KUBEHZ_TOKEN="khzt_${canary}" KUBEHZ_AGENT_CLIENT_ID="" KUBEHZ_AGENT_CLIENT_SECRET=""
+  assert_no_trace_leak "${canary}" kubehz::space::list
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight in each run.
+  assert_equal "$(grep -c -F "Bearer khzt_${canary}" "${CURL_STDIN}")" 5
+}
+
 @test "KUBEHZ_TOKEN is the bearer without a key; the key wins when both are set" {
   route GET /api/spaces 200 '{"ok":true,"data":[]}'
   KUBEHZ_TOKEN=khzt_tenant KUBEHZ_AGENT_CLIENT_ID="" KUBEHZ_AGENT_CLIENT_SECRET="" run kubehz::agent_list space json

@@ -789,6 +789,39 @@ _status_hosted_case() {
   assert_output "0"
 }
 
+# kubehz::status starts with the two trace lines of utils/keysonly.sh:
+# under a caller's trace, and under a caller's functrace or errtrace with a
+# trap that turns tracing on again (assert_no_trace_leak), the list read
+# and the read of the live status show no bearer.
+@test "trace: status under a caller's trace or trap shows no token" {
+  _status_yq_mock
+  local canary="status_trace_canary_51c7"
+  export KUBEHZ_TOKEN="khzt_${canary}" CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  curl() {
+    local url="${*: -1}" cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || printf 'bearer %s\n' "${url}" >> "${CALLS}"
+    case "${url}" in
+      *"/api/clusters?perPage=500&domain=test.kubehz.dev")
+        printf '{"ok":true,"data":[%s]}\n200' '{"id":"cl-old","domain":"test.kubehz.dev","hosting":"hosted","status":"Creating"}' ;;
+      */api/clusters/cl-old) printf '%s' '{"ok":true,"data":{"id":"cl-old","status":"Running"}}' ;;
+      *) echo "unexpected curl: $*" >&2; return 1 ;;
+    esac
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  # The argsh parser: the domain comes from the environment.
+  :args() { :; }
+  assert_no_trace_leak "${canary}" kubehz::status
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  grep -qF -- "Status:  Running (id: cl-old)" "${BATS_TEST_TMPDIR}"/trace.*/stdout.ret || fail "the ret run did not read the live status"
+  # The bearer was in flight in each run: the list read and the live read.
+  assert_equal "$(grep -c '^bearer .*perPage=500&domain=test.kubehz.dev$' "${CALLS}")" 5
+  assert_equal "$(grep -c '^bearer .*/api/clusters/cl-old$' "${CALLS}")" 5
+}
+
 @test "status: a part of the list is unknown, not not registered" {
   _status_yq_mock
   curl() {

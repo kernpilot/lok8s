@@ -1084,6 +1084,127 @@ get kubeconfig"
   done
 }
 
+# _hosted_bearer_stub: the curl stub of _hosted_list_setup, and a line
+# "bearer" in CALLS for each call whose config on stdin holds the bearer of
+# KUBEHZ_TOKEN.
+_hosted_bearer_stub() {
+  eval "_hosted_curl_stub() $(declare -f curl | tail -n +2)"
+  curl() {
+    local cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${CALLS}"
+    _hosted_curl_stub "$@"
+  }
+  export -f curl _hosted_curl_stub
+}
+
+# The trace guard of utils/keysonly.sh: under a caller's trace, and under a
+# caller's functrace or errtrace with a trap that turns tracing on again
+# (assert_no_trace_leak), the list read, the create and the download show
+# no bearer, and the caller has its options and its traps back. The sixth
+# run is a refused create under errexit and errtrace.
+@test "trace: provision_hosted under a caller's trace or trap shows no token, also when the api refuses the create" {
+  _hosted_list_setup
+  _hosted_bearer_stub
+  local canary="hosted_create_canary_3e9d"
+  export KUBEHZ_TOKEN="khzt_${canary}"
+  export CREATE_STATUS=400 CREATE_BODY='{"data":{"code":"CLUSTER_LIMIT_REACHED","message":"refused"}}'
+  _create_accepted() { CREATE_STATUS=201 CREATE_BODY='{"data":{"id":"cl-1","status":"Running"}}' kubehz::provision_hosted "$@"; }
+  local -a trace_fail=(kubehz::provision_hosted test.kubehz.dev "${SPEC}")
+  assert_no_trace_leak "${canary}" _create_accepted test.kubehz.dev "${SPEC}"
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight: the list read, the create and the download.
+  (( $(grep -c -x bearer "${CALLS}") >= 3 * 5 )) || fail "the bearer was not sent in each run: $(cat "${CALLS}")"
+  assert_equal "$(grep -c -x 'get kubeconfig' "${CALLS}")" 5
+  grep -qF -- "Failed to create hosted cluster via kubehz API (HTTP 400 CLUSTER_LIMIT_REACHED): refused" "${BATS_TEST_TMPDIR}"/trace.*/stderr.errfail ||
+    fail "the api did not refuse the create in the errexit run"
+}
+
+# _destroy_trace_stub: a registry with cl-1 for the domain, a DELETE that
+# answers 200, or 409 when DELETE_REFUSE=1, and a line "bearer" in
+# DESTROY_CALLS for each call whose config on stdin holds the bearer.
+_destroy_trace_stub() {
+  export DESTROY_CALLS="${BATS_TEST_TMPDIR}/destroy.calls" DELETE_REFUSE=0
+  : > "${DESTROY_CALLS}"
+  yq() { echo ""; }
+  curl() {
+    local cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${DESTROY_CALLS}"
+    if [[ " $* " == *" DELETE "* ]]; then
+      echo "delete" >> "${DESTROY_CALLS}"
+      if [[ "${DELETE_REFUSE}" == 1 ]]; then
+        printf '%s\n409' '{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}'
+      else
+        printf '%s\n200' '{"ok":true}'
+      fi
+    else
+      echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
+    fi
+  }
+  export -f yq curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+}
+
+@test "trace: destroy_hosted under a caller's trace or trap shows no token, also when the api refuses the delete" {
+  _destroy_trace_stub
+  local canary="hosted_delete_canary_8b41"
+  export KUBEHZ_TOKEN="khzt_${canary}" DELETE_REFUSE=1
+  _destroy_accepted() { DELETE_REFUSE=0 kubehz::destroy_hosted "$@"; }
+  local -a trace_fail=(kubehz::destroy_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml")
+  assert_no_trace_leak "${canary}" _destroy_accepted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight: the registry read and the delete.
+  (( $(grep -c -x bearer "${DESTROY_CALLS}") >= 2 * 5 )) || fail "the bearer was not sent in each run: $(cat "${DESTROY_CALLS}")"
+  assert_equal "$(grep -c -x delete "${DESTROY_CALLS}")" 6
+  grep -qF -- "CLUSTER_BUSY" "${BATS_TEST_TMPDIR}"/trace.*/stderr.errfail ||
+    fail "the api did not refuse the delete in the errexit run"
+}
+
+# _opts_after <command> <arg>...: the command under a caller's set -x and
+# set -a, then its status and whether the caller still has x and a.
+_opts_after() {
+  local rc=0 o
+  set -xa
+  "$@" >/dev/null 2>&1 || rc=$?
+  o="$-"
+  { set +xa; } 2>/dev/null
+  printf 'rc=%s x=%s a=%s\n' "${rc}" "$([[ "${o}" == *x* ]] && echo on || echo off)" "$([[ "${o}" == *a* ]] && echo on || echo off)"
+}
+
+# provision_hosted and destroy_hosted clear x and a for their own run only:
+# `local -` gives the caller its options back after the last return and
+# after an early return.
+@test "provision_hosted and destroy_hosted: the caller has its set -x and set -a back after each return" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  run --separate-stderr _opts_after kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_output "rc=0 x=on a=on"
+  export CREATE_STATUS=400 CREATE_BODY='{"data":{"code":"CLUSTER_LIMIT_REACHED"}}'
+  run --separate-stderr _opts_after kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_output "rc=1 x=on a=on"
+  # An early return: a spec without spec.kubernetes.version, before any
+  # request.
+  : > "${CALLS}"
+  printf 'kind: KubeOne\nspec:\n  kubehz:\n    hosting: hosted\n' > "${BATS_TEST_TMPDIR}/no-version.yaml"
+  run --separate-stderr _opts_after kubehz::provision_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/no-version.yaml"
+  assert_output "rc=1 x=on a=on"
+  [ ! -s "${CALLS}" ]
+
+  _destroy_trace_stub
+  export KUBEHZ_TOKEN="test-token"
+  run --separate-stderr _opts_after kubehz::destroy_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_output "rc=0 x=on a=on"
+  # An early return: a plain http api URL, before any request.
+  : > "${DESTROY_CALLS}"
+  LOK8S_KUBEHZ_API_URL="http://api.kubehz.dev" run --separate-stderr _opts_after kubehz::destroy_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_output "rc=1 x=on a=on"
+  [ ! -s "${DESTROY_CALLS}" ]
+}
+
 # A refused create: the code, the message and the help of the api are
 # server strings. The code prints only in the shape of a problem code, the
 # message and the help each on one line, scrubbed and clipped, and only the
