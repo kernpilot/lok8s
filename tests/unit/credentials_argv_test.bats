@@ -685,3 +685,20 @@ _hcloud_token_log() {
   _no_sentinel_in_traces
   assert_equal "$(trace_run_counts "${REQ_LOG}" '^(hcloud-SENTINEL-1a2b|robot-user-5e6f|robot-pw-SENTINEL-7g8h)')" "3 3 3 3 3 0"
 }
+
+@test "trace: capi::ensure_credentials under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  source "${_PROJECT_ROOT}/.lok8s/utils/kapply.sh"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/capi/generate"
+  local yaml="${PATH_CLUSTERS}/d.example/cluster.lok8s.yaml"
+  printf 'kind: CAPI\nmetadata:\n  name: d\n' > "${yaml}"
+  export AWS_REGION=eu-central-1
+  _capi_run() { echo run >> "${REQ_LOG}"; capi::ensure_credentials "${yaml}" "${1}" "${BATS_TEST_TMPDIR}/kc"; echo end >> "${REQ_LOG}"; }
+  # kubectl reads the env file on stdin in each run.
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _capi_run hetzner
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^env-file: hcloud-token=hcloud-SENTINEL-1a2b;robot-user=robot-user-5e6f;robot-password=robot-pw-SENTINEL-7g8h')" "1 1 1 1 1 0"
+  : > "${REQ_LOG}"
+  assert_no_trace_leak "aws-secret-SENTINEL" _capi_run aws
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^env-file: access-key-id=AKIASENTINEL1K2L;secret-access-key=aws-secret-SENTINEL/3m4n;region=eu-central-1$')" "1 1 1 1 1 0"
+  _no_sentinel_in_traces
+}

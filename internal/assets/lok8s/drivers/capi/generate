@@ -203,7 +203,11 @@ capi::_credential_env_file() {
 # (--from-env-file=/dev/stdin), never as arguments: every local user can
 # read argv (ps, /proc/<pid>/cmdline), and audit tools store it. One stdin
 # carries every key of the Secret. The Go twin is EnsureCredentialsSecret.
+# The function holds the values (the env file), so it starts with the two
+# trace lines of utils/keysonly.sh: a trace of a caller shows no value.
 capi::ensure_credentials() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the provider credentials in the env file
   local cluster_yaml="${1}" provider="${2}" kubeconfig="${3}"
   local secret_name namespace env_file
   secret_name=$(yq -r '.spec.credentials.secretName // .spec.provider.credentials.secretRef // (.metadata.name + "-credentials")' "${cluster_yaml}")
