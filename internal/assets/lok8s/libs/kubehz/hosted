@@ -325,9 +325,17 @@ kubehz::provision_hosted() {
     return 1
   fi
 
-  cluster_id=$(echo "${response}" | jq -r '.data.id // .id')
-
-  if [[ -z "${cluster_id}" || "${cluster_id}" == "null" ]]; then
+  # The id of the reply goes into the request paths and into the lines of
+  # lo. lo takes it only from the first JSON value, as a string in the
+  # shape of a cluster id of the api, as the list read does
+  # (kubehz::_hosted_listed). jq -c prints it as a JSON string: a line
+  # break, a quote or a backslash keeps its escape and fails the shape
+  # check (a command substitution drops a trailing line break of jq -r).
+  # Go twin: kindCluster.id.
+  cluster_id=$(jq -c -n 'input | (.data?.id? // .id?) | strings' <<<"${response}" 2>/dev/null) || cluster_id=""
+  cluster_id="${cluster_id#\"}"
+  cluster_id="${cluster_id%\"}"
+  if ! kubehz::_hosted_id_ok "${cluster_id}"; then
     error "kubehz API did not return a cluster ID"
     return 1
   fi
@@ -339,6 +347,14 @@ kubehz::provision_hosted() {
   # kubeconfig download below.
   kubehz::wait_for_cluster "${api_url}" "${cluster_id}" || return 1
   kubehz::_hosted_kubeconfig "${api_url}" "${cluster_id}" "${domain}" "${kubeconfig_path}" "${cluster_yaml}"
+}
+
+# kubehz::_hosted_id_ok <id>: whether <id> has the shape of a cluster id
+# of the api (^cl-[A-Za-z0-9-]{1,64}$, in ASCII: LC_ALL=C keeps a letter
+# of another script out of the ranges). Go twin: kindCluster.id.
+kubehz::_hosted_id_ok() {
+  local LC_ALL=C
+  [[ "${1}" =~ ^cl-[A-Za-z0-9-]{1,64}$ ]]
 }
 
 # kubehz::_hosted_kubeconfig <api_url> <cluster_id> <domain>

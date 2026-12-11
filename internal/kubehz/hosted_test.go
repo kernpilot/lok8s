@@ -491,6 +491,64 @@ func TestProvisionHostedNoClusterID(t *testing.T) {
 	mustContain(t, h.output(), "did not return a cluster ID")
 }
 
+// The id of a created cluster goes into the request paths and into the
+// lines of lo: only a string of the first JSON value in the shape of a
+// cluster id of the api counts, as in the list read. Any other reply stops
+// lo after the create, with one line that holds no part of the reply, and
+// with no request for the cluster. The bats twin is "the id of a created
+// cluster counts only in the shape of a cluster id" in
+// tests/unit/kubehz_hosted_test.bats.
+func TestProvisionHostedTakesAnIDOnlyInItsShape(t *testing.T) {
+	t.Parallel()
+	long64 := "cl-" + strings.Repeat("a", 64)
+	long65 := "cl-" + strings.Repeat("a", 65)
+	for _, tc := range []struct{ name, body, want string }{
+		{"an id", `{"data":{"id":"cl-1"}}`, "cl-1"},
+		{"two JSON values", `{"data":{"id":"cl-1"}}{"data":{"id":"cl-2"}}`, "cl-1"},
+		{"a data string", `{"data":"oops","id":"cl-1"}`, "cl-1"},
+		{"the id outside data", `{"data":{"status":"Running"},"id":"cl-1"}`, "cl-1"},
+		{"false before the id outside data", `{"data":{"id":false},"id":"cl-1"}`, "cl-1"},
+		{"64 characters after the prefix", `{"data":{"id":"` + long64 + `"}}`, long64},
+		{"an escape sequence", `{"data":{"id":"cl-1\u001b[2J"}}`, ""},
+		{"a path", `{"data":{"id":"../../api/x"}}`, ""},
+		{"a path after the prefix", `{"data":{"id":"cl-1/../x"}}`, ""},
+		{"a line break", `{"data":{"id":"cl-1\nx"}}`, ""},
+		{"a trailing line break", `{"data":{"id":"cl-1\n"}}`, ""},
+		{"a quote", `{"data":{"id":"cl-1\""}}`, ""},
+		{"an empty id before the id outside data", `{"data":{"id":""},"id":"cl-1"}`, ""},
+		{"a number", `{"data":{"id":7}}`, ""},
+		{"a letter outside ASCII", `{"data":{"id":"cl-\u00e9"}}`, ""},
+		{"an id in a later JSON value only", `{"data":{"id":"x"}}{"data":{"id":"cl-1"}}`, ""},
+		{"no id", `{"data":{}}`, ""},
+		{"no JSON", `not json`, ""},
+		{"65 characters after the prefix", `{"data":{"id":"` + long65 + `"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			spec := hostedSpec(h, "test.kubehz.dev")
+			h.handle("POST /api/clusters", 201, tc.body)
+			cfg := &Config{APIURL: h.apiURL()}
+			if tc.want == "" {
+				mustErr(t, h.ctx.ProvisionHosted(t.Context(), cfg, "test.kubehz.dev", spec))
+				if got := h.output(); got != "[error] kubehz API did not return a cluster ID\n" {
+					t.Fatalf("output: %q", got)
+				}
+				if h.anyReq("GET", "/api/clusters/") {
+					t.Fatalf("lo used the id: %+v", h.reqs())
+				}
+				return
+			}
+			h.handle("GET /api/clusters/"+tc.want, 200, `{"id":"`+tc.want+`","status":"Running"}`)
+			h.handle("GET /api/clusters/"+tc.want+"/kubeconfig", 200, "apiVersion: v1\nkind: Config\n")
+			mustOK(t, h.ctx.ProvisionHosted(t.Context(), cfg, "test.kubehz.dev", spec), h.output())
+			if !h.anyReq("GET", "/api/clusters/"+tc.want+"/kubeconfig") {
+				t.Fatalf("no download for %s: %+v", tc.want, h.reqs())
+			}
+		})
+	}
+}
+
 func TestProvisionHostedCapacityEnvelope(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

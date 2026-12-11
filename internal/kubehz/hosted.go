@@ -387,9 +387,13 @@ func (c *Context) ProvisionHosted(ctx context.Context, cfg *Config, domain, clus
 		return ErrHandled
 	}
 
+	// The id of the reply goes into the request paths and into the lines
+	// of lo: only a string of the first JSON value in the shape of a
+	// cluster id of the api, as the list read takes it (readHostedRow).
+	// Bash: kubehz::_hosted_id_ok.
 	v, _ := parseJSON(res.Body)
-	clusterID := jstr(jalt(nil, jget(v, "data", "id"), jget(v, "id")))
-	if clusterID == "" || clusterID == "null" {
+	clusterID, _ := jalt(nil, jget(v, "data", "id"), jget(v, "id")).(string)
+	if !kindCluster.id.MatchString(clusterID) {
 		c.errorf("kubehz API did not return a cluster ID")
 		return ErrHandled
 	}

@@ -272,7 +272,6 @@ clusters:
     case "$*" in
       # The AT_CAPACITY guard's `jq -e` probe — return non-zero (not a capacity error).
       *AT_CAPACITY*) return 1 ;;
-      *'.data.id // .id'*) echo "cl-hosted-001" ;;
       *'.id'*) echo "cl-hosted-001" ;;
       *'.status'*) echo "Running" ;;
       *-n*) echo '{"domain":"test.kubehz.dev","kind":"KubeOne","provider":"hetzner","region":"fsn1","kubernetesVersion":"v1.31.10","controlPlaneReplicas":1}' ;;
@@ -322,7 +321,6 @@ clusters:
   jq() {
     case "$*" in
       *AT_CAPACITY*) return 1 ;;
-      *'.data.id // .id'*) echo "null" ;;
       *'.id'*) echo "null" ;;
       *-n*) echo '{"domain":"x"}' ;;
       *) echo "" ;;
@@ -1009,6 +1007,48 @@ $(_hosted_unknown_tail)"
   assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 502 HOSTED_BACKEND_ERROR): The answer of the backend was lost
   kubehz checks the create."
   assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+}
+
+# The id of a created cluster goes into the request paths and into the
+# lines of lo. lo takes only a string of the first JSON value in the shape
+# of a cluster id of the api (^cl-[A-Za-z0-9-]{1,64}$), as the list read
+# does. Any other reply stops it after the create, with one line that
+# holds no part of the reply, and with no other request. Go twin:
+# TestProvisionHostedTakesAnIDOnlyInItsShape.
+@test "provision_hosted: the id of a created cluster counts only in the shape of a cluster id, and only from the first JSON value" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  kubehz::wait_for_cluster() { printf 'wait %q\n' "${2}" >> "${CALLS}"; }
+  local body want long64 long65
+  long64="cl-$(printf 'a%.0s' {1..64})"
+  long65="cl-$(printf 'a%.0s' {1..65})"
+  for body in '{"data":{"id":"cl-1"}}|cl-1' \
+    '{"data":{"id":"cl-1"}}{"data":{"id":"cl-2"}}|cl-1' \
+    '{"data":"oops","id":"cl-1"}|cl-1' \
+    '{"data":{"status":"Running"},"id":"cl-1"}|cl-1' \
+    '{"data":{"id":false},"id":"cl-1"}|cl-1' \
+    "{\"data\":{\"id\":\"${long64}\"}}|${long64}"; do
+    want="${body##*|}" body="${body%|*}"
+    : > "${CALLS}"
+    export CREATE_BODY="${body}"
+    run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_success
+    assert_equal "$(grep -E '^(wait|get kubeconfig)' "${CALLS}")" "wait ${want}
+get kubeconfig"
+  done
+  for body in '{"data":{"id":"cl-1\u001b[2J"}}' '{"data":{"id":"../../api/x"}}' '{"data":{"id":"cl-1/../x"}}' \
+    '{"data":{"id":"cl-1\nx"}}' '{"data":{"id":"cl-1\n"}}' '{"data":{"id":"cl-1\""}}' \
+    '{"data":{"id":""},"id":"cl-1"}' '{"data":{"id":7}}' '{"data":{"id":"cl-\u00e9"}}' \
+    '{"data":{"id":"x"}}{"data":{"id":"cl-1"}}' '{"data":{}}' 'not json' \
+    "{\"data\":{\"id\":\"${long65}\"}}"; do
+    : > "${CALLS}"
+    export CREATE_BODY="${body}"
+    run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure 1
+    assert_equal "${output}" ""
+    assert_equal "${stderr}" "[error] kubehz API did not return a cluster ID"
+    assert_equal "$(grep -c -E '^(wait|get kubeconfig)' "${CALLS}" || true)" "0"
+  done
 }
 
 # A refused create: the code, the message and the help of the api are
