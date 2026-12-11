@@ -298,10 +298,12 @@ kubehz::provision_hosted() {
   # answer in time, and 503 when it cannot reach the api. That answer
   # carries no code of the api, and the api can still make the cluster.
   # The api's own 502 (HOSTED_BACKEND_ERROR) and 503 (AT_CAPACITY) carry a
-  # code. Go twin: gatewayAnswer.
+  # code. lo reads it as the refusal line below does: only the code of the
+  # first JSON value, and only in the shape of a problem code
+  # (kubehz::problem_code). Go twin: gatewayAnswer.
   case "${http_code}" in
     502|503|504)
-      code=$(jq -r '.data.code // .code // empty' <<<"${response}" 2>/dev/null) || code=""
+      code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
       if [[ -z "${code}" ]]; then
         kubehz::_hosted_create_unknown "${api_url}" "${create_domain}" "HTTP ${http_code}"
         return 1

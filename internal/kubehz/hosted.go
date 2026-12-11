@@ -478,9 +478,11 @@ func (c *Context) kubeconfigRefused(res *httpResult, err error, clusterID string
 // gatewayAnswer tells whether a refusal of the create came from a gateway
 // in front of the api, not from the api: a 502, 503 or 504 without a
 // code of the api. The api's own 502 (HOSTED_BACKEND_ERROR) and 503
-// (AT_CAPACITY) carry a code.
+// (AT_CAPACITY) carry a code. Only the code of the first JSON value in
+// the shape of a problem code counts, as in the refusal line
+// (newAPIError). Bash: the 502|503|504 case of kubehz::provision_hosted.
 func gatewayAnswer(res *httpResult) bool {
-	return (res.Status == 502 || res.Status == 503 || res.Status == 504) && apiCode(res.Body) == ""
+	return (res.Status == 502 || res.Status == 503 || res.Status == 504) && !problemCodeRe.MatchString(apiCode(res.Body))
 }
 
 // hostedRow is one cluster of the domain in the cluster list. Each value

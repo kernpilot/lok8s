@@ -1009,6 +1009,39 @@ $(_hosted_unknown_tail)"
   assert_equal "$(grep -c '^list ' "${CALLS}")" 1
 }
 
+# The gateway check reads the code as the refusal line does: the code of
+# the first JSON value only, in the shape of a problem code
+# (kubehz::problem_code). An api reply with text after its JSON value, or
+# with a data string, is a refusal. A code of another shape, or a code in
+# a later JSON value only, leaves the create open. Go twin:
+# TestProvisionHostedGatewayReadsTheFirstValue.
+@test "provision_hosted: the gateway check reads only the code of the first JSON value, in the shape of a problem code" {
+  _hosted_list_setup
+  export LIST2_STATUS=200 LIST2_BODY='{"ok":true,"data":[]}'
+  local body
+  for body in '{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"lost"}} trailing text' \
+    '{"ok":false,"data":"oops","code":"HOSTED_BACKEND_ERROR","message":"lost"}'; do
+    : > "${CALLS}"
+    export CREATE_STATUS=502 CREATE_BODY="${body}"
+    run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure
+    assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 502 HOSTED_BACKEND_ERROR): lost"
+    assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+  done
+  for body in '{"ok":false,"data":{"code":"not a code"}}' \
+    '{"ok":false}{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR"}}' \
+    '{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR\n"}}'; do
+    : > "${CALLS}"
+    export CREATE_STATUS=502 CREATE_BODY="${body}"
+    run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure
+    assert_output "[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 502). Possibly, kubehz made the cluster.
+  The cluster list shows no cluster for test.kubehz.dev now.
+$(_hosted_unknown_tail)"
+    assert_equal "$(grep -c '^list ' "${CALLS}")" 2
+  done
+}
+
 # The id of a created cluster goes into the request paths and into the
 # lines of lo. lo takes only a string of the first JSON value in the shape
 # of a cluster id of the api (^cl-[A-Za-z0-9-]{1,64}$), as the list read
