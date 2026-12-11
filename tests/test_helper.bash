@@ -223,7 +223,11 @@ assert_no_trace_leak() {
 # <ERE> in each run of a trace probe, divided by spaces. The command of the
 # probe writes a line "run" to <file> before its call and a line "end"
 # after it. The last number counts the matching lines outside the marks:
-# the sixth run (trace_fail) comes after the last "end".
+# the sixth run (trace_fail) comes after the last "end". The ERE goes to
+# awk in its environment (ENVIRON): awk -v would read each backslash of it
+# as an escape. re="${2}" is a prefix assignment of the awk command, so it
+# does not stay in the shell, and a variable re of the caller keeps its
+# value.
 trace_run_counts() {
   re="${2}" awk '
     $0 == "run" { n++; c[n] = 0; on = 1; next }
