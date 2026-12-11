@@ -542,6 +542,9 @@ _forged_refusal_shown() {
 @test "deregister_cluster: a refused DELETE prints the code and server strings on one line, scrubbed and clipped" {
   bats_require_minimum_version 1.5.0
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 409"
   local tail=". The registration was not removed."
 
@@ -559,6 +562,9 @@ _forged_refusal_shown() {
 @test "deregister_cluster: a refused DELETE reads only the first JSON value and a code without a line break" {
   bats_require_minimum_version 1.5.0
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 409"
   local tail=". The registration was not removed."
 

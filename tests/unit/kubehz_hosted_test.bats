@@ -1248,6 +1248,9 @@ _forged_refusal_shown() {
   bats_require_minimum_version 1.5.0
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 409"
   local tail=". The hosted cluster can still exist and bill; check the dashboard."
 
@@ -1266,6 +1269,9 @@ _forged_refusal_shown() {
   bats_require_minimum_version 1.5.0
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 409"
   local tail=". The hosted cluster can still exist and bill; check the dashboard."
 
