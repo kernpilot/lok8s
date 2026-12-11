@@ -29,6 +29,9 @@ One server for the two sections of the harness that need an api:
   query (REENROLL_LISTS), with a refusal or with one cluster, and POST
   /api/clusters/<id>/agent-token refuses the rotation of those two
   clusters. These routes need the minted bearer.
+- The deregister cases: GET /api/clusters answers by the domain of the
+  query (DELETE_LISTS) with one cluster, and DELETE /api/clusters/<id>
+  refuses the delete of that cluster. These routes need the minted bearer.
 
 Every request is appended to a log as one JSON line: the method, the path,
 the credential (none, the minted bearer, another bearer, or another scheme;
@@ -272,8 +275,9 @@ def retry_later(code, message, help_text, seconds):
 
 
 class RawJSON(str):
-    """A JSON body that the stub sends as written: json.dumps never writes
-    a number as 5e0 or 1E3."""
+    """A body that the stub sends as written, with the JSON content type: a
+    number in a form that json.dumps never writes (5e0, 1E3), two JSON
+    values, or text after the JSON value."""
 
 
 def retry_later_raw(code, message, help_text, number):
@@ -350,6 +354,16 @@ REENROLL_LISTS = {
     "reenroll-long.dev": one_cluster("cl-0e0e0002", "reenroll-long.dev"),
 }
 
+# GET /api/clusters?domain=<domain>, for the deregister cases of the
+# harness: one cluster for each domain. DELETE /api/clusters/<id> (in
+# ROUTES) refuses the delete of each: server strings with a code of another
+# shape, and two JSON values whose second one holds the line of a removed
+# cluster.
+DELETE_LISTS = {
+    "delete-hostile.dev": one_cluster("cl-0d0d0001", "delete-hostile.dev"),
+    "delete-twovalue.dev": one_cluster("cl-0d0d0002", "delete-twovalue.dev"),
+}
+
 
 ROUTES = {
     **{("DELETE", REMOVE_PREFIX + name): answer for name, answer in REMOVES.items()},
@@ -384,6 +398,10 @@ ROUTES = {
     ("POST", "/api/clusters/cl-0e0e0001/agent-token"): refusal(403, "TOKEN_NOT_ALLOWED", "Agent keys cannot rotate the agent token",
                                                                "Use an API token with the clusters:write scope."),
     ("POST", "/api/clusters/cl-0e0e0002/agent-token"): (409, {"statusCode": 409, "code": "AGENT_TOKEN_CONFLICT", "message": FORGED}),
+    ("DELETE", "/api/clusters/cl-0d0d0001"): (409, {"statusCode": 409, "data": {"code": "not a code", "message": FORGED}}),
+    ("DELETE", "/api/clusters/cl-0d0d0002"): (409, RawJSON(
+        '{"statusCode":409,"data":{"code":"FIRST","message":"a"}}'
+        '{"message":"kubehz: cluster delete-twovalue.dev (cl-0d0d0002) removed from the platform."}')),
 }
 
 # POST /api/spaces answers by the slug it was sent.
@@ -500,6 +518,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             domain = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("domain", [""])[0]
             if domain in REENROLL_LISTS:
                 return self.answer(*REENROLL_LISTS[domain])
+            if domain in DELETE_LISTS:
+                return self.answer(*DELETE_LISTS[domain])
         return self.answer(*ROUTES.get((self.command, path), refusal(404, "NOT_FOUND", "Not found")))
 
     do_GET = do_POST = do_PATCH = do_DELETE = route

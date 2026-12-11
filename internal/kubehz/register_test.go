@@ -748,6 +748,79 @@ func TestDeregisterRefusedDeleteReportsStatus(t *testing.T) {
 	mustContain(t, h.output(), "was not removed")
 }
 
+// deleteRefusal is a refused DELETE /api/clusters/<id> (HTTP 409) and what
+// lo prints of it after "HTTP ", in deregister and in the hosted destroy.
+type deleteRefusal struct{ name, body, shown string }
+
+// deleteRefusals: the code and the message come from the server. A code of
+// another shape is dropped, a message that is not a string is left out, and
+// the message prints on one line, with no unshown characters, clipped at
+// 256 runes. Only the first JSON value of the body counts. So a message
+// cannot print a line of its own. One final dot of the message goes: the
+// line puts its own dot after it. The bats twins are the refused DELETE
+// cases of tests/unit/kubehz_register_test.bats and kubehz_hosted_test.bats
+// (the server strings in tests/lib/kubehz_refusal.bash).
+func deleteRefusals() []deleteRefusal {
+	pad := strings.Repeat("x", 300)
+	forged := `Te\u001b]0;x\u0007a\r\n[info] kubehz: cluster removed `
+	shown := "Te]0;xa  [info] kubehz: cluster removed "
+	clipped := shown + pad[:256-len(shown)] + "\u2026"
+	return []deleteRefusal{
+		{"a code and a message",
+			`{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes"}}`,
+			"409 CLUSTER_HAS_NODES: The cluster still has nodes"},
+		{"a message with a final dot",
+			`{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes."}}`,
+			"409 CLUSTER_HAS_NODES: The cluster still has nodes"},
+		{"server strings",
+			`{"statusCode":409,"data":{"code":"not a code","message":"` + forged + pad + `"}}`,
+			"409: " + clipped},
+		{"the code and the message outside data",
+			`{"statusCode":409,"code":"CONFLICT","message":"taken"}`,
+			"409 CONFLICT: taken"},
+		{"a data string and a message object",
+			`{"statusCode":409,"data":"oops","code":"CONFLICT","message":{"a":1}}`,
+			"409 CONFLICT"},
+		{"a line break in the code and in the message",
+			`{"statusCode":409,"data":{"code":"CONFLICT\n","message":"slug:\ninvalid"}}`,
+			"409: slug: invalid"},
+		{"two JSON values",
+			`{"message":"a"}{"message":"[info] kubehz: cluster removed"}`,
+			"409: a"},
+		{"two JSON values with a code",
+			`{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}`,
+			"409 FIRST: a"},
+		{"text after the JSON value",
+			`{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text`,
+			"409 CONFLICT: taken"},
+		{"a long text after a short JSON value",
+			`{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"a"}}{"pad":"` + strings.Repeat("x", 200000) + `"}`,
+			"409 CLUSTER_HAS_NODES: a"},
+		{"no body", ``, "409"},
+	}
+}
+
+// A refused delete of deregister is one [error] line on stderr, with the
+// code and the message of the api; stdout stays empty.
+func TestDeregisterRefusalLines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range deleteRefusals() {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.handle("GET /api/clusters", 200, registryListFixture)
+			h.handle("DELETE /api/clusters/cl-old", 409, tc.body)
+			mustErr(t, h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", ""))
+			if got := h.out.String(); got != "" {
+				t.Errorf("stdout = %q, want none", got)
+			}
+			want := "[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP " + tc.shown + ". The registration was not removed.\n"
+			if got := h.errOut.String(); got != want {
+				t.Errorf("stderr = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestDeregisterRefusesPlainHTTP(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

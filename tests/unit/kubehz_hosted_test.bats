@@ -1181,6 +1181,7 @@ EOF
 }
 
 @test "destroy_hosted: a refused DELETE reports the HTTP status and returns 1" {
+  bats_require_minimum_version 1.5.0
   yq() { echo ""; }
   export -f yq
   curl() {
@@ -1194,13 +1195,182 @@ EOF
 
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
   export KUBEHZ_TOKEN="test-token"
 
-  run kubehz::destroy_hosted "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
-  assert_failure
-  assert_output --partial "HTTP 403"
+  run --separate-stderr kubehz::destroy_hosted "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 403: forbidden. The hosted cluster can still exist and bill; check the dashboard."
+}
+
+# A refused DELETE of the hosted destroy as the Go twin prints it
+# (TestDestroyHostedRefusalLines): one [error] line on stderr, nothing on
+# stdout. The code and the message come from the server: a code of another
+# shape is dropped, the message prints on one line, with no unshown
+# characters, clipped at 256 characters, and only the first JSON value of
+# the answer counts. So a message cannot print a line of its own.
+# _destroy_refused <body>: destroy test.kubehz.dev; its DELETE gets HTTP
+# 409 with <body>.
+_destroy_refused() {
+  printf '%s' "${1}" > "${BATS_TEST_TMPDIR}/delete-body"
+  yq() { echo ""; }
+  export -f yq
+  curl() {
+    if [[ " $* " == *" DELETE "* ]]; then
+      cat "${BATS_TEST_TMPDIR}/delete-body"
+      printf '\n409'
+    else
+      echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
+    fi
+  }
+  export -f curl
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  export KUBEHZ_TOKEN="test-token"
+  run --separate-stderr kubehz::destroy_hosted "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+}
+
+@test "destroy_hosted: a refused DELETE prints the code and server strings on one line, scrubbed and clipped" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/tests/lib/kubehz_refusal.bash"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 409"
+  local tail=". The hosted cluster can still exist and bill; check the dashboard."
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes"}}'
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused} CLUSTER_HAS_NODES: The cluster still has nodes${tail}"
+
+  # One final dot of the message goes: the line ends with its own dot.
+  _destroy_refused '{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes."}}'
+  assert_equal "${stderr}" "${refused} CLUSTER_HAS_NODES: The cluster still has nodes${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"not a code","message":"'"$(_forged_refusal)"'"}}'
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused}: $(_forged_refusal_shown)${tail}"
+}
+
+@test "destroy_hosted: a refused DELETE reads only the first JSON value and a code without a line break" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 409"
+  local tail=". The hosted cluster can still exist and bill; check the dashboard."
+
+  # A second value cannot print a line of its own, or put its code first.
+  _destroy_refused '{"message":"a"}{"message":"[info] kubehz: cluster removed"}'
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused}: a${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}'
+  assert_equal "${stderr}" "${refused} FIRST: a${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text'
+  assert_equal "${stderr}" "${refused} CONFLICT: taken${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"CONFLICT\n","message":"slug:\ninvalid"}}'
+  assert_equal "${stderr}" "${refused}: slug: invalid${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":"oops","code":"CONFLICT","message":{"a":1}}'
+  assert_equal "${stderr}" "${refused} CONFLICT${tail}"
+}
+
+@test "destroy_hosted: a refused DELETE with a long answer keeps the code and the message under pipefail" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/kubehz_refusal.bash"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 409"
+  local tail=". The hosted cluster can still exist and bill; check the dashboard."
+
+  # jq reads only the first JSON value. A reader that leaves the rest of a
+  # long answer unread kills its writer with SIGPIPE, and under pipefail
+  # the caller's `|| code=""` and `|| msg=""` drop what jq read.
+  set -o pipefail
+  _destroy_refused "$(_long_refusal)"
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused} CLUSTER_HAS_NODES: a${tail}"
+}
+
+# The answer of the delete stays in locals without the export flag: an
+# exported response, http_code, code or msg of the caller does not hand it
+# to a child, and set -a of the caller does not export it either. yq runs
+# after the delete (the kubeconfig mirror), and its stub writes the
+# environment that a child gets.
+_destroy_allexport() {
+  set -a
+  kubehz::destroy_hosted "$@"
+}
+
+@test "destroy_hosted: the answer of the delete reaches no child, also with exported names of the caller" {
+  export CHILD_ENV="${BATS_TEST_TMPDIR}/child.env"
+  printf '%s' '{"ok":true,"data":{"note":"answer-canary"}}' > "${BATS_TEST_TMPDIR}/delete-body"
+  yq() { env > "${CHILD_ENV}"; echo ""; }
+  export -f yq
+  curl() {
+    if [[ " $* " == *" DELETE "* ]]; then
+      cat "${BATS_TEST_TMPDIR}/delete-body"
+      printf '\n200'
+    else
+      echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
+    fi
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  export KUBEHZ_TOKEN="test-token"
+  export response=caller-response http_code=caller-code code=caller-code msg=caller-msg
+
+  local fn
+  for fn in kubehz::destroy_hosted _destroy_allexport; do
+    rm -f -- "${CHILD_ENV}"
+    run "${fn}" "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+    assert_success
+    [ -s "${CHILD_ENV}" ]
+    run grep -c -F -e answer-canary -e 'http_code=200' "${CHILD_ENV}"
+    assert_output "0"
+  done
+}
+
+# A readonly name of the caller: the locals of the function cannot be
+# declared, so it prints one line and sends no request.
+_destroy_readonly() {
+  declare -gr msg=caller-msg
+  kubehz::destroy_hosted "$@"
+}
+
+@test "destroy_hosted: a readonly name of the caller stops it with one line before any request" {
+  export CURL_CALLED="${BATS_TEST_TMPDIR}/curl.called"
+  curl() { : > "${CURL_CALLED}"; }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  export KUBEHZ_TOKEN="test-token"
+
+  run _destroy_readonly "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure 1
+  assert_output --partial "[error] kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"
+  [ ! -e "${CURL_CALLED}" ]
 }
 
 # ── KubeOne driver hosted branch ─────────────────────────

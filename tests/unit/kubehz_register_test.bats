@@ -479,6 +479,7 @@ EOF
 }
 
 @test "deregister_cluster: a refused DELETE reports the HTTP status and returns 1" {
+  bats_require_minimum_version 1.5.0
   curl() {
     if [[ " $* " == *" DELETE "* ]]; then
       printf '{"ok":false,"data":{"message":"cluster not found"}}\n404'
@@ -489,14 +490,115 @@ EOF
   export -f curl
 
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
   export KUBEHZ_TOKEN="test-token"
 
-  run kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
-  assert_failure
-  assert_output --partial "HTTP 404"
-  assert_output --partial "was not removed"
+  run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 404: cluster not found. The registration was not removed."
+}
+
+# A refused DELETE of deregister as the Go twin prints it
+# (TestDeregisterRefusalLines): one [error] line on stderr, nothing on
+# stdout. The code and the message come from the server: a code of another
+# shape is dropped, the message prints on one line, with no unshown
+# characters, clipped at 256 characters, and only the first JSON value of
+# the answer counts. So a message cannot print a line of its own.
+# _deregister_refused <body>: deregister test.kubehz.dev; its DELETE gets
+# HTTP 409 with <body>.
+_deregister_refused() {
+  printf '%s' "${1}" > "${BATS_TEST_TMPDIR}/delete-body"
+  curl() {
+    if [[ " $* " == *" DELETE "* ]]; then
+      cat "${BATS_TEST_TMPDIR}/delete-body"
+      printf '\n409'
+    else
+      _deregister_list_fixture
+    fi
+  }
+  export -f curl
+  unset HCLOUD_TOKEN
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  export KUBEHZ_TOKEN="test-token"
+  run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+}
+
+@test "deregister_cluster: a refused DELETE prints the code and server strings on one line, scrubbed and clipped" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/tests/lib/kubehz_refusal.bash"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 409"
+  local tail=". The registration was not removed."
+
+  _deregister_refused '{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes"}}'
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused} CLUSTER_HAS_NODES: The cluster still has nodes${tail}"
+
+  # One final dot of the message goes: the line ends with its own dot.
+  _deregister_refused '{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes."}}'
+  assert_equal "${stderr}" "${refused} CLUSTER_HAS_NODES: The cluster still has nodes${tail}"
+
+  _deregister_refused '{"statusCode":409,"data":{"code":"not a code","message":"'"$(_forged_refusal)"'"}}'
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused}: $(_forged_refusal_shown)${tail}"
+}
+
+@test "deregister_cluster: a refused DELETE reads only the first JSON value and a code without a line break" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 409"
+  local tail=". The registration was not removed."
+
+  # A second value cannot print a line of its own, or put its code first.
+  _deregister_refused '{"message":"a"}{"message":"[info] kubehz: cluster removed"}'
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused}: a${tail}"
+
+  _deregister_refused '{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}'
+  assert_equal "${stderr}" "${refused} FIRST: a${tail}"
+
+  _deregister_refused '{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text'
+  assert_equal "${stderr}" "${refused} CONFLICT: taken${tail}"
+
+  _deregister_refused '{"statusCode":409,"data":{"code":"CONFLICT\n","message":"slug:\ninvalid"}}'
+  assert_equal "${stderr}" "${refused}: slug: invalid${tail}"
+
+  _deregister_refused '{"statusCode":409,"data":"oops","code":"CONFLICT","message":{"a":1}}'
+  assert_equal "${stderr}" "${refused} CONFLICT${tail}"
+}
+
+@test "deregister_cluster: a refused DELETE with a long answer keeps the code and the message under pipefail" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  # The test helper makes import a no-op: KUBEHZ_SCRUB_JQ of the
+  # problem message comes from libs/kubehz/shared.
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/kubehz_refusal.bash"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 409"
+  local tail=". The registration was not removed."
+
+  # jq reads only the first JSON value. A reader that leaves the rest of a
+  # long answer unread kills its writer with SIGPIPE, and under pipefail
+  # the caller's `|| code=""` and `|| msg=""` drop what jq read.
+  set -o pipefail
+  _deregister_refused "$(_long_refusal)"
+  assert_failure 1
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused} CLUSTER_HAS_NODES: a${tail}"
 }
 
 # ── deregister_cluster: refuses plain-HTTP (no curl) ─────

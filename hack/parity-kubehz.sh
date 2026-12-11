@@ -10,12 +10,13 @@
 # handover bundle checks, the first kubectl calls of `deploy` (the
 # bind-secret stage) and its Ready-timeout hint, all against a stub kubectl.
 # No case reaches a kubeconfig, a
-# real kubectl, the platform api or the Hetzner api. Two sections talk to one
-# local https stub (hack/lib/kubehz-api-stub.py, a self-signed certificate
-# that both implementations trust through SSL_CERT_FILE and
+# real kubectl, the platform api or the Hetzner api. Some sections talk to
+# one local https stub (hack/lib/kubehz-api-stub.py, a self-signed
+# certificate that both implementations trust through SSL_CERT_FILE and
 # CURL_CA_BUNDLE): the agent tools, the node maintenance verbs of a Space
-# (`lo kubehz node cordon|uncordon|drain`, with `lo kubehz status`), and the
-# register request bodies (the last section). There the harness also diffs
+# (`lo kubehz node cordon|uncordon|drain`, with `lo kubehz status`), the
+# refusals of re-enroll and of deregister, and the register request bodies
+# (the last section). There the harness also diffs
 # the requests that each implementation sent. KUBEHZ_TOKEN and HCLOUD_TOKEN
 # are unset except for dummy values in those sections.
 #
@@ -1362,14 +1363,18 @@ fi
 # stub refuses their rotation: a 403 of an agent key, and a 409 with the
 # hostile message outside .data. kubectl gives both implementations the
 # same agent token, so the request logs also compare the hash of the POST.
-# reenroll_line <case> <line>: both stderr files hold the line as a whole.
-reenroll_line() {
+# stderr_line <label> <line>: both stderr files hold the line as a whole.
+# A failure shows both stderr files, with cat -v: a server string can hold
+# control characters.
+stderr_line() {
   if grep -qxF -- "${2}" "${WORK}/go.err" && grep -qxF -- "${2}" "${WORK}/bash.err"; then
-    echo "ok: re-enroll ${1} prints: ${2}"
+    echo "ok: ${1} prints: ${2}"
   else
-    fail "re-enroll ${1}: want the line ${2} in both, got: $(head -c 300 "${WORK}/go.err")"
+    fail "${1}: want the line ${2} in both, got go: $(head -c 300 "${WORK}/go.err" | cat -v), bash: $(head -c 300 "${WORK}/bash.err" | cat -v)"
   fi
 }
+# reenroll_line <case> <line>: stderr_line for a re-enroll case.
+reenroll_line() { stderr_line "re-enroll ${1}" "${2}"; }
 REENROLL_CASES=(read hostile bare odd nlcode twovalue twocode trailing rotate long)
 if [[ -n "${STUB_PORT}" ]]; then
   for c in "${REENROLL_CASES[@]}"; do
@@ -1423,6 +1428,55 @@ SH
   expect_rc 1 kubehz re-enroll --domain reenroll-read.dev
   expect_rc 1 kubehz re-enroll --domain reenroll-rotate.dev
   parity::stub_kubectl_fail "${PROJ}"
+  unset SSL_CERT_FILE CURL_CA_BUNDLE KUBEHZ_TOKEN
+fi
+
+# ── deregister: a refused delete prints the server strings on one line ──────
+# The stub has one cluster for each domain and refuses its delete:
+# delete-hostile.dev with server strings (an OSC title, a BEL, CR and LF, a
+# line of lo, more than 256 characters) and a code of another shape, and
+# delete-twovalue.dev with two JSON values, the second one holding the line
+# of a removed cluster. lo reads only the first JSON value of an answer.
+# HCLOUD_TOKEN is not set here, so deregister makes no Hetzner call. Neither
+# implementation of deregister reads the kind; KubeOne is the kind of the
+# other registered domains here (reg.dev).
+DELETE_CASES=(hostile twovalue)
+if [[ -n "${STUB_PORT}" ]]; then
+  for c in "${DELETE_CASES[@]}"; do
+    mk "delete-${c}.dev" <<EOF2
+kind: KubeOne
+metadata:
+  name: delete-${c}
+spec:
+  cluster:
+    domain: delete-${c}.dev
+  kubehz:
+    access: registered
+    apiUrl: https://127.0.0.1:${STUB_PORT}
+EOF2
+  done
+  export SSL_CERT_FILE="${WORK}/stub.pem" CURL_CA_BUNDLE="${WORK}/stub.pem" KUBEHZ_TOKEN=parity-jwt
+  for c in "${DELETE_CASES[@]}"; do
+    check_api - kubehz deregister --domain "delete-${c}.dev"
+    case "${c}" in
+      hostile)
+        # Two equal outputs could both show the server string as it came.
+        if grep -q -e $'\e' -e $'\a' -e '^\[info\]' "${WORK}/go.out" "${WORK}/go.err" "${WORK}/bash.out" "${WORK}/bash.err"; then
+          fail "deregister ${c}: a control character or a line of the server string"
+        elif ! grep -qF -- $'x\xe2\x80\xa6. The registration was not removed.' "${WORK}/go.err"; then
+          fail "deregister ${c}: the message is not clipped"
+        else
+          echo "ok: deregister ${c} prints the server string on one line, clipped"
+        fi ;;
+      twovalue)
+        stderr_line "deregister ${c}" "[error] kubehz: delete refused for delete-${c}.dev (cl-0d0d0002): HTTP 409 FIRST: a. The registration was not removed."
+        if grep -q -e 'removed from the platform' "${WORK}/go.out" "${WORK}/go.err" "${WORK}/bash.out" "${WORK}/bash.err"; then
+          fail "deregister ${c}: the second JSON value printed a line"
+        fi ;;
+    esac
+  done
+  # The contract on the Go side alone: 1 on a refused delete.
+  expect_rc 1 kubehz deregister --domain delete-hostile.dev
   unset SSL_CERT_FILE CURL_CA_BUNDLE KUBEHZ_TOKEN
 fi
 

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/kernpilot/lok8s/internal/ui"
 )
@@ -499,8 +500,12 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 			case is2xx(res.Status):
 				c.echo("kubehz: cluster %s (%s) removed from the platform.", domain, clusterID)
 			default:
-				msg := apiMessage(res.Body)
-				c.errorf("kubehz: delete refused for %s (%s) — HTTP %d%s. The registration was not removed.", domain, clusterID, res.Status, optSuffix(": ", msg))
+				// The code only in the shape of a problem code, the message
+				// on one line, scrubbed and clipped: both come from the
+				// server (newAPIError). One final dot of the message goes:
+				// the line puts its own dot after it.
+				refused := newAPIError(res)
+				c.errorf("kubehz: delete refused for %s (%s): HTTP %d%s%s. The registration was not removed.", domain, clusterID, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", strings.TrimSuffix(refused.Message, ".")))
 				rc = ErrHandled
 			}
 		}

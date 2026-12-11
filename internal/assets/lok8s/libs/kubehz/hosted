@@ -1162,6 +1162,12 @@ kubehz::_publish_private() {
 # Resolves the cluster id from the tenant registry, then sends DELETE.
 # Usage: kubehz::destroy_hosted <domain> <cluster_yaml>
 kubehz::destroy_hosted() {
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the token and the answer of the delete
+  # +x: a local takes the export flag of an exported variable of the same
+  # name, and a child (jq, curl, yq) would get the value. response,
+  # http_code, code and msg: the answer of the delete, and the platform's
+  # code and text of a refused delete.
+  local +x +i response http_code code msg || { error "kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
 
@@ -1205,7 +1211,6 @@ kubehz::destroy_hosted() {
     # -q first and the subshell with http::tls_log_vars_unset: curl reads no
     # config file of the user and gets no TLS log or trace control
     # (utils/http.sh).
-    local response http_code
     response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
       http::tls_log_vars_unset &&
         curl -q -K - -sSL -w $'\n%{http_code}' -X DELETE "${api_url}/api/clusters/${cluster_id}"
@@ -1215,9 +1220,15 @@ kubehz::destroy_hosted() {
     }
     http_code="${response##*$'\n'}"
     if [[ "${http_code}" != 2* ]]; then
-      local msg
-      msg=$(jq -r '.data.message // .message // empty' <<<"${response%$'\n'*}" 2>/dev/null) || msg=""
-      error "kubehz: delete refused for ${domain} (${cluster_id}) — HTTP ${http_code}${msg:+: ${msg}}. The hosted cluster can still exist and bill; check the dashboard."
+      # The code only in the shape of a problem code, the message on one
+      # line, scrubbed and clipped: both come from the server. One final
+      # dot of the message goes: the line puts its own dot after it. No
+      # here-string: bash can write one to a file in TMPDIR
+      # (utils/keysonly.sh).
+      code=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_code) || code=""
+      msg=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_message) || msg=""
+      msg="${msg%.}"
+      error "kubehz: delete refused for ${domain} (${cluster_id}): HTTP ${http_code}${code:+ ${code}}${msg:+: ${msg}}. The hosted cluster can still exist and bill; check the dashboard."
       return 1
     fi
     debug "Hosted cluster ${domain} (${cluster_id}) destroyed"
