@@ -554,6 +554,45 @@ YAML
   [ "$(req_count "\"secretAccessKey\": \"${AWS_SECRET_ACCESS_KEY}\"")" = 1 ]
 }
 
+# ── a trace of the KKP token and the cloud credentials ──
+#
+# assert_no_trace_leak (tests/test_helper.bash) runs a command under a
+# caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again. Where a stand-in gets the credential, the
+# command of the probe writes "run" and "end" to REQ_LOG around its call,
+# and trace_run_counts counts the credential in each run: a run that sent
+# nothing would pass the absence check without measuring anything.
+
+# _kkp_traces_clean: no file of the trace runs holds a sentinel.
+_kkp_traces_clean() {
+  local v
+  for v in "${SENTINELS[@]}"; do
+    if ARGV_LOG="" grep -rqF -- "${v}" "${BATS_TEST_TMPDIR}"/trace.*; then
+      echo "a file of the trace runs holds ${v}" >&2
+      return 1
+    fi
+  done
+}
+
+# _kkp_cluster_yaml <provider>: a KKP cluster spec in d.example.
+_kkp_cluster_yaml() {
+  local yaml="${PATH_CLUSTERS}/d.example/cluster.lok8s.yaml"
+  printf 'kind: KKP\nmetadata:\n  name: d\nspec:\n  provider: %s\n  kubernetes:\n    version: 1.33.0\n  kkp:\n    apiUrl: https://kkp.example\n    projectId: p\n    datacenter: dc\n' "${1}" > "${yaml}"
+  printf '%s' "${yaml}"
+}
+
+@test "trace: kkp::validate_credentials under a caller's trace or trap shows no KKP token" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
+  local yaml
+  yaml="$(_kkp_cluster_yaml byo)"
+  assert_no_trace_leak "kkp-SENTINEL-9i0j" kkp::validate_credentials "${yaml}"
+  _kkp_traces_clean
+  # Each run checked a set token: an empty one fails the check.
+  KKP_TOKEN="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "KKP_TOKEN env var is required"
+}
+
 @test "CAPI: the credentials Secret gets its values from an env file on stdin" {
   source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
   source "${_PROJECT_ROOT}/.lok8s/utils/kapply.sh"
