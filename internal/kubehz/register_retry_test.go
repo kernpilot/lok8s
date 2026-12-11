@@ -317,11 +317,31 @@ func TestRegisterRetryBoundMatchesBash(t *testing.T) {
 		{"max_wait", find(`max_wait=(\d+)\n`), strconv.Itoa(int(registerMaxWait / time.Second))},
 		{"max digits", find(`\(\( \$\{#ra\} <= (\d+) \)\)`), strconv.Itoa(retryAfterMaxDigits)},
 		{"clamp", find(`\|\| ra=(\d+)\n`), retryAfterClamp},
-		{"code shape", find(`\[\[ "\$\{code\}" =~ (\S+) \]\]`), problemCodeRe.String()},
 	} {
 		if c.bash != c.goVal {
 			t.Errorf("%s: bash %q != Go %q", c.name, c.bash, c.goVal)
 		}
+	}
+	// The code shape: register_post reads the code with
+	// kubehz::problem_code, which tests it against the one constant of the
+	// file, KUBEHZ_PROBLEM_CODE_RE.
+	if !regexp.MustCompile(`code=\$\(printf '%s\\n' "\$\{out\}" \| kubehz::problem_code\)`).MatchString(body) {
+		t.Error("kubehz::register_post does not read the code with kubehz::problem_code")
+	}
+	shape := regexp.MustCompile(`(?m)^KUBEHZ_PROBLEM_CODE_RE='(\S+)'$`).FindAllStringSubmatch(src, -1)
+	if len(shape) != 1 {
+		t.Fatalf("KUBEHZ_PROBLEM_CODE_RE is set %d times in libs/kubehz/main, want once", len(shape))
+	}
+	if shape[0][1] != problemCodeRe.String() {
+		t.Errorf("code shape: bash %q != Go %q", shape[0][1], problemCodeRe.String())
+	}
+	start = strings.Index(src, "kubehz::problem_code() {")
+	if start < 0 {
+		t.Fatal("kubehz::problem_code not found in libs/kubehz/main")
+	}
+	helper, _, _ := strings.Cut(src[start:], "\n}\n")
+	if !strings.Contains(helper, `[[ "${code}" =~ ${KUBEHZ_PROBLEM_CODE_RE} ]] || return 0`) {
+		t.Error("kubehz::problem_code does not test the code against KUBEHZ_PROBLEM_CODE_RE")
 	}
 }
 
