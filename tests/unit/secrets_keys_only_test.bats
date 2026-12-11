@@ -348,23 +348,43 @@ _run_lo_stubbed() {
 # A check that a credential is set reads ${NAME:+set} (utils/keysonly.sh):
 # bash -x prints the expanded word, so [[ -n "${HCLOUD_TOKEN:-}" ]] would
 # put the token in the trace of a caller, also in a function with no trace
-# guard. The names are the provider and platform credentials of lo. An
-# indirect check (${!name}) can read any of them, so it reads ${!name:+set}
-# too. A comment line does not count.
+# guard. The names are the provider and platform credentials of lo, also
+# the Robot password under the names of the CCM. An indirect check
+# (${!name}) can read any of them, so it reads ${!name:+set} too. The
+# patterns find each form of the check that expands the value: -n or -z
+# with the value quoted or not, a bare operand ([[ "${X:-}" ]]), a compare
+# with "", and : "${X:?}"; the value as ${X}, ${X:-}, ${X-}, ${X:?},
+# ${X:=} or $X. A comment line does not count.
 @test "no check that a credential is set expands its value" {
-  local re hits
-  re='-[nz] +"[^"]*\$\{(HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET|![A-Za-z_][A-Za-z0-9_]*)(:-[^}]*)?\}'
-  hits="$(grep -rnE --exclude-dir=legacy --exclude='Secret.*' -e "${re}" "${_PROJECT_ROOT}/.lok8s" |
+  local names exp hits form
+  local -a pats
+  names='HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|ROBOT_PASSWORD|HETZNER_ROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET'
+  exp='(\$\{('"${names}"'|![A-Za-z_][A-Za-z0-9_]*)(:?[-?=][^}]*)?\}|\$('"${names}"')([^A-Za-z0-9_]|$))'
+  pats=(
+    -e '-[nz] +"?'"${exp}"
+    -e '-[nz] +"[^"]*'"${exp}"
+    -e '(\[\[|\[|test|&&|\|\|) +"?'"${exp}"'"? *(\]\]|\]|&&|\|\||[!=]?= *""|$)'
+    -e '(^[[:space:]]*|[;&|] *): +"?\$\{('"${names}"'|![A-Za-z_][A-Za-z0-9_]*):?[?=]'
+  )
+  hits="$(grep -rnE --exclude-dir=legacy --exclude='Secret.*' "${pats[@]}" "${_PROJECT_ROOT}/.lok8s" |
     grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
   [[ -z "${hits}" ]] || { printf '%s\n' "${hits}"; return 1; }
-  # The pattern finds each old form, and not the new one.
-  local form
-  for form in '[[ -n "${HCLOUD_TOKEN:-}" ]]' '[[ -z "${HROBOT_PASSWORD}" ]]' \
-    '[[ -n "${ctx}" || -n "${KUBEHZ_TOKEN:-}" ]]' '[[ -n "${KUBEHZ_AGENT_CLIENT_ID:+set}${KUBEHZ_AGENT_CLIENT_SECRET:-}" ]]' \
-    '[[ -n "${!name:-}" ]]' '[[ -z "${!k}" ]]'; do
-    printf '%s\n' "${form}" | grep -qE -e "${re}" || { echo "the pattern misses: ${form}"; return 1; }
+  # The patterns find each old form, and not the new one.
+  for form in '[[ -n "${HCLOUD_TOKEN:-}" ]]' '[[ -n ${HCLOUD_TOKEN:-} ]]' '[[ -n "$HCLOUD_TOKEN" ]]' \
+    '[[ -n "${HROBOT_PASSWORD-}" ]]' '[[ "${KUBEHZ_TOKEN:-}" ]]' '[[ "${HCLOUD_TOKEN:-}" != "" ]]' \
+    '[ -n "${AWS_ACCESS_KEY_ID:-}" ]' 'test -n "${AWS_SECRET_ACCESS_KEY:-}"' '[[ -z "${HROBOT_PASSWORD}" ]]' \
+    '[[ -n "${ctx}" || -n "${KUBEHZ_TOKEN:-}" ]]' '[[ -n "${ctx}" && "${KUBEHZ_TOKEN}" ]]' \
+    '[[ -n "${KUBEHZ_AGENT_CLIENT_ID:+set}${KUBEHZ_AGENT_CLIENT_SECRET:-}" ]]' \
+    '[[ -n "${ROBOT_PASSWORD:-}" ]]' '[[ -n "${HETZNER_ROBOT_PASSWORD:-}" ]]' \
+    '[[ -n "${!name:-}" ]]' '[[ -z "${!k}" ]]' '[[ -n "${HCLOUD_TOKEN:?}" ]]' \
+    ': "${HCLOUD_TOKEN:?missing}"' '  : "${HROBOT_USER:=x}"'; do
+    printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns miss: ${form}"; return 1; }
   done
-  ! printf '%s\n' '[[ -n "${HCLOUD_TOKEN:+set}" ]]' '[[ -n "${!name:+set}" ]]' '[[ -n "${HCLOUD_CONTEXT:-}" ]]' | grep -qE -e "${re}"
+  for form in '[[ -n "${HCLOUD_TOKEN:+set}" ]]' '[[ -n "${!name:+set}" ]]' '[[ -n "${HCLOUD_TOKEN+set}" ]]' \
+    '[[ -n "${HCLOUD_CONTEXT:-}" ]]' '[[ -n "${HCLOUD_TOKEN_FILE:-}" ]]' '(( ${#HCLOUD_TOKEN} ))' \
+    '[[ "${HCLOUD_TOKEN}" == *[[:cntrl:]]* ]]' 'error "HCLOUD_TOKEN: ${HCLOUD_TOKEN:-}"'; do
+    ! printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns find: ${form}"; return 1; }
+  done
 }
 
 # The functions of the kubehz libs that hold the trace guard, as

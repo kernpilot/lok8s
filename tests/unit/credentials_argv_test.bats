@@ -61,7 +61,7 @@ setup() {
   export AWS_SECRET_ACCESS_KEY="aws-secret-SENTINEL/3m4n"
   export AGENT_TOKEN_IN_CLUSTER="khz_agt_SENTINEL_5o6p"
   ACCESS_TOKEN="access-SENTINEL-7q8r"
-  SENTINELS=(hcloud-SENTINEL-1a2b khzt_SENTINEL_3c4d robot-pw-SENTINEL-7g8h kkp-SENTINEL-9i0j
+  SENTINELS=(hcloud-SENTINEL-1a2b khzt_SENTINEL_3c4d robot-user-5e6f robot-pw-SENTINEL-7g8h kkp-SENTINEL-9i0j
     AKIASENTINEL1K2L aws-secret-SENTINEL khz_agt_SENTINEL_5o6p access-SENTINEL-7q8r)
 
   # The real curl, for the test that runs one (resolved before the spies).
@@ -715,4 +715,26 @@ _hcloud_token_log() {
   # Each run lists the servers and names one, each with the user and the
   # password in the curl config.
   assert_equal "$(trace_run_counts "${REQ_LOG}" 'robot-ws[.]your-server[.]de/server.* [|] user=robot-user-5e6f:robot-pw-SENTINEL-7g8h')" "2 2 2 2 2 0"
+}
+
+# The errexit path: the sixth run of assert_no_trace_leak (trace_fail)
+# calls the Robot call against a URL where curl fails, under the caller's
+# errexit and errtrace and an ERR trap that turns tracing on. The call
+# fails, the trap of the caller runs once, and no trace shows a credential.
+@test "trace: hetzner::_robot_curl that fails under a caller's errexit and ERR trap shows no Robot credential" {
+  _robot_fixture
+  curl_respond() {
+    ARGV_LOG="" curl_capture "$@"
+    printf '%s %s | user=%s\n' "${CURL_METHOD:-GET}" "${CURL_URL}" "${CURL_USER}" >> "${REQ_LOG}"
+    [[ "${CURL_URL}" != */fail ]] || return 22
+    printf '[]'
+  }
+  export -f curl_respond
+  _robot_ok_run() { echo run >> "${REQ_LOG}"; hetzner::_robot_curl -f -sS "${HROBOT_API}/server" > /dev/null; echo end >> "${REQ_LOG}"; }
+  local -a trace_fail=(hetzner::_robot_curl -f -sS "${HROBOT_API}/fail")
+  assert_no_trace_leak "robot-pw-SENTINEL-7g8h" _robot_ok_run
+  _no_sentinel_in_traces
+  # curl got the user and the password in each run, also in the run that
+  # fails (the last number).
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '[|] user=robot-user-5e6f:robot-pw-SENTINEL-7g8h')" "1 1 1 1 1 1"
 }

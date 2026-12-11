@@ -11,9 +11,13 @@
 #   - Tracing off: two lines first. Under `bash -x` (or BASH_XTRACEFD) the
 #     trace would print each assignment and each argument.
 #       [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps ...; }
-#       [[ $- != *x* ]] || { local -; set +x; }
-#     The second line turns tracing off; `local -` sets the options back on
-#     return, and no child inherits the tracing. The first line comes into
+#       [[ $- != *[xa]* ]] || { local -; set +xa; }  # what it holds
+#     The second line turns tracing off, and allexport (set -a) too: under
+#     allexport each assignment of the function, also to a local, goes into
+#     the environment of each child that it starts. `local -` sets the
+#     options back on return, and no child inherits the tracing. The older
+#     form of the line turns tracing off only:
+#     `[[ $- != *x* ]] || { local -; set +x; }`. The first line comes into
 #     play when functrace (set -T) or errtrace (set -E) is on: then the
 #     function inherits the DEBUG, RETURN and ERR traps of its caller, and
 #     such a trap (`trap 'set -x' RETURN`) could turn tracing on again in
