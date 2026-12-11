@@ -2621,8 +2621,8 @@ YAML
 
 # A merge key in the top mapping or in metadata gives no name too (yq
 # follows a merge key, yaml.v3 does not), also next to a name. So does an
-# alias key there, whatever it names (DOMAIN_YQ_IS_MERGE: yq matches it by
-# its own name, yaml.v3 by the text that it names). The line names that key,
+# alias key there, whatever it names (DOMAIN_YQ_IS_MERGE has the reason).
+# The line names that key,
 # not a missing name, and names the top when both mappings have one. A spec
 # with no such key gets the line of a missing name ("refuses a spec with no
 # metadata.name" above). The read of the kind is stubbed to fail:
@@ -10773,7 +10773,9 @@ _form_rows() {
 # spec.network, alias cycles and a merge of a map into itself in fields of
 # the document) pass. A merge key on the path comes first, also before an
 # anchor under the root. A mapping on the path with an anchor (or an alias
-# of it) is an anchor, also when it holds a merge key. The Go twin is
+# of it) is an anchor, also when it holds a merge key. An alias as a key
+# has its own name in yq: *a is not the key spec, also when a names the
+# text spec, and it is an anchor on the path. The Go twin is
 # TestBootstrapProblem in internal/yqsem/forms_test.go, with the same rows.
 @test "addons::_form_problem with a root reads an anchor, an alias and a merge key on the path to it" {
   local i f="${BATS_TEST_TMPDIR}/spec.yaml"
@@ -10796,6 +10798,8 @@ _form_rows() {
     "${merge}" '<<: {x: 1}\nspec:\n  bootstrap:\n    - cilium\n'
     "${merge}" 'spec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - &c cilium\n'
     "${anchor}" 'spec: &s\n  <<: {a: 1}\n  bootstrap:\n    - cilium\n'
+    "${anchor}" 'x: &a spec\n*a :\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n'
+    "${anchor}" 'x: &a spec\n*a : {<<: {a: 1}}\nspec:\n  bootstrap:\n    - cilium\n'
     '' 'pinned: &pinned\n  version: v1.31.4\nspec:\n  kubernetes:\n    <<: *pinned\n'
     '' 'anchors:\n  one: &one corp.example.com\n  list: &list [*one, Example.TS.net., *one]\nspec:\n  network:\n    dnsSearch: *list\n'
     '' 'base: &base {x: 1}\nother: {<<: *base, y: 2}\ncyc: &cyc [x.example, *cyc]\nmore: *cyc\nselfm: &selfm {<<: *selfm}\nspec:\n  runtime: kind\n'

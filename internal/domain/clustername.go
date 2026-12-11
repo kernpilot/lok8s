@@ -29,8 +29,13 @@ package domain
 // quoted or not. A key with the explicit tag !!merge (`!!merge base: *b`)
 // is a merge key for yq too, so it counts. An alias on the path counts with
 // the mapping that it names. An alias as a key counts whatever it names
-// (IsMergeKey): yq matches it by its own name, yaml.v3 by the text that it
-// names.
+// (IsMergeKey has the reason).
+//
+// A key name twice in one mapping reads as yq reads it: the last entry
+// counts (yqsem.MapGet). An alias on the path, in a file with a key name
+// twice in one of its mappings (yqsem.HasRepeatedKey), also stops the scan:
+// the bash twin finds the mapping of an alias with `...`, which skips the
+// earlier entries of such a name, so it can find another mapping or none.
 //
 // When the scan cannot read a directory that it must list or search, it
 // cannot tell the names of the other domains: an *UnreadableError, and the
@@ -52,16 +57,18 @@ import (
 )
 
 // MergeKeyError: the cluster config of each of Domains (sorted) has a merge
-// key (<<) or an alias key (IsMergeKey) on the path to a cluster name: the
-// cluster_name of its provider config, or (ClusterNameUsers) the
-// metadata.name of its cluster.lok8s.yaml. So the scan cannot tell the name
-// that the domain uses. The guards refuse with it.
+// key (<<) or an alias key (IsMergeKey) on the path to a cluster name, or
+// an alias on that path in a file with a key name twice in one mapping
+// (mergeOnPath): the path to the cluster_name of its provider config, or
+// (ClusterNameUsers) to the metadata.name of its cluster.lok8s.yaml. So
+// the scan cannot tell the name that the domain uses. The guards refuse
+// with it.
 type MergeKeyError struct {
 	Domains []string
 }
 
 func (e *MergeKeyError) Error() string {
-	return "the cluster config of: " + strings.Join(e.Domains, ", ") + " has a merge key (<<) or an alias key on the path to a cluster name"
+	return "the cluster config of: " + strings.Join(e.Domains, ", ") + " has a merge key (<<) or an alias key on the path to a cluster name, or an alias on that path in a file that has a key twice in one mapping"
 }
 
 // UnreadableError: the cluster_name scan cannot read Dir, a directory that
@@ -90,11 +97,10 @@ func UnreadableDir(err error, fallback string) string {
 
 // IsMergeKey: a key whose text is "<<" (a merge key, or the quoted text), a
 // key whose tag is !!merge, or an alias key (bash: DOMAIN_YQ_IS_MERGE). An
-// alias key counts whatever it names (fail closed). yq matches an alias key
-// by its own name (*m is the key m), and yaml.v3 by the text that it names,
-// so the key that yq and the provider read can differ from the key that lo
-// reads. yq also skips an earlier key of that name and its value in `...`
-// and in a path read, so the bash rule cannot find an anchor on that value.
+// alias key counts whatever it names (fail closed). yq and yqsem (MapValue)
+// match an alias key by its own name (*m is the key m), but yq skips an
+// earlier key of that name and its value in `...` and in a path read, so
+// the bash rule cannot find an anchor on that value.
 // Four reads use the rule: this scan (mergeOnPath), the recover guard's own
 // read of the provider config (configClusterName), the kind read (specKind)
 // and the name read of lo bootstrap (bootstrap.specMetadataName).
@@ -131,8 +137,12 @@ func regularIn(dir, rel string) (bool, error) {
 // from n: each mapping that a merge key in it can give the next key of the
 // path or the name (bash: the yq keys of each, in
 // provision::_cluster_name_users). Each node of the path is dereferenced, so
-// an alias counts with the mapping that it names.
+// an alias counts with the mapping that it names. An alias as a node of the
+// path counts as a merge key when the file n has a key name twice in one
+// mapping (yqsem.HasRepeatedKey; bash: DOMAIN_YQ_REPEATED): the bash twin
+// cannot tell the mapping that such an alias names.
 func mergeOnPath(n *yaml.Node, path ...string) bool {
+	doc := n
 	n = yqsem.Deref(n)
 	for i := 0; n != nil && n.Kind == yaml.MappingNode; i++ {
 		for k := 0; k+1 < len(n.Content); k += 2 {
@@ -143,7 +153,11 @@ func mergeOnPath(n *yaml.Node, path ...string) bool {
 		if i == len(path) {
 			return false
 		}
-		n = yqsem.MapGet(n, path[i])
+		v := yqsem.MapValue(n, path[i])
+		if v != nil && v.Kind == yaml.AliasNode && yqsem.HasRepeatedKey(doc) {
+			return true
+		}
+		n = yqsem.Deref(v)
 	}
 	return false
 }

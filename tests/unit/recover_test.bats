@@ -929,7 +929,7 @@ _assert_refused() {
   force=1
   run recover::_run "test.dom" 0 0 </dev/null
   assert_failure 1
-  assert_output --partial "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.dom. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo recover again."
+  assert_output --partial "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: merge.dom. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key on its path, in the provider config and the cluster.lok8s.yaml of that domain. For an alias on that path in cluster.lok8s.yaml (spec, spec.provider, spec.provider.config), remove the alias, or write each key of that file once. Then run lo recover again."
   refute_output --partial "is also the cluster_name of"
   run cat "${RECORD}"
   assert_output "resolve"

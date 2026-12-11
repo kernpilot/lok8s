@@ -314,9 +314,9 @@ func TestClusterNameUsersRefuseAMergeKeyOnThePath(t *testing.T) {
 		{"an alias key that names a quoted <<", map[string]string{
 			"cluster.lok8s.yaml": "x: &k '<<'\nspec:\n  provider:\n    config:\n      *k : {cluster_name: prod}\n",
 		}, "merge", "merge"},
-		// An alias key counts whatever it names: yq matches it by its own
-		// name, yaml.v3 by the text that it names. yq skips the earlier key
-		// m of the first row, so it cannot see the "<<" that the alias names.
+		// An alias key counts whatever it names (IsMergeKey). yq skips the
+		// earlier key m of the first row, so it cannot see the "<<" that the
+		// alias names.
 		{"an alias key that hides an earlier key of its name", map[string]string{
 			"hetzner.json": "m: &m \"<<\"\n*m : {cluster_name: prod}\n",
 		}, "merge", "merge"},
@@ -385,6 +385,59 @@ func TestClusterNameUsersRefuseAMergeKeyOnThePath(t *testing.T) {
 		{"an anchor and an alias, another name", map[string]string{
 			"cluster.lok8s.yaml": "base: &b {cluster_name: other}\nspec:\n  provider:\n    name: hetzner\n    config: *b\n",
 		}, "", ""},
+		// A key name twice in one mapping: the last entry counts, as in yq.
+		// An alias on the path, in a spec with a key name twice in one
+		// mapping (yqsem.HasRepeatedKey), stops the scan. bash: the same
+		// rows in destroy_guard_test.bats.
+		{"a repeated cluster_name: the last one counts", map[string]string{
+			"hetzner.json": `{"cluster_name": "x", "cluster_name": "prod"}`,
+		}, "o.cloud", "o.cloud"},
+		{"a repeated cluster_name: the last one is another name", map[string]string{
+			"hetzner.json": "cluster_name: prod\ncluster_name: x\n",
+		}, "", ""},
+		{"a repeated config: the last one counts", map[string]string{
+			"cluster.lok8s.yaml": spec("    config: {cluster_name: x}\n    config: {cluster_name: prod}\n"),
+		}, "o.cloud", "o.cloud"},
+		{"a repeated spec: the last one counts", map[string]string{
+			"cluster.lok8s.yaml": "spec: {provider: {config: {cluster_name: x}}}\nspec: {provider: {config: {cluster_name: prod}}}\n",
+		}, "o.cloud", "o.cloud"},
+		{"a key name twice and no alias on the path", map[string]string{
+			"cluster.lok8s.yaml": "x: 1\nx: 2\n" + spec("    config: {cluster_name: prod}\n"),
+		}, "o.cloud", "o.cloud"},
+		{"an anchor that a key name twice hides, with a merge key", map[string]string{
+			"cluster.lok8s.yaml": "other:\n  m: &s\n    <<: {provider: {config: {cluster_name: prod}}}\n  m: 1\nspec: *s\n",
+		}, "merge", "merge"},
+		{"an anchor that a key name twice hides, another name", map[string]string{
+			"cluster.lok8s.yaml": "other:\n  m: &s {provider: {config: {cluster_name: other}}}\n  m: 1\nspec: *s\n",
+		}, "merge", "merge"},
+		{"an anchor name used twice, the second one hidden", map[string]string{
+			"cluster.lok8s.yaml": "a: &c {cluster_name: other}\no:\n  m: &c {cluster_name: prod}\n  m: 1\nspec:\n  provider:\n    config: *c\n",
+		}, "merge", "merge"},
+		{"an alias as the provider, a key name twice in another mapping", map[string]string{
+			"cluster.lok8s.yaml": "p: &p {config: {cluster_name: prod}}\nx: {k: 1, k: 2}\nspec:\n  provider: *p\n",
+		}, "merge", "merge"},
+		{"an alias as the config, a key name twice in a list item", map[string]string{
+			"cluster.lok8s.yaml": "c: &c {cluster_name: prod}\nq: [{z: 1, z: 2}]\nspec:\n  provider:\n    config: *c\n",
+		}, "merge", "merge"},
+		{"an alias as the config, a key name twice in a mapping as a key", map[string]string{
+			"cluster.lok8s.yaml": "c: &c {cluster_name: prod}\n? {k: 1, k: 2}\n: v\nspec:\n  provider:\n    config: *c\n",
+		}, "merge", "merge"},
+		{"an alias as the config, 1 and \"1\" are one name", map[string]string{
+			"cluster.lok8s.yaml": "c: &c {cluster_name: prod}\n1: a\n\"1\": b\nspec: {provider: {config: *c}}\n",
+		}, "merge", "merge"},
+		{"an alias as the config, ~ and null are two names", map[string]string{
+			"cluster.lok8s.yaml": "c: &c {cluster_name: prod}\n~: a\nnull: b\nspec: {provider: {config: *c}}\n",
+		}, "o.cloud", "o.cloud"},
+		{"an alias as the config, a key name twice in a second document", map[string]string{
+			"cluster.lok8s.yaml": "c: &c {cluster_name: prod}\nspec: {provider: {config: *c}}\n---\nx: 1\nx: 2\n",
+		}, "o.cloud", "o.cloud"},
+		// The metadata.name of lo init cluster (Go only).
+		{"a repeated metadata.name: the last one counts", map[string]string{
+			"cluster.lok8s.yaml": "metadata:\n  name: x\n  name: prod\nspec:\n  provider:\n    config: {cluster_name: other}\n",
+		}, "", "o.cloud"},
+		{"an alias as the metadata, a key name twice in another mapping", map[string]string{
+			"cluster.lok8s.yaml": "m: &m {name: prod}\nx: {k: 1, k: 2}\nmetadata: *m\nspec:\n  provider:\n    config: {cluster_name: other}\n",
+		}, "", "merge"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -429,7 +482,7 @@ func TestClusterNameUsersNameEveryMergeKey(t *testing.T) {
 	if !errors.As(err, &merge) || strings.Join(merge.Domains, ",") != "a.cloud,z.cloud" {
 		t.Fatalf("err = %v, want a *MergeKeyError for a.cloud, z.cloud", err)
 	}
-	if want := "the cluster config of: a.cloud, z.cloud has a merge key (<<) or an alias key on the path to a cluster name"; err.Error() != want {
+	if want := "the cluster config of: a.cloud, z.cloud has a merge key (<<) or an alias key on the path to a cluster name, or an alias on that path in a file that has a key twice in one mapping"; err.Error() != want {
 		t.Errorf("Error() = %q, want %q", err.Error(), want)
 	}
 	// No name, no scan.

@@ -25,6 +25,7 @@ package yqsem
 
 import (
 	"os"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -59,21 +60,63 @@ func YAML11Bool(s string) bool {
 	return false
 }
 
-// MapGet returns the (dereferenced) value for key in a mapping node — first
-// match, document order — or nil when the key is absent or n is not a
-// mapping. Keys are dereferenced too, so an aliased key matches by its
-// anchored text the way yq resolves it.
+// MapGet returns the (dereferenced) value for key in a mapping node, or nil
+// when the key is absent or n is not a mapping. It matches a key as a yq
+// path read (.key) does (MapValue): the last entry of the name counts.
 func MapGet(n *yaml.Node, key string) *yaml.Node {
+	return Deref(MapValue(n, key))
+}
+
+// MapValue returns the value node of the last entry of key in the mapping
+// n (n dereferenced), as the file writes it: an alias stays an alias. Nil
+// when the key is absent or n is not a mapping. yq names a key by the text
+// of its node as it is, the Value of a yaml.v3 node (the yq operator alias
+// gives the same text):
+//
+//   - a scalar by its text after the quotes and escapes: a, 'a', "a" and
+//     !!str a are one name, and so are 1 and "1", true and "true", "a\x62"
+//     and ab. ~ and null are two names, and so are 1 and 01;
+//   - an alias by its own name: *m is the key m, whatever m names;
+//   - a mapping or a list as a key by the empty name, as the key "".
+//
+// With a key name twice in one mapping (YAML forbids it, yq and yaml.v3
+// read it), a yq path read and `...` give the last entry of the name and
+// skip the earlier ones; keys and to_entries list each entry.
+func MapValue(n *yaml.Node, key string) *yaml.Node {
 	n = Deref(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil
 	}
+	var v *yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if k := Deref(n.Content[i]); k != nil && k.Value == key {
-			return Deref(n.Content[i+1])
+		if n.Content[i].Value == key {
+			v = n.Content[i+1]
 		}
 	}
-	return nil
+	return v
+}
+
+// HasRepeatedKey reports a key name twice in one mapping (MapValue) under n:
+// n and each node in it, the keys too, without following an alias. yq
+// visits only the last entry of such a name in `...`, so a search of the
+// anchors with `...` (bash: DOMAIN_YQ_DEREF) does not find an anchor in an
+// earlier entry. If some mapping under n has a key name twice, then a
+// mapping that `...` visits has one too (the outermost one), so the bash
+// twin DOMAIN_YQ_REPEATED gives the same answer.
+func HasRepeatedKey(n *yaml.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Kind == yaml.MappingNode {
+		seen := make(map[string]bool, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if seen[n.Content[i].Value] {
+				return true
+			}
+			seen[n.Content[i].Value] = true
+		}
+	}
+	return slices.ContainsFunc(n.Content, HasRepeatedKey)
 }
 
 // Lookup walks a mapping path from n; nil as soon as one hop is missing or
@@ -108,14 +151,15 @@ func LookupMerged(n *yaml.Node, path ...string) (*yaml.Node, error) {
 	return n, nil
 }
 
-// HasKey reports whether the mapping node carries key (yq: `has("k")`).
+// HasKey reports whether the mapping node carries key (yq: `has("k")`),
+// with the key names of MapValue: an alias key has its own name.
 func HasKey(n *yaml.Node, key string) bool {
 	n = Deref(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return false
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
-		if k := Deref(n.Content[i]); k != nil && k.Value == key {
+		if n.Content[i].Value == key {
 			return true
 		}
 	}

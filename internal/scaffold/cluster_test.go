@@ -319,7 +319,7 @@ func TestWriteClusterSpecRefusesWhenAMergeKeyHidesAName(t *testing.T) {
 			if !errors.Is(err, ErrHandled) {
 				t.Fatalf("err = %v, want ErrHandled", err)
 			}
-			want := "the cluster name 'green' (the first label of green.cloud) cannot be compared with the other domains: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config or to the metadata.name of its cluster.lok8s.yaml: merge.cloud. Nothing was written."
+			want := "the cluster name 'green' (the first label of green.cloud) cannot be compared with the other domains: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config or to the metadata.name of its cluster.lok8s.yaml, or an alias on one of these paths in a file that has a key twice in one mapping: merge.cloud. Nothing was written."
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("stderr = %s, want %q", stderr.String(), want)
 			}

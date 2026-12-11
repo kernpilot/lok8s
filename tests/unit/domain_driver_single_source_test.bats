@@ -297,17 +297,18 @@ _driver_cases() {
     '!!null "<<": {kind: X}\nkind: Lo\n' '!!null <<: {kind: X}\nkind: Lo\n'
 }
 
-# yq's path .kind matches an alias key by its own name, yaml.v3 by the key
-# that it names. DOMAIN_YQ_IS_MERGE counts such a key, and the kind read
-# has a check of its own for it too.
+# yq's path .kind and the Go twin match an alias key by its own name, so
+# neither reads *k as kind. DOMAIN_YQ_IS_MERGE counts such a key, and the
+# kind read has a check of its own for it too.
 @test "domain::spec_driver reports an alias key that names kind as rc 2" {
   _driver_cases malformed 'a: &k kind\n*k : Lo\n' 'a: &kind x\n*kind : Lo\n'
 }
 
 # An alias key in the top mapping is rc 2 whatever it names: it counts as a
 # merge key (DOMAIN_YQ_IS_MERGE), the rule of the cluster_name reads and of
-# the name read of lo bootstrap too. yq matches an alias key by its own name,
-# yaml.v3 by the text that it names. Before the alias rule, the kind read
+# the name read of lo bootstrap too. yq and the Go twin match an alias key
+# by its own name, but yq skips an earlier key of that name in `...`.
+# Before the alias rule, the kind read
 # gave lo for the first two rows. An alias key below the top mapping does
 # not count. Go twin: the rows of the alias keys in TestSpecDriverKindShapes
 # (internal/domain).

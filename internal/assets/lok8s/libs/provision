@@ -189,6 +189,13 @@ provision::confirm_infra() {
 # and bootstrap::dispatch too. Only the first document counts, as in the Go
 # twin, for the merge keys and the names.
 #
+# A key name twice in one mapping reads as yq reads it: the last entry
+# counts, in the Go twin too (yqsem.MapGet). An alias on the path of the
+# spec counts as a merge key when the spec has a key name twice in one
+# mapping (DOMAIN_YQ_REPEATED): DOMAIN_YQ_DEREF finds the mapping of an
+# alias with `...`, which skips the earlier entries of such a name, so it
+# can find another mapping or none.
+#
 # A provider file goes to yq on stdin, so yq parses it as YAML (JSON is
 # YAML too) whatever its extension, as the provider and the Go twin read it:
 # with the path, yq reads hetzner.json as JSON only and gives no name for a
@@ -202,19 +209,21 @@ provision::confirm_infra() {
 # without search permission, or a dir on the way to a configRef file that
 # cannot be searched (provision::_unsearchable).
 provision::_cluster_name_users() {
-  local self="${1}" name="${2}" entry dir other spec ref f merge p terms="" unread
+  local self="${1}" name="${2}" entry dir other spec ref f merge p terms="" aliases="" unread
   local -a files=() names=() users=() merged=()
   if [[ -e "${PATH_CLUSTERS}" ]] && ! [[ -d "${PATH_CLUSTERS}" && -r "${PATH_CLUSTERS}" ]]; then
     printf '%s\n' "${PATH_CLUSTERS}"
     return 1
   fi
-  # The number of merge keys in the mappings on the path (Go: mergeOnPath).
-  # Each node of the path is its own term: a yq collect gives an array
-  # also when its input is empty.
+  # The number of merge keys in the mappings on the path (Go: mergeOnPath),
+  # plus 1 for an alias on the path in a spec with a key name twice in one
+  # mapping (DOMAIN_YQ_REPEATED). Each node of the path is its own term: a
+  # yq collect gives an array also when its input is empty.
   for p in . .spec .spec.provider .spec.provider.config; do
     terms+="${terms:+, }(${p} | select(kind == \"map\") | keys[]), (${p} | select(kind == \"alias\") | ${DOMAIN_YQ_DEREF} | select(kind == \"map\") | keys[])"
+    aliases+="${aliases:+, }(${p} | select(kind == \"alias\"))"
   done
-  local -r merge_spec="select(document_index == 0) | . as \$doc | [${terms}] | map(${DOMAIN_YQ_IS_MERGE}) | length"
+  local -r merge_spec="select(document_index == 0) | . as \$doc | ([${terms}] | map(${DOMAIN_YQ_IS_MERGE}) | length) + ([((([${aliases}] | length) > 0) and ${DOMAIN_YQ_REPEATED}) | select(.)] | length)"
   local -r merge_file="select(document_index == 0) | [select(kind == \"map\") | keys[]] | map(${DOMAIN_YQ_IS_MERGE}) | length"
   for entry in "${PATH_CLUSTERS}"/*; do
     other="${entry##*/}"
@@ -429,7 +438,7 @@ provision::_destroy_guard() {
   local users rc=0
   users="$(provision::_cluster_name_users "${domain}" "${name}")" || rc=$?
   if (( rc == 2 )); then
-    provision::_guard_error "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: ${users//$'\n'/, }. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name '${name}' of '${domain}'. Nothing was deleted. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo destroy again."
+    provision::_guard_error "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: ${users//$'\n'/, }. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so lo destroy cannot compare it with the cluster_name '${name}' of '${domain}'. Nothing was deleted. Write cluster_name as a literal key, without a merge key or an alias key on its path, in the provider config and the cluster.lok8s.yaml of that domain. For an alias on that path in cluster.lok8s.yaml (spec, spec.provider, spec.provider.config), remove the alias, or write each key of that file once. Then run lo destroy again."
     return 3
   fi
   if (( rc != 0 )); then
