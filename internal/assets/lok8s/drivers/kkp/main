@@ -255,13 +255,15 @@ _build_cluster_json() {
   local cloud_spec
   cloud_spec=$(_build_cloud_spec "${provider}" "${cluster_yaml}" "${preset}")
 
+  # The cloud spec holds the cloud credentials, so jq reads it on stdin
+  # (input), never on argv: every local user can read argv (ps,
+  # /proc/<pid>/cmdline).
   local json
   json=$(jq -n \
     --arg name "${name}" \
     --arg version "${version}" \
     --arg dc "${datacenter}" \
-    --argjson cloud "${cloud_spec}" \
-    '{
+    'input as $cloud | {
       cluster: {
         name: $name,
         spec: {
@@ -271,7 +273,7 @@ _build_cluster_json() {
           } + $cloud)
         }
       }
-    }')
+    }' < <(printf '%s\n' "${cloud_spec}"))
 
   echo "${json}"
 }

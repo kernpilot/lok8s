@@ -540,9 +540,17 @@ YAML
   export KKP_API_URL="https://kkp.example"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
-  local hetzner aws
+  local hetzner aws yaml cluster
   hetzner=$(_build_cloud_spec hetzner "" "")
   aws=$(_build_cloud_spec aws "" "")
+  # The cluster payload: the cloud spec reaches jq on stdin.
+  yaml="$(_kkp_cluster_yaml hetzner)"
+  cluster=$(_build_cluster_json d 1.33.0 dc hetzner "${yaml}")
+  assert_equal "$(printf '%s' "${cluster}" | jq -c .)" \
+    '{"cluster":{"name":"d","spec":{"version":"1.33.0","cloud":{"dc":"dc","hetzner":{"token":"hcloud-SENTINEL-1a2b"}}}}}'
+  cluster=$(_build_cluster_json d 1.33.0 dc aws "${yaml}")
+  assert_equal "$(printf '%s' "${cluster}" | jq -c .)" \
+    '{"cluster":{"name":"d","spec":{"version":"1.33.0","cloud":{"dc":"dc","aws":{"accessKeyID":"AKIASENTINEL1K2L","secretAccessKey":"aws-secret-SENTINEL/3m4n"}}}}}'
   run kkp::api POST /api/v2/projects/p/clusters "{\"cloud\": ${hetzner}}"
   assert_success
   run kkp::api POST /api/v2/projects/p/clusters "{\"cloud\": ${aws}}"
