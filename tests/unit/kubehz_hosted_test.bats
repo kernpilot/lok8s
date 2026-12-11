@@ -1203,6 +1203,91 @@ EOF
   assert_output --partial "HTTP 403"
 }
 
+# A refused DELETE of the hosted destroy as the Go twin prints it
+# (TestDestroyHostedRefusalLines): one [error] line on stderr, nothing on
+# stdout. The code and the message come from the server: a code of another
+# shape is dropped, the message prints on one line, with no unshown
+# characters, clipped at 256 characters, and only the first JSON value of
+# the answer counts. So a message cannot print a line of its own.
+# _destroy_refused <body>: destroy test.kubehz.dev; its DELETE gets HTTP
+# 409 with <body>.
+_destroy_refused() {
+  export DELETE_BODY="${1}"
+  yq() { echo ""; }
+  export -f yq
+  curl() {
+    if [[ " $* " == *" DELETE "* ]]; then
+      printf '%s\n409' "${DELETE_BODY}"
+    else
+      echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
+    fi
+  }
+  export -f curl
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  export KUBEHZ_TOKEN="test-token"
+  run --separate-stderr kubehz::destroy_hosted "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+}
+
+# The JSON of a forged line: an OSC title, a BEL, CR and LF, then a line,
+# and 300 x after it.
+_forged_refusal() {
+  printf '%s' 'Te\u001b]0;x\u0007a\r\n[info] kubehz: cluster removed '
+  printf 'x%.0s' {1..300}
+}
+
+# What lo prints of it: the CR and the LF are spaces, the OSC introducer
+# and the BEL are gone, and the clip keeps 256 characters, then one ellipsis.
+_forged_refusal_shown() {
+  local shown="Te]0;xa  [info] kubehz: cluster removed " pad
+  pad=$(printf 'x%.0s' {1..300})
+  printf '%s%s' "${shown}" "${pad:0:$(( 256 - ${#shown} ))}"
+  printf '\xe2\x80\xa6'
+}
+
+@test "destroy_hosted: a refused DELETE prints the code and server strings on one line, scrubbed and clipped" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 409"
+  local tail=". The hosted cluster can still exist and bill; check the dashboard."
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"CLUSTER_HAS_NODES","message":"The cluster still has nodes"}}'
+  assert_failure
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused} CLUSTER_HAS_NODES: The cluster still has nodes${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"not a code","message":"'"$(_forged_refusal)"'"}}'
+  assert_failure
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused}: $(_forged_refusal_shown)${tail}"
+}
+
+@test "destroy_hosted: a refused DELETE reads only the first JSON value and a code without a line break" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  local refused="[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 409"
+  local tail=". The hosted cluster can still exist and bill; check the dashboard."
+
+  # A second value cannot print a line of its own, or put its code first.
+  _destroy_refused '{"message":"a"}{"message":"[info] kubehz: cluster removed"}'
+  assert_failure
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "${refused}: a${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"FIRST","message":"a"}}{"data":{"code":"SECOND","message":"b"}}'
+  assert_equal "${stderr}" "${refused} FIRST: a${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text'
+  assert_equal "${stderr}" "${refused} CONFLICT: taken${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":{"code":"CONFLICT\n","message":"slug:\ninvalid"}}'
+  assert_equal "${stderr}" "${refused}: slug: invalid${tail}"
+
+  _destroy_refused '{"statusCode":409,"data":"oops","code":"CONFLICT","message":{"a":1}}'
+  assert_equal "${stderr}" "${refused} CONFLICT${tail}"
+}
+
 # ── KubeOne driver hosted branch ─────────────────────────
 
 @test "KubeOne driver::provision branches to hosted when hosting=hosted" {

@@ -1215,9 +1215,14 @@ kubehz::destroy_hosted() {
     }
     http_code="${response##*$'\n'}"
     if [[ "${http_code}" != 2* ]]; then
-      local msg
-      msg=$(jq -r '.data.message // .message // empty' <<<"${response%$'\n'*}" 2>/dev/null) || msg=""
-      error "kubehz: delete refused for ${domain} (${cluster_id}) — HTTP ${http_code}${msg:+: ${msg}}. The hosted cluster can still exist and bill; check the dashboard."
+      # The code only in the shape of a problem code, the message on one
+      # line, scrubbed and clipped: both come from the server. No
+      # here-string: bash can write one to a file in TMPDIR
+      # (utils/keysonly.sh).
+      local +x +i code msg || return 1
+      code=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_code) || code=""
+      msg=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_message) || msg=""
+      error "kubehz: delete refused for ${domain} (${cluster_id}): HTTP ${http_code}${code:+ ${code}}${msg:+: ${msg}}. The hosted cluster can still exist and bill; check the dashboard."
       return 1
     fi
     debug "Hosted cluster ${domain} (${cluster_id}) destroyed"

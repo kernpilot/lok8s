@@ -885,8 +885,11 @@ func (c *Context) DestroyHosted(ctx context.Context, cfg *Config, domain, cluste
 			return ErrHandled
 		}
 		if !is2xx(res.Status) {
-			msg := apiMessage(res.Body)
-			c.errorf("kubehz: delete refused for %s (%s) — HTTP %d%s. The hosted cluster can still exist and bill; check the dashboard.", domain, clusterID, res.Status, optSuffix(": ", msg))
+			// The code only in the shape of a problem code, the message on
+			// one line, scrubbed and clipped: both come from the server
+			// (newAPIError).
+			refused := newAPIError(res)
+			c.errorf("kubehz: delete refused for %s (%s): HTTP %d%s%s. The hosted cluster can still exist and bill; check the dashboard.", domain, clusterID, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", refused.Message))
 			return ErrHandled
 		}
 		c.debugf("Hosted cluster %s (%s) destroyed", domain, clusterID)

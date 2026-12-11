@@ -1272,6 +1272,35 @@ func TestDestroyHostedRefusedDelete(t *testing.T) {
 	mustContain(t, h.output(), "HTTP 403: forbidden")
 }
 
+// A refused delete of the hosted destroy is one [error] line on stderr, with
+// the code and the message of the api (deleteRefusals); stdout stays empty,
+// and the local kubeconfig stays.
+func TestDestroyHostedRefusalLines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range deleteRefusals() {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			spec := hostedSpec(h, "x")
+			h.handle("GET /api/clusters", 200, `{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}`)
+			h.handle("DELETE /api/clusters/cl-1", 409, tc.body)
+			kc := filepath.Join(h.base, ".kubeconfig", "test.kubehz.dev.yaml")
+			_ = os.MkdirAll(filepath.Dir(kc), 0o755)
+			_ = os.WriteFile(kc, []byte("kc"), 0o600)
+			mustErr(t, h.ctx.DestroyHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+			if got := h.out.String(); got != "" {
+				t.Errorf("stdout = %q, want none", got)
+			}
+			want := "[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP " + tc.shown + ". The hosted cluster can still exist and bill; check the dashboard.\n"
+			if got := h.errOut.String(); got != want {
+				t.Errorf("stderr = %q, want %q", got, want)
+			}
+			if _, err := os.Stat(kc); err != nil {
+				t.Error("the local kubeconfig must stay after a refused delete")
+			}
+		})
+	}
+}
+
 func TestDestroyHostedRemovesMirror(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

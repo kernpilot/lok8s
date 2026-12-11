@@ -1415,6 +1415,12 @@ scope. `deregister` also needs the `clusters:write` scope for the delete.
 Without the token, `status` reports the HTTP refusal and `deregister`
 refuses without deleting anything.
 
+When the platform refuses the delete, `deregister` and `lo destroy` of a
+hosted cluster print the HTTP status, and the code only in the form of a
+problem code. They print the message only when the reply is JSON with a
+string message: on one line, without the characters that a terminal does
+not show, and at most 256 characters of it.
+
 lo finds the cluster by its domain. It sends the domain filter of the api
 and also compares the domain of each cluster itself. When your account has
 more than one cluster for the domain:

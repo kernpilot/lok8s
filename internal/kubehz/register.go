@@ -499,8 +499,11 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 			case is2xx(res.Status):
 				c.echo("kubehz: cluster %s (%s) removed from the platform.", domain, clusterID)
 			default:
-				msg := apiMessage(res.Body)
-				c.errorf("kubehz: delete refused for %s (%s) — HTTP %d%s. The registration was not removed.", domain, clusterID, res.Status, optSuffix(": ", msg))
+				// The code only in the shape of a problem code, the message
+				// on one line, scrubbed and clipped: both come from the
+				// server (newAPIError).
+				refused := newAPIError(res)
+				c.errorf("kubehz: delete refused for %s (%s): HTTP %d%s%s. The registration was not removed.", domain, clusterID, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", refused.Message))
 				rc = ErrHandled
 			}
 		}
