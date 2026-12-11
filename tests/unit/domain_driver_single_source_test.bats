@@ -297,9 +297,9 @@ _driver_cases() {
     '!!null "<<": {kind: X}\nkind: Lo\n' '!!null <<: {kind: X}\nkind: Lo\n'
 }
 
-# yq's path .kind matches an alias key by its own name, yaml.v3 by the key
-# that it names. DOMAIN_YQ_IS_MERGE counts such a key, and the kind read
-# has a check of its own for it too.
+# yq's path .kind and the Go twin match an alias key by its own name, so
+# neither reads *k as kind. DOMAIN_YQ_IS_MERGE counts such a key, and the
+# kind read has a check of its own for it too.
 @test "domain::spec_driver reports an alias key that names kind as rc 2" {
   _driver_cases malformed 'a: &k kind\n*k : Lo\n' 'a: &kind x\n*kind : Lo\n'
 }
