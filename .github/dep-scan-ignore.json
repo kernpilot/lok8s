@@ -1,4 +1,11 @@
 {
   "_comment": "Findings of .github/workflows/dep-scan.yml that are accepted until a date. An entry has exactly: id (GHSA-, GO- or CVE-), package (the npm name, the Go module path, or stdlib), reason (why the finding does not reach us) and expires (YYYY-MM-DD, about 30 days out). An expired entry makes the run red. Remove an entry when a fixed version is in use.",
-  "ignore": []
+  "ignore": [
+    {
+      "id": "GO-2026-7038",
+      "package": "stdlib",
+      "reason": "No fix in Go 1.26: the advisory names only go1.27.5. In Go 1.26 it affects only encoding/json/v2, which the code does not import, and govulncheck finds no call. lo stays on Go 1.26 until its lint setup is checked on Go 1.27.",
+      "expires": "2027-01-10"
+    }
+  ]
 }
