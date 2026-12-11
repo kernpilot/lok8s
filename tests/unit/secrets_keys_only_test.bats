@@ -338,14 +338,23 @@ _run_lo_stubbed() {
 # The second line of the guard turns off allexport (set -a) too: under
 # allexport each assignment of a function, also to a local, goes into the
 # environment of each child that it starts (utils/keysonly.sh). Each trace
-# guard has that line next, and no line of the bash tree turns off tracing
-# only, or allexport only.
+# guard has that line next. The other lines of the bash tree do not turn
+# off tracing or allexport: a set +x or set +a outside the two guard lines,
+# in any spacing, fails the test.
 @test "each trace guard has the line that turns off tracing and allexport next" {
-  local second='  [[ $- != *[xa]* ]] || { local -; set +xa; }' hits i rest
-  local -a pairs
-  hits="$(grep -rnF --exclude-dir=legacy --exclude='Secret.*' -e '|| { local -; set +x; }' -e '|| { local -; set +a; }' \
-    "${_PROJECT_ROOT}/.lok8s" | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
-  [[ -z "${hits}" ]] || { printf '%s\n' "${hits}"; return 1; }
+  local second='  [[ $- != *[xa]* ]] || { local -; set +xa; }' hit line i rest
+  local -a pairs hits
+  mapfile -t hits < <(grep -rnE --exclude-dir=legacy --exclude='Secret.*' \
+    'set[[:space:]]+(\+[[:alpha:]]*[xa]|\+o[[:space:]]+(xtrace|allexport))' "${_PROJECT_ROOT}/.lok8s" |
+    grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+  (( ${#hits[@]} >= 2 * 103 )) || { echo "${#hits[@]} lines turn off tracing or allexport"; return 1; }
+  for hit in "${hits[@]}"; do
+    line="${hit#*:*:}"
+    line="${line//"${second#  }"/}"
+    line="${line//'set +xT -E;'/}"
+    [[ ! "${line}" =~ set[[:space:]]+(\+[[:alpha:]]*[xa]|\+o[[:space:]]+(xtrace|allexport)) ]] ||
+      { echo "not a guard line: ${hit}"; return 1; }
+  done
   mapfile -t pairs < <(grep -rh -A1 --no-group-separator --exclude-dir=legacy --exclude='Secret.*' -F '_ko_traps="' \
     "${_PROJECT_ROOT}/.lok8s")
   (( ${#pairs[@]} % 2 == 0 && ${#pairs[@]} >= 2 * 103 )) || { echo "${#pairs[@]} lines"; return 1; }
@@ -355,6 +364,36 @@ _run_lo_stubbed() {
     [[ "${pairs[i]}" == "${second}"* && ( -z "${rest}" || ( "${rest}" == '  '*'#'* && "${rest%%#*}" != *[!' ']* ) ) ]] ||
       { echo "after a trace guard: ${pairs[i]}"; return 1; }
   done
+}
+
+# Some functions that hold Secret bytes have no trace guard, only the line
+# that turns off tracing and allexport, as their first line. The list holds
+# each of them: a function of the list without that line first, or such a
+# function that is not in the list, fails the test.
+@test "each guarded function without a trace guard starts with the line that turns off tracing and allexport" {
+  local second='  [[ $- != *[xa]* ]] || { local -; set +xa; }' i rest got
+  local -a pairs names=() want=(
+    bootstrap::_hooks_dry_failed bootstrap::_hooks_gone bootstrap::_wait_asked
+    kapply::heal_scope kapply::heals kapply::non_scalar_key
+    kubehz::_hosted_kubeconfig_get node::join_config
+    stamp::_ensure_key stamp::_entry stamp::_file_id stamp::_hmac stamp::_link_record
+    stamp::_read_key stamp::_record stamp::_sum stamp::_tree_records stamp::begin
+    stamp::check stamp::file_sum stamp::finish stamp::identity stamp::store_mac
+  )
+  mapfile -t pairs < <(grep -rh -B1 --no-group-separator --exclude-dir=legacy --exclude='Secret.*' -F "${second#  }" \
+    "${_PROJECT_ROOT}/.lok8s")
+  (( ${#pairs[@]} % 2 == 0 )) || { echo "${#pairs[@]} lines"; return 1; }
+  for ((i = 1; i < ${#pairs[@]}; i += 2)); do
+    if [[ "${pairs[i]}" =~ ^[[:space:]]*# || "${pairs[i - 1]}" == *'_ko_traps="'* ]]; then continue; fi
+    [[ "${pairs[i - 1]}" =~ ^([A-Za-z_][A-Za-z0-9_:]*)\(\)\ \{$ ]] || { echo "before the line: ${pairs[i - 1]}"; return 1; }
+    rest="${pairs[i]#"${second}"}"
+    [[ "${pairs[i]}" == "${second}"* && ( -z "${rest}" || ( "${rest}" == '  '*'#'* && "${rest%%#*}" != *[!' ']* ) ) ]] ||
+      { echo "in ${BASH_REMATCH[1]}: ${pairs[i]}"; return 1; }
+    names+=("${BASH_REMATCH[1]}")
+  done
+  got="$(printf '%s\n' "${names[@]}" | LC_ALL=C sort)"
+  [ "${got}" = "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)" ] ||
+    { diff <(printf '%s\n' "${want[@]}" | LC_ALL=C sort) <(printf '%s\n' "${got}") || true; return 1; }
 }
 
 # Under a caller's set -a, bash exports each assignment, also to a local,
