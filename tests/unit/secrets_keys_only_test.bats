@@ -345,6 +345,26 @@ _run_lo_stubbed() {
   (( BASH_REMATCH[1] >= 38 )) || { echo "${BASH_REMATCH[1]} copies"; return 1; }
 }
 
+# A check that a credential is set reads ${NAME:+set} (utils/keysonly.sh):
+# bash -x prints the expanded word, so [[ -n "${HCLOUD_TOKEN:-}" ]] would
+# put the token in the trace of a caller, also in a function with no trace
+# guard. The names are the provider and platform credentials of lo. A
+# comment line does not count.
+@test "no check that a credential is set expands its value" {
+  local re hits
+  re='-[nz] +"[^"]*\$\{!?(HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET)(:-[^}]*)?\}'
+  hits="$(grep -rnE --exclude-dir=legacy --exclude='Secret.*' -e "${re}" "${_PROJECT_ROOT}/.lok8s" |
+    grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  [[ -z "${hits}" ]] || { printf '%s\n' "${hits}"; return 1; }
+  # The pattern finds each old form, and not the new one.
+  local form
+  for form in '[[ -n "${HCLOUD_TOKEN:-}" ]]' '[[ -z "${HROBOT_PASSWORD}" ]]' \
+    '[[ -n "${ctx}" || -n "${KUBEHZ_TOKEN:-}" ]]' '[[ -n "${KUBEHZ_AGENT_CLIENT_ID:+set}${KUBEHZ_AGENT_CLIENT_SECRET:-}" ]]'; do
+    printf '%s\n' "${form}" | grep -qE -e "${re}" || { echo "the pattern misses: ${form}"; return 1; }
+  done
+  ! printf '%s\n' '[[ -n "${HCLOUD_TOKEN:+set}" ]]' | grep -qE -e "${re}"
+}
+
 # The functions of the kubehz libs that hold the trace guard, as
 # "<file under .lok8s/libs/kubehz> <function>": the entries that send a
 # credential (a bearer, an hcloud token, a client secret) and the helpers

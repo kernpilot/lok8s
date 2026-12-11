@@ -1090,8 +1090,8 @@ kubeone::apply() {
     (( ! tfjson )) || kubeone_args+=(--tfjson output.json)
     debug "Running (in ${work_dir}): kubeone ${kubeone_args[*]}"
     cd "${work_dir}" || exit 1
-    [[ -z "${HROBOT_USER:-}" ]]     || export ROBOT_USER="${HROBOT_USER}" HETZNER_ROBOT_USER="${HROBOT_USER}"
-    [[ -z "${HROBOT_PASSWORD:-}" ]] || export ROBOT_PASSWORD="${HROBOT_PASSWORD}" HETZNER_ROBOT_PASSWORD="${HROBOT_PASSWORD}"
+    [[ -z "${HROBOT_USER:+set}" ]]     || export ROBOT_USER="${HROBOT_USER}" HETZNER_ROBOT_USER="${HROBOT_USER}"
+    [[ -z "${HROBOT_PASSWORD:+set}" ]] || export ROBOT_PASSWORD="${HROBOT_PASSWORD}" HETZNER_ROBOT_PASSWORD="${HROBOT_PASSWORD}"
     kubeone "${kubeone_args[@]}"
   )
 }
@@ -1266,7 +1266,7 @@ kubeone::render_addons() {
   else
     warn "render_addons: no hetzner.dump.json beside the manifest; the bare-metal check is skipped"
   fi
-  if (( nmetal > 0 )) && [[ -z "${HROBOT_USER:-}" || -z "${HROBOT_PASSWORD:-}" ]]; then
+  if (( nmetal > 0 )) && [[ -z "${HROBOT_USER:+set}" || -z "${HROBOT_PASSWORD:+set}" ]]; then
     error "render_addons: bare-metal server present but Robot creds missing (HROBOT_USER/HROBOT_PASSWORD)"
     error "  fix: lo secrets set --name hetzner --namespace provisioning HROBOT_USER <user> (+ HROBOT_PASSWORD <pass>)"
     return 1
@@ -1292,13 +1292,13 @@ kubeone::render_addons() {
       || { error "render_addons: invalid networkID '${net_id}' (expected alphanumeric, '-' or '_')"; return 1; }
     inline=$'env:\n'"  HCLOUD_NETWORK: {value: \"${net_id}\"}"
   fi
-  if [[ -n "${HROBOT_USER:-}" && -n "${HROBOT_PASSWORD:-}" ]]; then
+  if [[ -n "${HROBOT_USER:+set}" && -n "${HROBOT_PASSWORD:+set}" ]]; then
     [[ -n "${inline}" ]] || inline=$'env:'
     inline+=$'\n  ROBOT_ENABLED: {value: "true"}\n  HCLOUD_NETWORK_ROUTES_ENABLED: {value: "false"}'
   fi
   # The hcloud CCM secret embeds HCLOUD_TOKEN (the addon declares it required); fail
   # loud here rather than emit a Secret with an empty token the CCM can't auth with.
-  [[ -n "${HCLOUD_TOKEN:-}" ]] \
+  [[ -n "${HCLOUD_TOKEN:+set}" ]] \
     || { error "render_addons: HCLOUD_TOKEN not set (required for hcloud CCM credentials)"; return 1; }
   # The cluster's ccm bootstrap values merge ON TOP of the driver-derived
   # inline (explicit cluster intent beats derived facts: the same precedence
@@ -1343,7 +1343,7 @@ kubeone::render_addons() {
 # matches Robot servers by name). Usage: kubeone::_name_robot_workers <manifest>
 kubeone::_name_robot_workers() {
   local manifest="${1}"
-  [[ -n "${HROBOT_USER:-}" && -n "${HROBOT_PASSWORD:-}" ]] || return 0
+  [[ -n "${HROBOT_USER:+set}" && -n "${HROBOT_PASSWORD:+set}" ]] || return 0
   http::credential_ok HROBOT_USER HROBOT_PASSWORD || return 1
   local n hostname pubip num servers
   n=$(yq -r '.staticWorkers.hosts | length' "${manifest}" 2>/dev/null || echo 0)

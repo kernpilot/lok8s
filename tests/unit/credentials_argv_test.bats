@@ -577,3 +577,57 @@ YAML
   assert_output --partial "environment variable HCLOUD_TOKEN must not contain a newline"
   [ "$(ARGV_LOG="" grep -c '^kubectl' "${ARGV_LOG}")" = 0 ]
 }
+
+# ── a trace of the provider credentials ──
+#
+# assert_no_trace_leak (tests/test_helper.bash) runs a command under a
+# caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again. The command of each probe writes "run" and
+# "end" to REQ_LOG around its call, and trace_run_counts counts the
+# credential that reached a stand-in in each run: a run that sent nothing
+# would pass the absence check without measuring anything.
+
+# _no_sentinel_in_traces: no file of the trace runs holds a sentinel.
+_no_sentinel_in_traces() {
+  local v
+  for v in "${SENTINELS[@]}"; do
+    if ARGV_LOG="" grep -rqF -- "${v}" "${BATS_TEST_TMPDIR}"/trace.*; then
+      echo "a file of the trace runs holds ${v}" >&2
+      return 1
+    fi
+  done
+}
+
+# _hcloud_token_log: the hcloud stand-in logs each server-type list with
+# the token in its environment.
+_hcloud_token_log() {
+  hcloud_respond() {
+    [[ "$1 $2" != "server-type list" ]] || printf 'hcloud server-type list | token=%s\n' "${HCLOUD_TOKEN}" >> "${REQ_LOG}"
+    return 0
+  }
+  export -f hcloud_respond
+}
+
+@test "trace: credentials::require under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" credentials::require hetzner
+  assert_no_trace_leak "AKIASENTINEL1K2L" credentials::require aws
+  assert_no_trace_leak "aws-secret-SENTINEL" credentials::require aws
+  _no_sentinel_in_traces
+  # Each run checked a set credential: an empty one fails the check.
+  HCLOUD_TOKEN="" run credentials::require hetzner
+  assert_failure
+  AWS_SECRET_ACCESS_KEY="" run credentials::require aws
+  assert_failure
+}
+
+@test "trace: provider::validate under a caller's trace or trap shows no hcloud token" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  _robot_fixture
+  _hcloud_token_log
+  _validate_run() { echo run >> "${REQ_LOG}"; provider::validate; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _validate_run
+  _no_sentinel_in_traces
+  # hcloud got the token in each run: the read that proves it works.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^hcloud server-type list [|] token=hcloud-SENTINEL-1a2b$')" "1 1 1 1 1 0"
+}

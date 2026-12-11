@@ -11,11 +11,11 @@ credentials::require() {
 
   case "${provider}" in
     hetzner)
-      [[ -n "${HCLOUD_TOKEN:-}" ]] || missing+=("HCLOUD_TOKEN")
+      [[ -n "${HCLOUD_TOKEN:+set}" ]] || missing+=("HCLOUD_TOKEN")
       ;;
     aws)
-      [[ -n "${AWS_ACCESS_KEY_ID:-}" ]] || missing+=("AWS_ACCESS_KEY_ID")
-      [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("AWS_SECRET_ACCESS_KEY")
+      [[ -n "${AWS_ACCESS_KEY_ID:+set}" ]] || missing+=("AWS_ACCESS_KEY_ID")
+      [[ -n "${AWS_SECRET_ACCESS_KEY:+set}" ]] || missing+=("AWS_SECRET_ACCESS_KEY")
       ;;
     *)
       error "unknown provider '${provider}' for credential check"

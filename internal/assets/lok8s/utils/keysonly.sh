@@ -43,6 +43,9 @@
 #     The lines run `local -` only when one of these options is on,
 #     because bash 4.3 does not know `local -`: with one of them on, bash
 #     4.3 stops at the start of lo (keysonly::check_trace_support).
+#     A check that a credential is set reads `${NAME:+set}`, never
+#     `${NAME:-}`: a trace shows the word set, not the value, also in a
+#     function with no guard (tests/unit/secrets_keys_only_test.bats).
 #   - Exact bytes: a capture keeps the final newlines with a sentinel
 #     (`x="$(cmd && printf .)"; x="${x%.}"`), and the bytes go on with
 #     `printf '%s'`. A plain $(...) strips each final newline, which changes
