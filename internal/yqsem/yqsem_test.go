@@ -369,3 +369,36 @@ func TestLookupMatchesYq(t *testing.T) {
 		}
 	}
 }
+
+// The rows of HasRepeatedKey; tests/unit/domain_yq_repeated_test.bats has
+// the same rows for the bash twin DOMAIN_YQ_REPEATED (utils/domain.sh).
+func TestHasRepeatedKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, src string
+		want      bool
+	}{
+		{"no repeated key", "a: 1\nb: {c: 2}\n", false},
+		{"a key twice at the top", "k: 1\nk: 2\n", true},
+		{"a key twice in a list item", "l: [{z: 1, z: 2}]\n", true},
+		{"a key twice in a mapping as a key", "? {k: 1, k: 2}\n: v\n", true},
+		{"a key twice in an entry that a key twice hides", "m: {k: 1, k: 2}\nm: 1\n", true},
+		{"a plain and a quoted key", "a: 1\n'a': 2\n", true},
+		{"~ and null", "~: 1\nnull: 2\n", false},
+		{"1 and 01", "1: 1\n01: 2\n", false},
+		{"an alias key and the key of its name", "m: &m x\n*m : y\n", true},
+		{"an alias key and the text that it names", "k: &m x\nx: 1\n*m : y\n", false},
+		{"a mapping and a list as keys", "? {a: 1}\n: x\n? [b]\n: y\n", true},
+		{"one key in two mappings", "a: {k: 1}\nb: {k: 2}\n", false},
+		{"an alias is not followed", "a: &a {k: 1}\nb: *a\n", false},
+		{"two merge keys", "a: &a {x: 1}\n<<: *a\n<<: *a\n", true},
+		{"a scalar document", "k\n", false},
+	} {
+		if got := HasRepeatedKey(parseYAML(t, tc.src)); got != tc.want {
+			t.Errorf("%s: HasRepeatedKey = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if HasRepeatedKey(nil) {
+		t.Error("HasRepeatedKey(nil) must be false")
+	}
+}

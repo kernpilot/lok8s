@@ -95,6 +95,66 @@ func MapValue(n *yaml.Node, key string) *yaml.Node {
 	return v
 }
 
+// HasRepeatedKey reports a key name twice in one mapping (MapValue) under n:
+// n and each node in it, the keys too, without following an alias. yq
+// visits only the last entry of such a name in `...`, so a search of the
+// anchors with `...` (bash: DOMAIN_YQ_DEREF) does not find an anchor in an
+// earlier entry. If some mapping under n has a key name twice, then a
+// mapping that `...` visits has one too (the outermost one), so the bash
+// twin DOMAIN_YQ_REPEATED gives the same answer.
+func HasRepeatedKey(n *yaml.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.Kind == yaml.MappingNode {
+		seen := make(map[string]bool, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if seen[n.Content[i].Value] {
+				return true
+			}
+			seen[n.Content[i].Value] = true
+		}
+	}
+	for _, c := range n.Content {
+		if HasRepeatedKey(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// Lookup walks a mapping path from n; nil as soon as one hop is missing or
+// not a mapping (yq: `.a.b.c` on a missing key reads null).
+func Lookup(n *yaml.Node, path ...string) *yaml.Node {
+	n = Deref(n)
+	for _, key := range path {
+		n = MapGet(n, key)
+		if n == nil {
+			return nil
+		}
+	}
+	return n
+}
+
+// LookupMerged is Lookup through MapGetMerged (merge.go): yq's `.a.b.c`
+// with --yaml-fix-merge-anchor-to-spec on a spec with merge keys. Nil when a
+// key on the path is missing; MapGetMerged's error (a merge cycle, a merge
+// key that names no map) when the walk meets one.
+func LookupMerged(n *yaml.Node, path ...string) (*yaml.Node, error) {
+	n = Deref(n)
+	for _, key := range path {
+		v, found, err := MapGetMerged(n, key)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, nil
+		}
+		n = v
+	}
+	return n, nil
+}
+
 // HasKey reports whether the mapping node carries key (yq: `has("k")`),
 // with the key names of MapValue: an alias key has its own name.
 func HasKey(n *yaml.Node, key string) bool {

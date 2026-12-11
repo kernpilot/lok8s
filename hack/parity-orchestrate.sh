@@ -3454,7 +3454,7 @@ check - destroy --domain solo.cloud -r --confirm-cluster solo-name      # a merg
 expect_rc 3 destroy --domain solo.cloud -r --confirm-cluster solo-name
 for side in bash go; do
   parity::run "${side}" "${PROJ}" destroy --domain solo.cloud -r --confirm-cluster solo-name || true
-  grep -qF "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: mrg.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name 'solo-name' of 'solo.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
+  grep -qF "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: mrg.cloud. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so lo destroy cannot compare it with the cluster_name 'solo-name' of 'solo.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
     || fail "${side}: a merge key in another domain was not refused"
   grep -q 'mockplan destroy ran' "${WORK}/${side}.err" \
     && fail "${side}: a merge key in another domain let the provider destroy run"
@@ -3467,12 +3467,49 @@ check - destroy --domain solo.cloud -r --confirm-cluster solo-name      # an ali
 expect_rc 3 destroy --domain solo.cloud -r --confirm-cluster solo-name
 for side in bash go; do
   parity::run "${side}" "${PROJ}" destroy --domain solo.cloud -r --confirm-cluster solo-name || true
-  grep -qF "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: mrg.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name 'solo-name' of 'solo.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
+  grep -qF "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: mrg.cloud. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so lo destroy cannot compare it with the cluster_name 'solo-name' of 'solo.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
     || fail "${side}: an alias key in another domain was not refused"
   grep -q 'mockplan destroy ran' "${WORK}/${side}.err" \
     && fail "${side}: an alias key in another domain let the provider destroy run"
 done
-rm -rf "${PROJ}/clusters"/{dupa,dupb,solo,esc,nul,utf,mrg}.cloud "${PROJ}/.lok8s/providers/mockplan"
+# A key name twice in the provider config of another domain: both CLIs read
+# the last entry, as yq (the provider) does. The last cluster_name of
+# rkey.cloud is the name of rept.cloud, so the destroy of rept.cloud is
+# refused as a shared cluster_name (rc 3). mrg.cloud gets a plain config
+# first: its alias key would stop the scan.
+printf 'cluster_name: mrg-name\n' > "${PROJ}/clusters/mrg.cloud/provider.yaml"
+plan_spec rept.cloud rept-name
+plan_spec rkey.cloud rkey-name
+printf 'cluster_name: other\ncluster_name: rept-name\n' > "${PROJ}/clusters/rkey.cloud/provider.yaml"
+check - destroy --domain rept.cloud -r --confirm-cluster rept-name      # the last of two cluster_name keys in another domain: shared, refused (rc 3)
+expect_rc 3 destroy --domain rept.cloud -r --confirm-cluster rept-name
+for side in bash go; do
+  parity::run "${side}" "${PROJ}" destroy --domain rept.cloud -r --confirm-cluster rept-name || true
+  grep -q "cluster_name 'rept-name' of 'rept.cloud' is also the cluster_name of: rkey.cloud." "${WORK}/${side}.err" \
+    || fail "${side}: rept.cloud: the last cluster_name of rkey.cloud was not read as a shared name"
+  grep -q 'mockplan destroy ran' "${WORK}/${side}.err" \
+    && fail "${side}: rept.cloud: a shared name in the last cluster_name of rkey.cloud let the provider destroy run"
+done
+# An alias on the path (spec.provider of rhide.cloud), in a spec with a key
+# name twice in another mapping: the bash scan finds the mapping of an alias
+# with `...`, which skips the earlier entries of a repeated name. Both CLIs
+# refuse (rc 3). rkey.cloud gets a plain config first.
+printf 'cluster_name: rkey-name\n' > "${PROJ}/clusters/rkey.cloud/provider.yaml"
+plan_spec ralias.cloud ralias-name
+mkdir -p "${PROJ}/clusters/rhide.cloud"
+printf 'cluster_name: ralias-name\n' > "${PROJ}/clusters/rhide.cloud/provider.yaml"
+printf 'kind: KubeOne\nmetadata:\n  name: rhide\nx: {k: 1, k: 2}\nb: &b {name: mockplan, configRef: provider.yaml}\nspec:\n  provider: *b\n' \
+  > "${PROJ}/clusters/rhide.cloud/cluster.lok8s.yaml"
+check - destroy --domain ralias.cloud -r --confirm-cluster ralias-name  # an alias on the path and a key twice in another domain: refused (rc 3)
+expect_rc 3 destroy --domain ralias.cloud -r --confirm-cluster ralias-name
+for side in bash go; do
+  parity::run "${side}" "${PROJ}" destroy --domain ralias.cloud -r --confirm-cluster ralias-name || true
+  grep -qF "a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: rhide.cloud. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so lo destroy cannot compare it with the cluster_name 'ralias-name' of 'ralias.cloud'. Nothing was deleted." "${WORK}/${side}.err" \
+    || fail "${side}: ralias.cloud: an alias on the path and a key twice in rhide.cloud were not refused"
+  grep -q 'mockplan destroy ran' "${WORK}/${side}.err" \
+    && fail "${side}: ralias.cloud: an alias on the path and a key twice in rhide.cloud let the provider destroy run"
+done
+rm -rf "${PROJ}/clusters"/{dupa,dupb,solo,esc,nul,utf,mrg,rept,rkey,ralias,rhide}.cloud "${PROJ}/.lok8s/providers/mockplan"
 
 # ── lo destroy --remote — the hetzner provider keeps the parts without its mark
 # The real hetzner provider of the project's bash tree runs in both CLIs (the

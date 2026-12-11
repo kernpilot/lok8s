@@ -340,6 +340,21 @@ check - recover --dry-run mock.cloud
 check - recover -v --dry-run mock.cloud
 check - recover --domain mock.cloud --dry-run
 check "  yes  " recover mock.cloud --skip-rebuild --dry-run   # dry-run never prompts
+# A key name twice at the top of the provider config of rep.cloud: both
+# implementations read the last cluster_name, as yq and the rebuild do, in
+# the own config of recover and in the scan of the other domains. So
+# rep.cloud shares twiny with the twins, and a twin shares it with rep.cloud.
+# With the first cluster_name, the twins would not see rep.cloud. rep.cloud
+# goes away after these rows.
+mkdir -p "${PROJ}/clusters/rep.cloud"
+printf 'kind: KubeOne\nmetadata:\n  name: rep\nspec:\n  provider:\n    name: mock\n    configRef: provider.yaml\n' \
+  > "${PROJ}/clusters/rep.cloud/cluster.lok8s.yaml"
+printf 'cluster_name: repy\ncluster_name: twiny\n' > "${PROJ}/clusters/rep.cloud/provider.yaml"
+check - recover --force rep.cloud
+refused_shared rep.cloud "twin-a.cloud, twin-b.cloud"
+check - recover --force --skip-rebuild twin-b.cloud
+refused_shared twin-b.cloud "rep.cloud, twin-a.cloud"
+rm -rf "${PROJ}/clusters/rep.cloud"
 # A merge key: recover refuses it in its own provider config, and the scan of
 # the other domains stops on it, so a twin is refused with the domain of the
 # merge key before the names are compared.
@@ -347,7 +362,7 @@ printf 'base: &b {cluster_name: mergy}\n<<: *b\n' > "${PROJ}/clusters/merge.clou
 check - recover --force merge.cloud
 refused_with merge.cloud "[error] recover: the provider config of 'merge.cloud' has a merge key (<<) or an alias key at the top."
 check - recover --force twin-a.cloud
-refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
+refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: merge.cloud. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
 # An alias key at the top: yq matches *m by its own name, so it skips the
 # key m before it and cannot see the "<<" that the alias names. Both
 # implementations refuse each alias key, in the config of the domain and in
@@ -356,7 +371,7 @@ printf 'm: &m "<<"\n*m : {cluster_name: twiny}\n' > "${PROJ}/clusters/merge.clou
 check - recover --force merge.cloud
 refused_with merge.cloud "[error] recover: the provider config of 'merge.cloud' has a merge key (<<) or an alias key at the top."
 check - recover --force twin-a.cloud
-refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.cloud. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
+refused_with twin-a.cloud "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: merge.cloud. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so recover cannot compare it with the cluster_name 'twiny' of 'twin-a.cloud'. Nothing was changed."
 # ── lo recover: the check of the bootstrap before the rebuild ───────────────
 # SUBR: a project in a real git checkout, with the mock provider and one
 # spec.bootstrap entry (./targets/app). Its submodule vendor/lib (a local

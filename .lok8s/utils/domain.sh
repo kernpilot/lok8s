@@ -84,6 +84,20 @@ domain::resolve() {
 DOMAIN_YQ_DEREF='alias as $a | line as $l | column as $c | [$doc | ... | select(anchor == $a and (line < $l or (line == $l and column < $c)))] | select(length > 0) | .[-1]'
 DOMAIN_YQ_IS_MERGE='select((kind == "alias") or ((tostring) == "<<") or (tag == "!!merge"))'
 
+# DOMAIN_YQ_REPEATED is true when a mapping of $doc has a key name twice
+# (Go twin: yqsem.HasRepeatedKey). yq names a key by the text of its node,
+# and the yq operator alias gives that text for each kind of key: the text
+# of a scalar, the name of an alias, "" for a mapping or a list. yq visits
+# only the last entry of such a name in `...` and in a path read, so
+# DOMAIN_YQ_DEREF cannot find an anchor in an earlier entry: it finds
+# another node or none. The cluster_name scan (provision::_cluster_name_users)
+# stops on an alias on its path when this is true. If any mapping has a key
+# name twice, then a mapping that `...` visits has one too (the outermost
+# one), so the rule finds each such file. It has no if, so yq v4.53 reads it
+# as v4.54 does.
+# shellcheck disable=SC2016 # $doc is a yq variable, not a shell one
+DOMAIN_YQ_REPEATED='([$doc | ... | select(kind == "map") | ([keys[] | alias] | length) > ([keys[] | alias] | unique | length)] | any)'
+
 # The kind key in yq (Go twin: isKindKey in internal/domain): a scalar key
 # with the text kind that is not a null. An alias as a key is never the kind
 # key: domain::spec_driver refuses one that names kind. The outer

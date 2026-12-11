@@ -227,6 +227,39 @@ _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: 
   _scan_case "" 'cluster.lok8s.yaml=base: &b {<<: {cluster_name: prod}}\n&b k: v\nspec: {provider: {config: *b}}\n'
 }
 
+# A key name twice in one mapping (not valid YAML, but yq and yaml.v3 read
+# it): the last entry counts, as for the provider (yq), in both
+# implementations. An alias on the path of the spec, in a spec with a key
+# name twice in one mapping (DOMAIN_YQ_REPEATED), stops the scan:
+# DOMAIN_YQ_DEREF finds the mapping of an alias with `...`, which skips the
+# earlier entries of such a name. Go twin: the same rows in
+# clustername_test.go.
+@test "cluster_name scan: a key name twice reads its last entry, and an alias on the path in a spec with a key name twice stops the scan" {
+  # the last entry of a repeated cluster_name counts
+  _scan_case o.cloud 'hetzner.json={"cluster_name": "x", "cluster_name": "prod"}'
+  _scan_case "" 'hetzner.json=cluster_name: prod\ncluster_name: x\n'
+  # a key name twice on the path of the spec: the last mapping counts
+  _scan_case o.cloud "cluster.lok8s.yaml=${_SPEC}    config: {cluster_name: x}\n    config: {cluster_name: prod}\n"
+  _scan_case o.cloud 'cluster.lok8s.yaml=spec: {provider: {config: {cluster_name: x}}}\nspec: {provider: {config: {cluster_name: prod}}}\n'
+  # a key name twice and no alias on the path: read as before
+  _scan_case o.cloud "cluster.lok8s.yaml=x: 1\nx: 2\n${_SPEC}    config: {cluster_name: prod}\n"
+  # an anchor in an entry that a later key of its name hides: yq finds no
+  # anchor with `...`, so the bash rule saw no merge key and no mapping
+  _scan_case merge 'cluster.lok8s.yaml=other:\n  m: &s\n    <<: {provider: {config: {cluster_name: prod}}}\n  m: 1\nspec: *s\n'
+  _scan_case merge 'cluster.lok8s.yaml=other:\n  m: &s {provider: {config: {cluster_name: other}}}\n  m: 1\nspec: *s\n'
+  # an anchor name used twice, the second one hidden: `...` finds the first
+  _scan_case merge 'cluster.lok8s.yaml=a: &c {cluster_name: other}\no:\n  m: &c {cluster_name: prod}\n  m: 1\nspec:\n  provider:\n    config: *c\n'
+  # the key name twice in another mapping, in a list item, in a mapping as a key
+  _scan_case merge 'cluster.lok8s.yaml=p: &p {config: {cluster_name: prod}}\nx: {k: 1, k: 2}\nspec:\n  provider: *p\n'
+  _scan_case merge 'cluster.lok8s.yaml=c: &c {cluster_name: prod}\nq: [{z: 1, z: 2}]\nspec:\n  provider:\n    config: *c\n'
+  _scan_case merge 'cluster.lok8s.yaml=c: &c {cluster_name: prod}\n? {k: 1, k: 2}\n: v\nspec:\n  provider:\n    config: *c\n'
+  # the key names of yq: 1 and "1" are one name, ~ and null are two
+  _scan_case merge 'cluster.lok8s.yaml=c: &c {cluster_name: prod}\n1: a\n"1": b\nspec: {provider: {config: *c}}\n'
+  _scan_case o.cloud 'cluster.lok8s.yaml=c: &c {cluster_name: prod}\n~: a\nnull: b\nspec: {provider: {config: *c}}\n'
+  # only the first document counts
+  _scan_case o.cloud 'cluster.lok8s.yaml=c: &c {cluster_name: prod}\nspec: {provider: {config: *c}}\n---\nx: 1\nx: 2\n'
+}
+
 @test "cluster_name scan: the names of the first document count, a second document does not hide them" {
   _scan_case o.cloud 'hetzner.json=cluster_name: prod\n---\ncluster_name: x\n'
   _scan_case o.cloud "cluster.lok8s.yaml=${_SPEC}    config: {cluster_name: prod}\n---\nspec: {provider: {config: {cluster_name: x}}}\n"
@@ -350,7 +383,7 @@ _SPEC='apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: 
   local force=1 confirm_cluster=prod-a
   run provision::dispatch_destroy test.prod < /dev/null
   [ "${status}" -eq 3 ]
-  assert_output --partial "[error] a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.prod. The provider can take the cluster_name from the merged mapping or from an alias key, so lo destroy cannot compare it with the cluster_name 'prod-a' of 'test.prod'. Nothing was deleted. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo destroy again."
+  assert_output --partial "[error] a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: merge.prod. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so lo destroy cannot compare it with the cluster_name 'prod-a' of 'test.prod'. Nothing was deleted. Write cluster_name as a literal key, without a merge key, an alias key or an alias on its path, in the provider config of that domain, then run lo destroy again."
   refute_output --partial "is also the cluster_name of"
   _nothing_ran
 }

@@ -352,8 +352,13 @@ before anything is deleted:
    as a key, so `lo` cannot compare it. Write `cluster_name` as a literal
    key. A key with the tag `!!merge` is a merge key too. An alias as a key
    counts whatever it names, and an alias on the path counts with the
-   mapping that it names. The destroy also stops when `lo`
-   cannot list or search a directory that it must read: `clusters/`, the
+   mapping that it names. When a key name is twice in one mapping, `lo`
+   reads the last entry, as yq does. An alias on the path in a file with a
+   key name twice in one mapping also stops the destroy: yq skips the
+   earlier entries of such a name, so the bash implementation cannot
+   always find the mapping that the alias names. The destroy also stops
+   when `lo` cannot list or search a directory that it must read:
+   `clusters/`, the
    directory of a domain, or a directory on the way to a
    `spec.provider.configRef` file. The message names that directory.
 3. The destroy lists the resources that the provider would delete. When a
@@ -377,7 +382,8 @@ same way, before its doctor and its consent.
 `lo init cluster` refuses a domain whose cluster name (the first label of
 the domain) another domain already uses as its `metadata.name` or its
 `cluster_name`. A merge key (`<<`) or an alias as a key on the path to one
-of these names in another domain stops it too.
+of these names in another domain stops it too, and so does an alias on
+that path in a file with a key name twice in one mapping.
 
 ### lo recover
 

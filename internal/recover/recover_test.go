@@ -723,7 +723,7 @@ func TestRunClusterNameGuardRefusesAMergeKeyInAnotherDomain(t *testing.T) {
 	if err := h.r.Run(t.Context(), "test.dom", false, false); !errors.Is(err, ErrHandled) {
 		t.Fatalf("err = %v, want ErrHandled", err)
 	}
-	if want := "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config: merge.dom. The provider can take the cluster_name from the merged mapping or from an alias key, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key or an alias key, in the provider config of that domain, then run lo recover again.\n"; !strings.Contains(h.errBuf.String(), want) {
+	if want := "[error] recover: a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: merge.dom. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so recover cannot compare it with the cluster_name 'shared' of 'test.dom'. Nothing was changed. Write cluster_name as a literal key, without a merge key, an alias key or an alias on its path, in the provider config of that domain, then run lo recover again.\n"; !strings.Contains(h.errBuf.String(), want) {
 		t.Errorf("missing %q in stderr:\n%s", want, h.errBuf.String())
 	}
 	if strings.Contains(h.errBuf.String(), "is also the cluster_name of") {
