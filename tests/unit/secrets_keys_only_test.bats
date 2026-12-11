@@ -399,8 +399,8 @@ _run_lo_stubbed() {
 # A check that a credential is set reads ${NAME:+set} (utils/keysonly.sh):
 # bash -x prints the expanded word, so [[ -n "${HCLOUD_TOKEN:-}" ]] would
 # put the token in the trace of a caller, also in a function with no trace
-# guard. The names are the provider and platform credentials of lo, also
-# the Robot password under the names of the CCM. An indirect check
+# guard. The names are the provider and platform credentials of lo (the KKP
+# token too), also the Robot password under the names of the CCM. An indirect check
 # (${!name}) can read any of them, so it reads ${!name:+set} too. The
 # patterns find each form of the check that expands the value: -n or -z
 # with the value quoted or not, a bare operand ([[ "${X:-}" ]]), a compare
@@ -409,7 +409,7 @@ _run_lo_stubbed() {
 @test "no check that a credential is set expands its value" {
   local names exp hits form
   local -a pats
-  names='HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|ROBOT_PASSWORD|HETZNER_ROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET'
+  names='HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|ROBOT_PASSWORD|HETZNER_ROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET|KKP_TOKEN'
   exp='(\$\{('"${names}"'|![A-Za-z_][A-Za-z0-9_]*)(:?[-?=][^}]*)?\}|\$('"${names}"')([^A-Za-z0-9_]|$))'
   pats=(
     -e '-[nz] +"?'"${exp}"
@@ -428,11 +428,11 @@ _run_lo_stubbed() {
     '[[ -n "${KUBEHZ_AGENT_CLIENT_ID:+set}${KUBEHZ_AGENT_CLIENT_SECRET:-}" ]]' \
     '[[ -n "${ROBOT_PASSWORD:-}" ]]' '[[ -n "${HETZNER_ROBOT_PASSWORD:-}" ]]' \
     '[[ -n "${!name:-}" ]]' '[[ -z "${!k}" ]]' '[[ -n "${HCLOUD_TOKEN:?}" ]]' \
-    ': "${HCLOUD_TOKEN:?missing}"' '  : "${HROBOT_USER:=x}"'; do
+    ': "${HCLOUD_TOKEN:?missing}"' '  : "${HROBOT_USER:=x}"' '[[ -z "${KKP_TOKEN:-}" ]]'; do
     printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns miss: ${form}"; return 1; }
   done
   for form in '[[ -n "${HCLOUD_TOKEN:+set}" ]]' '[[ -n "${!name:+set}" ]]' '[[ -n "${HCLOUD_TOKEN+set}" ]]' \
-    '[[ -n "${HCLOUD_CONTEXT:-}" ]]' '[[ -n "${HCLOUD_TOKEN_FILE:-}" ]]' '(( ${#HCLOUD_TOKEN} ))' \
+    '[[ -z "${KKP_TOKEN:+set}" ]]' '[[ -n "${HCLOUD_CONTEXT:-}" ]]' '[[ -n "${HCLOUD_TOKEN_FILE:-}" ]]' '(( ${#HCLOUD_TOKEN} ))' \
     '[[ "${HCLOUD_TOKEN}" == *[[:cntrl:]]* ]]' 'error "HCLOUD_TOKEN: ${HCLOUD_TOKEN:-}"'; do
     ! printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns find: ${form}"; return 1; }
   done

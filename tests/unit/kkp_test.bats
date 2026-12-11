@@ -722,21 +722,6 @@ YAML
   assert_output --partial "HTTPS"
 }
 
-# A check that a credential is set reads ${NAME:+set}: bash -x prints the
-# expanded word, so [[ -z "${KKP_TOKEN:-}" ]] would put the token in the
-# trace of a caller. The names are the KKP token and the cloud credentials
-# of the driver. A comment line does not count.
-@test "kkp: no check that a credential is set expands its value" {
-  local re hits
-  re='-[nz] +"[^"]*\$\{(KKP_TOKEN|HCLOUD_TOKEN|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY)(:-[^}]*)?\}'
-  hits="$(grep -nE -e "${re}" "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api" "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main" |
-    grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
-  [[ -z "${hits}" ]] || { printf '%s\n' "${hits}"; return 1; }
-  # The pattern finds the old form, and not the new one.
-  printf '%s\n' '[[ -z "${KKP_TOKEN:-}" ]]' | grep -qE -e "${re}"
-  ! printf '%s\n' '[[ -z "${KKP_TOKEN:+set}" ]]' | grep -qE -e "${re}"
-}
-
 # The functions of the kkp driver that hold the KKP token or the cloud
 # credentials and the trace guard, as "<file under .lok8s> <function>". The
 # trace probes of tests/unit/credentials_argv_test.bats run each guard; this
