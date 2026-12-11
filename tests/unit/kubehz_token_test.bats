@@ -339,3 +339,20 @@ calls() { [[ -f "${CURL_CALLS}" ]] && wc -l < "${CURL_CALLS}" | tr -d ' ' || ech
   assert_output --partial 'token request failed, trying again: token request refused: HTTP 503: server_error x \033[2J y'
   [[ "${output}" != *$'\e'* ]]
 }
+
+# kubehz::token_access holds the client secret and the access token. Its jq
+# readers get each value through a process substitution, never a
+# here-string (utils/keysonly.sh): bash 4.4 and 5.0 write a here-string to
+# a file in TMPDIR, and a later bash does the same for one larger than the
+# pipe buffer.
+@test "token: token_access gives jq no here-string" {
+  local body
+  body="$(awk '/^kubehz::token_access\(\) \{$/,/^}$/' "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main")"
+  [[ "${body}" == *'kubehz::token_access() {'* ]] || { echo "no kubehz::token_access in libs/kubehz/main"; return 1; }
+  if [[ "${body}" == *'<<<'* ]]; then
+    printf '%s\n' "${body}" | grep -n -F '<<<'
+    return 1
+  fi
+  [ "$(printf '%s\n' "${body}" | grep -c -F "< <(printf '%s\n' \"\${answer}\")")" -eq 4 ]
+  [ "$(printf '%s\n' "${body}" | grep -c -F "< <(printf '%s\n' \"\${entry}\")")" -eq 2 ]
+}
