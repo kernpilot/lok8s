@@ -405,10 +405,10 @@ kubehz::agent_session() {
   while [[ "${base}" == */ ]]; do base="${base%/}"; done
   KUBEHZ_AGENT_BASE="${base}"
 
-  if [[ -n "${KUBEHZ_AGENT_CLIENT_ID:-}${KUBEHZ_AGENT_CLIENT_SECRET:-}" ]]; then
+  if [[ -n "${KUBEHZ_AGENT_CLIENT_ID:+set}${KUBEHZ_AGENT_CLIENT_SECRET:+set}" ]]; then
     local name missing=()
     for name in KUBEHZ_AGENT_CLIENT_ID KUBEHZ_AGENT_CLIENT_SECRET KUBEHZ_AGENT_TOKEN_URL KUBEHZ_AGENT_SCOPE; do
-      [[ -n "${!name:-}" ]] || missing+=("${name}")
+      [[ -n "${!name:+set}" ]] || missing+=("${name}")
     done
     if (( ${#missing[@]} )); then
       error "kubehz ${action}: the agent key needs $(kubehz::agent_join_and "${missing[@]}")"
@@ -418,7 +418,7 @@ kubehz::agent_session() {
     kubehz::token_access "${KUBEHZ_AGENT_TOKEN_URL}" "${KUBEHZ_AGENT_SCOPE}" "" 0 || return 1
     KUBEHZ_AGENT_BEARER="${KUBEHZ_TOKEN_ACCESS}"
     KUBEHZ_AGENT_KEY=1
-  elif [[ -n "${KUBEHZ_TOKEN:-}" ]]; then
+  elif [[ -n "${KUBEHZ_TOKEN:+set}" ]]; then
     KUBEHZ_AGENT_BEARER="${KUBEHZ_TOKEN}"
   else
     error "kubehz ${action}: no credential for the kubehz api"

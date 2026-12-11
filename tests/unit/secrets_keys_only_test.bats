@@ -345,6 +345,48 @@ _run_lo_stubbed() {
   (( BASH_REMATCH[1] >= 38 )) || { echo "${BASH_REMATCH[1]} copies"; return 1; }
 }
 
+# A check that a credential is set reads ${NAME:+set} (utils/keysonly.sh):
+# bash -x prints the expanded word, so [[ -n "${HCLOUD_TOKEN:-}" ]] would
+# put the token in the trace of a caller, also in a function with no trace
+# guard. The names are the provider and platform credentials of lo, also
+# the Robot password under the names of the CCM. An indirect check
+# (${!name}) can read any of them, so it reads ${!name:+set} too. The
+# patterns find each form of the check that expands the value: -n or -z
+# with the value quoted or not, a bare operand ([[ "${X:-}" ]]), a compare
+# with "", and : "${X:?}"; the value as ${X}, ${X:-}, ${X-}, ${X:?},
+# ${X:=} or $X. A comment line does not count.
+@test "no check that a credential is set expands its value" {
+  local names exp hits form
+  local -a pats
+  names='HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|ROBOT_PASSWORD|HETZNER_ROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET'
+  exp='(\$\{('"${names}"'|![A-Za-z_][A-Za-z0-9_]*)(:?[-?=][^}]*)?\}|\$('"${names}"')([^A-Za-z0-9_]|$))'
+  pats=(
+    -e '-[nz] +"?'"${exp}"
+    -e '-[nz] +"[^"]*'"${exp}"
+    -e '(\[\[|\[|test|&&|\|\|) +"?'"${exp}"'"? *(\]\]|\]|&&|\|\||[!=]?= *""|$)'
+    -e '(^[[:space:]]*|[;&|] *): +"?\$\{('"${names}"'|![A-Za-z_][A-Za-z0-9_]*):?[?=]'
+  )
+  hits="$(grep -rnE --exclude-dir=legacy --exclude='Secret.*' "${pats[@]}" "${_PROJECT_ROOT}/.lok8s" |
+    grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  [[ -z "${hits}" ]] || { printf '%s\n' "${hits}"; return 1; }
+  # The patterns find each old form, and not the new one.
+  for form in '[[ -n "${HCLOUD_TOKEN:-}" ]]' '[[ -n ${HCLOUD_TOKEN:-} ]]' '[[ -n "$HCLOUD_TOKEN" ]]' \
+    '[[ -n "${HROBOT_PASSWORD-}" ]]' '[[ "${KUBEHZ_TOKEN:-}" ]]' '[[ "${HCLOUD_TOKEN:-}" != "" ]]' \
+    '[ -n "${AWS_ACCESS_KEY_ID:-}" ]' 'test -n "${AWS_SECRET_ACCESS_KEY:-}"' '[[ -z "${HROBOT_PASSWORD}" ]]' \
+    '[[ -n "${ctx}" || -n "${KUBEHZ_TOKEN:-}" ]]' '[[ -n "${ctx}" && "${KUBEHZ_TOKEN}" ]]' \
+    '[[ -n "${KUBEHZ_AGENT_CLIENT_ID:+set}${KUBEHZ_AGENT_CLIENT_SECRET:-}" ]]' \
+    '[[ -n "${ROBOT_PASSWORD:-}" ]]' '[[ -n "${HETZNER_ROBOT_PASSWORD:-}" ]]' \
+    '[[ -n "${!name:-}" ]]' '[[ -z "${!k}" ]]' '[[ -n "${HCLOUD_TOKEN:?}" ]]' \
+    ': "${HCLOUD_TOKEN:?missing}"' '  : "${HROBOT_USER:=x}"'; do
+    printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns miss: ${form}"; return 1; }
+  done
+  for form in '[[ -n "${HCLOUD_TOKEN:+set}" ]]' '[[ -n "${!name:+set}" ]]' '[[ -n "${HCLOUD_TOKEN+set}" ]]' \
+    '[[ -n "${HCLOUD_CONTEXT:-}" ]]' '[[ -n "${HCLOUD_TOKEN_FILE:-}" ]]' '(( ${#HCLOUD_TOKEN} ))' \
+    '[[ "${HCLOUD_TOKEN}" == *[[:cntrl:]]* ]]' 'error "HCLOUD_TOKEN: ${HCLOUD_TOKEN:-}"'; do
+    ! printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns find: ${form}"; return 1; }
+  done
+}
+
 # The functions of the kubehz libs that hold the trace guard, as
 # "<file under .lok8s/libs/kubehz> <function>": the entries that send a
 # credential (a bearer, an hcloud token, a client secret) and the helpers
@@ -404,4 +446,42 @@ KUBEHZ_TRACE_ENTRIES=(
   guarded="$(cd "${_PROJECT_ROOT}/.lok8s/libs/kubehz" &&
     awk '/^[A-Za-z_:.-]+[(][)] [{]$/ { fn = $1; sub(/[(][)]$/, "", fn); getline l; if (l ~ /_ko_traps="/) print FILENAME " " fn }' "${files[@]}" | sort)"
   assert_equal "${guarded}" "$(printf '%s\n' "${KUBEHZ_TRACE_ENTRIES[@]}" | sort)"
+}
+
+# The functions outside the kubehz libs that hold a provider credential and
+# the trace guard, as "<file under .lok8s> <function>". The probes of
+# tests/unit/credentials_argv_test.bats and curl_user_config_test.bats run
+# each guard; this list pins the two lines in each of them. The kubeone
+# driver has more guarded functions; the list holds its Robot call only.
+PROVIDER_TRACE_ENTRIES=(
+  "utils/http.sh http::credential_ok"
+  "providers/hetzner/main hetzner::_robot_curl"
+  "providers/hetzner/main provider::credential_data"
+  "libs/provision provision::load_provider_creds"
+  "drivers/capi/generate capi::ensure_credentials"
+  "drivers/kubeone/config kubeone::_name_robot_workers"
+)
+
+# Each listed function starts with the trace guard of utils/keysonly.sh,
+# then the line that clears set -x and set -a for its own run. The list
+# holds each function with the guard in the files of the list (not in the
+# kubeone driver), so a new guard there needs a row here.
+@test "each provider credential function starts with the two trace guard lines" {
+  local te entry fn guarded
+  local -a lines files=() uniq=()
+  te="$(sed -n '/^keysonly::read_checked_file() {$/{n;p;q}' "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh")"
+  [[ "${te}" == *'_ko_traps="'* ]] || { echo "no trace guard in keysonly::read_checked_file: ${te}"; return 1; }
+  for entry in "${PROVIDER_TRACE_ENTRIES[@]}"; do
+    fn="${entry#* }"
+    mapfile -t lines < <(awk -v f="${fn}() {" '$0 == f { getline a; getline b; print a; print b; exit }' \
+      "${_PROJECT_ROOT}/.lok8s/${entry%% *}")
+    [[ "${lines[0]-}" == "${te}" ]] || { echo "${fn}: the first line is not the trace guard: ${lines[0]-}"; return 1; }
+    [[ "${lines[1]-}" == '  [[ $- != *[xa]* ]] || { local -; set +xa; }  # '?* ]] ||
+      { echo "${fn}: the second line does not clear x and a: ${lines[1]-}"; return 1; }
+    [[ "${entry}" == "drivers/kubeone/config "* ]] || files+=("${entry%% *}")
+  done
+  mapfile -t uniq < <(printf '%s\n' "${files[@]}" | sort -u)
+  guarded="$(cd "${_PROJECT_ROOT}/.lok8s" &&
+    awk '/^[A-Za-z_:.-]+[(][)] [{]$/ { fn = $1; sub(/[(][)]$/, "", fn); getline l; if (l ~ /_ko_traps="/) print FILENAME " " fn }' "${uniq[@]}" | sort)"
+  assert_equal "${guarded}" "$(printf '%s\n' "${PROVIDER_TRACE_ENTRIES[@]}" | grep -v '^drivers/kubeone/config ' | sort)"
 }
