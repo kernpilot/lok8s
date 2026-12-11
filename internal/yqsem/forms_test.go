@@ -810,7 +810,9 @@ func TestPlainKeyNotString(t *testing.T) {
 // keys of both) and under spec.bootstrap; one elsewhere passes. A merge key
 // on the path comes first, also before an anchor under spec.bootstrap. A
 // mapping on the path with an anchor is an anchor, also when it holds a
-// merge key. Each other form counts under spec.bootstrap only. The bats
+// merge key. An alias as a key has its own name, as in yq: *a is not the
+// key spec, also when a names the text spec, and it is an anchor on the
+// path. Each other form counts under spec.bootstrap only. The bats
 // twin is "addons::_form_problem with a root reads an anchor, an alias and
 // a merge key on the path to it" in tests/unit/bootstrap_test.bats.
 func TestBootstrapProblem(t *testing.T) {
@@ -834,6 +836,8 @@ func TestBootstrapProblem(t *testing.T) {
 		{"<<: {x: 1}\nspec:\n  bootstrap:\n    - cilium\n", FormMergeKey},
 		{"spec:\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - &c cilium\n", FormMergeKey},
 		{"spec: &s\n  <<: {a: 1}\n  bootstrap:\n    - cilium\n", FormAnchor},
+		{"x: &a spec\n*a :\n  <<: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n", FormAnchor},
+		{"x: &a spec\n*a : {<<: {a: 1}}\nspec:\n  bootstrap:\n    - cilium\n", FormAnchor},
 		{"pinned: &pinned\n  version: v1.31.4\nspec:\n  kubernetes:\n    <<: *pinned\n", ""},
 		{"anchors:\n  one: &one corp.example.com\n  list: &list [*one, Example.TS.net., *one]\nspec:\n  network:\n    dnsSearch: *list\n", ""},
 		{"base: &base {x: 1}\nother: {<<: *base, y: 2}\ncyc: &cyc [x.example, *cyc]\nmore: *cyc\nselfm: &selfm {<<: *selfm}\nspec:\n  runtime: kind\n", ""},
