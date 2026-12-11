@@ -344,3 +344,64 @@ _run_lo_stubbed() {
   [[ "${copies[0]}" =~ ^\ *([0-9]+)\ \[\[\ \$-\ !=\ \*\[TE\]\*\  ]] || { echo "${copies[0]}"; return 1; }
   (( BASH_REMATCH[1] >= 38 )) || { echo "${BASH_REMATCH[1]} copies"; return 1; }
 }
+
+# The functions of the kubehz libs that hold the trace guard, as
+# "<file under .lok8s/libs/kubehz> <function>": the entries that send a
+# credential (a bearer, an hcloud token, a client secret) and the helpers
+# that write a join file. A probe of one entry (assert_no_trace_leak) runs
+# the guard; this list pins the two lines in each of them.
+KUBEHZ_TRACE_ENTRIES=(
+  "agent kubehz::space::list"
+  "agent kubehz::space::get"
+  "agent kubehz::space::create"
+  "agent kubehz::space::delete"
+  "agent kubehz::space::lease"
+  "agent kubehz::space::kubeconfig"
+  "agent kubehz::cluster::list"
+  "agent kubehz::cluster::get"
+  "agent kubehz::cluster::lease"
+  "agent kubehz::cluster::kubeconfig"
+  "hosted kubehz::provision_hosted"
+  "hosted kubehz::destroy_hosted"
+  "main kubehz::claim_key_own"
+  "main kubehz::ensure_claim_key"
+  "main kubehz::direct_claim"
+  "main kubehz::register_cluster"
+  "main kubehz::deregister_cluster"
+  "main kubehz::status"
+  "main kubehz::assess"
+  "main kubehz::token"
+  "main kubehz::re-enroll"
+  "node node::join"
+  "node node::remove"
+  "node node::status"
+  "shared kubehz::space_api_call"
+  "shared kubehz::write_join_file"
+  "shared kubehz::space_write_join_ticket"
+  "shared kubehz::space_mint_join"
+)
+
+# Each listed function starts with the trace guard of utils/keysonly.sh,
+# then the line that clears set -x and set -a for its own run. The list
+# holds each function of the kubehz libs with the guard, so a new guard
+# needs a row here.
+@test "each kubehz entry that sends a credential starts with the two trace guard lines" {
+  local te entry fn guarded
+  local -a lines files=()
+  te="$(sed -n '/^keysonly::read_checked_file() {$/{n;p;q}' "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh")"
+  [[ "${te}" == *'_ko_traps="'* ]] || { echo "no trace guard in keysonly::read_checked_file: ${te}"; return 1; }
+  for entry in "${KUBEHZ_TRACE_ENTRIES[@]}"; do
+    fn="${entry#* }"
+    mapfile -t lines < <(awk -v f="${fn}() {" '$0 == f { getline a; getline b; print a; print b; exit }' \
+      "${_PROJECT_ROOT}/.lok8s/libs/kubehz/${entry%% *}")
+    [[ "${lines[0]-}" == "${te}" ]] || { echo "${fn}: the first line is not the trace guard: ${lines[0]-}"; return 1; }
+    [[ "${lines[1]-}" == '  [[ $- != *[xa]* ]] || { local -; set +xa; }  # '?* ]] ||
+      { echo "${fn}: the second line does not clear x and a: ${lines[1]-}"; return 1; }
+  done
+  for entry in "${_PROJECT_ROOT}"/.lok8s/libs/kubehz/*; do
+    [[ ! -f "${entry}" ]] || files+=("${entry##*/}")
+  done
+  guarded="$(cd "${_PROJECT_ROOT}/.lok8s/libs/kubehz" &&
+    awk '/^[A-Za-z_:.-]+[(][)] [{]$/ { fn = $1; sub(/[(][)]$/, "", fn); getline l; if (l ~ /_ko_traps="/) print FILENAME " " fn }' "${files[@]}" | sort)"
+  assert_equal "${guarded}" "$(printf '%s\n' "${KUBEHZ_TRACE_ENTRIES[@]}" | sort)"
+}

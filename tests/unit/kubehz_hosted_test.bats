@@ -272,7 +272,6 @@ clusters:
     case "$*" in
       # The AT_CAPACITY guard's `jq -e` probe — return non-zero (not a capacity error).
       *AT_CAPACITY*) return 1 ;;
-      *'.data.id // .id'*) echo "cl-hosted-001" ;;
       *'.id'*) echo "cl-hosted-001" ;;
       *'.status'*) echo "Running" ;;
       *-n*) echo '{"domain":"test.kubehz.dev","kind":"KubeOne","provider":"hetzner","region":"fsn1","kubernetesVersion":"v1.31.10","controlPlaneReplicas":1}' ;;
@@ -322,7 +321,6 @@ clusters:
   jq() {
     case "$*" in
       *AT_CAPACITY*) return 1 ;;
-      *'.data.id // .id'*) echo "null" ;;
       *'.id'*) echo "null" ;;
       *-n*) echo '{"domain":"x"}' ;;
       *) echo "" ;;
@@ -515,6 +513,21 @@ clusters:
   refute_output --partial "suggested wait"
   # And still never advises the phantom spec.kubehz.plan field.
   refute_output --partial "spec.kubehz.plan"
+}
+
+# The fields come from the first JSON value of the body. jq stops before a
+# long JSON value after it: under pipefail (as in lo), a writer in a pipe
+# would die of SIGPIPE, and each field would fall back.
+@test "render_capacity_rejection: a long JSON value after the first one keeps each field, under pipefail" {
+  command -v jq &>/dev/null || { echo "FATAL: jq required" >&2; return 1; }
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  local pad
+  pad="$(head -c 524288 /dev/zero | tr '\0' a)"
+  set -o pipefail
+  run kubehz::render_capacity_rejection '{"data":{"detail":{"tier":"dev","used":3,"limit":3,"retryAfter":120}}}{"pad":"'"${pad}"'"}'
+  assert_line "[error] kubehz: the platform is at capacity for the 'dev' plan right now (currently 3/3)."
+  assert_output --partial "suggested wait: ~2 min"
 }
 
 @test "provision_hosted: surfaces the api message on a non-capacity error status" {
@@ -1011,6 +1024,289 @@ $(_hosted_unknown_tail)"
   assert_equal "$(grep -c '^list ' "${CALLS}")" 1
 }
 
+# The gateway check reads the code as the refusal line does: the code of
+# the first JSON value only, in the shape of a problem code
+# (kubehz::problem_code). An api reply with text after its JSON value, or
+# with a data string, is a refusal. A code of another shape, a code in a
+# later JSON value only, or a reply that starts with a UTF-8 byte order
+# mark, leaves the create open. Go twin:
+# TestProvisionHostedGatewayReadsTheFirstValue.
+@test "provision_hosted: the gateway check reads only the code of the first JSON value, in the shape of a problem code" {
+  _hosted_list_setup
+  export LIST2_STATUS=200 LIST2_BODY='{"ok":true,"data":[]}'
+  local body
+  for body in '{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"lost"}} trailing text' \
+    '{"ok":false,"data":"oops","code":"HOSTED_BACKEND_ERROR","message":"lost"}'; do
+    : > "${CALLS}"
+    export CREATE_STATUS=502 CREATE_BODY="${body}"
+    run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure
+    assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 502 HOSTED_BACKEND_ERROR): lost"
+    assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+  done
+  for body in '{"ok":false,"data":{"code":"not a code"}}' \
+    '{"ok":false}{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR"}}' \
+    '{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR\n"}}' \
+    $'\xef\xbb\xbf{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"lost"}}'; do
+    : > "${CALLS}"
+    export CREATE_STATUS=502 CREATE_BODY="${body}"
+    run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure
+    assert_output "[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 502). Possibly, kubehz made the cluster.
+  The cluster list shows no cluster for test.kubehz.dev now.
+$(_hosted_unknown_tail)"
+    assert_equal "$(grep -c '^list ' "${CALLS}")" 2
+  done
+}
+
+# The capacity check reads the code as the refusal line does: the code of
+# the first JSON value only (kubehz::problem_code), and a .data that is not
+# an object counts as no .data. The envelope shows the detail of that value
+# only. A reply that starts with a UTF-8 byte order mark has no code: the
+# 503 then leaves the create open. Go twin:
+# TestProvisionHostedCapacityReadsTheFirstValue.
+@test "provision_hosted: the capacity check reads only the code of the first JSON value" {
+  _hosted_list_setup
+  export LIST2_STATUS=200 LIST2_BODY='{"ok":true,"data":[]}' CREATE_STATUS=503
+  local body
+  for body in '{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity","detail":{"tier":"dev"}}}{"ok":false,"data":{"code":"OTHER","detail":{"tier":"later"}}}|dev' \
+    '{"ok":false,"data":"oops","code":"AT_CAPACITY"}|this plan'; do
+    : > "${CALLS}"
+    export CREATE_BODY="${body%|*}"
+    run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure
+    assert_line "[error] kubehz: the platform is at capacity for the '${body##*|}' plan right now."
+    assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+  done
+  : > "${CALLS}"
+  export CREATE_BODY='{"ok":false,"data":{"code":"OTHER","message":"no"}}{"ok":false,"data":{"code":"AT_CAPACITY"}}'
+  run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_failure
+  assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 503 OTHER): no"
+  assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+  : > "${CALLS}"
+  export CREATE_BODY=$'\xef\xbb\xbf{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity"}}'
+  run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_failure
+  assert_output "[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 503). Possibly, kubehz made the cluster.
+  The cluster list shows no cluster for test.kubehz.dev now.
+$(_hosted_unknown_tail)"
+  assert_equal "$(grep -c '^list ' "${CALLS}")" 2
+}
+
+# The id of a created cluster goes into the request paths and into the
+# lines of lo. lo takes only a string of the first JSON value in the shape
+# of a cluster id of the api (^cl-[A-Za-z0-9-]{1,64}$), as the list read
+# does. A reply that starts with a UTF-8 byte order mark is no JSON. Any
+# other reply stops it after the create, with one line that holds no part
+# of the reply, and with no other request. Go twin:
+# TestProvisionHostedTakesAnIDOnlyInItsShape.
+@test "provision_hosted: the id of a created cluster counts only in the shape of a cluster id, and only from the first JSON value" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  kubehz::wait_for_cluster() { printf 'wait %q\n' "${2}" >> "${CALLS}"; }
+  local body want long64 long65
+  long64="cl-$(printf 'a%.0s' {1..64})"
+  long65="cl-$(printf 'a%.0s' {1..65})"
+  for body in '{"data":{"id":"cl-1"}}|cl-1' \
+    '{"data":{"id":"cl-1"}}{"data":{"id":"cl-2"}}|cl-1' \
+    '{"data":"oops","id":"cl-1"}|cl-1' \
+    '{"data":{"status":"Running"},"id":"cl-1"}|cl-1' \
+    '{"data":{"id":false},"id":"cl-1"}|cl-1' \
+    "{\"data\":{\"id\":\"${long64}\"}}|${long64}"; do
+    want="${body##*|}" body="${body%|*}"
+    : > "${CALLS}"
+    export CREATE_BODY="${body}"
+    run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_success
+    assert_equal "$(grep -E '^(wait|get kubeconfig)' "${CALLS}")" "wait ${want}
+get kubeconfig"
+  done
+  for body in '{"data":{"id":"cl-1\u001b[2J"}}' '{"data":{"id":"../../api/x"}}' '{"data":{"id":"cl-1/../x"}}' \
+    '{"data":{"id":"cl-1\nx"}}' '{"data":{"id":"cl-1\n"}}' '{"data":{"id":"cl-1\""}}' \
+    '{"data":{"id":""},"id":"cl-1"}' '{"data":{"id":7}}' '{"data":{"id":"cl-\u00e9"}}' \
+    '{"data":{"id":"x"}}{"data":{"id":"cl-1"}}' '{"data":{}}' 'not json' \
+    '{"data":{"id":"cl-\u0661\u0662"}}' $'\xef\xbb\xbf{"data":{"id":"cl-1"}}' \
+    "{\"data\":{\"id\":\"${long65}\"}}"; do
+    : > "${CALLS}"
+    export CREATE_BODY="${body}"
+    run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure 1
+    assert_equal "${output}" ""
+    assert_equal "${stderr}" "[error] kubehz API did not return a cluster ID"
+    assert_equal "$(grep -c -E '^(wait|get kubeconfig)' "${CALLS}" || true)" "0"
+  done
+}
+
+# The ranges of the id check are ASCII in each locale of the caller: in
+# en_US.UTF-8, bash matches a letter with an accent against [A-Za-z] and
+# an Arabic-Indic digit against [0-9]. Go twin: the rows "a letter outside
+# ASCII" and "a digit outside ASCII" of
+# TestProvisionHostedTakesAnIDOnlyInItsShape.
+@test "provision_hosted: the id check refuses a letter or a digit of another script, also in a UTF-8 locale" {
+  bats_require_minimum_version 1.5.0
+  local loc e=$'\xc3\xa9' d=$'\xd9\xa1' body
+  loc=$(locale -a 2>/dev/null | grep -i -m1 -E '^en_US\.utf-?8$') || skip "no en_US UTF-8 locale"
+  # The control: in that locale, the ranges match the letter and the digit.
+  # Without the match, the test cannot tell the locales apart.
+  ( export LC_ALL="${loc}"; [[ "${e}" =~ ^[A-Za-z]$ && "${d}" =~ ^[0-9]$ ]] ) ||
+    skip "the ranges of ${loc} do not match a letter or a digit of another script"
+  _hosted_list_setup
+  export LC_ALL="${loc}"
+  for body in '{"data":{"id":"cl-\u00e9"}}' '{"data":{"id":"cl-\u0661\u0662"}}'; do
+    : > "${CALLS}"
+    export CREATE_BODY="${body}"
+    run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure 1
+    assert_equal "${stderr}" "[error] kubehz API did not return a cluster ID"
+    assert_equal "$(grep -c -E '^(wait|get kubeconfig)' "${CALLS}" || true)" "0"
+  done
+}
+
+# kubehz::_hosted_id_ok sets LC_ALL=C for its check. A readonly LC_ALL of
+# the caller stops that local, and the ranges would follow the locale of
+# the caller: then each id is refused.
+@test "kubehz::_hosted_id_ok: a readonly LC_ALL of the caller refuses each id" {
+  _hosted_list_setup
+  run kubehz::_hosted_id_ok cl-1
+  assert_success
+  _readonly_lc_all() { export LC_ALL=C.UTF-8; readonly LC_ALL; "$@"; }
+  run _readonly_lc_all kubehz::_hosted_id_ok cl-1
+  assert_failure 1
+}
+
+# _hosted_bearer_stub: the curl stub of _hosted_list_setup, and a line
+# "bearer" in CALLS for each call whose config on stdin holds the bearer of
+# KUBEHZ_TOKEN.
+_hosted_bearer_stub() {
+  eval "_hosted_curl_stub() $(declare -f curl | tail -n +2)"
+  curl() {
+    local cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${CALLS}"
+    _hosted_curl_stub "$@"
+  }
+  export -f curl _hosted_curl_stub
+}
+
+# The trace guard of utils/keysonly.sh: under a caller's trace, and under a
+# caller's functrace or errtrace with a trap that turns tracing on again
+# (assert_no_trace_leak), the list read, the create and the download show
+# no bearer, and the caller has its options and its traps back. The sixth
+# run is a refused create under errexit and errtrace.
+@test "trace: provision_hosted under a caller's trace or trap shows no token, also when the api refuses the create" {
+  _hosted_list_setup
+  _hosted_bearer_stub
+  local canary="hosted_create_canary_3e9d"
+  export KUBEHZ_TOKEN="khzt_${canary}"
+  export CREATE_STATUS=400 CREATE_BODY='{"data":{"code":"CLUSTER_LIMIT_REACHED","message":"refused"}}'
+  _create_accepted() {
+    echo run >> "${CALLS}"
+    CREATE_STATUS=201 CREATE_BODY='{"data":{"id":"cl-1","status":"Running"}}' kubehz::provision_hosted "$@"
+    echo end >> "${CALLS}"
+  }
+  local -a trace_fail=(kubehz::provision_hosted test.kubehz.dev "${SPEC}")
+  assert_no_trace_leak "${canary}" _create_accepted test.kubehz.dev "${SPEC}"
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight in each run: the list read, the create and the
+  # download in each of the five runs, the list read and the refused create
+  # in the sixth.
+  assert_equal "$(trace_run_counts "${CALLS}" '^bearer$')" "3 3 3 3 3 2"
+  assert_equal "$(grep -c -x 'get kubeconfig' "${CALLS}")" 5
+  grep -qF -- "Failed to create hosted cluster via kubehz API (HTTP 400 CLUSTER_LIMIT_REACHED): refused" "${BATS_TEST_TMPDIR}"/trace.*/stderr.errfail ||
+    fail "the api did not refuse the create in the errexit run"
+}
+
+# _destroy_trace_stub: a registry with cl-1 for the domain, a DELETE that
+# answers 200, or 409 when DELETE_REFUSE=1, and a line "bearer" in
+# DESTROY_CALLS for each call whose config on stdin holds the bearer.
+_destroy_trace_stub() {
+  export DESTROY_CALLS="${BATS_TEST_TMPDIR}/destroy.calls" DELETE_REFUSE=0
+  : > "${DESTROY_CALLS}"
+  yq() { echo ""; }
+  curl() {
+    local cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${DESTROY_CALLS}"
+    if [[ " $* " == *" DELETE "* ]]; then
+      echo "delete" >> "${DESTROY_CALLS}"
+      if [[ "${DELETE_REFUSE}" == 1 ]]; then
+        printf '%s\n409' '{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}'
+      else
+        printf '%s\n200' '{"ok":true}'
+      fi
+    else
+      echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
+    fi
+  }
+  export -f yq curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+}
+
+@test "trace: destroy_hosted under a caller's trace or trap shows no token, also when the api refuses the delete" {
+  _destroy_trace_stub
+  local canary="hosted_delete_canary_8b41"
+  export KUBEHZ_TOKEN="khzt_${canary}" DELETE_REFUSE=1
+  _destroy_accepted() {
+    echo run >> "${DESTROY_CALLS}"
+    DELETE_REFUSE=0 kubehz::destroy_hosted "$@"
+    echo end >> "${DESTROY_CALLS}"
+  }
+  local -a trace_fail=(kubehz::destroy_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml")
+  assert_no_trace_leak "${canary}" _destroy_accepted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight in each run, also in the sixth: the registry
+  # read and the delete.
+  assert_equal "$(trace_run_counts "${DESTROY_CALLS}" '^bearer$')" "2 2 2 2 2 2"
+  assert_equal "$(trace_run_counts "${DESTROY_CALLS}" '^delete$')" "1 1 1 1 1 1"
+  grep -qF -- "CLUSTER_BUSY" "${BATS_TEST_TMPDIR}"/trace.*/stderr.errfail ||
+    fail "the api did not refuse the delete in the errexit run"
+}
+
+# _opts_after <command> <arg>...: the command under a caller's set -x and
+# set -a, then its status and whether the caller still has x and a.
+_opts_after() {
+  local rc=0 o
+  set -xa
+  "$@" >/dev/null 2>&1 || rc=$?
+  o="$-"
+  { set +xa; } 2>/dev/null
+  printf 'rc=%s x=%s a=%s\n' "${rc}" "$([[ "${o}" == *x* ]] && echo on || echo off)" "$([[ "${o}" == *a* ]] && echo on || echo off)"
+}
+
+# provision_hosted and destroy_hosted clear x and a for their own run only:
+# `local -` gives the caller its options back after the last return and
+# after an early return.
+@test "provision_hosted and destroy_hosted: the caller has its set -x and set -a back after each return" {
+  bats_require_minimum_version 1.5.0
+  _hosted_list_setup
+  run --separate-stderr _opts_after kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_output "rc=0 x=on a=on"
+  export CREATE_STATUS=400 CREATE_BODY='{"data":{"code":"CLUSTER_LIMIT_REACHED"}}'
+  run --separate-stderr _opts_after kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_output "rc=1 x=on a=on"
+  # An early return: a spec without spec.kubernetes.version, before any
+  # request.
+  : > "${CALLS}"
+  printf 'kind: KubeOne\nspec:\n  kubehz:\n    hosting: hosted\n' > "${BATS_TEST_TMPDIR}/no-version.yaml"
+  run --separate-stderr _opts_after kubehz::provision_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/no-version.yaml"
+  assert_output "rc=1 x=on a=on"
+  [ ! -s "${CALLS}" ]
+
+  _destroy_trace_stub
+  export KUBEHZ_TOKEN="test-token"
+  run --separate-stderr _opts_after kubehz::destroy_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_output "rc=0 x=on a=on"
+  # An early return: a plain http api URL, before any request.
+  : > "${DESTROY_CALLS}"
+  LOK8S_KUBEHZ_API_URL="http://api.kubehz.dev" run --separate-stderr _opts_after kubehz::destroy_hosted test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_output "rc=1 x=on a=on"
+  [ ! -s "${DESTROY_CALLS}" ]
+}
+
 # A refused create: the code, the message and the help of the api are
 # server strings. The code prints only in the shape of a problem code, the
 # message and the help each on one line, scrubbed and clipped, and only the
@@ -1093,7 +1389,7 @@ _create_readonly() {
     assert_equal "${output}" ""
     assert_equal "${#stderr_lines[@]}" 2
     [[ "${stderr_lines[0]}" == *"local: ${name}: readonly variable" ]]
-    assert_equal "${stderr_lines[1]}" "[error] kubehz::provision_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so no cluster was created"
+    assert_equal "${stderr_lines[1]}" "[error] kubehz::provision_hosted: a local cannot be declared (a readonly name), so no cluster was created"
     [ ! -s "${CALLS}" ]
   done
 }
@@ -1539,7 +1835,7 @@ _destroy_readonly() {
   assert_equal "${output}" ""
   assert_equal "${#stderr_lines[@]}" 2
   [[ "${stderr_lines[0]}" == *"local: msg: readonly variable" ]]
-  assert_equal "${stderr_lines[1]}" "[error] kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"
+  assert_equal "${stderr_lines[1]}" "[error] kubehz::destroy_hosted: a local cannot be declared (a readonly name), so nothing was deleted"
   [ ! -e "${CURL_CALLED}" ]
 }
 

@@ -126,16 +126,21 @@ kubehz::_hosted_status_read() {
 # hosted control-plane pool for the requested plan is full). The api error body
 # carries a structured `data.detail` { tier, used, limit, retryAfter } — surface
 # it plainly so the operator knows WHY and WHAT to do, not a bare "request failed".
+# Each field comes from the first JSON value of the body, as the check of
+# the code (kubehz::problem_code). jq reads the body through a process
+# substitution: under pipefail, the writer of a pipe dies of SIGPIPE when
+# jq stops before a long rest of the body, and the fallbacks then drop
+# each field.
 # The api origin for the "live availability" pointer comes from the module-global
 # LOK8S_KUBEHZ_API_URL (set by kubehz::read_config), NOT the caller's locals.
 # Usage: kubehz::render_capacity_rejection <error_body_json>
 kubehz::render_capacity_rejection() {
   local body="${1}"
   local tier used limit retry
-  tier=$(echo "${body}" | jq -r '.data.detail.tier // .detail.tier // "this plan"' 2>/dev/null) || tier="this plan"
-  used=$(echo "${body}" | jq -r '.data.detail.used // .detail.used // empty' 2>/dev/null) || used=""
-  limit=$(echo "${body}" | jq -r '.data.detail.limit // .detail.limit // empty' 2>/dev/null) || limit=""
-  retry=$(echo "${body}" | jq -r '.data.detail.retryAfter // .detail.retryAfter // empty' 2>/dev/null) || retry=""
+  tier=$(jq -r -n 'input | .data?.detail?.tier? // .detail?.tier? // "this plan"' < <(printf '%s\n' "${body}") 2>/dev/null) || tier="this plan"
+  used=$(jq -r -n 'input | .data?.detail?.used? // .detail?.used? // empty' < <(printf '%s\n' "${body}") 2>/dev/null) || used=""
+  limit=$(jq -r -n 'input | .data?.detail?.limit? // .detail?.limit? // empty' < <(printf '%s\n' "${body}") 2>/dev/null) || limit=""
+  retry=$(jq -r -n 'input | .data?.detail?.retryAfter? // .detail?.retryAfter? // empty' < <(printf '%s\n' "${body}") 2>/dev/null) || retry=""
 
   local usage=""
   [[ -n "${used}" && -n "${limit}" ]] && usage=" (currently ${used}/${limit})"
@@ -191,16 +196,17 @@ kubehz::render_capacity_rejection() {
 # (kubehz::_hosted_create_unknown).
 # Usage: kubehz::provision_hosted <domain> <cluster_yaml>
 kubehz::provision_hosted() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the token, the payload and the reply of the create
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl, yq) would get the value. +i and the
   # refusal: as in kubehz::space_api_call. raw, response and http_code:
   # the reply of the create; payload: the request; code, msg and help:
   # the platform's code and texts of a refused create; cluster_id: the id
-  # of the reply. All are declared here, so a readonly name or a nameref
-  # of the caller stops the command before any request.
+  # of the reply. All are declared here, so a readonly name stops the
+  # command before any request.
   local +x +i raw response http_code payload code msg help cluster_id \
-    || { error "kubehz::provision_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so no cluster was created"; return 1; }
+    || { error "kubehz::provision_hosted: a local cannot be declared (a readonly name), so no cluster was created"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
   local k8s_version
@@ -288,20 +294,26 @@ kubehz::provision_hosted() {
   response="${raw%$'\n'*}"
 
   # Capacity rejection (the "max mechanism"): a structured 503 AT_CAPACITY.
-  if [[ "${http_code}" == "503" ]] \
-    && echo "${response}" | jq -e '(.data.code // .code) == "AT_CAPACITY"' >/dev/null 2>&1; then
-    kubehz::render_capacity_rejection "${response}"
-    return 1
+  # lo reads the code as the refusal line does: the code of the first JSON
+  # value (kubehz::problem_code). Go twin: apiCode.
+  if [[ "${http_code}" == "503" ]]; then
+    code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
+    if [[ "${code}" == "AT_CAPACITY" ]]; then
+      kubehz::render_capacity_rejection "${response}"
+      return 1
+    fi
   fi
 
   # A gateway in front of the api answers 502 or 504 when the api does not
   # answer in time, and 503 when it cannot reach the api. That answer
   # carries no code of the api, and the api can still make the cluster.
   # The api's own 502 (HOSTED_BACKEND_ERROR) and 503 (AT_CAPACITY) carry a
-  # code. Go twin: gatewayAnswer.
+  # code. lo reads it as the refusal line below does: only the code of the
+  # first JSON value, and only in the shape of a problem code
+  # (kubehz::problem_code). Go twin: gatewayAnswer.
   case "${http_code}" in
     502|503|504)
-      code=$(jq -r '.data.code // .code // empty' <<<"${response}" 2>/dev/null) || code=""
+      code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
       if [[ -z "${code}" ]]; then
         kubehz::_hosted_create_unknown "${api_url}" "${create_domain}" "HTTP ${http_code}"
         return 1
@@ -325,9 +337,21 @@ kubehz::provision_hosted() {
     return 1
   fi
 
-  cluster_id=$(echo "${response}" | jq -r '.data.id // .id')
-
-  if [[ -z "${cluster_id}" || "${cluster_id}" == "null" ]]; then
+  # The id of the reply goes into the request paths and into the lines of
+  # lo. lo takes it only from the first JSON value, as a string in the
+  # shape of a cluster id of the api, as the list read does
+  # (kubehz::_hosted_listed). jq -c prints it as a JSON string: a line
+  # break, a quote or a backslash keeps its escape and fails the shape
+  # check (a command substitution drops a trailing line break of jq -r).
+  # A reply that starts with a UTF-8 byte order mark is no JSON: jq reads
+  # past the mark, the Go decoder does not. Go twin: kindCluster.id.
+  cluster_id=""
+  if [[ "${response}" != $'\xef\xbb\xbf'* ]]; then
+    cluster_id=$(jq -c -n 'input | (.data?.id? // .id?) | strings' < <(printf '%s\n' "${response}") 2>/dev/null) || cluster_id=""
+  fi
+  cluster_id="${cluster_id#\"}"
+  cluster_id="${cluster_id%\"}"
+  if ! kubehz::_hosted_id_ok "${cluster_id}"; then
     error "kubehz API did not return a cluster ID"
     return 1
   fi
@@ -339,6 +363,16 @@ kubehz::provision_hosted() {
   # kubeconfig download below.
   kubehz::wait_for_cluster "${api_url}" "${cluster_id}" || return 1
   kubehz::_hosted_kubeconfig "${api_url}" "${cluster_id}" "${domain}" "${kubeconfig_path}" "${cluster_yaml}"
+}
+
+# kubehz::_hosted_id_ok <id>: whether <id> has the shape of a cluster id
+# of the api (^cl-[A-Za-z0-9-]{1,64}$, in ASCII: LC_ALL=C keeps a letter
+# or a digit of another script out of the ranges). A readonly LC_ALL of the
+# caller refuses each id: the ranges would follow its locale. Go twin:
+# kindCluster.id.
+kubehz::_hosted_id_ok() {
+  local LC_ALL=C || return 1
+  [[ "${1}" =~ ^cl-[A-Za-z0-9-]{1,64}$ ]]
 }
 
 # kubehz::_hosted_kubeconfig <api_url> <cluster_id> <domain>
@@ -1175,12 +1209,13 @@ kubehz::_publish_private() {
 # Resolves the cluster id from the tenant registry, then sends DELETE.
 # Usage: kubehz::destroy_hosted <domain> <cluster_yaml>
 kubehz::destroy_hosted() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the token and the answer of the delete
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl, yq) would get the value. response,
   # http_code, code and msg: the answer of the delete, and the platform's
   # code and text of a refused delete.
-  local +x +i response http_code code msg || { error "kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"; return 1; }
+  local +x +i response http_code code msg || { error "kubehz::destroy_hosted: a local cannot be declared (a readonly name), so nothing was deleted"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
 

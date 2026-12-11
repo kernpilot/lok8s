@@ -377,7 +377,7 @@ kubehz::persist_bind_secret() {
   local domain="${1}"
   # +x +i: as in kubehz::ensure_claim_key (mkdir and rm are children). A
   # local that cannot be declared stores nothing, and the register goes on.
-  local +x +i secret || { warn "kubehz: could not store the bind secret (a readonly name or a nameref of the caller)"; return 0; }
+  local +x +i secret || { warn "kubehz: could not store the bind secret (a readonly name)"; return 0; }
   secret="${2}"
   [[ -n "${secret}" ]] || return 0
   local dir="${PATH_CLUSTERS}/${domain}"
@@ -409,7 +409,7 @@ kubehz::persist_bind_secret() {
 # Usage: kubehz::persist_response_bind_secret <domain> <response>
 kubehz::persist_response_bind_secret() {
   local domain="${1}"
-  local +x +i response secret || { warn "kubehz: could not store the bind secret (a readonly name or a nameref of the caller)"; return 0; }
+  local +x +i response secret || { warn "kubehz: could not store the bind secret (a readonly name)"; return 0; }
   response="${2}"
   secret=$(printf '%s' "${response}" | jq -r '.bindSecret // empty
     | if . == "" then empty
@@ -532,7 +532,7 @@ kubehz::register_post() (
   # +x +i: as in kubehz::ensure_claim_key. body can hold the bind secret,
   # raw and out the answer (a claim key, its ticket, a bind secret), and
   # mktemp, curl, awk, sleep and the rm of the EXIT trap are children.
-  local +x +i body raw out || { error "kubehz::register_post: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i body raw out || { error "kubehz::register_post: a local cannot be declared (a readonly name)"; return 1; }
   local tmp rc status ra code delay try=1
   body=$(cat)
   tmp=$(mktemp -d) || return 1
@@ -649,7 +649,7 @@ kubehz::claim_key_own() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i keys || { error "kubehz::claim_key_own: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i keys || { error "kubehz::claim_key_own: a local cannot be declared (a readonly name)"; return 1; }
   keys="${1}"
   local domain="${2}" verb="${3}" name="${4}" label mark next head
   if ! mark=$(kubehz::claim_key_mark "${domain}"); then
@@ -691,7 +691,7 @@ kubehz::ensure_claim_key() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i response public_key fingerprint keys || { error "kubehz::ensure_claim_key: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response public_key fingerprint keys || { error "kubehz::ensure_claim_key: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" api_url="${2}" next="${3:-lo kubehz register --domain ${1}}" show_ticket="${4:-0}"
   local hcloud_api="${HCLOUD_API_BASE:-https://api.hetzner.cloud}"
   # HCLOUD_TOKEN travels on this base below — never over plain HTTP.
@@ -796,7 +796,7 @@ kubehz::direct_claim() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i response fingerprint cred || { error "kubehz::direct_claim: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response fingerprint cred || { error "kubehz::direct_claim: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" cluster_yaml="${2}" api_url="${3}" next="${4:-lo kubehz register --domain ${1}}"
   http::credential_ok KUBEHZ_TOKEN || return 1
 
@@ -901,7 +901,7 @@ kubehz::register_cluster() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i response fingerprint || { error "kubehz::register_cluster: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response fingerprint || { error "kubehz::register_cluster: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" cluster_yaml="${2}" next="${3:-lo kubehz register --domain ${1}}" show_ticket="${4:-0}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
 
@@ -1005,7 +1005,7 @@ kubehz::deregister_cluster() {
   # as in kubehz::space_api_call. response, http_code, code and msg: the
   # answer of the delete, and the platform's code and text of a refused
   # delete (the key delete below runs curl after it).
-  local +x +i response http_code keys code msg || { error "kubehz::deregister_cluster: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response http_code keys code msg || { error "kubehz::deregister_cluster: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
   local rc=0
@@ -1166,6 +1166,8 @@ kubehz::deregister() {
 
 # Check kubehz registration status via `lo kubehz status`.
 kubehz::status() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # KUBEHZ_TOKEN and the reply of the cluster list
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
     'domain|:^~domain'  'Domain to use'
@@ -1319,7 +1321,8 @@ kubehz::join() {
     return 1
   fi
   kubehz::validate_config || return 1
-  [[ -n "${KUBEHZ_TOKEN:-}" ]] || {
+  # :+set: a trace of the check shows the word set, never the token.
+  [[ -n "${KUBEHZ_TOKEN:+set}" ]] || {
     error "KUBEHZ_TOKEN is required to mint a join ticket"
     return 1
   }
@@ -1343,6 +1346,8 @@ kubehz::join() {
 # in-cluster (the heartbeat agent) at most once per 24h — request a refresh
 # in the dashboard when the shown assessment is stale.
 kubehz::assess() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # KUBEHZ_TOKEN and the reply of the assessment
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
     'domain|:^~domain'  'Domain to use'
@@ -1530,16 +1535,21 @@ KUBEHZ_PROBLEM_CODE_RE='^[A-Z][A-Z0-9_]{0,63}$'
 # escapes of a string, so a value that is not a string, or a string with a
 # line break, does not pass. A .data that is not an object counts as no
 # .data. LC_ALL=C: in another locale, [A-Z] can match a letter with an
-# accent. jq stops after the first value, so the function then reads the
-# rest of stdin: under pipefail, the writer of a long answer must not die
-# of SIGPIPE, or the `|| code=""` of the caller drops the code. Go twin:
-# newAPIError (apiCode and problemCodeRe).
+# accent. A readonly LC_ALL of the caller stops that local: then the
+# function fails and prints no code. The function reads all of stdin first, and jq reads it through
+# a process substitution (no here-string: utils/keysonly.sh). Under
+# pipefail, the writer of a long answer must not die of SIGPIPE when jq
+# stops after the first value, or the `|| code=""` of the caller drops the
+# code. An answer that starts with a UTF-8 byte order
+# mark is no JSON: jq reads past the mark, the Go decoder does not. Go
+# twin: newAPIError (apiCode and problemCodeRe).
 # Usage: printf '%s\n' "${body}" | kubehz::problem_code
 kubehz::problem_code() {
-  local +x +i raw code || return 1
-  local LC_ALL=C
-  raw=$(jq -c -n 'input | .data?.code? // .code? // empty' 2>/dev/null) || raw=""
-  cat >/dev/null || :
+  local +x +i reply raw code || return 1
+  local LC_ALL=C || return 1
+  reply=$(cat)
+  [[ "${reply}" != $'\xef\xbb\xbf'* ]] || return 0
+  raw=$(jq -c -n 'input | .data?.code? // .code? // empty' < <(printf '%s\n' "${reply}") 2>/dev/null) || raw=""
   [[ "${raw}" == \"*\" ]] || return 0
   code="${raw:1:${#raw}-2}"
   [[ "${code}" =~ ${KUBEHZ_PROBLEM_CODE_RE} ]] || return 0
@@ -1553,8 +1563,9 @@ kubehz::problem_code() {
 # unshown characters (KUBEHZ_SCRUB_JQ), and clips the result at 256
 # characters, then one ellipsis. Thus the message prints on one line, and
 # a server message cannot print a line of its own. jq counts characters,
-# not bytes, in every locale. Then the function reads the rest of stdin,
-# as kubehz::problem_code does. Go twin: newAPIError (problemMessage).
+# not bytes, in every locale. The function reads stdin as
+# kubehz::problem_code does: all of it first, and no JSON after a byte
+# order mark. Go twin: newAPIError (problemMessage).
 # Usage: printf '%s\n' "${body}" | kubehz::problem_message
 kubehz::problem_message() {
   kubehz::_problem_line message
@@ -1573,10 +1584,12 @@ kubehz::problem_help() {
 # JSON value on stdin when it is a string, else nothing. The steps are those
 # of kubehz::problem_message. Go twin: problemLine.
 kubehz::_problem_line() {
+  local +x +i body || return 1
+  body=$(cat)
+  [[ "${body}" != $'\xef\xbb\xbf'* ]] || return 0
   jq -r -n --arg f "${1}" "${KUBEHZ_SCRUB_JQ}"'input | (.data?[$f]? // .[$f]? // empty) | strings
     | explode | map(if . == 10 or . == 13 then 32 else . end) | implode | scrub
-    | if length > 256 then .[:256] + "\u2026" else . end' 2>/dev/null || true
-  cat >/dev/null || :
+    | if length > 256 then .[:256] + "\u2026" else . end' < <(printf '%s\n' "${body}") 2>/dev/null || true
 }
 
 # Resolve the platform cluster id (cl-<uuid8>) for a domain from the tenant's
@@ -1848,6 +1861,8 @@ kubehz::claim() {
 # moment ago) is tried again after 0.25, 0.5 and 1 s; an attempt that ran
 # out of time (curl exit 28) is not. Only the last failure is printed.
 kubehz::token() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the agent key and the access token
   local token_url="" scope="" secret_file="" format="exec-credential" no_cache=0
   local -a args=(
     'token-url|'    'The platform token endpoint (https), or set KUBEHZ_AGENT_TOKEN_URL'
@@ -2076,11 +2091,11 @@ kubehz::re-enroll() {
   # name, and a child (jq, curl, sha256sum) would get the value. +i and the refusal:
   # as in kubehz::space_api_call. Each name that holds the agent token, its
   # hash, a value of the lookup or of the answer is declared here, so a
-  # readonly name or a nameref of the caller stops the command with the
-  # refusal line before the token read and before any request.
+  # readonly name stops the command with the refusal line before the
+  # token read and before any request.
   local +x +i agent_token token_hash response body http_code cluster_id resolve_rc \
     refused_line refused_status refused_code refused_msg code msg rotated \
-    || { error "kubehz::re-enroll: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+    || { error "kubehz::re-enroll: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
     'domain|:^~domain'  'Domain to use'

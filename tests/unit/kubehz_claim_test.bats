@@ -370,6 +370,35 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
   assert_output --partial "agent token re-enrolled for test.kubehz.dev (cl-old)"
 }
 
+# kubehz::assess starts with the two trace lines of utils/keysonly.sh:
+# under a caller's trace, and under a caller's functrace or errtrace with a
+# trap that turns tracing on again (assert_no_trace_leak), the list read
+# and the assessment read show no bearer.
+@test "trace: assess under a caller's trace or trap shows no token" {
+  _stub_config
+  export ASSESS_LOG="${BATS_TEST_TMPDIR}/assess"
+  : > "${ASSESS_LOG}"
+  curl() {
+    local url="${*: -1}" cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || printf 'bearer %s\n' "${url}" >> "${ASSESS_LOG}"
+    case "${url}" in
+      */assessment) printf '%s' '{"data":{"assessment":null}}' ;;
+      *) printf '%s' '{"data":[{"id":"cl-old","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}' ;;
+    esac
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  local canary="assess_trace_canary_c4e8"
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev" KUBEHZ_TOKEN="khzt_${canary}"
+  _assess_run() { echo run >> "${ASSESS_LOG}"; kubehz::assess; echo end >> "${ASSESS_LOG}"; }
+  assert_no_trace_leak "${canary}" _assess_run
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight in each run: the list read and the assessment.
+  assert_equal "$(trace_run_counts "${ASSESS_LOG}" '^bearer https://api[.]kubehz[.]dev/api/clusters/cl-old/assessment$')" "1 1 1 1 1 0"
+  assert_equal "$(trace_run_counts "${ASSESS_LOG}" '^bearer https://api[.]kubehz[.]dev/api/clusters[?]')" "1 1 1 1 1 0"
+}
+
 @test "assess: several clusters of the domain: warns and uses the oldest; a bad oldest id stops" {
   _stub_config
   export ASSESS_LOG="${BATS_TEST_TMPDIR}/assess"
@@ -632,6 +661,36 @@ _forged_shown() {
   assert_output "ERROR"
 }
 
+# kubehz::problem_code sets LC_ALL=C for its check. A readonly LC_ALL of
+# the caller stops that local, and [A-Z] would then follow the locale of
+# the caller: the function fails and prints no code.
+@test "problem_code: a readonly LC_ALL of the caller gives no code" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  run --separate-stderr kubehz::problem_code <<< '{"code":"ERROR"}'
+  assert_success
+  assert_output "ERROR"
+  _readonly_lc_all() { export LC_ALL=C.UTF-8; readonly LC_ALL; "$@"; }
+  run --separate-stderr _readonly_lc_all kubehz::problem_code <<< '{"code":"ERROR"}'
+  assert_failure 1
+  assert_equal "${output}" ""
+}
+
+# jq reads past a UTF-8 byte order mark at the start of its input, and the
+# Go decoder does not: such a reply is no JSON, so the problem readers take
+# no code, no message and no help from it. Go twin: parseJSON.
+@test "problem_code, problem_message and problem_help: a reply that starts with a byte order mark is no JSON" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local body='{"data":{"code":"AT_CAPACITY","message":"full","help":"try later"}}' bom=$'\xef\xbb\xbf'
+  assert_equal "$(printf '%s\n' "${body}" | kubehz::problem_code)" "AT_CAPACITY"
+  assert_equal "$(printf '%s\n' "${body}" | kubehz::problem_message)" "full"
+  assert_equal "$(printf '%s\n' "${body}" | kubehz::problem_help)" "try later"
+  assert_equal "$(printf '%s\n' "${bom}${body}" | kubehz::problem_code)" ""
+  assert_equal "$(printf '%s\n' "${bom}${body}" | kubehz::problem_message)" ""
+  assert_equal "$(printf '%s\n' "${bom}${body}" | kubehz::problem_help)" ""
+}
+
 @test "re-enroll: a refused rotation prints server strings on one line, scrubbed and clipped" {
   bats_require_minimum_version 1.5.0
   _stub_config
@@ -719,7 +778,7 @@ _re_enroll_readonly() {
     # bash names the variable first, then the command prints its refusal.
     assert_equal "${#stderr_lines[@]}" 2
     [[ "${stderr_lines[0]}" == *"local: ${name}: readonly variable" ]]
-    assert_equal "${stderr_lines[1]}" "[error] kubehz::re-enroll: a local cannot be declared (a readonly name or a nameref of the caller)"
+    assert_equal "${stderr_lines[1]}" "[error] kubehz::re-enroll: a local cannot be declared (a readonly name)"
     [ ! -e "${KUBECTL_LOG}" ]
     [ ! -e "${CURL_CALLED}" ]
   done

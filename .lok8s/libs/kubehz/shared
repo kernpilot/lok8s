@@ -223,7 +223,7 @@ kubehz::space_api_call() {
   KUBEHZ_SPACE_API_STATUS=""
   KUBEHZ_SPACE_API_CURL_RC=""
   KUBEHZ_SPACE_API_BODY=""
-  local +x +i body raw || { error "kubehz::space_api_call: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i body raw || { error "kubehz::space_api_call: a local cannot be declared (a readonly name)"; return 1; }
   body="${3:-}"
   local nul="${4:-}"
   # A response can hold a join ticket: the global never goes to a child
@@ -706,7 +706,7 @@ kubehz::_write_join_file() {
   # name, and a child (mktemp, stat, chmod) would get the ticket. +i and the
   # refusal: as in kubehz::space_api_call (an integer of a caller would
   # print the ticket; a readonly nameref would take it).
-  local +x +i node_name ext content dir priv path phase || { error "kubehz::write_join_file: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i node_name ext content dir priv path phase || { error "kubehz::write_join_file: a local cannot be declared (a readonly name)"; return 1; }
   # Empty first: under localvar_inherit a local takes the value of a caller
   # too, and the trap removes what priv and path name. phase: empty while
   # the write runs; "failed" while kubehz::_join_write_failed cleans up,
@@ -831,7 +831,7 @@ kubehz::_space_mint_join() {
   # no live ticket. +x: a local takes the export flag of an exported
   # variable of the same name, and a child (jq) would get the ticket. +i and
   # the refusal: as in kubehz::space_api_call.
-  local +x +i token_json token expires || { error "kubehz::_space_mint_join: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i token_json token expires || { error "kubehz::_space_mint_join: a local cannot be declared (a readonly name)"; return 1; }
   # Before the mint: a refused name must not cost a live ticket.
   node::assert_node_name "${node_name}" || return 1
   # Nor a temp dir that fails the check (it printed why, rc 2). The writer
@@ -934,7 +934,8 @@ kubehz::_space_mint_join() {
 kubehz::provision_shared() {
   local domain="${1}" cluster_yaml="${2}"
 
-  [[ -n "${KUBEHZ_TOKEN:-}" ]] || {
+  # :+set: a trace of the check shows the word set, never the token.
+  [[ -n "${KUBEHZ_TOKEN:+set}" ]] || {
     error "KUBEHZ_TOKEN is required to provision a space (get one from your kubehz account)"
     return 1
   }

@@ -491,6 +491,66 @@ func TestProvisionHostedNoClusterID(t *testing.T) {
 	mustContain(t, h.output(), "did not return a cluster ID")
 }
 
+// The id of a created cluster goes into the request paths and into the
+// lines of lo: only a string of the first JSON value in the shape of a
+// cluster id of the api counts, as in the list read. Any other reply stops
+// lo after the create, with one line that holds no part of the reply, and
+// with no request for the cluster. The bats twin is "the id of a created
+// cluster counts only in the shape of a cluster id" in
+// tests/unit/kubehz_hosted_test.bats.
+func TestProvisionHostedTakesAnIDOnlyInItsShape(t *testing.T) {
+	t.Parallel()
+	long64 := "cl-" + strings.Repeat("a", 64)
+	long65 := "cl-" + strings.Repeat("a", 65)
+	for _, tc := range []struct{ name, body, want string }{
+		{"an id", `{"data":{"id":"cl-1"}}`, "cl-1"},
+		{"two JSON values", `{"data":{"id":"cl-1"}}{"data":{"id":"cl-2"}}`, "cl-1"},
+		{"a data string", `{"data":"oops","id":"cl-1"}`, "cl-1"},
+		{"the id outside data", `{"data":{"status":"Running"},"id":"cl-1"}`, "cl-1"},
+		{"false before the id outside data", `{"data":{"id":false},"id":"cl-1"}`, "cl-1"},
+		{"64 characters after the prefix", `{"data":{"id":"` + long64 + `"}}`, long64},
+		{"an escape sequence", `{"data":{"id":"cl-1\u001b[2J"}}`, ""},
+		{"a path", `{"data":{"id":"../../api/x"}}`, ""},
+		{"a path after the prefix", `{"data":{"id":"cl-1/../x"}}`, ""},
+		{"a line break", `{"data":{"id":"cl-1\nx"}}`, ""},
+		{"a trailing line break", `{"data":{"id":"cl-1\n"}}`, ""},
+		{"a quote", `{"data":{"id":"cl-1\""}}`, ""},
+		{"an empty id before the id outside data", `{"data":{"id":""},"id":"cl-1"}`, ""},
+		{"a number", `{"data":{"id":7}}`, ""},
+		{"a letter outside ASCII", `{"data":{"id":"cl-\u00e9"}}`, ""},
+		{"a digit outside ASCII", `{"data":{"id":"cl-\u0661\u0662"}}`, ""},
+		{"an id in a later JSON value only", `{"data":{"id":"x"}}{"data":{"id":"cl-1"}}`, ""},
+		{"no id", `{"data":{}}`, ""},
+		{"no JSON", `not json`, ""},
+		{"a byte order mark before the reply", "\ufeff" + `{"data":{"id":"cl-1"}}`, ""},
+		{"65 characters after the prefix", `{"data":{"id":"` + long65 + `"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			spec := hostedSpec(h, "test.kubehz.dev")
+			h.handle("POST /api/clusters", 201, tc.body)
+			cfg := &Config{APIURL: h.apiURL()}
+			if tc.want == "" {
+				mustErr(t, h.ctx.ProvisionHosted(t.Context(), cfg, "test.kubehz.dev", spec))
+				if got := h.output(); got != "[error] kubehz API did not return a cluster ID\n" {
+					t.Fatalf("output: %q", got)
+				}
+				if h.anyReq("GET", "/api/clusters/") {
+					t.Fatalf("lo used the id: %+v", h.reqs())
+				}
+				return
+			}
+			h.handle("GET /api/clusters/"+tc.want, 200, `{"id":"`+tc.want+`","status":"Running"}`)
+			h.handle("GET /api/clusters/"+tc.want+"/kubeconfig", 200, "apiVersion: v1\nkind: Config\n")
+			mustOK(t, h.ctx.ProvisionHosted(t.Context(), cfg, "test.kubehz.dev", spec), h.output())
+			if !h.anyReq("GET", "/api/clusters/"+tc.want+"/kubeconfig") {
+				t.Fatalf("no download for %s: %+v", tc.want, h.reqs())
+			}
+		})
+	}
+}
+
 func TestProvisionHostedCapacityEnvelope(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1221,6 +1281,82 @@ func TestProvisionHostedLostAnswerReadsTheListAgain(t *testing.T) {
 			}
 			if h.anyReq("GET", "/api/clusters/") {
 				t.Fatalf("lo waited for a cluster: %+v", h.reqs())
+			}
+		})
+	}
+}
+
+// The gateway check reads the code as the refusal line does: the code of
+// the first JSON value only, in the shape of a problem code. An api reply
+// with text after its JSON value, or with a data string, is a refusal. A
+// code of another shape, a code in a later JSON value only, or a reply that
+// starts with a UTF-8 byte order mark, leaves the create open, and lo reads
+// the list again. The bats twin is "the gateway
+// check reads only the code of the first JSON value" in
+// tests/unit/kubehz_hosted_test.bats.
+func TestProvisionHostedGatewayReadsTheFirstValue(t *testing.T) {
+	t.Parallel()
+	const open = "[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 502). Possibly, kubehz made the cluster.\n" +
+		"  The cluster list shows no cluster for test.kubehz.dev now.\n"
+	const refused = "[error] Failed to create hosted cluster via kubehz API (HTTP 502 HOSTED_BACKEND_ERROR): lost\n"
+	for _, tc := range []struct {
+		name, body string
+		open       bool
+	}{
+		{"text after the JSON value", `{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"lost"}} trailing text`, false},
+		{"a data string", `{"ok":false,"data":"oops","code":"HOSTED_BACKEND_ERROR","message":"lost"}`, false},
+		{"a code of another shape", `{"ok":false,"data":{"code":"not a code"}}`, true},
+		{"a code in a later JSON value only", `{"ok":false}{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR"}}`, true},
+		{"a code with a line break", `{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR\n"}}`, true},
+		{"a byte order mark before the reply", "\ufeff" + `{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"lost"}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			spec := hostedSpec(h, "test.kubehz.dev")
+			var lists atomic.Int32
+			h.handleFunc("GET /api/clusters", func(w http.ResponseWriter, _ *http.Request) {
+				lists.Add(1)
+				_, _ = io.WriteString(w, `{"ok":true,"data":[]}`)
+			})
+			h.handle("POST /api/clusters", 502, tc.body)
+			mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+			got, n := h.output(), lists.Load()
+			switch {
+			case tc.open && (!strings.HasPrefix(got, open) || n != 2):
+				t.Fatalf("want the open create and 2 list reads, got %d:\n%s", n, got)
+			case !tc.open && (got != refused || n != 1):
+				t.Fatalf("want the refusal and 1 list read, got %d:\n%s", n, got)
+			}
+		})
+	}
+}
+
+// The capacity check reads the code as the refusal line does: the code of
+// the first JSON value only, and a data string counts as no data. A reply
+// that starts with a UTF-8 byte order mark has no code: the 503 then leaves
+// the create open. The bats twin is "the capacity check reads only the code
+// of the first JSON value" in tests/unit/kubehz_hosted_test.bats.
+func TestProvisionHostedCapacityReadsTheFirstValue(t *testing.T) {
+	t.Parallel()
+	const capacity = "[error] kubehz: the platform is at capacity for "
+	for _, tc := range []struct{ name, body, want string }{
+		{"a later JSON value with another code", `{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity","detail":{"replicas":3}}}{"ok":false,"data":{"code":"OTHER","detail":{"replicas":1}}}`,
+			capacity + "a control plane with 3 apiserver replicas right now.\n"},
+		{"a data string", `{"ok":false,"data":"oops","code":"AT_CAPACITY"}`, capacity + "this shape right now.\n"},
+		{"the code in a later JSON value only", `{"ok":false,"data":{"code":"OTHER","message":"no"}}{"ok":false,"data":{"code":"AT_CAPACITY"}}`,
+			"[error] Failed to create hosted cluster via kubehz API (HTTP 503 OTHER): no\n"},
+		{"a byte order mark before the reply", "\ufeff" + `{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity"}}`,
+			"[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 503). Possibly, kubehz made the cluster.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			spec := hostedSpec(h, "test.kubehz.dev")
+			h.handle("POST /api/clusters", 503, tc.body)
+			mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+			if got := h.output(); !strings.HasPrefix(got, tc.want) {
+				t.Fatalf("want a start of %q, got:\n%s", tc.want, got)
 			}
 		})
 	}

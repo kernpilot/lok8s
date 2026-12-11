@@ -690,7 +690,7 @@ echo "the merge returned $?"
 if [[ "${TARGET}" == placeholder ]]; then echo "TARGET kept"; else echo "TARGET changed"; fi' bash "${work}" "${CY}" "${_PROJECT_ROOT}/.lok8s"
   PATH="${saved_path}"
   assert_success
-  assert_output --partial "kubeone::_inject_registry_auth: a local cannot be declared (a readonly name or a nameref of the caller)"
+  assert_output --partial "kubeone::_inject_registry_auth: a local cannot be declared (a readonly name)"
   assert_output --partial "the merge returned 1"
   assert_output --partial "TARGET kept"
   _assert_no_credential_in_output
@@ -717,7 +717,7 @@ echo "the edit returned $?"
 if [[ "${TARGET}" == placeholder ]]; then echo "TARGET kept"; else echo "TARGET changed"; fi' bash "${work}" "${_PROJECT_ROOT}/.lok8s"
   PATH="${saved_path}"
   assert_success
-  assert_output --partial "kubeone::_yq_edit: a local cannot be declared (a readonly name or a nameref of the caller)"
+  assert_output --partial "kubeone::_yq_edit: a local cannot be declared (a readonly name)"
   assert_output --partial "the edit returned 1"
   assert_output --partial "TARGET kept"
   _assert_no_credential_in_output

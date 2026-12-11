@@ -119,7 +119,11 @@ func TestIsControlIsC0AndDEL(t *testing.T) {
 // bash body must be the one that tests [[:cntrl:]] under LC_ALL=C and
 // prints the two Go lines (noControlLine, noControlHint), and IsControl
 // must be the cntrl class of the C locale (POSIX: 0x00-0x1f and 0x7f).
-// The bash file is the embedded tree, as for TestTLSLogVarsMatchBash.
+// The bash body starts with the two trace lines of utils/keysonly.sh, as
+// it reads each value. The [TE] line is the first line of
+// keysonly::read_checked_file, the source that the bash structure test
+// (secrets_keys_only_test.bats) compares each copy with.
+// The bash files are the embedded tree, as for TestTLSLogVarsMatchBash.
 func TestNoControlMatchesBash(t *testing.T) {
 	t.Parallel()
 	src, err := fs.ReadFile(assets.FS(), "utils/http.sh")
@@ -130,7 +134,21 @@ func TestNoControlMatchesBash(t *testing.T) {
 	if len(m) != 1 {
 		t.Fatalf("utils/http.sh: %d functions http::credential_ok, want 1", len(m))
 	}
+	ko, err := fs.ReadFile(assets.FS(), "utils/keysonly.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	te := regexp.MustCompile(`(?m)^keysonly::read_checked_file\(\) \{\n(.*)$`).FindAllSubmatch(ko, -1)
+	if len(te) != 1 {
+		t.Fatalf("utils/keysonly.sh: %d functions keysonly::read_checked_file, want 1", len(te))
+	}
+	guard := string(te[0][1])
+	if !strings.HasPrefix(guard, `  [[ $- != *[TE]* || -n ${_ko_at-} ]] || {`) || !strings.Contains(guard, `_ko_traps="`) {
+		t.Fatalf("utils/keysonly.sh: the first line of keysonly::read_checked_file is not the trace guard: %q", guard)
+	}
 	want := strings.Join([]string{
+		guard,
+		`  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the value of each named variable`,
 		`  local LC_ALL=C name rc=0`,
 		`  for name in "${@}"; do`,
 		`    if [[ "${!name:-}" == *[[:cntrl:]]* ]]; then`,

@@ -49,7 +49,7 @@ http::curl_config() {
   # function refuses as for a control character, with the line curl
   # refuses.
   local +x +i opt value out || {
-    error "http::curl_config: a local cannot be declared (a readonly name or a nameref of the caller)"
+    error "http::curl_config: a local cannot be declared (a readonly name)"
     printf 'proto = "-all"\n'
     return 1
   }
@@ -82,8 +82,12 @@ http::curl_config() {
 # would end that line. A common cause is a CR at the end of a value from a
 # file with CRLF line ends. Each refused variable gets an error with its
 # name. An unset or empty variable passes: the caller decides on that.
+# The check reads each value, so the function starts with the two trace
+# lines of utils/keysonly.sh: a trace of a caller shows no value.
 # Usage: http::credential_ok <variable name>...
 http::credential_ok() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the value of each named variable
   local LC_ALL=C name rc=0
   for name in "${@}"; do
     if [[ "${!name:-}" == *[[:cntrl:]]* ]]; then

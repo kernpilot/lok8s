@@ -1816,6 +1816,39 @@ _refuse_flag() {
 
 # ── remove ───────────────────────────────────────────────
 
+# _node_bearer_stub: the curl stub of _stub_curl, and a line "bearer" in
+# BEARERS for each call whose config on stdin holds the bearer of
+# KUBEHZ_TOKEN.
+_node_bearer_stub() {
+  export BEARERS="${BATS_TEST_TMPDIR}/bearers"
+  : > "${BEARERS}"
+  eval "_node_curl_stub() $(declare -f curl | tail -n +2)"
+  curl() {
+    local cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    _node_curl_stub "$@"
+  }
+  export -f curl _node_curl_stub
+}
+
+# node::remove starts with the two trace lines of utils/keysonly.sh: under
+# a caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again (assert_no_trace_leak), the preflight and the
+# delete show no bearer.
+@test "trace: remove under a caller's trace or trap shows no token" {
+  _stub_all
+  local canary="node_trace_canary_27ad"
+  export KUBEHZ_TOKEN="khzt_${canary}"
+  _node_bearer_stub
+  _remove_run() { echo run >> "${BEARERS}"; node::remove --name box-1; echo end >> "${BEARERS}"; }
+  assert_no_trace_leak "${canary}" _remove_run
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  # The bearer was in flight in each run: the registry read and the delete.
+  assert_equal "$(trace_run_counts "${BEARERS}" '^bearer$')" "2 2 2 2 2 0"
+  assert_equal "$(grep -c -x 'DELETE https://api.example.test/api/clusters/cl-1234abcd/nodes/box-1' "${CURL_LOG}")" 5
+}
+
 @test "remove: says the node drains, the slot is free, and the machine is kept" {
   _stub_all
 
@@ -1894,6 +1927,25 @@ _refuse_flag() {
 }
 
 # ── status ───────────────────────────────────────────────
+
+# node::status starts with the two trace lines of utils/keysonly.sh: under
+# a caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again (assert_no_trace_leak), the preflight and the
+# read of the node list show no bearer.
+@test "trace: status under a caller's trace or trap shows no token" {
+  _stub_all
+  STUB_NODES_BODY='{"ok":true,"data":{"nodes":[{"name":"box-1","pool":"metal","status":"Ready","joinedAt":"2026-08-30T10:00:00Z"}],"usage":{"nodes":1,"maxStaticNodes":20},"discoveryReady":true}}'
+  local canary="node_status_canary_6d13"
+  export KUBEHZ_TOKEN="khzt_${canary}"
+  _node_bearer_stub
+  _status_run() { echo run >> "${BEARERS}"; node::status; echo end >> "${BEARERS}"; }
+  assert_no_trace_leak "${canary}" _status_run
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  grep -qF -- "box-1" "${BATS_TEST_TMPDIR}"/trace.*/stdout.ret || fail "the ret run did not read the node list"
+  # The bearer was in flight in each run: the registry read and the node
+  # list.
+  assert_equal "$(trace_run_counts "${BEARERS}" '^bearer$')" "2 2 2 2 2 0"
+}
 
 @test "status: renders the slot count and one row per node" {
   _stub_all

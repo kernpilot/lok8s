@@ -526,7 +526,7 @@ YAML
     rm -f -- "${BATS_TEST_TMPDIR}/escaped.after"
     run _nameref_config "${name}"
     assert_failure 1
-    assert_output --partial "http::curl_config: a local cannot be declared (a readonly name or a nameref of the caller)"
+    assert_output --partial "http::curl_config: a local cannot be declared (a readonly name)"
     assert_output --partial 'proto = "-all"'
     refute_output --partial "${KUBEHZ_TOKEN}"
     [ -e "${BATS_TEST_TMPDIR}/escaped.after" ]
