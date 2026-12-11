@@ -198,10 +198,10 @@ kubehz::provision_hosted() {
   # refusal: as in kubehz::space_api_call. raw, response and http_code:
   # the reply of the create; payload: the request; code, msg and help:
   # the platform's code and texts of a refused create; cluster_id: the id
-  # of the reply. All are declared here, so a readonly name or a nameref
-  # of the caller stops the command before any request.
+  # of the reply. All are declared here, so a readonly name stops the
+  # command before any request.
   local +x +i raw response http_code payload code msg help cluster_id \
-    || { error "kubehz::provision_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so no cluster was created"; return 1; }
+    || { error "kubehz::provision_hosted: a local cannot be declared (a readonly name), so no cluster was created"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
   local k8s_version
@@ -1200,7 +1200,7 @@ kubehz::destroy_hosted() {
   # name, and a child (jq, curl, yq) would get the value. response,
   # http_code, code and msg: the answer of the delete, and the platform's
   # code and text of a refused delete.
-  local +x +i response http_code code msg || { error "kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"; return 1; }
+  local +x +i response http_code code msg || { error "kubehz::destroy_hosted: a local cannot be declared (a readonly name), so nothing was deleted"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
 

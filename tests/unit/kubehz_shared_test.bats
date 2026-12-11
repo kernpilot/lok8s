@@ -1983,7 +1983,7 @@ _stub_mktemp() {
     rm -f -- "${ENV_DIR}/curl.env" "${ENV_DIR}/mktemp.env" "${ENV_DIR}/after.env" "${ENV_DIR}/escaped.after"
     run _nameref_mint "${name}"
     assert_failure 1
-    assert_output --partial "kubehz::_space_mint_join: a local cannot be declared (a readonly name or a nameref of the caller)"
+    assert_output --partial "kubehz::_space_mint_join: a local cannot be declared (a readonly name)"
     refute_output --partial "${ticket#*.}"
     [ ! -e "${ENV_DIR}/curl.env" ]
     [ ! -e "${ENV_DIR}/mktemp.env" ]
@@ -2076,7 +2076,7 @@ _stub_mktemp() {
     rm -f -- "${ENV_DIR}/mktemp.env" "${ENV_DIR}/after.env" "${ENV_DIR}/escaped.after"
     run _nameref_write "${name}"
     assert_failure 1
-    assert_output --partial "kubehz::write_join_file: a local cannot be declared (a readonly name or a nameref of the caller)"
+    assert_output --partial "kubehz::write_join_file: a local cannot be declared (a readonly name)"
     refute_output --partial "${ticket#*.}"
     [ ! -e "${ENV_DIR}/mktemp.env" ]
     [ -s "${ENV_DIR}/after.env" ]
@@ -2157,7 +2157,7 @@ _stub_mktemp() {
     rm -f -- "${ENV_DIR}/curl.env" "${ENV_DIR}/after.env" "${ENV_DIR}/escaped.after"
     run _nameref_api "${name}" "${canary}"
     assert_failure 1
-    assert_output --partial "kubehz::space_api_call: a local cannot be declared (a readonly name or a nameref of the caller)"
+    assert_output --partial "kubehz::space_api_call: a local cannot be declared (a readonly name)"
     refute_output --partial "kubehz API unreachable"
     refute_output --partial "${canary}"
     refute_output --partial "${RESP_CANARY}"

@@ -432,7 +432,7 @@ kubeone::_yq_edit() {
   [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show the manifest (utils/keysonly.sh)
   [[ $- != *a* ]] || { local -; set +a; }  # set -a would export the manifest held below
   local +x +i +l +u _ye_file="${1}" _ye_expr="${2}" _ye_nl=$'\n' _ye_out _ye_n _ye_refs _ye_arrays \
-    || { error "kubeone::_yq_edit: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+    || { error "kubeone::_yq_edit: a local cannot be declared (a readonly name)"; return 1; }
   shift 2
   # The checks of the names run only when names follow the expression. A
   # call without names exports nothing and needs no compgen, so it also
@@ -582,7 +582,7 @@ kubeone::_inject_registry_auth() {
     # without programmable completion) the merge stops as well. The _ra_
     # locals hold the list.
     local +x +i +l +u ns="${sns:-provisioning}" username='' password='' RUSER='' RPASS='' _ra_nl=$'\n' _ra_arrays _ra_n \
-      || { error "kubeone::_inject_registry_auth: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+      || { error "kubeone::_inject_registry_auth: a local cannot be declared (a readonly name)"; return 1; }
     _ra_arrays="${_ra_nl}$(compgen -A arrayvar)${_ra_nl}" \
       || { error "kubeone::_inject_registry_auth: the arrays in scope cannot be listed (compgen -A arrayvar failed; a bash without programmable completion has no compgen), so the merge stops before it reads a credential"; return 1; }
     for _ra_n in username password RUSER RPASS; do

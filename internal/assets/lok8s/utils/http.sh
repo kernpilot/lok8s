@@ -49,7 +49,7 @@ http::curl_config() {
   # function refuses as for a control character, with the line curl
   # refuses.
   local +x +i opt value out || {
-    error "http::curl_config: a local cannot be declared (a readonly name or a nameref of the caller)"
+    error "http::curl_config: a local cannot be declared (a readonly name)"
     printf 'proto = "-all"\n'
     return 1
   }

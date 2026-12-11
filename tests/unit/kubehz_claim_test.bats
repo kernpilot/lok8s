@@ -747,7 +747,7 @@ _re_enroll_readonly() {
     # bash names the variable first, then the command prints its refusal.
     assert_equal "${#stderr_lines[@]}" 2
     [[ "${stderr_lines[0]}" == *"local: ${name}: readonly variable" ]]
-    assert_equal "${stderr_lines[1]}" "[error] kubehz::re-enroll: a local cannot be declared (a readonly name or a nameref of the caller)"
+    assert_equal "${stderr_lines[1]}" "[error] kubehz::re-enroll: a local cannot be declared (a readonly name)"
     [ ! -e "${KUBECTL_LOG}" ]
     [ ! -e "${CURL_CALLED}" ]
   done

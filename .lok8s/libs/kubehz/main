@@ -377,7 +377,7 @@ kubehz::persist_bind_secret() {
   local domain="${1}"
   # +x +i: as in kubehz::ensure_claim_key (mkdir and rm are children). A
   # local that cannot be declared stores nothing, and the register goes on.
-  local +x +i secret || { warn "kubehz: could not store the bind secret (a readonly name or a nameref of the caller)"; return 0; }
+  local +x +i secret || { warn "kubehz: could not store the bind secret (a readonly name)"; return 0; }
   secret="${2}"
   [[ -n "${secret}" ]] || return 0
   local dir="${PATH_CLUSTERS}/${domain}"
@@ -409,7 +409,7 @@ kubehz::persist_bind_secret() {
 # Usage: kubehz::persist_response_bind_secret <domain> <response>
 kubehz::persist_response_bind_secret() {
   local domain="${1}"
-  local +x +i response secret || { warn "kubehz: could not store the bind secret (a readonly name or a nameref of the caller)"; return 0; }
+  local +x +i response secret || { warn "kubehz: could not store the bind secret (a readonly name)"; return 0; }
   response="${2}"
   secret=$(printf '%s' "${response}" | jq -r '.bindSecret // empty
     | if . == "" then empty
@@ -532,7 +532,7 @@ kubehz::register_post() (
   # +x +i: as in kubehz::ensure_claim_key. body can hold the bind secret,
   # raw and out the answer (a claim key, its ticket, a bind secret), and
   # mktemp, curl, awk, sleep and the rm of the EXIT trap are children.
-  local +x +i body raw out || { error "kubehz::register_post: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i body raw out || { error "kubehz::register_post: a local cannot be declared (a readonly name)"; return 1; }
   local tmp rc status ra code delay try=1
   body=$(cat)
   tmp=$(mktemp -d) || return 1
@@ -649,7 +649,7 @@ kubehz::claim_key_own() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i keys || { error "kubehz::claim_key_own: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i keys || { error "kubehz::claim_key_own: a local cannot be declared (a readonly name)"; return 1; }
   keys="${1}"
   local domain="${2}" verb="${3}" name="${4}" label mark next head
   if ! mark=$(kubehz::claim_key_mark "${domain}"); then
@@ -691,7 +691,7 @@ kubehz::ensure_claim_key() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i response public_key fingerprint keys || { error "kubehz::ensure_claim_key: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response public_key fingerprint keys || { error "kubehz::ensure_claim_key: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" api_url="${2}" next="${3:-lo kubehz register --domain ${1}}" show_ticket="${4:-0}"
   local hcloud_api="${HCLOUD_API_BASE:-https://api.hetzner.cloud}"
   # HCLOUD_TOKEN travels on this base below — never over plain HTTP.
@@ -796,7 +796,7 @@ kubehz::direct_claim() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i response fingerprint cred || { error "kubehz::direct_claim: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response fingerprint cred || { error "kubehz::direct_claim: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" cluster_yaml="${2}" api_url="${3}" next="${4:-lo kubehz register --domain ${1}}"
   http::credential_ok KUBEHZ_TOKEN || return 1
 
@@ -901,7 +901,7 @@ kubehz::register_cluster() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i response fingerprint || { error "kubehz::register_cluster: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response fingerprint || { error "kubehz::register_cluster: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" cluster_yaml="${2}" next="${3:-lo kubehz register --domain ${1}}" show_ticket="${4:-0}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
 
@@ -1005,7 +1005,7 @@ kubehz::deregister_cluster() {
   # as in kubehz::space_api_call. response, http_code, code and msg: the
   # answer of the delete, and the platform's code and text of a refused
   # delete (the key delete below runs curl after it).
-  local +x +i response http_code keys code msg || { error "kubehz::deregister_cluster: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i response http_code keys code msg || { error "kubehz::deregister_cluster: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
   local rc=0
@@ -2080,11 +2080,11 @@ kubehz::re-enroll() {
   # name, and a child (jq, curl, sha256sum) would get the value. +i and the refusal:
   # as in kubehz::space_api_call. Each name that holds the agent token, its
   # hash, a value of the lookup or of the answer is declared here, so a
-  # readonly name or a nameref of the caller stops the command with the
-  # refusal line before the token read and before any request.
+  # readonly name stops the command with the refusal line before the
+  # token read and before any request.
   local +x +i agent_token token_hash response body http_code cluster_id resolve_rc \
     refused_line refused_status refused_code refused_msg code msg rotated \
-    || { error "kubehz::re-enroll: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+    || { error "kubehz::re-enroll: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
     'domain|:^~domain'  'Domain to use'

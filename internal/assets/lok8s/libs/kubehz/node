@@ -420,8 +420,8 @@ node::assert_join_command() {
   # The line holds the ticket. +x, +i and the refusal: as in
   # kubehz::space_api_call (an export of a caller would give the line to a
   # child, an integer of a caller would print it in an arithmetic error).
-  local +x +i line alphabet_re endpoint_re i flag seen_ca allowed candidate || { error "node::assert_join_command: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
-  local +x +i -a tok || { error "node::assert_join_command: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i line alphabet_re endpoint_re i flag seen_ca allowed candidate || { error "node::assert_join_command: a local cannot be declared (a readonly name)"; return 1; }
+  local +x +i -a tok || { error "node::assert_join_command: a local cannot be declared (a readonly name)"; return 1; }
   line="${1}" seen_ca=0
   if [[ "${line}" != "kubeadm join "* ]]; then
     error "kubehz: the platform returned a command this CLI does not run."
@@ -562,8 +562,8 @@ node::join_config_version() {
 node::join_config() {
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the ticket
   # +x, +i and the refusal: as in node::assert_join_command.
-  local +x +i line version node_ip i at flag value inline token name h || { error "node::join_config: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
-  local +x +i -a tok hashes || { error "node::join_config: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i line version node_ip i at flag value inline token name h || { error "node::join_config: a local cannot be declared (a readonly name)"; return 1; }
+  local +x +i -a tok hashes || { error "node::join_config: a local cannot be declared (a readonly name)"; return 1; }
   local IFS=$' \t\n'
   line="${1}" version="${2}" node_ip="${3}" token="" name="" hashes=()
   # nocasematch would let an uppercase token through: off here.
@@ -840,7 +840,7 @@ node::join() {
   # before the mint: a refusal here costs no ticket. +x, +i and the
   # refusal: as in kubehz::space_api_call. node::_join_minted sets them
   # through dynamic scope.
-  local +x +i join_command expires ready config path cause join_signal join_kpid join_krc saved_traps || { error "node::join: a local cannot be declared (a readonly name or a nameref of the caller)"; return 1; }
+  local +x +i join_command expires ready config path cause join_signal join_kpid join_krc saved_traps || { error "node::join: a local cannot be declared (a readonly name)"; return 1; }
 
   local payload
   payload=$(jq -n \

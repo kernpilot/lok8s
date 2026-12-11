@@ -1287,7 +1287,7 @@ _create_readonly() {
     assert_equal "${output}" ""
     assert_equal "${#stderr_lines[@]}" 2
     [[ "${stderr_lines[0]}" == *"local: ${name}: readonly variable" ]]
-    assert_equal "${stderr_lines[1]}" "[error] kubehz::provision_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so no cluster was created"
+    assert_equal "${stderr_lines[1]}" "[error] kubehz::provision_hosted: a local cannot be declared (a readonly name), so no cluster was created"
     [ ! -s "${CALLS}" ]
   done
 }
@@ -1733,7 +1733,7 @@ _destroy_readonly() {
   assert_equal "${output}" ""
   assert_equal "${#stderr_lines[@]}" 2
   [[ "${stderr_lines[0]}" == *"local: msg: readonly variable" ]]
-  assert_equal "${stderr_lines[1]}" "[error] kubehz::destroy_hosted: a local cannot be declared (a readonly name or a nameref of the caller), so nothing was deleted"
+  assert_equal "${stderr_lines[1]}" "[error] kubehz::destroy_hosted: a local cannot be declared (a readonly name), so nothing was deleted"
   [ ! -e "${CURL_CALLED}" ]
 }
 
