@@ -127,17 +127,20 @@ kubehz::_hosted_status_read() {
 # carries a structured `data.detail` { tier, used, limit, retryAfter } — surface
 # it plainly so the operator knows WHY and WHAT to do, not a bare "request failed".
 # Each field comes from the first JSON value of the body, as the check of
-# the code (kubehz::problem_code).
+# the code (kubehz::problem_code). jq reads the body through a process
+# substitution: under pipefail, the writer of a pipe dies of SIGPIPE when
+# jq stops before a long rest of the body, and the fallbacks then drop
+# each field.
 # The api origin for the "live availability" pointer comes from the module-global
 # LOK8S_KUBEHZ_API_URL (set by kubehz::read_config), NOT the caller's locals.
 # Usage: kubehz::render_capacity_rejection <error_body_json>
 kubehz::render_capacity_rejection() {
   local body="${1}"
   local tier used limit retry
-  tier=$(echo "${body}" | jq -r -n 'input | .data?.detail?.tier? // .detail?.tier? // "this plan"' 2>/dev/null) || tier="this plan"
-  used=$(echo "${body}" | jq -r -n 'input | .data?.detail?.used? // .detail?.used? // empty' 2>/dev/null) || used=""
-  limit=$(echo "${body}" | jq -r -n 'input | .data?.detail?.limit? // .detail?.limit? // empty' 2>/dev/null) || limit=""
-  retry=$(echo "${body}" | jq -r -n 'input | .data?.detail?.retryAfter? // .detail?.retryAfter? // empty' 2>/dev/null) || retry=""
+  tier=$(jq -r -n 'input | .data?.detail?.tier? // .detail?.tier? // "this plan"' < <(printf '%s\n' "${body}") 2>/dev/null) || tier="this plan"
+  used=$(jq -r -n 'input | .data?.detail?.used? // .detail?.used? // empty' < <(printf '%s\n' "${body}") 2>/dev/null) || used=""
+  limit=$(jq -r -n 'input | .data?.detail?.limit? // .detail?.limit? // empty' < <(printf '%s\n' "${body}") 2>/dev/null) || limit=""
+  retry=$(jq -r -n 'input | .data?.detail?.retryAfter? // .detail?.retryAfter? // empty' < <(printf '%s\n' "${body}") 2>/dev/null) || retry=""
 
   local usage=""
   [[ -n "${used}" && -n "${limit}" ]] && usage=" (currently ${used}/${limit})"
@@ -344,7 +347,7 @@ kubehz::provision_hosted() {
   # past the mark, the Go decoder does not. Go twin: kindCluster.id.
   cluster_id=""
   if [[ "${response}" != $'\xef\xbb\xbf'* ]]; then
-    cluster_id=$(jq -c -n 'input | (.data?.id? // .id?) | strings' <<<"${response}" 2>/dev/null) || cluster_id=""
+    cluster_id=$(jq -c -n 'input | (.data?.id? // .id?) | strings' < <(printf '%s\n' "${response}") 2>/dev/null) || cluster_id=""
   fi
   cluster_id="${cluster_id#\"}"
   cluster_id="${cluster_id%\"}"

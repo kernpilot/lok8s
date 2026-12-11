@@ -515,6 +515,21 @@ clusters:
   refute_output --partial "spec.kubehz.plan"
 }
 
+# The fields come from the first JSON value of the body. jq stops before a
+# long JSON value after it: under pipefail (as in lo), a writer in a pipe
+# would die of SIGPIPE, and each field would fall back.
+@test "render_capacity_rejection: a long JSON value after the first one keeps each field, under pipefail" {
+  command -v jq &>/dev/null || { echo "FATAL: jq required" >&2; return 1; }
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  local pad
+  pad="$(head -c 524288 /dev/zero | tr '\0' a)"
+  set -o pipefail
+  run kubehz::render_capacity_rejection '{"data":{"detail":{"tier":"dev","used":3,"limit":3,"retryAfter":120}}}{"pad":"'"${pad}"'"}'
+  assert_line "[error] kubehz: the platform is at capacity for the 'dev' plan right now (currently 3/3)."
+  assert_output --partial "suggested wait: ~2 min"
+}
+
 @test "provision_hosted: surfaces the api message on a non-capacity error status" {
   if ! command -v jq &>/dev/null; then skip "jq not available"; fi
 

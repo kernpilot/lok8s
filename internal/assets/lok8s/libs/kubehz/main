@@ -1534,10 +1534,11 @@ KUBEHZ_PROBLEM_CODE_RE='^[A-Z][A-Z0-9_]{0,63}$'
 # escapes of a string, so a value that is not a string, or a string with a
 # line break, does not pass. A .data that is not an object counts as no
 # .data. LC_ALL=C: in another locale, [A-Z] can match a letter with an
-# accent. The function reads all of stdin first, and jq reads it from a
-# here-string: under pipefail, the writer of a long answer must not die of
-# SIGPIPE when jq stops after the first value, or the `|| code=""` of the
-# caller drops the code. An answer that starts with a UTF-8 byte order
+# accent. The function reads all of stdin first, and jq reads it through
+# a process substitution (no here-string: utils/keysonly.sh). Under
+# pipefail, the writer of a long answer must not die of SIGPIPE when jq
+# stops after the first value, or the `|| code=""` of the caller drops the
+# code. An answer that starts with a UTF-8 byte order
 # mark is no JSON: jq reads past the mark, the Go decoder does not. Go
 # twin: newAPIError (apiCode and problemCodeRe).
 # Usage: printf '%s\n' "${body}" | kubehz::problem_code
@@ -1546,7 +1547,7 @@ kubehz::problem_code() {
   local LC_ALL=C
   reply=$(cat)
   [[ "${reply}" != $'\xef\xbb\xbf'* ]] || return 0
-  raw=$(jq -c -n 'input | .data?.code? // .code? // empty' <<<"${reply}" 2>/dev/null) || raw=""
+  raw=$(jq -c -n 'input | .data?.code? // .code? // empty' < <(printf '%s\n' "${reply}") 2>/dev/null) || raw=""
   [[ "${raw}" == \"*\" ]] || return 0
   code="${raw:1:${#raw}-2}"
   [[ "${code}" =~ ${KUBEHZ_PROBLEM_CODE_RE} ]] || return 0
@@ -1586,7 +1587,7 @@ kubehz::_problem_line() {
   [[ "${body}" != $'\xef\xbb\xbf'* ]] || return 0
   jq -r -n --arg f "${1}" "${KUBEHZ_SCRUB_JQ}"'input | (.data?[$f]? // .[$f]? // empty) | strings
     | explode | map(if . == 10 or . == 13 then 32 else . end) | implode | scrub
-    | if length > 256 then .[:256] + "\u2026" else . end' <<<"${body}" 2>/dev/null || true
+    | if length > 256 then .[:256] + "\u2026" else . end' < <(printf '%s\n' "${body}") 2>/dev/null || true
 }
 
 # Resolve the platform cluster id (cl-<uuid8>) for a domain from the tenant's
