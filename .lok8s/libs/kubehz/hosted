@@ -308,15 +308,19 @@ kubehz::provision_hosted() {
       fi ;;
   esac
 
-  # Any other non-2xx: surface the api's own message + help when it carries them
-  # (the {code,message,help} envelope: help is the actionable half). Both
-  # come from the server: each prints on one line, scrubbed and clipped, and
-  # only the first JSON value of the answer counts (kubehz::problem_message,
-  # kubehz::problem_help). Go twin: problemMessage and problemHelp.
+  # Any other non-2xx: surface the api's own code, message and help when it
+  # carries them (the {code,message,help} envelope: help is the actionable
+  # half). All three come from the server: the code only in the shape of a
+  # problem code, the message and the help each on one line, scrubbed and
+  # clipped, and only the first JSON value of the answer counts
+  # (kubehz::problem_code, kubehz::problem_message, kubehz::problem_help).
+  # The code of the gateway check above is read again here. Go twin:
+  # newAPIError and problemHelp.
   if [[ "${http_code}" != 2* ]]; then
+    code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
     msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
     help=$(printf '%s\n' "${response}" | kubehz::problem_help) || help=""
-    error "Failed to create hosted cluster via kubehz API (HTTP ${http_code})${msg:+: ${msg}}"
+    error "Failed to create hosted cluster via kubehz API (HTTP ${http_code}${code:+ ${code}})${msg:+: ${msg}}"
     [[ -n "${help}" ]] && echo "  ${help}" >&2
     return 1
   fi

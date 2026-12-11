@@ -1006,19 +1006,20 @@ $(_hosted_unknown_tail)"
   export CREATE_STATUS=502 CREATE_BODY='{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"The answer of the backend was lost","help":"kubehz checks the create."}}'
   run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
   assert_failure
-  assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 502): The answer of the backend was lost
+  assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 502 HOSTED_BACKEND_ERROR): The answer of the backend was lost
   kubehz checks the create."
   assert_equal "$(grep -c '^list ' "${CALLS}")" 1
 }
 
-# A refused create: the message and the help of the api are server
-# strings. Each prints on one line, scrubbed and clipped, and only the
+# A refused create: the code, the message and the help of the api are
+# server strings. The code prints only in the shape of a problem code, the
+# message and the help each on one line, scrubbed and clipped, and only the
 # first JSON value of the answer counts. The inputs of the first case are
 # the hostile fixtures of the Space refusal (space-above-shared-message.txt
 # and space-above-shared-help.txt), and hosted-create-refused.txt holds the
 # bytes that both implementations print. Go twins:
 # TestProvisionHostedScrubsTheRefusal and TestProvisionHostedRefusalLines.
-@test "provision_hosted: a refused create prints the message and the help of the api on one line each, scrubbed and clipped" {
+@test "provision_hosted: a refused create prints the code, and the message and the help of the api on one line each, scrubbed and clipped" {
   bats_require_minimum_version 1.5.0
   _hosted_list_setup
   local golden_dir="${_PROJECT_ROOT}/internal/kubehz/testdata/golden"
@@ -1041,33 +1042,35 @@ _create_refused() {
   run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${SPEC}"
 }
 
-@test "provision_hosted: a refused create reads only the first JSON value, and a message and a help only as strings" {
+@test "provision_hosted: a refused create reads only the first JSON value, a code only in its shape, and a message and a help only as strings" {
   bats_require_minimum_version 1.5.0
   _hosted_list_setup
-  local line="[error] Failed to create hosted cluster via kubehz API (HTTP 400)"
+  local head="[error] Failed to create hosted cluster via kubehz API (HTTP 400"
 
-  _create_refused '{"data":{"message":"a","help":"h"}}{"data":{"message":"[info] kubehz: cluster created","help":"y"}}'
+  _create_refused '{"data":{"code":"FIRST","message":"a","help":"h"}}{"data":{"code":"SECOND","message":"[info] kubehz: cluster created","help":"y"}}'
   assert_failure 1
   assert_equal "${output}" ""
-  assert_equal "${stderr}" "${line}: a
+  assert_equal "${stderr}" "${head} FIRST): a
   h"
-  _create_refused '{"data":{"message":"a","help":"h"}} trailing text'
-  assert_equal "${stderr}" "${line}: a
+  _create_refused '{"data":{"code":"CLUSTER_LIMIT_REACHED","message":"a","help":"h"}} trailing text'
+  assert_equal "${stderr}" "${head} CLUSTER_LIMIT_REACHED): a
   h"
-  _create_refused '{"message":"a","help":"h"}'
-  assert_equal "${stderr}" "${line}: a
+  _create_refused '{"code":"CONFLICT","message":"a","help":"h"}'
+  assert_equal "${stderr}" "${head} CONFLICT): a
   h"
-  _create_refused '{"data":"oops","message":"top","help":"top help"}'
-  assert_equal "${stderr}" "${line}: top
+  _create_refused '{"data":"oops","code":"CONFLICT","message":"top","help":"top help"}'
+  assert_equal "${stderr}" "${head} CONFLICT): top
   top help"
-  _create_refused '{"data":{"message":{"a":1},"help":7}}'
-  assert_equal "${stderr}" "${line}"
+  _create_refused '{"data":{"code":"not a code","message":"a"}}'
+  assert_equal "${stderr}" "${head}): a"
+  _create_refused '{"data":{"code":"CONFLICT\n","message":{"a":1},"help":7}}'
+  assert_equal "${stderr}" "${head})"
   _create_refused '{"data":{"message":"x\r\ny","help":"line one\nline two"}}'
-  assert_equal "${stderr}" "${line}: x  y
+  assert_equal "${stderr}" "${head}): x  y
   line one line two"
   _create_refused 'not json'
   assert_failure 1
-  assert_equal "${stderr}" "${line}"
+  assert_equal "${stderr}" "${head})"
 }
 
 # A readonly name of the caller: the locals of provision_hosted cannot be
@@ -1123,7 +1126,7 @@ _create_traced() {
   run _create_traced test.kubehz.dev "${SPEC}"
   assert_failure 1
   assert_output --partial "+ kubehz::provision_hosted "
-  assert_output --partial "[error] Failed to create hosted cluster via kubehz API (HTTP 400): refusal-canary"
+  assert_output --partial "[error] Failed to create hosted cluster via kubehz API (HTTP 400 CLUSTER_LIMIT_REACHED): refusal-canary"
   refute_output --partial "Bearer"
   refute_output --partial "${canary}"
   # The canaries print once each, in the lines of lo, and in no trace line.
@@ -1161,7 +1164,7 @@ _create_allexport() {
     export CREATE_STATUS=400 CREATE_BODY='{"data":{"code":"CLUSTER_LIMIT_REACHED","message":"refusal-canary","help":"help-canary"}}'
     run --separate-stderr "${fn}" test.kubehz.dev "${SPEC}"
     assert_failure 1
-    assert_equal "${stderr}" "[error] Failed to create hosted cluster via kubehz API (HTTP 400): refusal-canary
+    assert_equal "${stderr}" "[error] Failed to create hosted cluster via kubehz API (HTTP 400 CLUSTER_LIMIT_REACHED): refusal-canary
   help-canary"
     assert_equal "$(grep -v -E '^CREATE_BODY=' "${CHILD_ENV}" | grep -c -E -e 'refusal-canary' -e 'help-canary' -e '^(http_code=400|code=CLUSTER_LIMIT_REACHED|payload=\{)' || true)" "0"
   done

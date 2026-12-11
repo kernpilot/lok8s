@@ -620,13 +620,13 @@ func TestProvisionHostedSurfacesAPIMessage(t *testing.T) {
 	spec := hostedSpec(h, "x")
 	h.handle("POST /api/clusters", 502, `{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"Failed to schedule the hosted control plane","help":"try later"}}`)
 	mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
-	mustContain(t, h.output(), "HTTP 502")
-	mustContain(t, h.output(), "Failed to schedule the hosted control plane")
+	mustContain(t, h.output(), "[error] Failed to create hosted cluster via kubehz API (HTTP 502 HOSTED_BACKEND_ERROR): Failed to schedule the hosted control plane\n")
 	mustContain(t, h.output(), "  try later")
 }
 
-// A refused create prints the message and the help of the api, both
-// SERVER strings: each on one line, scrubbed and clipped. The inputs are
+// A refused create prints the code, the message and the help of the api,
+// all SERVER strings: the code only in the shape of a problem code, the
+// message and the help each on one line, scrubbed and clipped. The inputs are
 // the hostile fixtures of the Space refusal. The golden holds the rendered
 // bytes, and tests/unit/kubehz_hosted_test.bats asserts the bash tree
 // against the SAME file.
@@ -654,33 +654,37 @@ func TestProvisionHostedScrubsTheRefusal(t *testing.T) {
 	}
 }
 
-// Only the first JSON value of a refused create counts, and the message
-// and the help print only when they are strings, each on one line. The
-// bats twin is the case "a refused create reads only the first JSON value"
-// in tests/unit/kubehz_hosted_test.bats.
+// Only the first JSON value of a refused create counts, the code prints
+// only in the shape of a problem code, and the message and the help print
+// only when they are strings, each on one line. The bats twin is the case
+// "a refused create reads only the first JSON value" in
+// tests/unit/kubehz_hosted_test.bats.
 func TestProvisionHostedRefusalLines(t *testing.T) {
 	t.Parallel()
-	const line = "[error] Failed to create hosted cluster via kubehz API (HTTP 400)"
+	const head = "[error] Failed to create hosted cluster via kubehz API (HTTP 400"
 	for _, tc := range []struct{ name, body, want string }{
 		{"two JSON values",
-			`{"data":{"message":"a","help":"h"}}{"data":{"message":"[info] kubehz: cluster created","help":"y"}}`,
-			line + ": a\n  h\n"},
+			`{"data":{"code":"FIRST","message":"a","help":"h"}}{"data":{"code":"SECOND","message":"[info] kubehz: cluster created","help":"y"}}`,
+			head + " FIRST): a\n  h\n"},
 		{"text after the JSON value",
-			`{"data":{"message":"a","help":"h"}} trailing text`,
-			line + ": a\n  h\n"},
-		{"the message and the help outside data",
-			`{"message":"a","help":"h"}`,
-			line + ": a\n  h\n"},
+			`{"data":{"code":"CLUSTER_LIMIT_REACHED","message":"a","help":"h"}} trailing text`,
+			head + " CLUSTER_LIMIT_REACHED): a\n  h\n"},
+		{"the code, the message and the help outside data",
+			`{"code":"CONFLICT","message":"a","help":"h"}`,
+			head + " CONFLICT): a\n  h\n"},
 		{"a data string",
-			`{"data":"oops","message":"top","help":"top help"}`,
-			line + ": top\n  top help\n"},
-		{"a message and a help that are no strings",
-			`{"data":{"message":{"a":1},"help":7}}`,
-			line + "\n"},
+			`{"data":"oops","code":"CONFLICT","message":"top","help":"top help"}`,
+			head + " CONFLICT): top\n  top help\n"},
+		{"a code of another shape",
+			`{"data":{"code":"not a code","message":"a"}}`,
+			head + "): a\n"},
+		{"a code with a line break, and a message and a help that are no strings",
+			`{"data":{"code":"CONFLICT\n","message":{"a":1},"help":7}}`,
+			head + ")\n"},
 		{"line breaks",
 			`{"data":{"message":"x\r\ny","help":"line one\nline two"}}`,
-			line + ": x  y\n  line one line two\n"},
-		{"no JSON", `not json`, line + "\n"},
+			head + "): x  y\n  line one line two\n"},
+		{"no JSON", `not json`, head + ")\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -155,8 +155,9 @@ its check fails, kubehz tries again about 15 minutes later. Do not run
 `lo provision` again before kubehz keeps or removes the cluster. Then run it
 again: lo downloads the kubeconfig of a kept cluster, or creates a new one.
 
-When the api refuses the create, lo prints the HTTP status, the message of
-the reply and, on a second line, its help.
+When the api refuses the create, lo prints the HTTP status, the code only in
+the form of a problem code, the message of the reply and, on a second line,
+its help.
 
 lo prints the message and the help only when the reply is JSON and each is
 a string. Each prints on one line, without the characters that a terminal

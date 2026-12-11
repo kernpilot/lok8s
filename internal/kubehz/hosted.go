@@ -373,13 +373,14 @@ func (c *Context) ProvisionHosted(ctx context.Context, cfg *Config, domain, clus
 		return ErrHandled
 	}
 	if !is2xx(res.Status) {
-		// The message and the help come from the server: each prints on
-		// one line, scrubbed and clipped, and only the first JSON value of
-		// the body counts. Bash: kubehz::problem_message and
-		// kubehz::problem_help.
-		msg := problemMessage(res.Body)
+		// The code, the message and the help come from the server: the
+		// code only in the shape of a problem code, the message and the
+		// help each on one line, scrubbed and clipped, and only the first
+		// JSON value of the body counts. Bash: kubehz::problem_code,
+		// kubehz::problem_message and kubehz::problem_help.
+		refused := newAPIError(res)
 		help := problemHelp(res.Body)
-		c.errorf("Failed to create hosted cluster via kubehz API (HTTP %d)%s", res.Status, optSuffix(": ", msg))
+		c.errorf("Failed to create hosted cluster via kubehz API (HTTP %d%s)%s", res.Status, optSuffix(" ", refused.Code), optSuffix(": ", refused.Message))
 		if help != "" {
 			c.echoErr("  %s", help)
 		}
