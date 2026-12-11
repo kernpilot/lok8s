@@ -1321,7 +1321,8 @@ kubehz::join() {
     return 1
   fi
   kubehz::validate_config || return 1
-  [[ -n "${KUBEHZ_TOKEN:-}" ]] || {
+  # :+set: a trace of the check shows the word set, never the token.
+  [[ -n "${KUBEHZ_TOKEN:+set}" ]] || {
     error "KUBEHZ_TOKEN is required to mint a join ticket"
     return 1
   }

@@ -2059,3 +2059,18 @@ _kkp_one() {
   [ "$(wc -l < "${BATS_TEST_TMPDIR}/tls.stderr")" -eq 1 ]
   [ "$(grep -c 'HTTP' "${BATS_TEST_TMPDIR}/tls.stderr")" -eq 0 ]
 }
+
+# http::credential_ok reads the value of each named variable. It starts
+# with the two trace lines of utils/keysonly.sh: under a caller's trace,
+# and under a caller's functrace or errtrace with a trap that turns tracing
+# on again (assert_no_trace_leak), no value shows. The sixth run refuses a
+# value with a CR: the refusal names the variable, never its value.
+@test "trace: credential_ok under a caller's trace or trap shows no value, also when it refuses one" {
+  local canary="cok_trace_canary_3e9a"
+  export GOOD_CRED="${canary}" BAD_CRED="${canary}"$'\r'
+  local -a trace_fail=(http::credential_ok GOOD_CRED BAD_CRED)
+  assert_no_trace_leak "${canary}" http::credential_ok GOOD_CRED
+  run http::credential_ok GOOD_CRED BAD_CRED
+  assert_failure 1
+  assert_output --partial "environment variable BAD_CRED must not contain a control character"
+}

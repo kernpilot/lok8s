@@ -84,7 +84,8 @@ node::api_access() {
   # plain HTTP.
   http::require_https "${api_url}" "spec.kubehz.apiUrl" || return 1
 
-  [[ -n "${KUBEHZ_TOKEN:-}" ]] || {
+  # :+set: a trace of the check shows the word set, never the token.
+  [[ -n "${KUBEHZ_TOKEN:+set}" ]] || {
     error "KUBEHZ_TOKEN is required to ${action}."
     echo "  Mint a clusters:write API token in the dashboard (Access -> API Tokens)." >&2
     return 1

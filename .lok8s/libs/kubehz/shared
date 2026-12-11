@@ -934,7 +934,8 @@ kubehz::_space_mint_join() {
 kubehz::provision_shared() {
   local domain="${1}" cluster_yaml="${2}"
 
-  [[ -n "${KUBEHZ_TOKEN:-}" ]] || {
+  # :+set: a trace of the check shows the word set, never the token.
+  [[ -n "${KUBEHZ_TOKEN:+set}" ]] || {
     error "KUBEHZ_TOKEN is required to provision a space (get one from your kubehz account)"
     return 1
   }

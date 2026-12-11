@@ -423,6 +423,96 @@ yq_space_plan_type() {
   done
 }
 
+# The curl mock of the two trace probes below: the space list holds
+# STUB_SPACE_LIST, a create makes sp-123, sp-123 is Active, the kubeconfig
+# route is absent, and a join ticket of sp-123 is STUB_TICKET. A line
+# "bearer" goes to BEARERS for each call whose config on stdin holds the
+# bearer of KUBEHZ_TOKEN.
+_shared_bearer_curl() {
+  export BEARERS="${BATS_TEST_TMPDIR}/bearers"
+  : > "${BEARERS}"
+  curl() {
+    local method="GET" url="" cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    while (( $# )); do
+      case "$1" in
+        -X) method="$2"; shift 2 ;;
+        https://*) url="$1"; shift ;;
+        -d) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    case "${method} ${url##*api.example.test}" in
+      "GET /api/spaces")
+        printf '{"ok":true,"data":%s}\n200' "${STUB_SPACE_LIST}" ;;
+      "POST /api/spaces")
+        printf '{"ok":true,"data":{"id":"sp-123","slug":"acme","status":"Pending"}}\n201' ;;
+      "GET /api/spaces/sp-123")
+        printf '{"ok":true,"data":{"id":"sp-123","status":"Active"}}\n200' ;;
+      "POST /api/spaces/sp-123/join-token")
+        printf '{"ok":true,"data":{"token":"%s","nodeName":"w","expiresAt":"2026-08-07T20:00:00Z"}}\n201' "${STUB_TICKET}" ;;
+      *)
+        printf '{"ok":false}\n500' ;;
+    esac
+  }
+  export -f curl
+}
+
+# kubehz::provision_shared checks KUBEHZ_TOKEN as ${KUBEHZ_TOKEN:+set}: the
+# check never expands the token. Under a caller's trace, and under a
+# caller's functrace or errtrace with a trap that turns tracing on again
+# (assert_no_trace_leak), the create, the wait and the two mints show no
+# bearer and no ticket.
+@test "trace: provision_shared under a caller's trace or trap shows no token and no ticket" {
+  yq_space_spec
+  local canary="shared_trace_canary_81d0" ticket
+  ticket=$(printf '%s.%s' a1b2c3 d4e5f6g7h8i9j0k1)
+  export KUBEHZ_TOKEN="khzt_${canary}" STUB_SPACE_LIST='[]' STUB_TICKET="${ticket}"
+  _shared_bearer_curl
+  _provision_run() { echo run >> "${BEARERS}"; kubehz::provision_shared acme.example.org /dev/null; echo end >> "${BEARERS}"; }
+  assert_no_trace_leak "${canary}" _provision_run
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  ! grep -rqF -- "${ticket}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the ticket"
+  # The bearer was in flight in each run: the list, the create, the wait,
+  # the kubeconfig read and the two mints.
+  assert_equal "$(trace_run_counts "${BEARERS}" '^bearer$')" "6 6 6 6 6 0"
+}
+
+# kubehz::join checks KUBEHZ_TOKEN as ${KUBEHZ_TOKEN:+set}, as
+# provision_shared does: the lookup and the mint show no bearer and no
+# ticket.
+@test "trace: join under a caller's trace or trap shows no token and no ticket" {
+  export PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters" DOMAIN_NAME="acme.example.org"
+  yq() {
+    case "$2" in
+      '.spec.kubehz.hosting // "self"')           echo "shared" ;;
+      '.spec.kubehz.apiUrl // ""')                echo "https://api.example.test" ;;
+      '.spec.kubehz.access')                      echo "null" ;;
+      '.spec.kubehz.connectHcloudToken // false') echo "false" ;;
+      '.spec.kubehz.agent // "cronjob"')          echo "cronjob" ;;
+      '.spec.kubehz.space.nodes[]?')              : ;;
+      *'| type')                                  echo '!!null' ;;
+      *) echo "" ;;
+    esac
+  }
+  export -f yq
+  # argsh `:args` is absent in bats: the node name is the first argument.
+  :args() { node="${2:-}"; }
+  export -f :args
+  local canary="join_trace_canary_47b2" ticket
+  ticket=$(printf '%s.%s' a1b2c3 d4e5f6g7h8i9j0k1)
+  export KUBEHZ_TOKEN="khzt_${canary}" STUB_TICKET="${ticket}"
+  export STUB_SPACE_LIST='[{"id":"sp-123","slug":"acme","status":"Active"}]'
+  _shared_bearer_curl
+  _join_run() { echo run >> "${BEARERS}"; kubehz::join worker-1; echo end >> "${BEARERS}"; }
+  assert_no_trace_leak "${canary}" _join_run
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  ! grep -rqF -- "${ticket}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the ticket"
+  # The bearer was in flight in each run: the space list and the mint.
+  assert_equal "$(trace_run_counts "${BEARERS}" '^bearer$')" "2 2 2 2 2 0"
+}
+
 # A curl mock that saves the create body to ${CURL_BODY}.
 curl_capture_create() {
   CURL_BODY="${BATS_TEST_TMPDIR}/body"

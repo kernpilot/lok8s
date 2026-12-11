@@ -404,6 +404,39 @@ _refusal() {
   assert_output "0"
 }
 
+# node::api_access checks KUBEHZ_TOKEN as ${KUBEHZ_TOKEN:+set}: the check
+# never expands the token, and http::credential_ok holds the trace guard.
+# Under a caller's trace, and under a caller's
+# functrace or errtrace with a trap that turns tracing on again
+# (assert_no_trace_leak), cordon, uncordon and drain show no bearer.
+@test "trace: cordon, uncordon and drain under a caller's trace or trap show no token" {
+  _stub_all
+  local canary="maint_trace_canary_5c1e" verb
+  export KUBEHZ_TOKEN="khzt_${canary}"
+  export BEARERS="${BATS_TEST_TMPDIR}/bearers"
+  # A line "bearer" in BEARERS for each call whose config on stdin holds
+  # the bearer (the wrapper of kubehz_node_test.bats).
+  eval "_maint_curl_stub() $(declare -f curl | tail -n +2)"
+  curl() {
+    local cfg=""
+    [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
+    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    _maint_curl_stub "$@"
+  }
+  export -f curl _maint_curl_stub
+  _maint_run() { echo run >> "${BEARERS}"; "node::${1}" --name worker-1; echo end >> "${BEARERS}"; }
+  for verb in cordon uncordon drain; do
+    : > "${BEARERS}"
+    assert_no_trace_leak "${canary}" _maint_run "${verb}"
+    # The bearer was in flight in each run: the space list and the request.
+    assert_equal "$(trace_run_counts "${BEARERS}" '^bearer$')" "2 2 2 2 2 0"
+  done
+  ! grep -rqF -- "${canary}" "${BATS_TEST_TMPDIR}"/trace.* || fail "a file of the trace runs holds the token"
+  for verb in cordon uncordon drain; do
+    assert_equal "$(grep -c -E "^POST https://api[.]example[.]test/api/spaces/sp-5/nodes/worker-1/${verb}( |$)" "${CURL_LOG}")" 5
+  done
+}
+
 # ── answer ───────────────────────────────────────────────
 
 @test "answer: cordon prints the request, the note and where to read the phase" {
