@@ -386,6 +386,33 @@ _run_lo_stubbed() {
   ! grep -q 'allexport-canary-7q2w' "${dir}/env.log" || { echo "a child of the function got the value"; return 1; }
 }
 
+# A set -a while the libraries are sourced exports each assignment of their
+# top level, also the empty KAPPLY_LAST_OUTPUT of utils/kapply.sh. A later
+# assignment keeps the export attribute, also under the set +a of a guard.
+# kapply::_apply_pass stores the kubectl output in that global. Here the
+# kubectl first on PATH prints an error with a Secret value, and the next
+# child writes its environment to a file: the value is not in it.
+@test "under a set -a while the libraries are sourced, the kubectl output of an apply goes to no child" {
+  local dir="${BATS_TEST_TMPDIR}/allexport-source"
+  mkdir -p "${dir}/bin"
+  printf '#!/usr/bin/env bash\ncat > /dev/null\necho "Error: secret \\"s\\" is invalid: data.password: %s"\nexit 1\n' \
+    'kapply-canary-4m8x' > "${dir}/bin/kubectl"
+  chmod +x "${dir}/bin/kubectl"
+  # shellcheck disable=SC2016 # the script of the new bash
+  PATH="${dir}/bin:${PATH}" run bash -c '
+    unset KAPPLY_PRIVATE_LOG KAPPLY_TTY LO_SHOW_SENSITIVE_OUTPUT
+    set -a
+    source "$1/utils/verbose.sh"; source "$1/utils/kapply.sh"
+    kapply::_apply_pass probe "kind: ConfigMap" > /dev/null 2>&1
+    [[ "${KAPPLY_LAST_OUTPUT}" == *"$3"* ]] || { echo "the global has no output"; exit 1; }
+    env > "$2/env.log"
+    if [[ $- == *a* ]]; then echo "allexport: on"; else echo "allexport: off"; fi' _ "${_PROJECT_ROOT}/.lok8s" "${dir}" 'kapply-canary-4m8x'
+  assert_success
+  assert_output "allexport: on"
+  grep -q '^PATH=' "${dir}/env.log"
+  ! grep -q 'kapply-canary-4m8x' "${dir}/env.log" || { echo "a child got the kubectl output"; return 1; }
+}
+
 # Each copy of the trace guard in the bash tree is the same line, so the
 # test above holds for each of them (utils/keysonly.sh).
 @test "each copy of the trace guard is the same line" {

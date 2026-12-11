@@ -462,6 +462,11 @@ kapply::_apply_pass() {
       | KUBERC=off kubectl "${kubectl_flags[@]}" apply --server-side --force-conflicts -f - 2>&1); echo "$?" >"${rc_file}"
   fi
   rc=$(cat "${rc_file}"); rm -f "${rc_file}"
+  # The output can hold Secret values. The global goes to no child, also
+  # when it has the export attribute from before: a set -a while this file
+  # was sourced, an export, or the environment of lo. With +i, bash never
+  # reads the output as arithmetic.
+  declare -g +x +i KAPPLY_LAST_OUTPUT
   KAPPLY_LAST_OUTPUT="${out}"
   if [[ -n "${KAPPLY_PRIVATE_LOG:-}" && -n "${out}" ]]; then
     if kapply::_private_ok; then

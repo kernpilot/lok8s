@@ -62,11 +62,10 @@
 # keysonly::check_trace_support <major> <minor> <flags>: stop when this bash
 # cannot keep Secret values out of a trace or out of the environment.
 # <major>.<minor> is the bash version and <flags> the options ($-). The
-# tracing rules above need `local -` (bash 4.4) when xtrace, functrace or
-# errtrace is on, and the KubeOne merges (drivers/kubeone/config) need it
-# to turn allexport (set -a) off for a call: with an older bash, the guard
-# would fail at the point that holds the value, so lo stops at its start
-# instead (.lok8s/lo).
+# guard lines above need `local -` (bash 4.4) when xtrace, functrace,
+# errtrace or allexport (set -a) is on: with an older bash, the guard would
+# fail at the point that holds the value, so lo stops at its start instead
+# (.lok8s/lo).
 keysonly::check_trace_support() {
   (( ${1} > 4 || (${1} == 4 && ${2} >= 4) )) && return 0
   [[ ${3} != *[xTEa]* ]] && return 0
