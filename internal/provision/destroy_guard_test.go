@@ -134,7 +134,7 @@ func TestDestroyGuardRefusesAMergeKeyInAnotherDomain(t *testing.T) {
 	d.Force, d.ConfirmCluster = true, "prod-a"
 	err := d.DispatchDestroy(t.Context(), "test.prod")
 	assertDeclinedNothingRan(t, err, log)
-	assertContains(t, errBuf.String(), "[error] a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: merge.prod. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so lo destroy cannot compare it with the cluster_name 'prod-a' of 'test.prod'. Nothing was deleted. Write cluster_name as a literal key, without a merge key, an alias key or an alias on its path, in the provider config of that domain, then run lo destroy again.")
+	assertContains(t, errBuf.String(), "[error] a domain has a merge key (<<) or an alias key on the path to the cluster_name of its provider config, or an alias on that path in a file that has a key twice in one mapping: merge.prod. The provider can take the cluster_name from the merged mapping, from an alias key, or from a mapping that a key twice hides from the scan of lo, so lo destroy cannot compare it with the cluster_name 'prod-a' of 'test.prod'. Nothing was deleted. Write cluster_name as a literal key, without a merge key or an alias key on its path, in the provider config and the cluster.lok8s.yaml of that domain. For an alias on that path in cluster.lok8s.yaml (spec, spec.provider, spec.provider.config), remove the alias, or write each key of that file once. Then run lo destroy again.")
 	refuteContains(t, errBuf.String(), "is also the cluster_name of")
 }
 
