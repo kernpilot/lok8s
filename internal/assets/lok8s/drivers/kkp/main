@@ -33,7 +33,15 @@ main::driver() {
 
 # ── Driver contract ───────────────────────────────────────
 
+# driver::provision holds the cluster payload with the cloud credentials,
+# so it starts with the two trace lines of utils/keysonly.sh: a trace of a
+# caller shows no credential. kkp::create_cluster gets the payload as an
+# argument and runs under this guard. kkp::get_kubeconfig reads the admin
+# kubeconfig of the cluster and writes it to a file: it runs under this
+# guard too, so a trace of a caller shows no kubeconfig either.
 driver::provision() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the cluster payload with the cloud credentials
   local domain
   local -a args=(
     'domain'  'Domain to use'
@@ -80,7 +88,7 @@ driver::provision() {
   if [[ -z "${cluster_id}" ]]; then
     local cluster_json
     cluster_json=$(_build_cluster_json \
-      "${cluster_name}" "${k8s_version}" "${datacenter}" "${provider}" "${cluster_yaml}")
+      "${cluster_name}" "${k8s_version}" "${datacenter}" "${provider}" "${cluster_yaml}") || return 1
 
     cluster_id=$(kkp::create_cluster "${project_id}" "${cluster_json}") || return 1
 
@@ -245,23 +253,32 @@ driver::ensure_credentials() {
 
 # ── Internal helpers ──────────────────────────────────────
 
-# Build the cluster creation JSON payload from cluster spec.
+# Build the cluster creation JSON payload from cluster spec. The payload
+# holds the cloud credentials, so the function starts with the two trace
+# lines of utils/keysonly.sh.
 _build_cluster_json() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the cloud spec with the cloud credentials
   local name="${1}" version="${2}" datacenter="${3}" provider="${4}" cluster_yaml="${5}"
 
   local preset
   preset=$(yq -r '.spec.kkp.preset // ""' "${cluster_yaml}" 2>/dev/null)
 
+  # A failure of the cloud spec or of jq stops the payload, and the
+  # provision stops before the create (the Go twin: buildClusterJSON
+  # returns the error).
   local cloud_spec
-  cloud_spec=$(_build_cloud_spec "${provider}" "${cluster_yaml}" "${preset}")
+  cloud_spec=$(_build_cloud_spec "${provider}" "${cluster_yaml}" "${preset}") || return 1
 
+  # The cloud spec holds the cloud credentials, so jq reads it on stdin
+  # (input), never on argv: every local user can read argv (ps,
+  # /proc/<pid>/cmdline).
   local json
   json=$(jq -n \
     --arg name "${name}" \
     --arg version "${version}" \
     --arg dc "${datacenter}" \
-    --argjson cloud "${cloud_spec}" \
-    '{
+    'input as $cloud | {
       cluster: {
         name: $name,
         spec: {
@@ -271,13 +288,17 @@ _build_cluster_json() {
           } + $cloud)
         }
       }
-    }')
+    }' < <(printf '%s\n' "${cloud_spec}")) || return 1
 
   echo "${json}"
 }
 
-# Build the cloud spec section based on provider.
+# Build the cloud spec section based on provider. The function reads the
+# cloud credentials, so it starts with the two trace lines of
+# utils/keysonly.sh: a trace of a caller shows no credential.
 _build_cloud_spec() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the cloud credentials
   local provider="${1}" cluster_yaml="${2}" preset="${3}"
 
   if [[ -n "${preset}" ]]; then

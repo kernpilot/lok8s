@@ -40,13 +40,17 @@ kkp::validate_url() {
 # Env: KKP_TOKEN, KKP_API_URL
 # Outputs: response body (JSON) to stdout.
 # Returns 1 on HTTP errors, with error details on stderr.
+# The function holds the token and the request body (the body of a cluster
+# create carries the cloud credentials), so it starts with the two trace
+# lines of utils/keysonly.sh: a trace of a caller shows neither.
 kkp::api() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the KKP token and the request body
   local method="${1}" path="${2}" body="${3:-}"
 
-  if [[ -z "${KKP_TOKEN:-}" ]]; then
-    error "KKP_TOKEN is not set"
-    return 1
-  fi
+  # ${KKP_TOKEN:+set}: a trace of the check shows the word set, never the
+  # token.
+  [[ -n "${KKP_TOKEN:+set}" ]] || { error "KKP_TOKEN is not set"; return 1; }
 
   # A CR or LF would end the config line below (the Go twin:
   # credentials.NoNewline).
@@ -364,8 +368,9 @@ kkp::validate_credentials() {
   local cluster_yaml="${1}"
   local errors=0
 
-  # KKP API token is always required
-  if [[ -z "${KKP_TOKEN:-}" ]]; then
+  # KKP API token is always required. ${KKP_TOKEN:+set}: a trace of the
+  # check shows the word set, never the token.
+  if [[ -z "${KKP_TOKEN:+set}" ]]; then
     error "KKP_TOKEN env var is required for KKP API authentication"
     errors=$(( errors + 1 ))
   fi

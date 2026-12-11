@@ -594,6 +594,56 @@ _setup_status_state() {
   assert_output --partial '"bringyourown"'
 }
 
+# ── the cluster payload fails closed ──────────────────────
+#
+# A failure of the cloud spec or of jq stops the payload, and the provision
+# stops before the create. The Go twin: buildClusterJSON returns the error
+# (TestBuildCloudSpecUnsupported).
+
+@test "_build_cluster_json: a cloud spec that fails stops the payload before jq builds it" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  jq() {
+    [[ "$*" != *'input as $cloud'* ]] || echo payload >> "${BATS_TEST_TMPDIR}/jq.log"
+    command jq "$@"
+  }
+  run _build_cluster_json d 1.33.0 dc gcp "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml"
+  assert_failure
+  assert_output --partial "Unsupported KKP provider: gcp"
+  refute_output --partial '"cluster"'
+  [ ! -e "${BATS_TEST_TMPDIR}/jq.log" ]
+}
+
+@test "_build_cluster_json: a jq that fails on the payload gives a failure and no payload" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  export HCLOUD_TOKEN="test-hcloud-token"
+  jq() {
+    if [[ "$*" == *'input as $cloud'* ]]; then
+      echo "jq: the payload stand-in fails" >&2
+      return 5
+    fi
+    command jq "$@"
+  }
+  run _build_cluster_json d 1.33.0 dc hetzner "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml"
+  assert_failure
+  assert_output "jq: the payload stand-in fails"
+}
+
+@test "driver::provision stops before the create when the cluster payload fails" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  export PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters"
+  mkdir -p "${PATH_CLUSTERS}/d.example"
+  cp "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml" "${PATH_CLUSTERS}/d.example/cluster.lok8s.yaml"
+  export HCLOUD_TOKEN="test-hcloud-token"
+  _build_cluster_json() { return 1; }
+  kkp::wait_ready() { return 1; }
+  _create_worker_pools() { return 1; }
+  curl() { printf '%s\n' "$*" >> "${BATS_TEST_TMPDIR}/curl.log"; printf '{"id":"c1"}\n201'; }
+  run driver::provision d.example
+  assert_failure
+  [ ! -e "${BATS_TEST_TMPDIR}/curl.log" ]
+  [ ! -e "${PATH_CLUSTERS}/d.example/.kkp/cluster_id" ]
+}
+
 @test "kkp::validate_credentials succeeds for byo without HCLOUD_TOKEN" {
   cat > "${BATS_TEST_TMPDIR}/kkp-byo.lok8s.yaml" <<'YAML'
 apiVersion: cluster.lok8s.dev/v1beta1
@@ -670,4 +720,52 @@ YAML
   run driver::ensure_credentials "${BATS_TEST_TMPDIR}/kkp-insecure.lok8s.yaml"
   assert_failure
   assert_output --partial "HTTPS"
+}
+
+# A check that a credential is set reads ${NAME:+set}: bash -x prints the
+# expanded word, so [[ -z "${KKP_TOKEN:-}" ]] would put the token in the
+# trace of a caller. The names are the KKP token and the cloud credentials
+# of the driver. A comment line does not count.
+@test "kkp: no check that a credential is set expands its value" {
+  local re hits
+  re='-[nz] +"[^"]*\$\{(KKP_TOKEN|HCLOUD_TOKEN|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY)(:-[^}]*)?\}'
+  hits="$(grep -nE -e "${re}" "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api" "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main" |
+    grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
+  [[ -z "${hits}" ]] || { printf '%s\n' "${hits}"; return 1; }
+  # The pattern finds the old form, and not the new one.
+  printf '%s\n' '[[ -z "${KKP_TOKEN:-}" ]]' | grep -qE -e "${re}"
+  ! printf '%s\n' '[[ -z "${KKP_TOKEN:+set}" ]]' | grep -qE -e "${re}"
+}
+
+# The functions of the kkp driver that hold the KKP token or the cloud
+# credentials and the trace guard, as "<file under .lok8s> <function>". The
+# trace probes of tests/unit/credentials_argv_test.bats run each guard; this
+# list pins the two lines in each of them.
+KKP_TRACE_ENTRIES=(
+  "drivers/kkp/api kkp::api"
+  "drivers/kkp/main driver::provision"
+  "drivers/kkp/main _build_cluster_json"
+  "drivers/kkp/main _build_cloud_spec"
+)
+
+# Each listed function starts with the trace guard of utils/keysonly.sh,
+# then the line that clears set -x and set -a for its own run. The list
+# holds each function with the guard in the kkp driver, so a new guard
+# there needs a row here.
+@test "kkp: each function that holds a credential starts with the two trace guard lines" {
+  local te entry fn guarded
+  local -a lines
+  te="$(sed -n '/^keysonly::read_checked_file() {$/{n;p;q}' "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh")"
+  [[ "${te}" == *'_ko_traps="'* ]] || { echo "no trace guard in keysonly::read_checked_file: ${te}"; return 1; }
+  for entry in "${KKP_TRACE_ENTRIES[@]}"; do
+    fn="${entry#* }"
+    mapfile -t lines < <(awk -v f="${fn}() {" '$0 == f { getline a; getline b; print a; print b; exit }' \
+      "${_PROJECT_ROOT}/.lok8s/${entry%% *}")
+    [[ "${lines[0]-}" == "${te}" ]] || { echo "${fn}: the first line is not the trace guard: ${lines[0]-}"; return 1; }
+    [[ "${lines[1]-}" == '  [[ $- != *[xa]* ]] || { local -; set +xa; }  # '?* ]] ||
+      { echo "${fn}: the second line does not clear x and a: ${lines[1]-}"; return 1; }
+  done
+  guarded="$(cd "${_PROJECT_ROOT}/.lok8s" &&
+    awk '/^[A-Za-z_:.-]+[(][)] [{]$/ { fn = $1; sub(/[(][)]$/, "", fn); getline l; if (l ~ /_ko_traps="/) print FILENAME " " fn }' drivers/kkp/api drivers/kkp/main | sort)"
+  assert_equal "${guarded}" "$(printf '%s\n' "${KKP_TRACE_ENTRIES[@]}" | sort)"
 }

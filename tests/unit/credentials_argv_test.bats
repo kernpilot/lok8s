@@ -540,9 +540,17 @@ YAML
   export KKP_API_URL="https://kkp.example"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
-  local hetzner aws
+  local hetzner aws yaml cluster
   hetzner=$(_build_cloud_spec hetzner "" "")
   aws=$(_build_cloud_spec aws "" "")
+  # The cluster payload: the cloud spec reaches jq on stdin.
+  yaml="$(_kkp_cluster_yaml hetzner)"
+  cluster=$(_build_cluster_json d 1.33.0 dc hetzner "${yaml}")
+  assert_equal "$(printf '%s' "${cluster}" | jq -c .)" \
+    '{"cluster":{"name":"d","spec":{"version":"1.33.0","cloud":{"dc":"dc","hetzner":{"token":"hcloud-SENTINEL-1a2b"}}}}}'
+  cluster=$(_build_cluster_json d 1.33.0 dc aws "${yaml}")
+  assert_equal "$(printf '%s' "${cluster}" | jq -c .)" \
+    '{"cluster":{"name":"d","spec":{"version":"1.33.0","cloud":{"dc":"dc","aws":{"accessKeyID":"AKIASENTINEL1K2L","secretAccessKey":"aws-secret-SENTINEL/3m4n"}}}}}'
   run kkp::api POST /api/v2/projects/p/clusters "{\"cloud\": ${hetzner}}"
   assert_success
   run kkp::api POST /api/v2/projects/p/clusters "{\"cloud\": ${aws}}"
@@ -552,6 +560,156 @@ YAML
   [ "$(req_count "headers=Content-Type: application/json; Accept: application/json; Authorization: Bearer ${KKP_TOKEN} |")" = 2 ]
   [ "$(req_count "\"token\": \"${HCLOUD_TOKEN}\"")" = 1 ]
   [ "$(req_count "\"secretAccessKey\": \"${AWS_SECRET_ACCESS_KEY}\"")" = 1 ]
+}
+
+# ── a trace of the KKP token and the cloud credentials ──
+#
+# assert_no_trace_leak (tests/test_helper.bash) runs a command under a
+# caller's trace, and under a caller's functrace or errtrace with a trap
+# that turns tracing on again. Where a stand-in gets the credential, the
+# command of the probe writes "run" and "end" to REQ_LOG around its call,
+# and trace_run_counts counts the credential in each run: a run that sent
+# nothing would pass the absence check without measuring anything.
+
+# _kkp_traces_clean: no file of the trace runs holds a sentinel.
+_kkp_traces_clean() {
+  local v
+  for v in "${SENTINELS[@]}"; do
+    if ARGV_LOG="" grep -rqF -- "${v}" "${BATS_TEST_TMPDIR}"/trace.*; then
+      echo "a file of the trace runs holds ${v}" >&2
+      return 1
+    fi
+  done
+}
+
+# _kkp_cluster_yaml <provider>: a KKP cluster spec in d.example.
+_kkp_cluster_yaml() {
+  local yaml="${PATH_CLUSTERS}/d.example/cluster.lok8s.yaml"
+  printf 'kind: KKP\nmetadata:\n  name: d\nspec:\n  provider: %s\n  kubernetes:\n    version: 1.33.0\n  kkp:\n    apiUrl: https://kkp.example\n    projectId: p\n    datacenter: dc\n' "${1}" > "${yaml}"
+  printf '%s' "${yaml}"
+}
+
+# kkp::validate_credentials has no trace guard: each check that a
+# credential is set reads ${NAME:+set}, also the checks of the cloud
+# credentials in credentials::require (hetzner, aws).
+@test "trace: kkp::validate_credentials under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
+  local yaml
+  yaml="$(_kkp_cluster_yaml hetzner)"
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" kkp::validate_credentials "${yaml}"
+  _kkp_traces_clean
+  # Each run checked a set KKP token and a set hcloud token: an empty one
+  # fails its check.
+  KKP_TOKEN="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "KKP_TOKEN env var is required"
+  HCLOUD_TOKEN="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "required environment variable HCLOUD_TOKEN is not set"
+  yaml="$(_kkp_cluster_yaml aws)"
+  assert_no_trace_leak "aws-secret-SENTINEL" kkp::validate_credentials "${yaml}"
+  _kkp_traces_clean
+  AWS_ACCESS_KEY_ID="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "required environment variable AWS_ACCESS_KEY_ID is not set"
+  AWS_SECRET_ACCESS_KEY="" run kkp::validate_credentials "${yaml}"
+  assert_failure
+  assert_output --partial "required environment variable AWS_SECRET_ACCESS_KEY is not set"
+}
+
+@test "trace: kkp::api under a caller's trace or trap shows no KKP token" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
+  export KKP_API_URL="https://kkp.example"
+  # KKP refuses the path denied (403): the sixth run (trace_fail) is the
+  # failure path, after curl got the bearer.
+  curl_respond() {
+    ARGV_LOG="" curl_capture "$@"
+    printf '%s %s | headers=%s\n' "${CURL_METHOD:-GET}" "${CURL_URL}" "${CURL_HEADERS//$'\n'/; }" >> "${REQ_LOG}"
+    case "${CURL_URL}" in
+      */denied) printf '{"message":"denied"}\n403' ;;
+      *) printf '{"ok":true}\n200' ;;
+    esac
+  }
+  export -f curl_respond
+  _kkp_api_run() { echo run >> "${REQ_LOG}"; kkp::api GET /api/v2/projects/p/clusters/c1 > /dev/null; echo end >> "${REQ_LOG}"; }
+  local -a trace_fail=(kkp::api GET /api/v2/projects/p/clusters/denied)
+  assert_no_trace_leak "kkp-SENTINEL-9i0j" _kkp_api_run
+  _kkp_traces_clean
+  # curl got the bearer in its config in each run, the failure run too.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^GET https://kkp[.]example/api/v2/projects/p/clusters/(c1|denied) [|].*Authorization: Bearer kkp-SENTINEL-9i0j')" "1 1 1 1 1 1"
+}
+
+# The cloud spec and the payload are the answer of the functions: they go
+# to REQ_LOG.
+@test "trace: the KKP cloud spec and cluster payload under a caller's trace or trap show no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  local yaml
+  yaml="$(_kkp_cluster_yaml hetzner)"
+  _cloud_run() { echo run >> "${REQ_LOG}"; _build_cloud_spec "${1}" "" "" >> "${REQ_LOG}"; echo end >> "${REQ_LOG}"; }
+  _payload_run() { echo run >> "${REQ_LOG}"; _build_cluster_json d 1.33.0 dc hetzner "${1}" >> "${REQ_LOG}"; echo end >> "${REQ_LOG}"; }
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _cloud_run hetzner
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '"token": "hcloud-SENTINEL-1a2b"$')" "1 1 1 1 1 0"
+  : > "${REQ_LOG}"
+  assert_no_trace_leak "aws-secret-SENTINEL" _cloud_run aws
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '"(accessKeyID": "AKIASENTINEL1K2L",|secretAccessKey": "aws-secret-SENTINEL/3m4n")$')" "2 2 2 2 2 0"
+  : > "${REQ_LOG}"
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _payload_run "${yaml}"
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '"token": "hcloud-SENTINEL-1a2b"$')" "1 1 1 1 1 0"
+  _kkp_traces_clean
+}
+
+# A provision with a KKP stand-in that gives the create an id; the wait and
+# the worker pools are stand-ins. Each run starts with no saved cluster id,
+# so each run sends the create. The admin kubeconfig of the cluster holds a
+# sentinel too: the provision writes it to a file. The sixth run
+# (trace_fail) starts with the saved cluster id of the fifth run: KKP does
+# not know it, and KKP refuses the create of that run (403), after curl got
+# the payload.
+@test "trace: the KKP provision under a caller's trace or trap shows no credential" {
+  source "${_PROJECT_ROOT}/.lok8s/utils/credentials.sh"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/api"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  _kkp_cluster_yaml hetzner > /dev/null
+  :args() { domain="${2}"; }
+  kkp::wait_ready() { return 0; }
+  _create_worker_pools() { return 0; }
+  curl_respond() {
+    ARGV_LOG="" curl_capture "$@"
+    printf '%s %s | headers=%s | body=%s\n' "${CURL_METHOD:-GET}" "${CURL_URL}" \
+      "${CURL_HEADERS//$'\n'/; }" "${CURL_BODY//$'\n'/ }" >> "${REQ_LOG}"
+    case "${CURL_METHOD:-GET} ${CURL_URL}" in
+      "GET "*/api/v2/projects/p/clusters/c1) printf '{"message":"not found"}\n404' ;;
+      "POST "*/api/v2/projects/p/clusters)
+        if [[ -e "${PATH_CLUSTERS}/d.example/.kkp/cluster_id" ]]; then
+          printf '{"message":"denied"}\n403'
+        else
+          printf '{"id":"c1"}\n201'
+        fi ;;
+      *"/api/v2/projects/p/clusters/c1/kubeconfig")
+        printf 'apiVersion: v1\nusers:\n- name: admin\n  user:\n    token: %s\n200' "${KUBECONFIG_SENTINEL}" ;;
+      *) printf 'apiVersion: v1\n200' ;;
+    esac
+  }
+  export -f curl_respond
+  export KUBECONFIG_SENTINEL="kubeconfig-SENTINEL-5s6t"
+  SENTINELS+=("${KUBECONFIG_SENTINEL}")
+  _provision_run() {
+    echo run >> "${REQ_LOG}"
+    rm -rf -- "${PATH_CLUSTERS}/d.example/.kkp"
+    driver::provision d.example
+    echo end >> "${REQ_LOG}"
+  }
+  local -a trace_fail=(driver::provision d.example)
+  assert_no_trace_leak "hcloud-SENTINEL-1a2b" _provision_run
+  _kkp_traces_clean
+  # Each run sent one create with the token in the body and the bearer in
+  # the header, the failure run too.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^POST https://kkp[.]example/api/v2/projects/p/clusters [|] headers=.*Authorization: Bearer kkp-SENTINEL-9i0j[; ]* [|] body=.*"token": "hcloud-SENTINEL-1a2b"')" "1 1 1 1 1 1"
+  # Each of the five runs read the admin kubeconfig; the failure run did not.
+  assert_equal "$(trace_run_counts "${REQ_LOG}" '^GET https://kkp[.]example/api/v2/projects/p/clusters/c1/kubeconfig ')" "1 1 1 1 1 0"
+  grep -qF -- "${KUBECONFIG_SENTINEL}" "${PATH_BASE}/.kubeconfig/d.yaml"
+  [ "$(cat "${PATH_CLUSTERS}/d.example/.kkp/cluster_id")" = c1 ]
 }
 
 @test "CAPI: the credentials Secret gets its values from an env file on stdin" {
