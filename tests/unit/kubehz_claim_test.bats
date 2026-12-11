@@ -661,6 +661,21 @@ _forged_shown() {
   assert_output "ERROR"
 }
 
+# jq reads past a UTF-8 byte order mark at the start of its input, and the
+# Go decoder does not: such a reply is no JSON, so the problem readers take
+# no code, no message and no help from it. Go twin: parseJSON.
+@test "problem_code, problem_message and problem_help: a reply that starts with a byte order mark is no JSON" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local body='{"data":{"code":"AT_CAPACITY","message":"full","help":"try later"}}' bom=$'\xef\xbb\xbf'
+  assert_equal "$(printf '%s\n' "${body}" | kubehz::problem_code)" "AT_CAPACITY"
+  assert_equal "$(printf '%s\n' "${body}" | kubehz::problem_message)" "full"
+  assert_equal "$(printf '%s\n' "${body}" | kubehz::problem_help)" "try later"
+  assert_equal "$(printf '%s\n' "${bom}${body}" | kubehz::problem_code)" ""
+  assert_equal "$(printf '%s\n' "${bom}${body}" | kubehz::problem_message)" ""
+  assert_equal "$(printf '%s\n' "${bom}${body}" | kubehz::problem_help)" ""
+}
+
 @test "re-enroll: a refused rotation prints server strings on one line, scrubbed and clipped" {
   bats_require_minimum_version 1.5.0
   _stub_config

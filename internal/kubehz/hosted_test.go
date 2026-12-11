@@ -522,6 +522,7 @@ func TestProvisionHostedTakesAnIDOnlyInItsShape(t *testing.T) {
 		{"an id in a later JSON value only", `{"data":{"id":"x"}}{"data":{"id":"cl-1"}}`, ""},
 		{"no id", `{"data":{}}`, ""},
 		{"no JSON", `not json`, ""},
+		{"a byte order mark before the reply", "\ufeff" + `{"data":{"id":"cl-1"}}`, ""},
 		{"65 characters after the prefix", `{"data":{"id":"` + long65 + `"}}`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1288,8 +1289,9 @@ func TestProvisionHostedLostAnswerReadsTheListAgain(t *testing.T) {
 // The gateway check reads the code as the refusal line does: the code of
 // the first JSON value only, in the shape of a problem code. An api reply
 // with text after its JSON value, or with a data string, is a refusal. A
-// code of another shape, or a code in a later JSON value only, leaves the
-// create open, and lo reads the list again. The bats twin is "the gateway
+// code of another shape, a code in a later JSON value only, or a reply that
+// starts with a UTF-8 byte order mark, leaves the create open, and lo reads
+// the list again. The bats twin is "the gateway
 // check reads only the code of the first JSON value" in
 // tests/unit/kubehz_hosted_test.bats.
 func TestProvisionHostedGatewayReadsTheFirstValue(t *testing.T) {
@@ -1306,6 +1308,7 @@ func TestProvisionHostedGatewayReadsTheFirstValue(t *testing.T) {
 		{"a code of another shape", `{"ok":false,"data":{"code":"not a code"}}`, true},
 		{"a code in a later JSON value only", `{"ok":false}{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR"}}`, true},
 		{"a code with a line break", `{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR\n"}}`, true},
+		{"a byte order mark before the reply", "\ufeff" + `{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"lost"}}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1324,6 +1327,36 @@ func TestProvisionHostedGatewayReadsTheFirstValue(t *testing.T) {
 				t.Fatalf("want the open create and 2 list reads, got %d:\n%s", n, got)
 			case !tc.open && (got != refused || n != 1):
 				t.Fatalf("want the refusal and 1 list read, got %d:\n%s", n, got)
+			}
+		})
+	}
+}
+
+// The capacity check reads the code as the refusal line does: the code of
+// the first JSON value only, and a data string counts as no data. A reply
+// that starts with a UTF-8 byte order mark has no code: the 503 then leaves
+// the create open. The bats twin is "the capacity check reads only the code
+// of the first JSON value" in tests/unit/kubehz_hosted_test.bats.
+func TestProvisionHostedCapacityReadsTheFirstValue(t *testing.T) {
+	t.Parallel()
+	const capacity = "[error] kubehz: the platform is at capacity for "
+	for _, tc := range []struct{ name, body, want string }{
+		{"a later JSON value with another code", `{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity","detail":{"replicas":3}}}{"ok":false,"data":{"code":"OTHER","detail":{"replicas":1}}}`,
+			capacity + "a control plane with 3 apiserver replicas right now.\n"},
+		{"a data string", `{"ok":false,"data":"oops","code":"AT_CAPACITY"}`, capacity + "this shape right now.\n"},
+		{"the code in a later JSON value only", `{"ok":false,"data":{"code":"OTHER","message":"no"}}{"ok":false,"data":{"code":"AT_CAPACITY"}}`,
+			"[error] Failed to create hosted cluster via kubehz API (HTTP 503 OTHER): no\n"},
+		{"a byte order mark before the reply", "\ufeff" + `{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity"}}`,
+			"[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 503). Possibly, kubehz made the cluster.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			spec := hostedSpec(h, "test.kubehz.dev")
+			h.handle("POST /api/clusters", 503, tc.body)
+			mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+			if got := h.output(); !strings.HasPrefix(got, tc.want) {
+				t.Fatalf("want a start of %q, got:\n%s", tc.want, got)
 			}
 		})
 	}

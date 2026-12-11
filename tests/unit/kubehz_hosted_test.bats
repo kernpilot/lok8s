@@ -1012,8 +1012,9 @@ $(_hosted_unknown_tail)"
 # The gateway check reads the code as the refusal line does: the code of
 # the first JSON value only, in the shape of a problem code
 # (kubehz::problem_code). An api reply with text after its JSON value, or
-# with a data string, is a refusal. A code of another shape, or a code in
-# a later JSON value only, leaves the create open. Go twin:
+# with a data string, is a refusal. A code of another shape, a code in a
+# later JSON value only, or a reply that starts with a UTF-8 byte order
+# mark, leaves the create open. Go twin:
 # TestProvisionHostedGatewayReadsTheFirstValue.
 @test "provision_hosted: the gateway check reads only the code of the first JSON value, in the shape of a problem code" {
   _hosted_list_setup
@@ -1030,7 +1031,8 @@ $(_hosted_unknown_tail)"
   done
   for body in '{"ok":false,"data":{"code":"not a code"}}' \
     '{"ok":false}{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR"}}' \
-    '{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR\n"}}'; do
+    '{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR\n"}}' \
+    $'\xef\xbb\xbf{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"lost"}}'; do
     : > "${CALLS}"
     export CREATE_STATUS=502 CREATE_BODY="${body}"
     run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
@@ -1042,11 +1044,47 @@ $(_hosted_unknown_tail)"
   done
 }
 
+# The capacity check reads the code as the refusal line does: the code of
+# the first JSON value only (kubehz::problem_code), and a .data that is not
+# an object counts as no .data. The envelope shows the detail of that value
+# only. A reply that starts with a UTF-8 byte order mark has no code: the
+# 503 then leaves the create open. Go twin:
+# TestProvisionHostedCapacityReadsTheFirstValue.
+@test "provision_hosted: the capacity check reads only the code of the first JSON value" {
+  _hosted_list_setup
+  export LIST2_STATUS=200 LIST2_BODY='{"ok":true,"data":[]}' CREATE_STATUS=503
+  local body
+  for body in '{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity","detail":{"tier":"dev"}}}{"ok":false,"data":{"code":"OTHER","detail":{"tier":"later"}}}|dev' \
+    '{"ok":false,"data":"oops","code":"AT_CAPACITY"}|this plan'; do
+    : > "${CALLS}"
+    export CREATE_BODY="${body%|*}"
+    run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+    assert_failure
+    assert_line "[error] kubehz: the platform is at capacity for the '${body##*|}' plan right now."
+    assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+  done
+  : > "${CALLS}"
+  export CREATE_BODY='{"ok":false,"data":{"code":"OTHER","message":"no"}}{"ok":false,"data":{"code":"AT_CAPACITY"}}'
+  run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_failure
+  assert_output "[error] Failed to create hosted cluster via kubehz API (HTTP 503 OTHER): no"
+  assert_equal "$(grep -c '^list ' "${CALLS}")" 1
+  : > "${CALLS}"
+  export CREATE_BODY=$'\xef\xbb\xbf{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity"}}'
+  run kubehz::provision_hosted test.kubehz.dev "${SPEC}"
+  assert_failure
+  assert_output "[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 503). Possibly, kubehz made the cluster.
+  The cluster list shows no cluster for test.kubehz.dev now.
+$(_hosted_unknown_tail)"
+  assert_equal "$(grep -c '^list ' "${CALLS}")" 2
+}
+
 # The id of a created cluster goes into the request paths and into the
 # lines of lo. lo takes only a string of the first JSON value in the shape
 # of a cluster id of the api (^cl-[A-Za-z0-9-]{1,64}$), as the list read
-# does. Any other reply stops it after the create, with one line that
-# holds no part of the reply, and with no other request. Go twin:
+# does. A reply that starts with a UTF-8 byte order mark is no JSON. Any
+# other reply stops it after the create, with one line that holds no part
+# of the reply, and with no other request. Go twin:
 # TestProvisionHostedTakesAnIDOnlyInItsShape.
 @test "provision_hosted: the id of a created cluster counts only in the shape of a cluster id, and only from the first JSON value" {
   bats_require_minimum_version 1.5.0
@@ -1073,7 +1111,7 @@ get kubeconfig"
     '{"data":{"id":"cl-1\nx"}}' '{"data":{"id":"cl-1\n"}}' '{"data":{"id":"cl-1\""}}' \
     '{"data":{"id":""},"id":"cl-1"}' '{"data":{"id":7}}' '{"data":{"id":"cl-\u00e9"}}' \
     '{"data":{"id":"x"}}{"data":{"id":"cl-1"}}' '{"data":{}}' 'not json' \
-    '{"data":{"id":"cl-\u0661\u0662"}}' \
+    '{"data":{"id":"cl-\u0661\u0662"}}' $'\xef\xbb\xbf{"data":{"id":"cl-1"}}' \
     "{\"data\":{\"id\":\"${long65}\"}}"; do
     : > "${CALLS}"
     export CREATE_BODY="${body}"

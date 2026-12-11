@@ -126,16 +126,18 @@ kubehz::_hosted_status_read() {
 # hosted control-plane pool for the requested plan is full). The api error body
 # carries a structured `data.detail` { tier, used, limit, retryAfter } — surface
 # it plainly so the operator knows WHY and WHAT to do, not a bare "request failed".
+# Each field comes from the first JSON value of the body, as the check of
+# the code (kubehz::problem_code).
 # The api origin for the "live availability" pointer comes from the module-global
 # LOK8S_KUBEHZ_API_URL (set by kubehz::read_config), NOT the caller's locals.
 # Usage: kubehz::render_capacity_rejection <error_body_json>
 kubehz::render_capacity_rejection() {
   local body="${1}"
   local tier used limit retry
-  tier=$(echo "${body}" | jq -r '.data.detail.tier // .detail.tier // "this plan"' 2>/dev/null) || tier="this plan"
-  used=$(echo "${body}" | jq -r '.data.detail.used // .detail.used // empty' 2>/dev/null) || used=""
-  limit=$(echo "${body}" | jq -r '.data.detail.limit // .detail.limit // empty' 2>/dev/null) || limit=""
-  retry=$(echo "${body}" | jq -r '.data.detail.retryAfter // .detail.retryAfter // empty' 2>/dev/null) || retry=""
+  tier=$(echo "${body}" | jq -r -n 'input | .data?.detail?.tier? // .detail?.tier? // "this plan"' 2>/dev/null) || tier="this plan"
+  used=$(echo "${body}" | jq -r -n 'input | .data?.detail?.used? // .detail?.used? // empty' 2>/dev/null) || used=""
+  limit=$(echo "${body}" | jq -r -n 'input | .data?.detail?.limit? // .detail?.limit? // empty' 2>/dev/null) || limit=""
+  retry=$(echo "${body}" | jq -r -n 'input | .data?.detail?.retryAfter? // .detail?.retryAfter? // empty' 2>/dev/null) || retry=""
 
   local usage=""
   [[ -n "${used}" && -n "${limit}" ]] && usage=" (currently ${used}/${limit})"
@@ -289,10 +291,14 @@ kubehz::provision_hosted() {
   response="${raw%$'\n'*}"
 
   # Capacity rejection (the "max mechanism"): a structured 503 AT_CAPACITY.
-  if [[ "${http_code}" == "503" ]] \
-    && echo "${response}" | jq -e '(.data.code // .code) == "AT_CAPACITY"' >/dev/null 2>&1; then
-    kubehz::render_capacity_rejection "${response}"
-    return 1
+  # lo reads the code as the refusal line does: the code of the first JSON
+  # value (kubehz::problem_code). Go twin: apiCode.
+  if [[ "${http_code}" == "503" ]]; then
+    code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
+    if [[ "${code}" == "AT_CAPACITY" ]]; then
+      kubehz::render_capacity_rejection "${response}"
+      return 1
+    fi
   fi
 
   # A gateway in front of the api answers 502 or 504 when the api does not
@@ -334,8 +340,12 @@ kubehz::provision_hosted() {
   # (kubehz::_hosted_listed). jq -c prints it as a JSON string: a line
   # break, a quote or a backslash keeps its escape and fails the shape
   # check (a command substitution drops a trailing line break of jq -r).
-  # Go twin: kindCluster.id.
-  cluster_id=$(jq -c -n 'input | (.data?.id? // .id?) | strings' <<<"${response}" 2>/dev/null) || cluster_id=""
+  # A reply that starts with a UTF-8 byte order mark is no JSON: jq reads
+  # past the mark, the Go decoder does not. Go twin: kindCluster.id.
+  cluster_id=""
+  if [[ "${response}" != $'\xef\xbb\xbf'* ]]; then
+    cluster_id=$(jq -c -n 'input | (.data?.id? // .id?) | strings' <<<"${response}" 2>/dev/null) || cluster_id=""
+  fi
   cluster_id="${cluster_id#\"}"
   cluster_id="${cluster_id%\"}"
   if ! kubehz::_hosted_id_ok "${cluster_id}"; then
