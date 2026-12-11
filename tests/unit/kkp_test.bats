@@ -594,6 +594,56 @@ _setup_status_state() {
   assert_output --partial '"bringyourown"'
 }
 
+# ── the cluster payload fails closed ──────────────────────
+#
+# A failure of the cloud spec or of jq stops the payload, and the provision
+# stops before the create. The Go twin: buildClusterJSON returns the error
+# (TestBuildCloudSpecUnsupported).
+
+@test "_build_cluster_json: a cloud spec that fails stops the payload before jq builds it" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  jq() {
+    [[ "$*" != *'input as $cloud'* ]] || echo payload >> "${BATS_TEST_TMPDIR}/jq.log"
+    command jq "$@"
+  }
+  run _build_cluster_json d 1.33.0 dc gcp "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml"
+  assert_failure
+  assert_output --partial "Unsupported KKP provider: gcp"
+  refute_output --partial '"cluster"'
+  [ ! -e "${BATS_TEST_TMPDIR}/jq.log" ]
+}
+
+@test "_build_cluster_json: a jq that fails on the payload gives a failure and no payload" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  export HCLOUD_TOKEN="test-hcloud-token"
+  jq() {
+    if [[ "$*" == *'input as $cloud'* ]]; then
+      echo "jq: the payload stand-in fails" >&2
+      return 5
+    fi
+    command jq "$@"
+  }
+  run _build_cluster_json d 1.33.0 dc hetzner "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml"
+  assert_failure
+  assert_output "jq: the payload stand-in fails"
+}
+
+@test "driver::provision stops before the create when the cluster payload fails" {
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  export PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters"
+  mkdir -p "${PATH_CLUSTERS}/d.example"
+  cp "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml" "${PATH_CLUSTERS}/d.example/cluster.lok8s.yaml"
+  export HCLOUD_TOKEN="test-hcloud-token"
+  _build_cluster_json() { return 1; }
+  kkp::wait_ready() { return 1; }
+  _create_worker_pools() { return 1; }
+  curl() { printf '%s\n' "$*" >> "${BATS_TEST_TMPDIR}/curl.log"; printf '{"id":"c1"}\n201'; }
+  run driver::provision d.example
+  assert_failure
+  [ ! -e "${BATS_TEST_TMPDIR}/curl.log" ]
+  [ ! -e "${PATH_CLUSTERS}/d.example/.kkp/cluster_id" ]
+}
+
 @test "kkp::validate_credentials succeeds for byo without HCLOUD_TOKEN" {
   cat > "${BATS_TEST_TMPDIR}/kkp-byo.lok8s.yaml" <<'YAML'
 apiVersion: cluster.lok8s.dev/v1beta1

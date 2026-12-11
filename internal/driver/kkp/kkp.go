@@ -146,11 +146,10 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 	if clusterID == "" {
 		clusterJSON, err := buildClusterJSON(clusterName, k8sVersion, datacenter, provider, spec, stderr)
 		if err != nil {
-			// DELIBERATE DEVIATION, fail-loud: the bash `cluster_json=$(…)`
-			// was unguarded under a disabled errexit, so an unsupported
-			// provider printed its error and then POSTed a mangled payload
-			// the server rejected. Here the same error message aborts before
-			// the wire.
+			// The error message of the cloud spec stops the provision
+			// before the wire. The bash twin does the same:
+			// _build_cluster_json returns the failure of the cloud spec or
+			// of jq, and driver::provision stops.
 			return err
 		}
 		clusterID, err = d.createCluster(ctx, projectID, clusterJSON)
