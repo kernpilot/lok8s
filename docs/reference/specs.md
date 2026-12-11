@@ -59,8 +59,10 @@ shapes in different ways, so lo refuses them and never reads them as `Lo`:
   the tag `!!merge`
 - an alias as a key at the top of the file (`*name : value`), whatever it
   names
+- an alias as the value in a file that has a key twice in one mapping (for
+  example `a: 1` and `a: 2` in one map)
 
-An alias as the value counts with the value that it names.
+Otherwise, an alias as the value counts with the value that it names.
 
 ### Common fields (all cluster kinds)
 
@@ -408,6 +410,13 @@ in both implementations:
   map or a list; a value with a control character (a NUL byte, a tab, an
   escape sequence, U+0085, U+2028, a bidi override). A problem shows each
   control character as `?` and at most 80 characters of the value.
+- In a file with a key twice in one mapping (for example `a: 1` and `a: 2`
+  in one map), the last key of that name counts, as in yq. The check of the
+  merge keys anywhere in the file then skips the value of an earlier key of
+  that name. Two more shapes are refused in such a file, because the two
+  implementations can read them in different ways: a merge key and another
+  key with the same name in one mapping (for example `<<` twice), and an
+  alias on the path to the value or after a merge key.
 - Each yq call of the bash implementation has a time limit of 10 s and a
   memory limit of 256 MiB (`ulimit -d`) where the operating system enforces
   it. The time limit uses a background `sleep`, not GNU `timeout`, so it

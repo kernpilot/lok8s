@@ -217,7 +217,7 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 	for _, tc := range []struct {
 		name, src string
 		parses    bool
-		merge     string // the place of the merge key or the alias key in the line, "" = no name
+		merge     string // the place of the merge key or the alias key in the line, "" = no name, "hidden" = the line of an alias in a spec with a key twice
 	}{
 		{"no metadata", "kind: Lo\n" + tail, true, ""},
 		{"a null name", "kind: Lo\nmetadata:\n  name: ~\n" + tail, true, ""},
@@ -236,6 +236,16 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 		{"an alias as the key of the name", "k: &k name\nkind: Lo\nmetadata: {*k : e2e-test}\n" + tail, true, "in metadata"},
 		{"an alias key with the name name", "x: &name other\nkind: Lo\nmetadata: {*name : e2e-test}\n" + tail, true, "in metadata"},
 		{"an alias key with the name metadata", "x: &metadata {name: other}\nkind: Lo\n*metadata : {name: e2e-test}\n" + tail, true, "at the top of the file"},
+		// An alias on the path of the name in a spec with a key name twice:
+		// the bash twin finds the anchor with yq's `...`, which skips the
+		// earlier entry of o.m, and read the name one where yaml.v3 reads
+		// e2e-test. A merge key at the top comes first. The alias line comes
+		// before a merge key in metadata, which the bash twin finds through
+		// the alias.
+		{"an alias as metadata in a spec with a key twice", "a: &m {name: one}\no: {m: &m {name: e2e-test}, m: 1}\nkind: Lo\nmetadata: *m\n" + tail, true, "hidden"},
+		{"an alias as the name in a spec with a key twice", "a: &n one\no: {m: &n e2e-test, m: 1}\nkind: Lo\nmetadata:\n  name: *n\n" + tail, true, "hidden"},
+		{"an alias as metadata to a merge key in a spec with a key twice", "a: &m {<<: {name: one}}\no: {m: &m {name: e2e-test}, m: 1}\nkind: Lo\nmetadata: *m\n" + tail, true, "hidden"},
+		{"a merge key in the top mapping and an alias as metadata in a spec with a key twice", "b: &b {x: 1}\n<<: *b\no: {k: 1, k: 2}\nkind: Lo\nmetadata: *b\n" + tail, true, "at the top of the file"},
 		{"a list as the document", "- kind: Lo\n", true, ""},
 		{"a spec that does not parse", "kind: Lo\nmetadata: [\n", false, ""},
 	} {
@@ -261,7 +271,9 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 				t.Errorf("the driver lookup ran %d times", lookups)
 			}
 			want := "[error] bootstrap: cluster spec has no metadata.name (" + spec + ")\n"
-			if tc.merge != "" {
+			if tc.merge == "hidden" {
+				want = "[error] bootstrap: cluster spec has an alias on the path to metadata.name in a file that has a key twice in one mapping, so lo does not read metadata.name (" + spec + "). Write metadata.name without an alias, or write each key once.\n"
+			} else if tc.merge != "" {
 				want = "[error] bootstrap: cluster spec has a merge key (<<) or an alias key " + tc.merge + ", so lo does not read metadata.name (" + spec + "). Remove the merge key or the alias key.\n"
 			}
 			if !tc.parses {
@@ -281,7 +293,12 @@ func TestDispatchRefusesASpecWithNoName(t *testing.T) {
 // with the same text the last one counts. Each answer here is the output of
 // the pinned yq for the same file. Bash twin (the alias as the name):
 // "bootstrap::dispatch reads an alias as the name as the node that it
-// names".
+// names". An alias on the path in a spec with a key name twice gives no
+// name (nameAliasHidden), and a key twice or an alias off the path reads
+// the name. Bash twins: "bootstrap::dispatch refuses an alias on the path
+// of the name in a spec with a key name twice" and "bootstrap::dispatch
+// reads the name in a spec with a key name twice and no alias on the
+// path".
 func TestSpecMetadataName(t *testing.T) {
 	for _, tc := range []struct{ name, src, want string }{
 		{"a name", "kind: Lo\nmetadata:\n  name: e2e-test\n", "e2e-test"},
@@ -306,6 +323,10 @@ func TestSpecMetadataName(t *testing.T) {
 		{"a list as metadata", "kind: Lo\nmetadata: [x]\n", ""},
 		{"a list as the document", "- kind: Lo\n", ""},
 		{"no document", "# only a comment\n", ""},
+		{"an alias as metadata in a spec with a key twice", "a: &m {name: one}\no: {m: &m {name: e2e-test}, m: 1}\nkind: Lo\nmetadata: *m\n", ""},
+		{"an alias as the name in a spec with a key twice", "a: &n one\no: {m: &n e2e-test, m: 1}\nkind: Lo\nmetadata:\n  name: *n\n", ""},
+		{"a key twice and no alias", "o: {k: 1, k: 2}\nkind: Lo\nmetadata:\n  name: e2e-test\n", "e2e-test"},
+		{"a key twice and an alias below metadata", "l: &l {a: b}\no: {k: 1, k: 2}\nkind: Lo\nmetadata:\n  name: e2e-test\n  labels: *l\n", "e2e-test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			docs, err := yqsem.ParseDocs([]byte(tc.src))

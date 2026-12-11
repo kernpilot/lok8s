@@ -178,6 +178,15 @@ func TestSpecDriverKindShapes(t *testing.T) {
 		{"an alias to a name", "base: &d KubeOne\nkind: *d\n", "kubeone"},
 		{"an alias to the last anchor", "a: &d Lo\nkind: *d\nb: &d KubeOne\n", "lo"},
 		{"an alias to a null", "base: &d ~\nkind: *d\n", ""},
+		// An alias as the kind in a file with a key name twice in one
+		// mapping. The bash twin finds the anchor with yq's `...`, which
+		// skips an earlier entry of a repeated name: in the first row it
+		// read Lo, and yaml.v3 reads KubeOne (the anchor in the earlier
+		// entry of o.m). Pin row: a key twice and no alias. Bash twin:
+		// "reads an alias as the kind as the node that it names".
+		{"an alias as the kind with its anchor in an earlier entry", "a: &k Lo\no: {m: &k KubeOne, m: 1}\nkind: *k\n", malformed},
+		{"an alias as the kind and a key twice after it", "a: &k Lo\nkind: *k\nx: {k: 1, k: 2}\n", malformed},
+		{"a key twice and a kind with no alias", "x: {k: 1, k: 2}\nkind: Lo\n", "lo"},
 		// A null or empty kind is no kind. Pin rows.
 		{"an empty kind", "kind:\nmetadata: {name: x}\n", ""},
 		{"a ~", "kind: ~\n", ""},

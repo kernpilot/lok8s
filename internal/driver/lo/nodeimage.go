@@ -8,6 +8,7 @@ package lo
 // the version, so it reads the raw value and only maps "null" to "".
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -42,6 +43,14 @@ const versionUnreadable = "spec.kubernetes.version cannot be read: "
 var (
 	controlRe = regexp.MustCompile(`[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]`)
 	longRe    = regexp.MustCompile(`^(.{80}).+$`)
+)
+
+// mergeKeySharedText and aliasRepeatedText are the problems of a spec file
+// with a key name twice in one mapping that the bash twin cannot read as yq
+// does (KubernetesVersion). Bash twin: spec::_kver_read.
+const (
+	mergeKeySharedText = "a mapping in the spec file has a merge key (<<) and another key with the same name. Write each key once."
+	aliasRepeatedText  = "the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias."
 )
 
 // maxMergeReads is the most mapping reads that the merge keys of one
@@ -88,6 +97,16 @@ func displayValue(v string) string {
 // map, a version that is a map or a list, a value with a control character
 // (bash would drop a NUL byte). The error text has no
 // prefix and no indent: the caller prints it.
+//
+// In a file with a key name twice in one mapping, the bash twin finds the
+// merge keys and the anchors with yq's `...`, which visits only the last
+// entry of a name (yqsem.Descent). So "anywhere in the file" means the
+// mappings that `...` visits (yqsem.CheckDescentMerges), and these shapes
+// are an error too, because a yq path read uses an earlier entry that the
+// bash twin cannot see: a merge key and another key with the same name in
+// one mapping, and an alias as the value of a merge key, as an item of
+// such a list, or on the path to the value (yqsem.DescentMergeProblem and
+// the hops below).
 func KubernetesVersion(specFile string) (string, error) {
 	if problem, ok := domain.SpecLayout(specFile); !ok {
 		return "", unreadable("the spec file %s", problem)
@@ -100,9 +119,16 @@ func KubernetesVersion(specFile string) (string, error) {
 	if len(docs) > 0 {
 		n = docs[0]
 	}
-	if yqsem.CheckMerges(n) != nil {
+	switch problem := yqsem.DescentMergeProblem(n); {
+	case errors.Is(problem, yqsem.ErrMergeKeyShared):
+		return "", unreadable(mergeKeySharedText)
+	case problem != nil:
+		return "", unreadable(aliasRepeatedText)
+	}
+	if yqsem.CheckDescentMerges(n) != nil {
 		return "", unreadable("a merge key (<<) in the spec file does not refer to a map or a list of maps. Correct the merge key.")
 	}
+	repeated := yqsem.HasRepeatedKey(n)
 
 	// Each hop: the name of the node in a problem, and the key read from it.
 	// Before a mapping is read, its merge keys are counted
@@ -125,9 +151,14 @@ func KubernetesVersion(specFile string) (string, error) {
 		if reads > maxMergeReads {
 			return "", unreadable("the merge keys (<<) on the path to the value need more than %d map reads. Merge fewer maps.", maxMergeReads)
 		}
-		if n, _, err = yqsem.MapGetMerged(n, hop.key); err != nil {
+		v, _, err := yqsem.MapGetMergedNode(n, hop.key)
+		if err != nil {
 			return "", unreadable("the merge keys (<<) on the path to the value form a cycle. Remove the cycle.")
 		}
+		if repeated && v != nil && v.Kind == yaml.AliasNode {
+			return "", unreadable(aliasRepeatedText)
+		}
+		n = yqsem.Deref(v)
 	}
 	if yqsem.IsNull(n) {
 		return "", nil

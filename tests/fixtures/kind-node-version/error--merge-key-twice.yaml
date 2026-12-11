@@ -1,0 +1,7 @@
+kind: Lo
+metadata:
+  name: kver
+spec:
+  runtime: kind
+  <<: {x: 1}
+  <<: {kubernetes: {version: v1.31.4}}

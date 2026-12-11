@@ -55,6 +55,25 @@ func TestSchemaMissingFields(t *testing.T) {
 	}
 }
 
+// An own spec.kind: null next to a merge key in spec gives the warning (the
+// file has no kind, so there is no fallback): the schema reads no merge key,
+// and the bash twin reads with the merge rule of the YAML spec
+// (--yaml-fix-merge-anchor-to-spec). Bash twin: "lint::schema reads an own
+// spec.kind next to a merge key, and yq prints no warning".
+func TestSchemaOwnSpecKindNextToAMergeKey(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	dir := filepath.Join(base, "clusters", "mergekind.dev")
+	spec := filepath.Join(dir, "cluster.lok8s.yaml")
+	testutil.WriteFile(t, spec, "apiVersion: lok8s.dev/v1\nmetadata:\n  name: mergekind\nspec:\n  kind: null\n  <<: {kind: kind}\n")
+	if got := l.schema(dir, spec); got != 1 {
+		t.Fatalf("schema errors = %d, want 1 (no kind)", got)
+	}
+	if want := "  Missing spec.kind (cluster runtime type)"; !strings.Contains(errOut.String(), want) {
+		t.Errorf("stderr missing %q; got:\n%s", want, errOut.String())
+	}
+}
+
 func TestApexSubdomainViolation(t *testing.T) {
 	t.Parallel()
 	l, base, _, errOut := newLinter(t)

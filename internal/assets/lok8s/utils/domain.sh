@@ -90,8 +90,11 @@ DOMAIN_YQ_IS_MERGE='select((kind == "alias") or ((tostring) == "<<") or (tag == 
 # of a scalar, the name of an alias, "" for a mapping or a list. yq visits
 # only the last entry of such a name in `...` and in a path read, so
 # DOMAIN_YQ_DEREF cannot find an anchor in an earlier entry: it finds
-# another node or none. The cluster_name scan (provision::_cluster_name_users)
-# stops on an alias on its path when this is true. If any mapping has a key
+# another node or none. Each read that uses DOMAIN_YQ_DEREF stops on an
+# alias on its path when this is true: the cluster_name scan
+# (provision::_cluster_name_users), the kind (domain::spec_driver) and the
+# metadata.name of lo bootstrap (bootstrap::dispatch). The version reader
+# (spec::_kver_read) has rules of its own. If any mapping has a key
 # name twice, then a mapping that `...` visits has one too (the outermost
 # one), so the rule finds each such file. It has no if, so yq v4.53 reads it
 # as v4.54 does.
@@ -153,7 +156,10 @@ DOMAIN_YQ_KIND_KEY='((kind == "scalar") and (tag != "!!null") and (. == "kind"))
 #           - a kind with another tag than !!str or !!null: a bool, a
 #             number, a custom tag, or the tag ! (yaml.v3 reads `! lo` as a
 #             string, yq keeps the tag !).
-#         An alias as the kind counts with the node that it names. A spec
+#         An alias as the kind counts with the node that it names. In a
+#         file with a key name twice in one mapping (DOMAIN_YQ_REPEATED), an
+#         alias as the kind is rc 2: DOMAIN_YQ_DEREF cannot find an anchor in
+#         an earlier entry of a repeated name. A spec
 #         file with more than one YAML document (domain::spec_layout) is rc 2
 #         too: it reads as two different specs in the two implementations
 #         (Go: ErrSpecLayout).
@@ -188,7 +194,8 @@ domain::spec_driver() {
   # For a mapping, the read prints three counts, one line each:
   #   1. the number of merge keys in the top mapping;
   #   2. the number of alias keys whose name, or the key that they name, is
-  #      kind;
+  #      kind, plus each kind that is an alias in a file with a key name
+  #      twice in one mapping (DOMAIN_YQ_REPEATED);
   #   3. the number of kind keys.
   # Only when the counts are 0, 0 and 1, three lines for the value of the
   # kind key follow (an alias counts with the node that it names): its node
@@ -217,7 +224,7 @@ domain::spec_driver() {
   end="lo-end-of-read-${nonce}"
   prog="(select(kind == \"map\") | . as \$doc"
   prog+=" | ([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) as \$merges"
-  prog+=" | ([(keys[] | select(kind == \"alias\") | select(alias == \"kind\")), (keys[] | select(kind == \"alias\") | (${DOMAIN_YQ_DEREF}) | select(${DOMAIN_YQ_KIND_KEY}))] | length) as \$aliases"
+  prog+=" | ([(keys[] | select(kind == \"alias\") | select(alias == \"kind\")), (keys[] | select(kind == \"alias\") | (${DOMAIN_YQ_DEREF}) | select(${DOMAIN_YQ_KIND_KEY})), (to_entries[] | select(.key | ${DOMAIN_YQ_KIND_KEY}) | .value | select(kind == \"alias\") | select(${DOMAIN_YQ_REPEATED}))] | length) as \$aliases"
   prog+=" | ([keys[] | select(${DOMAIN_YQ_KIND_KEY})] | length) as \$kinds"
   prog+=" | (\$merges, \$aliases, \$kinds, (select((\$merges == 0) and (\$aliases == 0) and (\$kinds == 1))"
   prog+=" | to_entries[] | select(.key | ${DOMAIN_YQ_KIND_KEY}) | .value | (if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end)"

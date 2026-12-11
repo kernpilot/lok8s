@@ -70,7 +70,15 @@ func (d *Dispatcher) Dispatch(ctx context.Context, domainName string) error {
 	clusterName := specMetadataName(doc)
 	if clusterName == "" || clusterName == "null" {
 		// A merge key or an alias key on the path of the name gives no name
-		// too: the line names that key, because the spec can hold a name.
+		// too: the line names that key, because the spec can hold a name. So
+		// does an alias on that path in a spec with a key name twice
+		// (nameAliasHidden). Its line comes before the line of a merge key
+		// in metadata, which the bash twin finds through the alias.
+		// nameAliasHidden needs a top mapping with no merge key, so the line
+		// of the top mapping comes first.
+		if nameAliasHidden(doc) {
+			return e.errorf("bootstrap: cluster spec has an alias on the path to metadata.name in a file that has a key twice in one mapping, so lo does not read metadata.name (%s). Write metadata.name without an alias, or write each key once.", clusterYAML)
+		}
 		if at := nameMergeKey(doc); at != "" {
 			return e.errorf("bootstrap: cluster spec has a merge key (<<) or an alias key %s, so lo does not read metadata.name (%s). Remove the merge key or the alias key.", at, clusterYAML)
 		}
@@ -156,8 +164,12 @@ func (d *Dispatcher) driverFactory(kind string) (driver.Factory, bool) {
 // merge key, yaml.v3 does not, and an alias key counts whatever it names).
 // The keys match as in yq (yqsem.MapGet). It gives "" in all other cases, and
 // Dispatch refuses "" and the name null. An alias as metadata or as the
-// name counts with the node that it names.
+// name counts with the node that it names, except in a spec with a key name
+// twice in one mapping (nameAliasHidden): then it gives "".
 func specMetadataName(doc *yaml.Node) string {
+	if nameAliasHidden(doc) {
+		return ""
+	}
 	meta := yqsem.MapGet(mapWithoutMerge(yqsem.Deref(doc)), "metadata")
 	n := yqsem.MapGet(mapWithoutMerge(meta), "name")
 	if n == nil || n.Kind != yaml.ScalarNode || n.ShortTag() == "!!null" {
@@ -184,6 +196,26 @@ func nameMergeKey(doc *yaml.Node) string {
 		return "in metadata"
 	}
 	return ""
+}
+
+// nameAliasHidden reports an alias as metadata, or as the name in a mapping
+// metadata with no merge key, under a top mapping with no merge key, in a
+// spec document with a key name twice in one mapping
+// (yqsem.HasRepeatedKey). It reads the raw values (yqsem.MapValue), so an
+// alias stays an alias. The bash twin (name_hidden of
+// bootstrap::dispatch) finds the node that an alias names with yq's `...`
+// (DOMAIN_YQ_DEREF), which skips an earlier entry of a repeated name, so it
+// can read another name than yaml.v3. Both refuse such a spec.
+func nameAliasHidden(doc *yaml.Node) bool {
+	meta := yqsem.MapValue(mapWithoutMerge(yqsem.Deref(doc)), "metadata")
+	if meta == nil {
+		return false
+	}
+	alias := meta.Kind == yaml.AliasNode
+	if name := yqsem.MapValue(mapWithoutMerge(meta), "name"); name != nil && name.Kind == yaml.AliasNode {
+		alias = true
+	}
+	return alias && yqsem.HasRepeatedKey(doc)
 }
 
 // mapWithoutMerge gives n when it is a mapping with no merge key and no

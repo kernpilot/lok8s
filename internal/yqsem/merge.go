@@ -112,6 +112,14 @@ func mergeSources(v *yaml.Node) []*yaml.Node {
 // a mapping is done once and then reused, so a mapping that many merge keys
 // share (a doubling chain) costs one read, not one per path to it.
 func MapGetMerged(n *yaml.Node, key string) (v *yaml.Node, found bool, err error) {
+	v, found, err = MapGetMergedNode(n, key)
+	return Deref(v), found, err
+}
+
+// MapGetMergedNode is MapGetMerged without the last alias step: it gives
+// the value node as a yq path read gives it, so an alias as the value stays
+// an alias.
+func MapGetMergedNode(n *yaml.Node, key string) (v *yaml.Node, found bool, err error) {
 	n = Deref(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil, false, nil
@@ -152,7 +160,7 @@ func mapGetMerged(n *yaml.Node, key string, path map[*yaml.Node]bool, done map[*
 	}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if keyIs(n.Content[i], key) {
-			v, found = Deref(n.Content[i+1]), true
+			v, found = n.Content[i+1], true
 		}
 	}
 	done[n] = mergedRead{v, found}
@@ -207,31 +215,14 @@ func mergeReads(n *yaml.Node, limit int, path map[*yaml.Node]bool, done map[*yam
 // It walks each node once and expands nothing. Cycles are MapGetMerged's
 // part: a cycle that a read does not pass through costs nothing.
 func CheckMerges(n *yaml.Node) error {
-	isMap := func(v *yaml.Node) bool {
-		v = Deref(v)
-		return v != nil && v.Kind == yaml.MappingNode
-	}
 	var walk func(n *yaml.Node) error
 	walk = func(n *yaml.Node) error {
 		if n == nil || n.Kind == yaml.AliasNode {
 			return nil
 		}
 		if n.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				if !isMergeKey(n.Content[i]) {
-					continue
-				}
-				switch v := Deref(n.Content[i+1]); {
-				case isMap(v):
-				case v != nil && v.Kind == yaml.SequenceNode:
-					for _, item := range v.Content {
-						if !isMap(item) {
-							return ErrMergeValue
-						}
-					}
-				default:
-					return ErrMergeValue
-				}
+			if err := checkMergeValues(n); err != nil {
+				return err
 			}
 		}
 		for _, c := range n.Content {
@@ -242,4 +233,31 @@ func CheckMerges(n *yaml.Node) error {
 		return nil
 	}
 	return walk(n)
+}
+
+// checkMergeValues returns ErrMergeValue for the first merge key of the
+// mapping m whose value is not a mapping or a list of mappings, after one
+// alias step (CheckMerges, CheckDescentMerges).
+func checkMergeValues(m *yaml.Node) error {
+	isMap := func(v *yaml.Node) bool {
+		v = Deref(v)
+		return v != nil && v.Kind == yaml.MappingNode
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if !isMergeKey(m.Content[i]) {
+			continue
+		}
+		switch v := Deref(m.Content[i+1]); {
+		case isMap(v):
+		case v != nil && v.Kind == yaml.SequenceNode:
+			for _, item := range v.Content {
+				if !isMap(item) {
+					return ErrMergeValue
+				}
+			}
+		default:
+			return ErrMergeValue
+		}
+	}
+	return nil
 }
