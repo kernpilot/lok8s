@@ -617,14 +617,12 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 		return ErrHandled
 	}
 	if res.Status != 200 {
-		// The code only in the shape of a problem code, the message
-		// scrubbed and clipped: both come from the server.
-		code := apiCode(res.Body)
-		if !problemCodeRe.MatchString(code) {
-			code = ""
-		}
-		c.errorf("kubehz: re-enroll refused (HTTP %d%s)%s", res.Status, optSuffix(" ", code), optSuffix(": ", clip(scrub(apiMessage(res.Body)))))
-		c.reEnrollScopeHelp(res.Status)
+		// The code only in the shape of a problem code, the message on
+		// one line, scrubbed and clipped: both come from the server
+		// (newAPIError).
+		refused := newAPIError(res)
+		c.errorf("kubehz: re-enroll refused (HTTP %d%s)%s", refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", refused.Message))
+		c.reEnrollScopeHelp(refused.Status)
 		return ErrHandled
 	}
 	v, _ := parseJSON(res.Body)

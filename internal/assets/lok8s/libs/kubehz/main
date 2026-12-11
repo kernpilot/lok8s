@@ -572,9 +572,8 @@ kubehz::register_post() (
     fi
     # No here-string: bash can write one to a file in TMPDIR
     # (utils/keysonly.sh).
-    code=$(printf '%s\n' "${out}" | jq -r '.data.code // .code // empty' 2>/dev/null) || code=""
     # The code comes from the server and goes to the terminal.
-    [[ "${code}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || code=""
+    code=$(printf '%s\n' "${out}" | kubehz::problem_code) || code=""
     # The first Retry-After of the LAST answer in the header dump (-L writes
     # one block for each redirect).
     ra=$(LC_ALL=C awk '
@@ -1513,6 +1512,42 @@ kubehz::claim-code() {
 
 # ── Cluster-id resolution (registry lookup) ──────────────
 
+# The shape of a problem code of the api. A value of another shape (an
+# escape sequence, a long text, a line break) is no code. Go twin:
+# problemCodeRe (internal/kubehz/api.go).
+KUBEHZ_PROBLEM_CODE_RE='^[A-Z][A-Z0-9_]{0,63}$'
+
+# kubehz::problem_code: the problem code of the api answer on stdin
+# (`.data.code // .code`), or nothing. jq -c keeps the quotes and the
+# escapes of a string, so a value that is not a string, or a string with a
+# line break, does not pass. A .data that is not an object counts as no
+# .data. LC_ALL=C: in another locale, [A-Z] can match a letter with an
+# accent. Go twin: newAPIError (apiCode and problemCodeRe).
+# Usage: printf '%s\n' "${body}" | kubehz::problem_code
+kubehz::problem_code() {
+  local +x +i raw code || return 1
+  local LC_ALL=C
+  raw=$(jq -c '.data?.code? // .code? // empty' 2>/dev/null) || return 0
+  [[ "${raw}" == \"*\" ]] || return 0
+  code="${raw:1:${#raw}-2}"
+  [[ "${code}" =~ ${KUBEHZ_PROBLEM_CODE_RE} ]] || return 0
+  printf '%s\n' "${code}"
+}
+
+# kubehz::problem_message: the message of the api answer on stdin
+# (`.data.message // .message`) when it is a string, else nothing. jq
+# changes each carriage return and line feed to a space, drops the
+# unshown characters (KUBEHZ_SCRUB_JQ), and clips the result at 256
+# characters, then one ellipsis. Thus the message prints on one line, and
+# a server message cannot print a line of its own. jq counts characters,
+# not bytes, in every locale. Go twin: newAPIError (problemMessage).
+# Usage: printf '%s\n' "${body}" | kubehz::problem_message
+kubehz::problem_message() {
+  jq -r "${KUBEHZ_SCRUB_JQ}"'(.data?.message? // .message? // empty) | strings
+    | explode | map(if . == 10 or . == 13 then 32 else . end) | implode | scrub
+    | if length > 256 then .[:256] + "\u2026" else . end' 2>/dev/null || true
+}
+
 # Resolve the platform cluster id (cl-<uuid8>) for a domain from the tenant's
 # registry. The list route has an exact ?domain= filter, but this lookup
 # does not send it, and an older api ignores it: so filter CLIENT-SIDE.
@@ -1536,11 +1571,9 @@ kubehz::claim-code() {
 #         (kubehz::_resolve_oldest).
 #   rc 4  only with --refusal: the api refused the list (HTTP 400 or more).
 #         Prints the status and the problem code (or nothing) on one line,
-#         divided by a space, then the message as the api sent it. The
-#         caller bounds the message (kubehz::space_bound_string) outside
-#         the LC_ALL=C of this function, so that the clip counts
-#         characters. Without --refusal a refused list is rc 1. re-enroll
-#         uses it.
+#         divided by a space, then the message on the next line
+#         (kubehz::problem_code, kubehz::problem_message). Without
+#         --refusal a refused list is rc 1. re-enroll uses it.
 # Deregister/destroy branch on the distinction so a lookup FAILURE is never
 # reported as "not registered". Go twin: ResolveClusterID (a refused list
 # is an *apiError there).
@@ -1571,9 +1604,8 @@ kubehz::resolve_cluster_id() {
     response="${response%$'\n'*}"
     [[ "${status}" =~ ^[0-9]{3}$ ]] || return 1
     if (( 10#${status} >= 400 )); then
-      code=$(jq -r '.data.code // .code // empty' <<<"${response}" 2>/dev/null) || code=""
-      [[ "${code}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || code=""
-      msg=$(jq -r '.data.message // .message // empty' <<<"${response}" 2>/dev/null) || msg=""
+      code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
+      msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
       printf '%s %s\n%s\n' "$(( 10#${status} ))" "${code}" "${msg}"
       return 4
     fi
@@ -2070,18 +2102,18 @@ kubehz::re-enroll() {
   # The agent-token route takes the canonical cl-<uuid8> id only (unlike the
   # heartbeat, which also accepts the domain) — resolve it from the registry
   # the way `lo kubehz assess` does.
-  local cluster_id resolve_rc=0 refused_line refused_status refused_code refused_msg=""
+  local +x +i cluster_id resolve_rc=0 refused_line refused_status refused_code refused_msg="" || return 1
   cluster_id=$(kubehz::_resolve_oldest "${domain}" "${api_url}" --refusal) || resolve_rc=$?
   if (( resolve_rc == 4 )); then
     # The api refused the list, for example a token without the read
     # scope: its status, its code and its message, not "no cluster". The
-    # message comes from the server: scrubbed and clipped here.
+    # lookup checked the code and put the message on one line, scrubbed
+    # and clipped (kubehz::problem_code, kubehz::problem_message).
     refused_line="${cluster_id%%$'\n'*}"
     [[ "${refused_line}" == *" "* ]] || refused_line+=" "
     refused_status="${refused_line%% *}"
     refused_code="${refused_line#* }"
     [[ "${cluster_id}" != *$'\n'* ]] || refused_msg="${cluster_id#*$'\n'}"
-    [[ -z "${refused_msg}" ]] || refused_msg=$(kubehz::space_bound_string "${refused_msg}") || refused_msg=""
     error "kubehz: the cluster lookup for ${domain} was refused (HTTP ${refused_status}${refused_code:+ ${refused_code}})${refused_msg:+: ${refused_msg}}"
     kubehz::_re_enroll_scope_help "${refused_status}"
     return 1
@@ -2113,13 +2145,11 @@ kubehz::re-enroll() {
   body="${response%$'\n'*}"
 
   if [[ "${http_code}" != "200" ]]; then
-    # The code only in the shape of a problem code, the message scrubbed
-    # and clipped: both come from the server.
-    local code msg
-    code=$(printf '%s' "${body}" | jq -r '.data.code // .code // empty' 2>/dev/null) || code=""
-    [[ "${code}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || code=""
-    msg=$(printf '%s' "${body}" | jq -r '.data.message // .message // empty' 2>/dev/null) || msg=""
-    [[ -z "${msg}" ]] || msg=$(kubehz::space_bound_string "${msg}") || msg=""
+    # The code only in the shape of a problem code, the message on one
+    # line, scrubbed and clipped: both come from the server.
+    local +x +i code msg || return 1
+    code=$(printf '%s\n' "${body}" | kubehz::problem_code) || code=""
+    msg=$(printf '%s\n' "${body}" | kubehz::problem_message) || msg=""
     error "kubehz: re-enroll refused (HTTP ${http_code}${code:+ ${code}})${msg:+: ${msg}}"
     kubehz::_re_enroll_scope_help "${http_code}"
     return 1

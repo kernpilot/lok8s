@@ -836,7 +836,8 @@ a CI run), lo prints a placeholder in place of the ticket:
   values in its environment, also when the caller exported a name with
   the same spelling. Other names and other functions are not covered.
 - `lo kubehz re-enroll` prints the code and the message of a refusal.
-  lo prints a code only in the form of a problem code. It removes the
+  lo prints a code only in the form of a problem code. It prints the
+  message on one line: each line break becomes a space. It removes the
   characters that a terminal does not show from the message, and it keeps
   at most 256 characters of it. The other text is as the platform sent it.
 - The Go `lo mcp` does not offer `--print-token` to an agent. The bash
@@ -1425,11 +1426,12 @@ live status, it shows the status of the list and says so.
 
 ### `KUBEHZ_TOKEN`: claim at provision time
 
-`KUBEHZ_TOKEN` is a `clusters:write` API token you mint in the dashboard
+`KUBEHZ_TOKEN` is an API token of your tenant that you mint in the dashboard
 (**Access → API Tokens**). When you set it during `lo provision`, the platform
 **claims the cluster directly to your tenant at registration**: no claim code
-to paste, no fingerprint step. It shows up in your dashboard already owned. Pair
-it with `spec.kubehz.connectHcloudToken: true` to also wire dashboard-driven
+to paste, no fingerprint step. It shows up in your dashboard already owned.
+This claim needs the `clusters:write` scope of the token. Pair it with
+`spec.kubehz.connectHcloudToken: true` to also wire dashboard-driven
 provisioning in the same run. Without `KUBEHZ_TOKEN`, `lo provision` registers
 a self-hosted cluster anonymously and you [claim](#claiming) the cluster
 afterwards. A hosted cluster always needs the token: the platform creates it
