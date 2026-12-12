@@ -20,6 +20,11 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/asn1"
@@ -34,6 +39,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
@@ -57,6 +63,10 @@ const (
 	// generator as PATH_SECRETS, under the DOMAIN dir: never $TMPDIR (a
 	// rename across filesystems fails, v0.3.1) and never a project store.
 	registryTLSScratchPrefix = ".registry-tls-tmp."
+	// registryTLSScratchMaxAge is the age from which the sweep of
+	// registryTLSScratch removes a scratch dir: a younger one can be the
+	// scratch dir of a run that is still on (bash: find -mmin +60).
+	registryTLSScratchMaxAge = time.Hour
 	// legacyRegistryTLSRel is where every release before v0.4.0 (and the
 	// bash tree) extracted the cert, relative to the project root.
 	legacyRegistryTLSRel = ".secrets/tls/registries"
@@ -198,8 +208,9 @@ func (d *Driver) registriesTLSCert(ctx context.Context, domain string, errOut io
 // path: such a link is an error, before anything is written. lo reads each
 // file once, through the directory that the walk checked, into a scratch
 // dir under the domain dir (registryTLSLegacyCopy). The checks and the
-// store use those bytes. A file that links out of the project is not
-// read: one [warn], and the caller mints. bash: lo::registry_tls_import.
+// store use those bytes. lo opens each file through os.Root on the project
+// root: a file whose links lead out of the project is not read (one [warn],
+// and the caller mints). bash: lo::registry_tls_import.
 func (d *Driver) registryTLSImport(ctx context.Context, domain, vol string, sans []string, errOut io.Writer) (bool, error) {
 	l, found, err := d.registryTLSLegacyWalk(errOut)
 	if err != nil || !found {
@@ -219,53 +230,54 @@ func (d *Driver) registryTLSImport(ctx context.Context, domain, vol string, sans
 		ui.WarnTo(errOut, "registry TLS: the legacy directory %s holds an incomplete pair (tls.crt or tls.key is missing). Minting a fresh certificate.", l.dir)
 		return false, nil
 	}
-	realBase, err := filepath.EvalSymlinks(d.deps.Paths.Base)
-	if err != nil {
-		return false, registryTLSLegacyUnreadable(errOut, d.deps.Paths.Base, err)
-	}
 	scratch, err := d.registryTLSScratch(domain, errOut)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	return d.registryTLSImportInto(ctx, l, realBase, scratch, vol, sans, errOut)
+	defer registryTLSRemoveScratch(scratch, errOut)
+	return d.registryTLSImportInto(ctx, l, scratch, vol, sans, errOut)
 }
 
 // registryTLSImportInto is the import body, run with the scratch dir that
-// registryTLSImport owns. It opens the directory that the walk checked
-// (registryTLSOpenLegacy) and copies each file from there.
-func (d *Driver) registryTLSImportInto(ctx context.Context, l registryTLSLegacy, realBase, scratch, vol string, sans []string, errOut io.Writer) (bool, error) {
+// registryTLSImport owns. The legacy directory must still be the one that
+// the walk checked (registryTLSOpenLegacy). Then it copies each file
+// through os.Root on the project root (registryTLSLegacyCopy).
+func (d *Driver) registryTLSImportInto(ctx context.Context, l registryTLSLegacy, scratch, vol string, sans []string, errOut io.Writer) (bool, error) {
 	legacy, err := d.registryTLSOpenLegacy(l.info)
 	if err != nil {
 		return false, registryTLSLegacyUnreadable(errOut, l.dir, err)
 	}
-	defer func() { _ = legacy.Close() }()
-	dir, err := legacy.Open(".")
+	_ = legacy.Close()
+	base, err := os.OpenRoot(d.deps.Paths.Base)
 	if err != nil {
 		return false, registryTLSLegacyUnreadable(errOut, l.dir, err)
 	}
-	defer func() { _ = dir.Close() }()
-	dirFd := int(dir.Fd())
+	defer func() { _ = base.Close() }()
+	// The project root as a link to an absolute path can name it: as Base,
+	// or as its path with no link (bash: realpath -e, pwd -P).
+	roots := []string{filepath.Clean(d.deps.Paths.Base)}
+	if real, err := filepath.EvalSymlinks(d.deps.Paths.Base); err == nil {
+		roots = append(roots, real)
+	}
 	for _, name := range registryTLSFiles {
-		var st unix.Stat_t
-		if unix.Fstatat(dirFd, name, &st, 0) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
-			continue // bash: [[ -f name ]] in the legacy directory
-		}
 		path := filepath.Join(l.dir, name)
-		err := registryTLSLegacyCopy(dirFd, path, name, realBase, filepath.Join(scratch, name))
-		if errors.Is(err, errRegistryTLSOutOfProject) {
+		rel := filepath.Join(filepath.FromSlash(legacyRegistryTLSRel), name)
+		err := registryTLSLegacyCopy(base, roots, rel, path, name, filepath.Join(scratch, name))
+		switch {
+		case errors.Is(err, errRegistryTLSNoFile):
+			continue // bash: [[ -f name ]] in the legacy directory
+		case errors.Is(err, errRegistryTLSOutOfProject):
 			ui.WarnTo(errOut, "registry TLS: the legacy file %s is a symbolic link out of the project, which lo does not read. Minting a fresh certificate.", path)
 			return false, nil
-		}
-		if err != nil {
+		case err != nil:
 			ui.WarnTo(errOut, "registry TLS: the legacy directory %s holds no valid pair for the registry hosts. Minting a fresh certificate.", l.dir)
 			return false, nil
 		}
 	}
 	crt, crtErr := os.ReadFile(filepath.Join(scratch, "tls.crt"))
 	key, keyErr := os.ReadFile(filepath.Join(scratch, "tls.key"))
-	valid := crtErr == nil && keyErr == nil && pemBlockIs(crt, "CERTIFICATE") &&
-		registryTLSPair(crt, key) && registryTLSNamesMatch(crt, sans)
+	valid := crtErr == nil && keyErr == nil && registryTLSPEMText(crt) && registryTLSPEMText(key) &&
+		pemBlockIs(crt, "CERTIFICATE") && registryTLSPair(crt, key) && registryTLSNamesMatch(crt, sans)
 	clear(key)
 	if !valid {
 		ui.WarnTo(errOut, "registry TLS: the legacy directory %s holds no valid pair for the registry hosts. Minting a fresh certificate.", l.dir)
@@ -278,40 +290,52 @@ func (d *Driver) registryTLSImportInto(ctx context.Context, l registryTLSLegacy,
 	return true, nil
 }
 
-// errRegistryTLSOutOfProject is the error of registryTLSLegacyCopy for a
-// file whose links end out of the project.
-var errRegistryTLSOutOfProject = errors.New("the links of the legacy file end out of the project")
+var (
+	// errRegistryTLSOutOfProject is the error of registryTLSLegacyCopy for
+	// a file whose links lead out of the project.
+	errRegistryTLSOutOfProject = errors.New("the links of the legacy file lead out of the project")
+	// errRegistryTLSNoFile is the error of registryTLSLegacyCopy for a
+	// legacy entry that is no regular file (bash: [[ -f name ]] fails).
+	errRegistryTLSNoFile = errors.New("the legacy entry is no regular file")
+)
 
-// registryTLSLegacyCopy copies the file name of the legacy directory dirFd
-// (the directory that the walk checked) to out, read once. path is the
-// legacy path of the file, for EvalSymlinks and the messages. The file, or
-// the end of its links, must be a regular file in the project (realBase).
-// lo opens the file first (openat, which follows a link), then compares
-// the open file with the end of the links (filepath.EvalSymlinks) by
-// os.SameFile: a link that changes after the open fails the check.
-// errRegistryTLSOutOfProject when the end of the links is out of the
-// project. tls.key gets the mode 0600, as the mint writes it. bash:
-// lo::registry_tls_legacy_copy.
-func registryTLSLegacyCopy(dirFd int, path, name, realBase, out string) error {
-	fd, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return err
+// registryTLSLegacyCopy copies the legacy file rel (relative to the project
+// root base) to out, read once. path is the legacy path of the file, for
+// the probe of a missing file and for the messages. lo follows the links
+// of the file in base (registryTLSInRoot) and opens the file at their end
+// through os.Root (O_NONBLOCK): os.Root refuses a path that leads out of the
+// project at the open itself. Then it compares the open file with the file
+// at the end of the links (os.SameFile): a link that changes after the open
+// fails the check. errRegistryTLSNoFile when path is no regular file (lo
+// checks it first, as bash does), and errRegistryTLSOutOfProject when the
+// links lead out of the project. tls.key gets the mode 0600, as the mint
+// writes it. bash: lo::registry_tls_legacy_copy.
+func registryTLSLegacyCopy(base *os.Root, roots []string, rel, path, name, out string) error {
+	if !fsutil.IsRegular(path) {
+		return errRegistryTLSNoFile // bash: [[ -f name ]] in the legacy directory
 	}
-	f := os.NewFile(uintptr(fd), path)
-	defer func() { _ = f.Close() }()
-	registryTLSBeforeLegacyCheck(path)
-	end, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
+	var f *os.File
+	end, err := registryTLSInRoot(base, roots, rel)
+	if err == nil {
+		registryTLSBeforeLegacyOpen(path)
+		f, err = base.OpenFile(end, os.O_RDONLY|unix.O_NONBLOCK, 0)
 	}
-	if !strings.HasPrefix(end, strings.TrimSuffix(realBase, string(filepath.Separator))+string(filepath.Separator)) {
+	if registryTLSEscapes(err) {
 		return errRegistryTLSOutOfProject
 	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	registryTLSBeforeLegacyCheck(path)
 	opened, err := f.Stat()
 	if err != nil {
 		return err
 	}
-	at, err := os.Lstat(end)
+	if end, err = registryTLSInRoot(base, roots, rel); err != nil {
+		return err
+	}
+	at, err := base.Stat(end)
 	if err != nil {
 		return err
 	}
@@ -330,10 +354,75 @@ func registryTLSLegacyCopy(dirFd int, path, name, realBase, out string) error {
 	return os.WriteFile(out, data, mode)
 }
 
+// registryTLSBeforeLegacyOpen runs after registryTLSLegacyCopy follows the
+// links of the legacy file path and before it opens the file. It does
+// nothing; a test changes a directory on the path in it.
+var registryTLSBeforeLegacyOpen = func(string) {}
+
 // registryTLSBeforeLegacyCheck runs after registryTLSLegacyCopy opens the
-// legacy file path and before it checks where the links of the file end.
-// It does nothing; a test changes the link in it.
+// legacy file path and before it compares the open file with the file at
+// the path. It does nothing; a test changes the link in it.
 var registryTLSBeforeLegacyCheck = func(string) {}
+
+// registryTLSEscapes reports whether err is the error of os.Root for a path
+// that leads out of the root (the os package keeps that error value to
+// itself, so the check reads its text), or the same error of
+// registryTLSInRoot.
+func registryTLSEscapes(err error) bool {
+	var pe *fs.PathError
+	return errors.Is(err, errRegistryTLSEscapes) ||
+		errors.As(err, &pe) && pe.Err != nil && pe.Err.Error() == "path escapes from parent"
+}
+
+// errRegistryTLSEscapes is the error of registryTLSInRoot for a link to an
+// absolute path out of the project.
+var errRegistryTLSEscapes = errors.New("the link leads out of the project")
+
+// registryTLSInRoot follows the links of the last element of rel in base,
+// 40 at most, and returns the path in base of the entry at their end, which
+// is no link. A relative link resolves in base: os.Root refuses a path that
+// leads out of it. os.Root follows no link to an absolute path, so lo maps
+// such a link here: it counts when its target is under one of roots (the
+// project root as Base names it, and its path with no link), as the path in
+// base under that root. Another absolute target is errRegistryTLSEscapes.
+func registryTLSInRoot(base *os.Root, roots []string, rel string) (string, error) {
+	for range 40 {
+		fi, err := base.Lstat(rel)
+		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
+			return rel, err
+		}
+		target, err := base.Readlink(rel)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			rel = filepath.Join(filepath.Dir(rel), target)
+			continue
+		}
+		target, mapped := filepath.Clean(target), false
+		for _, root := range roots {
+			if r, ok := strings.CutPrefix(target, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator)); ok {
+				rel, mapped = r, true
+				break
+			}
+		}
+		if !mapped {
+			return "", errRegistryTLSEscapes
+		}
+	}
+	return "", fmt.Errorf("the links of %s: %w", rel, unix.ELOOP)
+}
+
+// registryTLSRemoveScratch removes a scratch dir of lo. A scratch dir can
+// hold a private key, so a removal that fails is a [warn] that names it
+// (bash: lo::registry_tls_remove_scratch).
+func registryTLSRemoveScratch(dir string, errOut io.Writer) bool {
+	if err := os.RemoveAll(dir); err != nil {
+		ui.WarnTo(errOut, "registry TLS: lo cannot remove the scratch directory %s, which can hold a private key. Next: remove it by hand", dir)
+		return false
+	}
+	return true
+}
 
 // registryTLSMint drives the Secret generator for the SAN set and stores
 // the result in the volume (created when exists is false). The generator
@@ -393,7 +482,7 @@ func (d *Driver) registryTLSMint(ctx context.Context, domain, vol string, exists
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(scratch) }()
+	defer registryTLSRemoveScratch(scratch, errOut)
 
 	// JSON array of SANs (compact, jq -c shape); YAML accepts it inline.
 	var hostsJSON strings.Builder
@@ -473,29 +562,101 @@ cert:
 	return crtRaw, nil
 }
 
-// registryTLSScratch makes a new scratch dir under the domain dir, after a
-// sweep of the stale ones: a run killed mid-way leaves its scratch (and the
-// key in it) behind. The mint and the import use it, and remove it on
-// every exit. bash: lo::registry_tls_scratch.
+// registryTLSScratch makes a new scratch dir (0700) under the domain dir,
+// after a sweep of the old ones: a run killed mid-way leaves its scratch
+// (and the key in it) behind. The sweep removes the directories with the
+// prefix that are older than registryTLSScratchMaxAge, and follows no
+// link. The path to the domain dir is walked first
+// (registryTLSDomainDir), and the scratch dir is made through os.Root. The
+// mint and the import use it, and remove it on every exit
+// (registryTLSRemoveScratch). bash: lo::registry_tls_scratch.
 func (d *Driver) registryTLSScratch(domain string, errOut io.Writer) (string, error) {
-	domainDir := filepath.Join(d.deps.Paths.Clusters, domain)
-	if err := os.MkdirAll(domainDir, 0o755); err != nil {
+	root, rel, err := d.registryTLSDomainDir(domain, errOut)
+	if err != nil {
 		return "", err
 	}
-	if matches, _ := filepath.Glob(filepath.Join(domainDir, registryTLSScratchPrefix+"*")); len(matches) > 0 {
-		removed := 0
-		for _, s := range matches {
-			if info, err := os.Stat(s); err != nil || !info.IsDir() {
-				continue // directories only, as the bash sweep
-			}
-			_ = os.RemoveAll(s)
+	defer func() { _ = root.Close() }()
+	domainDir := filepath.Join(root.Name(), rel)
+	var entries []fs.DirEntry
+	if dir, err := root.Open(rel); err == nil {
+		entries, _ = dir.ReadDir(-1)
+		_ = dir.Close()
+	}
+	removed := 0
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), registryTLSScratchPrefix) {
+			continue // directories only, and no link, as the bash sweep
+		}
+		info, err := e.Info()
+		if err != nil || time.Since(info.ModTime()) <= registryTLSScratchMaxAge {
+			continue
+		}
+		if registryTLSRemoveScratch(filepath.Join(domainDir, e.Name()), errOut) {
 			removed++
 		}
-		if removed > 0 {
-			ui.DebugTo(errOut, "registry TLS: removed %d stale scratch dir(s) under %s", removed, domainDir)
+	}
+	if removed > 0 {
+		ui.DebugTo(errOut, "registry TLS: removed %d stale scratch dir(s) under %s", removed, domainDir)
+	}
+	for {
+		name := registryTLSScratchPrefix + rand.Text()
+		err := root.Mkdir(filepath.Join(rel, name), 0o700)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(domainDir, name), nil
+	}
+}
+
+// registryTLSDomainDir opens an os.Root on the project root (or on the
+// clusters dir, when that is not under the project root) and walks the
+// path from there to the domain dir with Lstat. It makes a missing
+// directory (0755). A symbolic link or a file on the path is an error after
+// its line on errOut: lo writes no scratch dir through a link. It returns
+// the root and the path of the domain dir in it. bash:
+// lo::registry_tls_domain_dir.
+func (d *Driver) registryTLSDomainDir(domain string, errOut io.Writer) (*os.Root, string, error) {
+	at, rel := d.deps.Paths.Base, ""
+	if r, err := filepath.Rel(at, d.deps.Paths.Clusters); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		rel = r
+	} else {
+		at = d.deps.Paths.Clusters
+	}
+	domainDir := filepath.Join(d.deps.Paths.Clusters, domain)
+	root, err := os.OpenRoot(at)
+	if err != nil {
+		fmt.Fprintf(errOut, "error: registry TLS: lo cannot make its scratch directory in %s. Next: check %s\n", domainDir, at)
+		return nil, "", ui.Handled(err)
+	}
+	cur := ""
+	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Join(rel, domain)), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		fi, err := root.Lstat(cur)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			err = root.Mkdir(cur, 0o755)
+		case err != nil:
+		case fi.Mode()&fs.ModeSymlink != 0:
+			_ = root.Close()
+			link := filepath.Join(at, cur)
+			fmt.Fprintf(errOut, "error: registry TLS: lo does not make its scratch directory in %s through the symbolic link %s. Next: replace the link with a directory\n", domainDir, link)
+			return nil, "", ui.Handled(fmt.Errorf("the domain dir %s is under the link %s", domainDir, link))
+		case !fi.IsDir():
+			err = fmt.Errorf("%s is no directory", filepath.Join(at, cur))
+		}
+		if err != nil {
+			_ = root.Close()
+			fmt.Fprintf(errOut, "error: registry TLS: lo cannot make its scratch directory in %s. Next: check %s\n", domainDir, filepath.Join(at, cur))
+			return nil, "", ui.Handled(err)
 		}
 	}
-	return os.MkdirTemp(domainDir, registryTLSScratchPrefix)
+	return root, cur, nil
 }
 
 // registryTLSRetireLegacy removes the legacy pair of
@@ -727,17 +888,55 @@ func pemBlockIs(data []byte, typ string) bool {
 
 // registryTLSPair reports whether key is the private key of the first
 // certificate of crt (bash: lo::registry_tls_pair, through openssl). The
-// key must have the form of registryTLSKeyForm. crypto/x509 makes the
-// public half of an EC key from its private half, and validates an RSA
-// key; bash checks the key with openssl pkey -check.
+// key must have the form of registryTLSKeyForm, and the key of the
+// certificate a type of registryTLSKeyType. crypto/x509 makes the public
+// half of an EC key from its private half, and validates an RSA key; bash
+// checks the key with openssl pkey -check.
 func registryTLSPair(crt, key []byte) bool {
 	k := registryTLSKeyForm(key)
 	if k == nil {
 		return false
 	}
 	defer clear(k)
-	_, err := tls.X509KeyPair(crt, k)
-	return err == nil
+	pair, err := tls.X509KeyPair(crt, k)
+	if err != nil {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	return err == nil && registryTLSKeyType(leaf.PublicKey)
+}
+
+// registryTLSKeyType reports whether pub has a type that lo takes: RSA,
+// ECDSA on P-256, P-384 or P-521, or Ed25519 (bash: the asn1parse case of
+// lo::registry_tls_pair). These are the types that tls.X509KeyPair loads,
+// without P-224: crypto/x509 reads P-224, and the bash check refuses it.
+// openssl also reads Ed448, which Go cannot load: both trees refuse it.
+func registryTLSKeyType(pub any) bool {
+	switch k := pub.(type) {
+	case *rsa.PublicKey, ed25519.PublicKey:
+		return true
+	case *ecdsa.PublicKey:
+		return k.Curve == elliptic.P256() || k.Curve == elliptic.P384() || k.Curve == elliptic.P521()
+	}
+	return false
+}
+
+// registryTLSPEMText reports whether b holds PEM text only: the letters,
+// digits, + / and = of base64, the - and the space of the BEGIN and END
+// lines, and line feeds (bash: lo::registry_tls_pem_text). The import
+// refuses a legacy file with another byte (a 0x01, a CR, a NUL): the key
+// check takes off the 0x01 bytes for the read of the volume, and the
+// import must check the same bytes that it stores.
+func registryTLSPEMText(b []byte) bool {
+	for _, c := range b {
+		switch {
+		case 'A' <= c && c <= 'Z', 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		case c == '+', c == '/', c == '=', c == '-', c == ' ', c == '\n':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 var (

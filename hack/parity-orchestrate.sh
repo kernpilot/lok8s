@@ -840,8 +840,11 @@ unset PARITY_PULL_COUNT
 # project: lo reads the file. The stub reads an empty volume back, so each
 # side then mints too: two copies of tls.key from a scratch dir, the import
 # and the mint. A link on the legacy path stops the run before any write.
-# A legacy file that links out of the project is not read: one [warn], and
-# a mint. A pair that fails the checks (two placeholder files) is not
+# A legacy file whose links lead out of the project is not read: one
+# [warn], and a mint. This holds for a link to a file out of the project,
+# and for a link into .secrets/real when .secrets/real links out of the
+# project. A link at the domain dir stops the run before the scratch dir:
+# lo writes no scratch dir through a link. A pair that fails the checks (two placeholder files) is not
 # imported: one [warn], and both sides mint. An incomplete pair is warned
 # about, and a fresh cert minted instead. The argv is diffed byte for byte,
 # as above.
@@ -871,6 +874,23 @@ tls_pre_key_out() {  # tls.key is a link to a file out of the project
   cp "${LEGACY_PAIR}/tls.crt" "${PROJ}/.secrets/tls/registries/tls.crt"
   cp "${LEGACY_PAIR}/tls.key" "${WORK}/outside-key.pem"
   ln -s "${WORK}/outside-key.pem" "${PROJ}/.secrets/tls/registries/tls.key"
+}
+tls_pre_key_dir_out() {  # tls.key links into .secrets/real, which links out of the project
+  tls_pre
+  rm -rf "${WORK}/outside-real"
+  mkdir -p "${PROJ}/.secrets/tls/registries" "${WORK}/outside-real"
+  cp "${LEGACY_PAIR}/tls.crt" "${PROJ}/.secrets/tls/registries/tls.crt"
+  cp "${LEGACY_PAIR}/tls.key" "${WORK}/outside-real/tls.key"
+  ln -s "${WORK}/outside-real" "${PROJ}/.secrets/real"
+  ln -s ../../real/tls.key "${PROJ}/.secrets/tls/registries/tls.key"
+}
+tls_pre_domain_link() {  # clusters/mint.dev is a link to a directory out of the project
+  tls_pre
+  if [[ ! -L "${PROJ}/clusters/mint.dev" ]]; then
+    rm -rf "${WORK}/mint-dev-real"
+    mv "${PROJ}/clusters/mint.dev" "${WORK}/mint-dev-real"
+    ln -s "${WORK}/mint-dev-real" "${PROJ}/clusters/mint.dev"
+  fi
 }
 tls_pre_invalid() {
   tls_pre
@@ -913,6 +933,23 @@ for side in bash go; do
   tls_count "${side}: only the mint copies tls.key"               "${WORK}/docker.${side}.log" "${TLS_SCRATCH_KEY_CP}" 1
 done
 rm -rf "${PROJ}/.secrets" "${WORK}/outside-key.pem"
+PARITY_PRE_EACH=tls_pre_key_dir_out PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
+parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a legacy file that links through a linked directory out of the project)" || failures=$((failures + 1))
+for side in bash go; do
+  tls_pin   "${side}: the link through a linked directory is warned about" "${WORK}/${side}.err" "^\[warn\] registry TLS: the legacy file .*/\.secrets/tls/registries/tls\.key is a symbolic link out of the project, which lo does not read\. Minting a fresh certificate\.$"
+  tls_count "${side}: only the mint copies tls.key"                        "${WORK}/docker.${side}.log" "${TLS_SCRATCH_KEY_CP}" 1
+  tls_pin   "${side}: the key out of the project stays"                    <(ls "${WORK}/outside-real") "^tls\.key$"
+done
+rm -rf "${PROJ}/.secrets" "${WORK}/outside-real"
+PARITY_PRE_EACH=tls_pre_domain_link PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
+parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a linked domain dir)" || failures=$((failures + 1))
+for side in bash go; do
+  tls_pin    "${side}: a linked domain dir stops the run" "${WORK}/${side}.err" "^error: registry TLS: lo does not make its scratch directory in PROJ/clusters/mint\.dev through the symbolic link PROJ/clusters/mint\.dev\. Next: replace the link with a directory$"
+  tls_absent "${side}: no volume is created"               "${WORK}/docker.${side}.log" "^docker volume create "
+done
+tls_absent "no scratch dir behind the link" <(ls -a "${WORK}/mint-dev-real") "^\.registry-tls-tmp\."
+rm -f "${PROJ}/clusters/mint.dev"
+mv "${WORK}/mint-dev-real" "${PROJ}/clusters/mint.dev"
 PARITY_PRE_EACH=tls_pre_invalid PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
 parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a legacy pair that fails the checks)" || failures=$((failures + 1))
 for side in bash go; do

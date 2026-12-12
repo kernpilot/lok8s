@@ -824,17 +824,21 @@ Migrate an existing project in three steps:
    `.secrets/tls/registries/` into the volume and prints one `[warn]` line: the
    running registry containers still mount the old directory. lo imports only
    a valid pair: the key of the certificate, and a certificate that names
-   exactly the registry hosts. Otherwise it mints a new certificate. lo reads
-   each file once and copies the bytes that it checked. It does not read a
-   file that is a symbolic link out of the project. Then the run removes
-   `tls.key` and `tls.crt` from that directory.
+   exactly the registry hosts. The key is RSA, ECDSA on P-256, P-384 or P-521,
+   or Ed25519, and the files hold PEM text only. Otherwise it mints a new
+   certificate. lo reads each file once and copies the bytes that it checked.
+   It does not read a file whose links lead out of the project. Then the run
+   removes `tls.key` and `tls.crt` from that directory.
 3. Run `lo registry down && lo registry up`. The registries come back with the
    volume mounted. `lo registry tls status` shows `volume` for each container.
 4. Add `clusters/*/.registry-tls-tmp.*/` to the project `.gitignore`. The mint
    and the import write their scratch store there. A run that stops before its
-   cleanup leaves the directory with the private key in it. New projects get
-   the pattern from `lo init project`. `lo up` removes stale directories before
-   each import or mint.
+   cleanup leaves the directory with the private key in it, and a cleanup that
+   fails prints a `[warn]` line with the path. New projects get the pattern
+   from `lo init project`. Before each import or mint, `lo up` removes the
+   scratch directories that are older than one hour. If `clusters/` or
+   `clusters/<domain>/` is a symbolic link, `lo up` stops with an error and
+   writes no scratch directory.
 
 After step 4, lok8s reads nothing in `.secrets/`. Remove the directory.
 

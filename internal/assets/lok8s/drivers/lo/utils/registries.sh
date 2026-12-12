@@ -293,12 +293,23 @@ lo::registry_tls_read() {
 # END line of the same label as the last line. Thus no PEM header (such as
 # Proc-Type or DEK-Info, in any spelling) and no block of another label
 # (such as ENCRYPTED PRIVATE KEY) gets to openssl. A \001 byte on stdin
-# (the sentinel of lo::registry_tls_volume_read) is dropped. Without
-# openssl, no pair.
+# (the sentinel of lo::registry_tls_volume_read) is dropped. The key of the
+# certificate must have a type that Go's tls.X509KeyPair loads: RSA
+# (rsaEncryption), ECDSA on P-256, P-384 or P-521, or Ed25519. asn1parse
+# lists the algorithm of the public key, and for ECDSA its curve, as the
+# OBJECT lines at depth 2. Another type (Ed448, P-224, RSA-PSS) is no pair.
+# Go: registryTLSKeyType. Without openssl, no pair.
 lo::registry_tls_pair() {
-  local cert_pub out
+  local cert_pub out alg
   command -v openssl >/dev/null 2>&1 || return 1
   cert_pub=$(printf '%s' "${1}" | openssl x509 -noout -pubkey 2>/dev/null) || return 1
+  alg=$(set -o pipefail
+    printf '%s\n' "${cert_pub}" | openssl asn1parse 2>/dev/null \
+      | awk -F: '/:d=2 / && /prim: OBJECT/ { printf "%s%s", sep, $NF; sep = " " }') || return 1
+  case "${alg}" in
+    rsaEncryption | ED25519 | "id-ecPublicKey prime256v1" | "id-ecPublicKey secp384r1" | "id-ecPublicKey secp521r1") ;;
+    *) return 1 ;;
+  esac
   # The key goes through the pipe only. awk passes it on only when each
   # line fits the form above. Else it passes nothing on, and fails.
   out=$(set -o pipefail
@@ -424,7 +435,7 @@ lo::registry_tls_import() {
   lo::registry_tls_scratch "${domain_name}" scratch || return 1
   rc=0
   lo::registry_tls_import_into "${dir}" "${id}" "${want}" "${scratch}" "${vol}" "$@" || rc=$?
-  rm -rf -- "${scratch}"
+  lo::registry_tls_remove_scratch "${scratch}" || :
   return "${rc}"
 }
 
@@ -460,7 +471,8 @@ lo::registry_tls_import_into() {
   esac
   crt=$(cat -- "${scratch}/tls.crt" 2>/dev/null; printf '\001')
   crt="${crt%$'\001'}"
-  if [[ "${crt}" != "-----BEGIN CERTIFICATE"* ]] \
+  if ! lo::registry_tls_pem_text "${scratch}/tls.crt" || ! lo::registry_tls_pem_text "${scratch}/tls.key" \
+     || [[ "${crt}" != "-----BEGIN CERTIFICATE"* ]] \
      || ! lo::registry_tls_pair "${crt}" 2>/dev/null < "${scratch}/tls.key" \
      || ! lo::registry_tls_names_match "${crt}" "$@"; then
     warn "registry TLS: the legacy directory ${dir} holds no valid pair for the registry hosts. Minting a fresh certificate."
@@ -468,6 +480,19 @@ lo::registry_tls_import_into() {
   fi
   lo::registry_tls_store "${vol}" 0 "${scratch}" || return 1
   warn "registry TLS cert imported from ${dir} into volume ${vol}. The running registry containers still mount ${dir}. Next: lo registry down && lo registry up"
+}
+
+# lo::registry_tls_pem_text <file>: 0 when the file holds PEM text only:
+# the letters, digits, + / and = of base64, the - and the space of the
+# BEGIN and END lines, and line feeds (Go: registryTLSPEMText). The import
+# refuses a legacy file with another byte (a \001, a CR, a NUL): the key
+# check drops the \001 bytes for the read of the volume, and the import
+# must check the same bytes that it stores.
+lo::registry_tls_pem_text() {
+  local rest
+  [[ -f "${1}" ]] || return 1
+  rest=$(LC_ALL=C tr -d 'A-Za-z0-9+/= \n-' < "${1}" | wc -c) || return 1
+  (( rest == 0 ))
 }
 
 # lo::registry_tls_legacy_copy <name> <want> <out>: copy the file <name> of
@@ -589,27 +614,81 @@ lo::registry_tls_mint() {
   local scratch rc=0
   lo::registry_tls_scratch "${domain_name}" scratch || return 1
   lo::registry_tls_mint_into "${scratch}" "${plugin_bin}" "${vol}" "${exists}" "$@" || rc=$?
-  rm -rf "${scratch}"
+  lo::registry_tls_remove_scratch "${scratch}" || :
   return "${rc}"
 }
 
-# lo::registry_tls_scratch <domain> <var>: a new scratch dir under the domain
-# dir, into <var>, after a sweep of the stale ones: a run killed mid-way
-# leaves its scratch (and the key in it) behind. The mint and the import
-# use it, and remove it on every exit. Go: registryTLSScratch.
+# lo::registry_tls_scratch <domain> <var>: a new scratch dir (0700, mktemp
+# -d) under the domain dir, into <var>, after a sweep of the old ones: a
+# run killed mid-way leaves its scratch (and the key in it) behind. The
+# sweep removes the directories with the prefix that are older than one
+# hour (find -mmin +60, which follows no link): a younger one can be the
+# scratch dir of a run that is still on. The path to the domain dir is
+# walked first (lo::registry_tls_domain_dir). The mint and the import use
+# it, and remove it on every exit (lo::registry_tls_remove_scratch). Go:
+# registryTLSScratch.
 lo::registry_tls_scratch() {
   local -n _scratch_dir="${2}"
-  local domain_dir="${PATH_CLUSTERS}/${1}" s
+  local domain_dir="${PATH_CLUSTERS}/${1}" s removed=0
   local -a stale=()
-  mkdir -p "${domain_dir}" || return 1
-  for s in "${domain_dir}/${LO_REGISTRY_TLS_SCRATCH_PREFIX}"*; do
-    [[ -d "${s}" ]] && stale+=("${s}")
+  lo::registry_tls_domain_dir "${1}" || return 1
+  mapfile -d '' -t stale < <(find "${domain_dir}" -mindepth 1 -maxdepth 1 -type d \
+    -name "${LO_REGISTRY_TLS_SCRATCH_PREFIX}*" -mmin +60 -print0 2>/dev/null)
+  for s in "${stale[@]+"${stale[@]}"}"; do
+    lo::registry_tls_remove_scratch "${s}" && removed=$(( removed + 1 ))
   done
-  if (( ${#stale[@]} )); then
-    rm -rf "${stale[@]}"
-    debug "registry TLS: removed ${#stale[@]} stale scratch dir(s) under ${domain_dir}"
+  if (( removed )); then
+    debug "registry TLS: removed ${removed} stale scratch dir(s) under ${domain_dir}"
   fi
   _scratch_dir=$(mktemp -d "${domain_dir}/${LO_REGISTRY_TLS_SCRATCH_PREFIX}XXXXXX") || return 1
+}
+
+# lo::registry_tls_remove_scratch <dir>: remove a scratch dir of lo. A
+# scratch dir can hold a private key, so a removal that fails is a [warn]
+# that names it, and rc 1. Go: registryTLSRemoveScratch.
+lo::registry_tls_remove_scratch() {
+  rm -rf -- "${1}" 2>/dev/null && return 0
+  warn "registry TLS: lo cannot remove the scratch directory ${1}, which can hold a private key. Next: remove it by hand"
+  return 1
+}
+
+# lo::registry_tls_domain_dir <domain>: walk the path from the project root
+# (or from the clusters dir, when that is not under the project root) to the
+# domain dir with stat, which follows no link. A missing directory is made.
+# A symbolic link or a file on the path is an error after its line: lo
+# writes no scratch dir through a link. Go: registryTLSDomainDir.
+lo::registry_tls_domain_dir() {
+  local base="${PATH_BASE%/}" clusters="${PATH_CLUSTERS%/}" domain_dir="${PATH_CLUSTERS}/${1}"
+  local at rel cur part st
+  local -a parts=()
+  if [[ "${clusters}" == "${base}" ]]; then
+    at="${base}" rel="${1}"
+  elif [[ "${clusters}" == "${base}/"* ]]; then
+    at="${base}" rel="${clusters#"${base}/"}/${1}"
+  else
+    at="${clusters}" rel="${1}"
+  fi
+  IFS=/ read -r -a parts <<< "${rel}"
+  cur="${at}"
+  for part in "${parts[@]+"${parts[@]}"}"; do
+    [[ -n "${part}" && "${part}" != . ]] || continue
+    cur="${cur}/${part}"
+    st=$(LC_ALL=C command stat -c '%F' -- "${cur}" 2>/dev/null) || st=""
+    case "${st}" in
+      directory) continue ;;
+      "symbolic link")
+        echo "error: registry TLS: lo does not make its scratch directory in ${domain_dir} through the symbolic link ${cur}. Next: replace the link with a directory" >&2
+        return 1
+        ;;
+      "")
+        if [[ ! -e "${cur}" && ! -L "${cur}" ]] && mkdir -- "${cur}" 2>/dev/null; then
+          continue
+        fi
+        ;;
+    esac
+    echo "error: registry TLS: lo cannot make its scratch directory in ${domain_dir}. Next: check ${cur}" >&2
+    return 1
+  done
 }
 
 # The mint body, run with the scratch dir owned by lo::registry_tls_mint.

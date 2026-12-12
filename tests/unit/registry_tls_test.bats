@@ -310,7 +310,8 @@ STUB
 # self-signed leaf with an EC key as <dir>/tls.crt and <dir>/tls.key. A
 # name with a colon goes to openssl as it is (URI:x, DNS:x), a dotted quad
 # is an IP address, each other name a DNS name. openssl is the one of the
-# test PATH, found once here.
+# test PATH, found once here. LEAF_KEY picks the key type: p256 (the
+# default), p384, p224, rsa, ed25519 or ed448 (Go: realLeafOf).
 _write_leaf_script() {
   local openssl_bin
   openssl_bin="$(command -v openssl)" || { echo "the registry TLS tests need openssl" >&2; return 1; }
@@ -326,7 +327,15 @@ for name in "\$@"; do
   else san+="DNS:\${name},"
   fi
 done
-args=(req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=registry
+case "\${LEAF_KEY:-p256}" in
+  p256) key=(-newkey ec -pkeyopt ec_paramgen_curve:P-256) ;;
+  p384) key=(-newkey ec -pkeyopt ec_paramgen_curve:P-384) ;;
+  p224) key=(-newkey ec -pkeyopt ec_paramgen_curve:P-224) ;;
+  rsa) key=(-newkey rsa:2048) ;;
+  ed25519 | ed448) key=(-newkey "\${LEAF_KEY}") ;;
+  *) echo "leaf.sh: no key type \${LEAF_KEY}" >&2; exit 1 ;;
+esac
+args=(req -x509 "\${key[@]}" -nodes -days 2 -subj /CN=registry
   -keyout "\${dir}/tls.key" -out "\${dir}/tls.crt")
 [[ -z "\${san}" ]] || args+=(-addext "subjectAltName=\${san%,}")
 mkdir -p "\${dir}"
@@ -767,21 +776,29 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
   assert_output $'https://***@h/ https://***@h/ end\u2003'
 }
 
-@test "registries_tls_cert: stale .registry-tls-tmp.* dirs are swept before the mint" {
+# A mint killed mid-way leaves its scratch dir (with the key in it)
+# behind; every mint sweeps the old ones first. A scratch dir younger than
+# one hour can belong to a run that is still on: it stays. Go twin:
+# TestRegistriesTLSMintSweepsStaleScratchDirs.
+@test "registries_tls_cert: old .registry-tls-tmp.* dirs are swept before the mint, and a young one stays" {
   _write_tls_spec true
   source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
   lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
   _stub_secret_plugin
   _stub_docker
   local stale="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp.abandoned"
-  mkdir -p "${stale}"
+  local live="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp.live"
+  mkdir -p "${stale}" "${live}"
   printf 'OLDKEY' > "${stale}/tls.key"
+  printf 'LIVEKEY' > "${live}/tls.key"
+  touch -d '2 hours ago' "${stale}"
 
   run lo::registries_tls_cert test.lok8s.dev
   assert_success
   [ ! -e "${stale}" ]
+  [ -f "${live}/tls.key" ] || { echo "the sweep removed a scratch dir younger than one hour"; false; }
   run bash -c "ls -d '${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev'/.registry-tls-tmp.* 2>/dev/null"
-  assert_output ""
+  assert_output "${live}"
 }
 
 @test "registries_tls_cert: a changed SAN set re-mints without recreating the volume" {
@@ -1483,10 +1500,9 @@ STUB
 }
 
 # A legacy file whose link changes after the open is not imported: the open
-# file and the end of the links are not the same file. tls.key links to a
-# key out of the project, and a realpath stub points the link at a file in
-# the project after the open: the end of the links is then in the project,
-# but lo read the key out of it. Go twin:
+# file and the end of the links are not the same file. tls.key links to
+# the key of the certificate, and a realpath stub points the link at
+# another file after the open. Go twin:
 # TestRegistriesTLSCertImportStopsWhenALegacyFileChangesAfterTheOpen.
 @test "registries_tls_cert: a legacy file that changes between the open and the check is not imported" {
   _write_tls_spec true
@@ -1494,13 +1510,14 @@ STUB
   lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
   _stub_secret_plugin
   _stub_docker
-  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" outside="${BATS_FILE_TMPDIR}/key-${BATS_TEST_NUMBER}.pem"
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" first="${BATS_TEST_TMPDIR}/keys/key.pem"
   local decoy="${BATS_TEST_TMPDIR}/decoy.pem"
   local -a sans=()
   mapfile -t sans < <(lo::registry_tls_sans)
   _leaf "${legacy}" "${sans[@]}"
-  mv "${legacy}/tls.key" "${outside}"
-  ln -s "${outside}" "${legacy}/tls.key"
+  mkdir -p "${BATS_TEST_TMPDIR}/keys"
+  mv "${legacy}/tls.key" "${first}"
+  ln -s "${first}" "${legacy}/tls.key"
   _pem "PRIVATE KEY" DECOY > "${decoy}"
   mkdir -p "${BATS_TEST_TMPDIR}/bin"
   cat > "${BATS_TEST_TMPDIR}/bin/realpath" <<STUB
@@ -1604,6 +1621,171 @@ STUB
     assert_line "[warn] registry TLS: the legacy directory ${legacy} holds no valid pair for the registry hosts. Minting a fresh certificate."
     refute_output --partial "registry TLS cert imported from"
     [ -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ] || { echo "case ${case}: no mint"; false; }
+  done
+}
+
+# lo reads no legacy file through a link that leads out of the project,
+# also when the link is a directory in the project: tls.key links to
+# .secrets/real/tls.key, and .secrets/real links to a directory out of the
+# project. One [warn], and a mint. Go twin:
+# TestRegistriesTLSCertDoesNotReadThroughALinkedDirectoryOutOfTheProject.
+@test "registries_tls_cert: a legacy file is not read through a linked directory that leads out of the project" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" outside="${BATS_FILE_TMPDIR}/real-${BATS_TEST_NUMBER}"
+  local -a sans=()
+  mapfile -t sans < <(lo::registry_tls_sans)
+  _leaf "${legacy}" "${sans[@]}"
+  mkdir -p "${outside}"
+  mv "${legacy}/tls.key" "${outside}/tls.key"
+  ln -s "${outside}" "${BATS_TEST_TMPDIR}/.secrets/real"
+  ln -s ../../real/tls.key "${legacy}/tls.key"
+
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_success
+  assert_line "[warn] registry TLS: the legacy file ${legacy}/tls.key is a symbolic link out of the project, which lo does not read. Minting a fresh certificate."
+  [ "$(grep -c '\[warn\]' <<<"${output}")" -eq 1 ]
+  refute_output --partial "registry TLS cert imported from"
+  [ -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]
+  run _vol_file lok8s-registry-tls tls.key
+  assert_output "$(_plugin_file tls.key)"
+  [ -f "${outside}/tls.key" ]
+}
+
+# lo writes no scratch dir through a symbolic link: a linked domain dir, or
+# a linked clusters dir, stops the run with the error line before it
+# writes anything. Go twin: TestRegistriesTLSCertRefusesALinkOnTheScratchPath.
+@test "registries_tls_cert: a link on the path to the domain dir stops the run" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev" linked link moved
+  for linked in domain clusters; do
+    link="${domain_dir}"
+    [[ "${linked}" == domain ]] || link="${BATS_TEST_TMPDIR}/clusters"
+    moved="${BATS_FILE_TMPDIR}/moved-${BATS_TEST_NUMBER}-${linked}"
+    mv "${link}" "${moved}"
+    ln -s "${moved}" "${link}"
+
+    run lo::registries_tls_cert test.lok8s.dev
+    assert_failure
+    assert_line "error: registry TLS: lo does not make its scratch directory in ${domain_dir} through the symbolic link ${link}. Next: replace the link with a directory"
+    [ ! -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]
+    run grep -c 'docker volume create' "${DOCKER_LOG}"
+    assert_output "0"
+    run bash -c "ls -d '${moved}'/.registry-tls-tmp.* '${moved}'/*/.registry-tls-tmp.* 2>/dev/null"
+    assert_output ""
+
+    rm -- "${link}"
+    mv "${moved}" "${link}"
+  done
+}
+
+# A scratch dir that lo cannot remove is a [warn] that names it: it can
+# hold a private key. The docker stub takes the write permission of the
+# domain dir at the volume create of the import. Go twin:
+# TestRegistriesTLSCertWarnsAboutAScratchDirThatStays.
+@test "registries_tls_cert: a scratch dir that lo cannot remove is a warning" {
+  [[ "$(id -u)" -ne 0 ]] || skip "root removes the scratch dir without the write permission"
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev"
+  local -a sans=() left=()
+  mapfile -t sans < <(lo::registry_tls_sans)
+  _leaf "${legacy}" "${sans[@]}"
+  lo::registry_tls_sans > "${legacy}/.sans"
+  eval "_inner_docker() $(declare -f docker | tail -n +2)"
+  docker() {
+    [[ "${*}" != "volume create lok8s-registry-tls" ]] || chmod 0555 "${domain_dir}"
+    _inner_docker "$@"
+  }
+
+  run lo::registries_tls_cert test.lok8s.dev
+  chmod 0755 "${domain_dir}"
+  mapfile -t left < <(compgen -G "${domain_dir}/.registry-tls-tmp.*")
+  [ "${#left[@]}" -eq 1 ] || { echo "want the one scratch dir that stays, got: ${left[*]}"; false; }
+  assert_line "[warn] registry TLS: lo cannot remove the scratch directory ${left[0]}, which can hold a private key. Next: remove it by hand"
+}
+
+# A legacy file with a byte that PEM text does not hold is not imported:
+# the key check drops the 0x01 bytes for the read of the volume, and the
+# import stores the bytes that it checks. One [warn], and a mint. Go twin:
+# TestRegistriesTLSCertDoesNotImportAByteOutsidePEMText.
+@test "registries_tls_cert: a legacy file with a byte outside PEM text is not imported" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" key="${BATS_TEST_TMPDIR}/key.pem" case
+  local -a sans=()
+  mapfile -t sans < <(lo::registry_tls_sans)
+  for case in plain key-line key-end crt-end; do
+    rm -rf "${FAKE_VOL}/volumes/lok8s-registry-tls" "${BATS_TEST_TMPDIR}/plugin-manifest.yaml"
+    _leaf "${legacy}" "${sans[@]}"
+    lo::registry_tls_sans > "${legacy}/.sans"
+    mv "${legacy}/tls.key" "${key}"
+    case "${case}" in
+      plain) cp "${key}" "${legacy}/tls.key" ;;
+      key-line) awk 'NR <= 2 { printf "%s\001\n", $0; next } { print }' "${key}" > "${legacy}/tls.key" ;;
+      key-end) { cat "${key}"; printf '\001'; } > "${legacy}/tls.key" ;;
+      crt-end) cp "${key}" "${legacy}/tls.key"; printf '\001' >> "${legacy}/tls.crt" ;;
+    esac
+    run lo::registries_tls_cert test.lok8s.dev
+    assert_success
+    if [[ "${case}" == plain ]]; then
+      assert_output --partial "registry TLS cert imported from ${legacy} into volume lok8s-registry-tls."
+      continue
+    fi
+    assert_line "[warn] registry TLS: the legacy directory ${legacy} holds no valid pair for the registry hosts. Minting a fresh certificate."
+    refute_output --partial "registry TLS cert imported from"
+    [ -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ] || { echo "case ${case}: no mint"; false; }
+    run _vol_file lok8s-registry-tls tls.key
+    assert_output "$(_plugin_file tls.key)"
+  done
+}
+
+# lo takes the key types that Go's tls.X509KeyPair loads, without P-224:
+# RSA, ECDSA on P-256, P-384 or P-521, and Ed25519. A legacy pair with a
+# P-224 or an Ed448 key is no pair: one [warn], and a mint. Go twin:
+# TestRegistriesTLSCertImportsTheKeyTypesThatGoLoads.
+@test "registries_tls_cert: the import takes the key types that Go loads" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" kind
+  local -a sans=()
+  mapfile -t sans < <(lo::registry_tls_sans)
+  for kind in rsa p384 ed25519 p224 ed448; do
+    rm -rf "${FAKE_VOL}/volumes/lok8s-registry-tls" "${BATS_TEST_TMPDIR}/plugin-manifest.yaml"
+    LEAF_KEY="${kind}" _leaf "${legacy}" "${sans[@]}"
+    lo::registry_tls_sans > "${legacy}/.sans"
+    cp "${legacy}/tls.key" "${BATS_TEST_TMPDIR}/key.pem"
+    run lo::registries_tls_cert test.lok8s.dev
+    assert_success
+    case "${kind}" in
+      rsa | p384 | ed25519)
+        assert_output --partial "registry TLS cert imported from ${legacy} into volume lok8s-registry-tls."
+        [ ! -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ] || { echo "case ${kind}: a mint"; false; }
+        run _vol_file lok8s-registry-tls tls.key
+        assert_output "$(cat "${BATS_TEST_TMPDIR}/key.pem")"
+        ;;
+      *)
+        assert_line "[warn] registry TLS: the legacy directory ${legacy} holds no valid pair for the registry hosts. Minting a fresh certificate."
+        refute_output --partial "registry TLS cert imported from"
+        [ -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ] || { echo "case ${kind}: no mint"; false; }
+        ;;
+    esac
   done
 }
 
