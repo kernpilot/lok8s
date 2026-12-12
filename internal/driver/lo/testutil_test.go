@@ -15,6 +15,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -193,6 +194,12 @@ type fakeDocker struct {
 	// wrap intercepts a call before the fake handles it; return handled=true
 	// to override (the bats `eval _real_docker` pattern).
 	wrap func(c execx.Cmd) (handled bool, err error)
+	// failCpEntry makes `docker cp -` fail at the tar entry of that name,
+	// after it wrote the entries before it (the bats FAIL_CP_INTO).
+	failCpEntry string
+	// cpEntries records each entry of each `docker cp -` stream as
+	// "<name> <mode> <uid>:<gid>".
+	cpEntries []string
 }
 
 func newFakeDocker(t *testing.T) *fakeDocker {
@@ -512,11 +519,8 @@ func (f *fakeDocker) createContainer(_ execx.Cmd, rest []string) error {
 // container's cert volume) and `docker cp CTR:/etc/registry/certs/F -` (a
 // tar stream with the one entry on stdout, like the daemon's).
 func (f *fakeDocker) copyFiles(c execx.Cmd, rest []string) error {
-	if len(rest) == 3 && rest[0] == "-L" {
-		rest = rest[1:] // the fake never holds symlinks; -L is argv only
-	}
 	if len(rest) != 2 {
-		return fmt.Errorf("cp: want [-L] SRC DST")
+		return fmt.Errorf("cp: want SRC DST") // no -L
 	}
 	ctrOf := func(spec string) (ctr, file string, ok bool) {
 		ctr, path, found := strings.Cut(spec, ":")
@@ -554,19 +558,45 @@ func (f *fakeDocker) copyFiles(c execx.Cmd, rest []string) error {
 		}
 		return nil
 	}
-	ctr, file, ok := ctrOf(rest[1])
-	if !ok {
-		return fmt.Errorf("cp: bad destination %s", rest[1])
+	// lo stores the files as one tar stream on stdin into the mount dir:
+	// no copy from a path on the host.
+	ctr, dir, found := strings.Cut(rest[1], ":")
+	if rest[0] != "-" || !found || dir != RegistryTLSMount || c.Stdin == nil {
+		return fmt.Errorf("cp: want - CTR:%s with a tar stream, got %v", RegistryTLSMount, rest)
 	}
 	vol, ok := volumeOf(ctr)
 	if !ok {
 		return fmt.Errorf("cp: no such container %s", ctr)
 	}
-	data, err := os.ReadFile(rest[0])
-	if err != nil {
-		return err
+	tr := tar.NewReader(c.Stdin)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if h.Typeflag != tar.TypeReg || h.Name == "" || strings.ContainsAny(h.Name, "/\\") {
+			return fmt.Errorf("cp: entry %q is no plain file", h.Name)
+		}
+		f.cpEntries = append(f.cpEntries, fmt.Sprintf("%s %04o %d:%d", h.Name, h.Mode, h.Uid, h.Gid))
+		if h.Name == f.failCpEntry {
+			writeErr(c, "Error response from daemon: no space left on device\n")
+			return fmt.Errorf("cp: no space left on device")
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(f.volumePath(vol), h.Name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return err
+		}
+		if err := os.Chmod(path, os.FileMode(h.Mode).Perm()); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(filepath.Join(f.volumePath(vol), file), data, 0o644)
 }
 
 func (f *fakeDocker) restartContainer(_ execx.Cmd, rest []string) error {

@@ -824,14 +824,43 @@ Migrate an existing project in three steps:
    `.secrets/tls/registries/` into the volume and prints one `[warn]` line: the
    running registry containers still mount the old directory. lo imports only
    a valid pair: the key of the certificate, and a certificate that names
-   exactly the registry hosts. Otherwise it mints a new certificate. Then the
-   run removes `tls.key` and `tls.crt` from that directory.
+   exactly the registry hosts. The key is RSA, ECDSA on P-256, P-384 or P-521,
+   or Ed25519, and the files hold PEM text only. Otherwise it mints a new
+   certificate. lo reads each file once and stores the bytes that it checked.
+   It resolves the links of a file as the kernel does, and it does not read a
+   file whose links lead out of the project. Then the run removes `tls.key`
+   and `tls.crt` from that directory.
 3. Run `lo registry down && lo registry up`. The registries come back with the
    volume mounted. `lo registry tls status` shows `volume` for each container.
 4. Add `clusters/*/.registry-tls-tmp.*/` to the project `.gitignore`. The mint
-   writes its scratch store there. A mint that stops before its cleanup leaves
-   the directory with the private key in it. New projects get the pattern from
-   `lo init project`. `lo up` removes stale directories before each mint.
+   gives the Secret generator a scratch store there, and the bash
+   implementation also uses one for the import. A run that stops before its
+   cleanup leaves the directory with the private key in it, and a cleanup that
+   fails prints a `[warn]` line with the path. New projects get the pattern
+   from `lo init project`.
+
+   Each run holds a lock (`flock`) on its scratch directory while it uses it.
+   Before each import or mint, `lo up` removes the scratch directories that are
+   older than one hour and whose lock it gets.
+   The locked directory must be the one that it found, and still older than
+   one hour.
+
+   Without `flock`, the bash implementation takes no lock and removes no old
+   scratch directory.
+
+   If `clusters/` or `clusters/<domain>/` is a symbolic link, `lo up` stops
+   with an error and writes no scratch directory. The `lo` binary opens each
+   directory on that path through the one before it, and it keeps the domain
+   directory open for the life of the scratch directory.
+
+   The bash implementation cannot keep a directory open in this way. Before
+   each step that writes, changes or removes in its scratch directory, it
+   checks that the path still names the directory that it made (device and
+   inode).
+
+   The bash implementation stores regular files only. A directory or a link
+   in the place of its scratch directory or of a file in it stops the run,
+   and lo removes nothing there.
 
 After step 4, lok8s reads nothing in `.secrets/`. Remove the directory.
 

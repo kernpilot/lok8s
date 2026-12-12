@@ -10,7 +10,9 @@ package lo
 import (
 	"archive/tar"
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
@@ -20,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -37,6 +40,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/render"
 	"github.com/kernpilot/lok8s/internal/testutil"
 	"github.com/kernpilot/lok8s/kustomize/plugins/secret"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -128,6 +132,12 @@ func scratchDirs(t *testing.T, p *config.Paths) []string {
 	return out
 }
 
+// importedFrom reports whether the run imported the legacy pair of dir: the
+// import prints one [warn] that names it.
+func importedFrom(errOut, dir string) bool {
+	return strings.Contains(errOut, "registry TLS cert imported from "+dir+" into volume ")
+}
+
 // manifestHosts returns the cert.hosts of a mint manifest: a JSON array on
 // one line (registryTLSMint).
 func manifestHosts(t *testing.T, manifest string) []string {
@@ -151,7 +161,28 @@ func manifestHosts(t *testing.T, manifest string) []string {
 // other name a DNS name. The bash twin is leaf.sh of registry_tls_test.bats.
 func realLeaf(t *testing.T, names ...string) (crt, key string) {
 	t.Helper()
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return realLeafOf(t, "p256", names...)
+}
+
+// realLeafOf is realLeaf with a key of the type kind: p256, p384, p224 or
+// ed25519. crypto/x509 signs with no P-224 key, so a P-224 leaf has an
+// issuer with a P-256 key. The bash twin is LEAF_KEY of leaf.sh.
+func realLeafOf(t *testing.T, kind string, names ...string) (crt, key string) {
+	t.Helper()
+	var priv crypto.Signer
+	var err error
+	switch kind {
+	case "p256":
+		priv, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "p384":
+		priv, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	case "p224":
+		priv, err = ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	case "ed25519":
+		_, priv, err = ed25519.GenerateKey(rand.Reader)
+	default:
+		t.Fatalf("realLeafOf: no key type %q", kind)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +246,14 @@ func realLeaf(t *testing.T, names ...string) (crt, key string) {
 		}
 		tmpl.ExtraExtensions = []pkix.Extension{{Id: oidSubjectAltName, Value: ext}}
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	parent, signer := tmpl, priv
+	if kind == "p224" {
+		if signer, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader); err != nil {
+			t.Fatal(err)
+		}
+		parent = &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "issuer"}}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, priv.Public(), signer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,10 +356,18 @@ func TestRegistriesTLSCertMintsIntoTheVolume(t *testing.T) {
 		"docker volume create " + tlsVol,
 		"docker rm -f " + tlsVolIO, // a leftover io container never shadows the create
 		"docker container create --name " + tlsVolIO + " --volume " + tlsVol + ":" + RegistryTLSMount + " " + RegistryImage,
-		"docker cp " + got + "/tls.crt " + tlsVolIO + ":" + RegistryTLSMount + "/tls.crt",
-		"docker cp " + got + "/tls.key " + tlsVolIO + ":" + RegistryTLSMount + "/tls.key",
-		"docker cp " + got + "/.sans " + tlsVolIO + ":" + RegistryTLSMount + "/.sans",
+		"docker cp - " + tlsVolIO + ":" + RegistryTLSMount,
 		"docker rm -f " + tlsVolIO,
+	}
+	// One tar stream: the three files in this order, the owner 0:0, the
+	// key 0600. No docker argv names the scratch dir of the generator.
+	if want := []string{"tls.crt 0644 0:0", "tls.key 0600 0:0", ".sans 0644 0:0"}; !slices.Equal(fd.cpEntries, want) {
+		t.Fatalf("docker cp - entries = %v, want %v", fd.cpEntries, want)
+	}
+	for _, l := range fd.log {
+		if strings.Contains(l, got) {
+			t.Fatalf("a docker argv names the scratch dir: %s", l)
+		}
 	}
 	pos := 0
 	for _, want := range wantSeq {
@@ -519,12 +565,36 @@ func TestRegistriesTLSReadSurfacesTheContainerCreateError(t *testing.T) {
 }
 
 // A mint killed mid-way leaves clusters/<domain>/.registry-tls-tmp.* behind
-// (with the key in it); every mint sweeps the stale ones first.
+// (with the key in it); every mint sweeps the old ones first. A scratch dir
+// younger than one hour can belong to a run that is still on: it stays. An
+// old one whose lock another run holds stays too: age is not abandonment.
+// Bash twin: "registries_tls_cert: old .registry-tls-tmp.* dirs are swept
+// before the mint, and a young or a locked one stays".
 func TestRegistriesTLSMintSweepsStaleScratchDirs(t *testing.T) {
 	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
 	stubSecretPlugin(t, runner, p.Base)
 	stale := filepath.Join(p.Clusters, tlsDomain, registryTLSScratchPrefix+"abandoned")
 	testutil.WriteFile(t, filepath.Join(stale, "tls.key"), "OLDKEY")
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(p.Clusters, tlsDomain, registryTLSScratchPrefix+"live")
+	testutil.WriteFile(t, filepath.Join(live, "tls.key"), "LIVEKEY")
+	// An old scratch dir of a run that is still on: that run holds its lock.
+	held := filepath.Join(p.Clusters, tlsDomain, registryTLSScratchPrefix+"held")
+	testutil.WriteFile(t, filepath.Join(held, "tls.key"), "HELDKEY")
+	if err := os.Chtimes(held, old, old); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := os.Open(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+	if err := unix.Flock(int(hold.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
 	// A FILE with the prefix is not a scratch dir: left alone (the bash sweep
 	// removes directories only).
 	note := filepath.Join(p.Clusters, tlsDomain, registryTLSScratchPrefix+"note")
@@ -539,9 +609,209 @@ func TestRegistriesTLSMintSweepsStaleScratchDirs(t *testing.T) {
 	if !fsutil.FileExists(note) {
 		t.Fatal("the sweep removed a file that only shares the prefix")
 	}
+	if !fsutil.FileExists(filepath.Join(live, "tls.key")) {
+		t.Fatal("the sweep removed a scratch dir younger than one hour")
+	}
+	if !fsutil.FileExists(filepath.Join(held, "tls.key")) {
+		t.Fatal("the sweep removed an old scratch dir whose lock another run holds")
+	}
 	os.Remove(note)
-	if left := scratchDirs(t, p); len(left) != 0 {
+	if left := scratchDirs(t, p); !slices.Equal(left, []string{registryTLSScratchPrefix + "held", registryTLSScratchPrefix + "live"}) {
 		t.Fatalf("scratch dirs left behind: %v", left)
+	}
+}
+
+// The mint holds the lock of its scratch dir while the generator runs, so
+// the sweep of another run does not remove it, also after one hour. Bash
+// twin: "registries_tls_cert: the mint holds the lock of its scratch dir".
+func TestRegistriesTLSMintLocksItsScratchDir(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	pluginBin, _ := stubSecretPlugin(t, runner, p.Base)
+	inner := runner.handler
+	var lockErr error
+	probed := false
+	runner.handler = func(c execx.Cmd) error {
+		if c.Name == pluginBin {
+			dir, _ := envValue(c.Env, "PATH_SECRETS")
+			f, err := os.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lockErr = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+			_ = f.Close()
+			probed = true
+		}
+		return inner(c)
+	}
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if !probed || !errors.Is(lockErr, unix.EWOULDBLOCK) {
+		t.Fatalf("the lock of the scratch dir at the generator run: %v (probed %v), want EWOULDBLOCK", lockErr, probed)
+	}
+}
+
+// lo makes, locks and removes its scratch dir through the os.Root of the
+// domain dir that it walked. A link that takes the place of the domain dir
+// while the generator runs does not move the removal: lo removes its own
+// scratch dir, and not a directory of the same name behind the link.
+func TestRegistriesTLSMintRemovesItsScratchDirThroughTheDomainDirItWalked(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	pluginBin, _ := stubSecretPlugin(t, runner, p.Base)
+	domainDir := filepath.Join(p.Clusters, tlsDomain)
+	moved := filepath.Join(t.TempDir(), "moved")
+	other := filepath.Join(t.TempDir(), "other")
+	name := ""
+	inner := runner.handler
+	runner.handler = func(c execx.Cmd) error {
+		if c.Name == pluginBin && name == "" {
+			dir, _ := envValue(c.Env, "PATH_SECRETS")
+			name = filepath.Base(dir)
+			testutil.WriteFile(t, filepath.Join(other, name, "keep"), "decoy")
+			if err := os.Rename(domainDir, moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, domainDir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return inner(c)
+	}
+	_ = d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+	if name == "" {
+		t.Fatalf("the generator did not run:\n%s", errBuf.String())
+	}
+	if !fsutil.FileExists(filepath.Join(other, name, "keep")) {
+		t.Fatal("lo removed the directory of the same name behind the link")
+	}
+	if fsutil.DirExists(filepath.Join(moved, name)) {
+		t.Fatalf("the scratch dir %s stays in the domain dir that lo walked", name)
+	}
+}
+
+// lo opens each element of the path to the domain dir through the os.Root
+// of the element before it, and checks that the open directory is the one
+// that its Lstat found. A link to another directory of the project that
+// takes the place of the domain dir between the check and the open stops
+// the run before the generator runs. Bash walks the path by name and has no
+// twin of this case.
+func TestRegistriesTLSCertStopsWhenTheDomainDirChangesAfterTheWalk(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	domainDir := filepath.Join(p.Clusters, tlsDomain)
+	other := filepath.Join(p.Clusters, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(domainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(t.TempDir(), "moved")
+	t.Cleanup(func() { registryTLSBeforeDomainOpen = func(string) {} })
+	registryTLSBeforeDomainOpen = func(cur string) {
+		if cur != domainDir {
+			return
+		}
+		registryTLSBeforeDomainOpen = func(string) {}
+		if err := os.Rename(domainDir, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("other", domainDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+	want := "error: registry TLS: lo cannot make its scratch directory in " + domainDir + ". Next: check " + domainDir
+	if err == nil || !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want the stop with %q, got %v:\n%s", want, err, errBuf.String())
+	}
+	if rec.Manifest != "" {
+		t.Fatal("the generator ran with a scratch dir in the other directory")
+	}
+	if entries, _ := os.ReadDir(other); len(entries) != 0 {
+		t.Fatalf("lo wrote into the other directory: %v", entries)
+	}
+}
+
+// The sweep removes only the scratch dir that it aged. After it takes the
+// lock, the locked directory must be that directory (os.SameFile) and still
+// older than one hour. Bash twin: "registries_tls_cert: the sweep removes
+// only the scratch dir that it aged and locked".
+func TestRegistriesTLSMintSweepsOnlyTheScratchDirThatItAged(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, stale string){
+		// Another old directory of the same name: only the identity differs.
+		"another old dir of the same name": func(t *testing.T, stale string) {
+			if err := os.Rename(stale, filepath.Join(t.TempDir(), "aside")); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, filepath.Join(stale, "keep"), "keep")
+			old := time.Now().Add(-2 * time.Hour)
+			if err := os.Chtimes(stale, old, old); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// A new entry in the directory: only the age differs.
+		"an entry made in it": func(t *testing.T, stale string) {
+			testutil.WriteFile(t, filepath.Join(stale, "keep"), "keep")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+			stubSecretPlugin(t, runner, p.Base)
+			stale := filepath.Join(p.Clusters, tlsDomain, registryTLSScratchPrefix+"aged")
+			testutil.WriteFile(t, filepath.Join(stale, "tls.key"), "OLDKEY")
+			old := time.Now().Add(-2 * time.Hour)
+			if err := os.Chtimes(stale, old, old); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { registryTLSBeforeSweepLock = func(string) {} })
+			registryTLSBeforeSweepLock = func(dir string) {
+				if dir == stale {
+					change(t, stale)
+				}
+			}
+			if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+				t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+			}
+			if !fsutil.FileExists(filepath.Join(stale, "keep")) {
+				t.Fatal("the sweep removed a directory that is not the one that it aged")
+			}
+		})
+	}
+}
+
+// lo removes its scratch dir only when the name still names the directory
+// that it locked. A directory that takes the place of the scratch dir while
+// the generator runs stays, and lo warns. Bash twin: "registries_tls_cert:
+// a scratch dir that changes stops the store, and lo removes no other
+// directory".
+func TestRegistriesTLSMintDoesNotRemoveADirThatTookThePlaceOfItsScratchDir(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	pluginBin, _ := stubSecretPlugin(t, runner, p.Base)
+	scratch := ""
+	inner := runner.handler
+	runner.handler = func(c execx.Cmd) error {
+		if c.Name == pluginBin && scratch == "" {
+			scratch, _ = envValue(c.Env, "PATH_SECRETS")
+			if err := os.Rename(scratch, filepath.Join(t.TempDir(), "own")); err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, filepath.Join(scratch, "keep"), "keep")
+		}
+		return inner(c)
+	}
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if scratch == "" {
+		t.Fatalf("the generator did not run:\n%s", errBuf.String())
+	}
+	if !fsutil.FileExists(filepath.Join(scratch, "keep")) {
+		t.Fatal("lo removed the directory that took the place of its scratch dir")
+	}
+	want := "registry TLS: the scratch directory " + scratch + " is not the directory that lo checked, so lo does not remove it. Next: check " + filepath.Dir(scratch)
+	if !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want the [warn] %q, got:\n%s", want, errBuf.String())
 	}
 }
 
@@ -566,8 +836,8 @@ func TestRegistriesTLSCertIncompleteLegacyPairWarnsAndMints(t *testing.T) {
 	if got, _ := fd.volumeFile(tlsVol, "tls.crt"); got != rec.Crt {
 		t.Fatalf("volume tls.crt = %q, want the fresh mint", got)
 	}
-	if slices.ContainsFunc(fd.log, func(l string) bool { return strings.HasPrefix(l, "docker cp -L ") }) {
-		t.Fatalf("something was imported from the incomplete pair:\n%s", strings.Join(fd.log, "\n"))
+	if importedFrom(errBuf.String(), legacy) {
+		t.Fatalf("something was imported from the incomplete pair:\n%s", errBuf.String())
 	}
 	if _, err := os.Lstat(filepath.Join(legacy, "tls.crt")); err == nil {
 		t.Fatal("the legacy tls.crt is still there after the mint")
@@ -649,6 +919,14 @@ func TestRegistriesTLSCertImportsTheLegacyDirectory(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), legacyCrt)
 	testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), legacyKey)
 	testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(registryTLSSANs(rf), "\n")+"\n")
+	// The import keeps the bytes in memory: no scratch dir at the store.
+	var atStore []string
+	fd.wrap = func(c execx.Cmd) (bool, error) {
+		if len(c.Args) > 0 && c.Args[0] == "cp" {
+			atStore = append(atStore, scratchDirs(t, p)...)
+		}
+		return false, nil
+	}
 
 	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
 		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
@@ -656,19 +934,32 @@ func TestRegistriesTLSCertImportsTheLegacyDirectory(t *testing.T) {
 	if rec.Manifest != "" {
 		t.Fatal("the generator ran although the legacy pair was imported")
 	}
+	if len(atStore) != 0 {
+		t.Fatalf("the import made a scratch dir: %v", atStore)
+	}
+	// The tls.key of the volume has the mode 0600, as the mint writes it:
+	// the tar stream holds the mode.
+	if fi, err := os.Stat(filepath.Join(fd.volumePath(tlsVol), "tls.key")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the volume tls.key: %v, %v; want the mode 0600", fi, err)
+	}
 	for file, want := range map[string]string{"tls.crt": legacyCrt, "tls.key": legacyKey} {
 		if got, ok := fd.volumeFile(tlsVol, file); !ok || got != want {
 			t.Fatalf("imported %s = %q, %v; want %q", file, got, ok, want)
 		}
 	}
-	// -L: a symlinked legacy file copies its target, not the link.
-	if !slices.Contains(fd.log, "docker cp -L "+filepath.Join(legacy, "tls.key")+" "+tlsVolIO+":"+RegistryTLSMount+"/tls.key") {
-		t.Fatalf("legacy key not copied (with -L) into the volume:\n%s", strings.Join(fd.log, "\n"))
+	// The import gives the bytes that it checked to one docker cp as a tar
+	// stream, and no docker argv names the legacy directory. It writes no
+	// scratch dir.
+	if want := []string{"tls.crt 0644 0:0", "tls.key 0600 0:0", ".sans 0644 0:0"}; !slices.Equal(fd.cpEntries, want) {
+		t.Fatalf("docker cp - entries = %v, want %v", fd.cpEntries, want)
 	}
 	for _, l := range fd.log {
-		if strings.HasPrefix(l, "docker cp ") && strings.Contains(l, legacy) && !strings.HasPrefix(l, "docker cp -L ") {
-			t.Fatalf("legacy file copied without -L: %s", l)
+		if strings.HasPrefix(l, "docker cp ") && strings.Contains(l, legacy) {
+			t.Fatalf("a copy from the legacy directory: %s", l)
 		}
+	}
+	if left := scratchDirs(t, p); len(left) != 0 {
+		t.Fatalf("scratch dirs left behind: %v", left)
 	}
 	warns := strings.Count(errBuf.String(), "[warn]")
 	if warns != 1 || !strings.Contains(errBuf.String(), legacy) ||
@@ -714,8 +1005,8 @@ func TestRegistriesTLSCertImportWithStaleSANsRemints(t *testing.T) {
 	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
 		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
 	}
-	if !slices.ContainsFunc(fd.log, func(l string) bool { return strings.HasPrefix(l, "docker cp -L ") }) {
-		t.Fatalf("the valid legacy pair was not imported:\n%s", strings.Join(fd.log, "\n"))
+	if !importedFrom(errBuf.String(), legacy) {
+		t.Fatalf("the valid legacy pair was not imported:\n%s", errBuf.String())
 	}
 	if rec.Manifest == "" {
 		t.Fatal("an import without a SAN record must re-mint")
@@ -763,7 +1054,7 @@ func TestRegistriesTLSCertImportRetiresTheLegacyPairALinkNotItsTarget(t *testing
 		t.Fatal("the import minted")
 	}
 	if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != legacyKey {
-		t.Fatalf("volume tls.key = %q, want the target of the link", got)
+		t.Fatalf("volume tls.key = %q, want the bytes of the target of the link", got)
 	}
 	for _, name := range []string{"tls.key", "tls.crt"} {
 		if _, err := os.Lstat(filepath.Join(legacy, name)); err == nil {
@@ -772,6 +1063,716 @@ func TestRegistriesTLSCertImportRetiresTheLegacyPairALinkNotItsTarget(t *testing
 	}
 	if !fsutil.FileExists(target) {
 		t.Fatal("the removal took the target of the linked legacy key")
+	}
+}
+
+// The import reads no legacy file through a link on the legacy path: the
+// run stops before it writes anything, and the files stay. Bash twin:
+// "registries_tls_cert: the import reads no legacy file through a linked
+// directory on the path".
+func TestRegistriesTLSCertImportReadsNoFileThroughALinkOnThePath(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secrets")
+	pair := filepath.Join(outside, "tls", "registries")
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, filepath.Join(pair, "tls.crt"), crt)
+	testutil.WriteFile(t, filepath.Join(pair, "tls.key"), key)
+	secrets := filepath.Join(p.Base, ".secrets")
+	if err := os.Symlink(outside, secrets); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err == nil {
+		t.Fatalf("the run passed:\n%s", errBuf.String())
+	}
+	legacy := filepath.Join(secrets, "tls", "registries")
+	want := "error: registry TLS: lo does not read the legacy pair in " + legacy + " through the symbolic link " + secrets + ". Next: remove the legacy files by hand\n"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want %q, got:\n%s", want, errBuf.String())
+	}
+	if rec.Manifest != "" || slices.Contains(fd.log, "docker volume create "+tlsVol) {
+		t.Fatalf("the run wrote a certificate:\n%s", strings.Join(fd.log, "\n"))
+	}
+	if !fsutil.FileExists(filepath.Join(pair, "tls.crt")) || !fsutil.FileExists(filepath.Join(pair, "tls.key")) {
+		t.Fatal("a file of the pair out of the project went")
+	}
+}
+
+// A legacy file that links out of the project is not read: one [warn], a
+// fresh mint, and the removal takes the link, not its target. Bash twin:
+// "registries_tls_cert: a legacy file that links out of the project is
+// not imported".
+func TestRegistriesTLSCertDoesNotImportAFileLinkOutOfTheProject(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	target := filepath.Join(t.TempDir(), "key.pem")
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, target, key)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+	if err := os.Symlink(target, filepath.Join(legacy, "tls.key")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	want := "registry TLS: the legacy file " + filepath.Join(legacy, "tls.key") + " is a symbolic link out of the project, which lo does not read. Minting a fresh certificate."
+	if strings.Count(errBuf.String(), "[warn]") != 1 || !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want one [warn] %q, got:\n%s", want, errBuf.String())
+	}
+	if rec.Manifest == "" || importedFrom(errBuf.String(), legacy) {
+		t.Fatalf("no mint, or an import:\n%s", errBuf.String())
+	}
+	if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != rec.Key {
+		t.Fatalf("volume tls.key = %q, want the fresh key", got)
+	}
+	if _, err := os.Lstat(filepath.Join(legacy, "tls.key")); err == nil {
+		t.Fatal("the legacy link is still there after the mint")
+	}
+	if !fsutil.FileExists(target) {
+		t.Fatal("the removal took the target out of the project")
+	}
+}
+
+// The import stores the bytes that it checked: a legacy file that changes
+// after the check does not reach the volume. The fake docker changes
+// tls.crt and tls.key at the volume create of the store. Bash twin:
+// "registries_tls_cert: the import stores the bytes that it checked".
+func TestRegistriesTLSCertImportStoresTheBytesThatItChecked(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), key)
+	testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(registryTLSSANs(rf), "\n")+"\n")
+	changed := false
+	fd.wrap = func(c execx.Cmd) (bool, error) {
+		if strings.Join(c.Args, " ") == "volume create "+tlsVol {
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), fakePEM("CERTIFICATE", "CHANGEDCRT"))
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), fakePEM("PRIVATE KEY", "CHANGEDKEY"))
+			changed = true
+		}
+		return false, nil
+	}
+
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if !changed || !importedFrom(errBuf.String(), legacy) || rec.Manifest != "" {
+		t.Fatalf("want an import that the fake changed under, got changed=%v:\n%s", changed, errBuf.String())
+	}
+	for file, want := range map[string]string{"tls.crt": crt, "tls.key": key} {
+		if got, _ := fd.volumeFile(tlsVol, file); got != want {
+			t.Fatalf("volume %s = %q, want the checked bytes %q", file, got, want)
+		}
+	}
+}
+
+// A legacy file whose link changes after the open is not imported: the
+// open file and the file at the path are not the same file. tls.key links
+// to the key of the certificate, and the hook points the link at another
+// file after the open. Bash twin: "registries_tls_cert: a legacy file that
+// changes between the open and the check is not imported".
+func TestRegistriesTLSCertImportStopsWhenALegacyFileChangesAfterTheOpen(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	first := filepath.Join(p.Base, "keys", "key.pem")
+	decoy := filepath.Join(p.Base, "decoy.pem")
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, first, key)
+	testutil.WriteFile(t, decoy, fakePEM("PRIVATE KEY", "DECOY"))
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+	link := filepath.Join(legacy, "tls.key")
+	if err := os.Symlink(first, link); err != nil {
+		t.Fatal(err)
+	}
+	swapped := false
+	t.Cleanup(func() { registryTLSBeforeLegacyCheck = func(string) {} })
+	registryTLSBeforeLegacyCheck = func(path string) {
+		if path != link || swapped {
+			return
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(decoy, link); err != nil {
+			t.Fatal(err)
+		}
+		swapped = true
+	}
+
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if !swapped {
+		t.Fatalf("the hook did not run:\n%s", errBuf.String())
+	}
+	want := "registry TLS: the legacy directory " + legacy + " holds no valid pair for the registry hosts. Minting a fresh certificate."
+	if !strings.Contains(errBuf.String(), want) || importedFrom(errBuf.String(), legacy) || rec.Manifest == "" {
+		t.Fatalf("want no import and a mint, got:\n%s", errBuf.String())
+	}
+	if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != rec.Key {
+		t.Fatalf("volume tls.key = %q, want the fresh key", got)
+	}
+}
+
+// The import reads through the directory that the walk checked: another
+// directory at the legacy path, after the walk, stops the run before it
+// writes anything. The hook moves the legacy directory away and puts a
+// valid pair at its path. Bash twin: "registries_tls_cert: another
+// directory in the place of the legacy directory during the import stops
+// it".
+func TestRegistriesTLSCertImportStopsWhenTheLegacyDirectoryChanges(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), key)
+	swapped := false
+	t.Cleanup(func() { registryTLSBeforeOpenLegacy = func() {} })
+	registryTLSBeforeOpenLegacy = func() {
+		if err := os.Rename(legacy, legacy+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		other, otherKey := realLeaf(t, registryTLSSANs(rf)...)
+		testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), other)
+		testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), otherKey)
+		swapped = true
+	}
+
+	err = d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+	registryTLSBeforeOpenLegacy = func() {}
+	if !swapped {
+		t.Fatalf("the hook did not run:\n%s", errBuf.String())
+	}
+	if err == nil {
+		t.Fatalf("the run passed:\n%s", errBuf.String())
+	}
+	want := "error: registry TLS: lo cannot read the legacy directory " + legacy + ". Next: fix its permissions, or remove it by hand\n"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want %q, got:\n%s", want, errBuf.String())
+	}
+	if rec.Manifest != "" || slices.Contains(fd.log, "docker volume create "+tlsVol) {
+		t.Fatalf("the run wrote a certificate:\n%s", strings.Join(fd.log, "\n"))
+	}
+	for _, dir := range []string{legacy, legacy + ".moved"} {
+		if !fsutil.FileExists(filepath.Join(dir, "tls.crt")) || !fsutil.FileExists(filepath.Join(dir, "tls.key")) {
+			t.Fatalf("a file of %s went", dir)
+		}
+	}
+}
+
+// lo reads no legacy file through a link that leads out of the project,
+// also when the link is a directory in the project: tls.key links to
+// .secrets/real/tls.key, and .secrets/real links to a directory out of the
+// project. os.Root refuses the path at the open. One [warn], and a mint.
+// Bash twin: "registries_tls_cert: a legacy file is not read through a
+// linked directory that leads out of the project".
+func TestRegistriesTLSCertDoesNotReadThroughALinkedDirectoryOutOfTheProject(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	outside := t.TempDir()
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, filepath.Join(outside, "tls.key"), key)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+	if err := os.Symlink(outside, filepath.Join(p.Base, ".secrets", "real")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", "real", "tls.key"), filepath.Join(legacy, "tls.key")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	want := "registry TLS: the legacy file " + filepath.Join(legacy, "tls.key") + " is a symbolic link out of the project, which lo does not read. Minting a fresh certificate."
+	if strings.Count(errBuf.String(), "[warn]") != 1 || !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want one [warn] %q, got:\n%s", want, errBuf.String())
+	}
+	if rec.Manifest == "" || importedFrom(errBuf.String(), legacy) {
+		t.Fatalf("no mint, or an import:\n%s", errBuf.String())
+	}
+	if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != rec.Key {
+		t.Fatalf("volume tls.key = %q, want the fresh key", got)
+	}
+	if !fsutil.FileExists(filepath.Join(outside, "tls.key")) {
+		t.Fatal("the removal took the file out of the project")
+	}
+}
+
+// The open of a legacy file goes through os.Root on the project root: a
+// directory on the path that becomes a link out of the project after lo
+// followed the links of the file is not followed at the open. The hook
+// moves .secrets away and puts a link to a directory out of the project at
+// its path, with the same pair in it. One [warn], and a mint. No bash twin:
+// bash opens the file in the directory that it entered (cd -P), so the
+// change of .secrets does not reach its open.
+func TestRegistriesTLSCertImportOpensNoFileThroughALaterLinkOutOfTheProject(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := filepath.Join(p.Base, ".secrets")
+	legacy := filepath.Join(secrets, "tls", "registries")
+	outside := t.TempDir()
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	for _, dir := range []string{legacy, filepath.Join(outside, "tls", "registries")} {
+		testutil.WriteFile(t, filepath.Join(dir, "tls.crt"), crt)
+		testutil.WriteFile(t, filepath.Join(dir, "tls.key"), key)
+	}
+	swapped := false
+	t.Cleanup(func() { registryTLSBeforeLegacyOpen = func(string) {} })
+	registryTLSBeforeLegacyOpen = func(path string) {
+		if path != filepath.Join(legacy, "tls.crt") || swapped {
+			return
+		}
+		if err := os.Rename(secrets, secrets+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, secrets); err != nil {
+			t.Fatal(err)
+		}
+		swapped = true
+	}
+
+	_ = d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+	registryTLSBeforeLegacyOpen = func(string) {}
+	if !swapped {
+		t.Fatalf("the hook did not run:\n%s", errBuf.String())
+	}
+	want := "registry TLS: the legacy file " + filepath.Join(legacy, "tls.crt") + " is a symbolic link out of the project, which lo does not read. Minting a fresh certificate."
+	if !strings.Contains(errBuf.String(), want) || importedFrom(errBuf.String(), legacy) || rec.Manifest == "" {
+		t.Fatalf("want %q, no import and a mint, got:\n%s", want, errBuf.String())
+	}
+	for _, f := range []string{"tls.crt", "tls.key"} {
+		if !fsutil.FileExists(filepath.Join(outside, "tls", "registries", f)) {
+			t.Fatalf("the file %s out of the project went", f)
+		}
+	}
+}
+
+// lo writes no scratch dir through a symbolic link: a linked domain dir,
+// or a linked clusters dir, stops the run with the error line before it
+// writes anything. Bash twin: "registries_tls_cert: a link on the path to
+// the domain dir stops the run".
+func TestRegistriesTLSCertRefusesALinkOnTheScratchPath(t *testing.T) {
+	for _, linked := range []string{"domain", "clusters"} {
+		t.Run(linked, func(t *testing.T) {
+			d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+			_, rec := stubSecretPlugin(t, runner, p.Base)
+			link := filepath.Join(p.Clusters, tlsDomain)
+			if linked == "clusters" {
+				link = p.Clusters
+			}
+			moved := filepath.Join(t.TempDir(), "moved")
+			if err := os.Rename(link, moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(moved, link); err != nil {
+				t.Fatal(err)
+			}
+
+			err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+			if err == nil {
+				t.Fatalf("the run passed:\n%s", errBuf.String())
+			}
+			want := "error: registry TLS: lo does not make its scratch directory in " + filepath.Join(p.Clusters, tlsDomain) +
+				" through the symbolic link " + link + ". Next: replace the link with a directory\n"
+			if !strings.Contains(errBuf.String(), want) {
+				t.Fatalf("want %q, got:\n%s", want, errBuf.String())
+			}
+			if rec.Manifest != "" || slices.Contains(fd.log, "docker volume create "+tlsVol) {
+				t.Fatalf("the run wrote a certificate:\n%s", strings.Join(fd.log, "\n"))
+			}
+			if matches, _ := filepath.Glob(filepath.Join(moved, "*", registryTLSScratchPrefix+"*")); len(matches) > 0 {
+				t.Fatalf("a scratch dir behind the link: %v", matches)
+			}
+			if matches, _ := filepath.Glob(filepath.Join(moved, registryTLSScratchPrefix+"*")); len(matches) > 0 {
+				t.Fatalf("a scratch dir behind the link: %v", matches)
+			}
+		})
+	}
+}
+
+// A scratch dir that lo cannot remove is a [warn] that names it: it can
+// hold a private key. The fake docker takes the write permission of the
+// domain dir at the volume create of the mint. Bash twin:
+// "registries_tls_cert: a scratch dir that lo cannot remove is a warning".
+func TestRegistriesTLSCertWarnsAboutAScratchDirThatStays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root removes the scratch dir without the write permission")
+	}
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	stubSecretPlugin(t, runner, p.Base)
+	domainDir := filepath.Join(p.Clusters, tlsDomain)
+	t.Cleanup(func() { _ = os.Chmod(domainDir, 0o755) })
+	fd.wrap = func(c execx.Cmd) (bool, error) {
+		if strings.Join(c.Args, " ") == "volume create "+tlsVol {
+			if err := os.Chmod(domainDir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false, nil
+	}
+
+	_ = d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+	left := scratchDirs(t, p)
+	if len(left) != 1 {
+		t.Fatalf("want the one scratch dir that stays, got %v:\n%s", left, errBuf.String())
+	}
+	want := "registry TLS: lo cannot remove the scratch directory " + filepath.Join(domainDir, left[0]) + ", which can hold a private key. Next: remove it by hand"
+	if !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want %q, got:\n%s", want, errBuf.String())
+	}
+}
+
+// A .. in a link text that comes after a link goes up from the target of
+// that link, as the kernel resolves the path: lo does not clean a path
+// across a link. Here tls.key -> sub/../key.pem, and sub is a link to a
+// directory elsewhere in the project. The kernel reads the key next to the
+// target of sub; a lexical clean would read the decoy in the legacy
+// directory, which is not the key of the certificate. Bash twin:
+// "registries_tls_cert: a .. after a link in a legacy link text resolves
+// as the kernel does".
+func TestRegistriesTLSCertResolvesADotDotAfterALinkAsTheKernelDoes(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	other := filepath.Join(p.Base, ".secrets", "other")
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	_, decoy := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+	testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(registryTLSSANs(rf), "\n")+"\n")
+	testutil.WriteFile(t, filepath.Join(legacy, "key.pem"), decoy)
+	testutil.WriteFile(t, filepath.Join(other, "key.pem"), key)
+	if err := os.MkdirAll(filepath.Join(other, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../other/deep", filepath.Join(legacy, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub/../key.pem", filepath.Join(legacy, "tls.key")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if rec.Manifest != "" || !importedFrom(errBuf.String(), legacy) {
+		t.Fatalf("the pair was not imported (lo read another file than the kernel):\n%s", errBuf.String())
+	}
+	if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != key {
+		t.Fatalf("volume tls.key = %q, want the key next to the target of sub", got)
+	}
+}
+
+// registryTLSInRoot resolves one element at a time: a .. after a link goes
+// up from the target of the link, an absolute link text in the project
+// maps to the project root, and a path out of the project or a loop is an
+// error.
+func TestRegistryTLSInRootResolvesOneElementAtATime(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for _, f := range []string{"f", "x/f", "x/y/f", "z/f"} {
+		testutil.WriteFile(t, filepath.Join(dir, f), f)
+	}
+	for link, target := range map[string]string{
+		"x/y/l":   "../../z",
+		"x/up":    "y/l/../f",
+		"abs":     filepath.Join(dir, "z", "f"),
+		"x/abs":   filepath.Join(dir, "z", "f"),
+		"x/root":  dir,
+		"x/root2": dir + "/",
+		"xslash":  "x/",
+		"fslash":  "f/",
+		"fdot":    "f/.",
+		"fup":     "f/../x/f",
+		"near":    dir + "-evil/f",
+		"out":     "/",
+		"loop":    "loop",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	for rel, want := range map[string]string{
+		"x/./f":      "x/f",
+		"x/y/../f":   "x/f",
+		"x/y/l/../f": "f", // a lexical clean gives x/y/f
+		"x/up":       "f", // the same, in a link text
+		"x/y/l/f":    "z/f",
+		"abs":        "z/f",
+		"x/abs":      "z/f", // the text starts at the project root, not at x
+		"x/root/z/f": "z/f", // a text that is the project root itself
+		"x/root2/f":  "f",
+		"xslash/f":   "x/f", // a slash after a directory
+		"x/y/":       "x/y",
+	} {
+		if got, err := registryTLSInRoot(base, []string{dir}, rel); err != nil || got != filepath.FromSlash(want) {
+			t.Errorf("registryTLSInRoot(%s) = %q, %v; want %q", rel, got, err, want)
+		}
+	}
+	for _, rel := range []string{"near", "out", "x/../../f"} {
+		if got, err := registryTLSInRoot(base, []string{dir}, rel); !errors.Is(err, errRegistryTLSEscapes) {
+			t.Errorf("registryTLSInRoot(%s) = %q, %v; want the escape error", rel, got, err)
+		}
+	}
+	if got, err := registryTLSInRoot(base, []string{dir}, "loop"); !errors.Is(err, unix.ELOOP) {
+		t.Errorf("registryTLSInRoot(loop) = %q, %v; want ELOOP", got, err)
+	}
+	// A slash, a . or a .. after a file: the file must be a directory, as in
+	// the kernel.
+	for _, rel := range []string{"f/", "x/f/.", "x/f/../f", "fslash", "fdot", "fup"} {
+		if got, err := registryTLSInRoot(base, []string{dir}, rel); !errors.Is(err, unix.ENOTDIR) {
+			t.Errorf("registryTLSInRoot(%s) = %q, %v; want ENOTDIR", rel, got, err)
+		}
+	}
+}
+
+// A legacy file whose link text goes through a link to the project root
+// itself (an absolute text that is the project root) is in the project:
+// lo imports it, as bash does (realpath -e).
+func TestRegistriesTLSCertImportsThroughALinkToTheProjectRoot(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	crt, key := realLeaf(t, registryTLSSANs(rf)...)
+	testutil.WriteFile(t, filepath.Join(p.Base, "certs", "tls.crt"), crt)
+	testutil.WriteFile(t, filepath.Join(p.Base, "certs", "tls.key"), key)
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Clean(p.Base), filepath.Join(legacy, "proj")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tls.crt", "tls.key"} {
+		if err := os.Symlink("proj/certs/"+name, filepath.Join(legacy, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(registryTLSSANs(rf), "\n")+"\n")
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if !importedFrom(errBuf.String(), legacy) || rec.Manifest != "" {
+		t.Fatalf("want the import and no mint, got:\n%s", errBuf.String())
+	}
+	if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != key {
+		t.Fatalf("volume tls.key = %q, want the legacy key", got)
+	}
+}
+
+// A legacy file with a byte that PEM text does not hold is not imported:
+// the key check drops 0x01 bytes for the read of the volume, and the
+// import stores the bytes that it checks. One [warn], and a mint. Bash
+// twin: "registries_tls_cert: a legacy file with a byte outside PEM text is
+// not imported".
+func TestRegistriesTLSCertDoesNotImportAByteOutsidePEMText(t *testing.T) {
+	for name, change := range map[string]func(crt, key string) (string, string){
+		"0x01 in a key line":   func(crt, key string) (string, string) { return crt, strings.Replace(key, "\n", "\x01\n", 2) },
+		"0x01 after key END":   func(crt, key string) (string, string) { return crt, key + "\x01" },
+		"0x01 in the cert end": func(crt, key string) (string, string) { return crt + "\x01", key },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+			_, rec := stubSecretPlugin(t, runner, p.Base)
+			rf, err := regFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+			crt, key := change(realLeaf(t, registryTLSSANs(rf)...))
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), key)
+
+			if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+				t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+			}
+			want := "registry TLS: the legacy directory " + legacy + " holds no valid pair for the registry hosts. Minting a fresh certificate."
+			if !strings.Contains(errBuf.String(), want) || importedFrom(errBuf.String(), legacy) || rec.Manifest == "" {
+				t.Fatalf("want no import and a mint, got:\n%s", errBuf.String())
+			}
+			if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != rec.Key {
+				t.Fatalf("volume tls.key = %q, want the fresh key", got)
+			}
+		})
+	}
+}
+
+// registryTLSPEMText takes the bytes of PEM text only.
+func TestRegistryTLSPEMText(t *testing.T) {
+	crt, key := realLeaf(t, "lok8s.local")
+	for _, ok := range []string{crt, key, "", "-----BEGIN X-----\nAB+/=\n"} {
+		if !registryTLSPEMText([]byte(ok)) {
+			t.Errorf("refused %q", ok)
+		}
+	}
+	for _, bad := range []string{key + "\x01", "AB\r\n", "A\x00B", "A\tB", "A_B", "A.B", "A\u00e9B"} {
+		if registryTLSPEMText([]byte(bad)) {
+			t.Errorf("took %q", bad)
+		}
+	}
+}
+
+// lo takes the key types that Go's tls.X509KeyPair loads, without P-224:
+// RSA, ECDSA on P-256, P-384 or P-521, and Ed25519. A legacy pair with a
+// P-224 key is no pair: one [warn], and a mint. Ed25519 and P-384 pairs are
+// imported. Bash twin: "registries_tls_cert: the import takes the key types
+// that Go loads".
+func TestRegistriesTLSCertImportsTheKeyTypesThatGoLoads(t *testing.T) {
+	for kind, imported := range map[string]bool{"ed25519": true, "p384": true, "p224": false} {
+		t.Run(kind, func(t *testing.T) {
+			d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+			_, rec := stubSecretPlugin(t, runner, p.Base)
+			rf, err := regFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+			crt, key := realLeafOf(t, kind, registryTLSSANs(rf)...)
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), key)
+			testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(registryTLSSANs(rf), "\n")+"\n")
+
+			if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+				t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+			}
+			if importedFrom(errBuf.String(), legacy) != imported || (rec.Manifest == "") != imported {
+				t.Fatalf("want imported=%v, got:\n%s", imported, errBuf.String())
+			}
+			want := key
+			if !imported {
+				want = rec.Key
+			}
+			if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != want {
+				t.Fatalf("volume tls.key = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A legacy key in another form than the one that lo reads is no pair, in
+// both trees: one [warn], and a mint. Bash twin: "registries_tls_cert: a
+// legacy key in another form than the one that lo reads is not imported".
+func TestRegistriesTLSCertDoesNotImportAKeyInAnotherForm(t *testing.T) {
+	for name, form := range map[string]func(key string) string{
+		"CRLF line ends":           func(key string) string { return strings.ReplaceAll(key, "\n", "\r\n") },
+		"a blank line after END":   func(key string) string { return key + "\n" },
+		"text after END":           func(key string) string { return key + "# the dev key\n" },
+		"EC PARAMETERS before key": func(key string) string { return ecParameters + key },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+			_, rec := stubSecretPlugin(t, runner, p.Base)
+			rf, err := regFile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+			crt, key := realLeaf(t, registryTLSSANs(rf)...)
+			if !registryTLSPair([]byte(crt), []byte(key)) {
+				t.Fatal("the pair of realLeaf is no pair")
+			}
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
+			testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), form(key))
+
+			if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+				t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+			}
+			want := "registry TLS: the legacy directory " + legacy + " holds no valid pair for the registry hosts. Minting a fresh certificate."
+			if !strings.Contains(errBuf.String(), want) || importedFrom(errBuf.String(), legacy) || rec.Manifest == "" {
+				t.Fatalf("want no import and a mint, got:\n%s", errBuf.String())
+			}
+		})
+	}
+}
+
+// ecParameters is the EC PARAMETERS block of P-256, as openssl ecparam
+// writes it before a key.
+const ecParameters = "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n"
+
+// TestRegistryTLSKeyForm: the one key form that both trees read
+// (registryTLSKeyForm; bash: the awk of lo::registry_tls_pair).
+func TestRegistryTLSKeyForm(t *testing.T) {
+	block := func(label, body string) string {
+		return "-----BEGIN " + label + "-----\n" + body + "\n-----END " + label + "-----\n"
+	}
+	key := block("PRIVATE KEY", "QUJD\nREVG")
+	for _, c := range []struct {
+		name, key string
+		ok        bool
+	}{
+		{"PRIVATE KEY", key, true},
+		{"EC PRIVATE KEY", block("EC PRIVATE KEY", "QUJD"), true},
+		{"RSA PRIVATE KEY", block("RSA PRIVATE KEY", "QUJD"), true},
+		{"no line break after END", strings.TrimSuffix(key, "\n"), true},
+		{"0x01 bytes", "\x01" + key + "\x01", true},
+		{"DSA PRIVATE KEY", block("DSA PRIVATE KEY", "QUJD"), false},
+		{"ENCRYPTED PRIVATE KEY", block("ENCRYPTED PRIVATE KEY", "QUJD"), false},
+		{"no body", "-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY-----\n", false},
+		{"another END label", "-----BEGIN PRIVATE KEY-----\nQUJD\n-----END EC PRIVATE KEY-----\n", false},
+		{"Proc-Type header", block("EC PRIVATE KEY", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\nQUJD"), false},
+		{"Proc-Type with two spaces", block("EC PRIVATE KEY", "Proc-Type:  4,ENCRYPTED\nQUJD"), false},
+		{"CRLF", strings.ReplaceAll(key, "\n", "\r\n"), false},
+		{"a blank line in the body", block("PRIVATE KEY", "QUJD\n\nREVG"), false},
+		{"a blank line after END", key + "\n", false},
+		{"text after END", key + "x\n", false},
+		{"a block before the key", ecParameters + key, false},
+		{"a space in a body line", block("PRIVATE KEY", "QU JD"), false},
+		{"empty", "", false},
+	} {
+		got := registryTLSKeyForm([]byte(c.key))
+		if (got != nil) != c.ok {
+			t.Errorf("%s: form ok = %v, want %v", c.name, got != nil, c.ok)
+		}
+		if got != nil && bytes.Contains(got, []byte{1}) {
+			t.Errorf("%s: the copy keeps a 0x01 byte", c.name)
+		}
 	}
 }
 
@@ -883,7 +1884,7 @@ func TestRegistriesTLSCertDoesNotImportAnInvalidLegacyPair(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+			d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
 			_, rec := stubSecretPlugin(t, runner, p.Base)
 			rf, err := regFile() // the registry config of tlsDriver
 			if err != nil {
@@ -906,8 +1907,8 @@ func TestRegistriesTLSCertDoesNotImportAnInvalidLegacyPair(t *testing.T) {
 			if rec.Manifest == "" {
 				t.Fatal("no mint")
 			}
-			if slices.ContainsFunc(fd.log, func(l string) bool { return strings.HasPrefix(l, "docker cp -L ") }) {
-				t.Fatalf("the invalid legacy pair was imported:\n%s", strings.Join(fd.log, "\n"))
+			if importedFrom(errBuf.String(), legacy) {
+				t.Fatalf("the invalid legacy pair was imported:\n%s", errBuf.String())
 			}
 			for _, name := range []string{"tls.key", "tls.crt"} {
 				if _, err := os.Lstat(filepath.Join(legacy, name)); err == nil {
@@ -937,17 +1938,11 @@ func TestRegistriesTLSCertRemintsAfterAStoreThatStoppedHalfway(t *testing.T) {
 	oddCrt, _ := realLeaf(t, append(registryTLSSANs(rf), "docker.io")...)
 	os.WriteFile(filepath.Join(fd.volumePath(tlsVol), "tls.crt"), []byte(oddCrt), 0o644) // the names do not match: the next run mints
 	os.WriteFile(filepath.Join(fd.volumePath(tlsVol), "tls.key"), []byte(oldKey), 0o644)
-	fd.wrap = func(c execx.Cmd) (bool, error) {
-		if len(c.Args) == 3 && c.Args[0] == "cp" && strings.HasSuffix(c.Args[2], RegistryTLSMount+"/tls.key") {
-			writeErr(c, "Error response from daemon: no space left on device\n")
-			return true, os.ErrPermission
-		}
-		return false, nil
-	}
+	fd.failCpEntry = "tls.key"
 	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err == nil {
 		t.Fatalf("the run passed with a store that stopped halfway:\n%s", errBuf.String())
 	}
-	if !strings.Contains(errBuf.String(), "error: docker cp tls.key into volume "+tlsVol+" failed") {
+	if !strings.Contains(errBuf.String(), "error: docker cp into volume "+tlsVol+" failed: Error response from daemon: no space left on device") {
 		t.Fatalf("no store error:\n%s", errBuf.String())
 	}
 	if got, _ := fd.volumeFile(tlsVol, "tls.crt"); got != rec.Crt {
@@ -960,7 +1955,7 @@ func TestRegistriesTLSCertRemintsAfterAStoreThatStoppedHalfway(t *testing.T) {
 		t.Fatalf("volume .sans = %q", got)
 	}
 
-	fd.wrap = nil
+	fd.failCpEntry = ""
 	rec.Manifest = ""
 	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
 		t.Fatalf("the next run: %v\n%s", err, errBuf.String())
