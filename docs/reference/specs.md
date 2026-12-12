@@ -59,8 +59,10 @@ shapes in different ways, so lo refuses them and never reads them as `Lo`:
   the tag `!!merge`
 - an alias as a key at the top of the file (`*name : value`), whatever it
   names
+- an alias as the value in a file that has a key twice in one mapping (for
+  example `a: 1` and `a: 2` in one map)
 
-An alias as the value counts with the value that it names.
+Otherwise, an alias as the value counts with the value that it names.
 
 ### Common fields (all cluster kinds)
 
@@ -138,6 +140,7 @@ spec:
 | `spec.kubehz.agent` | no | `cronjob` | Which in-cluster agent owns the heartbeat: `cronjob` (the bash CronJob — node status, control-plane health, certificate expiry, every 5 minutes) or `operator` (the Go live agent — live view within seconds, plus worker scaling where your tier allows). Self-healing and worker upgrades are not switched on yet. Exactly one of them beats; `lo kubehz deploy` applies the one you name. Needs `access: registered` or `managed`, and is not valid with `hosting: shared`. See the [kubehz guide](../guide/kubehz.md#choosing-an-agent) |
 | `spec.kubehz.apiUrl` | conditional | — | kubehz API endpoint; required when `hosting` is `hosted` or `shared`, or `access != none`; must be HTTPS |
 | `spec.controlPlane.replicas` | no | `1` | For `hosting: hosted`: the apiserver replicas of the hosted control plane (1 to 3), the one shape value `lo provision` sends. There is no plan and no tier: the state limit and its auto-grow step and cap live in the dashboard, and the bill is per started hour, each unit capped at 730 hours a month. The launch trial charges no usage until the announced billing start. The first 14 days of an account are free too. See the [kubehz guide](../guide/kubehz.md#the-hosted-control-plane-shape) |
+| `spec.hcloud.region` | no | `fsn1` | For `hosting: hosted`: the Hetzner location that `lo provision` sends as the region of the hosted cluster (when it is not set, lo sends `spec.aws.region`, then `fsn1`). kubehz, not lo, puts the worker pools of the cluster in this region; a pool can pin another location in the same network zone. Nothing under `spec.provider.config` sets it, not its `region` and not the `location` of its servers |
 | `spec.kubehz.space.slug` | no | domain's first label | `hosting: shared` — the namespace name for the Space (a DNS label) |
 | `spec.kubehz.space.name` | no | the slug | `hosting: shared` — display name in the dashboard |
 | `spec.kubehz.space.nodes` | no | `[]` | `hosting: shared` — machine names to mint a single-use join ticket for during `lo provision`. A list of names, not a count: the count is `spec.kubehz.space.limits.nodes` |
@@ -408,6 +411,13 @@ in both implementations:
   map or a list; a value with a control character (a NUL byte, a tab, an
   escape sequence, U+0085, U+2028, a bidi override). A problem shows each
   control character as `?` and at most 80 characters of the value.
+- In a file with a key twice in one mapping (for example `a: 1` and `a: 2`
+  in one map), the last key of that name counts, as in yq. The check of the
+  merge keys anywhere in the file then skips the value of an earlier key of
+  that name. Two more shapes are refused in such a file, because the two
+  implementations can read them in different ways: a merge key and another
+  key with the same name in one mapping (for example `<<` twice), and an
+  alias on the path to the value or after a merge key.
 - Each yq call of the bash implementation has a time limit of 10 s and a
   memory limit of 256 MiB (`ulimit -d`) where the operating system enforces
   it. The time limit uses a background `sleep`, not GNU `timeout`, so it

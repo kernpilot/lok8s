@@ -140,6 +140,42 @@ _verdict() {
   (( bad == 0 ))
 }
 
+# The rows of TestDescentMergeProblem (internal/yqsem) for the bash twin
+# (_SPEC_KVER_SHARED, _SPEC_KVER_ALIASES), each with a version after it:
+# "shared" is a merge key and another key of its name in one mapping, "alias"
+# an alias as a merge value or in a merge list in a file with a key name
+# twice, "none" neither (the reader gives the version).
+@test "spec::kubernetes_version: a key name twice refuses the rows of the Go twin" {
+  local row want src got spec="${BATS_TEST_TMPDIR}/rows.yaml" fails=""
+  local unreadable="spec.kubernetes.version cannot be read:"
+  for row in \
+    'none|b: &b {a: 1}\nm: {<<: *b}\n' \
+    'none|x: {k: 1, k: 2}\n' \
+    'none|x: {k: 1, k: 2}\nm: {<<: {a: 1}}\n' \
+    'alias|b: &b {a: 1}\nx: {k: 1, k: 2}\nm: {<<: *b}\n' \
+    'alias|b: &b {a: 1}\nx: {k: 1, k: 2}\nm: {<<: [{c: 1}, *b]}\n' \
+    'none|b: &b {a: 1}\nx: {k: 1, k: 2}\nm: {c: *b}\n' \
+    'none|b: &b {a: 1}\nm: {<<: *b}\nm: 1\n' \
+    'shared|m: {<<: {a: 1}, <<: {b: 2}}\n' \
+    'shared|m: {<<: {a: 1}, "<<": 2}\n' \
+    'shared|m: {"<<": 2, <<: {a: 1}}\n' \
+    'shared|m: {!!merge x: {a: 1}, x: 2}\n' \
+    'none|m: {<<: {a: 1}, !!merge x: {b: 2}}\nn: {k: 1, k: 2}\n' \
+    'none|o: {m: {<<: {a: 1}, <<: {b: 2}}, m: 1}\n' \
+    'shared|b: &b {a: 1}\nm: {<<: *b}\nn: {<<: {c: 1}, <<: {d: 2}}\n'; do
+    want="${row%%|*}" src="${row#*|}"
+    printf '%bspec: {kubernetes: {version: v1.31.4}}\n' "${src}" > "${spec}"
+    got=$(spec::kubernetes_version "${spec}") || :
+    case "${want}" in
+      none) want="v1.31.4" ;;
+      shared) want="${unreadable} a mapping in the spec file has a merge key (<<) and another key with the same name. Write each key once." ;;
+      alias) want="${unreadable} the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias." ;;
+    esac
+    [[ "${got}" == "${want}" ]] || fails+="${src}:"$'\n'"  got  ${got}"$'\n'"  want ${want}"$'\n'
+  done
+  [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
+}
+
 @test "spec::kind_node_version: a file that does not parse is an error with the reason, never unset" {
   local spec="${PATH_CLUSTERS}/test.dev/cluster.lok8s.yaml"
   printf 'kind: Lo\nspec: [\n' > "${spec}"

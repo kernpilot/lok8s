@@ -411,6 +411,30 @@ YAML
   [ -z "$output" ]
 }
 
+# A merge key in spec: the entry read uses the merge rule of the YAML spec
+# (--yaml-fix-merge-anchor-to-spec), so an own spec.bootstrap wins over a
+# merge key in both orders, and yq prints no warning on stderr. Without the
+# flag, yq v4.54 gave the entries of the merge key after `bootstrap: []`,
+# and it printed a warning for each merge key in spec. Go twin:
+# TestResolveEntriesOwnKeyNextToAMergeKey (internal/bootstrap).
+@test "_resolve_entries: an own spec.bootstrap next to a merge key wins, and yq prints no warning" {
+  local src
+  for src in 'kind: Lo\nspec:\n  bootstrap: []\n  <<: {bootstrap: [a]}\n' \
+    'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: []\n' \
+    'kind: Lo\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  bootstrap: []\n'; do
+    printf '%b' "${src}" > "${CLUSTER_YAML}"
+    run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+    assert_success
+    [ -z "${output}" ] || { echo "entries for ${src}: ${output}"; return 1; }
+    [ -z "${stderr}" ] || { echo "stderr for ${src}: ${stderr}"; return 1; }
+  done
+  printf 'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: [cilium]\n' > "${CLUSTER_YAML}"
+  run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+  assert_success
+  [ "${output}" = '"cilium"' ]
+  [ -z "${stderr}" ]
+}
+
 @test "_resolve_entries: absent bootstrap defaults to cilium for lo" {
   cat > "${CLUSTER_YAML}" <<'YAML'
 kind: Lo
@@ -2661,6 +2685,56 @@ YAML
     [[ "${status}" == 1 ]] || { echo "${mode}: rc ${status}, want 1; output: ${output}"; return 1; }
     assert_output "[error] bootstrap: failed to read ${CLUSTER_YAML}"
     [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
+  done
+}
+
+# An alias as metadata or as the name in a file with a key name twice in one
+# mapping gives no name (name_hidden): DOMAIN_YQ_DEREF finds the anchor with
+# `...`, which skips the earlier entry of o.m, so the read gave the name one
+# where the Go twin reads e2e-test. The line names the alias. A merge key at
+# the top comes first, and the alias line comes before a merge key in
+# metadata, which the read finds through the alias. Go twin:
+# TestDispatchRefusesASpecWithNoName (internal/bootstrap).
+@test "bootstrap::dispatch refuses an alias on the path of the name in a spec with a key name twice" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply must not run"; }
+  local row src at want calls fails="" tail='spec:\n  bootstrap:\n    - testcni\n'
+  local hidden="[error] bootstrap: cluster spec has an alias on the path to metadata.name in a file that has a key twice in one mapping, so lo does not read metadata.name (${CLUSTER_YAML}). Write metadata.name without an alias, or write each key once."
+  for row in 'hidden|a: &m {name: one}\no: {m: &m {name: e2e-test}, m: 1}\nkind: Lo\nmetadata: *m\n' \
+    'hidden|a: &n one\no: {m: &n e2e-test, m: 1}\nkind: Lo\nmetadata:\n  name: *n\n' \
+    'hidden|a: &m {<<: {name: one}}\no: {m: &m {name: e2e-test}, m: 1}\nkind: Lo\nmetadata: *m\n' \
+    'at the top of the file|b: &b {x: 1}\n<<: *b\no: {k: 1, k: 2}\nkind: Lo\nmetadata: *b\n'; do
+    at="${row%%|*}" src="${row#*|}"
+    want="${hidden}"
+    [[ "${at}" == hidden ]] || want="[error] bootstrap: cluster spec has a merge key (<<) or an alias key ${at}, so lo does not read metadata.name (${CLUSTER_YAML}). Remove the merge key or the alias key."
+    printf '%b' "${src}${tail}" > "${CLUSTER_YAML}"
+    _kind_read_stub fail
+    run bootstrap::dispatch "test.lok8s.dev"
+    unset -f yq
+    calls="$(_kind_stub_calls)"
+    if [[ "${status}" != 1 || -n "${calls}" || "${output}" != "${want}" ]]; then
+      fails+="${src}: rc ${status} (want 1), reads of the kind [${calls}], output: ${output}"$'\n'
+    fi
+  done
+  [[ -z "${fails}" ]] || { printf '%s' "${fails}"; return 1; }
+}
+
+# A key name twice off the path of the name, and an alias off that path, do
+# not stop the read: the kubeconfig is the one of the name. The test is
+# about the name read, so bootstrap::preflight is a stub: its forms check
+# refuses a spec file with a key name twice (FormUnreadable). Go twin:
+# TestSpecMetadataName (internal/bootstrap).
+@test "bootstrap::dispatch reads the name in a spec with a key name twice and no alias on the path" {
+  _write_fake_driver_with_export
+  bootstrap::apply() { echo "apply kubeconfig=[${3}]"; }
+  bootstrap::preflight() { :; }
+  local src
+  for src in 'o: {k: 1, k: 2}\nkind: Lo\nmetadata:\n  name: e2e-test\n' \
+    'l: &l {a: b}\no: {k: 1, k: 2}\nkind: Lo\nmetadata:\n  name: e2e-test\n  labels: *l\n'; do
+    printf '%bspec:\n  provider:\n    name: hetzner\n  bootstrap:\n    - testcni\n' "${src}" > "${CLUSTER_YAML}"
+    run bootstrap::dispatch "test.lok8s.dev"
+    assert_success
+    assert_output "apply kubeconfig=[${PATH_BASE}/.kubeconfig/e2e-test.yaml]"
   done
 }
 

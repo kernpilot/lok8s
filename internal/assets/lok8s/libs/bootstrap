@@ -223,15 +223,19 @@ bootstrap::dispatch() {
   # or an alias key (DOMAIN_YQ_IS_MERGE: yq follows a merge key, yaml.v3 does
   # not, and an alias key counts whatever it names). An alias as metadata or
   # as the name counts with the node that it names (DOMAIN_YQ_DEREF), as
-  # yaml.v3 reads it. So a list, a mapping or a null as the name gives no
-  # name, the same as in the Go twin (specMetadataName). No
+  # yaml.v3 reads it, except in a file with a key name twice in one mapping
+  # (DOMAIN_YQ_REPEATED): there an alias as metadata or as the name gives no
+  # name (name_hidden), because DOMAIN_YQ_DEREF cannot find an anchor in an
+  # earlier entry of a repeated name. So a list, a mapping or a null as the
+  # name gives no name, the same as in the Go twin (specMetadataName). No
   # name, an empty name and the name null stop the run: the kubeconfig would
   # be .kubeconfig/.yaml or .kubeconfig/null.yaml, one file for all specs
   # with no name.
   local cluster_name name_prog
   local -r name_map="select(kind == \"map\") | select(([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) == 0)"
   local -r name_deref="(if kind == \"alias\" then (${DOMAIN_YQ_DEREF}) else . end)"
-  name_prog="(. as \$doc | ${name_map} | .metadata | ${name_deref} | ${name_map}"
+  local -r name_hidden="((([(.metadata | select(kind == \"alias\")), (.metadata | ${name_map} | .name | select(kind == \"alias\"))] | length) > 0) and ${DOMAIN_YQ_REPEATED})"
+  name_prog="(. as \$doc | ${name_map} | select(${name_hidden} | not) | .metadata | ${name_deref} | ${name_map}"
   name_prog+=" | .name | ${name_deref} | select(kind == \"scalar\" and tag != \"!!null\")), ${_ADDONS_END_EXPR}"
   # The parse message of yq is dropped: the Go twin prints only the one error
   # line below.
@@ -243,18 +247,28 @@ bootstrap::dispatch() {
   if [[ -z "${cluster_name}" || "${cluster_name}" == "null" ]]; then
     # A merge key or an alias key in the top mapping or in metadata gives no
     # name too. The line then names that key, not a missing name: the spec
-    # can hold a name. This read runs only after a read that gave no name, and a
-    # read that fails or ends early stops the run as above. The Go twin is
-    # nameMergeKey. A string in a yq program gives its text also when the
+    # can hold a name. So does an alias as metadata or as the name in a file
+    # with a key name twice (name_hidden), with a line of its own. That line
+    # comes before the line of metadata, which reads metadata through
+    # DOMAIN_YQ_DEREF. name_hidden needs a top mapping with no merge key
+    # (name_map), so the line of the top mapping comes first. This read runs
+    # only after a read that gave no name, and a read that fails or ends
+    # early stops the run as above. The Go twin is nameMergeKey and
+    # nameAliasHidden. A string in a yq program gives its text also when the
     # step before it gives nothing. So each place collects its mapping
     # first, and the text replaces only a collection that is not empty.
     local merge_at merge_prog
     local -r has_merge="select(kind == \"map\") | select(([keys[] | ${DOMAIN_YQ_IS_MERGE}] | length) > 0)"
     merge_prog="([. as \$doc | ${has_merge}] | select(length > 0) | . = \"at the top of the file\"),"
+    merge_prog+=" ([. as \$doc | ${name_map} | select(${name_hidden})] | select(length > 0) | . = \"hidden\"),"
     merge_prog+=" ([. as \$doc | ${name_map} | .metadata | ${name_deref} | ${has_merge}] | select(length > 0) | . = \"in metadata\"), ${_ADDONS_END_EXPR}"
     if ! merge_at=$(yq -r "${merge_prog}" "${cluster_yaml}" 2>/dev/null) \
        || ! addons::_read_end merge_at; then
       error "bootstrap: failed to read ${cluster_yaml}"
+      return 1
+    fi
+    if [[ "${merge_at}" == hidden || "${merge_at}" == hidden$'\n'* ]]; then
+      error "bootstrap: cluster spec has an alias on the path to metadata.name in a file that has a key twice in one mapping, so lo does not read metadata.name (${cluster_yaml}). Write metadata.name without an alias, or write each key once."
       return 1
     fi
     if [[ -n "${merge_at}" ]]; then
@@ -362,10 +376,15 @@ bootstrap::_resolve_entries() {
   # ResolveEntries). The read gives the number of the entries on its first
   # line, then one line for each entry. A read that ends early, an entry
   # that is not one complete JSON value, or a has() that is not true or
-  # false is the same error.
+  # false is the same error. The entry read uses the merge rule of the YAML
+  # spec (--yaml-fix-merge-anchor-to-spec), as the version reader does: an
+  # own key of spec wins over a merge key, as in the Go twin, which reads no
+  # merge key here. Without the flag, a merge key in spec made yq v4.54
+  # print a warning on stderr, and a merge key after `bootstrap: []` gave
+  # its entries.
   local _n
   local -a _lines=()
-  if ! out="$(yq -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" && printf .)" \
+  if ! out="$(yq --yaml-fix-merge-anchor-to-spec -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" && printf .)" \
      || ! has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}")"; then
     error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
     return 1
@@ -945,7 +964,7 @@ bootstrap::_skip_reason() {
 # the dir name with it (bootstrap::_skip_reason).
 bootstrap::_apply_one() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local addon_name="${1}" addon_dir="${2}" kind="${3}" provider_name="${4}"
   local kubeconfig="${5}" inline_values="${6}" do_wait="${7}" env_lines="${8:-}"
 
@@ -1109,7 +1128,7 @@ bootstrap::_apply_one() {
 # timeout is a warning, not a failure: the caller decides. The Go twin:
 # Engine.waitAsked.
 bootstrap::_wait_asked() {
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   [[ -n "${3}" ]] || return 0
   debug "bootstrap: waiting for ${1} workloads to become ready"
   kapply::wait_ready "${1}" 180 --kubeconfig "${2}" < <(printf '%s' "${4}")
@@ -1248,7 +1267,7 @@ parse as $live
 # that only the classification reads: lo never prints it.
 bootstrap::_csa_read() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local kubeconfig="${1}" manifest="${2}" _err _out _emsg _rc=0
   _err="$(mktemp -p "${bootstrap_dry_boundary:-${TMPDIR:-/tmp}}")" || return 1
   _out=$(printf '%s\n' "${manifest}" \
@@ -1275,7 +1294,7 @@ bootstrap::_csa_read() {
 # and the line of another error would not count.
 bootstrap::_csa_race_only() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   kapply::output_matches "${1}" "${2}" || return 1
   ! printf '%s\n' "${2}" | LC_ALL=C grep -a -v -E '^(Warning: |$)' | LC_ALL=C grep -a -v -E "${1}" >/dev/null
 }
@@ -1292,7 +1311,7 @@ bootstrap::_csa_race_only() {
 # lo could not find it. No message of yq or jq: it can quote the manifest.
 bootstrap::_csa_docs() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local -a _csa_pipe
   printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null) | select(kind != "map" or tag == "!!map" or error("a map with a tag of its own")) | select(tag == "!!map")' 2>/dev/null | jq -c "${_BOOTSTRAP_HOOK_SCOPE_JQ}"'
     def str: if type == "string" then . else "" end;
@@ -1324,7 +1343,7 @@ bootstrap::_csa_docs() {
 # message of jq: it can quote a name.
 bootstrap::_csa_objects() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _docs
   _docs="$(bootstrap::_csa_docs "${1}")" || return 1
   printf '%s' "${2}" \
@@ -1362,7 +1381,7 @@ bootstrap::_csa_read_failed_text() {
 # (bootstrap::_without_labels): a label can hold a NUL.
 bootstrap::_csa_before() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _read _rc=0 _lines _w _s _j _l
   local -a _drop=()
   _csa_manifest="${3}" _csa_named=0 _csa_left_out=0 _csa_failed=0 _csa_checks=() _csa_dropped='[]' _csa_snapshot='[]'
@@ -1424,7 +1443,7 @@ bootstrap::_csa_before() {
 # message of jq: it can quote a name.
 bootstrap::_csa_after() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _manifest="${3}" _read _rc=0 _line
   shift 3
   (( $# > 0 )) || return 0
@@ -1749,7 +1768,7 @@ _BOOTSTRAP_HOOK_GONE_JQ='if all(.[]; type == "object" and all(.g, .k, .s, .n, .u
 # No message of yq or jq: it can quote the manifest.
 bootstrap::_hook_objects() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local -a _hk_pipe
   printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' 2>/dev/null \
     | jq -s -r "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ}" 2>/dev/null
@@ -1777,7 +1796,7 @@ bootstrap::_hook_objects() {
 # _hk_manifest keeps the last line break of yq, as the Go twin does.
 bootstrap::_hooks_plan() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _lines _c _o _l _left_json _hooks=0 _invalid="" _dup="" _list=0 _listhook=0
   local -a _run=() _left=()
   _hk_manifest="${2}" _hk_recreate='[]' _hk_drop='[]' _hk_run=0 _hk_left=0
@@ -1853,7 +1872,7 @@ bootstrap::_hooks_plan() {
 # when the stream does not parse.
 bootstrap::_hook_requests() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local -a _hk_pipe
   printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' 2>/dev/null \
     | jq -r "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}${_BOOTSTRAP_HOOK_REQ_JQ}" 2>/dev/null
@@ -1867,7 +1886,7 @@ bootstrap::_hook_requests() {
 # <reason>, and one line is such an error.
 bootstrap::_hook_status_only() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   local _line _found=1 _re='^Error from server \(([A-Za-z]+)\): '
   while IFS= read -r _line; do
     case "${_line}" in
@@ -1892,7 +1911,7 @@ bootstrap::_hook_status_only() {
 # shape.
 bootstrap::_hook_api() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   local _entry="${1}" _kc="${2}" _path="${3}" _out _err _emsg _doc _prog="${_BOOTSTRAP_HOOK_LIST_JQ}" _rc=0
   [[ -z "${_hk_api_state[${_path}]+x}" ]] || return 0
   [[ "${4}" != group ]] || _prog="${_BOOTSTRAP_HOOK_GROUP_JQ}"
@@ -1971,7 +1990,7 @@ bootstrap::_hook_api() {
 # file that only the classification reads.
 bootstrap::_hooks_recreate() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _get _lines _read _err _emsg _rc=0 _line _t _g _v _o _q _found _p _other _ver
   local _reqs='' _res='' _labels='' _wait='' _nl=$'\n' _reqs_json _res_json _b _w _i _l _m _gone='[]'
   local -a _rq=() _versions=() _objs=() _paths=() _bodies=() _waits=() _dlabels=() _mems=()
@@ -2163,7 +2182,7 @@ bootstrap::_hooks_remember() {
 # stderr of the run (bootstrap::_hooks_live_fd), as the line of each
 # delete.
 bootstrap::_hooks_gone() {
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   local _gone="" _maybe="" _line _fd _paths
   local _again="lo did not create them again: run the entry again to create them"
   local _can="can be gone (lo cannot tell from the result of the delete)"
@@ -2323,7 +2342,7 @@ select(. != null and tag == "!!map")
 # message of yq or jq.
 bootstrap::_dry_context() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _ctx
   _ctx="$(printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' 2>/dev/null \
     | jq -s -c "${_BOOTSTRAP_CSA_JQ_DEFS}${_BOOTSTRAP_HOOK_JQ_DEFS}"'
@@ -2347,7 +2366,7 @@ bootstrap::_dry_context() {
 # No message of jq: it can quote the stderr.
 bootstrap::_dry_classify() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   local _force=false _v
   (( ${3:-0} == 0 )) || _force=true
   _v="$(printf '%s' "${1}" | jq -R -s -r --argjson c "${2}" --argjson force "${_force}" \
@@ -2391,7 +2410,7 @@ bootstrap::_dry_name() {
 # not change the park. The verdict and the park come from the [error] line
 # only.
 bootstrap::_hooks_dry_failed() {
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   local _fd
   if ! kapply::show_sensitive; then
     error "${2}. lo does not show the kubectl message: it can quote a value of the manifest. To see it, run again with LO_SHOW_SENSITIVE_OUTPUT=1"
@@ -2434,7 +2453,7 @@ bootstrap::_hooks_dry_failed() {
 # no more calls. What the dry run cannot see is in docs/guide/addons.md.
 bootstrap::_hooks_dry_run() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _labels _other _i _doc
   local -a _dry_replace_objs=() _dry_replace_docs=()
   [[ -z "${_BS_SCHED_DIR:-}" || -d "${_BS_SCHED_DIR}" ]] || return 1
@@ -2491,7 +2510,7 @@ bootstrap::_hooks_dry_run() {
 # entry must fail, or at a cancel (no line).
 bootstrap::_hooks_dry_other() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _other="${3}" _rc=0 _one _emsg _docs _ctx _l _o _k _n _doc _v _w _failed=0 _force=0
   local _fail="lo deletes no live copy of a Helm hook and does not apply the entry"
   [[ -n "${_other//[[:space:]]/}" ]] || return 0
@@ -2571,7 +2590,7 @@ bootstrap::_hooks_dry_other() {
 # line), or at a cancel (no line).
 bootstrap::_hooks_dry_copy() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _entry="${1}" _kc="${2}" _what="${3}" _name _tmp="" _obj="" _out _emsg _rc=0
   local _fail="lo deletes no live copy of a Helm hook and does not apply the entry"
   [[ -z "${_BS_SCHED_DIR:-}" || -d "${_BS_SCHED_DIR}" ]] || return 1
@@ -3066,7 +3085,7 @@ bootstrap::_resolve_parked() {
 # discarded, as in Go.
 bootstrap::_restore_d() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   local domain="${1}" kubeconfig="${2}"
   local rdir="${PATH_CLUSTERS}/${domain}/restore.d"
   [[ -d "${rdir}" ]] || return 0
@@ -3382,7 +3401,7 @@ bootstrap::_reserved_env_name() {
 # is the entry as written in spec.bootstrap, for the skip, as in _apply_one.
 bootstrap::_dry_run_one() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local addon_name="${1}" addon_dir="${2}" kind="${3}" provider_name="${4}"
   local kubeconfig="${5}" inline_values="${6}" env_lines="${7:-}" stem="${8}"
 
@@ -3644,7 +3663,7 @@ bootstrap::_path_under() {
 # splitObjects and objectLabel.
 bootstrap::_object_lines() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local -a _rc
   printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' | jq -S -c '.' | jq -r '
     def str: if type == "string" then . else "" end;
@@ -3662,7 +3681,7 @@ bootstrap::_object_lines() {
 # order) — the Go twin: nondeterministicObjects.
 bootstrap::_nd_objects() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _a _b
   _a="$(bootstrap::_object_lines "${1}")" || return 1
   _b="$(bootstrap::_object_lines "${2}")" || return 1
@@ -3698,7 +3717,7 @@ bootstrap::_nd_objects() {
 # manifest.
 bootstrap::_without_objects() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local _stream="${1}"; shift
   bootstrap::_without_labels "${_stream}" "$(printf '%s\0' "${@}" | jq -R -s -c 'split("\u0000")[:-1]')"
 }
@@ -3708,7 +3727,7 @@ bootstrap::_without_objects() {
 # can hold any byte, a NUL too (the labels of bootstrap::_csa_before).
 bootstrap::_without_labels() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   printf '%s' "${1}" | BOOTSTRAP_DROP_LABELS="${2}" yq --header-preprocess=false '
     select(. != null and tag == "!!map")
     | select(
@@ -3726,7 +3745,7 @@ bootstrap::_without_labels() {
 # bootstrap::_hooks_recreate reads. <labels> is one JSON list.
 bootstrap::_only_labels() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   printf '%s' "${1}" | BOOTSTRAP_KEEP_LABELS="${2}" yq --header-preprocess=false '
     select(. != null and tag == "!!map")
     | select(
@@ -3749,7 +3768,7 @@ bootstrap::_only_labels() {
 # (bootstrap::_diff_failed_text), empty for the full render.
 bootstrap::_diff_manifest() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local rendered="${1}" stem="${2}" kubeconfig="${3}" label="${4}"
   # kubectl diff gets the bytes of <diff-input>; with no <diff-input>, the
   # render with one line break at its end.
@@ -3886,7 +3905,7 @@ bootstrap::_diff_manifest() {
 # line. The Go twin: Engine.debugDiff (the same bytes).
 bootstrap::_debug_diff() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the diff text can quote a Secret value
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the diff text can quote a Secret value
   local _label="${1}" _stem="${2}" _obj
   while IFS= read -r _obj; do
     debug "bootstrap dry-run: ${_label}: differs: ${_obj}"
@@ -3928,7 +3947,7 @@ bootstrap::_debug_diff() {
 # text. The Go twin: diffObjects and diffParser (the same regexes).
 bootstrap::_diff_objects() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the diff text can quote a Secret value
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the diff text can quote a Secret value
   local -A _exact=() _anyns=()
   local _key
   while IFS= read -r _key; do
@@ -4023,7 +4042,7 @@ bootstrap::_diff_header_object() {
 # empty manifest. The Go twin: manifestDiffKeys.
 bootstrap::_diff_keys() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the manifest can hold Secret values (utils/keysonly.sh)
   [[ -n "${1//[[:space:]]/}" ]] || return 0
   printf '%s\n' "${1}" | yq -o=json -I=0 'select(. != null and tag == "!!map")' 2>/dev/null | jq -r '
     def str: if type == "string" then . else "" end;
@@ -4086,7 +4105,7 @@ bootstrap::_sh_quote() {
 # entirely, same as a real run skipping an empty restore.d.
 bootstrap::_dry_run_restore_d() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }  # the render can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the render can hold Secret values (utils/keysonly.sh)
   local domain="${1}" kubeconfig="${2}"
   local rdir="${PATH_CLUSTERS}/${domain}/restore.d"
   [[ -d "${rdir}" ]] || return 0

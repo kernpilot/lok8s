@@ -303,13 +303,15 @@ check - bootstrap --domain '../evil'
 check - bootstrap --domain nokind.dev
 check - bootstrap --domain evil.dev
 # A spec with no metadata.name (none, a null, "", a mapping, a list as
-# metadata, or a name that a merge key or an alias key brings in or hides)
-# stops lo bootstrap before the read of the kind: the
+# metadata, a name that a merge key or an alias key brings in or hides, or
+# an alias on the path of the name in a spec with a key name twice, where
+# the bash reader read another name) stops lo bootstrap before the read of
+# the kind: the
 # kubeconfig would be .kubeconfig/null.yaml or .kubeconfig/.yaml, one file
 # for all specs with no name. A spec that does not parse stops it at the read
 # of the name. The fixture domains exist for these checks only, so the domain
 # lists of the other checks do not change.
-name_fixtures=(noname.dev nullname.dev emptyname.dev mapname.dev listmeta.dev mergename.dev topmerge.dev aliasname.dev badyaml.dev)
+name_fixtures=(noname.dev nullname.dev emptyname.dev mapname.dev listmeta.dev mergename.dev topmerge.dev aliasname.dev hidemeta.dev hidename.dev badyaml.dev)
 for name_fixture in "${name_fixtures[@]}"; do mkdir -p "${PROJ}/clusters/${name_fixture}"; done
 printf 'kind: Lo\n' > "${PROJ}/clusters/noname.dev/cluster.lok8s.yaml"
 printf 'kind: Lo\nmetadata:\n  name: ~\n' > "${PROJ}/clusters/nullname.dev/cluster.lok8s.yaml"
@@ -319,6 +321,8 @@ printf 'kind: Lo\nmetadata: [prod]\n' > "${PROJ}/clusters/listmeta.dev/cluster.l
 printf 'b: &b {name: prod}\nkind: Lo\nmetadata: {<<: *b}\n' > "${PROJ}/clusters/mergename.dev/cluster.lok8s.yaml"
 printf 'b: &b {x: 1}\n<<: *b\nkind: Lo\nmetadata:\n  name: prod\n' > "${PROJ}/clusters/topmerge.dev/cluster.lok8s.yaml"
 printf 'x: &name other\nkind: Lo\nmetadata: {*name : prod}\n' > "${PROJ}/clusters/aliasname.dev/cluster.lok8s.yaml"
+printf 'a: &m {name: one}\no: {m: &m {name: prod}, m: 1}\nkind: Lo\nmetadata: *m\n' > "${PROJ}/clusters/hidemeta.dev/cluster.lok8s.yaml"
+printf 'a: &n one\no: {m: &n prod, m: 1}\nkind: Lo\nmetadata:\n  name: *n\n' > "${PROJ}/clusters/hidename.dev/cluster.lok8s.yaml"
 printf 'kind: Lo\nmetadata: [\n' > "${PROJ}/clusters/badyaml.dev/cluster.lok8s.yaml"
 check - bootstrap --domain noname.dev
 check - bootstrap --domain nullname.dev
@@ -328,6 +332,8 @@ check - bootstrap --domain listmeta.dev           # no merge key: the line of a 
 check - bootstrap --domain mergename.dev          # a merge key in metadata
 check - bootstrap --domain topmerge.dev           # a merge key at the top, next to a name
 check - bootstrap --domain aliasname.dev          # an alias key in metadata
+check - bootstrap --domain hidemeta.dev           # an alias as metadata, a key twice
+check - bootstrap --domain hidename.dev           # an alias as the name, a key twice
 check - bootstrap --domain badyaml.dev
 check - bootstrap --domain noname.dev --dry-run     # the name refusal, rc 2
 for name_fixture in "${name_fixtures[@]}"; do rm -rf -- "${PROJ}/clusters/${name_fixture}"; done

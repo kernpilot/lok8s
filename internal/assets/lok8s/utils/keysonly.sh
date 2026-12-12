@@ -15,9 +15,9 @@
 #     The second line turns tracing off, and allexport (set -a) too: under
 #     allexport each assignment of the function, also to a local, goes into
 #     the environment of each child that it starts. `local -` sets the
-#     options back on return, and no child inherits the tracing. The older
-#     form of the line turns tracing off only:
-#     `[[ $- != *x* ]] || { local -; set +x; }`. The first line comes into
+#     options back on return, and no child inherits the tracing. Each copy
+#     of the second line is the same, up to its comment
+#     (tests/unit/secrets_keys_only_test.bats). The first line comes into
 #     play when functrace (set -T) or errtrace (set -E) is on: then the
 #     function inherits the DEBUG, RETURN and ERR traps of its caller, and
 #     such a trap (`trap 'set -x' RETURN`) could turn tracing on again in
@@ -62,11 +62,10 @@
 # keysonly::check_trace_support <major> <minor> <flags>: stop when this bash
 # cannot keep Secret values out of a trace or out of the environment.
 # <major>.<minor> is the bash version and <flags> the options ($-). The
-# tracing rules above need `local -` (bash 4.4) when xtrace, functrace or
-# errtrace is on, and the KubeOne merges (drivers/kubeone/config) need it
-# to turn allexport (set -a) off for a call: with an older bash, the guard
-# would fail at the point that holds the value, so lo stops at its start
-# instead (.lok8s/lo).
+# guard lines above need `local -` (bash 4.4) when xtrace, functrace,
+# errtrace or allexport (set -a) is on: with an older bash, the guard would
+# fail at the point that holds the value, so lo stops at its start instead
+# (.lok8s/lo).
 keysonly::check_trace_support() {
   (( ${1} > 4 || (${1} == 4 && ${2} >= 4) )) && return 0
   [[ ${3} != *[xTEa]* ]] && return 0
@@ -161,7 +160,7 @@ keysonly::refusal() {
 # sentinel (see the rules at the top).
 keysonly::read_checked_artifact() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the artifact can hold Secret values
   local domain="${1}" artifact="${2}" content marker=0
   if ! content="$(cat -- "${artifact}" 2>/dev/null && printf .)"; then
     error "refusing to apply ${domain}: ${artifact} cannot be read, so it cannot be checked for a keys-only Secret (secrets.lok8s.dev/keys-only)"
@@ -192,7 +191,7 @@ keysonly::refuse_unreadable() {
 # the guard refuses the input.
 keysonly::read_checked_file() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the input can hold Secret values
   local prefix="${1}" what="${2}" content
   if ! content="$(cat -- "${3}" 2>/dev/null && printf .)"; then
     keysonly::refuse_unreadable "${prefix}" "${what}"
