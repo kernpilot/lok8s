@@ -241,7 +241,10 @@ _tls_print_leaf() {
 # tls::renew — mint a fresh certificate into the volume and restart the
 # set's containers. They keep their config-hash label, which carries the old
 # cert signature, so the next `lo up` recreates them with the new one; the
-# cluster nodes need nothing, they trust the dev CA.
+# cluster nodes need nothing, they trust the dev CA. A container that
+# bind-mounts the legacy directory is not restarted: the mint removed the
+# legacy pair, and a restart would not find it. A [warn] names the recreate
+# command.
 tls::renew() {
   _registry_init || return 1
   local _domain
@@ -265,6 +268,10 @@ tls::renew() {
   mounts=$(_tls_cert_mounts)
   while IFS=$'\t' read -r reg_name mount; do
     [[ "${mount}" != "absent" ]] || continue
+    if [[ "${mount}" == "bind|"* ]]; then
+      warn "registry TLS: ${reg_name} mounts the legacy directory ${mount#bind|} and keeps the old certificate. Next: lo registry down && lo registry up"
+      continue
+    fi
     if ! docker restart "${reg_name}" >/dev/null 2>&1; then
       echo "error: docker restart ${reg_name} failed. Next: lo registry down && lo registry up" >&2
       return 1

@@ -127,7 +127,6 @@ func TestRegistryTLSRenewChecksTheNoMintPlugin(t *testing.T) {
 	probes, mints := noMintProbe(t, runner, pluginBin, "dry-run\nkeys-only\n")
 	t.Setenv(secret.NoMintEnv, "1")
 	rec.Manifest = ""
-	rec.Crt = fakePEM("CERTIFICATE", "RENEWED")
 	fd.log = nil
 
 	var out, errOut bytes.Buffer

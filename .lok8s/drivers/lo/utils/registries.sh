@@ -165,16 +165,17 @@ lo::registry_tls_volume() {
 }
 
 # lo::registry_tls_sans — the SAN list, one per line: hostnames first per
-# entry, then its IP (framework registries contribute their canonical
-# hostname, mirrors the upstream domain they impersonate, every registry its
-# IP); deduplicated, order kept.
+# entry, then its IP; deduplicated, order kept. The leaf names only the
+# local registry hosts: the canonical hostname of each framework registry
+# and the IP of each registry. A mirror adds its IP only: containerd reaches
+# it at https://<IP>, from the certs.d entry of its upstream domain
+# (lo::write_certs_d). Go twin: registryTLSSANs.
 lo::registry_tls_sans() {
   local -a sans=()
   _lo_registry_san() {
     # reg_domain: keep the per-entry field from shadowing an inherited `domain`.
     local name="${1}" ip="${2}" url="${3}" reg_domain="${4}" host="${5}" type="${6}"
     if [[ -n "${host}" ]]; then sans+=("${host}"); fi
-    if [[ -n "${reg_domain}" ]]; then sans+=("${reg_domain}"); fi
     if [[ -n "${ip}" ]]; then sans+=("${ip}"); fi
   }
   registry::each _lo_registry_san
@@ -238,18 +239,34 @@ lo::registry_tls_volume_pem() {
   printf '%s' "${data}"
 }
 
-# lo::registry_tls_read <vol> — tls.crt and .sans from the volume into
+# lo::registry_tls_read <vol> [pair]: tls.crt and .sans from the volume into
 # LO_REGISTRY_TLS_READ_CRT / LO_REGISTRY_TLS_READ_SANS. Returns 1 when the
 # volume holds no complete pair (tls.crt must be a PEM CERTIFICATE, tls.key
 # a PEM block; the key's bytes are checked and discarded, never kept; a
 # half-populated or damaged volume counts as empty so the caller mints
-# again), 2 when docker failed (the error line is already printed).
+# again), 2 when docker failed (the error line is already printed). With
+# "pair", tls.key must also be the private key of tls.crt
+# (lo::registry_tls_pair): a store that failed after tls.crt leaves the old
+# key next to the new certificate (Go: registryTLSReadPair).
 lo::registry_tls_read() {
   LO_REGISTRY_TLS_READ_CRT="" LO_REGISTRY_TLS_READ_SANS=""
+  local check_pair="${2:-}"
   _lo_registry_tls_read_files() {
     local ctr="${1}" crt sans has_crt=0 has_key=0
     if crt=$(lo::registry_tls_volume_pem "${ctr}" tls.crt "CERTIFICATE"); then has_crt=1; fi
-    if lo::registry_tls_volume_pem "${ctr}" tls.key >/dev/null; then has_key=1; fi
+    if [[ "${check_pair}" == pair ]]; then
+      # The key goes through the pipe only, never into a variable here.
+      # Without a certificate there is no pair, but lo reads tls.key all
+      # the same: Go reads each file, so both trees make the same docker
+      # calls.
+      if (( ! has_crt )); then
+        lo::registry_tls_volume_pem "${ctr}" tls.key >/dev/null || :
+      elif lo::registry_tls_volume_pem "${ctr}" tls.key | lo::registry_tls_pair "${crt%$'\001'}"; then
+        has_key=1
+      fi
+    elif lo::registry_tls_volume_pem "${ctr}" tls.key >/dev/null; then
+      has_key=1
+    fi
     sans=$(lo::registry_tls_volume_read "${ctr}" .sans) || sans=$'\001'
     (( has_crt && has_key )) || return 1
     LO_REGISTRY_TLS_READ_CRT="${crt%$'\001'}"
@@ -262,6 +279,72 @@ lo::registry_tls_read() {
     1) return 1 ;;
     *) return 2 ;;
   esac
+}
+
+# lo::registry_tls_pair <crt-pem>: 0 when the private key on stdin is the
+# key of the first certificate of crt-pem (Go: registryTLSPair). openssl
+# checks the key itself (pkey -check: its private and its public half
+# belong together), then prints its public key, which must be the one of
+# the certificate. The key must be a PEM key without encryption: Go's
+# tls.X509KeyPair reads no encrypted key, so an encrypted key is no pair,
+# also with an empty passphrase (-passin pass: only stops a prompt). awk
+# lets only this form through: a first line BEGIN PRIVATE KEY, BEGIN EC
+# PRIVATE KEY or BEGIN RSA PRIVATE KEY, then base64 lines only, then the
+# END line of the same label as the last line. Thus no PEM header (such as
+# Proc-Type or DEK-Info, in any spelling) and no block of another label
+# (such as ENCRYPTED PRIVATE KEY) gets to openssl. A \001 byte on stdin
+# (the sentinel of lo::registry_tls_volume_read) is dropped. Without
+# openssl, no pair.
+lo::registry_tls_pair() {
+  local cert_pub out
+  command -v openssl >/dev/null 2>&1 || return 1
+  cert_pub=$(printf '%s' "${1}" | openssl x509 -noout -pubkey 2>/dev/null) || return 1
+  # The key goes through the pipe only. awk passes it on only when each
+  # line fits the form above. Else it passes nothing on, and fails.
+  out=$(set -o pipefail
+    tr -d '\001' \
+      | awk '
+          NR == 1 {
+            if ($0 !~ /^-----BEGIN ((EC|RSA) )?PRIVATE KEY-----$/) { bad = 1; exit }
+            last = $0; sub(/BEGIN/, "END", last); key = $0 "\n"; next
+          }
+          done { bad = 1; exit }
+          $0 == last { if (!n) { bad = 1; exit }; done = 1; key = key $0 "\n"; next }
+          /^[A-Za-z0-9+\/=]+$/ { n++; key = key $0 "\n"; next }
+          { bad = 1; exit }
+          END { if (bad || !done) exit 1; printf "%s", key }' \
+      | openssl pkey -inform PEM -passin pass: -check -pubout 2>/dev/null) || return 1
+  [[ -n "${cert_pub}" && "${out}" == *"${cert_pub}" ]]
+}
+
+# lo::registry_tls_names_match <crt-pem> <san>...: 0 when the first
+# certificate of crt-pem names exactly the SANs, in any order: each name
+# that openssl lists is a DNS name or an IP address of the list, and each
+# SAN is one of them (Go: registryTLSNamesMatch). A name of another kind
+# (a URI, an email address), or no name, is a mismatch. The host trusts
+# the dev CA, so lo never takes the .sans file on trust. Without openssl,
+# a mismatch.
+lo::registry_tls_names_match() {
+  local crt="${1}" out entry
+  shift
+  command -v openssl >/dev/null 2>&1 || return 1
+  out=$(printf '%s' "${crt}" | openssl x509 -noout -ext subjectAltName 2>/dev/null) || return 1
+  [[ "${out}" == "X509v3 Subject Alternative Name:"*$'\n'* ]] || return 1
+  local -a got=()
+  # The first line names the extension. The lines after it hold the names,
+  # divided by commas.
+  while IFS= read -r entry; do
+    entry="${entry#"${entry%%[![:space:]]*}"}"
+    entry="${entry%"${entry##*[![:space:]]}"}"
+    [[ -n "${entry}" ]] || continue
+    case "${entry}" in
+      "DNS:"*) got+=("${entry#DNS:}") ;;
+      "IP Address:"*) got+=("${entry#IP Address:}") ;;
+      *) return 1 ;;
+    esac
+  done < <(printf '%s\n' "${out#*$'\n'}" | tr ',' '\n')
+  (( ${#got[@]} )) || return 1
+  [[ "$(printf '%s\n' "${got[@]}" | LC_ALL=C sort -u)" == "$(printf '%s\n' "$@" | LC_ALL=C sort -u)" ]]
 }
 
 # lo::registry_tls_store <vol> <exists 0|1> <dir> [dereference 0|1] — copy
@@ -292,19 +375,34 @@ lo::registry_tls_store() {
   lo::registry_tls_with_volume "${vol}" _lo_registry_tls_populate
 }
 
-# lo::registry_tls_import <vol> — create the volume from the legacy
+# lo::registry_tls_import <vol> <san>...: create the volume from the legacy
 # ${PATH_BASE}/.secrets/tls/registries pair (a release before v0.4.0), byte
-# for byte. The files stay: the running containers still bind-mount them until
-# the operator recreates the set. Returns 2 when there is nothing to import.
+# for byte, when that is a valid pair for the SANs. Valid is what the volume
+# check of lo::registries_tls_cert requires of the pair: tls.key is the key
+# of tls.crt, and the certificate names exactly the SANs. An earlier
+# release also named the upstream domain of each mirror, so its pair is not
+# imported: one [warn], and the caller mints. The caller then removes the
+# legacy files (lo::registry_tls_retire_legacy). The running containers
+# still bind-mount the directory until the operator recreates the set.
+# Returns 2 when there is nothing to import. Go: registryTLSImport.
 lo::registry_tls_import() {
   local vol="${1}" legacy="${PATH_BASE}/.secrets/tls/registries"
-  local has_crt=0 has_key=0
+  shift
+  local has_crt=0 has_key=0 crt=""
   [[ -f "${legacy}/tls.crt" ]] && has_crt=1
   [[ -f "${legacy}/tls.key" ]] && has_key=1
   (( has_crt || has_key )) || return 2
   if (( has_crt != has_key )); then
     # Half a pair is no pair: say so once, then mint fresh.
     warn "registry TLS: the legacy directory ${legacy} holds an incomplete pair (tls.crt or tls.key is missing). Minting a fresh certificate."
+    return 2
+  fi
+  crt=$(cat -- "${legacy}/tls.crt" 2>/dev/null; printf '\001')
+  crt="${crt%$'\001'}"
+  if [[ "${crt}" != "-----BEGIN CERTIFICATE"* ]] \
+     || ! lo::registry_tls_pair "${crt}" 2>/dev/null < "${legacy}/tls.key" \
+     || ! lo::registry_tls_names_match "${crt}" "$@"; then
+    warn "registry TLS: the legacy directory ${legacy} holds no valid pair for the registry hosts. Minting a fresh certificate."
     return 2
   fi
   # -L: a symlinked legacy file copies its target, not the link.
@@ -314,9 +412,14 @@ lo::registry_tls_import() {
 
 # lo::registries_tls_cert <domain> — make sure the set's volume holds a cert
 # for the current SAN set. No-op unless spec.registries.tls. Order: a missing
-# volume is imported from the legacy directory when that holds a pair; an
-# existing volume whose .sans equals the current SAN set is up to date;
-# otherwise the plugin mints a fresh leaf into the volume.
+# volume is imported from the legacy directory when that holds a valid pair
+# for the SAN set; an existing volume is up to date when its tls.key is the
+# key of its tls.crt, the certificate names exactly the SAN set
+# (lo::registry_tls_names_match), and its .sans equals the SAN set;
+# otherwise the plugin mints a fresh leaf into the volume. When the volume
+# holds a valid leaf, the legacy pair goes (lo::registry_tls_retire_legacy):
+# on each run, so a removal that failed before runs again. The checks need
+# openssl: without it, each run mints. Go: registriesTLSCert.
 lo::registries_tls_cert() {
   local domain_name="${1}"
   registry::is_tls || return 0
@@ -334,7 +437,7 @@ lo::registries_tls_cert() {
   if lo::registry_tls_volume_exists "${vol}"; then
     exists=1
   else
-    lo::registry_tls_import "${vol}" || rc=$?
+    lo::registry_tls_import "${vol}" "${sans[@]}" || rc=$?
     case "${rc}" in
       0) exists=1 ;;
       2) ;;
@@ -343,15 +446,19 @@ lo::registries_tls_cert() {
   fi
   if (( exists )); then
     rc=0
-    lo::registry_tls_read "${vol}" || rc=$?
+    lo::registry_tls_read "${vol}" pair || rc=$?
     (( rc != 2 )) || return 1
     if (( rc == 0 )); then
       local prev="${LO_REGISTRY_TLS_READ_SANS}"
       while [[ "${prev}" == *$'\n' ]]; do prev="${prev%$'\n'}"; done
       if [[ "${prev}" == "$(printf '%s\n' "${sans[@]}")" ]]; then
-        LO_REGISTRY_TLS_CRT="${LO_REGISTRY_TLS_READ_CRT}"
-        debug "registry TLS cert up to date (${#sans[@]} SANs)"
-        return 0
+        if lo::registry_tls_names_match "${LO_REGISTRY_TLS_READ_CRT}" "${sans[@]}"; then
+          LO_REGISTRY_TLS_CRT="${LO_REGISTRY_TLS_READ_CRT}"
+          debug "registry TLS cert up to date (${#sans[@]} SANs)"
+          lo::registry_tls_retire_legacy
+          return
+        fi
+        warn "registry TLS: the certificate in volume ${vol} does not name exactly the registry hosts. Minting a fresh certificate."
       fi
     fi
   fi
@@ -461,6 +568,109 @@ EOF
   crt=$(cat "${scratch}/tls.crt"; printf '\001')
   LO_REGISTRY_TLS_CRT="${crt%$'\001'}"
   debug "minted registry TLS cert with SANs: ${sans[*]}"
+  lo::registry_tls_retire_legacy || return 1
+}
+
+# lo::registry_tls_retire_legacy: remove the legacy pair of
+# ${PATH_BASE}/.secrets/tls/registries: tls.key first, then tls.crt (Go:
+# registryTLSRetireLegacy). The callers run it when the volume holds a valid
+# leaf: after a mint, and on each up-to-date run, so a removal that failed
+# runs again. The volume holds the certificate since v0.4.0. A container
+# that still bind-mounts the directory serves the certificate that it read
+# at its start: lo up recreates it when the certificate changes (its config
+# hash), and tls::renew does not restart it.
+#
+# The walk checks each entry on the path below PATH_BASE with stat
+# (lo::registry_tls_entry), and takes the type of the entry from that same
+# stat. Only a missing entry is "not there": a directory that lo cannot
+# search, another failure of stat, or a link on the path that leads to
+# nothing, fails. lo does not remove a file through
+# a link on the path: a link there could point the removal out of the
+# project. A link as the file itself goes, not its target. A file that lo
+# cannot remove, or a directory in its place (rm without -r refuses it),
+# fails.
+#
+# bash has no openat, so the removal goes into the directory that the walk
+# checked: a subshell does cd -P to it and removes the plain name there.
+# The cwd of the subshell holds that directory from then on. Before the
+# removal, the device and inode of the cwd (stat -c %d:%i) must be the ones
+# that the walk read, and pwd -P must name a directory in the project.
+# Another directory at the path, or a link on the path that took the place
+# of a directory after the walk, fails the first check. The same directory,
+# moved out of the project and linked from the path, fails the second. lo
+# then removes nothing (Go: os.SameFile, and os.Root on the project).
+lo::registry_tls_retire_legacy() {
+  local dir="${PATH_BASE}" part path link="" name rc want="" st=""
+  for part in .secrets tls registries; do
+    path="${dir}/${part}"
+    rc=0
+    lo::registry_tls_entry "${path}" st || rc=$?
+    case "${rc}" in
+      0) ;;
+      3) return 0 ;;   # no legacy directory
+      *) lo::registry_tls_legacy_unreadable "${dir}"; return 1 ;;
+    esac
+    if [[ "${st#* }" == "symbolic link" ]]; then
+      [[ -n "${link}" ]] || link="${path}"
+      if ! lo::registry_tls_entry "${path}" st -L; then
+        echo "error: registry TLS: the symbolic link ${path} leads to no directory that lo can read. Next: fix the link, or remove it" >&2
+        return 1
+      fi
+    fi
+    [[ "${st#* }" == directory ]] || return 0   # a file: no legacy pair under it
+    dir="${path}"
+  done
+  for name in tls.key tls.crt; do
+    path="${dir}/${name}"
+    rc=0
+    lo::registry_tls_entry "${path}" || rc=$?
+    case "${rc}" in
+      0) ;;
+      3) continue ;;
+      *) lo::registry_tls_legacy_unreadable "${dir}"; return 1 ;;
+    esac
+    if [[ -n "${link}" ]]; then
+      echo "error: registry TLS: lo does not remove the legacy file ${path} through the symbolic link ${link}. Next: remove the file by hand" >&2
+      return 1
+    fi
+    if [[ -z "${want}" ]] && ! want="$(cd -P -- "${PATH_BASE}" 2>/dev/null && pwd -P)"; then
+      lo::registry_tls_legacy_unreadable "${PATH_BASE}"
+      return 1
+    fi
+    if ! ( cd -P -- "${dir}" 2>/dev/null \
+           && [[ "$(LC_ALL=C command stat -c '%d:%i' -- . 2>/dev/null)" == "${st%% *}" ]] \
+           && [[ "$(pwd -P)" == "${want%/}/"* ]] \
+           && rm -f -- "${name}" 2>/dev/null ); then
+      echo "error: registry TLS: lo cannot remove the legacy file ${path}. Next: remove it by hand" >&2
+      return 1
+    fi
+    debug "registry TLS: removed the legacy file ${path}"
+  done
+}
+
+# lo::registry_tls_entry <path> [<var> [-L]]: 0 when the entry exists
+# (stat without -L: a link counts, also one that leads to nothing; with -L:
+# the target of a link), 3 when stat says "No such file or directory", 1 on
+# each other failure (a directory on the path that lo cannot search, an I/O
+# error) and on an answer of stat in another form. On 0, <var> gets
+# "<device>:<inode> <type>" of the entry (stat -c '%d:%i %F' in the C
+# locale: "directory", "symbolic link", "regular file" and so on). Go:
+# os.Lstat or os.Stat, and fs.ErrNotExist.
+lo::registry_tls_entry() {
+  local out
+  if out=$(LC_ALL=C command stat ${3:+"${3}"} -c '%d:%i %F' -- "${1}" 2>&1); then
+    [[ "${out}" =~ ^[0-9]+:[0-9]+\ [a-z\ ]+$ ]] || return 1
+    [[ -z "${2:-}" ]] || printf -v "${2}" '%s' "${out}"
+    return 0
+  fi
+  [[ "${out}" == *": No such file or directory" ]] && return 3
+  return 1
+}
+
+# lo::registry_tls_legacy_unreadable <dir>: the error line for a directory
+# on the legacy path that lo cannot read (Go: registryTLSLegacyUnreadable).
+lo::registry_tls_legacy_unreadable() {
+  echo "error: registry TLS: lo cannot read the legacy directory ${1}. Next: fix its permissions, or remove it by hand" >&2
 }
 
 # lo::registry_cert_mount <container> — what the container mounts at

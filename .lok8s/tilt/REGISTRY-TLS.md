@@ -18,8 +18,9 @@ needed to mint** (the CA is created on demand); mkcert is only one of the ways t
 | `spec.registries.tls` | `true` | HTTPS registries on `:443`, cert minted by the Secret plugin. `false` → plain HTTP `:80` (needs `insecure-registries`) |
 
 - **Cert minting** — `lo::registries_tls_cert` (`drivers/lo/utils/registries.sh`)
-  builds the SAN list from `.registries.json` (every registry IP plus the
-  framework hostnames `lok8s.local` / `lok8s.cache` and each mirror's impersonated
+  builds the SAN list from `.registries.json` (the local registry hosts:
+  every registry IP plus the framework hostnames `lok8s.local` /
+  `lok8s.cache`; containerd reaches a mirror at its IP, so no upstream
   domain), pipes a `cert: {hosts: […]}` Secret manifest through the Secret plugin,
   and extracts `tls.crt`/`tls.key` (base64-decoded from the emitted Secret) into
   the docker volume `<project_network>-registry-tls` through a throwaway

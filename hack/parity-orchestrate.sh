@@ -827,15 +827,34 @@ for side in bash go; do
 done
 unset PARITY_PULL_COUNT
 
-# The import: a legacy .secrets/tls/registries pair (one file a symlink, so
-# `docker cp -L` must follow it) is copied into a fresh volume with one
-# [warn] (in the diffed stderr); an incomplete pair is warned about and a
-# fresh cert minted instead. The argv is diffed byte for byte, as above.
+# The import: a legacy .secrets/tls/registries pair is copied into a fresh
+# volume, with one [warn] (in the diffed stderr), only when it passes the
+# checks of the volume: tls.key is the key of tls.crt, and the certificate
+# names exactly the registry hosts of mint.dev. These are lok8s.local and
+# lok8s.cache, and the IPs .101 to .106 (the build and cache registries and
+# the four default mirrors). The pair is made here once, so both sides get
+# the same bytes. tls.crt is a symlink to a file in the project, so
+# `docker cp -L` must follow it. A pair that fails the checks (two
+# placeholder files) is not imported: one [warn], and both sides mint. An
+# incomplete pair is warned about, and a fresh cert minted instead. The argv
+# is diffed byte for byte, as above.
+LEGACY_PAIR="${WORK}/legacy-pair"
+mkdir -p "${LEGACY_PAIR}"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=lok8s.local \
+  -addext "subjectAltName=DNS:lok8s.local,IP:10.99.10.101,DNS:lok8s.cache,IP:10.99.10.102,IP:10.99.10.103,IP:10.99.10.104,IP:10.99.10.105,IP:10.99.10.106" \
+  -keyout "${LEGACY_PAIR}/tls.key" -out "${LEGACY_PAIR}/tls.crt" 2>/dev/null \
+  || { echo "error: openssl could not make the legacy pair of the import case" >&2; exit 2; }
 tls_pre_legacy() {
   tls_pre
   mkdir -p "${PROJ}/.secrets/tls/registries" "${PROJ}/.secrets/real"
-  printf 'LEGACYCRT' > "${PROJ}/.secrets/real/tls.crt"
+  cp "${LEGACY_PAIR}/tls.crt" "${PROJ}/.secrets/real/tls.crt"
   ln -s ../../real/tls.crt "${PROJ}/.secrets/tls/registries/tls.crt"
+  cp "${LEGACY_PAIR}/tls.key" "${PROJ}/.secrets/tls/registries/tls.key"
+}
+tls_pre_invalid() {
+  tls_pre
+  mkdir -p "${PROJ}/.secrets/tls/registries"
+  printf 'LEGACYCRT' > "${PROJ}/.secrets/tls/registries/tls.crt"
   printf 'LEGACYKEY' > "${PROJ}/.secrets/tls/registries/tls.key"
 }
 tls_pre_half() {
@@ -846,7 +865,17 @@ tls_pre_half() {
 PARITY_PRE_EACH=tls_pre_legacy PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
 parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (legacy import)" || failures=$((failures + 1))
 for side in bash go; do
-  tls_pin "${side}: the legacy pair is copied with -L"  "${WORK}/docker.${side}.log" "^docker cp -L PROJ/\.secrets/tls/registries/tls\.key mintnet-registry-tls-io:/etc/registry/certs/tls\.key$"
+  tls_pin "${side}: the checked legacy pair is copied with -L" "${WORK}/docker.${side}.log" "^docker cp -L PROJ/\.secrets/tls/registries/tls\.key mintnet-registry-tls-io:/etc/registry/certs/tls\.key$"
+  tls_pin "${side}: the linked tls.crt is copied with -L"      "${WORK}/docker.${side}.log" "^docker cp -L PROJ/\.secrets/tls/registries/tls\.crt mintnet-registry-tls-io:/etc/registry/certs/tls\.crt$"
+  tls_pin "${side}: the import warns once"                     "${WORK}/${side}.err" "^\[warn\] registry TLS cert imported from .*/\.secrets/tls/registries into volume mintnet-registry-tls\. "
+done
+rm -rf "${PROJ}/.secrets"
+PARITY_PRE_EACH=tls_pre_invalid PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
+parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a legacy pair that fails the checks)" || failures=$((failures + 1))
+for side in bash go; do
+  tls_absent "${side}: nothing copied from a pair that fails the checks" "${WORK}/docker.${side}.log" "^docker cp -L "
+  tls_pin    "${side}: the pair that fails the checks is warned about"  "${WORK}/${side}.err" "^\[warn\] registry TLS: the legacy directory .*/\.secrets/tls/registries holds no valid pair for the registry hosts\. Minting a fresh certificate\.$"
+  tls_pin    "${side}: a fresh cert is minted instead"                  "${WORK}/docker.${side}.log" "^docker cp PROJ/clusters/mint\.dev/\.registry-tls-tmp\.X/tls\.key mintnet-registry-tls-io:/etc/registry/certs/tls\.key$"
 done
 rm -rf "${PROJ}/.secrets"
 PARITY_PRE_EACH=tls_pre_half PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
