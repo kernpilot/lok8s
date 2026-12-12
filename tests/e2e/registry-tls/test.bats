@@ -196,12 +196,16 @@ _mounts() {
   assert_output --partial "$(e2e::tls_volume)"
   assert_equal "$(grep -c 'registry TLS cert imported from' <<<"${output}")" "1"
 
-  # The same bytes, not a fresh leaf that happens to work — and the
-  # registries serve those bytes.
+  # The same bytes, not a fresh leaf that happens to work, and the
+  # registries serve those bytes. The run removes the legacy pair once the
+  # volume holds it, so the checks read the seeded copy.
   assert_equal "$(e2e::tls_volume_read tls.crt | openssl x509 -noout -fingerprint -sha256)" \
-    "$(openssl x509 -noout -fingerprint -sha256 -in "${legacy}/tls.crt")"
+    "$(openssl x509 -noout -fingerprint -sha256 -in "${E2E_STATE}/legacy-tls.crt")"
   assert_equal "$(e2e::served_cert "$(_build_ip)" | e2e::cert_serial)" \
-    "$(e2e::cert_serial < "${legacy}/tls.crt")"
+    "$(e2e::cert_serial < "${E2E_STATE}/legacy-tls.crt")"
+  # The same run removes tls.key and tls.crt from the legacy directory.
+  assert [ ! -e "${legacy}/tls.key" ]
+  assert [ ! -e "${legacy}/tls.crt" ]
 
   # The import is one-time: a second run finds the volume and says
   # nothing more.
