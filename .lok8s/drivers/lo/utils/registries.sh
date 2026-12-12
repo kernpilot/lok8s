@@ -275,16 +275,25 @@ lo::registry_tls_read() {
 }
 
 # lo::registry_tls_pair <crt-pem>: 0 when the private key on stdin is the
-# key of the first certificate of crt-pem: openssl prints the same public
-# key for both (Go: registryTLSPair). A \001 byte on stdin (the sentinel of
-# lo::registry_tls_volume_read) is dropped. An encrypted key gets an empty
-# passphrase, never a prompt. Without openssl, no pair.
+# key of the first certificate of crt-pem (Go: registryTLSPair). openssl
+# checks the key itself (pkey -check: its private and its public half
+# belong together), then prints its public key, which must be the one of
+# the certificate. The key must be a PEM key without encryption: Go's
+# tls.X509KeyPair reads no encrypted key, so an encrypted key is no pair,
+# also with an empty passphrase (-passin pass: only stops a prompt). A
+# \001 byte on stdin (the sentinel of lo::registry_tls_volume_read) is
+# dropped. Without openssl, no pair.
 lo::registry_tls_pair() {
-  local cert_pub key_pub
+  local cert_pub out
   command -v openssl >/dev/null 2>&1 || return 1
   cert_pub=$(printf '%s' "${1}" | openssl x509 -noout -pubkey 2>/dev/null) || return 1
-  key_pub=$(tr -d '\001' | openssl pkey -passin pass: -pubout 2>/dev/null) || return 1
-  [[ -n "${cert_pub}" && "${cert_pub}" == "${key_pub}" ]]
+  # The key goes through the pipe only. awk passes it on and fails on the
+  # marks of an encrypted PEM key.
+  out=$(set -o pipefail
+    tr -d '\001' \
+      | awk '/^-----BEGIN ENCRYPTED / || /^Proc-Type: 4,ENCRYPTED/ { bad = 1 } { print } END { exit bad }' \
+      | openssl pkey -inform PEM -passin pass: -check -pubout 2>/dev/null) || return 1
+  [[ -n "${cert_pub}" && "${out}" == *"${cert_pub}" ]]
 }
 
 # lo::registry_tls_names_match <crt-pem> <san>...: 0 when the first
@@ -550,49 +559,84 @@ EOF
 # at its start: lo up recreates it when the certificate changes (its config
 # hash), and tls::renew does not restart it.
 #
-# The walk checks each directory on the path below PATH_BASE. A test reads
-# a missing entry and an entry that it cannot reach in the same way, so
-# each directory must allow the search (-x) before lo looks into it: a
-# directory that does not, or a link on the path that leads to nothing,
-# fails. lo does not remove a file through a link on the path: a link
-# there could point the removal out of the project. A link as the file
-# itself goes, not its target. A file that lo cannot remove, or a directory
-# in its place (rm without -r refuses it), fails.
+# The walk checks each entry on the path below PATH_BASE with stat
+# (lo::registry_tls_entry). Only a missing entry is "not there": a
+# directory that lo cannot search, another failure of stat, or a link on
+# the path that leads to nothing, fails. lo does not remove a file through
+# a link on the path: a link there could point the removal out of the
+# project. A link as the file itself goes, not its target. A file that lo
+# cannot remove, or a directory in its place (rm without -r refuses it),
+# fails.
+#
+# bash has no openat, so the removal goes into the directory that the walk
+# checked: a subshell does cd -P to it and removes the plain name there,
+# after pwd -P names the expected directory. A link that took the place of
+# a directory on the path after the walk makes pwd -P name another
+# directory, and lo removes nothing (Go: the same check with os.Root and
+# os.SameFile).
 lo::registry_tls_retire_legacy() {
-  local dir="${PATH_BASE}" part path link="" name
+  local dir="${PATH_BASE}" part path link="" name rc want=""
   for part in .secrets tls registries; do
-    if [[ ! -x "${dir}" ]]; then
-      echo "error: registry TLS: lo cannot read the legacy directory ${dir}. Next: fix its permissions, or remove it by hand" >&2
-      return 1
-    fi
     path="${dir}/${part}"
+    rc=0
+    lo::registry_tls_entry "${path}" || rc=$?
+    case "${rc}" in
+      0) ;;
+      3) return 0 ;;   # no legacy directory
+      *) lo::registry_tls_legacy_unreadable "${dir}"; return 1 ;;
+    esac
     if [[ -L "${path}" ]]; then
       [[ -n "${link}" ]] || link="${path}"
-      if [[ ! -e "${path}" ]]; then
+      if ! LC_ALL=C command stat -L -- "${path}" >/dev/null 2>&1; then
         echo "error: registry TLS: the symbolic link ${path} leads to no directory that lo can read. Next: fix the link, or remove it" >&2
         return 1
       fi
     fi
-    [[ -d "${path}" ]] || return 0   # missing, or a file: no legacy pair under it
+    [[ -d "${path}" ]] || return 0   # a file: no legacy pair under it
     dir="${path}"
   done
-  if [[ ! -x "${dir}" ]]; then
-    echo "error: registry TLS: lo cannot read the legacy directory ${dir}. Next: fix its permissions, or remove it by hand" >&2
-    return 1
-  fi
   for name in tls.key tls.crt; do
     path="${dir}/${name}"
-    [[ -e "${path}" || -L "${path}" ]] || continue
+    rc=0
+    lo::registry_tls_entry "${path}" || rc=$?
+    case "${rc}" in
+      0) ;;
+      3) continue ;;
+      *) lo::registry_tls_legacy_unreadable "${dir}"; return 1 ;;
+    esac
     if [[ -n "${link}" ]]; then
       echo "error: registry TLS: lo does not remove the legacy file ${path} through the symbolic link ${link}. Next: remove the file by hand" >&2
       return 1
     fi
-    if ! rm -f -- "${path}" 2>/dev/null; then
+    if [[ -z "${want}" ]] && ! want="$(cd -P -- "${PATH_BASE}" 2>/dev/null && pwd -P)"; then
+      lo::registry_tls_legacy_unreadable "${PATH_BASE}"
+      return 1
+    fi
+    if ! ( cd -P -- "${dir}" 2>/dev/null \
+           && [[ "$(pwd -P)" == "${want%/}/.secrets/tls/registries" ]] \
+           && rm -f -- "${name}" 2>/dev/null ); then
       echo "error: registry TLS: lo cannot remove the legacy file ${path}. Next: remove it by hand" >&2
       return 1
     fi
     debug "registry TLS: removed the legacy file ${path}"
   done
+}
+
+# lo::registry_tls_entry <path>: 0 when the entry exists (stat without -L:
+# a link counts, also one that leads to nothing), 3 when stat says "No such
+# file or directory", 1 on each other failure (a directory on the path that
+# lo cannot search, an I/O error). Go: os.Lstat and fs.ErrNotExist.
+lo::registry_tls_entry() {
+  local err
+  err=$(LC_ALL=C command stat -- "${1}" 2>&1 >/dev/null) && return 0
+  [[ "${err}" == *": No such file or directory" ]] && return 3
+  return 1
+}
+
+# lo::registry_tls_legacy_unreadable <dir>: the error line for a directory
+# on the legacy path that lo cannot read (Go: registryTLSLegacyUnreadable).
+lo::registry_tls_legacy_unreadable() {
+  echo "error: registry TLS: lo cannot read the legacy directory ${1}. Next: fix its permissions, or remove it by hand" >&2
 }
 
 # lo::registry_cert_mount <container> — what the container mounts at

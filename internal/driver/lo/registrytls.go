@@ -386,15 +386,18 @@ cert:
 // that it read at its start: lo up recreates it when the certificate
 // changes (its config hash), and lo registry tls renew does not restart it.
 //
-// The walk checks each directory on the path below Base, as bash's -x and
-// -d do. Only a missing entry is "not there": a directory that lo cannot
-// search, or a link on the path that leads to nothing, fails. lo does not
-// remove a file through a link on the path: a link there could point the
-// removal out of the project. A link as the file itself goes, not its
-// target. A file that lo cannot remove, or a directory in its place, fails.
+// The walk checks each entry on the path below Base with os.Lstat. Only a
+// missing entry is "not there": a directory that lo cannot search, another
+// error of Lstat, or a link on the path that leads to nothing, fails. lo
+// does not remove a file through a link on the path: a link there could
+// point the removal out of the project. A link as the file itself goes,
+// not its target. A file that lo cannot remove, or a directory in its
+// place, fails. The removal goes through the directory that the walk
+// checked (registryTLSOpenLegacy), not through the path again.
 func (d *Driver) registryTLSRetireLegacy(errOut io.Writer) error {
 	dir := d.deps.Paths.Base
 	link := ""
+	var dirInfo fs.FileInfo
 	for part := range strings.SplitSeq(legacyRegistryTLSRel, "/") {
 		path := filepath.Join(dir, part)
 		fi, err := os.Lstat(path)
@@ -420,7 +423,14 @@ func (d *Driver) registryTLSRetireLegacy(errOut io.Writer) error {
 			return nil // a file: no legacy pair under it
 		}
 		dir = path
+		dirInfo = fi
 	}
+	var legacy *os.Root
+	defer func() {
+		if legacy != nil {
+			_ = legacy.Close()
+		}
+	}()
 	for _, name := range []string{"tls.key", "tls.crt"} {
 		path := filepath.Join(dir, name)
 		fi, err := os.Lstat(path)
@@ -434,11 +444,16 @@ func (d *Driver) registryTLSRetireLegacy(errOut io.Writer) error {
 			fmt.Fprintf(errOut, "error: registry TLS: lo does not remove the legacy file %s through the symbolic link %s. Next: remove the file by hand\n", path, link)
 			return ui.Handled(fmt.Errorf("the legacy file %s is under the link %s", path, link))
 		}
-		if fi.IsDir() {
-			// os.Remove would remove an empty directory; bash's rm -f refuses it.
+		switch {
+		case fi.IsDir():
+			// Remove would remove an empty directory; bash's rm -f refuses it.
 			err = fmt.Errorf("%s is a directory", path)
-		} else {
-			err = os.Remove(path)
+		case legacy == nil:
+			if legacy, err = d.registryTLSOpenLegacy(dirInfo); err == nil {
+				err = legacy.Remove(name)
+			}
+		default:
+			err = legacy.Remove(name)
 		}
 		if err != nil {
 			fmt.Fprintf(errOut, "error: registry TLS: lo cannot remove the legacy file %s. Next: remove it by hand\n", path)
@@ -449,9 +464,42 @@ func (d *Driver) registryTLSRetireLegacy(errOut io.Writer) error {
 	return nil
 }
 
+// registryTLSOpenLegacy opens the legacy directory for the removal:
+// os.OpenRoot on Base, then OpenRoot of the relative legacy path in it,
+// which fails when the path leaves Base through a link. Then the removal
+// acts on that directory and reads no path again. The directory must be
+// the one that the walk checked (want): a link that took the place of a
+// directory on the path since the walk opens another directory, also one
+// inside Base. bash: cd -P and pwd -P in lo::registry_tls_retire_legacy.
+func (d *Driver) registryTLSOpenLegacy(want fs.FileInfo) (*os.Root, error) {
+	registryTLSBeforeOpenLegacy()
+	base, err := os.OpenRoot(d.deps.Paths.Base)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = base.Close() }()
+	legacy, err := base.OpenRoot(filepath.FromSlash(legacyRegistryTLSRel))
+	if err != nil {
+		return nil, err
+	}
+	got, err := legacy.Stat(".")
+	if err == nil && !os.SameFile(got, want) {
+		err = errors.New("the legacy directory changed after the walk")
+	}
+	if err != nil {
+		_ = legacy.Close()
+		return nil, err
+	}
+	return legacy, nil
+}
+
+// registryTLSBeforeOpenLegacy runs before registryTLSOpenLegacy opens the
+// legacy directory. It does nothing; a test changes the path in it.
+var registryTLSBeforeOpenLegacy = func() {}
+
 // registryTLSLegacyUnreadable prints and returns the error for a directory
-// on the legacy path that lo cannot search (bash: the -x check of
-// lo::registry_tls_retire_legacy).
+// on the legacy path that lo cannot read: an error of Lstat other than "not
+// there" (bash: lo::registry_tls_legacy_unreadable).
 func registryTLSLegacyUnreadable(errOut io.Writer, dir string, err error) error {
 	fmt.Fprintf(errOut, "error: registry TLS: lo cannot read the legacy directory %s. Next: fix its permissions, or remove it by hand\n", dir)
 	return ui.Handled(fmt.Errorf("read the legacy directory %s: %w", dir, err))
@@ -540,6 +588,9 @@ func pemBlockIs(data []byte, typ string) bool {
 
 // registryTLSPair reports whether key is the private key of the first
 // certificate of crt (bash: lo::registry_tls_pair, through openssl).
+// crypto/x509 makes the public half of an EC key from its private half,
+// validates an RSA key, and reads no encrypted key, so bash checks the key
+// with openssl pkey -check and refuses an encrypted PEM key.
 func registryTLSPair(crt, key []byte) bool {
 	_, err := tls.X509KeyPair(crt, key)
 	return err == nil

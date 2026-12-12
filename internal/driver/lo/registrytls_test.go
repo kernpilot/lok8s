@@ -1078,6 +1078,151 @@ func TestRegistriesTLSCertRefusesALinkOnTheLegacyPath(t *testing.T) {
 	}
 }
 
+// spliceECKey returns an EC key (PEM, SEC1) with the private half of the
+// PKCS#8 key priv and the public half of the PKCS#8 key pub: the last 65
+// bytes of the SEC1 form are the public point of a P-256 key. The bash twin
+// is _spliced_key of registry_tls_test.bats.
+func spliceECKey(t *testing.T, priv, pub string) string {
+	t.Helper()
+	sec1 := func(p string) []byte {
+		block, _ := pem.Decode([]byte(p))
+		if block == nil {
+			t.Fatal("no PEM block")
+		}
+		k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		der, err := x509.MarshalECPrivateKey(k.(*ecdsa.PrivateKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return der
+	}
+	a, b := sec1(priv), sec1(pub)
+	der := append(slices.Clone(a[:len(a)-65]), b[len(b)-65:]...)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))
+}
+
+// A key whose public half is the one of the certificate but whose private
+// half is another key is no pair: crypto/x509 makes the public half from
+// the private half. In the legacy directory (no import) and in the volume
+// (a fresh mint). Bash twin: "registries_tls_cert: an encrypted key, or a
+// key with the public half of the certificate only, is no pair" (bash also
+// refuses an encrypted key there; crypto/x509 reads none).
+func TestRegistriesTLSCertRefusesAKeyWithThePublicHalfOfTheCertificate(t *testing.T) {
+	d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
+	_, rec := stubSecretPlugin(t, runner, p.Base)
+	rf, err := regFile() // the registry config of tlsDriver
+	if err != nil {
+		t.Fatal(err)
+	}
+	sans := registryTLSSANs(rf)
+	_, keyA := realLeaf(t, sans...)
+	crtB, keyB := realLeaf(t, sans...)
+	halves := spliceECKey(t, keyA, keyB)
+	legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crtB)
+	testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), halves)
+	testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(sans, "\n")+"\n")
+
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	want := "registry TLS: the legacy directory " + legacy + " holds no valid pair for the registry hosts. Minting a fresh certificate."
+	if !strings.Contains(errBuf.String(), want) || rec.Manifest == "" {
+		t.Fatalf("the legacy pair was not refused, or no mint:\n%s", errBuf.String())
+	}
+	if _, err := os.Lstat(filepath.Join(legacy, "tls.key")); err == nil {
+		t.Fatal("the legacy tls.key is still there after the mint")
+	}
+
+	os.WriteFile(filepath.Join(fd.volumePath(tlsVol), "tls.crt"), []byte(crtB), 0o644)
+	os.WriteFile(filepath.Join(fd.volumePath(tlsVol), "tls.key"), []byte(halves), 0o644)
+	rec.Manifest = ""
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if rec.Manifest == "" {
+		t.Fatal("the pair in the volume was kept")
+	}
+	if got, _ := fd.volumeFile(tlsVol, "tls.key"); got != rec.Key {
+		t.Fatalf("volume tls.key = %q, want the fresh key", got)
+	}
+}
+
+// The removal opens the directory that the walk checked through os.Root on
+// the project, and removes nothing when the path leads elsewhere since the
+// walk. The hook turns .secrets/tls into a link after the walk: once to a
+// directory out of the project (os.Root refuses the path), once to one
+// inside it (os.SameFile refuses it). Bash twin: "registries_tls_cert: a
+// link that takes the place of a directory on the legacy path during the
+// removal stops it".
+func TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	stubSecretPlugin(t, runner, p.Base)
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil { // a valid leaf in the volume
+		t.Fatal(err)
+	}
+	tlsDir := filepath.Join(p.Base, ".secrets", "tls")
+	legacy := filepath.Join(tlsDir, "registries")
+	outside := filepath.Join(t.TempDir(), "tls")
+	inside := filepath.Join(p.Base, "inside", "tls")
+	for _, dir := range []string{legacy, filepath.Join(outside, "registries"), filepath.Join(inside, "registries")} {
+		testutil.WriteFile(t, filepath.Join(dir, "tls.crt"), fakePEM("CERTIFICATE", "LEGACYCRT"))
+		testutil.WriteFile(t, filepath.Join(dir, "tls.key"), fakePEM("PRIVATE KEY", "LEGACYKEY"))
+	}
+	t.Cleanup(func() { registryTLSBeforeOpenLegacy = func() {} })
+
+	for _, target := range []string{outside, inside} {
+		swapped := false
+		registryTLSBeforeOpenLegacy = func() {
+			if err := os.Rename(tlsDir, tlsDir+".moved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, tlsDir); err != nil {
+				t.Fatal(err)
+			}
+			swapped = true
+		}
+		errBuf.Reset()
+		err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+		if !swapped {
+			t.Fatalf("%s: the hook did not run:\n%s", target, errBuf.String())
+		}
+		if err := os.Remove(tlsDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tlsDir+".moved", tlsDir); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil {
+			t.Fatalf("%s: the run passed:\n%s", target, errBuf.String())
+		}
+		want := "error: registry TLS: lo cannot remove the legacy file " + filepath.Join(legacy, "tls.key") + ". Next: remove it by hand\n"
+		if !strings.Contains(errBuf.String(), want) {
+			t.Fatalf("%s: want %q, got:\n%s", target, want, errBuf.String())
+		}
+		for _, dir := range []string{filepath.Join(target, "registries"), legacy} {
+			for _, name := range []string{"tls.key", "tls.crt"} {
+				if !fsutil.FileExists(filepath.Join(dir, name)) {
+					t.Fatalf("%s: the file %s went", target, filepath.Join(dir, name))
+				}
+			}
+		}
+	}
+
+	registryTLSBeforeOpenLegacy = func() {}
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("no change during the run: %v\n%s", err, errBuf.String())
+	}
+	for _, name := range []string{"tls.key", "tls.crt"} {
+		if _, err := os.Lstat(filepath.Join(legacy, name)); err == nil {
+			t.Fatalf("the legacy %s is still there", name)
+		}
+	}
+}
+
 // TestRegistriesMountTheVolume: every registry container of the set (the
 // project's build/cache and the shared mirror) mounts the volume read-only
 // at the cert path; no host directory appears in the run argv. The cert
