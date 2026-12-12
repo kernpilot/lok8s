@@ -824,14 +824,17 @@ Migrate an existing project in three steps:
    `.secrets/tls/registries/` into the volume and prints one `[warn]` line: the
    running registry containers still mount the old directory. lo imports only
    a valid pair: the key of the certificate, and a certificate that names
-   exactly the registry hosts. Otherwise it mints a new certificate. Then the
-   run removes `tls.key` and `tls.crt` from that directory.
+   exactly the registry hosts. Otherwise it mints a new certificate. lo reads
+   each file once and copies the bytes that it checked. It does not read a
+   file that is a symbolic link out of the project. Then the run removes
+   `tls.key` and `tls.crt` from that directory.
 3. Run `lo registry down && lo registry up`. The registries come back with the
    volume mounted. `lo registry tls status` shows `volume` for each container.
 4. Add `clusters/*/.registry-tls-tmp.*/` to the project `.gitignore`. The mint
-   writes its scratch store there. A mint that stops before its cleanup leaves
-   the directory with the private key in it. New projects get the pattern from
-   `lo init project`. `lo up` removes stale directories before each mint.
+   and the import write their scratch store there. A run that stops before its
+   cleanup leaves the directory with the private key in it. New projects get
+   the pattern from `lo init project`. `lo up` removes stale directories before
+   each import or mint.
 
 After step 4, lok8s reads nothing in `.secrets/`. Remove the directory.
 

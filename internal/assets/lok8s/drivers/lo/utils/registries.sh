@@ -347,12 +347,13 @@ lo::registry_tls_names_match() {
   [[ "$(printf '%s\n' "${got[@]}" | LC_ALL=C sort -u)" == "$(printf '%s\n' "$@" | LC_ALL=C sort -u)" ]]
 }
 
-# lo::registry_tls_store <vol> <exists 0|1> <dir> [dereference 0|1] — copy
-# the LO_REGISTRY_TLS_FILES present in dir into the volume, creating it first
-# when exists is 0. dereference adds `docker cp -L` (the import: a symlinked
-# file copies its target).
+# lo::registry_tls_store <vol> <exists 0|1> <dir>: copy the
+# LO_REGISTRY_TLS_FILES present in dir into the volume, creating it first
+# when exists is 0. dir is a scratch dir of lo (lo::registry_tls_scratch)
+# that holds plain files: the mint writes them, and the import copies the
+# bytes that it checked into it.
 lo::registry_tls_store() {
-  local vol="${1}" exists="${2}" dir="${3}" dereference="${4:-0}" err
+  local vol="${1}" exists="${2}" dir="${3}" err
   if (( ! exists )); then
     if ! err=$(docker volume create "${vol}" 2>&1 >/dev/null); then
       echo "error: docker volume create ${vol} failed: $(lo::docker_err_summary "${err}")" >&2
@@ -361,12 +362,10 @@ lo::registry_tls_store() {
   fi
   _lo_registry_tls_populate() {
     local ctr="${1}" name src err
-    local -a cp_args=(cp)
-    (( dereference )) && cp_args+=(-L)
     for name in "${LO_REGISTRY_TLS_FILES[@]}"; do
       src="${dir}/${name}"
       [[ -f "${src}" ]] || continue
-      if ! err=$(docker "${cp_args[@]}" "${src}" "${ctr}:${LO_REGISTRY_TLS_MOUNT}/${name}" 2>&1 >/dev/null); then
+      if ! err=$(docker cp "${src}" "${ctr}:${LO_REGISTRY_TLS_MOUNT}/${name}" 2>&1 >/dev/null); then
         echo "error: docker cp ${name} into volume ${vol} failed: $(lo::docker_err_summary "${err}")" >&2
         return 1
       fi
@@ -375,39 +374,126 @@ lo::registry_tls_store() {
   lo::registry_tls_with_volume "${vol}" _lo_registry_tls_populate
 }
 
-# lo::registry_tls_import <vol> <san>...: create the volume from the legacy
-# ${PATH_BASE}/.secrets/tls/registries pair (a release before v0.4.0), byte
-# for byte, when that is a valid pair for the SANs. Valid is what the volume
-# check of lo::registries_tls_cert requires of the pair: tls.key is the key
-# of tls.crt, and the certificate names exactly the SANs. An earlier
-# release also named the upstream domain of each mirror, so its pair is not
+# lo::registry_tls_import <domain> <vol> <san>...: create the volume from the
+# legacy ${PATH_BASE}/.secrets/tls/registries pair (a release before v0.4.0),
+# when that is a valid pair for the SANs. Valid is what the volume check of
+# lo::registries_tls_cert requires of the pair: tls.key is the key of
+# tls.crt, and the certificate names exactly the SANs. An earlier release
+# also named the upstream domain of each mirror, so its pair is not
 # imported: one [warn], and the caller mints. The caller then removes the
 # legacy files (lo::registry_tls_retire_legacy). The running containers
 # still bind-mount the directory until the operator recreates the set.
-# Returns 2 when there is nothing to import. Go: registryTLSImport.
+# Returns 2 when there is nothing to import, 1 after an error line.
+#
+# The import walks the legacy path as the removal does
+# (lo::registry_tls_legacy_walk). lo reads no legacy file through a link on
+# that path: such a link is an error, before anything is written. lo reads
+# each file once, through the directory that the walk checked, into a
+# scratch dir under the domain dir (lo::registry_tls_legacy_copy). The
+# checks and the store use those bytes. A file that links out of the
+# project is not read: one [warn], and the caller mints. Go:
+# registryTLSImport.
 lo::registry_tls_import() {
-  local vol="${1}" legacy="${PATH_BASE}/.secrets/tls/registries"
-  shift
-  local has_crt=0 has_key=0 crt=""
-  [[ -f "${legacy}/tls.crt" ]] && has_crt=1
-  [[ -f "${legacy}/tls.key" ]] && has_key=1
+  local domain_name="${1}" vol="${2}"
+  shift 2
+  local dir="" id="" link="" rc=0
+  lo::registry_tls_legacy_walk dir id link || rc=$?
+  case "${rc}" in
+    0) ;;
+    2) return 2 ;;
+    *) return 1 ;;
+  esac
+  local has_crt=0 has_key=0
+  [[ -f "${dir}/tls.crt" ]] && has_crt=1
+  [[ -f "${dir}/tls.key" ]] && has_key=1
   (( has_crt || has_key )) || return 2
+  if [[ -n "${link}" ]]; then   # no read through a link on the path
+    echo "error: registry TLS: lo does not read the legacy pair in ${dir} through the symbolic link ${link}. Next: remove the legacy files by hand" >&2
+    return 1
+  fi
   if (( has_crt != has_key )); then
     # Half a pair is no pair: say so once, then mint fresh.
-    warn "registry TLS: the legacy directory ${legacy} holds an incomplete pair (tls.crt or tls.key is missing). Minting a fresh certificate."
+    warn "registry TLS: the legacy directory ${dir} holds an incomplete pair (tls.crt or tls.key is missing). Minting a fresh certificate."
     return 2
   fi
-  crt=$(cat -- "${legacy}/tls.crt" 2>/dev/null; printf '\001')
+  local want scratch
+  if ! want="$(cd -P -- "${PATH_BASE}" 2>/dev/null && pwd -P)"; then
+    lo::registry_tls_legacy_unreadable "${PATH_BASE}"
+    return 1
+  fi
+  lo::registry_tls_scratch "${domain_name}" scratch || return 1
+  rc=0
+  lo::registry_tls_import_into "${dir}" "${id}" "${want}" "${scratch}" "${vol}" "$@" || rc=$?
+  rm -rf -- "${scratch}"
+  return "${rc}"
+}
+
+# The import body, run with the scratch dir owned by lo::registry_tls_import.
+lo::registry_tls_import_into() {
+  local dir="${1}" id="${2}" want="${3}" scratch="${4}" vol="${5}"
+  shift 5
+  local rc=0 crt
+  # The subshell goes into the checked directory
+  # (lo::registry_tls_legacy_enter) and copies each file from there. It
+  # exits 4 when the directory is not the one of the walk, and 5 when a
+  # file links out of the project.
+  ( lo::registry_tls_legacy_enter "${dir}" "${id}" "${want}" || exit 4
+    local name file_rc
+    for name in "${LO_REGISTRY_TLS_FILES[@]}"; do
+      [[ -f "${name}" ]] || continue
+      file_rc=0
+      lo::registry_tls_legacy_copy "${name}" "${want}" "${scratch}/${name}" || file_rc=$?
+      if (( file_rc == 5 )); then
+        warn "registry TLS: the legacy file ${dir}/${name} is a symbolic link out of the project, which lo does not read. Minting a fresh certificate."
+      fi
+      (( file_rc == 0 )) || exit "${file_rc}"
+    done
+  ) || rc=$?
+  case "${rc}" in
+    0) ;;
+    4) lo::registry_tls_legacy_unreadable "${dir}"; return 1 ;;
+    5) return 2 ;;
+    *)
+      warn "registry TLS: the legacy directory ${dir} holds no valid pair for the registry hosts. Minting a fresh certificate."
+      return 2
+      ;;
+  esac
+  crt=$(cat -- "${scratch}/tls.crt" 2>/dev/null; printf '\001')
   crt="${crt%$'\001'}"
   if [[ "${crt}" != "-----BEGIN CERTIFICATE"* ]] \
-     || ! lo::registry_tls_pair "${crt}" 2>/dev/null < "${legacy}/tls.key" \
+     || ! lo::registry_tls_pair "${crt}" 2>/dev/null < "${scratch}/tls.key" \
      || ! lo::registry_tls_names_match "${crt}" "$@"; then
-    warn "registry TLS: the legacy directory ${legacy} holds no valid pair for the registry hosts. Minting a fresh certificate."
+    warn "registry TLS: the legacy directory ${dir} holds no valid pair for the registry hosts. Minting a fresh certificate."
     return 2
   fi
-  # -L: a symlinked legacy file copies its target, not the link.
-  lo::registry_tls_store "${vol}" 0 "${legacy}" 1 || return 1
-  warn "registry TLS cert imported from ${legacy} into volume ${vol}. The running registry containers still mount ${legacy}. Next: lo registry down && lo registry up"
+  lo::registry_tls_store "${vol}" 0 "${scratch}" || return 1
+  warn "registry TLS cert imported from ${dir} into volume ${vol}. The running registry containers still mount ${dir}. Next: lo registry down && lo registry up"
+}
+
+# lo::registry_tls_legacy_copy <name> <want> <out>: copy the file <name> of
+# the cwd (the legacy directory, lo::registry_tls_legacy_enter) to <out>,
+# read once. The file, or the end of its links, must be a regular file in
+# the project (<want>: the project dir as pwd -P prints it). lo opens the
+# file first, then compares the open file (stat -L of /dev/fd/3) with the
+# end of the links (realpath -e) by device and inode: a link that changes
+# after the open fails the check. Returns 5 when the end of the links is
+# out of the project, 1 on each other failure. tls.key gets the mode 0600,
+# as the mint writes it. Go: registryTLSLegacyCopy.
+lo::registry_tls_legacy_copy() {
+  local name="${1}" want="${2}" out="${3}" real
+  { exec 3< "${name}"; } 2>/dev/null || return 1
+  real=$(realpath -e -- "${name}" 2>/dev/null && printf .) || return 1
+  real="${real%.}"
+  real="${real%$'\n'}"
+  [[ "${real}" == "${want%/}/"* ]] || return 5
+  [[ "$(LC_ALL=C command stat -L -c '%d:%i %F' -- /dev/fd/3 2>/dev/null)" \
+     == "$(LC_ALL=C command stat -c '%d:%i' -- "${real}" 2>/dev/null) regular file" ]] || return 1
+  if [[ "${name}" == tls.key ]]; then
+    (umask 077 && cat <&3 > "${out}") || return 1
+  else
+    cat <&3 > "${out}" || return 1
+  fi
+  exec 3<&-
 }
 
 # lo::registries_tls_cert <domain> — make sure the set's volume holds a cert
@@ -437,7 +523,7 @@ lo::registries_tls_cert() {
   if lo::registry_tls_volume_exists "${vol}"; then
     exists=1
   else
-    lo::registry_tls_import "${vol}" "${sans[@]}" || rc=$?
+    lo::registry_tls_import "${domain_name}" "${vol}" "${sans[@]}" || rc=$?
     case "${rc}" in
       0) exists=1 ;;
       2) ;;
@@ -500,12 +586,22 @@ lo::registry_tls_mint() {
     plugin_bin="${_home}/secrets.lok8s.dev/v1/secret/Secret"
   fi
 
-  local domain_dir="${PATH_CLUSTERS}/${domain_name}"
-  mkdir -p "${domain_dir}"
-  # A mint killed mid-way leaves its scratch (and the key in it) behind;
-  # sweep every stale one before creating this run's.
+  local scratch rc=0
+  lo::registry_tls_scratch "${domain_name}" scratch || return 1
+  lo::registry_tls_mint_into "${scratch}" "${plugin_bin}" "${vol}" "${exists}" "$@" || rc=$?
+  rm -rf "${scratch}"
+  return "${rc}"
+}
+
+# lo::registry_tls_scratch <domain> <var>: a new scratch dir under the domain
+# dir, into <var>, after a sweep of the stale ones: a run killed mid-way
+# leaves its scratch (and the key in it) behind. The mint and the import
+# use it, and remove it on every exit. Go: registryTLSScratch.
+lo::registry_tls_scratch() {
+  local -n _scratch_dir="${2}"
+  local domain_dir="${PATH_CLUSTERS}/${1}" s
   local -a stale=()
-  local s
+  mkdir -p "${domain_dir}" || return 1
   for s in "${domain_dir}/${LO_REGISTRY_TLS_SCRATCH_PREFIX}"*; do
     [[ -d "${s}" ]] && stale+=("${s}")
   done
@@ -513,11 +609,7 @@ lo::registry_tls_mint() {
     rm -rf "${stale[@]}"
     debug "registry TLS: removed ${#stale[@]} stale scratch dir(s) under ${domain_dir}"
   fi
-  local scratch rc=0
-  scratch=$(mktemp -d "${domain_dir}/${LO_REGISTRY_TLS_SCRATCH_PREFIX}XXXXXX") || return 1
-  lo::registry_tls_mint_into "${scratch}" "${plugin_bin}" "${vol}" "${exists}" "$@" || rc=$?
-  rm -rf "${scratch}"
-  return "${rc}"
+  _scratch_dir=$(mktemp -d "${domain_dir}/${LO_REGISTRY_TLS_SCRATCH_PREFIX}XXXXXX") || return 1
 }
 
 # The mint body, run with the scratch dir owned by lo::registry_tls_mint.
@@ -580,46 +672,22 @@ EOF
 # at its start: lo up recreates it when the certificate changes (its config
 # hash), and tls::renew does not restart it.
 #
-# The walk checks each entry on the path below PATH_BASE with stat
-# (lo::registry_tls_entry), and takes the type of the entry from that same
-# stat. Only a missing entry is "not there": a directory that lo cannot
-# search, another failure of stat, or a link on the path that leads to
-# nothing, fails. lo does not remove a file through
-# a link on the path: a link there could point the removal out of the
-# project. A link as the file itself goes, not its target. A file that lo
-# cannot remove, or a directory in its place (rm without -r refuses it),
-# fails.
-#
-# bash has no openat, so the removal goes into the directory that the walk
-# checked: a subshell does cd -P to it and removes the plain name there.
-# The cwd of the subshell holds that directory from then on. Before the
-# removal, the device and inode of the cwd (stat -c %d:%i) must be the ones
-# that the walk read, and pwd -P must name a directory in the project.
-# Another directory at the path, or a link on the path that took the place
-# of a directory after the walk, fails the first check. The same directory,
-# moved out of the project and linked from the path, fails the second. lo
-# then removes nothing (Go: os.SameFile, and os.Root on the project).
+# The walk is lo::registry_tls_legacy_walk. lo does not remove a file
+# through a link on the path: a link there could point the removal out of
+# the project. A link as the file itself goes, not its target. A file that
+# lo cannot remove, or a directory in its place (rm without -r refuses
+# it), fails. The removal goes into the directory that the walk checked
+# (lo::registry_tls_legacy_enter) and removes the plain name there. When
+# the directory is not the one of the walk, lo removes nothing (Go:
+# os.SameFile, and os.Root on the project).
 lo::registry_tls_retire_legacy() {
-  local dir="${PATH_BASE}" part path link="" name rc want="" st=""
-  for part in .secrets tls registries; do
-    path="${dir}/${part}"
-    rc=0
-    lo::registry_tls_entry "${path}" st || rc=$?
-    case "${rc}" in
-      0) ;;
-      3) return 0 ;;   # no legacy directory
-      *) lo::registry_tls_legacy_unreadable "${dir}"; return 1 ;;
-    esac
-    if [[ "${st#* }" == "symbolic link" ]]; then
-      [[ -n "${link}" ]] || link="${path}"
-      if ! lo::registry_tls_entry "${path}" st -L; then
-        echo "error: registry TLS: the symbolic link ${path} leads to no directory that lo can read. Next: fix the link, or remove it" >&2
-        return 1
-      fi
-    fi
-    [[ "${st#* }" == directory ]] || return 0   # a file: no legacy pair under it
-    dir="${path}"
-  done
+  local dir="" id="" link="" name path rc=0 want=""
+  lo::registry_tls_legacy_walk dir id link || rc=$?
+  case "${rc}" in
+    0) ;;
+    2) return 0 ;;   # no legacy directory
+    *) return 1 ;;
+  esac
   for name in tls.key tls.crt; do
     path="${dir}/${name}"
     rc=0
@@ -637,15 +705,65 @@ lo::registry_tls_retire_legacy() {
       lo::registry_tls_legacy_unreadable "${PATH_BASE}"
       return 1
     fi
-    if ! ( cd -P -- "${dir}" 2>/dev/null \
-           && [[ "$(LC_ALL=C command stat -c '%d:%i' -- . 2>/dev/null)" == "${st%% *}" ]] \
-           && [[ "$(pwd -P)" == "${want%/}/"* ]] \
+    if ! ( lo::registry_tls_legacy_enter "${dir}" "${id}" "${want}" \
            && rm -f -- "${name}" 2>/dev/null ); then
       echo "error: registry TLS: lo cannot remove the legacy file ${path}. Next: remove it by hand" >&2
       return 1
     fi
     debug "registry TLS: removed the legacy file ${path}"
   done
+}
+
+# lo::registry_tls_legacy_walk <dir var> <id var> <link var>: walk the
+# legacy path below PATH_BASE (.secrets, tls, registries). Each entry gets a
+# stat (lo::registry_tls_entry), and the type of the entry comes from that
+# same stat. Returns 0 for a legacy directory: <dir var> gets its path,
+# <id var> its "<device>:<inode>" (of the target, for a link), and
+# <link var> the first symbolic link on the path, or "". Returns 2 when
+# there is no legacy directory (a missing entry, or a file on the path).
+# Only a missing entry is "not there": a directory that lo cannot search,
+# another failure of stat, or a link on the path that leads to nothing,
+# returns 1 after the error line. Go: registryTLSLegacyWalk.
+lo::registry_tls_legacy_walk() {
+  local -n _walk_dir="${1}" _walk_id="${2}" _walk_link="${3}"
+  local at="${PATH_BASE}" part path st="" rc
+  _walk_link=""
+  for part in .secrets tls registries; do
+    path="${at}/${part}"
+    rc=0
+    lo::registry_tls_entry "${path}" st || rc=$?
+    case "${rc}" in
+      0) ;;
+      3) return 2 ;;
+      *) lo::registry_tls_legacy_unreadable "${at}"; return 1 ;;
+    esac
+    if [[ "${st#* }" == "symbolic link" ]]; then
+      [[ -n "${_walk_link}" ]] || _walk_link="${path}"
+      if ! lo::registry_tls_entry "${path}" st -L; then
+        echo "error: registry TLS: the symbolic link ${path} leads to no directory that lo can read. Next: fix the link, or remove it" >&2
+        return 1
+      fi
+    fi
+    [[ "${st#* }" == directory ]] || return 2   # a file: no legacy pair under it
+    at="${path}"
+  done
+  _walk_dir="${at}"
+  _walk_id="${st%% *}"
+}
+
+# lo::registry_tls_legacy_enter <dir> <id> <want>: cd -P to the legacy
+# directory that the walk checked. Run it in a subshell: bash has no
+# openat, and the cwd of the subshell holds that directory from then on.
+# Fails when the device and inode of the cwd (stat -c %d:%i) are not <id>,
+# the ones that the walk read, or when pwd -P names no directory in the
+# project (<want>). Another directory at the path, or a link on the path
+# that took the place of a directory after the walk, fails the first
+# check. The same directory, moved out of the project and linked from the
+# path, fails the second. Go: registryTLSOpenLegacy.
+lo::registry_tls_legacy_enter() {
+  cd -P -- "${1}" 2>/dev/null \
+    && [[ "$(LC_ALL=C command stat -c '%d:%i' -- . 2>/dev/null)" == "${2}" ]] \
+    && [[ "$(pwd -P)" == "${3%/}/"* ]]
 }
 
 # lo::registry_tls_entry <path> [<var> [-L]]: 0 when the entry exists
