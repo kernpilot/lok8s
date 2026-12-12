@@ -670,7 +670,9 @@ unset PARITY_KIND_LOG
 # normalized). Both sides exec the plugin (LO_RENDER=exec above): a stub that
 # logs the store it was handed and answers a fake pair. The docker stub logs
 # every argv; `docker cp CTR:PATH -` answers an empty stream (nothing in the
-# "volume"), so both sides mint on every run. PATH_SECRETS is unset on both
+# "volume"), so both sides mint on every run. The store is one
+# `docker cp - CTR:/etc/registry/certs` with a tar stream on stdin: the stub
+# logs each entry of the stream (mode, owner, size, name) after the argv. PATH_SECRETS is unset on both
 # sides (parity::init), CAROOT points at an empty dir so the trust nudge sees
 # the same absent CA on both.
 mkdir -p "${PROJ}/clusters/mint.dev"
@@ -748,6 +750,13 @@ if [[ -n "${PARITY_PULL_FAILS:-}" ]]; then
   esac
 fi
 case "${1:-} ${2:-}" in
+  "cp -")
+    # The store: a tar stream on stdin. Each entry goes to the log as
+    # "tar <mode> <uid>/<gid> <size> <name>".
+    tar --numeric-owner -tvf - | while read -r mode owner size _ _ name; do
+      echo "tar ${mode} ${owner} ${size} ${name}"
+    done >> "${PARITY_DOCKER_LOG}"
+    exit 0 ;;
   "volume ls")       echo "alpha-data"; echo "alpha-cache"; exit 0 ;;
   "volume inspect")  exit 1 ;;
   "system prune")    echo "stub: docker $*"; exit 0 ;;
@@ -802,7 +811,10 @@ for side in bash go; do
   tls_absent "${side}: no other keys-only value reaches the mint"      "${WORK}/plugin.${side}.log" "^KEYS_ONLY=[^0]"
   tls_pin    "${side}: the volume is created"                          "${WORK}/docker.${side}.log" "^docker volume create mintnet-registry-tls$"
   tls_pin    "${side}: volume populated through the io container"      "${WORK}/docker.${side}.log" "^docker container create --name mintnet-registry-tls-io --volume mintnet-registry-tls:/etc/registry/certs registry:2\.8\.3$"
-  tls_pin    "${side}: tls.key copied into the volume"                 "${WORK}/docker.${side}.log" "^docker cp PROJ/clusters/mint\.dev/\.registry-tls-tmp\.X/tls\.key mintnet-registry-tls-io:/etc/registry/certs/tls\.key$"
+  tls_pin    "${side}: the store is one tar stream into the volume"    "${WORK}/docker.${side}.log" "^docker cp - mintnet-registry-tls-io:/etc/registry/certs$"
+  tls_pin    "${side}: the stream holds tls.key, 0600, owner 0:0"      "${WORK}/docker.${side}.log" "^tar -rw------- 0/0 [0-9]+ tls\.key$"
+  tls_pin    "${side}: the stream holds tls.crt, 0644, owner 0:0"      "${WORK}/docker.${side}.log" "^tar -rw-r--r-- 0/0 [0-9]+ tls\.crt$"
+  tls_absent "${side}: no docker argv names the scratch dir"           "${WORK}/docker.${side}.log" "registry-tls-tmp"
   tls_pin    "${side}: registries mount the volume"                    "${WORK}/docker.${side}.log" "^docker run .* --volume mintnet-registry-tls:/etc/registry/certs:ro "
   tls_absent "${side}: no flat store in any docker argv"               "${WORK}/docker.${side}.log" "\.secrets"
   if [[ "$(cat "${WORK}/flat.${side}")" == absent ]]; then echo "ok: ${side}: no <project>/.secrets created"; else fail "${side}: <project>/.secrets was created"; fi
@@ -834,12 +846,15 @@ unset PARITY_PULL_COUNT
 # lok8s.cache, and the IPs .101 to .106 (the build and cache registries and
 # the four default mirrors). The pair is made here once, so both sides get
 # the same bytes. lo reads each legacy file once, through the legacy
-# directory that its walk checked, into a scratch dir under the domain dir.
-# It checks those bytes and copies them into the volume from there, so no
-# docker argv names the legacy path. tls.crt is a link to a file in the
-# project: lo reads the file. The stub reads an empty volume back, so each
-# side then mints too: two copies of tls.key from a scratch dir, the import
-# and the mint. A link on the legacy path stops the run before any write.
+# directory that its walk checked (bash into a scratch dir under the domain
+# dir, Go into memory). It checks those bytes and gives them to docker cp as
+# a tar stream, so no docker argv names the legacy path. tls.crt is a link
+# to a file in the project: lo reads the file. The stub reads an empty
+# volume back, so each side then mints too: two streams with tls.key, the
+# import and the mint. A link on the legacy path stops the run before any
+# write. A .. in a link text after a link goes up from the target of that
+# link, as the kernel resolves the path: both sides read the key there,
+# and not the decoy next to the link.
 # A legacy file whose links lead out of the project is not read: one
 # [warn], and a mint. This holds for a link to a file out of the project,
 # and for a link into .secrets/real when .secrets/real links out of the
@@ -892,6 +907,17 @@ tls_pre_domain_link() {  # clusters/mint.dev is a link to a directory out of the
     ln -s "${WORK}/mint-dev-real" "${PROJ}/clusters/mint.dev"
   fi
 }
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "${LEGACY_PAIR}/decoy.key" 2>/dev/null \
+  || { echo "error: openssl could not make the decoy key of the import case" >&2; exit 2; }
+tls_pre_dotdot() {  # tls.key -> sub/../key.pem, and sub links to .secrets/other/deep
+  tls_pre
+  mkdir -p "${PROJ}/.secrets/tls/registries" "${PROJ}/.secrets/other/deep"
+  cp "${LEGACY_PAIR}/tls.crt" "${PROJ}/.secrets/tls/registries/tls.crt"
+  cp "${LEGACY_PAIR}/tls.key" "${PROJ}/.secrets/other/key.pem"
+  cp "${LEGACY_PAIR}/decoy.key" "${PROJ}/.secrets/tls/registries/key.pem"
+  ln -s ../../other/deep "${PROJ}/.secrets/tls/registries/sub"
+  ln -s sub/../key.pem "${PROJ}/.secrets/tls/registries/tls.key"
+}
 tls_pre_invalid() {
   tls_pre
   mkdir -p "${PROJ}/.secrets/tls/registries"
@@ -903,7 +929,7 @@ tls_pre_half() {
   mkdir -p "${PROJ}/.secrets/tls/registries"
   printf 'LEGACYCRT' > "${PROJ}/.secrets/tls/registries/tls.crt"
 }
-TLS_SCRATCH_KEY_CP='^docker cp PROJ/clusters/mint\.dev/\.registry-tls-tmp\.X/tls\.key mintnet-registry-tls-io:/etc/registry/certs/tls\.key$'
+TLS_KEY_ENTRY='^tar -rw------- 0/0 [0-9]+ tls\.key$'
 tls_count() {  # <label> <file> <regex> <count>
   local n
   n="$(grep -cE -- "${3}" "${2}")"
@@ -915,8 +941,15 @@ PARITY_PRE_EACH=tls_pre_legacy PARITY_POST_EACH=tls_post check "${KIND_CFG}" up 
 parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (legacy import)" || failures=$((failures + 1))
 for side in bash go; do
   tls_pin    "${side}: the import warns once"                             "${WORK}/${side}.err" "^\[warn\] registry TLS cert imported from .*/\.secrets/tls/registries into volume mintnet-registry-tls\. "
-  tls_count  "${side}: the import and the mint copy tls.key from a scratch" "${WORK}/docker.${side}.log" "${TLS_SCRATCH_KEY_CP}" 2
+  tls_count  "${side}: the import and the mint store tls.key"            "${WORK}/docker.${side}.log" "${TLS_KEY_ENTRY}" 2
   tls_absent "${side}: no docker argv names the legacy path"              "${WORK}/docker.${side}.log" "\.secrets"
+done
+rm -rf "${PROJ}/.secrets"
+PARITY_PRE_EACH=tls_pre_dotdot PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
+parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a .. after a link in a legacy link text)" || failures=$((failures + 1))
+for side in bash go; do
+  tls_pin   "${side}: the key next to the target of the link is imported" "${WORK}/${side}.err" "^\[warn\] registry TLS cert imported from .*/\.secrets/tls/registries into volume mintnet-registry-tls\. "
+  tls_count "${side}: the import and the mint store tls.key"              "${WORK}/docker.${side}.log" "${TLS_KEY_ENTRY}" 2
 done
 rm -rf "${PROJ}/.secrets"
 PARITY_PRE_EACH=tls_pre_linked PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
@@ -930,14 +963,14 @@ PARITY_PRE_EACH=tls_pre_key_out PARITY_POST_EACH=tls_post check "${KIND_CFG}" up
 parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a legacy file that links out of the project)" || failures=$((failures + 1))
 for side in bash go; do
   tls_pin   "${side}: the link out of the project is warned about" "${WORK}/${side}.err" "^\[warn\] registry TLS: the legacy file .*/\.secrets/tls/registries/tls\.key is a symbolic link out of the project, which lo does not read\. Minting a fresh certificate\.$"
-  tls_count "${side}: only the mint copies tls.key"               "${WORK}/docker.${side}.log" "${TLS_SCRATCH_KEY_CP}" 1
+  tls_count "${side}: only the mint stores tls.key"               "${WORK}/docker.${side}.log" "${TLS_KEY_ENTRY}" 1
 done
 rm -rf "${PROJ}/.secrets" "${WORK}/outside-key.pem"
 PARITY_PRE_EACH=tls_pre_key_dir_out PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
 parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a legacy file that links through a linked directory out of the project)" || failures=$((failures + 1))
 for side in bash go; do
   tls_pin   "${side}: the link through a linked directory is warned about" "${WORK}/${side}.err" "^\[warn\] registry TLS: the legacy file .*/\.secrets/tls/registries/tls\.key is a symbolic link out of the project, which lo does not read\. Minting a fresh certificate\.$"
-  tls_count "${side}: only the mint copies tls.key"                        "${WORK}/docker.${side}.log" "${TLS_SCRATCH_KEY_CP}" 1
+  tls_count "${side}: only the mint stores tls.key"                        "${WORK}/docker.${side}.log" "${TLS_KEY_ENTRY}" 1
   tls_pin   "${side}: the key out of the project stays"                    <(ls "${WORK}/outside-real") "^tls\.key$"
 done
 rm -rf "${PROJ}/.secrets" "${WORK}/outside-real"
@@ -954,13 +987,13 @@ PARITY_PRE_EACH=tls_pre_invalid PARITY_POST_EACH=tls_post check "${KIND_CFG}" up
 parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (a legacy pair that fails the checks)" || failures=$((failures + 1))
 for side in bash go; do
   tls_pin   "${side}: the pair that fails the checks is warned about" "${WORK}/${side}.err" "^\[warn\] registry TLS: the legacy directory .*/\.secrets/tls/registries holds no valid pair for the registry hosts\. Minting a fresh certificate\.$"
-  tls_count "${side}: only the mint copies tls.key"                  "${WORK}/docker.${side}.log" "${TLS_SCRATCH_KEY_CP}" 1
+  tls_count "${side}: only the mint stores tls.key"                  "${WORK}/docker.${side}.log" "${TLS_KEY_ENTRY}" 1
 done
 rm -rf "${PROJ}/.secrets"
 PARITY_PRE_EACH=tls_pre_half PARITY_POST_EACH=tls_post check "${KIND_CFG}" up --domain mint.dev
 parity::state_same "${WORK}/docker.bash.log" "${WORK}/docker.go.log" "docker argv of lo up --domain mint.dev (incomplete legacy pair)" || failures=$((failures + 1))
 for side in bash go; do
-  tls_count "${side}: only the mint copies tls.key" "${WORK}/docker.${side}.log" "${TLS_SCRATCH_KEY_CP}" 1
+  tls_count "${side}: only the mint stores tls.key" "${WORK}/docker.${side}.log" "${TLS_KEY_ENTRY}" 1
 done
 rm -rf "${PROJ}/.secrets"
 

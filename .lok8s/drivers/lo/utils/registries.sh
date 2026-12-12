@@ -362,7 +362,11 @@ lo::registry_tls_names_match() {
 # LO_REGISTRY_TLS_FILES present in dir into the volume, creating it first
 # when exists is 0. dir is a scratch dir of lo (lo::registry_tls_scratch)
 # that holds plain files: the mint writes them, and the import copies the
-# bytes that it checked into it.
+# bytes that it checked into it. The files go to one
+# `docker cp - <container>:<mount>` as a tar stream, in the order of
+# LO_REGISTRY_TLS_FILES, with the owner 0:0 and the mode 0600 for tls.key
+# and 0644 for the others. Go: registryTLSStore, which builds the same
+# stream from memory.
 lo::registry_tls_store() {
   local vol="${1}" exists="${2}" dir="${3}" err
   if (( ! exists )); then
@@ -372,15 +376,21 @@ lo::registry_tls_store() {
     fi
   fi
   _lo_registry_tls_populate() {
-    local ctr="${1}" name src err
+    local ctr="${1}" name mode err
+    local -a names=()
     for name in "${LO_REGISTRY_TLS_FILES[@]}"; do
-      src="${dir}/${name}"
-      [[ -f "${src}" ]] || continue
-      if ! err=$(docker cp "${src}" "${ctr}:${LO_REGISTRY_TLS_MOUNT}/${name}" 2>&1 >/dev/null); then
-        echo "error: docker cp ${name} into volume ${vol} failed: $(lo::docker_err_summary "${err}")" >&2
-        return 1
-      fi
+      [[ -f "${dir}/${name}" ]] || continue
+      mode=0644
+      [[ "${name}" == tls.key ]] && mode=0600
+      chmod "${mode}" -- "${dir}/${name}" || return 1
+      names+=("${name}")
     done
+    if ! err=$(set -o pipefail
+      tar --numeric-owner --owner=0 --group=0 -C "${dir}" -cf - -- "${names[@]}" |
+        docker cp - "${ctr}:${LO_REGISTRY_TLS_MOUNT}" 2>&1 >/dev/null); then
+      echo "error: docker cp into volume ${vol} failed: $(lo::docker_err_summary "${err}")" >&2
+      return 1
+    fi
   }
   lo::registry_tls_with_volume "${vol}" _lo_registry_tls_populate
 }
@@ -427,15 +437,15 @@ lo::registry_tls_import() {
     warn "registry TLS: the legacy directory ${dir} holds an incomplete pair (tls.crt or tls.key is missing). Minting a fresh certificate."
     return 2
   fi
-  local want scratch
+  local want scratch scratch_fd
   if ! want="$(cd -P -- "${PATH_BASE}" 2>/dev/null && pwd -P)"; then
     lo::registry_tls_legacy_unreadable "${PATH_BASE}"
     return 1
   fi
-  lo::registry_tls_scratch "${domain_name}" scratch || return 1
+  lo::registry_tls_scratch "${domain_name}" scratch scratch_fd || return 1
   rc=0
   lo::registry_tls_import_into "${dir}" "${id}" "${want}" "${scratch}" "${vol}" "$@" || rc=$?
-  lo::registry_tls_remove_scratch "${scratch}" || :
+  lo::registry_tls_remove_scratch "${scratch}" "${scratch_fd}" || :
   return "${rc}"
 }
 
@@ -611,43 +621,68 @@ lo::registry_tls_mint() {
     plugin_bin="${_home}/secrets.lok8s.dev/v1/secret/Secret"
   fi
 
-  local scratch rc=0
-  lo::registry_tls_scratch "${domain_name}" scratch || return 1
+  local scratch scratch_fd rc=0
+  lo::registry_tls_scratch "${domain_name}" scratch scratch_fd || return 1
   lo::registry_tls_mint_into "${scratch}" "${plugin_bin}" "${vol}" "${exists}" "$@" || rc=$?
-  lo::registry_tls_remove_scratch "${scratch}" || :
+  lo::registry_tls_remove_scratch "${scratch}" "${scratch_fd}" || :
   return "${rc}"
 }
 
-# lo::registry_tls_scratch <domain> <var>: a new scratch dir (0700, mktemp
-# -d) under the domain dir, into <var>, after a sweep of the old ones: a
-# run killed mid-way leaves its scratch (and the key in it) behind. The
-# sweep removes the directories with the prefix that are older than one
-# hour (find -mmin +60, which follows no link): a younger one can be the
-# scratch dir of a run that is still on. The path to the domain dir is
-# walked first (lo::registry_tls_domain_dir). The mint and the import use
-# it, and remove it on every exit (lo::registry_tls_remove_scratch). Go:
-# registryTLSScratch.
+# lo::registry_tls_scratch <domain> <var> <fdvar>: a new scratch dir (0700,
+# mktemp -d) under the domain dir, into <var>, after a sweep of the old
+# ones: a run killed mid-way leaves its scratch (and the key in it) behind.
+# Each run holds the lock of its own scratch dir for the life of the dir:
+# flock on a descriptor of the dir, whose number goes into <fdvar>. The
+# sweep removes a directory with the prefix only when it is older than one
+# hour (find -mmin +60, which follows no link) and lo gets its lock without
+# a wait (flock -n): the age alone does not show that no run holds it.
+# Without flock(1), lo takes no lock and the sweep removes nothing. The
+# path to the domain dir is walked first (lo::registry_tls_domain_dir). The
+# mint and the import use the scratch dir, and remove it on every exit
+# (lo::registry_tls_remove_scratch). Go: registryTLSScratchDomain.
 lo::registry_tls_scratch() {
-  local -n _scratch_dir="${2}"
-  local domain_dir="${PATH_CLUSTERS}/${1}" s removed=0
+  local -n _scratch_dir="${2}" _scratch_fd="${3}"
+  local domain_dir="${PATH_CLUSTERS}/${1}" s sfd fd removed=0
   local -a stale=()
+  _scratch_fd=""
   lo::registry_tls_domain_dir "${1}" || return 1
-  mapfile -d '' -t stale < <(find "${domain_dir}" -mindepth 1 -maxdepth 1 -type d \
-    -name "${LO_REGISTRY_TLS_SCRATCH_PREFIX}*" -mmin +60 -print0 2>/dev/null)
+  if command -v flock >/dev/null 2>&1; then
+    mapfile -d '' -t stale < <(find "${domain_dir}" -mindepth 1 -maxdepth 1 -type d \
+      -name "${LO_REGISTRY_TLS_SCRATCH_PREFIX}*" -mmin +60 -print0 2>/dev/null)
+  fi
   for s in "${stale[@]+"${stale[@]}"}"; do
-    lo::registry_tls_remove_scratch "${s}" && removed=$(( removed + 1 ))
+    { exec {sfd}<"${s}"; } 2>/dev/null || continue
+    if ! flock -n "${sfd}"; then
+      exec {sfd}<&-   # another run holds it
+      continue
+    fi
+    lo::registry_tls_remove_scratch "${s}" "${sfd}" && removed=$(( removed + 1 ))
   done
   if (( removed )); then
     debug "registry TLS: removed ${removed} stale scratch dir(s) under ${domain_dir}"
   fi
   _scratch_dir=$(mktemp -d "${domain_dir}/${LO_REGISTRY_TLS_SCRATCH_PREFIX}XXXXXX") || return 1
+  command -v flock >/dev/null 2>&1 || return 0
+  if ! { exec {fd}<"${_scratch_dir}"; } 2>/dev/null; then
+    lo::registry_tls_remove_scratch "${_scratch_dir}" || :
+    return 1
+  fi
+  if ! flock -n "${fd}"; then
+    lo::registry_tls_remove_scratch "${_scratch_dir}" "${fd}" || :
+    return 1
+  fi
+  _scratch_fd="${fd}"
 }
 
-# lo::registry_tls_remove_scratch <dir>: remove a scratch dir of lo. A
-# scratch dir can hold a private key, so a removal that fails is a [warn]
-# that names it, and rc 1. Go: registryTLSRemoveScratch.
+# lo::registry_tls_remove_scratch <dir> [fd]: remove a scratch dir of lo,
+# then close fd, the descriptor that holds its lock. A scratch dir can hold
+# a private key, so a removal that fails is a [warn] that names it, and
+# rc 1. Go: registryTLSDomain.remove.
 lo::registry_tls_remove_scratch() {
-  rm -rf -- "${1}" 2>/dev/null && return 0
+  local fd="${2:-}" rc=0
+  rm -rf -- "${1}" 2>/dev/null || rc=1
+  [[ -z "${fd}" ]] || exec {fd}<&-
+  (( rc )) || return 0
   warn "registry TLS: lo cannot remove the scratch directory ${1}, which can hold a private key. Next: remove it by hand"
   return 1
 }

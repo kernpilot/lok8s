@@ -282,7 +282,8 @@ YAML
 # For --capabilities it counts the probe in plugin-probes and prints
 # ${STUB_CAPS} (the no-mint check). A mint writes a real leaf for the
 # cert.hosts of the manifest (leaf.sh) into ${BATS_TEST_TMPDIR}/plugin and
-# emits it: each mint makes a new key.
+# emits it: each mint makes a new key. It writes into plugin-lock whether
+# another run holds the lock of its PATH_SECRETS (held, free or none).
 _stub_secret_plugin() {
   local plugin_home="${BATS_TEST_TMPDIR}/.kustomize"
   _write_leaf_script
@@ -296,6 +297,12 @@ if [[ "\${1:-}" == --capabilities ]]; then
 fi
 cat > "${BATS_TEST_TMPDIR}/plugin-manifest.yaml"
 printf 'keys-only=%s\n' "\${LOK8S_INTERNAL_SECRETS_KEYS_ONLY-<unset>}" > "${BATS_TEST_TMPDIR}/plugin-env"
+lockstate=none
+if [[ -n "\${PATH_SECRETS:-}" ]] && exec {lfd}<"\${PATH_SECRETS}"; then
+  if flock -n "\${lfd}"; then lockstate=free; else lockstate=held; fi
+  exec {lfd}<&-
+fi
+echo "\${lockstate}" > "${BATS_TEST_TMPDIR}/plugin-lock"
 mapfile -t hosts < <(yq -r '.cert.hosts[]' "${BATS_TEST_TMPDIR}/plugin-manifest.yaml")
 "${BATS_TEST_TMPDIR}/leaf.sh" "${BATS_TEST_TMPDIR}/plugin" "\${hosts[@]}" || exit 1
 printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: registries-tls\n  namespace: lok8s-system\ntype: kubernetes.io/tls\ndata:\n  tls.crt: %s\n  tls.key: %s\n' "\$(base64 -w0 < "${BATS_TEST_TMPDIR}/plugin/tls.crt")" "\$(base64 -w0 < "${BATS_TEST_TMPDIR}/plugin/tls.key")"
@@ -352,10 +359,14 @@ _plugin_file() { cat "${BATS_TEST_TMPDIR}/plugin/${1}"; }
 
 # A file-backed fake docker for the cert volume: volumes are directories
 # under ${FAKE_VOL}, `container create` binds a container to a volume,
-# `cp` moves files in (host → container) and out (container → tar stream on
-# stdout), `inspect` answers the Mounts template, `restart` succeeds. Every
-# argv is logged to ${DOCKER_LOG}. With FAIL_CP_INTO=<file>, a copy of that
-# file into a container fails (a store that stops halfway).
+# `cp` moves files in (`cp - <ctr>:/etc/registry/certs`, a tar stream on
+# stdin, extracted entry by entry with its mode) and out (from a container,
+# as a tar stream on stdout), `inspect` answers the Mounts template, `restart`
+# succeeds. A copy into a container from a path on the host fails. Every
+# argv is logged to ${DOCKER_LOG}, and each entry of a stream in to
+# ${FAKE_VOL}/cp-entries as "<mode> <uid>/<gid> <name>". With
+# FAIL_CP_INTO=<file>, the stream fails at that entry, after the entries
+# before it (a store that stops halfway).
 _stub_docker() {
   export FAKE_VOL="${BATS_TEST_TMPDIR}/fake-docker"
   export DOCKER_LOG="${BATS_TEST_TMPDIR}/docker.log"
@@ -393,14 +404,23 @@ _stub_docker() {
           vol=$(sed -n 3p "${FAKE_VOL}/containers/${ctr}" 2>/dev/null); vol="${vol#volume|}"
           [[ -f "${FAKE_VOL}/volumes/${vol}/${file}" ]] || return 1
           tar -cf - -C "${FAKE_VOL}/volumes/${vol}" "${file}"
-        else
-          ctr="${dst%%:*}"; file="${dst##*/}"
-          if [[ -n "${FAIL_CP_INTO:-}" && "${file}" == "${FAIL_CP_INTO}" ]]; then
-            echo "Error response from daemon: no space left on device" >&2
-            return 1
-          fi
+        elif [[ "${src}" == "-" && "${dst#*:}" == /etc/registry/certs ]]; then
+          local stream="${FAKE_VOL}/cp-stream.tar" mode owner size day time
+          ctr="${dst%%:*}"
           vol=$(sed -n 3p "${FAKE_VOL}/containers/${ctr}" 2>/dev/null); vol="${vol#volume|}"
-          cp "${src}" "${FAKE_VOL}/volumes/${vol}/${file}"
+          [[ -d "${FAKE_VOL}/volumes/${vol}" ]] || return 1
+          cat > "${stream}"
+          while read -r mode owner size day time file; do
+            echo "${mode} ${owner} ${file}" >> "${FAKE_VOL}/cp-entries"
+            if [[ -n "${FAIL_CP_INTO:-}" && "${file}" == "${FAIL_CP_INTO}" ]]; then
+              echo "Error response from daemon: no space left on device" >&2
+              return 1
+            fi
+            tar -xpf "${stream}" -C "${FAKE_VOL}/volumes/${vol}" -- "${file}" || return 1
+          done < <(tar --numeric-owner -tvf "${stream}")
+        else
+          echo "fake docker: lo copies into a container from a tar stream only: cp ${*}" >&2
+          return 1
         fi
         ;;
       rm)      rm -f "${FAKE_VOL}/containers/${!#}" ;;
@@ -485,10 +505,13 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
   assert_line --index 2 "docker rm -f lok8s-registry-tls-io"
   assert_line --index 3 "docker image inspect -f {{.Id}} registry:2.8.3"
   assert_line --index 4 "docker container create --name lok8s-registry-tls-io --volume lok8s-registry-tls:/etc/registry/certs registry:2.8.3"
-  assert_line --index 5 --regexp "^docker cp ${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp.[^/]+/tls.crt lok8s-registry-tls-io:/etc/registry/certs/tls.crt$"
-  assert_line --index 6 --regexp "^docker cp .*/tls.key lok8s-registry-tls-io:/etc/registry/certs/tls.key$"
-  assert_line --index 7 --regexp "^docker cp .*/.sans lok8s-registry-tls-io:/etc/registry/certs/.sans$"
-  assert_line --index 8 "docker rm -f lok8s-registry-tls-io"
+  assert_line --index 5 "docker cp - lok8s-registry-tls-io:/etc/registry/certs"
+  assert_line --index 6 "docker rm -f lok8s-registry-tls-io"
+  # One tar stream: the three files in this order, the owner 0:0, the key
+  # 0600.
+  run cat "${FAKE_VOL}/cp-entries"
+  assert_output $'-rw-r--r-- 0/0 tls.crt\n-rw------- 0/0 tls.key\n-rw-r--r-- 0/0 .sans'
+  [ "$(grep -c -F .registry-tls-tmp. "${DOCKER_LOG}")" -eq 0 ]
   # The scratch store under the domain dir is gone.
   run bash -c "ls -d '${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev'/.registry-tls-tmp.* 2>/dev/null"
   assert_output ""
@@ -778,9 +801,10 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
 
 # A mint killed mid-way leaves its scratch dir (with the key in it)
 # behind; every mint sweeps the old ones first. A scratch dir younger than
-# one hour can belong to a run that is still on: it stays. Go twin:
+# one hour can belong to a run that is still on: it stays. An old one whose
+# lock another run holds stays too: age is not abandonment. Go twin:
 # TestRegistriesTLSMintSweepsStaleScratchDirs.
-@test "registries_tls_cert: old .registry-tls-tmp.* dirs are swept before the mint, and a young one stays" {
+@test "registries_tls_cert: old .registry-tls-tmp.* dirs are swept before the mint, and a young or a locked one stays" {
   _write_tls_spec true
   source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
   lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
@@ -792,13 +816,38 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
   printf 'OLDKEY' > "${stale}/tls.key"
   printf 'LIVEKEY' > "${live}/tls.key"
   touch -d '2 hours ago' "${stale}"
+  # An old scratch dir of a run that is still on: that run holds its lock.
+  local held="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp.held" hfd
+  mkdir -p "${held}"
+  printf 'HELDKEY' > "${held}/tls.key"
+  touch -d '2 hours ago' "${held}"
+  exec {hfd}<"${held}"
+  flock -n "${hfd}"
 
   run lo::registries_tls_cert test.lok8s.dev
+  exec {hfd}<&-
   assert_success
   [ ! -e "${stale}" ]
   [ -f "${live}/tls.key" ] || { echo "the sweep removed a scratch dir younger than one hour"; false; }
+  [ -f "${held}/tls.key" ] || { echo "the sweep removed an old scratch dir whose lock another run holds"; false; }
   run bash -c "ls -d '${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev'/.registry-tls-tmp.* 2>/dev/null"
-  assert_output "${live}"
+  assert_output "${held}"$'\n'"${live}"
+}
+
+# The mint holds the lock of its scratch dir while the plugin runs, so the
+# sweep of another run does not remove it, also after one hour. Go twin:
+# TestRegistriesTLSMintLocksItsScratchDir.
+@test "registries_tls_cert: the mint holds the lock of its scratch dir" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_success
+  run cat "${BATS_TEST_TMPDIR}/plugin-lock"
+  assert_output held
 }
 
 @test "registries_tls_cert: a changed SAN set re-mints without recreating the volume" {
@@ -877,17 +926,16 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
   assert_success
   [ ! -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]
   refute_output --partial "[warn]"                        # the [warn] came once, at the import
-  # The import copies the bytes that it checked from a scratch dir under
-  # the domain dir, and nothing from the legacy directory.
-  local scratch="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp." name
-  for name in tls.crt tls.key .sans; do
-    grep -q -E "^docker cp ${scratch//./\\.}[^/]+/${name//./\\.} lok8s-registry-tls-io:/etc/registry/certs/${name//./\\.}\$" "${DOCKER_LOG}" \
-      || { echo "${name} not copied from a scratch dir"; false; }
-  done
+  # The import gives the bytes that it checked to one docker cp as a tar
+  # stream from a scratch dir under the domain dir, and no docker argv
+  # names the legacy directory.
+  local scratch="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp."
+  run cat "${FAKE_VOL}/cp-entries"
+  assert_output $'-rw-r--r-- 0/0 tls.crt\n-rw------- 0/0 tls.key\n-rw-r--r-- 0/0 .sans'
   [ "$(grep -c 'docker volume create lok8s-registry-tls' "${DOCKER_LOG}")" -eq 1 ]
-  [ "$(grep -c -F "docker cp ${legacy}" "${DOCKER_LOG}")" -eq 0 ]
+  [ "$(grep -c -F "${legacy}" "${DOCKER_LOG}")" -eq 0 ]
   [ -z "$(compgen -G "${scratch}*")" ]                    # the scratch dir is gone
-  [ "$(stat -c %a "${FAKE_VOL}/volumes/lok8s-registry-tls/tls.key")" = 600 ]   # cp keeps the mode of the scratch key
+  [ "$(stat -c %a "${FAKE_VOL}/volumes/lok8s-registry-tls/tls.key")" = 600 ]   # the stream gives the key the mode 0600
 }
 
 @test "registries_tls_cert: an incomplete legacy pair is warned about once and a fresh cert minted" {
@@ -1077,7 +1125,7 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
 
   FAIL_CP_INTO=tls.key run lo::registries_tls_cert test.lok8s.dev
   assert_failure
-  assert_line --partial "error: docker cp tls.key into volume lok8s-registry-tls failed"
+  assert_line --partial "error: docker cp into volume lok8s-registry-tls failed: Error response from daemon: no space left on device"
   run _vol_file lok8s-registry-tls tls.crt
   assert_output "$(_plugin_file tls.crt)"           # the new certificate
   run _vol_file lok8s-registry-tls tls.key
@@ -1688,7 +1736,7 @@ STUB
 
 # A scratch dir that lo cannot remove is a [warn] that names it: it can
 # hold a private key. The docker stub takes the write permission of the
-# domain dir at the volume create of the import. Go twin:
+# domain dir at the volume create of the mint. Go twin:
 # TestRegistriesTLSCertWarnsAboutAScratchDirThatStays.
 @test "registries_tls_cert: a scratch dir that lo cannot remove is a warning" {
   [[ "$(id -u)" -ne 0 ]] || skip "root removes the scratch dir without the write permission"
@@ -1697,11 +1745,8 @@ STUB
   lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
   _stub_secret_plugin
   _stub_docker
-  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev"
-  local -a sans=() left=()
-  mapfile -t sans < <(lo::registry_tls_sans)
-  _leaf "${legacy}" "${sans[@]}"
-  lo::registry_tls_sans > "${legacy}/.sans"
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev"
+  local -a left=()
   eval "_inner_docker() $(declare -f docker | tail -n +2)"
   docker() {
     [[ "${*}" != "volume create lok8s-registry-tls" ]] || chmod 0555 "${domain_dir}"
@@ -1713,6 +1758,38 @@ STUB
   mapfile -t left < <(compgen -G "${domain_dir}/.registry-tls-tmp.*")
   [ "${#left[@]}" -eq 1 ] || { echo "want the one scratch dir that stays, got: ${left[*]}"; false; }
   assert_line "[warn] registry TLS: lo cannot remove the scratch directory ${left[0]}, which can hold a private key. Next: remove it by hand"
+}
+
+# A .. in a link text that comes after a link goes up from the target of
+# that link, as the kernel resolves the path. Here tls.key -> sub/../key.pem,
+# and sub is a link to a directory elsewhere in the project. The kernel
+# reads the key next to the target of sub; a lexical clean would read the
+# decoy in the legacy directory, which is not the key of the certificate.
+# Go twin: TestRegistriesTLSCertResolvesADotDotAfterALinkAsTheKernelDoes.
+@test "registries_tls_cert: a .. after a link in a legacy link text resolves as the kernel does" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" other="${BATS_TEST_TMPDIR}/.secrets/other"
+  local decoy="${BATS_TEST_TMPDIR}/decoy"
+  local -a sans=()
+  mapfile -t sans < <(lo::registry_tls_sans)
+  _leaf "${legacy}" "${sans[@]}"
+  _leaf "${decoy}" "${sans[@]}"
+  lo::registry_tls_sans > "${legacy}/.sans"
+  mkdir -p "${other}/deep"
+  mv "${legacy}/tls.key" "${other}/key.pem"
+  cp "${decoy}/tls.key" "${legacy}/key.pem"
+  ln -s ../../other/deep "${legacy}/sub"
+  ln -s sub/../key.pem "${legacy}/tls.key"
+
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_success
+  [ ! -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]   # imported, nothing minted
+  run _vol_file lok8s-registry-tls tls.key
+  assert_output "$(cat "${other}/key.pem")"
 }
 
 # A legacy file with a byte that PEM text does not hold is not imported:
