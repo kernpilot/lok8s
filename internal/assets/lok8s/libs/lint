@@ -364,6 +364,10 @@ lint::drift() {
 
 # -- Schema validation -------------------------------------------------------
 # Validates required fields: kind, apiVersion, metadata.name, spec.kind (cluster)
+# Each read uses the merge rule of the YAML spec (--yaml-fix-merge-anchor-to-spec):
+# a field that only a merge key holds is there, an own key wins over a merge
+# key, and yq v4.54 prints no warning for a merge key. The Go twin reads
+# with yqsem.LookupMerged.
 # With kind-unread, the field kind is not checked: lint::all read the kind,
 # the read failed, and lint::all reports that once. The field can be there.
 # Usage: lint::schema <domain_dir> <spec_file> [kind-unread]
@@ -374,7 +378,7 @@ lint::schema() {
 
   local spec_kind
   if [[ "${kind_unread}" != kind-unread ]]; then
-    spec_kind=$(yq -r '.kind // ""' "${spec_file}")
+    spec_kind=$(yq --yaml-fix-merge-anchor-to-spec -r '.kind // ""' "${spec_file}")
     if [[ -z "${spec_kind}" ]]; then
       error "  Missing required field: kind"
       errs=$(( errs + 1 ))
@@ -382,23 +386,21 @@ lint::schema() {
   fi
 
   local api_version
-  api_version=$(yq -r '.apiVersion // ""' "${spec_file}")
+  api_version=$(yq --yaml-fix-merge-anchor-to-spec -r '.apiVersion // ""' "${spec_file}")
   if [[ -z "${api_version}" ]]; then
     error "  Missing required field: apiVersion"
     errs=$(( errs + 1 ))
   fi
 
   local meta_name
-  meta_name=$(yq -r '.metadata.name // ""' "${spec_file}")
+  meta_name=$(yq --yaml-fix-merge-anchor-to-spec -r '.metadata.name // ""' "${spec_file}")
   if [[ -z "${meta_name}" ]]; then
     error "  Missing required field: metadata.name"
     errs=$(( errs + 1 ))
   fi
 
-  # The merge rule of the YAML spec (--yaml-fix-merge-anchor-to-spec), as in
-  # the version reader: an own spec.kind wins over a merge key, as in the Go
-  # twin, which reads no merge key here, and yq v4.54 prints no warning for
-  # a merge key in spec.
+  # The same merge rule as the version reader: an own spec.kind wins over a
+  # merge key in spec.
   if [[ -f "${domain_dir}/cluster.lok8s.yaml" ]]; then
     local spec_runtime
     spec_runtime=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.kind // .kind // ""' "${spec_file}")
@@ -469,7 +471,9 @@ lint::dns_search() {
 }
 
 # -- ClusterRef validation ----------------------------------------------------
-# Validates spec.clusterRef for deploy domains.
+# Validates spec.clusterRef for deploy domains. The reads use the merge rule
+# of the YAML spec, as lint::schema: a clusterRef that only a merge key holds
+# is there (Go: Linter.clusterref, yqsem.LookupMerged).
 # Usage: lint::clusterref <domain_dir> <spec_file>
 # Returns: number of errors found
 lint::clusterref() {
@@ -478,14 +482,14 @@ lint::clusterref() {
 
   if [[ -f "${domain_dir}/deploy.lok8s.yaml" ]]; then
     local cluster_ref
-    cluster_ref=$(yq -r '.spec.clusterRef // ""' "${spec_file}")
+    cluster_ref=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.clusterRef // ""' "${spec_file}")
     if [[ -z "${cluster_ref}" || "${cluster_ref}" == "null" ]]; then
       error "  Missing required field: spec.clusterRef"
       errs=$(( errs + 1 ))
     else
       # Validate clusterRef.domain points to a valid cluster domain
       local ref_domain
-      ref_domain=$(yq -r '.spec.clusterRef.domain // ""' "${spec_file}")
+      ref_domain=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.clusterRef.domain // ""' "${spec_file}")
       if [[ -n "${ref_domain}" ]]; then
         if [[ ! -d "${PATH_CLUSTERS}/${ref_domain}" ]]; then
           error "  clusterRef.domain '${ref_domain}' not found in .lok8s/"
@@ -532,9 +536,10 @@ lint::bootstrap() {
 
   # _resolve_entries emits one compact-JSON entry per line (or the per-driver
   # default when spec.bootstrap is absent), so a map entry stays intact. When
-  # it cannot read the spec or an entry (for example a plain .nan value), it
-  # prints the error, and lint counts it as one error (Go: the error of
-  # bootstrap.ResolveEntries).
+  # the spec holds a form that the apply paths refuse (a merge key on the
+  # path to spec.bootstrap, a plain .nan value), or when it cannot read the
+  # spec or an entry, it prints the error, and lint counts it as one error
+  # (Go: the error of bootstrap.ResolveEntries).
   local -a entries=()
   local listed=""
   listed="$(bootstrap::_resolve_entries "${spec_file}" "${kind}")" || return 1

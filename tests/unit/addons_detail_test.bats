@@ -265,6 +265,28 @@ YAML
   refute_output --partial "kind=lo"
 }
 
+# addons::detail lists only the entries that the apply reads: a spec with a
+# form that the apply paths refuse (a merge key on the path to
+# spec.bootstrap, also when spec holds only the merge key, or a plain .nan
+# value) is the error line of bootstrap::_resolve_entries, rc 1, and no
+# table. Go twin: TestAddonsDetailRefusesAFormThatTheApplyRefuses
+# (internal/cli).
+@test "addons::detail refuses a spec form that the apply paths refuse" {
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  local d spec
+  printf 'kind: Lo\nmetadata: { name: m }\nspec:\n  <<: {bootstrap: [cert-manager]}\n' | _spec mergeonly
+  printf 'kind: KubeOne\nmetadata: { name: m }\nspec:\n  <<: {x: 1}\n  bootstrap: [cert-manager]\n' | _spec mergeown
+  printf 'kind: KubeOne\nmetadata: { name: n }\nspec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n' | _spec nan
+  for d in mergeonly:"a merge key (<<)" mergeown:"a merge key (<<)" nan:"a plain .nan or .inf value"; do
+    spec="${PATH_CLUSTERS}/${d%%:*}/cluster.lok8s.yaml"
+    run --separate-stderr addons::detail "${d%%:*}"
+    assert_failure 1
+    [ -z "${output}" ] || { echo "${d%%:*}: stdout ${output}"; return 1; }
+    [ "${stderr}" = "[error] bootstrap: ${spec} holds ${d#*:}, which lo does not stack" ] \
+      || { echo "${d%%:*}: stderr ${stderr}"; return 1; }
+  done
+}
+
 @test "addons::_driver and addons::detail refuse a spec file with a second document" {
   # The layout message, not the malformed-kind one: the kind is correct, the
   # layout is not. Go twin: TestDriverAndDetailRefuseASecondDocument.

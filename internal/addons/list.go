@@ -380,7 +380,10 @@ type Resolved struct {
 // (bash: bootstrap::_resolve_entries + _parse_entry, unparsable entries
 // skipped). The cli wires bootstrap.ResolveEntries/ParseEntry here — this
 // package cannot import bootstrap (it imports the render half of addons).
-type EntryResolver func(spec, kind, domain string) []Resolved
+// The error is the error of ResolveEntries (a spec form that the apply
+// paths refuse, or a spec that lo cannot read): its text is the line that
+// bash prints.
+type EntryResolver func(spec, kind, domain string) ([]Resolved, error)
 
 // Detail inventories the addons THIS cluster DEPLOYS (bash: addons::detail).
 // Reads spec.bootstrap through the SAME shared parser the apply path uses
@@ -421,7 +424,15 @@ func detail(p *config.Paths, d string, out, stderr io.Writer, resolve EntryResol
 		ui.ErrorTo(stderr, "cluster spec for '%s' declares a malformed kind (%s)", d, spec)
 		return ErrHandled
 	}
-	entries := resolve(spec, kind, d)
+	// A spec whose entries lo cannot read, also a form that the apply paths
+	// refuse (a merge key on the path to spec.bootstrap), is the error line
+	// of the resolver, never "no addons": lo lists only the entries that the
+	// apply reads (bash: the error of bootstrap::_resolve_entries).
+	entries, err := resolve(spec, kind, d)
+	if err != nil {
+		ui.ErrorTo(stderr, "%s", err)
+		return ErrHandled
+	}
 
 	fmt.Fprintf(out, "Addons deployed by %s (kind=%s)\n\n", d, kind)
 	// bash: printf '%-24s  %-14s  %-8s  %-10s  %s' (see list for the rule).

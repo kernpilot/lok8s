@@ -1057,7 +1057,8 @@ doctor::_kms_check() {
      || ! declare -F addons::_read_end >/dev/null; then
     return 0
   fi
-  # bootstrap::_resolve_entries returns 1 when yq cannot read the spec or
+  # bootstrap::_resolve_entries returns 1 when the spec holds a form that the
+  # form check of the apply paths refuses, when yq cannot read the spec or
   # when an entry is not JSON (Go: the error of bootstrap.ResolveEntries).
   local listed=""
   if ! listed="$(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)"; then

@@ -121,8 +121,8 @@ inventory::build_json() {
   rendered_at=$(inventory::_now)
 
   local addons_dir="${PATH_LOK8S}/addons"
-  # A failed resolve (an entry that JSON cannot hold, or a file that changed
-  # after the parse) stops the build: an empty entry list would publish a
+  # A failed resolve (a form that the form check of the apply paths refuses,
+  # or a file that changed after the parse) stops the build: an empty entry list would publish a
   # cluster without its addons. An empty output is one empty line, which
   # the loop skips.
   local entries_raw

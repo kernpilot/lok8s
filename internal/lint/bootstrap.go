@@ -27,7 +27,6 @@ import (
 	lodriver "github.com/kernpilot/lok8s/internal/driver/lo"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/ui"
-	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // bootstrap validates each spec.bootstrap entry resolves to an existing addon
@@ -66,11 +65,13 @@ func (l *Linter) bootstrap(domainDir, specFile, domainName string) int {
 		},
 	}
 
-	// A spec that the entry read cannot read, or an entry that JSON cannot
-	// hold (a plain .nan value), is one error, with the line that bash
-	// prints from bootstrap::_resolve_entries.
+	// A spec that holds a form that the apply paths refuse (a merge key on
+	// the path to spec.bootstrap, a plain .nan value), that the entry read
+	// cannot read, or an entry that JSON cannot hold is one error, with the
+	// line that bash prints from bootstrap::_resolve_entries
+	// (bootstrap.EntriesError).
 	if _, err := bootstrap.ResolveEntries(specFile, kind); err != nil {
-		ui.ErrorTo(l.ErrOut, "bootstrap: %s holds %s, which lo does not stack", specFile, yqsem.FormUnreadable)
+		ui.ErrorTo(l.ErrOut, "%s", err)
 		return 1
 	}
 

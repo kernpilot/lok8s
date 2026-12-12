@@ -56,10 +56,11 @@ func TestSchemaMissingFields(t *testing.T) {
 }
 
 // An own spec.kind: null next to a merge key in spec gives the warning (the
-// file has no kind, so there is no fallback): the schema reads no merge key,
-// and the bash twin reads with the merge rule of the YAML spec
-// (--yaml-fix-merge-anchor-to-spec). Bash twin: "lint::schema reads an own
-// spec.kind next to a merge key, and yq prints no warning".
+// file has no kind, so there is no fallback): an own key wins over a merge
+// key, in the schema (yqsem.LookupMerged) and in the bash twin, which reads
+// with the merge rule of the YAML spec (--yaml-fix-merge-anchor-to-spec).
+// Bash twin: "lint::schema reads an own spec.kind next to a merge key, and
+// yq prints no warning".
 func TestSchemaOwnSpecKindNextToAMergeKey(t *testing.T) {
 	t.Parallel()
 	l, base, _, errOut := newLinter(t)
@@ -74,6 +75,38 @@ func TestSchemaOwnSpecKindNextToAMergeKey(t *testing.T) {
 	}
 }
 
+// lint::schema reads each field through merge keys as yq does with the merge
+// rule of the YAML spec: a field that only a merge key holds (in spec or in
+// the root mapping) is there, and gives no error or warning. A merge cycle
+// on the path is a read that fails, and gives the warning (bash: the yq read
+// fails and gives ""). Bats twin: "lint::schema reads its fields through a
+// merge key" (tests/unit/lint_test.bats).
+func TestSchemaReadsFieldsThroughAMergeKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		src  string
+		errs int
+		warn bool
+	}{
+		{"apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: {kind: kind}\n", 1, false},
+		{"apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: [{x: 1}, {kind: kind}]\n", 1, false},
+		{"apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n", 1, true},
+		{"<<: {kind: Lo, apiVersion: lok8s.dev/v1, metadata: {name: m}}\nspec: {}\n", 0, false},
+		{"<<: {kind: Lo, apiVersion: x}\napiVersion: lok8s.dev/v1\nmetadata:\n  <<: {name: m}\n", 0, false},
+	} {
+		l, base, _, errOut := newLinter(t)
+		dir := filepath.Join(base, "clusters", "m.dev")
+		spec := filepath.Join(dir, "cluster.lok8s.yaml")
+		testutil.WriteFile(t, spec, tc.src)
+		if got := l.schema(dir, spec); got != tc.errs {
+			t.Fatalf("%q: schema errors = %d, want %d; stderr:\n%s", tc.src, got, tc.errs, errOut.String())
+		}
+		warned := strings.Contains(errOut.String(), "  Missing spec.kind (cluster runtime type)")
+		if warned != tc.warn {
+			t.Errorf("%q: the warning = %v, want %v; stderr:\n%s", tc.src, warned, tc.warn, errOut.String())
+		}
+	}
+}
 func TestApexSubdomainViolation(t *testing.T) {
 	t.Parallel()
 	l, base, _, errOut := newLinter(t)
@@ -245,6 +278,33 @@ func TestRunGivesNoKindLineForADeploySpec(t *testing.T) {
 				t.Errorf("no OK for a deploy spec that passes:\n%s", out.String())
 			}
 		})
+	}
+}
+
+// clusterref reads spec.clusterRef and its domain through merge keys, as
+// schema does: a clusterRef that only a merge key holds is there, and its
+// domain is checked. Bats twin: "lint::clusterref reads spec.clusterRef
+// through a merge key" (tests/unit/lint_test.bats).
+func TestClusterRefThroughAMergeKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ spec, want string }{
+		{"spec:\n  <<: {clusterRef: {domain: r.dev}}\n", ""},
+		{"spec:\n  clusterRef:\n    <<: {domain: r.dev}\n", ""},
+		{"spec:\n  <<: {clusterRef: {domain: nope.dev}}\n", "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/\n"},
+		{"spec:\n  clusterRef:\n    <<: {domain: nope.dev}\n", "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/\n"},
+	} {
+		l, base, _, errOut := newLinter(t)
+		testutil.WriteFile(t, filepath.Join(base, "clusters", "r.dev", "cluster.lok8s.yaml"), "kind: Lo\n")
+		dir := filepath.Join(base, "clusters", "a.dev")
+		spec := filepath.Join(dir, "deploy.lok8s.yaml")
+		testutil.WriteFile(t, spec, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n"+tc.spec)
+		wantErrs := 0
+		if tc.want != "" {
+			wantErrs = 1
+		}
+		if got := l.clusterref(dir, spec); got != wantErrs || errOut.String() != tc.want {
+			t.Errorf("%q: clusterref = %d, stderr %q; want %d, %q", tc.spec, got, errOut.String(), wantErrs, tc.want)
+		}
 	}
 }
 

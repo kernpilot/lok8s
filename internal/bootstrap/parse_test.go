@@ -7,6 +7,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,25 +101,33 @@ func TestResolveEntriesExplicitEmptyOptsOut(t *testing.T) {
 	}
 }
 
-// An own spec.bootstrap next to a merge key in spec wins, in both orders:
-// ResolveEntries reads no merge key here, and the bash twin reads with the
-// merge rule of the YAML spec (--yaml-fix-merge-anchor-to-spec). Bash twin:
-// "_resolve_entries: an own spec.bootstrap next to a merge key wins, and yq
-// prints no warning".
-func TestResolveEntriesOwnKeyNextToAMergeKey(t *testing.T) {
+// A merge key on the path to spec.bootstrap is the error of the form check
+// of the apply paths, also next to an own spec.bootstrap and when spec
+// holds only the merge key: yq follows it to spec.bootstrap and Lookup
+// does not, so lo reads no entry from such a spec. A merge key twice in one
+// mapping is a key twice, which the check names first, for the whole file.
+// Bash twin: "_resolve_entries: a merge key on the path to spec.bootstrap
+// is the error of the form check".
+func TestResolveEntriesRefusesAMergeKeyOnThePath(t *testing.T) {
 	t.Parallel()
-	for _, src := range []string{
-		"kind: Lo\nspec:\n  bootstrap: []\n  <<: {bootstrap: [a]}\n",
-		"kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: []\n",
-		"kind: Lo\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  bootstrap: []\n",
+	for _, tc := range []struct{ src, problem string }{
+		{"kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n", yqsem.FormMergeKey},
+		{"kind: Lo\nspec:\n  bootstrap: []\n  <<: {bootstrap: [a]}\n", yqsem.FormMergeKey},
+		{"kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: [cilium]\n", yqsem.FormMergeKey},
+		{"kind: Lo\n<<: {spec: {bootstrap: [a]}}\n", yqsem.FormMergeKey},
+		{"kind: Lo\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  bootstrap: []\n", yqsem.FormUnreadable},
 	} {
-		if got := resolveFromSpec(t, src, "lo"); len(got) != 0 {
-			t.Errorf("%q: entries %v, want none", src, got)
+		f := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+		testutil.WriteFile(t, f, tc.src)
+		got, err := ResolveEntries(f, "lo")
+		var ee *EntriesError
+		if !errors.As(err, &ee) || ee.Problem != tc.problem || ee.Spec != f || got != nil {
+			t.Errorf("%q: entries %v, error %v; want the error of %q", tc.src, got, err, tc.problem)
+			continue
 		}
-	}
-	got := resolveFromSpec(t, "kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: [cilium]\n", "lo")
-	if len(got) != 1 || got[0] != `"cilium"` {
-		t.Errorf("entries %v, want [\"cilium\"]", got)
+		if want := "bootstrap: " + f + " holds " + tc.problem + ", which lo does not stack"; err.Error() != want {
+			t.Errorf("%q: error %q, want %q", tc.src, err, want)
+		}
 	}
 }
 
@@ -127,6 +136,12 @@ func TestResolveEntriesAbsentDefaultsToCiliumForLo(t *testing.T) {
 	got := resolveFromSpec(t, "kind: Lo\nspec:\n  network: {cidr: 10.0.0.0/16}\n", "lo")
 	if len(got) != 1 || got[0] != "cilium" {
 		t.Errorf("got %v, want [cilium]", got)
+	}
+	// An empty file has no spec.bootstrap, and the form check finds no
+	// form in it (bats twin: the last check of "_resolve_entries: a read
+	// that does not give every entry in full is an error").
+	if got := resolveFromSpec(t, "", "lo"); len(got) != 1 || got[0] != "cilium" {
+		t.Errorf("empty file: got %v, want [cilium]", got)
 	}
 }
 
@@ -143,10 +158,12 @@ func TestResolveEntriesAbsentIsEmptyForManagedDrivers(t *testing.T) {
 }
 
 // TestResolveEntriesRefusesAValueThatJSONCannotHold: bash reads the entries
-// as JSON, and yq cannot write a .nan or .inf float there, so the read
-// fails (the bats twin: "bootstrap::_resolve_entries fails on a value that
-// JSON cannot hold"). A quoted ".nan", a spelling that YAML reads as a
-// string, and a key .nan are strings and pass.
+// as JSON, and yq cannot write a .nan or .inf float there. The form check
+// of the apply paths refuses each such value first, by its form: a plain
+// .nan or .inf in any case (also .Nan, which YAML reads as a string), a
+// tag, an alias, and a plain key .nan (the bats twin:
+// "bootstrap::_resolve_entries fails on a value that JSON cannot hold"). A
+// quoted ".nan" is a string and passes.
 func TestResolveEntriesRefusesAValueThatJSONCannotHold(t *testing.T) {
 	t.Parallel()
 	const tmpl = "kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n"
@@ -155,26 +172,25 @@ func TestResolveEntriesRefusesAValueThatJSONCannotHold(t *testing.T) {
 		testutil.WriteFile(t, f, spec)
 		return f
 	}
-	refused := []string{}
-	for _, v := range []string{".nan", ".NaN", ".inf", "-.Inf", "+.INF", "[1, .nan]", "{b: .inf}", "!!float .nan"} {
-		refused = append(refused, fmt.Sprintf(tmpl, v))
+	type refusal struct{ spec, problem string }
+	refused := []refusal{}
+	for _, v := range []string{".nan", ".NaN", ".inf", "-.Inf", "+.INF", "[1, .nan]", "{b: .inf}", ".Nan"} {
+		refused = append(refused, refusal{fmt.Sprintf(tmpl, v), yqsem.FormNonFinite})
 	}
-	refused = append(refused, "kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - cilium: {values: {a: *n}}\n")
-	for _, spec := range refused {
-		f := write(spec)
+	refused = append(refused,
+		refusal{fmt.Sprintf(tmpl, "!!float .nan"), yqsem.FormTag},
+		refusal{fmt.Sprintf(tmpl, "{.nan: 1}"), yqsem.FormPlainKey},
+		refusal{"kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - cilium: {values: {a: *n}}\n", yqsem.FormAnchor},
+	)
+	for _, r := range refused {
+		f := write(r.spec)
 		_, err := ResolveEntries(f, "lo")
-		if err == nil {
-			t.Errorf("no error for:\n%s", spec)
-			continue
-		}
-		if want := f + " holds YAML that lo cannot read"; !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("error = %q, want the prefix %q", err, want)
+		if want := "bootstrap: " + f + " holds " + r.problem + ", which lo does not stack"; err == nil || err.Error() != want {
+			t.Errorf("error = %v, want %q, for:\n%s", err, want, r.spec)
 		}
 	}
-	for _, v := range []string{`".nan"`, ".Nan", "{.nan: 1}"} {
-		if _, err := ResolveEntries(write(fmt.Sprintf(tmpl, v)), "lo"); err != nil {
-			t.Errorf("value %s: %v", v, err)
-		}
+	if _, err := ResolveEntries(write(fmt.Sprintf(tmpl, `".nan"`)), "lo"); err != nil {
+		t.Errorf(`value ".nan": %v`, err)
 	}
 }
 

@@ -202,29 +202,33 @@ func (l *Linter) kindMalformed(domainDir, specFile string) int {
 }
 
 // schema validates required fields: kind, apiVersion, metadata.name,
-// spec.kind (cluster). Bash: lint::schema. Returns the number of errors.
+// spec.kind (cluster). Bash: lint::schema. Each read follows merge keys as
+// yq --yaml-fix-merge-anchor-to-spec does (LookupMerged): a field that only
+// a merge key holds is there, and an own key wins over a merge key. A read
+// that fails (a merge cycle) is "", as the failed yq read of bash. Returns
+// the number of errors.
 func (l *Linter) schema(domainDir, specFile string) int {
 	root := firstDoc(specFile)
 	errs := 0
 
-	if valueOr(yqsem.Lookup(root, "kind"), "") == "" {
+	if valueOr(mergedOrNil(root, "kind"), "") == "" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: kind")
 		errs++
 	}
-	if valueOr(yqsem.Lookup(root, "apiVersion"), "") == "" {
+	if valueOr(mergedOrNil(root, "apiVersion"), "") == "" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: apiVersion")
 		errs++
 	}
-	if valueOr(yqsem.Lookup(root, "metadata", "name"), "") == "" {
+	if valueOr(mergedOrNil(root, "metadata", "name"), "") == "" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: metadata.name")
 		errs++
 	}
 
 	if fsutil.IsRegular(domainDir + "/cluster.lok8s.yaml") {
-		// yq: `.spec.kind // .kind // ""`
-		specRuntime := valueOr(yqsem.Lookup(root, "spec", "kind"), "")
+		// `.spec.kind // .kind // ""`.
+		specRuntime := valueOr(mergedOrNil(root, "spec", "kind"), "")
 		if specRuntime == "" {
-			specRuntime = valueOr(yqsem.Lookup(root, "kind"), "")
+			specRuntime = valueOr(mergedOrNil(root, "kind"), "")
 		}
 		if specRuntime == "" || specRuntime == "null" {
 			ui.WarnTo(l.ErrOut, "  Missing spec.kind (cluster runtime type)")
@@ -253,7 +257,8 @@ func (l *Linter) kubernetesVersion(domainDir, specFile string) int {
 }
 
 // clusterref validates spec.clusterRef for deploy domains (bash:
-// lint::clusterref). Returns the number of errors.
+// lint::clusterref). The reads follow merge keys as schema does. Returns the
+// number of errors.
 func (l *Linter) clusterref(domainDir, specFile string) int {
 	if !fsutil.IsRegular(domainDir + "/deploy.lok8s.yaml") {
 		return 0
@@ -261,14 +266,14 @@ func (l *Linter) clusterref(domainDir, specFile string) int {
 	root := firstDoc(specFile)
 	errs := 0
 
-	clusterRef := valueOr(yqsem.Lookup(root, "spec", "clusterRef"), "")
+	clusterRef := valueOr(mergedOrNil(root, "spec", "clusterRef"), "")
 	if clusterRef == "" || clusterRef == "null" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: spec.clusterRef")
 		errs++
 		return errs
 	}
 	// Validate clusterRef.domain points to a valid cluster domain
-	refDomain := valueOr(yqsem.Lookup(root, "spec", "clusterRef", "domain"), "")
+	refDomain := valueOr(mergedOrNil(root, "spec", "clusterRef", "domain"), "")
 	if refDomain != "" {
 		if !fsutil.DirExists(l.Paths.Clusters + "/" + refDomain) {
 			ui.ErrorTo(l.ErrOut, "  clusterRef.domain '%s' not found in .lok8s/", refDomain)

@@ -104,6 +104,9 @@ printf 'same\n'  > "${PROJ}/.secrets/Secret.app.default.SHADOW"
 printf 'b-val\n' > "${PROJ}/.secrets/Secret.app.default.DRIFT"
 
 # beta.cloud — schema violations + every synthesizable bootstrap-entry error.
+# Each entry key is a plain string, also for YAML 1.1 (not y, n, on or
+# off): a key that YAML can read as a bool is a form that lo does not
+# stack, and the form check would then stop before the entry checks.
 mkdir -p "${CL}/beta.cloud/targets/plain"
 touch "${CL}/beta.cloud/targets/plain/kustomization.yaml"
 cat > "${CL}/beta.cloud/cluster.lok8s.yaml" <<'EOF'
@@ -116,7 +119,7 @@ spec:
         wait: maybe
     - x:
         name: 123
-    - y:
+    - yy:
         dependsOn: [~]
     - z:
         env:
@@ -397,7 +400,15 @@ kver_clean   kblock.dev
 kver_problem klist.dev  "spec.kubernetes.version cannot be read: spec.kubernetes is a list, not a map. Write spec.kubernetes as a YAML map."
 kver_problem kcycle.dev "spec.kubernetes.version cannot be read: the merge keys (<<) on the path to the value form a cycle. Remove the cycle."
 kver_problem knul.dev   "spec.kubernetes.version 'v1.31.4?' contains a control character (shown as '?'). Remove the control character."
-kver_clean   krep.dev
+# krep.dev: the version reader reads it clean. Its root mapping has a key
+# twice, which the form check of the entries refuses for the whole file in
+# both implementations, as lo provision does.
+check - lint --domain krep.dev
+for side in bash go; do
+  kver_pin "${side}: krep.dev reports no version" "${WORK}/${side}.err" "spec.kubernetes.version" absent
+  kver_pin "${side}: krep.dev refuses the key twice" "${WORK}/${side}.err" \
+    "/clusters/krep.dev/cluster.lok8s.yaml holds YAML that lo cannot read, which lo does not stack"
+done
 kver_problem khide.dev  "spec.kubernetes.version cannot be read: the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias."
 kver_problem kshare.dev "spec.kubernetes.version cannot be read: a mapping in the spec file has a merge key (<<) and another key with the same name. Write each key once."
 kver_clean   llead.dev
@@ -411,6 +422,49 @@ lay_problem() {  # <domain> <the problem, after the spec path>
 lay_problem ltrail.dev "holds more than one YAML document. Remove line 7 (a '---' line after the spec)."
 lay_problem lempty.dev "holds an empty YAML document before the spec. Remove line 2 (a '---' line)."
 lay_problem ltwo.dev "holds more than one YAML document. Remove lines 7 to 8 (the '---' at line 7 and everything after it)."
+# monly.dev: spec holds only a merge key, with an entry that is not the
+# default. lo lint refuses it with the line of the form check of the apply
+# paths in both implementations (the bash entry read once followed the merge
+# key and reported the unknown entry, the Go read took the default of lo).
+# mkind.dev: no kind,
+# and spec.kind only in a merge key: both read spec.kind as yq does, and give
+# no warning for it.
+mkdir -p "${CL}/monly.dev" "${CL}/mkind.dev"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: monly\nspec:\n  <<: {bootstrap: [nope-addon]}\n' \
+  > "${CL}/monly.dev/cluster.lok8s.yaml"
+printf 'apiVersion: lok8s.dev/v1\nmetadata:\n  name: mkind\nspec:\n  <<: {kind: kind}\n  bootstrap: []\n' \
+  > "${CL}/mkind.dev/cluster.lok8s.yaml"
+check - lint --domain monly.dev
+for side in bash go; do
+  kver_pin "${side}: monly.dev refuses the merge key" "${WORK}/${side}.err" \
+    "/clusters/monly.dev/cluster.lok8s.yaml holds a merge key (<<), which lo does not stack"
+done
+check - lint --domain mkind.dev
+for side in bash go; do
+  kver_pin "${side}: mkind.dev reads spec.kind from the merge key" "${WORK}/${side}.err" "Missing spec.kind" absent
+done
+# mroot.dev: kind, apiVersion and metadata.name only in a merge key of the
+# root mapping. The kind is one error in both (not a bare driver name), and
+# the field checks find each field, with no yq warning. mref.dev: a deploy
+# spec with spec.clusterRef only in a merge key: both find it, and check its
+# domain.
+mkdir -p "${CL}/mroot.dev" "${CL}/mref.dev"
+printf '<<: {kind: Lo, apiVersion: lok8s.dev/v1, metadata: {name: mroot}}\nspec:\n  bootstrap: []\n' \
+  > "${CL}/mroot.dev/cluster.lok8s.yaml"
+printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: mref\nspec:\n  <<: {clusterRef: {domain: alpha.dev}}\n' \
+  > "${CL}/mref.dev/deploy.lok8s.yaml"
+check - lint --domain mroot.dev
+for side in bash go; do
+  kver_pin "${side}: mroot.dev reports the kind" "${WORK}/${side}.err" "is not a bare driver name"
+  kver_pin "${side}: mroot.dev finds each field" "${WORK}/${side}.err" "Missing" absent
+  kver_pin "${side}: mroot.dev prints no yq warning" "${WORK}/${side}.err" "yaml-fix-merge-anchor-to-spec" absent
+done
+check - lint --domain mref.dev
+for side in bash go; do
+  kver_pin "${side}: mref.dev finds spec.clusterRef" "${WORK}/${side}.err" "Missing" absent
+  kver_pin "${side}: mref.dev prints no yq warning" "${WORK}/${side}.err" "yaml-fix-merge-anchor-to-spec" absent
+  kver_pin "${side}: mref.dev passes" "${WORK}/${side}.out" "  OK"
+done
 # kdname.dev: a kind that is not a bare driver name (domain.SpecDriver,
 # domain::spec_driver) is one error with the same line in both, and the
 # rules of the driver do not run: the bad spec.kubernetes.version gives no

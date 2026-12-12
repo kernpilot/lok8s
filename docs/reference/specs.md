@@ -643,6 +643,9 @@ Framework addons support driver- and provider-specific values files plus inline 
 - Health-wait timeout → logged as warning, non-fatal (the addon might not ship Deployments).
 
 Running `lo lint` validates that every `spec.bootstrap` entry resolves to an existing directory.
+First, `lo lint` checks the spec file for the forms that lo does not stack,
+as the apply does (see [the forms that lo does not
+stack](/guide/addons#the-forms-that-lo-does-not-stack)).
 
 #### IP Validation
 

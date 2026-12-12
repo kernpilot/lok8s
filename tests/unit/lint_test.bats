@@ -146,12 +146,13 @@ export -f _mock_yq_entries_read
 # Each yq mock below also answers the read of the kind of
 # domain::spec_driver first, with _kind_read_reply (tests/test_helper.bash).
 # Its arm '.kind // ""' stays: lint::schema in libs/lint reads the kind
-# itself with that program (yq -r '.kind // ""'), to report a missing kind.
+# itself with that program (yq --yaml-fix-merge-anchor-to-spec -r
+# '.kind // ""'), to report a missing kind.
 
 # Helper: create a yq mock that dispatches on the query argument.
 # yq is called as: yq -r '<query>' <file>
-# So $1=-r, $2=<query>, $3=<file>. The read of spec.kind (lint::schema) puts
-# the merge flag first (yq --yaml-fix-merge-anchor-to-spec -r ...): each mock
+# So $1=-r, $2=<query>, $3=<file>. The field reads of lint::schema put the
+# merge flag first (yq --yaml-fix-merge-anchor-to-spec -r ...): each mock
 # drops it before it reads the query.
 _mock_yq_valid() {
   yq() {
@@ -185,6 +186,10 @@ _mock_yq_valid() {
   # this mock does not answer. Its own tests cover it
   # (lo_node_version_test.bats). Here the spec has no version.
   spec::kind_node_version() { :; }
+  # So does the form check of the entries (addons::_form_problem). The
+  # lint::bootstrap tests below run it with real yq, and
+  # bootstrap_test.bats covers it.
+  bootstrap::_spec_form_error() { :; }
 }
 
 # --- lint tests: spec existence ---
@@ -257,6 +262,60 @@ YAML
 # there is no fallback). Without the flag, yq gave the merged text. yq prints
 # no warning of its own. Go twin: TestSchemaOwnSpecKindNextToAMergeKey
 # (internal/lint).
+# lint::schema reads each field with the merge rule of the YAML spec: a
+# field that only a merge key holds (in spec or in the root mapping) is
+# there, and gives no error or warning. A merge cycle on the path makes the
+# read fail, and gives the warning. Go twin:
+# TestSchemaReadsFieldsThroughAMergeKey (internal/lint).
+@test "lint::schema reads its fields through a merge key" {
+  local domain_dir="${PATH_CLUSTERS}/m.dev" src errs warn
+  local -a rows=(
+    'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: {kind: kind}\n' 1 ''
+    'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: [{x: 1}, {kind: kind}]\n' 1 ''
+    'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n' 1 warn
+    '<<: {kind: Lo, apiVersion: lok8s.dev/v1, metadata: {name: m}}\nspec: {}\n' 0 ''
+    '<<: {kind: Lo, apiVersion: x}\napiVersion: lok8s.dev/v1\nmetadata:\n  <<: {name: m}\n' 0 ''
+  )
+  mkdir -p "${domain_dir}"
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" errs="${rows[1]}" warn="${rows[2]}"
+    rows=("${rows[@]:3}")
+    printf '%b' "${src}" > "${domain_dir}/cluster.lok8s.yaml"
+    run lint::schema "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+    [ "${status}" -eq "${errs}" ] || { echo "${src}: rc ${status}, want ${errs}: ${output}"; return 1; }
+    refute_output --partial "WARN"
+    if [[ -n "${warn}" ]]; then
+      assert_output --partial "Missing spec.kind (cluster runtime type)"
+    else
+      refute_output --partial "Missing spec.kind"
+    fi
+  done
+}
+
+# lint::clusterref reads spec.clusterRef and its domain with the merge rule
+# of the YAML spec: a clusterRef that only a merge key holds is there, and
+# its domain is checked. yq prints no warning. Go twin:
+# TestClusterRefThroughAMergeKey (internal/lint).
+@test "lint::clusterref reads spec.clusterRef through a merge key" {
+  local dir="${PATH_CLUSTERS}/a.dev" src want
+  mkdir -p "${PATH_CLUSTERS}/r.dev" "${dir}"
+  printf 'kind: Lo\n' > "${PATH_CLUSTERS}/r.dev/cluster.lok8s.yaml"
+  local -a rows=(
+    'spec:\n  <<: {clusterRef: {domain: r.dev}}\n' ''
+    'spec:\n  clusterRef:\n    <<: {domain: r.dev}\n' ''
+    'spec:\n  <<: {clusterRef: {domain: nope.dev}}\n' "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/"
+    'spec:\n  clusterRef:\n    <<: {domain: nope.dev}\n' "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/"
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" want="${rows[1]}"
+    rows=("${rows[@]:2}")
+    printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n%b' "${src}" > "${dir}/deploy.lok8s.yaml"
+    run --separate-stderr lint::clusterref "${dir}" "${dir}/deploy.lok8s.yaml"
+    [ "${status}" -eq "$([[ -n "${want}" ]] && echo 1 || echo 0)" ] || { echo "${src}: rc ${status}: ${stderr}"; return 1; }
+    [ "${stderr}" = "${want}" ] || { echo "${src}: stderr ${stderr}"; return 1; }
+  done
+}
+
 @test "lint::schema reads an own spec.kind next to a merge key, and yq prints no warning" {
   local domain_dir="${PATH_CLUSTERS}/mergekind"
   mkdir -p "${domain_dir}"
@@ -296,26 +355,27 @@ YAML
   assert_output --partial "not found"
 }
 
-# The read of the entries fails on a plain .nan value: yq cannot write it as
-# JSON. bootstrap::_resolve_entries prints the error, and lint counts it as
-# one error (the Go twin: the error of bootstrap.ResolveEntries).
+# The read of the entries stops on a form that the apply paths refuse: a
+# plain .nan value, a merge key on the path to spec.bootstrap (also when spec
+# holds only the merge key), and a key twice. bootstrap::_resolve_entries
+# prints the error of the form check, and lint counts it as one error (the
+# Go twin: TestBootstrapFailedEntryReadIsOneError).
 @test "lint::bootstrap counts a failed read of the entries as one error" {
-  local domain_dir="${PATH_CLUSTERS}/nanboot"
+  local domain_dir="${PATH_CLUSTERS}/nanboot" c spec_body problem
   mkdir -p "${domain_dir}" "${PATH_LOK8S}/addons/cilium"
+  for c in nan merge twice; do
+    case "${c}" in
+      nan)   spec_body=$'spec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}'; problem="a plain .nan or .inf value" ;;
+      merge) spec_body=$'spec:\n  <<: {bootstrap: [cert-manager]}'; problem="a merge key (<<)" ;;
+      twice) spec_body=$'a: 1\na: 2\nspec:\n  bootstrap: [cilium]'; problem="YAML that lo cannot read" ;;
+    esac
+    printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Lo\nmetadata:\n  name: nanboot\n%s\n' "${spec_body}" \
+      > "${domain_dir}/cluster.lok8s.yaml"
 
-  cat > "${domain_dir}/cluster.lok8s.yaml" <<'YAML'
-apiVersion: cluster.lok8s.dev/v1beta1
-kind: Lo
-metadata:
-  name: nanboot
-spec:
-  bootstrap:
-    - cilium: {values: {a: .nan}}
-YAML
-
-  run lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
-  assert_failure 1
-  assert_output --partial "bootstrap: ${domain_dir}/cluster.lok8s.yaml holds YAML that lo cannot read, which lo does not stack"
+    run lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+    assert_failure 1
+    assert_output "[error] bootstrap: ${domain_dir}/cluster.lok8s.yaml holds ${problem}, which lo does not stack"
+  done
 }
 
 @test "lint::bootstrap rejects a malformed multi-key entry" {
@@ -406,6 +466,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "deploy-domain"
   assert_success
@@ -441,6 +502,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_failure
@@ -485,6 +547,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_failure
@@ -518,6 +581,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_failure
@@ -551,6 +615,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_failure
@@ -602,6 +667,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "deploy-no-ref"
   assert_failure
@@ -639,6 +705,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_success
@@ -683,6 +750,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_failure
@@ -728,6 +796,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_success
@@ -777,6 +846,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "test-domain"
   assert_success
@@ -891,6 +961,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "deploy-bad-ref"
   assert_failure
@@ -955,6 +1026,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "deploy-wrong-ref"
   assert_failure
@@ -1019,6 +1091,7 @@ YAML
   }
   export -f yq
   spec::kind_node_version() { :; }  # see _mock_yq_valid
+  bootstrap::_spec_form_error() { :; }  # see _mock_yq_valid
 
   run lint::all "deploy-valid-ref"
   assert_success

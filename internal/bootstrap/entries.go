@@ -49,19 +49,28 @@ var PlatformOwned = []string{"cilium", "ccm"}
 // exact `yq -o=json -I=0 '.spec.bootstrap[]?'` stream shape, so map entries
 // stay one element and YAML comments are gone). Pure (no cluster access).
 // The cases and the per-driver default are bootstrapspec.Resolve's; the lo
-// default is the bare word `cilium`, matching the bash `echo "cilium"`. A
-// file that does not parse, also in a later document, is an error, never
-// "no entry" (bash: the status of the yq read). An entry that JSON cannot
-// hold (nonFinite) is the same error: bash reads the entries as JSON, and
-// that read fails there.
+// default is the bare word `cilium`, matching the bash `echo "cilium"`.
+//
+// First it runs the form check of the apply paths (yqsem.BootstrapProblem,
+// as SpecFormError): a form that lo does not stack, also a merge key on the
+// path to spec.bootstrap and a file that lo cannot read, is an
+// *EntriesError. Thus each command that lists the entries (lo lint, lo
+// addons --detail, lo doctor) reads the entries that the apply reads, or
+// none (bash: bootstrap::_spec_form_error in bootstrap::_resolve_entries).
+// A file that does not parse, also in a later document, is the same error,
+// never "no entry". An entry that JSON cannot hold (nonFinite) is the same
+// error: bash reads the entries as JSON, and that read fails there.
 func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
-		return nil, err
+		return nil, &EntriesError{Spec: clusterYAML, Problem: yqsem.FormUnreadable, Err: err}
+	}
+	if p := yqsem.BootstrapProblem(raw); p != "" {
+		return nil, &EntriesError{Spec: clusterYAML, Problem: p}
 	}
 	docs, err := yqsem.ParseDocs(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s holds %s: %w", clusterYAML, yqsem.FormUnreadable, err)
+		return nil, &EntriesError{Spec: clusterYAML, Problem: yqsem.FormUnreadable, Err: err}
 	}
 	var root *yaml.Node
 	if len(docs) > 0 {
@@ -74,12 +83,29 @@ func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 	entries := make([]string, 0, len(items))
 	for i, it := range items {
 		if nonFinite(it.Node) {
-			return nil, fmt.Errorf("%s holds %s: entry %d holds a .nan or .inf value, which JSON cannot hold", clusterYAML, yqsem.FormUnreadable, i+1)
+			return nil, &EntriesError{Spec: clusterYAML, Problem: yqsem.FormUnreadable, Err: fmt.Errorf("entry %d holds a .nan or .inf value, which JSON cannot hold", i+1)}
 		}
 		entries = append(entries, it.Raw)
 	}
 	return entries, nil
 }
+
+// EntriesError is the error of ResolveEntries: the spec file Spec holds
+// the form Problem (a text of yqsem, such as yqsem.FormMergeKey), which lo
+// does not stack. Err is the cause when lo has one (a read or a parse that
+// fails). Error is the line of bash: bootstrap::_spec_form_error and
+// bootstrap::_resolve_entries print it.
+type EntriesError struct {
+	Spec    string
+	Problem string
+	Err     error
+}
+
+func (e *EntriesError) Error() string {
+	return fmt.Sprintf("bootstrap: %s holds %s, which lo does not stack", e.Spec, e.Problem)
+}
+
+func (e *EntriesError) Unwrap() error { return e.Err }
 
 // EntryKey is the key of a compact-JSON entry of ResolveEntries, for a
 // message that must not print the inline values or env of the entry (bash:

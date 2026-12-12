@@ -74,6 +74,17 @@ func valueOr(n *yaml.Node, def string) string {
 	return yqsem.OrNull(n, def) // null only: an explicit false stays "false"
 }
 
+// mergedOrNil is yqsem.LookupMerged without its error: a read that fails
+// (a merge cycle, a merge key that names no map) is a missing node, as the
+// failed yq read of bash gives "".
+func mergedOrNil(n *yaml.Node, path ...string) *yaml.Node {
+	v, err := yqsem.LookupMerged(n, path...)
+	if err != nil {
+		return nil
+	}
+	return v
+}
+
 // scalarText renders a scalar the way `yq -r` prints it: the value for a
 // string/number/bool, the literal "null" for a null node, "" for a missing or
 // non-scalar node (yq would render a map/seq as YAML there; callers skip).

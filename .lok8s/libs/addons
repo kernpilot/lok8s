@@ -307,8 +307,14 @@ addons::detail() {
     return 1
   fi
 
+  # A spec whose entries lo cannot read, also a form that the apply paths
+  # refuse (a merge key on the path to spec.bootstrap), is the error line of
+  # bootstrap::_resolve_entries and rc 1, never "no addons": lo lists only
+  # the entries that the apply reads (Go: the error of the EntryResolver).
   local -a entries=()
-  mapfile -t entries < <(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)
+  local listed
+  listed="$(bootstrap::_resolve_entries "${spec}" "${kind}")" || return 1
+  [[ -z "${listed}" ]] || mapfile -t entries <<< "${listed}"
 
   printf 'Addons deployed by %s (kind=%s)\n\n' "${domain}" "${kind}"
   printf '%-24s  %-14s  %-8s  %-10s  %s\n' "NAME" "CATEGORY" "TYPE" "VERSION" "CONFIGURE"
@@ -1309,6 +1315,10 @@ addons::_form_problem() {
     for _p in "${_pos[@]}"; do
       _l="${_p%% *}" _p="${_p#* }"
       _pl="${_p%% *}" _pc="${_p#* }"
+      # yq gives the line 0 and the column 0 to a node that has no place in
+      # the file, such as the null document of an empty file: no form is
+      # there (the Go twin finds no node in an empty file).
+      (( _pl > 0 && _pc > 0 )) || continue
       if addons::_position_problem "${_l}" "${_pl}" "${_pc}"; then
         _bad=1
         break

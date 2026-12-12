@@ -59,22 +59,30 @@ func TestBootstrapDefaultCilium(t *testing.T) {
 	}
 }
 
-// TestBootstrapFailedEntryReadIsOneError: the read of the entries fails on a
-// plain .nan value (bash: yq cannot write it as JSON). Lint prints the line
-// of bootstrap::_resolve_entries and counts one error (the bats twin: "lint::bootstrap
-// counts a failed read of the entries as one error" in lint_test.bats).
+// TestBootstrapFailedEntryReadIsOneError: the read of the entries stops on
+// a form that the apply paths refuse: a plain .nan value, a merge key on
+// the path to spec.bootstrap (also when spec holds only the merge key), and
+// a key twice. Lint prints the line of bootstrap::_resolve_entries and
+// counts one error (the bats twin: "lint::bootstrap counts a failed read of
+// the entries as one error" in lint_test.bats).
 func TestBootstrapFailedEntryReadIsOneError(t *testing.T) {
-	l, base, _, errOut := newLinter(t)
-	dir := filepath.Join(base, "clusters", "a.dev")
-	spec := filepath.Join(dir, "cluster.lok8s.yaml")
-	testutil.WriteFile(t, spec, "kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n")
+	for _, tc := range []struct{ src, problem string }{
+		{"kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n", "a plain .nan or .inf value"},
+		{"kind: Lo\nspec:\n  <<: {bootstrap: [cert-manager]}\n", "a merge key (<<)"},
+		{"kind: Lo\na: 1\na: 2\nspec:\n  bootstrap: [cilium]\n", "YAML that lo cannot read"},
+	} {
+		l, base, _, errOut := newLinter(t)
+		dir := filepath.Join(base, "clusters", "a.dev")
+		spec := filepath.Join(dir, "cluster.lok8s.yaml")
+		testutil.WriteFile(t, spec, tc.src)
 
-	if got := l.bootstrap(dir, spec, "a.dev"); got != 1 {
-		t.Fatalf("bootstrap errors = %d, want 1\nstderr:\n%s", got, errOut.String())
-	}
-	want := "bootstrap: " + spec + " holds YAML that lo cannot read, which lo does not stack"
-	if !strings.Contains(errOut.String(), want) {
-		t.Errorf("stderr missing %q; got:\n%s", want, errOut.String())
+		if got := l.bootstrap(dir, spec, "a.dev"); got != 1 {
+			t.Fatalf("%q: bootstrap errors = %d, want 1\nstderr:\n%s", tc.src, got, errOut.String())
+		}
+		want := "[error] bootstrap: " + spec + " holds " + tc.problem + ", which lo does not stack\n"
+		if errOut.String() != want {
+			t.Errorf("%q: stderr = %q, want %q", tc.src, errOut.String(), want)
+		}
 	}
 }
 

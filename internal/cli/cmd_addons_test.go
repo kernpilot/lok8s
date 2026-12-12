@@ -95,6 +95,30 @@ spec:
 	}
 }
 
+// `lo addons --detail` lists only the entries that the apply reads: a spec
+// with a form that the apply paths refuse (a merge key on the path to
+// spec.bootstrap, also when spec holds only the merge key, or a plain .nan
+// value) is the error line of the resolver, and no table. Bash twin:
+// "addons::detail refuses a spec form that the apply paths refuse".
+func TestAddonsDetailRefusesAFormThatTheApplyRefuses(t *testing.T) {
+	p := addonsProject(t)
+	for _, tc := range []struct{ d, src, problem string }{
+		{"mergeonly", "kind: Lo\nmetadata: { name: m }\nspec:\n  <<: {bootstrap: [cert-manager]}\n", "a merge key (<<)"},
+		{"mergeown", "kind: KubeOne\nmetadata: { name: m }\nspec:\n  <<: {x: 1}\n  bootstrap: [cert-manager]\n", "a merge key (<<)"},
+		{"nan", "kind: KubeOne\nmetadata: { name: n }\nspec:\n  bootstrap:\n    - cilium: {values: {a: .nan}}\n", "a plain .nan or .inf value"},
+	} {
+		spec := filepath.Join(p.Clusters, tc.d, "cluster.lok8s.yaml")
+		testutil.WriteFile(t, spec, tc.src)
+		stdout, stderr, err := runLo(t, NewRoot(p), "addons", "--detail", "--domain", tc.d)
+		if !errors.Is(err, ErrHandled) || stdout != "" {
+			t.Errorf("%s: err=%v stdout=%q", tc.d, err, stdout)
+		}
+		if want := "[error] bootstrap: " + spec + " holds " + tc.problem + ", which lo does not stack\n"; !strings.Contains(stderr, want) {
+			t.Errorf("%s: stderr missing %q; got:\n%s", tc.d, want, stderr)
+		}
+	}
+}
+
 func TestAddonsShowSeparator(t *testing.T) {
 	p := addonsProject(t)
 	stdout, _, err := runLo(t, NewRoot(p), "addons", "cilium", "metallb")

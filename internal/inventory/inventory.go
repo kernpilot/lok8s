@@ -200,8 +200,8 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 		},
 	}
 
-	// A failed resolve (an entry that JSON cannot hold, or a file that
-	// changed after the parse) stops the build: an empty entry list would
+	// A failed resolve (a form that the form check of the apply paths
+	// refuses, or a file that changed after the parse) stops the build: an empty entry list would
 	// publish a cluster without its addons.
 	entries, err := bootstrap.ResolveEntries(clusterYAML, kind)
 	if err != nil {
