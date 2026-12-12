@@ -1153,13 +1153,21 @@ func TestRegistriesTLSCertRefusesAKeyWithThePublicHalfOfTheCertificate(t *testin
 
 // The removal opens the directory that the walk checked through os.Root on
 // the project, and removes nothing when the path leads elsewhere since the
-// walk. The hook turns .secrets/tls into a link after the walk: once to a
-// directory out of the project (os.Root refuses the path), once with a
-// relative path to one inside it (os.Root follows it, and os.SameFile
-// refuses it; os.Root takes an absolute link as one that leaves the root).
-// Bash twin: "registries_tls_cert: a
-// link that takes the place of a directory on the legacy path during the
-// removal stops it".
+// walk. The hook changes the path after the walk, in four ways:
+//   - .secrets/tls becomes a link to a directory out of the project
+//     (os.Root refuses the path);
+//   - .secrets/tls becomes a link with a relative path to a directory inside
+//     the project (os.Root follows it, and os.SameFile refuses it; os.Root
+//     takes an absolute link as one that leaves the root);
+//   - .secrets/tls moves out of the project, and a link to it takes its
+//     place (the same directory: os.Root refuses the path);
+//   - another directory takes the place of the legacy directory, at the
+//     same path (os.SameFile refuses it).
+//
+// Bash twins: "registries_tls_cert: a link that takes the place of a
+// directory on the legacy path during the removal stops it" (the three
+// cases with a link) and "registries_tls_cert: another directory in the
+// place of the legacy directory during the removal stops it".
 func TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval(t *testing.T) {
 	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
 	stubSecretPlugin(t, runner, p.Base)
@@ -1170,51 +1178,91 @@ func TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval(t *testi
 	legacy := filepath.Join(tlsDir, "registries")
 	outside := filepath.Join(t.TempDir(), "tls")
 	inside := filepath.Join(p.Base, "inside", "tls")
-	for _, dir := range []string{legacy, filepath.Join(outside, "registries"), filepath.Join(inside, "registries")} {
+	away := filepath.Join(t.TempDir(), "tls")
+	writePair := func(dir string) {
 		testutil.WriteFile(t, filepath.Join(dir, "tls.crt"), fakePEM("CERTIFICATE", "LEGACYCRT"))
 		testutil.WriteFile(t, filepath.Join(dir, "tls.key"), fakePEM("PRIVATE KEY", "LEGACYKEY"))
 	}
+	hasPair := func(dir string) bool {
+		return fsutil.FileExists(filepath.Join(dir, "tls.key")) && fsutil.FileExists(filepath.Join(dir, "tls.crt"))
+	}
+	for _, dir := range []string{legacy, filepath.Join(outside, "registries"), filepath.Join(inside, "registries")} {
+		writePair(dir)
+	}
+	// moveAndLink moves .secrets/tls to dest and puts a link to target in
+	// its place; unlink undoes it.
+	moveAndLink := func(dest, target string) func() error {
+		return func() error {
+			if err := os.Rename(tlsDir, dest); err != nil {
+				return err
+			}
+			return os.Symlink(target, tlsDir)
+		}
+	}
+	unlink := func(dest string) func() error {
+		return func() error {
+			if err := os.Remove(tlsDir); err != nil {
+				return err
+			}
+			return os.Rename(dest, tlsDir)
+		}
+	}
+	cases := []struct {
+		name          string
+		swap, restore func() error
+		kept          string // a directory whose pair stays, read before the restore
+	}{
+		{"a link out of the project", moveAndLink(tlsDir+".moved", outside), unlink(tlsDir + ".moved"), filepath.Join(outside, "registries")},
+		{"a relative link inside the project", moveAndLink(tlsDir+".moved", filepath.Join("..", "inside", "tls")), unlink(tlsDir + ".moved"), filepath.Join(inside, "registries")},
+		{"the same directory, moved out of the project", moveAndLink(away, away), unlink(away), filepath.Join(away, "registries")},
+		{"another directory at the same path", func() error {
+			if err := os.Rename(legacy, legacy+".moved"); err != nil {
+				return err
+			}
+			writePair(legacy)
+			return nil
+		}, func() error {
+			if err := os.RemoveAll(legacy); err != nil {
+				return err
+			}
+			return os.Rename(legacy+".moved", legacy)
+		}, legacy},
+	}
 	t.Cleanup(func() { registryTLSBeforeOpenLegacy = func() {} })
 
-	for target, link := range map[string]string{outside: outside, inside: filepath.Join("..", "inside", "tls")} {
+	for _, c := range cases {
 		swapped := false
 		registryTLSBeforeOpenLegacy = func() {
-			if err := os.Rename(tlsDir, tlsDir+".moved"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(link, tlsDir); err != nil {
-				t.Fatal(err)
+			if err := c.swap(); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
 			}
 			swapped = true
 		}
 		errBuf.Reset()
 		err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+		registryTLSBeforeOpenLegacy = func() {}
 		if !swapped {
-			t.Fatalf("%s: the hook did not run:\n%s", target, errBuf.String())
+			t.Fatalf("%s: the hook did not run:\n%s", c.name, errBuf.String())
 		}
-		if err := os.Remove(tlsDir); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(tlsDir+".moved", tlsDir); err != nil {
-			t.Fatal(err)
+		kept := hasPair(c.kept)
+		if rerr := c.restore(); rerr != nil {
+			t.Fatal(rerr)
 		}
 		if err == nil {
-			t.Fatalf("%s: the run passed:\n%s", target, errBuf.String())
+			t.Fatalf("%s: the run passed:\n%s", c.name, errBuf.String())
 		}
 		want := "error: registry TLS: lo cannot remove the legacy file " + filepath.Join(legacy, "tls.key") + ". Next: remove it by hand\n"
 		if !strings.Contains(errBuf.String(), want) {
-			t.Fatalf("%s: want %q, got:\n%s", target, want, errBuf.String())
+			t.Fatalf("%s: want %q, got:\n%s", c.name, want, errBuf.String())
 		}
-		for _, dir := range []string{filepath.Join(target, "registries"), legacy} {
-			for _, name := range []string{"tls.key", "tls.crt"} {
-				if !fsutil.FileExists(filepath.Join(dir, name)) {
-					t.Fatalf("%s: the file %s went", target, filepath.Join(dir, name))
-				}
-			}
+		if !kept {
+			t.Fatalf("%s: a file of %s went", c.name, c.kept)
+		}
+		if !hasPair(legacy) {
+			t.Fatalf("%s: a file of %s went", c.name, legacy)
 		}
 	}
 
-	registryTLSBeforeOpenLegacy = func() {}
 	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
 		t.Fatalf("no change during the run: %v\n%s", err, errBuf.String())
 	}

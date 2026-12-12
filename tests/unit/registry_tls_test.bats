@@ -1154,11 +1154,36 @@ _spliced_key() {
   openssl ec -inform DER -in "${d}/key.der" -out "${3}" 2>/dev/null
 }
 
+# _empty_pass_key <key> <out>: the key <key> as a traditional PEM EC key,
+# encrypted with AES-256-CBC and an empty passphrase, with the header line
+# "Proc-Type:  4,ENCRYPTED" (two spaces), which openssl reads too. openssl
+# writes no key with an empty passphrase in this form, so the helper
+# encrypts the DER form itself. The PEM form makes the AES key with
+# EVP_BytesToKey (MD5) from the passphrase and the first 8 bytes of the IV.
+_empty_pass_key() {
+  local d="${BATS_TEST_TMPDIR}/encrypt" iv=00112233445566778899AABBCCDDEEFF k label="EC PRIVATE KEY"
+  mkdir -p "${d}"
+  openssl ec -in "${1}" -outform DER -out "${d}/key.der" 2>/dev/null || return 1
+  k=$(openssl enc -aes-256-cbc -md md5 -S "${iv:0:16}" -pass pass: -P 2>/dev/null | sed -n 's/^key=//p')
+  [[ "${#k}" -eq 64 ]] || return 1
+  openssl enc -aes-256-cbc -K "${k}" -iv "${iv}" -in "${d}/key.der" -out "${d}/key.enc" || return 1
+  {
+    echo "-----BEGIN ${label}-----"
+    echo 'Proc-Type:  4,ENCRYPTED'
+    echo "DEK-Info: AES-256-CBC,${iv}"
+    echo
+    openssl base64 -in "${d}/key.enc"
+    echo "-----END ${label}-----"
+  } > "${2}"
+}
+
 # A key with encryption, also with an empty passphrase (Go reads no
 # encrypted key), and a key whose public half is the one of the certificate
 # but whose private half is another key, are no pair: openssl pkey -check
-# finds the second. Both in the legacy directory (no import) and in the
-# volume (a fresh mint). Go twin (the second key only):
+# finds the second. The encrypted keys: a PKCS#8 key (BEGIN ENCRYPTED
+# PRIVATE KEY), and a traditional EC key whose Proc-Type header has two
+# spaces after the colon. All in the legacy directory (no import) and in
+# the volume (a fresh mint). Go twin (the key with two halves only):
 # TestRegistriesTLSCertRefusesAKeyWithThePublicHalfOfTheCertificate.
 @test "registries_tls_cert: an encrypted key, or a key with the public half of the certificate only, is no pair" {
   _write_tls_spec true
@@ -1167,27 +1192,28 @@ _spliced_key() {
   _stub_secret_plugin
   _stub_docker
   local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" vol="${FAKE_VOL}/volumes/lok8s-registry-tls"
-  local a="${BATS_TEST_TMPDIR}/a" b="${BATS_TEST_TMPDIR}/b" case
+  local a="${BATS_TEST_TMPDIR}/a" b="${BATS_TEST_TMPDIR}/b" case crt key
   local -a sans=()
   mapfile -t sans < <(lo::registry_tls_sans)
   _leaf "${a}" "${sans[@]}"
   _leaf "${b}" "${sans[@]}"
   openssl pkey -in "${a}/tls.key" -aes256 -passout pass: -out "${a}/enc.key"
   grep -q '^-----BEGIN ENCRYPTED PRIVATE KEY-----' "${a}/enc.key"
+  _empty_pass_key "${a}/tls.key" "${a}/header.key"
+  # openssl reads that key with the empty passphrase: only the form check
+  # of lo refuses it.
+  openssl pkey -passin pass: -check -noout < "${a}/header.key" > /dev/null
   _spliced_key "${a}/tls.key" "${b}/tls.key" "${a}/halves.key"
   # The spliced key prints the public key of b: only -check tells it apart.
   [ "$(openssl pkey -pubout < "${a}/halves.key")" = "$(openssl x509 -noout -pubkey < "${b}/tls.crt")" ]
 
-  for case in encrypted halves; do
+  for case in encrypted header halves; do
+    crt="${a}/tls.crt" key="${a}/${case/encrypted/enc}.key"
+    [[ "${case}" != halves ]] || crt="${b}/tls.crt"
     rm -rf "${vol}" "${BATS_TEST_TMPDIR}/plugin-manifest.yaml"
     mkdir -p "${legacy}"
-    if [[ "${case}" == encrypted ]]; then
-      cp "${a}/tls.crt" "${legacy}/tls.crt"
-      cp "${a}/enc.key" "${legacy}/tls.key"
-    else
-      cp "${b}/tls.crt" "${legacy}/tls.crt"
-      cp "${a}/halves.key" "${legacy}/tls.key"
-    fi
+    cp "${crt}" "${legacy}/tls.crt"
+    cp "${key}" "${legacy}/tls.key"
     lo::registry_tls_sans > "${legacy}/.sans"
     run lo::registries_tls_cert test.lok8s.dev
     assert_success
@@ -1195,13 +1221,8 @@ _spliced_key() {
     [ -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ] || { echo "case ${case}: no mint after the legacy pair"; false; }
     [ ! -e "${legacy}/tls.key" ]
 
-    if [[ "${case}" == encrypted ]]; then
-      cp "${a}/tls.crt" "${vol}/tls.crt"
-      cp "${a}/enc.key" "${vol}/tls.key"
-    else
-      cp "${b}/tls.crt" "${vol}/tls.crt"
-      cp "${a}/halves.key" "${vol}/tls.key"
-    fi
+    cp "${crt}" "${vol}/tls.crt"
+    cp "${key}" "${vol}/tls.key"
     rm -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml"
     run lo::registries_tls_cert test.lok8s.dev
     assert_success
@@ -1212,10 +1233,13 @@ _spliced_key() {
 }
 
 # bash has no openat: the removal goes into the directory that the walk
-# checked with cd -P, and removes nothing when pwd -P names another
-# directory. A stat stub turns .secrets/tls into a link after the walk, at
-# the probe of tls.key: once to a directory out of the project, once with a
-# relative path to one inside it. Go twin:
+# checked with cd -P. It removes nothing when the cwd is another directory
+# (its device and inode), or when pwd -P names a directory out of the
+# project. A stat stub turns .secrets/tls into a link after the walk, at
+# the probe of tls.key: to a directory out of the project, with a relative
+# path to one inside it, and to the same directory, moved out of the
+# project (only the check of pwd -P stops that one). Go twin: the three
+# cases with a link of
 # TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval.
 @test "registries_tls_cert: a link that takes the place of a directory on the legacy path during the removal stops it" {
   _write_tls_spec true
@@ -1227,7 +1251,8 @@ _spliced_key() {
   assert_success
   local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" tls="${BATS_TEST_TMPDIR}/.secrets/tls" target
   local outside="${BATS_FILE_TMPDIR}/outside-${BATS_TEST_NUMBER}" inside="${BATS_TEST_TMPDIR}/inside"
-  mkdir -p "${legacy}" "${outside}/tls/registries" "${inside}/tls/registries" "${BATS_TEST_TMPDIR}/bin"
+  local away="${BATS_FILE_TMPDIR}/away-${BATS_TEST_NUMBER}" moved
+  mkdir -p "${legacy}" "${outside}/tls/registries" "${inside}/tls/registries" "${away}" "${BATS_TEST_TMPDIR}/bin"
   for target in "${legacy}" "${outside}/tls/registries" "${inside}/tls/registries"; do
     _pem CERTIFICATE LEGACYCRT > "${target}/tls.crt"
     _pem "PRIVATE KEY" LEGACYKEY > "${target}/tls.key"
@@ -1237,7 +1262,7 @@ _spliced_key() {
 for a in "\$@"; do last="\${a}"; done
 if [[ "\${last}" == "${legacy}/tls.key" && ! -e "${BATS_TEST_TMPDIR}/swapped" ]]; then
   : > "${BATS_TEST_TMPDIR}/swapped"
-  mv "${tls}" "${tls}.moved" && ln -s "\$(cat "${BATS_TEST_TMPDIR}/swap-to")" "${tls}"
+  mv "${tls}" "\$(cat "${BATS_TEST_TMPDIR}/move-to")" && ln -s "\$(cat "${BATS_TEST_TMPDIR}/swap-to")" "${tls}"
 fi
 exec "$(command -v stat)" "\$@"
 STUB
@@ -1245,28 +1270,121 @@ STUB
   local path_before="${PATH}"
   PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
 
-  for target in "${outside}/tls" "${inside}/tls"; do
-    if [[ "${target}" == "${inside}/tls" ]]; then
-      printf '%s' ../inside/tls > "${BATS_TEST_TMPDIR}/swap-to"
-    else
-      printf '%s' "${target}" > "${BATS_TEST_TMPDIR}/swap-to"
-    fi
+  for target in "${outside}/tls" "${inside}/tls" "${away}/tls"; do
+    moved="${tls}.moved"
+    case "${target}" in
+      "${inside}/tls") printf '%s' ../inside/tls > "${BATS_TEST_TMPDIR}/swap-to" ;;
+      "${away}/tls") moved="${target}"; printf '%s' "${target}" > "${BATS_TEST_TMPDIR}/swap-to" ;;
+      *) printf '%s' "${target}" > "${BATS_TEST_TMPDIR}/swap-to" ;;
+    esac
+    printf '%s' "${moved}" > "${BATS_TEST_TMPDIR}/move-to"
     rm -f "${BATS_TEST_TMPDIR}/swapped"
     run lo::registries_tls_cert test.lok8s.dev
     [ -L "${tls}" ] || { echo "the stub did not swap ${tls}"; false; }
-    rm "${tls}"
-    mv "${tls}.moved" "${tls}"
-    assert_failure
-    assert_line "error: registry TLS: lo cannot remove the legacy file ${legacy}/tls.key. Next: remove it by hand"
     [ -f "${target}/registries/tls.key" ]
     [ -f "${target}/registries/tls.crt" ]
+    rm "${tls}"
+    mv "${moved}" "${tls}"
+    assert_failure
+    assert_line "error: registry TLS: lo cannot remove the legacy file ${legacy}/tls.key. Next: remove it by hand"
     [ -f "${legacy}/tls.key" ]
+    [ -f "${legacy}/tls.crt" ]
   done
   PATH="${path_before}"
   run lo::registries_tls_cert test.lok8s.dev   # no change during the run: the files go
   assert_success
   [ ! -e "${legacy}/tls.key" ]
   [ ! -e "${legacy}/tls.crt" ]
+}
+
+# Another directory that takes the place of the legacy directory after the
+# walk, at the same path: pwd -P names the expected directory, but the
+# device and inode of the cwd are not the ones of the walk, so lo removes
+# nothing. A stat stub swaps the directory at the probe of tls.key. Go twin:
+# the case "another directory at the same path" of
+# TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval.
+@test "registries_tls_cert: another directory in the place of the legacy directory during the removal stops it" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  run lo::registries_tls_cert test.lok8s.dev   # a valid leaf in the volume
+  assert_success
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries"
+  mkdir -p "${legacy}" "${BATS_TEST_TMPDIR}/bin"
+  _pem CERTIFICATE LEGACYCRT > "${legacy}/tls.crt"
+  _pem "PRIVATE KEY" LEGACYKEY > "${legacy}/tls.key"
+  cat > "${BATS_TEST_TMPDIR}/bin/stat" <<STUB
+#!/usr/bin/env bash
+for a in "\$@"; do last="\${a}"; done
+if [[ "\${last}" == "${legacy}/tls.key" && ! -e "${legacy}.moved" ]]; then
+  mv "${legacy}" "${legacy}.moved" && mkdir "${legacy}" && cp "${legacy}.moved/tls.key" "${legacy}.moved/tls.crt" "${legacy}/"
+fi
+exec "$(command -v stat)" "\$@"
+STUB
+  chmod +x "${BATS_TEST_TMPDIR}/bin/stat"
+  local path_before="${PATH}"
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
+  run lo::registries_tls_cert test.lok8s.dev
+  PATH="${path_before}"
+  [ -d "${legacy}.moved" ] || { echo "the stub did not swap ${legacy}"; false; }
+  assert_failure
+  assert_line "error: registry TLS: lo cannot remove the legacy file ${legacy}/tls.key. Next: remove it by hand"
+  [ -f "${legacy}/tls.key" ]
+  [ -f "${legacy}/tls.crt" ]
+  [ -f "${legacy}.moved/tls.key" ]
+  [ -f "${legacy}.moved/tls.crt" ]
+  rm -r "${legacy}"
+  mv "${legacy}.moved" "${legacy}"
+  run lo::registries_tls_cert test.lok8s.dev   # no change during the run: the files go
+  assert_success
+  [ ! -e "${legacy}/tls.key" ]
+  [ ! -e "${legacy}/tls.crt" ]
+}
+
+# The type of each entry on the legacy path comes from the stat that found
+# it, not from a second lookup. A stat stub makes .secrets/tls unsearchable
+# right after the stat of the legacy directory: the stat of tls.key then
+# fails, and the run stops. A second lookup there (test -d) reads "not a
+# directory" and passes with the files kept. Go takes the type from the
+# same os.Lstat.
+@test "registries_tls_cert: a lookup on the legacy path that fails after its stat stops the run" {
+  [[ "$(id -u)" -ne 0 ]] || skip "root searches a dir without the search permission"
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  run lo::registries_tls_cert test.lok8s.dev   # a valid leaf in the volume
+  assert_success
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" tls="${BATS_TEST_TMPDIR}/.secrets/tls"
+  mkdir -p "${legacy}" "${BATS_TEST_TMPDIR}/bin"
+  _pem CERTIFICATE LEGACYCRT > "${legacy}/tls.crt"
+  _pem "PRIVATE KEY" LEGACYKEY > "${legacy}/tls.key"
+  cat > "${BATS_TEST_TMPDIR}/bin/stat" <<STUB
+#!/usr/bin/env bash
+for a in "\$@"; do last="\${a}"; done
+if [[ "\${last}" == "${legacy}" && ! -e "${BATS_TEST_TMPDIR}/locked" ]]; then
+  : > "${BATS_TEST_TMPDIR}/locked"
+  "$(command -v stat)" "\$@"
+  rc=\$?
+  chmod 0600 "${tls}"
+  exit "\${rc}"
+fi
+exec "$(command -v stat)" "\$@"
+STUB
+  chmod +x "${BATS_TEST_TMPDIR}/bin/stat"
+  local path_before="${PATH}"
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
+  run lo::registries_tls_cert test.lok8s.dev
+  PATH="${path_before}"
+  chmod 0700 "${tls}"
+  [ -e "${BATS_TEST_TMPDIR}/locked" ] || { echo "the stub did not run"; false; }
+  assert_failure
+  assert_line "error: registry TLS: lo cannot read the legacy directory ${legacy}. Next: fix its permissions, or remove it by hand"
+  [ -f "${legacy}/tls.key" ]
+  [ -f "${legacy}/tls.crt" ]
 }
 
 @test "registries: every container mounts the volume read-only; a new cert recreates them" {

@@ -280,18 +280,32 @@ lo::registry_tls_read() {
 # belong together), then prints its public key, which must be the one of
 # the certificate. The key must be a PEM key without encryption: Go's
 # tls.X509KeyPair reads no encrypted key, so an encrypted key is no pair,
-# also with an empty passphrase (-passin pass: only stops a prompt). A
-# \001 byte on stdin (the sentinel of lo::registry_tls_volume_read) is
-# dropped. Without openssl, no pair.
+# also with an empty passphrase (-passin pass: only stops a prompt). awk
+# lets only this form through: a first line BEGIN PRIVATE KEY, BEGIN EC
+# PRIVATE KEY or BEGIN RSA PRIVATE KEY, then base64 lines only, then the
+# END line of the same label as the last line. Thus no PEM header (such as
+# Proc-Type or DEK-Info, in any spelling) and no block of another label
+# (such as ENCRYPTED PRIVATE KEY) gets to openssl. A \001 byte on stdin
+# (the sentinel of lo::registry_tls_volume_read) is dropped. Without
+# openssl, no pair.
 lo::registry_tls_pair() {
   local cert_pub out
   command -v openssl >/dev/null 2>&1 || return 1
   cert_pub=$(printf '%s' "${1}" | openssl x509 -noout -pubkey 2>/dev/null) || return 1
-  # The key goes through the pipe only. awk passes it on and fails on the
-  # marks of an encrypted PEM key.
+  # The key goes through the pipe only. awk passes it on only when each
+  # line fits the form above. Else it passes nothing on, and fails.
   out=$(set -o pipefail
     tr -d '\001' \
-      | awk '/^-----BEGIN ENCRYPTED / || /^Proc-Type: 4,ENCRYPTED/ { bad = 1 } { print } END { exit bad }' \
+      | awk '
+          NR == 1 {
+            if ($0 !~ /^-----BEGIN ((EC|RSA) )?PRIVATE KEY-----$/) { bad = 1; exit }
+            last = $0; sub(/BEGIN/, "END", last); key = $0 "\n"; next
+          }
+          done { bad = 1; exit }
+          $0 == last { if (!n) { bad = 1; exit }; done = 1; key = key $0 "\n"; next }
+          /^[A-Za-z0-9+\/=]+$/ { n++; key = key $0 "\n"; next }
+          { bad = 1; exit }
+          END { if (bad || !done) exit 1; printf "%s", key }' \
       | openssl pkey -inform PEM -passin pass: -check -pubout 2>/dev/null) || return 1
   [[ -n "${cert_pub}" && "${out}" == *"${cert_pub}" ]]
 }
@@ -560,39 +574,43 @@ EOF
 # hash), and tls::renew does not restart it.
 #
 # The walk checks each entry on the path below PATH_BASE with stat
-# (lo::registry_tls_entry). Only a missing entry is "not there": a
-# directory that lo cannot search, another failure of stat, or a link on
-# the path that leads to nothing, fails. lo does not remove a file through
+# (lo::registry_tls_entry), and takes the type of the entry from that same
+# stat. Only a missing entry is "not there": a directory that lo cannot
+# search, another failure of stat, or a link on the path that leads to
+# nothing, fails. lo does not remove a file through
 # a link on the path: a link there could point the removal out of the
 # project. A link as the file itself goes, not its target. A file that lo
 # cannot remove, or a directory in its place (rm without -r refuses it),
 # fails.
 #
 # bash has no openat, so the removal goes into the directory that the walk
-# checked: a subshell does cd -P to it and removes the plain name there,
-# after pwd -P names the expected directory. A link that took the place of
-# a directory on the path after the walk makes pwd -P name another
-# directory, and lo removes nothing (Go: the same check with os.Root and
-# os.SameFile).
+# checked: a subshell does cd -P to it and removes the plain name there.
+# The cwd of the subshell holds that directory from then on. Before the
+# removal, the device and inode of the cwd (stat -c %d:%i) must be the ones
+# that the walk read, and pwd -P must name a directory in the project.
+# Another directory at the path, or a link on the path that took the place
+# of a directory after the walk, fails the first check. The same directory,
+# moved out of the project and linked from the path, fails the second. lo
+# then removes nothing (Go: os.SameFile, and os.Root on the project).
 lo::registry_tls_retire_legacy() {
-  local dir="${PATH_BASE}" part path link="" name rc want=""
+  local dir="${PATH_BASE}" part path link="" name rc want="" st=""
   for part in .secrets tls registries; do
     path="${dir}/${part}"
     rc=0
-    lo::registry_tls_entry "${path}" || rc=$?
+    lo::registry_tls_entry "${path}" st || rc=$?
     case "${rc}" in
       0) ;;
       3) return 0 ;;   # no legacy directory
       *) lo::registry_tls_legacy_unreadable "${dir}"; return 1 ;;
     esac
-    if [[ -L "${path}" ]]; then
+    if [[ "${st#* }" == "symbolic link" ]]; then
       [[ -n "${link}" ]] || link="${path}"
-      if ! LC_ALL=C command stat -L -- "${path}" >/dev/null 2>&1; then
+      if ! lo::registry_tls_entry "${path}" st -L; then
         echo "error: registry TLS: the symbolic link ${path} leads to no directory that lo can read. Next: fix the link, or remove it" >&2
         return 1
       fi
     fi
-    [[ -d "${path}" ]] || return 0   # a file: no legacy pair under it
+    [[ "${st#* }" == directory ]] || return 0   # a file: no legacy pair under it
     dir="${path}"
   done
   for name in tls.key tls.crt; do
@@ -613,7 +631,8 @@ lo::registry_tls_retire_legacy() {
       return 1
     fi
     if ! ( cd -P -- "${dir}" 2>/dev/null \
-           && [[ "$(pwd -P)" == "${want%/}/.secrets/tls/registries" ]] \
+           && [[ "$(LC_ALL=C command stat -c '%d:%i' -- . 2>/dev/null)" == "${st%% *}" ]] \
+           && [[ "$(pwd -P)" == "${want%/}/"* ]] \
            && rm -f -- "${name}" 2>/dev/null ); then
       echo "error: registry TLS: lo cannot remove the legacy file ${path}. Next: remove it by hand" >&2
       return 1
@@ -622,14 +641,22 @@ lo::registry_tls_retire_legacy() {
   done
 }
 
-# lo::registry_tls_entry <path>: 0 when the entry exists (stat without -L:
-# a link counts, also one that leads to nothing), 3 when stat says "No such
-# file or directory", 1 on each other failure (a directory on the path that
-# lo cannot search, an I/O error). Go: os.Lstat and fs.ErrNotExist.
+# lo::registry_tls_entry <path> [<var> [-L]]: 0 when the entry exists
+# (stat without -L: a link counts, also one that leads to nothing; with -L:
+# the target of a link), 3 when stat says "No such file or directory", 1 on
+# each other failure (a directory on the path that lo cannot search, an I/O
+# error) and on an answer of stat in another form. On 0, <var> gets
+# "<device>:<inode> <type>" of the entry (stat -c '%d:%i %F' in the C
+# locale: "directory", "symbolic link", "regular file" and so on). Go:
+# os.Lstat or os.Stat, and fs.ErrNotExist.
 lo::registry_tls_entry() {
-  local err
-  err=$(LC_ALL=C command stat -- "${1}" 2>&1 >/dev/null) && return 0
-  [[ "${err}" == *": No such file or directory" ]] && return 3
+  local out
+  if out=$(LC_ALL=C command stat ${3:+"${3}"} -c '%d:%i %F' -- "${1}" 2>&1); then
+    [[ "${out}" =~ ^[0-9]+:[0-9]+\ [a-z\ ]+$ ]] || return 1
+    [[ -z "${2:-}" ]] || printf -v "${2}" '%s' "${out}"
+    return 0
+  fi
+  [[ "${out}" == *": No such file or directory" ]] && return 3
   return 1
 }
 
