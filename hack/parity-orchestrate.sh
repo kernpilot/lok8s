@@ -932,7 +932,7 @@ tls_pre_half() {
 TLS_KEY_ENTRY='^tar -rw------- 0/0 [0-9]+ tls\.key$'
 tls_count() {  # <label> <file> <regex> <count>
   local n
-  n="$(grep -cE -- "${3}" "${2}")"
+  n="$(grep -cE -- "${3}" "${2}" || true)"   # grep -c prints 0 and exits 1 on no match
   if [[ "${n}" == "${4}" ]]; then echo "ok: ${1}"; else
     fail "${1}: ${n} lines match ${3} in ${2}, want ${4}"
   fi
