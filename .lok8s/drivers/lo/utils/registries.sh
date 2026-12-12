@@ -256,7 +256,14 @@ lo::registry_tls_read() {
     if crt=$(lo::registry_tls_volume_pem "${ctr}" tls.crt "CERTIFICATE"); then has_crt=1; fi
     if [[ "${check_pair}" == pair ]]; then
       # The key goes through the pipe only, never into a variable here.
-      if (( has_crt )) && lo::registry_tls_volume_pem "${ctr}" tls.key | lo::registry_tls_pair "${crt%$'\001'}"; then has_key=1; fi
+      # Without a certificate there is no pair, but lo reads tls.key all
+      # the same: Go reads each file, so both trees make the same docker
+      # calls.
+      if (( ! has_crt )); then
+        lo::registry_tls_volume_pem "${ctr}" tls.key >/dev/null || :
+      elif lo::registry_tls_volume_pem "${ctr}" tls.key | lo::registry_tls_pair "${crt%$'\001'}"; then
+        has_key=1
+      fi
     elif lo::registry_tls_volume_pem "${ctr}" tls.key >/dev/null; then
       has_key=1
     fi
