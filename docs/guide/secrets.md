@@ -842,11 +842,25 @@ Migrate an existing project in three steps:
    Each run holds a lock (`flock`) on its scratch directory while it uses it.
    Before each import or mint, `lo up` removes the scratch directories that are
    older than one hour and whose lock it gets.
+   The locked directory must be the one that it found, and still older than
+   one hour.
+
    Without `flock`, the bash implementation takes no lock and removes no old
    scratch directory.
 
    If `clusters/` or `clusters/<domain>/` is a symbolic link, `lo up` stops
-   with an error and writes no scratch directory.
+   with an error and writes no scratch directory. The `lo` binary opens each
+   directory on that path through the one before it, and it keeps the domain
+   directory open for the life of the scratch directory.
+
+   The bash implementation cannot keep a directory open in this way. Before
+   each step that writes, changes or removes in its scratch directory, it
+   checks that the path still names the directory that it made (device and
+   inode).
+
+   The bash implementation stores regular files only. A directory or a link
+   in the place of its scratch directory or of a file in it stops the run,
+   and lo removes nothing there.
 
 After step 4, lok8s reads nothing in `.secrets/`. Remove the directory.
 

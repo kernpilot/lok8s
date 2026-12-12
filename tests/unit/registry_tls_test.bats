@@ -303,6 +303,15 @@ if [[ -n "\${PATH_SECRETS:-}" ]] && exec {lfd}<"\${PATH_SECRETS}"; then
   exec {lfd}<&-
 fi
 echo "\${lockstate}" > "${BATS_TEST_TMPDIR}/plugin-lock"
+# SWAP_IN_PLUGIN=<aside>: the scratch dir goes to <aside>, and another
+# directory takes its place (see _swap_scratch).
+if [[ -n "\${SWAP_IN_PLUGIN:-}" && -n "\${PATH_SECRETS:-}" ]]; then
+  mv -- "\${PATH_SECRETS}" "\${SWAP_IN_PLUGIN}" && mkdir -- "\${PATH_SECRETS}" || exit 1
+  for f in tls.crt tls.key .sans; do
+    printf ATTACKER > "\${PATH_SECRETS}/\${f}" && chmod 0640 "\${PATH_SECRETS}/\${f}" || exit 1
+  done
+  printf '%s\n' "\${PATH_SECRETS}" > "\${SWAP_IN_PLUGIN}.path"
+fi
 mapfile -t hosts < <(yq -r '.cert.hosts[]' "${BATS_TEST_TMPDIR}/plugin-manifest.yaml")
 "${BATS_TEST_TMPDIR}/leaf.sh" "${BATS_TEST_TMPDIR}/plugin" "\${hosts[@]}" || exit 1
 printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: registries-tls\n  namespace: lok8s-system\ntype: kubernetes.io/tls\ndata:\n  tls.crt: %s\n  tls.key: %s\n' "\$(base64 -w0 < "${BATS_TEST_TMPDIR}/plugin/tls.crt")" "\$(base64 -w0 < "${BATS_TEST_TMPDIR}/plugin/tls.key")"
@@ -461,6 +470,43 @@ _stub_docker() {
 
 # _vol_file <vol> <file> — the content of a fake volume entry.
 _vol_file() { cat "${FAKE_VOL}/volumes/${1}/${2}"; }
+
+# _armed <step>: 0 once, when ${BATS_TEST_TMPDIR}/armed names <step>. The
+# file is empty after that. The wrappers of the scratch dir tests run in
+# subshells too, so the state is a file.
+_armed() {
+  [[ "$(cat "${BATS_TEST_TMPDIR}/armed" 2>/dev/null)" == "${1}" ]] || return 1
+  : > "${BATS_TEST_TMPDIR}/armed"
+}
+
+# _swap_scratch <aside>: the scratch dir of the run goes to <aside>, and a
+# new directory takes its place, with tls.crt, tls.key and .sans that hold
+# ATTACKER (mode 0640). Its path goes to <aside>.path.
+_swap_scratch() {
+  local s f
+  s=$(compgen -G "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp.*") || return 1
+  mv -- "${s}" "${1}" && mkdir -- "${s}" || return 1
+  for f in tls.crt tls.key .sans; do
+    printf ATTACKER > "${s}/${f}" && command chmod 0640 "${s}/${f}" || return 1
+  done
+  printf '%s\n' "${s}" > "${1}.path"
+}
+
+# _assert_swapped <case> <pathfile>: the run stopped at the scratch dir
+# that changed (its path is in <pathfile>), and lo wrote, changed and
+# removed nothing in the directory in its place.
+_assert_swapped() {
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev" s f
+  assert_failure
+  s=$(cat "${2}")
+  assert_line "error: registry TLS: the scratch directory ${s} is not the directory that lo made, so lo stops. Next: check ${domain_dir}"
+  assert_line "[warn] registry TLS: the scratch directory ${s} is not the directory that lo checked, so lo does not remove it. Next: check ${domain_dir}"
+  for f in tls.crt tls.key .sans; do
+    [ "$(cat "${s}/${f}")" = ATTACKER ] || { echo "${1}: lo wrote ${f} into the directory in the place of its scratch dir"; false; }
+    [ "$(stat -c %a "${s}/${f}")" = 640 ] || { echo "${1}: lo changed the mode of ${f} in that directory"; false; }
+  done
+  [ "$(grep -c -F 'docker cp - ' "${DOCKER_LOG}")" -eq 0 ] || { echo "${1}: lo stored files"; false; }
+}
 
 # _pem <kind> <body> — the PEM block the stubs emit (the read-out accepts
 # only a PEM CERTIFICATE / PEM block pair).
@@ -1874,6 +1920,194 @@ STUB
         ;;
     esac
   done
+}
+
+# The bash tree cannot hold its scratch dir open across its steps as Go
+# does. Before each step that writes, changes or removes in the scratch
+# dir, it checks that the path still names the directory that it made
+# (device and inode). A directory that takes the place of the scratch dir
+# stops the run at the next step: lo writes, changes and removes nothing in
+# that directory, and it stores nothing. The cases swap the dir before the
+# plugin run, in the plugin run, at the write of tls.crt and of tls.key, at
+# the volume create and after the modes. Each case has its own fake docker
+# state. Go twin of the removal:
+# TestRegistriesTLSMintDoesNotRemoveADirThatTookThePlaceOfItsScratchDir.
+@test "registries_tls_cert: a scratch dir that changes stops the store, and lo removes no other directory" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local arm="${BATS_TEST_TMPDIR}/armed" step aside s
+  eval "_inner_docker() $(declare -f docker | tail -n +2)"
+  jq() {
+    if [[ "${*}" == "-s -c ." ]] && _armed jq; then _swap_scratch "${aside}"; fi
+    command jq "$@"
+  }
+  base64() {
+    if [[ "${1}" == -d ]]; then
+      if _armed base64-crt; then
+        _swap_scratch "${aside}"
+      elif _armed base64-key; then
+        echo base64-key-now > "${arm}"
+      elif _armed base64-key-now; then
+        _swap_scratch "${aside}"
+      fi
+    fi
+    command base64 "$@"
+  }
+  docker() {
+    if [[ "${*}" == "volume create lok8s-registry-tls" ]] && _armed docker; then _swap_scratch "${aside}"; fi
+    _inner_docker "$@"
+  }
+  chmod() {
+    command chmod "$@" || return
+    if [[ "${!#}" == */.sans ]] && _armed chmod; then _swap_scratch "${aside}"; fi
+  }
+  for step in jq plugin base64-crt base64-key docker chmod; do
+    aside="${BATS_TEST_TMPDIR}/aside-${step}"
+    export FAKE_VOL="${BATS_TEST_TMPDIR}/fake-docker-${step}" DOCKER_LOG="${BATS_TEST_TMPDIR}/docker-${step}.log"
+    mkdir -p "${FAKE_VOL}/volumes" "${FAKE_VOL}/containers"
+    : > "${DOCKER_LOG}"
+    if [[ "${step}" == plugin ]]; then
+      export SWAP_IN_PLUGIN="${aside}"
+    else
+      echo "${step}" > "${arm}"
+    fi
+    : > "${BATS_TEST_TMPDIR}/plugin-manifest.yaml"
+
+    run lo::registries_tls_cert test.lok8s.dev
+    unset SWAP_IN_PLUGIN
+    [ -f "${aside}.path" ] || { echo "${step}: the case swapped nothing"; false; }
+    _assert_swapped "${step}" "${aside}.path"
+    if [[ "${step}" == jq ]]; then
+      [ ! -s "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ] || { echo "the plugin ran in the directory in the place of the scratch dir"; false; }
+    fi
+    s=$(cat "${aside}.path")
+    mv -- "${s}" "${aside}.left"   # out of the domain dir, for the next case
+  done
+}
+
+# The store takes regular files only. A link in the scratch dir stops it
+# before lo changes the mode of the file at the end of the link, and lo
+# stores nothing.
+@test "registries_tls_cert: a link in the scratch dir stops the store, and lo changes nothing through it" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev" outside="${BATS_TEST_TMPDIR}/outside" s
+  printf OUTSIDE > "${outside}"
+  chmod 0640 "${outside}"
+  eval "_inner_docker() $(declare -f docker | tail -n +2)"
+  docker() {
+    if [[ "${*}" == "volume create lok8s-registry-tls" ]]; then
+      s=$(compgen -G "${domain_dir}/.registry-tls-tmp.*")
+      ln -sf -- "${outside}" "${s}/.sans"
+      printf '%s\n' "${s}" > "${BATS_TEST_TMPDIR}/linked"
+    fi
+    _inner_docker "$@"
+  }
+
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_failure
+  s=$(cat "${BATS_TEST_TMPDIR}/linked")
+  assert_line "error: registry TLS: the scratch file ${s}/.sans is no regular file, so lo stops. Next: check ${domain_dir}"
+  [ "$(stat -c %a "${outside}")" = 640 ] || { echo "lo changed the mode of the file at the end of the link"; false; }
+  [ "$(cat "${outside}")" = OUTSIDE ]
+  [ "$(grep -c -F 'docker cp - ' "${DOCKER_LOG}")" -eq 0 ]
+  [ -z "$(compgen -G "${domain_dir}/.registry-tls-tmp.*")" ]   # lo removed its own scratch dir
+}
+
+# The import copies the legacy files into its scratch dir. A directory that
+# takes the place of the scratch dir before a copy stops the import: lo
+# writes no legacy byte into that directory, removes nothing there, stores
+# nothing and keeps the legacy files.
+@test "registries_tls_cert: a scratch dir that changes during the import copy stops the import" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries" aside="${BATS_TEST_TMPDIR}/aside"
+  local -a sans=()
+  mapfile -t sans < <(lo::registry_tls_sans)
+  _leaf "${legacy}" "${sans[@]}"
+  lo::registry_tls_sans > "${legacy}/.sans"
+  realpath() {
+    if _armed realpath; then _swap_scratch "${aside}"; fi
+    command realpath "$@"
+  }
+  echo realpath > "${BATS_TEST_TMPDIR}/armed"
+
+  run lo::registries_tls_cert test.lok8s.dev
+  _assert_swapped import "${aside}.path"
+  [ ! -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]   # no mint after the stop
+  [ -f "${legacy}/tls.crt" ] && [ -f "${legacy}/tls.key" ]
+}
+
+# The sweep removes only the scratch dir that it aged. After the lock, the
+# directory open on the locked descriptor must be the one that find aged
+# (device and inode), and still older than one hour. Go twin:
+# TestRegistriesTLSMintSweepsOnlyTheScratchDirThatItAged.
+@test "registries_tls_cert: the sweep removes only the scratch dir that it aged and locked" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev" arm="${BATS_TEST_TMPDIR}/armed" hfd
+  local a="${domain_dir}/.registry-tls-tmp.aged" b="${BATS_TEST_TMPDIR}/other-old"
+  # An entry made in the aged dir after find read it: only the age differs.
+  mkdir -p "${a}"
+  printf OLDKEY > "${a}/tls.key"
+  touch -d '2 hours ago' "${a}"
+  find() {
+    command find "$@"
+    local rc=$?
+    if [[ "${*}" == *-mmin* ]] && _armed find-entry; then printf keep > "${a}/keep"; fi
+    return "${rc}"
+  }
+  echo find-entry > "${arm}"
+  run lo::registries_tls_cert test.lok8s.dev
+  assert_success
+  [ -f "${a}/keep" ] || { echo "the sweep removed a scratch dir that got an entry after find aged it"; false; }
+  mv -- "${a}" "${BATS_TEST_TMPDIR}/aged-entry"
+
+  # A run holds the aged dir. Between find and the open, a link to another
+  # old dir takes its place, and the aged dir comes back after the lock. The
+  # lock is then on the other dir, so lo must not remove the aged dir. A new
+  # fake docker state, so that this run mints (and sweeps) again.
+  export FAKE_VOL="${BATS_TEST_TMPDIR}/fake-docker-held" DOCKER_LOG="${BATS_TEST_TMPDIR}/docker-held.log"
+  mkdir -p "${FAKE_VOL}/volumes" "${FAKE_VOL}/containers"
+  : > "${DOCKER_LOG}"
+  mkdir -p "${a}" "${b}"
+  printf HELDKEY > "${a}/tls.key"
+  touch -d '2 hours ago' "${a}" "${b}"
+  exec {hfd}<"${a}"
+  command flock -n "${hfd}"
+  find() {
+    command find "$@"
+    local rc=$?
+    if [[ "${*}" == *-mmin* ]] && _armed find-link; then
+      mv -- "${a}" "${a}.away" && ln -s -- "${b}" "${a}" && echo flock-back > "${arm}"
+    fi
+    return "${rc}"
+  }
+  flock() {
+    command flock "$@" || return
+    if _armed flock-back; then
+      unlink -- "${a}" && mv -- "${a}.away" "${a}" && : > "${BATS_TEST_TMPDIR}/swapped-back"
+    fi
+  }
+  echo find-link > "${arm}"
+  run lo::registries_tls_cert test.lok8s.dev
+  exec {hfd}<&-
+  assert_success
+  [ -f "${a}/tls.key" ] || { echo "the sweep removed a scratch dir that another run holds, after a lock on another dir"; false; }
+  [ -f "${BATS_TEST_TMPDIR}/swapped-back" ] || { echo "the case did not run"; false; }
+  [ -d "${b}" ]
 }
 
 @test "registries: every container mounts the volume read-only; a new cert recreates them" {

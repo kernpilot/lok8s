@@ -384,27 +384,38 @@ var errRegistryTLSEscapes = errors.New("the path leads out of the project")
 // resolved, never an element of a link text before lo follows the link: lo
 // does not clean a path across a link. A link puts its text before the
 // rest of the path, 40 links at most. A relative link text starts at the
-// directory of the link. os.Root follows no link to an absolute path, so lo
-// maps such a link here: it counts when its text starts with one of roots
-// (the project root as Base names it, and its path with no link) and a
-// slash, and the rest of the text then starts at the project root. A ..
-// above the project root, or another absolute text, is
-// errRegistryTLSEscapes.
+// directory of the link. An element that a slash, a . or a .. follows must
+// be a directory, as in the kernel: else the error is ENOTDIR. os.Root
+// follows no link to an absolute path, so lo maps such a link here: it
+// counts when its text is one of roots (the project root as Base names it,
+// and its path with no link), or starts with one of them and a slash, and
+// the rest of the text then starts at the project root. A .. above the
+// project root, or another absolute text, is errRegistryTLSEscapes.
 func registryTLSInRoot(base *os.Root, roots []string, rel string) (string, error) {
 	todo := strings.Split(filepath.ToSlash(rel), "/")
 	var done []string
+	var dirs []bool // dirs[i]: done[i] is a directory
+	notDir := func() error {
+		return fmt.Errorf("%s: %w", filepath.FromSlash(strings.Join(done, "/")), unix.ENOTDIR)
+	}
 	links := 0
 	for len(todo) > 0 {
 		elem := todo[0]
 		todo = todo[1:]
 		switch elem {
 		case "", ".":
+			if len(done) > 0 && !dirs[len(dirs)-1] {
+				return "", notDir()
+			}
 			continue
 		case "..":
 			if len(done) == 0 {
 				return "", errRegistryTLSEscapes
 			}
-			done = done[:len(done)-1]
+			if !dirs[len(dirs)-1] {
+				return "", notDir()
+			}
+			done, dirs = done[:len(done)-1], dirs[:len(dirs)-1]
 			continue
 		}
 		cur := strings.Join(append(slices.Clone(done), elem), "/")
@@ -413,7 +424,7 @@ func registryTLSInRoot(base *os.Root, roots []string, rel string) (string, error
 			return "", err
 		}
 		if fi.Mode()&fs.ModeSymlink == 0 {
-			done = append(done, elem)
+			done, dirs = append(done, elem), append(dirs, fi.IsDir())
 			continue
 		}
 		if links++; links > 40 {
@@ -426,7 +437,12 @@ func registryTLSInRoot(base *os.Root, roots []string, rel string) (string, error
 		if filepath.IsAbs(target) {
 			mapped := false
 			for _, root := range roots {
-				if r, ok := strings.CutPrefix(target, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator)); ok {
+				root = strings.TrimSuffix(root, string(filepath.Separator))
+				if target == root {
+					target, mapped = "", true
+					break
+				}
+				if r, ok := strings.CutPrefix(target, root+string(filepath.Separator)); ok {
 					target, mapped = r, true
 					break
 				}
@@ -434,7 +450,7 @@ func registryTLSInRoot(base *os.Root, roots []string, rel string) (string, error
 			if !mapped {
 				return "", errRegistryTLSEscapes
 			}
-			done = nil
+			done, dirs = nil, nil
 		}
 		todo = append(strings.Split(filepath.ToSlash(target), "/"), todo...)
 	}
@@ -632,16 +648,9 @@ type registryTLSDomain struct {
 // holds the lock of its own scratch dir for the life of the dir. It
 // follows no link. bash: lo::registry_tls_scratch.
 func (d *Driver) registryTLSScratchDomain(domain string, errOut io.Writer) (*registryTLSDomain, error) {
-	root, rel, err := d.registryTLSDomainDir(domain, errOut)
+	droot, dir, err := d.registryTLSDomainDir(domain, errOut)
 	if err != nil {
 		return nil, err
-	}
-	dir := filepath.Join(root.Name(), rel)
-	droot, err := root.OpenRoot(rel)
-	_ = root.Close()
-	if err != nil {
-		fmt.Fprintf(errOut, "error: registry TLS: lo cannot make its scratch directory in %s. Next: check %s\n", dir, dir)
-		return nil, ui.Handled(err)
 	}
 	dom := &registryTLSDomain{root: droot, dir: dir}
 	var entries []fs.DirEntry
@@ -658,9 +667,17 @@ func (d *Driver) registryTLSScratchDomain(domain string, errOut io.Writer) (*reg
 		if err != nil || time.Since(info.ModTime()) <= registryTLSScratchMaxAge {
 			continue
 		}
+		registryTLSBeforeSweepLock(filepath.Join(dom.dir, e.Name()))
 		lock, err := dom.lock(e.Name())
 		if err != nil {
 			continue // another run holds it, or lo cannot open it
+		}
+		// The name can name another directory since the age check: the
+		// locked dir must be the one that lo aged, and still old.
+		locked, err := lock.Stat()
+		if err != nil || !locked.IsDir() || !os.SameFile(info, locked) || time.Since(locked.ModTime()) <= registryTLSScratchMaxAge {
+			_ = lock.Close()
+			continue
 		}
 		if dom.remove(e.Name(), lock, errOut) {
 			removed++
@@ -671,6 +688,11 @@ func (d *Driver) registryTLSScratchDomain(domain string, errOut io.Writer) (*reg
 	}
 	return dom, nil
 }
+
+// registryTLSBeforeSweepLock runs after the sweep finds an old scratch dir
+// and before it takes its lock. It does nothing; a test changes the
+// directory in it.
+var registryTLSBeforeSweepLock = func(string) {}
 
 // close closes the root of the domain dir.
 func (dom *registryTLSDomain) close() { _ = dom.root.Close() }
@@ -713,13 +735,26 @@ func (dom *registryTLSDomain) lock(name string) (*os.File, error) {
 }
 
 // remove removes the scratch dir name through the root, then gives its
-// lock back. A scratch dir can hold a private key, so a removal that fails
-// is a [warn] that names it (bash: lo::registry_tls_remove_scratch).
+// lock back. With a lock, name must still name the locked directory (Lstat
+// through the root, os.SameFile), else lo removes nothing and warns: the
+// name can name another directory since the lock. A scratch dir can hold a
+// private key, so a removal that fails is a [warn] that names it (bash:
+// lo::registry_tls_remove_scratch, which checks the device and inode).
 func (dom *registryTLSDomain) remove(name string, lock *os.File, errOut io.Writer) bool {
-	err := dom.root.RemoveAll(name)
+	defer func() {
+		if lock != nil {
+			_ = lock.Close()
+		}
+	}()
 	if lock != nil {
-		_ = lock.Close()
+		locked, err := lock.Stat()
+		at, aerr := dom.root.Lstat(name)
+		if err != nil || aerr != nil || !at.IsDir() || !os.SameFile(locked, at) {
+			ui.WarnTo(errOut, "registry TLS: the scratch directory %s is not the directory that lo checked, so lo does not remove it. Next: check %s", filepath.Join(dom.dir, name), dom.dir)
+			return false
+		}
 	}
+	err := dom.root.RemoveAll(name)
 	if err != nil {
 		ui.WarnTo(errOut, "registry TLS: lo cannot remove the scratch directory %s, which can hold a private key. Next: remove it by hand", filepath.Join(dom.dir, name))
 		return false
@@ -727,13 +762,15 @@ func (dom *registryTLSDomain) remove(name string, lock *os.File, errOut io.Write
 	return true
 }
 
-// registryTLSDomainDir opens an os.Root on the project root (or on the
-// clusters dir, when that is not under the project root) and walks the
-// path from there to the domain dir with Lstat. It makes a missing
-// directory (0755). A symbolic link or a file on the path is an error after
-// its line on errOut: lo writes no scratch dir through a link. It returns
-// the root and the path of the domain dir in it. bash:
-// lo::registry_tls_domain_dir.
+// registryTLSDomainDir walks the path from the project root (or from the
+// clusters dir, when that is not under the project root) to the domain dir
+// one element at a time, and returns the os.Root of the domain dir and its
+// path. lo opens each element through the os.Root of the element before it
+// (registryTLSOpenDir), after an Lstat through that root shows a directory
+// and no link, so no path is opened again after the walk. It makes a
+// missing directory (0755). A symbolic link or a file on the path is an
+// error after its line on errOut: lo writes no scratch dir through a link.
+// bash: lo::registry_tls_domain_dir, which walks the path by name.
 func (d *Driver) registryTLSDomainDir(domain string, errOut io.Writer) (*os.Root, string, error) {
 	at, rel := d.deps.Paths.Base, ""
 	if r, err := filepath.Rel(at, d.deps.Paths.Clusters); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
@@ -747,33 +784,64 @@ func (d *Driver) registryTLSDomainDir(domain string, errOut io.Writer) (*os.Root
 		fmt.Fprintf(errOut, "error: registry TLS: lo cannot make its scratch directory in %s. Next: check %s\n", domainDir, at)
 		return nil, "", ui.Handled(err)
 	}
-	cur := ""
+	cur := filepath.Clean(at)
 	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Join(rel, domain)), "/") {
 		if part == "" || part == "." {
 			continue
 		}
 		cur = filepath.Join(cur, part)
-		fi, err := root.Lstat(cur)
+		fi, err := root.Lstat(part)
+		if errors.Is(err, fs.ErrNotExist) {
+			if err = root.Mkdir(part, 0o755); err == nil {
+				fi, err = root.Lstat(part)
+			}
+		}
+		var next *os.Root
 		switch {
-		case errors.Is(err, fs.ErrNotExist):
-			err = root.Mkdir(cur, 0o755)
 		case err != nil:
 		case fi.Mode()&fs.ModeSymlink != 0:
 			_ = root.Close()
-			link := filepath.Join(at, cur)
-			fmt.Fprintf(errOut, "error: registry TLS: lo does not make its scratch directory in %s through the symbolic link %s. Next: replace the link with a directory\n", domainDir, link)
-			return nil, "", ui.Handled(fmt.Errorf("the domain dir %s is under the link %s", domainDir, link))
+			fmt.Fprintf(errOut, "error: registry TLS: lo does not make its scratch directory in %s through the symbolic link %s. Next: replace the link with a directory\n", domainDir, cur)
+			return nil, "", ui.Handled(fmt.Errorf("the domain dir %s is under the link %s", domainDir, cur))
 		case !fi.IsDir():
-			err = fmt.Errorf("%s is no directory", filepath.Join(at, cur))
+			err = fmt.Errorf("%s is no directory", cur)
+		default:
+			registryTLSBeforeDomainOpen(cur)
+			next, err = registryTLSOpenDir(root, part, fi)
 		}
+		_ = root.Close()
 		if err != nil {
-			_ = root.Close()
-			fmt.Fprintf(errOut, "error: registry TLS: lo cannot make its scratch directory in %s. Next: check %s\n", domainDir, filepath.Join(at, cur))
+			fmt.Fprintf(errOut, "error: registry TLS: lo cannot make its scratch directory in %s. Next: check %s\n", domainDir, cur)
 			return nil, "", ui.Handled(err)
 		}
+		root = next
 	}
-	return root, cur, nil
+	return root, domainDir, nil
 }
+
+// registryTLSOpenDir opens the directory name of parent as an os.Root and
+// checks that it is the directory want (os.SameFile): a link that takes the
+// place of the directory after the Lstat fails the check.
+func registryTLSOpenDir(parent *os.Root, name string, want fs.FileInfo) (*os.Root, error) {
+	r, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	got, err := r.Stat(".")
+	if err == nil && !os.SameFile(want, got) {
+		err = fmt.Errorf("%s is not the directory that lo checked", name)
+	}
+	if err != nil {
+		_ = r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// registryTLSBeforeDomainOpen runs after the walk of registryTLSDomainDir
+// checks an element of the path and before it opens it. It does nothing;
+// a test changes the element in it.
+var registryTLSBeforeDomainOpen = func(string) {}
 
 // registryTLSRetireLegacy removes the legacy pair of
 // `<Base>/.secrets/tls/registries`: tls.key first, then tls.crt (bash:
