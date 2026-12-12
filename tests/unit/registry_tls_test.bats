@@ -911,10 +911,20 @@ _pem() { printf -- '-----BEGIN %s-----\n%s\n-----END %s-----\n' "${1}" "$(printf
   _leaf "${legacy}" "${sans[@]}"
   lo::registry_tls_sans > "${legacy}/.sans"
   cp -r "${legacy}" "${saved}"
+  # The mode of the scratch tls.key at the volume create, before the store
+  # sets the modes of the stream.
+  eval "_inner_docker() $(declare -f docker | tail -n +2)"
+  docker() {
+    if [[ "${*}" == "volume create lok8s-registry-tls" ]]; then
+      stat -c %a "${BATS_TEST_TMPDIR}"/clusters/test.lok8s.dev/.registry-tls-tmp.*/tls.key > "${BATS_TEST_TMPDIR}/scratch-key-mode"
+    fi
+    _inner_docker "$@"
+  }
 
   run lo::registries_tls_cert test.lok8s.dev
   assert_success
   [ ! -f "${BATS_TEST_TMPDIR}/plugin-manifest.yaml" ]   # nothing minted
+  [ "$(cat "${BATS_TEST_TMPDIR}/scratch-key-mode")" = 600 ]   # the import writes the scratch key 0600
   run _vol_file lok8s-registry-tls tls.crt
   assert_output "$(cat "${saved}/tls.crt")"
   run _vol_file lok8s-registry-tls tls.key
