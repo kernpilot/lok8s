@@ -1154,8 +1154,10 @@ func TestRegistriesTLSCertRefusesAKeyWithThePublicHalfOfTheCertificate(t *testin
 // The removal opens the directory that the walk checked through os.Root on
 // the project, and removes nothing when the path leads elsewhere since the
 // walk. The hook turns .secrets/tls into a link after the walk: once to a
-// directory out of the project (os.Root refuses the path), once to one
-// inside it (os.SameFile refuses it). Bash twin: "registries_tls_cert: a
+// directory out of the project (os.Root refuses the path), once with a
+// relative path to one inside it (os.Root follows it, and os.SameFile
+// refuses it; os.Root takes an absolute link as one that leaves the root).
+// Bash twin: "registries_tls_cert: a
 // link that takes the place of a directory on the legacy path during the
 // removal stops it".
 func TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval(t *testing.T) {
@@ -1174,13 +1176,13 @@ func TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval(t *testi
 	}
 	t.Cleanup(func() { registryTLSBeforeOpenLegacy = func() {} })
 
-	for _, target := range []string{outside, inside} {
+	for target, link := range map[string]string{outside: outside, inside: filepath.Join("..", "inside", "tls")} {
 		swapped := false
 		registryTLSBeforeOpenLegacy = func() {
 			if err := os.Rename(tlsDir, tlsDir+".moved"); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Symlink(target, tlsDir); err != nil {
+			if err := os.Symlink(link, tlsDir); err != nil {
 				t.Fatal(err)
 			}
 			swapped = true

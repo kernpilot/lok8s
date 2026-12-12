@@ -1214,8 +1214,8 @@ _spliced_key() {
 # bash has no openat: the removal goes into the directory that the walk
 # checked with cd -P, and removes nothing when pwd -P names another
 # directory. A stat stub turns .secrets/tls into a link after the walk, at
-# the probe of tls.key: once to a directory out of the project, once to one
-# inside it. Go twin:
+# the probe of tls.key: once to a directory out of the project, once with a
+# relative path to one inside it. Go twin:
 # TestRegistriesTLSCertStopsWhenTheLegacyPathChangesDuringTheRemoval.
 @test "registries_tls_cert: a link that takes the place of a directory on the legacy path during the removal stops it" {
   _write_tls_spec true
@@ -1246,7 +1246,11 @@ STUB
   PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
 
   for target in "${outside}/tls" "${inside}/tls"; do
-    printf '%s' "${target}" > "${BATS_TEST_TMPDIR}/swap-to"
+    if [[ "${target}" == "${inside}/tls" ]]; then
+      printf '%s' ../inside/tls > "${BATS_TEST_TMPDIR}/swap-to"
+    else
+      printf '%s' "${target}" > "${BATS_TEST_TMPDIR}/swap-to"
+    fi
     rm -f "${BATS_TEST_TMPDIR}/swapped"
     run lo::registries_tls_cert test.lok8s.dev
     [ -L "${tls}" ] || { echo "the stub did not swap ${tls}"; false; }
