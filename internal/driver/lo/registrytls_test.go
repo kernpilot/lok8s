@@ -826,24 +826,23 @@ func TestRegistriesTLSCertFailsWhenALegacyFileStays(t *testing.T) {
 // not name exactly the SAN set is minted again, although its .sans
 // matches".
 func TestRegistriesTLSCertRemintsACertificateThatNamesOtherHosts(t *testing.T) {
-	rf, err := regFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sans := registryTLSSANs(rf)
-	for name, names := range map[string][]string{
-		"upstream domain": append(slices.Clone(sans), "docker.io"),
-		"URI":             append(slices.Clone(sans), "URI:spiffe://registry.lok8s.local"),
-		"otherName":       append(slices.Clone(sans), "otherName:registry"),
-		"fewer":           sans[1:],
+	for name, names := range map[string]func(sans []string) []string{
+		"upstream domain": func(sans []string) []string { return append(sans, "docker.io") },
+		"URI":             func(sans []string) []string { return append(sans, "URI:spiffe://registry.lok8s.local") },
+		"otherName":       func(sans []string) []string { return append(sans, "otherName:registry") },
+		"fewer":           func(sans []string) []string { return sans[1:] },
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
 			_, rec := stubSecretPlugin(t, runner, p.Base)
+			rf, err := regFile() // the registry config of tlsDriver
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
 				t.Fatal(err)
 			}
-			crt, key := realLeaf(t, names...)
+			crt, key := realLeaf(t, names(registryTLSSANs(rf))...)
 			os.WriteFile(filepath.Join(fd.volumePath(tlsVol), "tls.crt"), []byte(crt), 0o644)
 			os.WriteFile(filepath.Join(fd.volumePath(tlsVol), "tls.key"), []byte(key), 0o644)
 			rec.Manifest = ""
@@ -873,14 +872,11 @@ func TestRegistriesTLSCertRemintsACertificateThatNamesOtherHosts(t *testing.T) {
 // names an upstream domain, or whose key is another, is not imported and
 // goes".
 func TestRegistriesTLSCertDoesNotImportAnInvalidLegacyPair(t *testing.T) {
-	rf, err := regFile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sans := registryTLSSANs(rf)
-	for name, pair := range map[string]func() (string, string){
-		"upstream domain": func() (string, string) { return realLeaf(t, append(slices.Clone(sans), "docker.io")...) },
-		"another key": func() (string, string) {
+	for name, pair := range map[string]func(t *testing.T, sans []string) (string, string){
+		"upstream domain": func(t *testing.T, sans []string) (string, string) {
+			return realLeaf(t, append(slices.Clone(sans), "docker.io")...)
+		},
+		"another key": func(t *testing.T, sans []string) (string, string) {
 			crt, _ := realLeaf(t, sans...)
 			_, key := realLeaf(t, sans...)
 			return crt, key
@@ -889,8 +885,13 @@ func TestRegistriesTLSCertDoesNotImportAnInvalidLegacyPair(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			d, runner, fd, errBuf, p, _ := tlsDriver(t, "true")
 			_, rec := stubSecretPlugin(t, runner, p.Base)
+			rf, err := regFile() // the registry config of tlsDriver
+			if err != nil {
+				t.Fatal(err)
+			}
+			sans := registryTLSSANs(rf)
 			legacy := filepath.Join(p.Base, ".secrets", "tls", "registries")
-			crt, key := pair()
+			crt, key := pair(t, sans)
 			testutil.WriteFile(t, filepath.Join(legacy, "tls.crt"), crt)
 			testutil.WriteFile(t, filepath.Join(legacy, "tls.key"), key)
 			testutil.WriteFile(t, filepath.Join(legacy, ".sans"), strings.Join(sans, "\n")+"\n")
