@@ -6,8 +6,8 @@
 # render. The render pins of build::artifacts and addons::render, and
 # build::keys_only itself, are tested in build_test.bats and
 # bootstrap_test.bats. The last tests are the bash version check of the
-# tracing rules in utils/keysonly.sh, the trace guard under errexit, and
-# the pin of the copies of that guard.
+# tracing rules in utils/keysonly.sh, the trace guard under errexit and
+# under a caller's set -a, and the pins of the copies of that guard.
 
 setup() {
   load "../test_helper"
@@ -256,7 +256,7 @@ _run_lo_stubbed() {
   {
     printf 'probe() {\n%s\n' "${guard}"
     # shellcheck disable=SC2016 # the lines of the probe
-    printf '%s\n' '  [[ $- != *x* ]] || { local -; set +x; }' \
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
       '  local value="unwind-canary"' \
       '  probe_step "${value}"' \
       '  echo "probe went on" >> "${UNWIND_DIR}/after"' \
@@ -308,7 +308,7 @@ _run_lo_stubbed() {
   {
     printf 'outer() {\n%s\n' "${guard}"
     # shellcheck disable=SC2016 # the lines of the probe
-    printf '%s\n' '  [[ $- != *x* ]] || { local -; set +x; }' \
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
       '  trap '\''echo cleanup >> "${NESTED_DIR}/log"'\'' RETURN' \
       '  echo in | inner pipe' \
       '  local got; got="$(inner comsub < /dev/null)"; echo "${got}" >> "${NESTED_DIR}/log"' \
@@ -317,7 +317,7 @@ _run_lo_stubbed() {
       '}'
     printf 'inner() {\n%s\n' "${guard}"
     # shellcheck disable=SC2016 # the lines of the probe
-    printf '%s\n' '  [[ $- != *x* ]] || { local -; set +x; }' \
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
       '  cat > /dev/null' \
       '  [[ "${1}" == comsub ]] && echo "inner ${1}" || echo "inner ${1}" >> "${NESTED_DIR}/log"' \
       '}'
@@ -335,6 +335,123 @@ _run_lo_stubbed() {
     || { cat "${dir}/log"; return 1; }
 }
 
+# The second line of the guard turns off allexport (set -a) too: under
+# allexport each assignment of a function, also to a local, goes into the
+# environment of each child that it starts (utils/keysonly.sh). Each trace
+# guard has that line next. The other lines of the bash tree do not turn
+# off tracing or allexport: a set +x or set +a outside the two guard lines,
+# in any spacing, fails the test.
+@test "each trace guard has the line that turns off tracing and allexport next" {
+  local second='  [[ $- != *[xa]* ]] || { local -; set +xa; }' hit line i rest
+  local -a pairs hits
+  mapfile -t hits < <(grep -rnE --exclude-dir=legacy --exclude='Secret.*' \
+    'set[[:space:]]+(\+[[:alpha:]]*[xa]|\+o[[:space:]]+(xtrace|allexport))' "${_PROJECT_ROOT}/.lok8s" |
+    grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+  (( ${#hits[@]} >= 2 * 103 )) || { echo "${#hits[@]} lines turn off tracing or allexport"; return 1; }
+  for hit in "${hits[@]}"; do
+    line="${hit#*:*:}"
+    line="${line//"${second#  }"/}"
+    line="${line//'set +xT -E;'/}"
+    [[ ! "${line}" =~ set[[:space:]]+(\+[[:alpha:]]*[xa]|\+o[[:space:]]+(xtrace|allexport)) ]] ||
+      { echo "not a guard line: ${hit}"; return 1; }
+  done
+  mapfile -t pairs < <(grep -rh -A1 --no-group-separator --exclude-dir=legacy --exclude='Secret.*' -F '_ko_traps="' \
+    "${_PROJECT_ROOT}/.lok8s")
+  (( ${#pairs[@]} % 2 == 0 && ${#pairs[@]} >= 2 * 103 )) || { echo "${#pairs[@]} lines"; return 1; }
+  # The line, then nothing, or two spaces or more and a comment.
+  for ((i = 1; i < ${#pairs[@]}; i += 2)); do
+    rest="${pairs[i]#"${second}"}"
+    [[ "${pairs[i]}" == "${second}"* && ( -z "${rest}" || ( "${rest}" == '  '*'#'* && "${rest%%#*}" != *[!' ']* ) ) ]] ||
+      { echo "after a trace guard: ${pairs[i]}"; return 1; }
+  done
+}
+
+# Some functions that hold Secret bytes have no trace guard, only the line
+# that turns off tracing and allexport, as their first line. The list holds
+# each of them: a function of the list without that line first, or such a
+# function that is not in the list, fails the test.
+@test "each guarded function without a trace guard starts with the line that turns off tracing and allexport" {
+  local second='  [[ $- != *[xa]* ]] || { local -; set +xa; }' i rest got
+  local -a pairs names=() want=(
+    bootstrap::_hooks_dry_failed bootstrap::_hooks_gone bootstrap::_wait_asked
+    kapply::heal_scope kapply::heals kapply::non_scalar_key
+    kubehz::_hosted_kubeconfig_get node::join_config
+    stamp::_ensure_key stamp::_entry stamp::_file_id stamp::_hmac stamp::_link_record
+    stamp::_read_key stamp::_record stamp::_sum stamp::_tree_records stamp::begin
+    stamp::check stamp::file_sum stamp::finish stamp::identity stamp::store_mac
+  )
+  mapfile -t pairs < <(grep -rh -B1 --no-group-separator --exclude-dir=legacy --exclude='Secret.*' -F "${second#  }" \
+    "${_PROJECT_ROOT}/.lok8s")
+  (( ${#pairs[@]} % 2 == 0 )) || { echo "${#pairs[@]} lines"; return 1; }
+  for ((i = 1; i < ${#pairs[@]}; i += 2)); do
+    if [[ "${pairs[i]}" =~ ^[[:space:]]*# || "${pairs[i - 1]}" == *'_ko_traps="'* ]]; then continue; fi
+    [[ "${pairs[i - 1]}" =~ ^([A-Za-z_][A-Za-z0-9_:]*)\(\)\ \{$ ]] || { echo "before the line: ${pairs[i - 1]}"; return 1; }
+    rest="${pairs[i]#"${second}"}"
+    [[ "${pairs[i]}" == "${second}"* && ( -z "${rest}" || ( "${rest}" == '  '*'#'* && "${rest%%#*}" != *[!' ']* ) ) ]] ||
+      { echo "in ${BASH_REMATCH[1]}: ${pairs[i]}"; return 1; }
+    names+=("${BASH_REMATCH[1]}")
+  done
+  got="$(printf '%s\n' "${names[@]}" | LC_ALL=C sort)"
+  [ "${got}" = "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)" ] ||
+    { diff <(printf '%s\n' "${want[@]}" | LC_ALL=C sort) <(printf '%s\n' "${got}") || true; return 1; }
+}
+
+# Under a caller's set -a, bash exports each assignment, also to a local,
+# so each child of a function would get the values that the function holds.
+# Here two guarded functions hold an artifact with a Secret value and run yq
+# on it (keysonly::has_marker). The yq first on PATH writes its environment
+# to a file, then runs the real yq. The value is in no such environment,
+# both functions give the copy back, and the caller keeps set -a.
+@test "under a caller's set -a, a guarded function puts no Secret value into the environment of a child" {
+  local dir="${BATS_TEST_TMPDIR}/allexport" real
+  real="$(command -v yq)"
+  mkdir -p "${dir}/bin"
+  printf '#!/usr/bin/env bash\nenv >> "%s/env.log"\nexec "%s" "$@"\n' "${dir}" "${real}" > "${dir}/bin/yq"
+  chmod +x "${dir}/bin/yq"
+  printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\nstringData:\n  password: allexport-canary-7q2w\n' > "${dir}/artifact.yaml"
+  : > "${dir}/env.log"
+  # shellcheck disable=SC2016 # the script of the new bash
+  PATH="${dir}/bin:${PATH}" run bash -c '
+    source "$1/utils/verbose.sh"; source "$1/utils/keysonly.sh"
+    set -a
+    keysonly::read_checked_artifact d.dev "$2" > "$3/a.out" || exit 1
+    keysonly::read_checked_file lo "the artifact" "$2" > "$3/f.out" || exit 1
+    if [[ $- == *a* ]]; then echo "allexport: on"; else echo "allexport: off"; fi' _ "${_PROJECT_ROOT}/.lok8s" "${dir}/artifact.yaml" "${dir}"
+  assert_success
+  assert_output "allexport: on"
+  cmp "${dir}/artifact.yaml" "${dir}/a.out"
+  cmp "${dir}/artifact.yaml" "${dir}/f.out"
+  (( $(grep -c '^PATH=' "${dir}/env.log") >= 2 )) || { echo "yq ran $(grep -c '^PATH=' "${dir}/env.log") times"; return 1; }
+  ! grep -q 'allexport-canary-7q2w' "${dir}/env.log" || { echo "a child of the function got the value"; return 1; }
+}
+
+# A set -a while the libraries are sourced exports each assignment of their
+# top level, also the empty KAPPLY_LAST_OUTPUT of utils/kapply.sh. A later
+# assignment keeps the export attribute, also under the set +a of a guard.
+# kapply::_apply_pass stores the kubectl output in that global. Here the
+# kubectl first on PATH prints an error with a Secret value, and the next
+# child writes its environment to a file: the value is not in it.
+@test "under a set -a while the libraries are sourced, the kubectl output of an apply goes to no child" {
+  local dir="${BATS_TEST_TMPDIR}/allexport-source"
+  mkdir -p "${dir}/bin"
+  printf '#!/usr/bin/env bash\ncat > /dev/null\necho "Error: secret \\"s\\" is invalid: data.password: %s"\nexit 1\n' \
+    'kapply-canary-4m8x' > "${dir}/bin/kubectl"
+  chmod +x "${dir}/bin/kubectl"
+  # shellcheck disable=SC2016 # the script of the new bash
+  PATH="${dir}/bin:${PATH}" run bash -c '
+    unset KAPPLY_PRIVATE_LOG KAPPLY_TTY LO_SHOW_SENSITIVE_OUTPUT
+    set -a
+    source "$1/utils/verbose.sh"; source "$1/utils/kapply.sh"
+    kapply::_apply_pass probe "kind: ConfigMap" > /dev/null 2>&1
+    [[ "${KAPPLY_LAST_OUTPUT}" == *"$3"* ]] || { echo "the global has no output"; exit 1; }
+    env > "$2/env.log"
+    if [[ $- == *a* ]]; then echo "allexport: on"; else echo "allexport: off"; fi' _ "${_PROJECT_ROOT}/.lok8s" "${dir}" 'kapply-canary-4m8x'
+  assert_success
+  assert_output "allexport: on"
+  grep -q '^PATH=' "${dir}/env.log"
+  ! grep -q 'kapply-canary-4m8x' "${dir}/env.log" || { echo "a child got the kubectl output"; return 1; }
+}
+
 # Each copy of the trace guard in the bash tree is the same line, so the
 # test above holds for each of them (utils/keysonly.sh).
 @test "each copy of the trace guard is the same line" {
@@ -348,8 +465,8 @@ _run_lo_stubbed() {
 # A check that a credential is set reads ${NAME:+set} (utils/keysonly.sh):
 # bash -x prints the expanded word, so [[ -n "${HCLOUD_TOKEN:-}" ]] would
 # put the token in the trace of a caller, also in a function with no trace
-# guard. The names are the provider and platform credentials of lo, also
-# the Robot password under the names of the CCM. An indirect check
+# guard. The names are the provider and platform credentials of lo (the KKP
+# token too), also the Robot password under the names of the CCM. An indirect check
 # (${!name}) can read any of them, so it reads ${!name:+set} too. The
 # patterns find each form of the check that expands the value: -n or -z
 # with the value quoted or not, a bare operand ([[ "${X:-}" ]]), a compare
@@ -358,7 +475,7 @@ _run_lo_stubbed() {
 @test "no check that a credential is set expands its value" {
   local names exp hits form
   local -a pats
-  names='HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|ROBOT_PASSWORD|HETZNER_ROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET'
+  names='HCLOUD_TOKEN|HROBOT_USER|HROBOT_PASSWORD|ROBOT_PASSWORD|HETZNER_ROBOT_PASSWORD|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|KUBEHZ_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET|KKP_TOKEN'
   exp='(\$\{('"${names}"'|![A-Za-z_][A-Za-z0-9_]*)(:?[-?=][^}]*)?\}|\$('"${names}"')([^A-Za-z0-9_]|$))'
   pats=(
     -e '-[nz] +"?'"${exp}"
@@ -377,11 +494,11 @@ _run_lo_stubbed() {
     '[[ -n "${KUBEHZ_AGENT_CLIENT_ID:+set}${KUBEHZ_AGENT_CLIENT_SECRET:-}" ]]' \
     '[[ -n "${ROBOT_PASSWORD:-}" ]]' '[[ -n "${HETZNER_ROBOT_PASSWORD:-}" ]]' \
     '[[ -n "${!name:-}" ]]' '[[ -z "${!k}" ]]' '[[ -n "${HCLOUD_TOKEN:?}" ]]' \
-    ': "${HCLOUD_TOKEN:?missing}"' '  : "${HROBOT_USER:=x}"'; do
+    ': "${HCLOUD_TOKEN:?missing}"' '  : "${HROBOT_USER:=x}"' '[[ -z "${KKP_TOKEN:-}" ]]'; do
     printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns miss: ${form}"; return 1; }
   done
   for form in '[[ -n "${HCLOUD_TOKEN:+set}" ]]' '[[ -n "${!name:+set}" ]]' '[[ -n "${HCLOUD_TOKEN+set}" ]]' \
-    '[[ -n "${HCLOUD_CONTEXT:-}" ]]' '[[ -n "${HCLOUD_TOKEN_FILE:-}" ]]' '(( ${#HCLOUD_TOKEN} ))' \
+    '[[ -z "${KKP_TOKEN:+set}" ]]' '[[ -n "${HCLOUD_CONTEXT:-}" ]]' '[[ -n "${HCLOUD_TOKEN_FILE:-}" ]]' '(( ${#HCLOUD_TOKEN} ))' \
     '[[ "${HCLOUD_TOKEN}" == *[[:cntrl:]]* ]]' 'error "HCLOUD_TOKEN: ${HCLOUD_TOKEN:-}"'; do
     ! printf '%s\n' "${form}" | grep -qE "${pats[@]}" || { echo "the patterns find: ${form}"; return 1; }
   done

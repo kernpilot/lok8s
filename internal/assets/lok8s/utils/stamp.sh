@@ -90,7 +90,7 @@ stamp::_comment() {
 # stamp::_sum
 # Prints the hex SHA-256 of stdin. Returns 1 when no tool for it runs.
 stamp::_sum() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _o
   if command -v sha256sum >/dev/null 2>&1; then
     _o="$(sha256sum)" || return 1
@@ -105,7 +105,7 @@ stamp::_sum() {
 # stamp. build::artifacts reads it from the temp file of the render, before
 # the mv. Returns 1 when lo cannot read the file.
 stamp::file_sum() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _h
   _h="$( { stamp::_sum < "${1}"; } 2>/dev/null )" && [[ -n "${_h}" ]] || return 1
   printf '%s' "${_h}"
@@ -119,7 +119,7 @@ stamp::file_sum() {
 # another type "-" and "other"; no entry "-" and "deleted". A link or a file
 # that lo cannot read has the id "unreadable".
 stamp::_entry() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _p="${1}" _t _h _m
   if [[ -L "${_p}" ]]; then
     # The x keeps a line feed at the end of the target (a command
@@ -147,7 +147,7 @@ stamp::_entry() {
 # Prints the hex SHA-256 of the bytes of the file at <path>, or
 # "unreadable" when lo cannot read it (the Go twin: fileID).
 stamp::_file_id() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _h
   if _h="$( { stamp::_sum < "${1}"; } 2>/dev/null )" && [[ -n "${_h}" ]]; then
     printf '%s' "${_h}"
@@ -160,7 +160,7 @@ stamp::_file_id() {
 # Prints the change record of the entry at <path> by the name <name>:
 # "<name><TAB><mode><TAB><id>" and a NUL byte.
 stamp::_record() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   printf '%s\t%s\0' "${1}" "$(stamp::_entry "${2}")"
 }
 
@@ -178,7 +178,7 @@ stamp::_digest() {
 # record, by the name "."; a root that is not there gives none. A directory
 # that lo cannot read adds no record.
 stamp::_tree_records() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _r="${1}" _p
   [[ -e "${_r}" || -L "${_r}" ]] || return 0
   if [[ -L "${_r}" || ! -d "${_r}" ]]; then
@@ -281,7 +281,7 @@ stamp::key_path() {
 # regular file, not a link, with 64 hex digits and one optional line end.
 # Returns 1 for each other entry.
 stamp::_read_key() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local LC_ALL=C _raw
   _STAMP_KEY=""
   [[ -f "${1}" && ! -L "${1}" && -r "${1}" ]] || return 1
@@ -304,7 +304,7 @@ stamp::_read_key() {
 # <path> that is not a valid key stays as it is. Returns 1 when lo cannot
 # read or make the key.
 stamp::_ensure_key() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _k _tmp
   if [[ ! -e "${1}" && ! -L "${1}" ]]; then
     _k="$(od -An -tx1 -N32 /dev/urandom 2>/dev/null | tr -d ' \n')"
@@ -326,7 +326,7 @@ stamp::_ensure_key() {
 # as it is) as the key. The pads are \xHH escapes for the printf builtin,
 # so the key is in no argument of a command that another process can see.
 stamp::_hmac() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local LC_ALL=C _k="${1}" _i _c _ipad="" _opad="" _inner
   for (( _i = 0; _i < ${#_k}; _i++ )); do
     printf -v _c '%d' "'${_k:_i:1}"
@@ -346,7 +346,7 @@ stamp::_hmac() {
 # each entry under the store that is not a directory, sorted by their
 # bytes, from its physical path when it is a directory.
 stamp::store_mac() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _r
   _r="$(stamp::_physical_dir "${1}")"
   stamp::_tree_records "${_r:-${1}}" | LC_ALL=C sort -z | stamp::_hmac "${2}"
@@ -600,7 +600,7 @@ stamp::_in_tops() {
 # Returns 1 and sets _STAMP_ID_ERR for a link that leads to a directory
 # outside these checkouts: lo cannot fingerprint that directory.
 stamp::_link_record() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _target
   _STAMP_LR=""
   if [[ -f "${2}" ]]; then
@@ -631,7 +631,7 @@ stamp::_link_record() {
 # leads to a directory outside the checkout (stamp::_identity_failure
 # prints the text).
 stamp::identity() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local LC_ALL=C _project _ptop="" _rc=0 _s _t _line _SUBMODULES_FT_DIR _SUBMODULES_FT_TOP
   local _STAMP_CLUSTERS_PHYS _STAMP_STORE_PHYS _STAMP_FLAT_PHYS _STAMP_LR _SUBMODULES_TMP _SUBMODULES_IN
   local -a _extra=() _srcs=() _sorted=() _STAMP_ROOTS=() _STAMP_TOPS=()
@@ -722,7 +722,7 @@ stamp::_identity_failure() {
 # 1 when a git call failed: _STAMP_B_ERR holds the text), _STAMP_B_PROJECT
 # and _STAMP_B_SOURCES (the source identity).
 stamp::begin() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _STAMP_STORE _STAMP_STORE_TEXT _STAMP_GIT _STAMP_PROJECT _STAMP_ID_ERR _STAMP_KEY
   local -a _STAMP_SOURCES=()
   stamp::store "${1}"
@@ -758,7 +758,7 @@ stamp::begin() {
 # build. It also warns when git does not ignore the stamp or the stamp key.
 # Returns 0.
 stamp::finish() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local _d="${1}" _docs="${3}" _sum="${4:-}" _path="${2}.stamp" _tmp _i _rc=0
   local _STAMP_GIT _STAMP_PROJECT _STAMP_ID_ERR _err
   local -a _STAMP_SOURCES=()
@@ -1015,7 +1015,7 @@ stamp::_short() { printf '%s' "${1:0:12}"; }
 # passes: it reads no checkout. lo hooks recreate and lo hooks apply use it,
 # because a Tilt hook runs after an edit that no lo build saw yet.
 stamp::check() {
-  [[ $- != *x* ]] || { local -; set +x; }  # a trace must not show a hash or the key
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # a trace must not show a hash or the key
   local LC_ALL=C _d="${1}" _a="${2}" _path="${2}.stamp" _when _sum _v _again _then _now _why _p _key
   local _STAMP_REASON _STAMP_P_DOMAIN _STAMP_P_ARTIFACT _STAMP_P_BUILT _STAMP_P_LO _STAMP_P_STORE _STAMP_P_STORE_SUM
   local _STAMP_P_PROJECT _STAMP_STORE _STAMP_STORE_TEXT _STAMP_GIT _STAMP_PROJECT _STAMP_ID_ERR _STAMP_KEY

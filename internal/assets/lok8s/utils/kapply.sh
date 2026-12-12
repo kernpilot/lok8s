@@ -141,7 +141,7 @@ kapply::escape() {
 # kapply.CountedLines.
 kapply::counted_lines() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the output can quote a Secret value
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the output can quote a Secret value
   local line key
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ "${line}" =~ ${_KAPPLY_OK} ]] || continue
@@ -265,7 +265,7 @@ kapply::run() {
 #   is a ⚠, never fatal — the caller decides whether to care.
 kapply::wait_ready() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local label="${1}" timeout="${2:-180}"; shift 2
   local -a kubectl_flags=("${@}")
   local manifest; manifest=$(cat)
@@ -448,7 +448,7 @@ kapply::_private_ok() {
 # (KUBERC=off).
 kapply::_apply_pass() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local label="${1}" manifest="${2}"; shift 2
   local -a kubectl_flags=("${@}")
   local out rc rc_file n tty=0; rc_file=$(mktemp)
@@ -462,6 +462,11 @@ kapply::_apply_pass() {
       | KUBERC=off kubectl "${kubectl_flags[@]}" apply --server-side --force-conflicts -f - 2>&1); echo "$?" >"${rc_file}"
   fi
   rc=$(cat "${rc_file}"); rm -f "${rc_file}"
+  # The output can hold Secret values. The global goes to no child, also
+  # when it has the export attribute from before: a set -a while this file
+  # was sourced, an export, or the environment of lo. With +i, bash never
+  # reads the output as arithmetic.
+  declare -g +x +i KAPPLY_LAST_OUTPUT
   KAPPLY_LAST_OUTPUT="${out}"
   if [[ -n "${KAPPLY_PRIVATE_LOG:-}" && -n "${out}" ]]; then
     if kapply::_private_ok; then
@@ -503,7 +508,7 @@ kapply::_apply_pass() {
 #   the caller, never a value of the manifest. The Go twin: kapply.RunPrivate.
 kapply::run_private() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the output can quote a Secret value
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the output can quote a Secret value
   local label="${1}" out rc=0 n
   shift
   out=$(KUBERC=off kubectl "$@" 2>&1) || rc=$?
@@ -530,13 +535,13 @@ kapply::run_private() {
 # SIGPIPE from printf.
 kapply::output_matches() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   printf '%s\n' "${2}" | grep -E "${1}" >/dev/null
 }
 
 kapply::apply() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   # A leading `--label <phase>` names the progress block (the addon/target).
   # `--heal-only <scope>` (the Go twin: Applier.HealScope) is the JSON list
   # of the identities (kapply::heal_scope) of the only manifest objects that
@@ -694,7 +699,7 @@ kapply::_heal_objects() {
 # (with --heal-only, only when the scope holds it too). The Go twin:
 # kapply.Heals.
 kapply::heals() {
-  [[ $- != *x* ]] || { local -; set +x; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }
   kapply::_heal_objects "${1}" | LC_ALL=C grep -a -xF -- "${2} ${3}" >/dev/null
 }
 
@@ -703,7 +708,7 @@ kapply::heals() {
 # read <manifest>; 1 when each key is a scalar. The Go twin:
 # kapply.NonScalarKey.
 kapply::non_scalar_key() {
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local out
   out="$(printf '%s' "${1}" | yq -N "${_KAPPLY_NON_SCALAR_KEY_YQ}" 2>/dev/null)" || return 0
   [[ "${out}" == *true* ]]
@@ -714,7 +719,7 @@ kapply::non_scalar_key() {
 # kapply::apply --heal-only. A document with no identity is not in it.
 # Prints [] for no document. The Go twin: kapply.NewHealScope.
 kapply::heal_scope() {
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local m
   for m in "$@"; do
     printf '%s' "${m}" | yq --yaml-fix-merge-anchor-to-spec -N 'select(. != null) | '"${_KAPPLY_HEAL_KEY_YQ}" 2>/dev/null || return 1
@@ -737,7 +742,7 @@ kapply::heal_scope() {
 # indicator |+ keeps its value. The Go twin: Applier.healImmutable.
 kapply::_heal_immutable() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local manifest="${1}" out="${2}" scope="" scoped=0; shift 2
   if [[ "${1-}" == --heal-only ]]; then
     scope="${2:-[]}" scoped=1
@@ -844,7 +849,7 @@ kapply::terminating_namespaces() {
 # the caller handles that race instead.
 kapply::_heal_terminating() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local manifest="${1}" out="${2}"; shift 2
   local -a kubectl_flags=("${@}")
 
@@ -899,7 +904,7 @@ kapply::_heal_terminating() {
 #   protects.
 kapply::preflight() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
-  [[ $- != *x* ]] || { local -; set +x; }   # the manifest can hold Secret values (utils/keysonly.sh)
+  [[ $- != *[xa]* ]] || { local -; set +xa; }   # the manifest can hold Secret values (utils/keysonly.sh)
   local age="${KAPPLY_PREFLIGHT_AGE:-30}"
   local crds="${KAPPLY_PREFLIGHT_CRDS:-drain}" crd_allow=""
   local -a kubectl_flags=()
