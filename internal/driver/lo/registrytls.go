@@ -698,8 +698,11 @@ var registryTLSBeforeSweepLock = func(string) {}
 func (dom *registryTLSDomain) close() { _ = dom.root.Close() }
 
 // scratch makes a new scratch dir (0700, a random name) in the domain dir
-// and takes its lock. The caller removes it (remove), which also gives the
-// lock back.
+// and takes its lock. lo opens the dir once, right after it makes it: that
+// descriptor holds the lock, and the removal checks the dir at the name
+// against it (remove), also when the lock fails. When lo cannot open the
+// dir, it removes it only while it is empty (os.Root.Remove). The caller
+// removes the dir (remove), which also gives the lock back.
 func (dom *registryTLSDomain) scratch(errOut io.Writer) (string, *os.File, error) {
 	for {
 		name := registryTLSScratchPrefix + rand.Text()
@@ -710,14 +713,26 @@ func (dom *registryTLSDomain) scratch(errOut io.Writer) (string, *os.File, error
 		if err != nil {
 			return "", nil, err
 		}
-		lock, err := dom.lock(name)
+		held, err := dom.root.Open(name)
 		if err != nil {
-			dom.remove(name, nil, errOut)
+			if rerr := dom.root.Remove(name); rerr != nil {
+				ui.WarnTo(errOut, "registry TLS: lo cannot remove the scratch directory %s, which can hold a private key. Next: remove it by hand", filepath.Join(dom.dir, name))
+			}
 			return "", nil, err
 		}
-		return name, lock, nil
+		registryTLSBeforeScratchLock(filepath.Join(dom.dir, name))
+		if err := unix.Flock(int(held.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			dom.remove(name, held, errOut)
+			return "", nil, err
+		}
+		return name, held, nil
 	}
 }
+
+// registryTLSBeforeScratchLock runs after lo opens its new scratch dir and
+// before it takes the lock. It does nothing; a test changes the directory
+// in it.
+var registryTLSBeforeScratchLock = func(string) {}
 
 // lock opens the scratch dir name and takes its lock: flock, exclusive,
 // without a wait (bash: flock -n on a descriptor of the dir). A lock that
@@ -734,32 +749,71 @@ func (dom *registryTLSDomain) lock(name string) (*os.File, error) {
 	return f, nil
 }
 
-// remove removes the scratch dir name through the root, then gives its
-// lock back. With a lock, name must still name the locked directory (Lstat
-// through the root, os.SameFile), else lo removes nothing and warns: the
-// name can name another directory since the lock. A scratch dir can hold a
-// private key, so a removal that fails is a [warn] that names it (bash:
-// lo::registry_tls_remove_scratch, which checks the device and inode).
-func (dom *registryTLSDomain) remove(name string, lock *os.File, errOut io.Writer) bool {
-	defer func() {
-		if lock != nil {
-			_ = lock.Close()
-		}
-	}()
-	if lock != nil {
-		locked, err := lock.Stat()
-		at, aerr := dom.root.Lstat(name)
-		if err != nil || aerr != nil || !at.IsDir() || !os.SameFile(locked, at) {
-			ui.WarnTo(errOut, "registry TLS: the scratch directory %s is not the directory that lo checked, so lo does not remove it. Next: check %s", filepath.Join(dom.dir, name), dom.dir)
-			return false
-		}
+// remove removes the scratch dir name, then closes held: the descriptor of
+// the dir that lo checked (its lock, or the descriptor whose lock failed).
+// The name can name another directory since that check, so lo removes
+// nothing unless the os.Root that lo opens at the name is the dir of held
+// (registryTLSOpenDir, os.SameFile). Then lo removes the entries of the dir
+// through that os.Root, which holds the dir and not the name, and removes
+// the empty dir by name (os.Root.Remove): that fails when another dir with
+// entries took the name. A dir that is not the one of held gives a [warn],
+// and so does a removal that fails: a scratch dir can hold a private key
+// (bash: lo::registry_tls_remove_scratch, which checks the device and
+// inode by path).
+func (dom *registryTLSDomain) remove(name string, held *os.File, errOut io.Writer) bool {
+	defer func() { _ = held.Close() }()
+	path := filepath.Join(dom.dir, name)
+	notChecked := func() bool {
+		ui.WarnTo(errOut, "registry TLS: the scratch directory %s is not the directory that lo checked, so lo does not remove it. Next: check %s", path, dom.dir)
+		return false
 	}
-	err := dom.root.RemoveAll(name)
+	want, err := held.Stat()
 	if err != nil {
-		ui.WarnTo(errOut, "registry TLS: lo cannot remove the scratch directory %s, which can hold a private key. Next: remove it by hand", filepath.Join(dom.dir, name))
+		return notChecked()
+	}
+	sroot, err := registryTLSOpenDir(dom.root, name, want)
+	if err != nil {
+		return notChecked()
+	}
+	registryTLSBeforeScratchRemove(path)
+	err = registryTLSRemoveEntries(sroot)
+	_ = sroot.Close()
+	if err == nil {
+		err = dom.root.Remove(name)
+	}
+	if err != nil {
+		if at, aerr := dom.root.Lstat(name); aerr == nil && !os.SameFile(want, at) {
+			return notChecked()
+		}
+		ui.WarnTo(errOut, "registry TLS: lo cannot remove the scratch directory %s, which can hold a private key. Next: remove it by hand", path)
 		return false
 	}
 	return true
+}
+
+// registryTLSBeforeScratchRemove runs after remove checks the scratch dir
+// and before it removes the entries. It does nothing; a test changes the
+// directory in it.
+var registryTLSBeforeScratchRemove = func(string) {}
+
+// registryTLSRemoveEntries removes each entry of the directory of r
+// through r: an entry that is a link goes, not its target.
+func registryTLSRemoveEntries(r *os.Root) error {
+	d, err := r.Open(".")
+	if err != nil {
+		return err
+	}
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		if err := r.RemoveAll(n); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // registryTLSDomainDir walks the path from the project root (or from the

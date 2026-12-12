@@ -815,6 +815,97 @@ func TestRegistriesTLSMintDoesNotRemoveADirThatTookThePlaceOfItsScratchDir(t *te
 	}
 }
 
+// lo removes the entries of its scratch dir through the os.Root that it
+// checked, and then the empty dir by name. A directory with an entry that
+// takes the name after the check stays: the removal by name fails on it,
+// and lo warns. The scratch dir of lo, now at another path, is empty. Bash
+// twin (by path): "registries_tls_cert: a scratch dir that changes stops
+// the store, and lo removes no other directory".
+func TestRegistriesTLSMintRemovesNoDirThatTakesTheNameAfterTheCheck(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	stubSecretPlugin(t, runner, p.Base)
+	own := filepath.Join(t.TempDir(), "own")
+	scratch := ""
+	t.Cleanup(func() { registryTLSBeforeScratchRemove = func(string) {} })
+	registryTLSBeforeScratchRemove = func(path string) {
+		registryTLSBeforeScratchRemove = func(string) {}
+		scratch = path
+		if err := os.Rename(path, own); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, filepath.Join(path, "keep"), "keep")
+	}
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err != nil {
+		t.Fatalf("registriesTLSCert: %v\n%s", err, errBuf.String())
+	}
+	if scratch == "" {
+		t.Fatalf("the removal did not run:\n%s", errBuf.String())
+	}
+	if !fsutil.FileExists(filepath.Join(scratch, "keep")) {
+		t.Fatal("lo removed the directory that took the name of its scratch dir")
+	}
+	if entries, err := os.ReadDir(own); err != nil || len(entries) != 0 {
+		t.Fatalf("the scratch dir of lo = %v, %v; want no entry", entries, err)
+	}
+	want := "registry TLS: the scratch directory " + scratch + " is not the directory that lo checked, so lo does not remove it. Next: check " + filepath.Dir(scratch)
+	if !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want the [warn] %q, got:\n%s", want, errBuf.String())
+	}
+}
+
+// When lo does not get the lock of its new scratch dir, it removes the dir
+// only when the name still names the dir that it opened. Here a test holds
+// the lock of the new dir, moves it away and puts another dir with an entry
+// at its name: that dir stays, and lo warns.
+func TestRegistriesTLSMintLockFailureRemovesNoDirThatItDidNotMake(t *testing.T) {
+	d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+	pluginBin, _ := stubSecretPlugin(t, runner, p.Base)
+	ran := false
+	inner := runner.handler
+	runner.handler = func(c execx.Cmd) error {
+		if c.Name == pluginBin {
+			ran = true
+		}
+		return inner(c)
+	}
+	scratch := ""
+	var hold *os.File
+	t.Cleanup(func() {
+		registryTLSBeforeScratchLock = func(string) {}
+		if hold != nil {
+			_ = hold.Close()
+		}
+	})
+	registryTLSBeforeScratchLock = func(path string) {
+		registryTLSBeforeScratchLock = func(string) {}
+		scratch = path
+		var err error
+		if hold, err = os.Open(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Flock(int(hold.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path, filepath.Join(t.TempDir(), "made")); err != nil {
+			t.Fatal(err)
+		}
+		testutil.WriteFile(t, filepath.Join(path, "keep"), "keep")
+	}
+	if err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf); err == nil {
+		t.Fatalf("want an error, got none:\n%s", errBuf.String())
+	}
+	if scratch == "" || ran {
+		t.Fatalf("want a stop before the generator (scratch %q, generator ran %v):\n%s", scratch, ran, errBuf.String())
+	}
+	if !fsutil.FileExists(filepath.Join(scratch, "keep")) {
+		t.Fatal("lo removed a directory that it did not make")
+	}
+	want := "registry TLS: the scratch directory " + scratch + " is not the directory that lo checked, so lo does not remove it. Next: check " + filepath.Dir(scratch)
+	if !strings.Contains(errBuf.String(), want) {
+		t.Fatalf("want the [warn] %q, got:\n%s", want, errBuf.String())
+	}
+}
+
 // Half a legacy pair is no pair: one [warn] names it, nothing is imported,
 // a fresh cert is minted.
 func TestRegistriesTLSCertIncompleteLegacyPairWarnsAndMints(t *testing.T) {

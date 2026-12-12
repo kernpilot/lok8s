@@ -849,18 +849,21 @@ Migrate an existing project in three steps:
    scratch directory.
 
    If `clusters/` or `clusters/<domain>/` is a symbolic link, `lo up` stops
-   with an error and writes no scratch directory. The `lo` binary opens each
-   directory on that path through the one before it, and it keeps the domain
-   directory open for the life of the scratch directory.
+   with an error and writes no scratch directory.
+
+   The `lo` binary opens each directory on that path through the one before
+   it, and it keeps the domain directory open for the life of the scratch
+   directory. It removes the files of its scratch directory through a handle
+   of that directory, and then the empty directory.
 
    The bash implementation cannot keep a directory open in this way. Before
    each step that writes, changes or removes in its scratch directory, it
    checks that the path still names the directory that it made (device and
    inode).
 
-   The bash implementation stores regular files only. A directory or a link
-   in the place of its scratch directory or of a file in it stops the run,
-   and lo removes nothing there.
+   The bash implementation writes new files only (`set -C`), and it stores
+   regular files only. A directory or a link in the place of its scratch
+   directory or of a file in it stops the run, and lo removes nothing there.
 
 After step 4, lok8s reads nothing in `.secrets/`. Remove the directory.
 

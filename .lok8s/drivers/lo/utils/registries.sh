@@ -463,8 +463,8 @@ lo::registry_tls_import_into() {
   # The subshell goes into the checked directory
   # (lo::registry_tls_legacy_enter) and copies each file from there. It
   # exits 4 when the directory is not the one of the walk, 5 when a file
-  # links out of the project, and 6 when the scratch dir is not the one that
-  # lo made.
+  # links out of the project, and 6 when a write into the scratch dir stops
+  # (lo::registry_tls_new_file).
   ( lo::registry_tls_legacy_enter "${dir}" "${id}" "${want}" || exit 4
     local name file_rc
     for name in "${LO_REGISTRY_TLS_FILES[@]}"; do
@@ -520,13 +520,13 @@ lo::registry_tls_pem_text() {
 # the project dir as pwd -P prints it). lo opens the file first, then
 # compares the open file (stat -L of /dev/fd/3) with the end of the links
 # (realpath -e) by device and inode: a link that changes after the open
-# fails the check. Before the write, the scratch dir must still be the one
-# that lo made (lo::registry_tls_scratch_check). Returns 5 when the end of
-# the links is out of the project, 6 when the scratch dir changed, 1 on
-# each other failure. tls.key gets the mode 0600, as the mint writes it.
-# Go: registryTLSLegacyRead, which reads into memory.
+# fails the check. The write goes through lo::registry_tls_new_file, which
+# checks the scratch dir and writes a new file only. Returns 5 when the end
+# of the links is out of the project, 6 when the write stops (its error
+# line is out), 1 on each other failure. tls.key gets the mode 0600, as the
+# mint writes it. Go: registryTLSLegacyRead, which reads into memory.
 lo::registry_tls_legacy_copy() {
-  local name="${1}" want="${2}" out="${3}/${1}" real
+  local name="${1}" want="${2}" real
   { exec 3< "${name}"; } 2>/dev/null || return 1
   real=$(realpath -e -- "${name}" 2>/dev/null && printf .) || return 1
   real="${real%.}"
@@ -534,11 +534,10 @@ lo::registry_tls_legacy_copy() {
   [[ "${real}" == "${want%/}/"* ]] || return 5
   [[ "$(LC_ALL=C command stat -L -c '%d:%i %F' -- /dev/fd/3 2>/dev/null)" \
      == "$(LC_ALL=C command stat -c '%d:%i' -- "${real}" 2>/dev/null) regular file" ]] || return 1
-  lo::registry_tls_scratch_check "${3}" "${4}" || return 6
   if [[ "${name}" == tls.key ]]; then
-    (umask 077 && cat <&3 > "${out}") || return 1
+    (umask 077 && lo::registry_tls_new_file "${3}" "${4}" "${name}" <&3) || return 6
   else
-    cat <&3 > "${out}" || return 1
+    lo::registry_tls_new_file "${3}" "${4}" "${name}" <&3 || return 6
   fi
   exec 3<&-
 }
@@ -737,6 +736,33 @@ lo::registry_tls_scratch_check() {
   done
 }
 
+# lo::registry_tls_new_file <dir> <id> <name>: copy stdin into the new
+# scratch file <dir>/<name>. dir must still be the scratch dir that lo made
+# (lo::registry_tls_scratch_check), and no file and no link may be at
+# <name> (lo::registry_tls_absent). Then bash writes under set -C
+# (noclobber), in a subshell that keeps the setting of the caller: bash
+# opens a path that is not there with O_CREAT|O_EXCL, which follows no link
+# and fails when the path is there. Thus a link or a file that takes the
+# place of <name> after the check also stops the write. Else an error line,
+# and 1. Go writes no scratch file.
+lo::registry_tls_new_file() {
+  local f="${1}/${3}"
+  lo::registry_tls_scratch_check "${1}" "${2}" || return 1
+  if ! lo::registry_tls_absent "${f}"; then
+    echo "error: registry TLS: the scratch file ${f} is there before lo writes it, so lo stops. Next: check ${1%/*}" >&2
+    return 1
+  fi
+  if ! ( set -C && exec cat > "${f}" ) 2>/dev/null; then
+    echo "error: registry TLS: lo cannot write the new scratch file ${f}, so lo stops. Next: check ${1%/*}" >&2
+    return 1
+  fi
+}
+
+# lo::registry_tls_absent <path>: 0 when no file and no link is at path.
+lo::registry_tls_absent() {
+  [[ ! -e "${1}" && ! -L "${1}" ]]
+}
+
 # lo::registry_tls_remove_scratch <dir> <fd> <id>: remove a scratch dir of
 # lo, then close fd, the descriptor that holds its lock (empty: no lock).
 # lo removes the directory only when the path still names the directory
@@ -799,8 +825,10 @@ lo::registry_tls_domain_dir() {
 }
 
 # The mint body, run with the scratch dir owned by lo::registry_tls_mint.
-# Before the plugin run and before each write, the scratch dir must still be
-# the one that lo made (lo::registry_tls_scratch_check).
+# Before the plugin run, the scratch dir must still be the one that lo made
+# (lo::registry_tls_scratch_check). Each write goes through
+# lo::registry_tls_new_file, which runs that check and writes a new file
+# only. lo decodes each file right before its write.
 lo::registry_tls_mint_into() {
   local scratch="${1}" scratch_id="${2}" plugin_bin="${3}" vol="${4}" exists="${5}"
   shift 5
@@ -840,17 +868,17 @@ EOF
     echo "error: registry TLS cert extraction failed (plugin output had no tls.crt/tls.key)" >&2
     return 1
   fi
-  lo::registry_tls_scratch_check "${scratch}" "${scratch_id}" || return 1   # tls.crt
-  printf '%s' "${crt_b64}" | base64 -d > "${scratch}/tls.crt"
-  lo::registry_tls_scratch_check "${scratch}" "${scratch_id}" || return 1   # tls.key
-  (umask 077 && printf '%s' "${key_b64}" | base64 -d > "${scratch}/tls.key")
-  lo::registry_tls_scratch_check "${scratch}" "${scratch_id}" || return 1   # .sans
-  printf '%s\n' "${sans[@]}" > "${scratch}/.sans"
+  local crt key
+  crt=$(printf '%s' "${crt_b64}" | base64 -d; printf '\001')
+  crt="${crt%$'\001'}"
+  printf '%s' "${crt}" | lo::registry_tls_new_file "${scratch}" "${scratch_id}" tls.crt || return 1
+  key=$(printf '%s' "${key_b64}" | base64 -d; printf '\001')
+  (umask 077 && printf '%s' "${key%$'\001'}" | lo::registry_tls_new_file "${scratch}" "${scratch_id}" tls.key) || return 1
+  key=""
+  printf '%s\n' "${sans[@]}" | lo::registry_tls_new_file "${scratch}" "${scratch_id}" .sans || return 1
 
   lo::registry_tls_store "${vol}" "${exists}" "${scratch}" "${scratch_id}" || return 1
-  local crt
-  crt=$(printf '%s' "${crt_b64}" | base64 -d; printf '\001')
-  LO_REGISTRY_TLS_CRT="${crt%$'\001'}"
+  LO_REGISTRY_TLS_CRT="${crt}"
   debug "minted registry TLS cert with SANs: ${sans[*]}"
   lo::registry_tls_retire_legacy || return 1
 }

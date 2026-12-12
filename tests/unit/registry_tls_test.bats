@@ -2110,6 +2110,130 @@ STUB
   [ -d "${b}" ]
 }
 
+# _plant <name> <target>: a link to <target> at <name> in the scratch dir of
+# the run. Its path goes to ${BATS_TEST_TMPDIR}/planted.
+_plant() {
+  local s
+  s=$(compgen -G "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/.registry-tls-tmp.*") || return 1
+  ln -s -- "${2}" "${s}/${1}" && printf '%s\n' "${s}/${1}" > "${BATS_TEST_TMPDIR}/planted"
+}
+
+# _import_pair: a valid legacy pair with its .sans.
+_import_pair() {
+  local legacy="${BATS_TEST_TMPDIR}/.secrets/tls/registries"
+  local -a sans=()
+  mapfile -t sans < <(lo::registry_tls_sans)
+  _leaf "${legacy}" "${sans[@]}"
+  lo::registry_tls_sans > "${legacy}/.sans"
+}
+
+# Each write into the scratch dir makes a new file only. A file or a link
+# that is at the name before the write stops the run: lo writes nothing
+# through the link, and stores nothing. The cases put a link to a file out
+# of the scratch dir at tls.crt and tls.key of the mint (at the decode of
+# the file), a link to no file at .sans of the mint, and a link at tls.key
+# of the import (at the second copy). Go writes no scratch file.
+@test "registries_tls_cert: a link at a scratch file before its write stops the run" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev" arm="${BATS_TEST_TMPDIR}/armed"
+  local outside="${BATS_TEST_TMPDIR}/outside" c name target f
+  base64() {
+    if [[ "${1}" == -d ]]; then
+      if _armed crt; then
+        _plant tls.crt "${outside}"
+      elif _armed key; then
+        echo key-now > "${arm}"
+      elif _armed key-now; then
+        _plant tls.key "${outside}"
+      elif _armed sans; then
+        echo sans-now > "${arm}"
+      elif _armed sans-now; then
+        _plant .sans "${BATS_TEST_TMPDIR}/no-such-file"
+      fi
+    fi
+    command base64 "$@"
+  }
+  realpath() {
+    if _armed import-key; then
+      echo import-key-now > "${arm}"
+    elif _armed import-key-now; then
+      _plant tls.key "${outside}"
+    fi
+    command realpath "$@"
+  }
+  for c in crt:tls.crt key:tls.key sans:.sans import-key:tls.key; do
+    name="${c#*:}" c="${c%%:*}"
+    export FAKE_VOL="${BATS_TEST_TMPDIR}/fake-docker-${c}" DOCKER_LOG="${BATS_TEST_TMPDIR}/docker-${c}.log"
+    mkdir -p "${FAKE_VOL}/volumes" "${FAKE_VOL}/containers"
+    : > "${DOCKER_LOG}"
+    printf OUTSIDE > "${outside}"
+    chmod 0640 "${outside}"
+    rm -f -- "${BATS_TEST_TMPDIR}/planted"
+    [[ "${c}" != import-* ]] || _import_pair
+    echo "${c}" > "${arm}"
+
+    run lo::registries_tls_cert test.lok8s.dev
+    assert_failure
+    [ -f "${BATS_TEST_TMPDIR}/planted" ] || { echo "${c}: the case planted nothing"; false; }
+    f=$(cat "${BATS_TEST_TMPDIR}/planted")
+    [ "${f##*/}" = "${name}" ]
+    assert_line "error: registry TLS: the scratch file ${f} is there before lo writes it, so lo stops. Next: check ${domain_dir}"
+    [ "$(cat "${outside}")" = OUTSIDE ] || { echo "${c}: lo wrote through the link"; false; }
+    [ "$(stat -c %a "${outside}")" = 640 ] || { echo "${c}: lo changed the mode of the file at the end of the link"; false; }
+    [ ! -e "${BATS_TEST_TMPDIR}/no-such-file" ] || { echo "${c}: lo made the file at the end of the link"; false; }
+    [ "$(grep -c -F 'docker cp - ' "${DOCKER_LOG}")" -eq 0 ] || { echo "${c}: lo stored files"; false; }
+    [ -z "$(compgen -G "${domain_dir}/.registry-tls-tmp.*")" ] || { echo "${c}: lo left its scratch dir"; false; }
+  done
+}
+
+# The check before a write cannot hold the name: a link can take its place
+# after the check. bash writes under set -C (noclobber), so it opens the
+# new file with O_CREAT|O_EXCL, and the open fails on the link. The cases
+# put the link at tls.key of the mint and at tls.crt of the import, in a
+# stub of the check (lo::registry_tls_absent) that then passes.
+@test "registries_tls_cert: a link that takes the place of a scratch file after its check fails the write" {
+  _write_tls_spec true
+  source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
+  lo::read_network_config "${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev/cluster.lok8s.yaml"
+  _stub_secret_plugin
+  _stub_docker
+  local domain_dir="${BATS_TEST_TMPDIR}/clusters/test.lok8s.dev" arm="${BATS_TEST_TMPDIR}/armed"
+  local outside="${BATS_TEST_TMPDIR}/outside" c name f
+  eval "_inner_absent() $(declare -f lo::registry_tls_absent | tail -n +2)"
+  lo::registry_tls_absent() {
+    if [[ "${1}" == */"$(cat "${BATS_TEST_TMPDIR}/at" 2>/dev/null)" ]] && _armed absent; then
+      ln -s -- "${outside}" "${1}" && printf '%s\n' "${1}" > "${BATS_TEST_TMPDIR}/planted"
+      return 0
+    fi
+    _inner_absent "$@"
+  }
+  for c in mint:tls.key import:tls.crt; do
+    name="${c#*:}" c="${c%%:*}"
+    export FAKE_VOL="${BATS_TEST_TMPDIR}/fake-docker-${c}" DOCKER_LOG="${BATS_TEST_TMPDIR}/docker-${c}.log"
+    mkdir -p "${FAKE_VOL}/volumes" "${FAKE_VOL}/containers"
+    : > "${DOCKER_LOG}"
+    printf OUTSIDE > "${outside}"
+    chmod 0640 "${outside}"
+    rm -f -- "${BATS_TEST_TMPDIR}/planted"
+    [[ "${c}" != import ]] || _import_pair
+    echo "${name}" > "${BATS_TEST_TMPDIR}/at"
+    echo absent > "${arm}"
+
+    run lo::registries_tls_cert test.lok8s.dev
+    assert_failure
+    [ -f "${BATS_TEST_TMPDIR}/planted" ] || { echo "${c}: the case planted nothing"; false; }
+    f=$(cat "${BATS_TEST_TMPDIR}/planted")
+    assert_line "error: registry TLS: lo cannot write the new scratch file ${f}, so lo stops. Next: check ${domain_dir}"
+    [ "$(cat "${outside}")" = OUTSIDE ] || { echo "${c}: lo wrote through the link"; false; }
+    [ "$(stat -c %a "${outside}")" = 640 ]
+    [ "$(grep -c -F 'docker cp - ' "${DOCKER_LOG}")" -eq 0 ] || { echo "${c}: lo stored files"; false; }
+  done
+}
+
 @test "registries: every container mounts the volume read-only; a new cert recreates them" {
   _write_tls_spec true
   source "${_PROJECT_ROOT}/.lok8s/drivers/lo/main"
