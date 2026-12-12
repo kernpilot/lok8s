@@ -853,6 +853,70 @@ func TestRegistriesTLSMintRemovesNoDirThatTakesTheNameAfterTheCheck(t *testing.T
 	}
 }
 
+// lo removes the name of its scratch dir only while it is an empty
+// directory (rmdir), so a regular file that takes the name stays: after the
+// check of the removal, and when the open of the new dir fails. lo warns
+// in both cases. In the second case, a file that the test cannot open (mode
+// 0) makes the open fail, so it does not run as root.
+func TestRegistriesTLSMintRemovesNoFileThatTakesTheNameOfItsScratchDir(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hook *func(string)
+		mode os.FileMode
+		fail bool
+	}{
+		{"after the check", &registryTLSBeforeScratchRemove, 0o600, false},
+		{"when the open fails", &registryTLSBeforeScratchOpen, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mode == 0 && os.Geteuid() == 0 {
+				t.Skip("root opens a file of mode 0")
+			}
+			d, runner, _, errBuf, p, _ := tlsDriver(t, "true")
+			pluginBin, _ := stubSecretPlugin(t, runner, p.Base)
+			ran := false
+			inner := runner.handler
+			runner.handler = func(c execx.Cmd) error {
+				if c.Name == pluginBin {
+					ran = true
+				}
+				return inner(c)
+			}
+			own := filepath.Join(t.TempDir(), "own")
+			scratch := ""
+			t.Cleanup(func() { *tc.hook = func(string) {} })
+			*tc.hook = func(path string) {
+				*tc.hook = func(string) {}
+				scratch = path
+				if err := os.Rename(path, own); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("keep"), tc.mode); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := d.registriesTLSCert(t.Context(), tlsDomain, errBuf)
+			if tc.fail != (err != nil) {
+				t.Fatalf("registriesTLSCert: %v (want an error: %v)\n%s", err, tc.fail, errBuf.String())
+			}
+			if scratch == "" || ran == tc.fail {
+				t.Fatalf("scratch %q, generator ran %v:\n%s", scratch, ran, errBuf.String())
+			}
+			fi, lerr := os.Lstat(scratch)
+			if lerr != nil || !fi.Mode().IsRegular() || fi.Size() != int64(len("keep")) {
+				t.Fatalf("the file at the name of the scratch dir = %v, %v; want the file of the test", fi, lerr)
+			}
+			if entries, err := os.ReadDir(own); err != nil || len(entries) != 0 {
+				t.Fatalf("the scratch dir of lo = %v, %v; want no entry", entries, err)
+			}
+			want := "registry TLS: the scratch directory " + scratch + " is not the directory that lo checked, so lo does not remove it. Next: check " + filepath.Dir(scratch)
+			if !strings.Contains(errBuf.String(), want) {
+				t.Fatalf("want the [warn] %q, got:\n%s", want, errBuf.String())
+			}
+		})
+	}
+}
+
 // When lo does not get the lock of its new scratch dir, it removes the dir
 // only when the name still names the dir that it opened. Here a test holds
 // the lock of the new dir, moves it away and puts another dir with an entry

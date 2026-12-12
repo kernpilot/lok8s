@@ -701,8 +701,8 @@ func (dom *registryTLSDomain) close() { _ = dom.root.Close() }
 // and takes its lock. lo opens the dir once, right after it makes it: that
 // descriptor holds the lock, and the removal checks the dir at the name
 // against it (remove), also when the lock fails. When lo cannot open the
-// dir, it removes it only while it is empty (os.Root.Remove). The caller
-// removes the dir (remove), which also gives the lock back.
+// dir, it removes it only while it is an empty directory (rmdir). The
+// caller removes the dir (remove), which also gives the lock back.
 func (dom *registryTLSDomain) scratch(errOut io.Writer) (string, *os.File, error) {
 	for {
 		name := registryTLSScratchPrefix + rand.Text()
@@ -713,9 +713,13 @@ func (dom *registryTLSDomain) scratch(errOut io.Writer) (string, *os.File, error
 		if err != nil {
 			return "", nil, err
 		}
+		registryTLSBeforeScratchOpen(filepath.Join(dom.dir, name))
 		held, err := dom.root.Open(name)
 		if err != nil {
-			if rerr := dom.root.Remove(name); rerr != nil {
+			switch rerr := dom.rmdir(name); {
+			case errors.Is(rerr, unix.ENOTDIR):
+				dom.warnNotChecked(name, errOut)
+			case rerr != nil:
 				ui.WarnTo(errOut, "registry TLS: lo cannot remove the scratch directory %s, which can hold a private key. Next: remove it by hand", filepath.Join(dom.dir, name))
 			}
 			return "", nil, err
@@ -727,6 +731,32 @@ func (dom *registryTLSDomain) scratch(errOut io.Writer) (string, *os.File, error
 		}
 		return name, held, nil
 	}
+}
+
+// registryTLSBeforeScratchOpen runs after lo makes its new scratch dir and
+// before it opens it. It does nothing; a test changes the directory in it.
+var registryTLSBeforeScratchOpen = func(string) {}
+
+// rmdir removes the entry name of the domain dir only while it is an empty
+// directory: unlinkat(2) with AT_REMOVEDIR, relative to a descriptor of
+// the domain dir. It fails on a file or a link (ENOTDIR) and on a
+// directory with entries (ENOTEMPTY). os.Root.Remove removes a file too.
+func (dom *registryTLSDomain) rmdir(name string) error {
+	d, err := dom.root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	if err := unix.Unlinkat(int(d.Fd()), name, unix.AT_REMOVEDIR); err != nil {
+		return &fs.PathError{Op: "rmdir", Path: filepath.Join(dom.dir, name), Err: err}
+	}
+	return nil
+}
+
+// warnNotChecked prints the [warn] line for a scratch dir name that lo
+// does not remove: the name is not the directory that lo checked.
+func (dom *registryTLSDomain) warnNotChecked(name string, errOut io.Writer) {
+	ui.WarnTo(errOut, "registry TLS: the scratch directory %s is not the directory that lo checked, so lo does not remove it. Next: check %s", filepath.Join(dom.dir, name), dom.dir)
 }
 
 // registryTLSBeforeScratchLock runs after lo opens its new scratch dir and
@@ -755,8 +785,8 @@ func (dom *registryTLSDomain) lock(name string) (*os.File, error) {
 // nothing unless the os.Root that lo opens at the name is the dir of held
 // (registryTLSOpenDir, os.SameFile). Then lo removes the entries of the dir
 // through that os.Root, which holds the dir and not the name, and removes
-// the empty dir by name (os.Root.Remove): that fails when another dir with
-// entries took the name. A dir that is not the one of held gives a [warn],
+// the empty dir by name (rmdir): that fails when a file or another dir
+// with entries took the name. A dir that is not the one of held gives a [warn],
 // and so does a removal that fails: a scratch dir can hold a private key
 // (bash: lo::registry_tls_remove_scratch, which checks the device and
 // inode by path).
@@ -764,7 +794,7 @@ func (dom *registryTLSDomain) remove(name string, held *os.File, errOut io.Write
 	defer func() { _ = held.Close() }()
 	path := filepath.Join(dom.dir, name)
 	notChecked := func() bool {
-		ui.WarnTo(errOut, "registry TLS: the scratch directory %s is not the directory that lo checked, so lo does not remove it. Next: check %s", path, dom.dir)
+		dom.warnNotChecked(name, errOut)
 		return false
 	}
 	want, err := held.Stat()
@@ -779,7 +809,7 @@ func (dom *registryTLSDomain) remove(name string, held *os.File, errOut io.Write
 	err = registryTLSRemoveEntries(sroot)
 	_ = sroot.Close()
 	if err == nil {
-		err = dom.root.Remove(name)
+		err = dom.rmdir(name)
 	}
 	if err != nil {
 		if at, aerr := dom.root.Lstat(name); aerr == nil && !os.SameFile(want, at) {
