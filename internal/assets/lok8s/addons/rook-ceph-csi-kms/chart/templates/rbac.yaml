@@ -4,7 +4,7 @@ feature that reads objects through the Kubernetes API. Each value renders
 only the rules that the feature calls, and binds them only to the plugin
 that calls them. The call sites are in ceph-csi v3.18.1 (the plugin image
 of ceph-csi-operator v1.1.0, internal/controller/defaults.go:37) and Rook
-v1.21.3; internal/addons/rookceph_kms_test.go holds the inventory with
+v1.21.4; internal/addons/rookceph_kms_test.go holds the inventory with
 file:line and checks every render against it.
 
 Two scopes:

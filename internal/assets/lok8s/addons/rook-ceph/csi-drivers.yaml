@@ -9,7 +9,7 @@
 # CSIDriver exists, and every ceph PVC stays Pending. (Root-caused on the kubehz
 # pilot 2026-07-02; verified against ceph-csi-operator v1.0.1.)
 #
-# Version tracks the ceph-csi-operator subchart that rook-ceph @v1.21.3 installs
+# Version tracks the ceph-csi-operator subchart that rook-ceph @v1.21.4 installs
 # (1.1.0, per the dependencies of its Chart.yaml). Keep drivers and operator in
 # lockstep. Changes 1.0.4 → 1.1.0 that touch our render are all in the plugin
 # ClusterRoles (fixtures in internal/addons/testdata/rook-ceph/):
