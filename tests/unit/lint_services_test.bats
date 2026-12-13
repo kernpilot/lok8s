@@ -524,3 +524,78 @@ YAML
   assert_output --partial "no 'lok8s.dev/name: kubehz-operator' label found"
   refute_output --partial "lok8s.dev/name: kubehz-api' label found"
 }
+
+# lint::lok8s_yaml reads the fields of a component with yq's `//`, so a
+# boolean false is no value: a component with name: false and build: False
+# misses both. A quoted "false" is text, so the second component passes.
+# defaults.dockerfile and the path of a service are text fields that the
+# Tiltfile reads (lint::_text_field): a boolean false there is an error of
+# its own, and the path still resolves to ./<name>. The real yq reads the
+# files. Go twin: TestServicesReadABooleanFalseAsYqDoes (internal/lint).
+@test "lint::services and lint::lok8s_yaml read a boolean false as yq's // does" {
+  bats_require_minimum_version 1.5.0
+  mkdir -p "${BATS_TEST_TMPDIR}/app"
+  printf 'defaults:\n  dockerfile: false\nservices:\n  app:\n    path: false\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'components:\n  - name: false\n    build: False\n  - name: "false"\n    build: "false"\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+
+  run --separate-stderr lint::services
+  assert_failure
+  [ "${stderr}" = "[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
+[error]   services.yaml: services.app.path must be a non-empty string, got 'false'
+[error]   lok8s.yaml (app): components[0] is missing required 'name'
+[error]   lok8s.yaml (app): components[[0]] is missing required 'build'
+[error]   4 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; return 1; }
+}
+
+# defaults.dockerfile and services.<name>.path, when the key is there, must
+# be text that the Tiltfile can use: dockerfile service or production, a
+# path that is not empty. Each other value is one error that names the
+# value as yq -r prints it, or "a map" or "a list". The real yq reads the
+# files. Go twin: TestServicesTextFields (internal/lint).
+@test "lint::services checks defaults.dockerfile and the path of a service as text" {
+  bats_require_minimum_version 1.5.0
+  local count="[error]   1 services.yaml/lok8s.yaml validation error(s)"
+  local df="[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got"
+  local path="[error]   services.yaml: services.app.path must be a non-empty string, got"
+  local -a rows=(
+    $'defaults:\n  dockerfile: service\n@@'
+    $'defaults:\n  dockerfile: "production"\n@@'
+    $'defaults:\n  dockerfile: false\n@@'"${df} 'false'"
+    $'defaults:\n  dockerfile: False\n@@'"${df} 'False'"
+    $'defaults:\n  dockerfile: true\n@@'"${df} 'true'"
+    $'defaults:\n  dockerfile: null\n@@'"${df} 'null'"
+    $'defaults:\n  dockerfile: ~\n@@'"${df} '~'"
+    $'defaults:\n  dockerfile:\n@@'"${df} ''"
+    $'defaults:\n  dockerfile: "false"\n@@'"${df} 'false'"
+    $'defaults:\n  dockerfile: 1\n@@'"${df} '1'"
+    $'defaults:\n  dockerfile: {a: 1}\n@@'"${df} a map"
+    $'defaults:\n  dockerfile: [service]\n@@'"${df} a list"
+    $'defaults:\n  build: &b service\n  dockerfile: *b\n@@'"${df} '*b'"
+    $'defaults:\n  dockerfile: ! service\n@@'
+    $'defaults:\n  dockerfile: ! 1\n@@'"${df} '1'"
+    $'defaults:\n  dockerfile: |\n    service\n@@'"${df} 'service"$'\n'"'"
+    $'defaults:\n  build: true\n@@'
+    $'services:\n  app:\n    path: ./src/app\n@@'
+    $'services:\n  app:\n    path: "false"\n@@'
+    $'services:\n  app:\n    path: false\n@@'"${path} 'false'"
+    $'services:\n  app:\n    path: null\n@@'"${path} 'null'"
+    $'services:\n  app:\n    path: ""\n@@'"${path} ''"
+    $'services:\n  app:\n    path: 1\n@@'"${path} '1'"
+    $'services:\n  app:\n    path: {a: 1}\n@@'"${path} a map"
+    $'services:\n  app:\n    path: ! ./src\n@@'
+    $'services:\n  app:\n    build: true\n@@'
+  )
+  local row yaml want
+  for row in "${rows[@]}"; do
+    yaml="${row%%@@*}" want="${row#*@@}"
+    printf '%s' "${yaml}" > "${BATS_TEST_TMPDIR}/services.yaml"
+    run --separate-stderr lint::services
+    if [[ -z "${want}" ]]; then
+      [ "${status}" -eq 0 ] && [ -z "${stderr}" ] \
+        || { printf 'services.yaml:\n%s\nstatus %s, stderr: %s\n' "${yaml}" "${status}" "${stderr}"; return 1; }
+    else
+      [ "${status}" -eq 1 ] && [ "${stderr}" = "${want}"$'\n'"${count}" ] \
+        || { printf 'services.yaml:\n%s\nstatus %s, stderr: %s\n' "${yaml}" "${status}" "${stderr}"; return 1; }
+    fi
+  done
+}

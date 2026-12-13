@@ -555,6 +555,83 @@ for side in bash go; do
     "/clusters/kdalias.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap."
   kver_pin "${side}: kdalias.dev runs no rule of the driver" "${WORK}/${side}.err" "spec.kubernetes.version 'kindest" absent
 done
+# fbool.dev: apiVersion and metadata.name are a boolean false. Both read
+# the fields as yq's `//` does, which takes a boolean false as no value:
+# two errors of a missing field. fref.dev: a deploy spec with
+# spec.clusterRef: false misses spec.clusterRef. frefdom.dev: a clusterRef
+# whose domain is False has no domain to check, so the domain passes.
+mkdir -p "${CL}/fbool.dev/secrets" "${CL}/fref.dev/secrets" "${CL}/frefdom.dev/secrets"
+printf 'kind: Lo\napiVersion: false\nmetadata: {name: false}\nspec:\n  bootstrap: []\n' \
+  > "${CL}/fbool.dev/cluster.lok8s.yaml"
+printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: fref\nspec:\n  clusterRef: false\n' \
+  > "${CL}/fref.dev/deploy.lok8s.yaml"
+printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: frefdom\nspec:\n  clusterRef: {domain: False}\n' \
+  > "${CL}/frefdom.dev/deploy.lok8s.yaml"
+check - lint --domain fbool.dev
+lint_err_is fbool.dev "[error]   Missing required field: apiVersion
+[error]   Missing required field: metadata.name
+[error] 2 validation error(s)"
+check - lint --domain fref.dev
+lint_err_is fref.dev "[error]   Missing required field: spec.clusterRef
+[error] 1 validation error(s)"
+check - lint --domain frefdom.dev
+for side in bash go; do
+  kver_pin "${side}: frefdom.dev passes" "${WORK}/${side}.out" "  OK"
+done
+# fkind.dev: a cluster spec with kind: false. Its kind is not a bare
+# driver name (an error of its own), and the read of the field with `//`
+# takes the boolean false as no value: kind is missing too, and so the
+# spec has neither spec.kind nor kind (a warning).
+mkdir -p "${CL}/fkind.dev/secrets"
+printf 'kind: false\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fkind\nspec:\n  bootstrap: []\n' \
+  > "${CL}/fkind.dev/cluster.lok8s.yaml"
+check - lint --domain fkind.dev
+lint_err_is fkind.dev "[error]   the kind of PROJ/clusters/fkind.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the top mapping has a merge key (<<) or a key that is an alias (*name), remove it. Then run lo lint again.
+[error]   Missing required field: kind
+[warn]   Missing spec.kind (cluster runtime type)
+[error] 2 validation error(s)"
+# The same rule in lok8s.yaml, in a project of its own, so that the
+# services.yaml of the cases above stays as it is: a component with
+# name: false and build: False misses both, and a component with a quoted
+# "false" as its name and its build passes. defaults.dockerfile and the
+# path of a service are text fields that the Tiltfile reads: a boolean
+# false there is an error of its own (the Tiltfile refuses dockerfile
+# false and reads the path false as False/).
+FBOOL="${WORK}/fbool"
+parity::new_project "${FBOOL}"
+mkdir -p "${FBOOL}/clusters/fb.dev/secrets" "${FBOOL}/app"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fb\nspec:\n  bootstrap: []\n' \
+  > "${FBOOL}/clusters/fb.dev/cluster.lok8s.yaml"
+printf 'defaults:\n  dockerfile: false\nservices:\n  app:\n    path: false\n' > "${FBOOL}/services.yaml"
+printf 'components:\n  - name: false\n    build: False\n  - name: "false"\n    build: "false"\n' > "${FBOOL}/app/lok8s.yaml"
+PARITY_DIR_GO="${FBOOL}" PARITY_DIR_BASH="${FBOOL}" check - lint --domain fb.dev
+for side in bash go; do
+  kver_pin "${side}: fbool reads the component name as missing" "${WORK}/${side}.err" "lok8s.yaml (app): components[0] is missing required 'name'"
+  kver_pin "${side}: fbool reads the component build as missing" "${WORK}/${side}.err" "lok8s.yaml (app): components[[0]] is missing required 'build'"
+  kver_pin "${side}: fbool passes the component with a quoted false" "${WORK}/${side}.err" "components[1]" absent
+  kver_pin "${side}: fbool refuses defaults.dockerfile false" "${WORK}/${side}.err" "services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'"
+  kver_pin "${side}: fbool refuses the path false" "${WORK}/${side}.err" "services.yaml: services.app.path must be a non-empty string, got 'false'"
+  kver_pin "${side}: fbool counts four errors" "${WORK}/${side}.err" "4 services.yaml/lok8s.yaml validation error(s)"
+done
+# More shapes of the two text fields, in a project of its own: a
+# dockerfile that ends with a newline (a block scalar), and a path that is
+# empty text, a null, an alias of a boolean, or a map.
+FTEXT="${WORK}/ftext"
+parity::new_project "${FTEXT}"
+mkdir -p "${FTEXT}/clusters/ft.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: ft\nspec:\n  bootstrap: []\n' \
+  > "${FTEXT}/clusters/ft.dev/cluster.lok8s.yaml"
+printf 'defaults:\n  build: &no false\n  dockerfile: |\n    service\nservices:\n  a:\n    path: ""\n  b:\n    path:\n  c:\n    path: *no\n  d:\n    path: {x: 1}\n' \
+  > "${FTEXT}/services.yaml"
+PARITY_DIR_GO="${FTEXT}" PARITY_DIR_BASH="${FTEXT}" check - lint --domain ft.dev
+for side in bash go; do
+  kver_pin "${side}: ftext refuses a dockerfile with a newline" "${WORK}/${side}.err" "services.yaml: defaults.dockerfile must be 'service' or 'production', got 'service"
+  kver_pin "${side}: ftext refuses an empty path" "${WORK}/${side}.err" "services.yaml: services.a.path must be a non-empty string, got ''"
+  kver_pin "${side}: ftext refuses a null path" "${WORK}/${side}.err" "services.yaml: services.b.path must be a non-empty string, got ''"
+  kver_pin "${side}: ftext refuses an alias path" "${WORK}/${side}.err" "services.yaml: services.c.path must be a non-empty string, got '*no'"
+  kver_pin "${side}: ftext refuses a map path" "${WORK}/${side}.err" "services.yaml: services.d.path must be a non-empty string, got a map"
+  kver_pin "${side}: ftext counts five errors" "${WORK}/${side}.err" "5 services.yaml/lok8s.yaml validation error(s)"
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case
