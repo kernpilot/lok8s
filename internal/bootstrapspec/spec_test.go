@@ -79,8 +79,6 @@ func TestResolveCases(t *testing.T) {
 	}
 }
 
-// One parse, three callers: the report channel carries the bash message,
-// a silent parser (the audit) still fails the entry, and the merge hook
 // A wait that yq's `//` takes as false is false. The bash reads the entry
 // as JSON from `yq -o=json`, which prints a tagged `!!bool no` as false,
 // then `.wait // false`. So the entry waits for nothing, and no line names
@@ -109,6 +107,8 @@ func TestParseReadsATaggedBooleanNoWaitAsFalse(t *testing.T) {
 	}
 }
 
+// One parse, three callers: the report channel carries the bash message,
+// a silent parser (the audit) still fails the entry, and the merge hook
 // runs at the bash merge point with the resolved files and the values
 // node.
 func TestParseReportsThroughTheCaller(t *testing.T) {
