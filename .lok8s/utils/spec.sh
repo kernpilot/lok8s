@@ -361,8 +361,18 @@ _SPEC_KVER_MERGES=". as \$root | [... | select(kind == \"map\") | to_entries | .
 _SPEC_KVER_SHARED='([... | select(kind == "map") | [keys[] | alias] as $names | keys[] | select(tag == "!!merge") | (alias) as $n | ([$names[] | select(. == $n)] | length) > 1] | any)'
 _SPEC_KVER_ALIASES='(([... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge") | .value | (select(kind == "alias"), (select(kind == "seq") | .[] | select(kind == "alias")))] | length) > 0)'
 # The merge graph: one line "<map> <merged map>" per map that a merge key
-# names (by position, line:column), once per merge key and list item.
-_SPEC_KVER_EDGES=". as \$root | ... | select(kind == \"map\") | ${_SPEC_KVER_ID} as \$id | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | ((select(kind == \"map\") | \$id + \" \" + ${_SPEC_KVER_ID}), (select(kind == \"seq\") | .[] | ${_SPEC_KVER_NODE} | \$id + \" \" + ${_SPEC_KVER_ID}))"
+# names (by position, line:column), once per merge key and list item. A
+# list counts as yq reads it: from its last item to its first, up to the
+# first item that is not a map (an alias resolved once). yq does not read
+# that item and the items before it, so they add no line (Go twin:
+# yqsem.mergeSources). For `<<: [*m, 5]`, yq reads no map. The version
+# reader refuses such a list first (_SPEC_KVER_MERGES), so only lo lint
+# (lint::_merge_guard) meets it here. $cut is the index of the last item
+# that is not a map (-1 when each item is a map). The query finds it once
+# for each list, so the time grows with the length of the list, not with
+# its square. `.[-1:] | .[]`, not `.[-1]`: yq collects `[...]` also after
+# an empty step, and `.[-1]` of an empty list fails.
+_SPEC_KVER_EDGES=". as \$root | ... | select(kind == \"map\") | ${_SPEC_KVER_ID} as \$id | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | ((select(kind == \"map\") | \$id + \" \" + ${_SPEC_KVER_ID}), (select(kind == \"seq\") | ([-1] + [.[] | select((${_SPEC_KVER_NODE} | kind) != \"map\") | key] | .[-1:] | .[]) as \$cut | .[] | (key) as \$k | select(\$k > \$cut) | ${_SPEC_KVER_NODE} | select(kind == \"map\") | \$id + \" \" + ${_SPEC_KVER_ID}))"
 # The value: "true"/"false" (a control character), the value as a problem
 # shows it (each control character as '?', at most 80 characters), and the
 # value itself when it has no control character. The control characters

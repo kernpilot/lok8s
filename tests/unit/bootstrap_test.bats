@@ -501,6 +501,24 @@ YAML
   assert_output "cilium"
 }
 
+# A read of the entries that fails after the form check (a fault of yq
+# itself) gives the one error line of the resolve, with no error line of
+# yq, as the Go twin prints only its error (bootstrap.EntriesError).
+# _yq_fault is in tests/test_helper.bash.
+@test "_resolve_entries: a failed read prints no error line of yq" {
+  local text
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium\n' > "${CLUSTER_YAML}"
+  for text in '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' '.spec | has("bootstrap")'; do
+    _yq_fault "${text}"
+    run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+    unset -f yq
+    [ "${status}" -eq 1 ] || fail "${text}: rc ${status}"
+    [ -z "${output}" ] || fail "${text}: stdout [${output}]"
+    [ "${stderr}" = "[error] bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack" ] \
+      || fail "${text}: stderr [${stderr}]"
+  done
+}
+
 # A plain .nan in an entry: the JSON of the entries cannot hold it. The
 # form check refuses it first, so the resolve is its error (rc 1), never
 # fewer entries.

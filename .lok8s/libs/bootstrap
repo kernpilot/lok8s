@@ -390,8 +390,13 @@ bootstrap::_resolve_entries() {
   local _n
   local -a _lines=()
   bootstrap::_spec_form_error "${cluster_yaml}" || return 1   # as the apply paths
-  if ! out="$(yq --yaml-fix-merge-anchor-to-spec -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" && printf .)" \
-     || ! has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}")"; then
+  # The two reads hide the error lines of yq: the error line below names the
+  # spec file, as the Go twin does (bootstrap.EntriesError). After the form
+  # check, such a read fails on a root or a spec that is a list, which yq
+  # cannot index (the Go twin reads no entries there), or on a fault of yq
+  # itself (for example a yq older than the flag).
+  if ! out="$(yq --yaml-fix-merge-anchor-to-spec -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" 2>/dev/null && printf .)" \
+     || ! has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}" 2>/dev/null)"; then
     error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
     return 1
   fi

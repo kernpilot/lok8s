@@ -124,7 +124,9 @@ func mergeChain(n int) string {
 // metadata, and spec of a cluster spec) are checked first (mergeProblem):
 // a cycle, or more than lodriver.MaxMergeReads map reads, is one error
 // line, and schema checks no field. A cycle that no read goes through
-// (spec.kubernetes) is not an error of schema. Bats twin: "lint::schema
+// (spec.kubernetes) is not an error of schema. A merge list counts as yq
+// reads it: from its last item, up to the first item that is not a map, so
+// `[*m, 5]` reads no map and `[5, *m]` reads m. Bats twin: "lint::schema
 // refuses the merge keys on its path that yq cannot read".
 func TestSchemaRefusesTheMergeKeysOnItsPath(t *testing.T) {
 	t.Parallel()
@@ -136,6 +138,8 @@ func TestSchemaRefusesTheMergeKeysOnItsPath(t *testing.T) {
 	}{
 		{"spec", "cluster", "apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
 		{"metadata", "cluster", head + "metadata: &m\n  <<: *m\n  name: m\nspec: {}\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
+		{"a list that yq reads up to a scalar", "cluster", head + "metadata: &m\n  <<: [*m, 5]\n  name: m\nspec: {}\n", "", ""},
+		{"a list that ends with the cycle", "cluster", head + "metadata: &m\n  <<: [5, *m]\n  name: m\nspec: {}\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
 		{"metadata of a deploy spec", "deploy", head + "metadata: &m\n  <<: *m\n  name: m\n", cycle, "kind, apiVersion and metadata.name"},
 		{"a chain in spec", "cluster", head + "metadata: {name: m}\n" + mergeChain(13) + "spec:\n  <<: *a13\n", reads, "kind, apiVersion, metadata.name and spec.kind"},
 		{"a shorter chain", "cluster", head + "metadata: {name: m}\n" + mergeChain(12) + "spec:\n  <<: *a12\n", "", ""},

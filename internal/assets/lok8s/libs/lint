@@ -373,7 +373,8 @@ lint::drift() {
 # goes to stderr as it is, as before the limits. Any other failure (the time
 # or memory limit, no yq) is one error line that names the <fields> that the
 # rule does not check, and returns 1. The stderr of yq (a Go runtime dump)
-# does not reach the user then. Bash only: the Go twin reads the spec in
+# does not reach the user then. An interrupt of lo (INT, QUIT, TERM) ends lo
+# with its status (130, 131, 143). Bash only: the Go twin reads the spec in
 # memory. The locals have a prefix, so that <var> can be any name of the
 # caller.
 lint::_yq() {
@@ -386,6 +387,15 @@ lint::_yq() {
     2|3)
       error "  failed to read ${_ly_file} in ${_SPEC_KVER_TIMEOUT} s with $(( _SPEC_KVER_MAX_KB / 1024 )) MiB, so lo lint does not check ${_ly_fields}. Simplify the spec file."
       return 1
+      ;;
+    130|131|143)
+      # lo got INT, QUIT or TERM while yq ran, and yqbound::run stopped yq.
+      # lo ends with that status. The Go binary ends with 130 on INT and 143
+      # on TERM (internal/interrupt). It does not catch QUIT: the Go runtime
+      # ends it with the exit status 2 and a dump of its goroutines. A
+      # return would count the interrupt as a lint error, and lint would go
+      # on.
+      exit "${_ly_rc}"
       ;;
     *)
       error "  failed to read ${_ly_file}, so lo lint does not check ${_ly_fields}. Make sure that yq runs, then run lo lint again."
