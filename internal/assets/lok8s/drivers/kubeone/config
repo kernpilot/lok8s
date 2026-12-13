@@ -714,7 +714,10 @@ kubeone::generate_config() {
           ;;
         aws)
           local region ami instance_type
-          region=$(yq -r '.spec.aws.region // "eu-central-1"' "${cluster_yaml}")
+          # A merge key (<<) in spec.aws has the merge rule of the YAML spec,
+          # as in provider::detect: a key of the map wins over a merged key.
+          # Go twin: awsRegion (internal/driver/kubeone/vars.go).
+          region=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.aws.region // "eu-central-1"' "${cluster_yaml}")
           ami=$(spec::pool_field "${cluster_yaml}" "${pool}" ami) || return 1
           instance_type="${pool_type}"
           [[ "${region}" =~ ^[a-zA-Z0-9._-]+$ ]] \

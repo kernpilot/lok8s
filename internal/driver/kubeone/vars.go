@@ -146,12 +146,18 @@ func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (st
 // default, and an empty string stays empty. A list spec.aws gives "": yq
 // cannot read a key of a list, its read fails, and the bash region is
 // empty. A map or a list region gives "" too (the bash prints the YAML of
-// the value there). The region check refuses each "".
+// the value there). The region check refuses each "". A merge key (<<) in
+// spec.aws has the merge rule of the YAML spec, as the bash read with
+// --yaml-fix-merge-anchor-to-spec: a key of the map wins over a merged key,
+// and the first merged map wins. A merge cycle gives "".
 func awsRegion(aws *yaml.Node) string {
 	if a := yqsem.Deref(aws); a != nil && a.Kind == yaml.SequenceNode {
 		return ""
 	}
-	n := yqsem.MapGet(aws, "region")
+	n, _, err := yqsem.MapGetMerged(aws, "region")
+	if err != nil {
+		return ""
+	}
 	if n != nil && n.Kind != yaml.ScalarNode {
 		return ""
 	}

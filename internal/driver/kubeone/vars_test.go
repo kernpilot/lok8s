@@ -241,9 +241,10 @@ func TestDetectProviderReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 	}
 }
 
-// The AWS region is `yq -r '.spec.aws.region // "eu-central-1"'` in the
-// bash config. A scalar spec.aws must not stop the decode of the spec. The
-// rows are the output of yq v4.54.3, with two exceptions. A map region is
+// The AWS region is
+// `yq --yaml-fix-merge-anchor-to-spec -r '.spec.aws.region // "eu-central-1"'`
+// in the bash config. A scalar spec.aws must not stop the decode of the
+// spec. The rows are the output of yq v4.54.3, with two exceptions. A map region is
 // "" here and its YAML in the bash. A list spec.aws fails the yq read, so
 // the bash region is empty, and "" here. The region check refuses each "".
 func TestAWSRegionReadsAsYq(t *testing.T) {
@@ -262,6 +263,9 @@ func TestAWSRegionReadsAsYq(t *testing.T) {
 		{"aws a list", "  aws: [a]\n", ""},
 		{"aws an empty list", "  aws: []\n", ""},
 		{"aws an alias of a list", "  extra: &l [a]\n  aws: *l\n", ""},
+		{"a merged region", "  r: &r {region: eu-north-1}\n  aws:\n    <<: *r\n", "eu-north-1"},
+		{"a local region, then a merged region", "  r: &r {region: eu-north-1}\n  aws:\n    region: eu-west-1\n    <<: *r\n", "eu-west-1"},
+		{"a merge list of two regions", "  a: &a {region: eu-north-1}\n  b: &b {region: eu-west-1}\n  aws:\n    <<: [*a, *b]\n", "eu-north-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")

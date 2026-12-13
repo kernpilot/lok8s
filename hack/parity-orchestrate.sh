@@ -729,8 +729,14 @@ no_provider_stop() {
 }
 d=noprov.cloud
 for args in "provision --domain ${d} --bootstrap -f" "bootstrap --domain ${d}" "bootstrap --domain ${d} --dry-run"; do
+  # A dry run renders in a temporary directory with a random name (bash:
+  # mktemp, Go: os.MkdirTemp), and the failed render of the cilium entry
+  # names that directory. Only the lines that name it are left out of the
+  # diff.
+  ko_allow=-
+  [[ "${args}" != *--dry-run ]] || ko_allow='/lok8s-dryrun-[A-Za-z0-9]+/'
   # shellcheck disable=SC2086 # args: the words of one command line
-  check - ${args}
+  check "${ko_allow}" ${args}
   no_provider_stop "${args%% *}"
   for side in bash go; do
     if grep -q 'cilium' "${WORK}/${side}.out" "${WORK}/${side}.err"; then

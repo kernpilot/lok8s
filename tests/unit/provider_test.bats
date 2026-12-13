@@ -42,6 +42,25 @@ YAML
   assert_output "hetzner"
 }
 
+# provider::read_name reads with --yaml-fix-merge-anchor-to-spec, the merge
+# rule of the YAML spec: a key of spec.provider wins over a merged key, and
+# the first merged map wins. Without the flag, yq takes the last entry and
+# prints a warning line. Go twin: ReadProviderName decodes the spec with
+# yaml.v3, which has the same rule.
+@test "provider::read_name reads a merge key with the rule of the YAML spec" {
+  bats_require_minimum_version 1.5.0
+  printf 'spec:\n  p: &p {name: hetzner}\n  provider:\n    name: aws\n    <<: *p\n' > "${BATS_TEST_TMPDIR}/spec.yaml"
+  run --separate-stderr provider::read_name "${BATS_TEST_TMPDIR}/spec.yaml"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "aws" ]
+  [ -z "${stderr}" ]
+  printf 'spec:\n  a: &a {name: aws}\n  b: &b {name: hetzner}\n  provider:\n    <<: [*a, *b]\n' > "${BATS_TEST_TMPDIR}/spec.yaml"
+  run --separate-stderr provider::read_name "${BATS_TEST_TMPDIR}/spec.yaml"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "aws" ]
+  [ -z "${stderr}" ]
+}
+
 @test "provider::read_name returns 1 when provider not set" {
   cat > "${BATS_TEST_TMPDIR}/spec.yaml" <<'YAML'
 spec:

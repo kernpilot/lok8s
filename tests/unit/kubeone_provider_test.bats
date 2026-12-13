@@ -110,6 +110,44 @@ YAML
   [ ! -e "${work}/kubeone.yaml" ]
 }
 
+# The region of an AWS pool is `.spec.aws.region // "eu-central-1"`, read
+# with --yaml-fix-merge-anchor-to-spec: a key of spec.aws wins over a merged
+# key, and the first merged map wins. The pool reads of utils/spec.sh are
+# stubbed here, and the region read is the real one. Go twin:
+# TestAWSRegionReadsAsYq (internal/driver/kubeone/vars_test.go).
+@test "kubeone::generate_config reads the AWS region through a merge key" {
+  _load_kubeone_config
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  spec::pool_count() { echo 1; }
+  spec::pool_names() { echo general; }
+  spec::validate_pool_name() { return 0; }
+  spec::pool_field() {
+    case "${3}" in
+      replicas) echo 1 ;;
+      type) echo t3.large ;;
+      *) echo "${4:-}" ;;
+    esac
+  }
+  local rows=(
+    "a merged region@@  r: &r {region: eu-north-1}\n  aws:\n    <<: *r\n@@eu-north-1"
+    "a local region, then a merged region@@  r: &r {region: eu-north-1}\n  aws:\n    region: eu-west-1\n    <<: *r\n@@eu-west-1"
+    "a merge list of two regions@@  a: &a {region: eu-north-1}\n  b: &b {region: eu-west-1}\n  aws:\n    <<: [*a, *b]\n@@eu-north-1"
+  )
+  local row name lines want spec work rc
+  for row in "${rows[@]}"; do
+    name="${row%%@@*}" row="${row#*@@}"
+    lines="${row%%@@*}" want="${row#*@@}"
+    spec=$(_kubeone_spec aws "$(printf '%b' "${lines}")
+")
+    work="${BATS_TEST_TMPDIR}/work-${want}"
+    rc=0
+    kubeone::generate_config "${spec}" aws "${work}" 2>"${BATS_TEST_TMPDIR}/err" || rc=$?
+    [[ "${rc}" -eq 0 ]] || { echo "${name}: rc ${rc}: $(cat "${BATS_TEST_TMPDIR}/err")"; return 1; }
+    grep -qx "      region: \"${want}\"" "${work}/kubeone.yaml" \
+      || { echo "${name}: want region ${want}: $(grep 'region:' "${work}/kubeone.yaml")"; return 1; }
+  done
+}
+
 # provider::detect reads spec.provider.name with `// ""`: name: false is no
 # name. With no name, it reads spec.hcloud and spec.aws with `yq -e`: false
 # and a null are no value, False and an alias are one. A merge key (<<) has
