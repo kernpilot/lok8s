@@ -130,10 +130,16 @@ func (l *Linter) services() bool {
 				errs++
 			}
 		}
-		df := valueOr(yqsem.Lookup(root, "defaults", "dockerfile"), "")
-		if df != "" && df != "service" && df != "production" {
-			ui.ErrorTo(l.ErrOut, "  services.yaml: defaults.dockerfile must be 'service' or 'production', got '%s'", df)
-			errs++
+		// defaults.dockerfile, when the key is there, must be the text
+		// service or production. The Tiltfile refuses each other value, a
+		// null and a boolean false too.
+		defaults := yqsem.Lookup(root, "defaults")
+		if yqsem.HasKey(defaults, "dockerfile") {
+			isKind := func(v string) bool { return v == "service" || v == "production" }
+			if ok, shown := textField(defaults, "dockerfile", isKind); !ok {
+				ui.ErrorTo(l.ErrOut, "  services.yaml: defaults.dockerfile must be 'service' or 'production', got %s", shown)
+				errs++
+			}
 		}
 	}
 
@@ -177,6 +183,17 @@ func (l *Linter) services() bool {
 			}
 		}
 
+		// The path of a service, when the key is there, must be text that
+		// is not empty. The Tiltfile reads each other value as text (false
+		// as False, a null as None, "" as the root), but servicePath takes
+		// a null, a boolean false and "" as ./<name>.
+		if yqsem.HasKey(entry, "path") {
+			if ok, shown := textField(entry, "path", func(v string) bool { return v != "" }); !ok {
+				ui.ErrorTo(l.ErrOut, "  services.yaml: services.%s.path must be a non-empty string, got %s", name, shown)
+				errs++
+			}
+		}
+
 		// Resolve path: and validate the per-service lok8s.yaml.
 		spath := servicePath(root, name)
 		lok8sFile := l.Paths.Base + "/" + strings.TrimPrefix(spath, "./") + "/lok8s.yaml"
@@ -191,6 +208,26 @@ func (l *Linter) services() bool {
 	}
 	ui.ErrorTo(l.ErrOut, "  %d services.yaml/lok8s.yaml validation error(s)", errs)
 	return false
+}
+
+// textField checks a field of services.yaml that the Tiltfile reads as
+// text (bash: lint::_text_field). ok is true when the field of m under key
+// is a string (the tag !!str) that valid accepts. Else shown names the
+// value for the error: 'v', with v as yq -r prints it (an alias as *name,
+// a null as the file writes it), or "a map" or "a list".
+func textField(m *yaml.Node, key string, valid func(string) bool) (ok bool, shown string) {
+	v := yqsem.MapValue(m, key)
+	switch {
+	case v == nil:
+		return false, "''"
+	case v.Kind == yaml.MappingNode:
+		return false, "a map"
+	case v.Kind == yaml.SequenceNode:
+		return false, "a list"
+	case v.Kind == yaml.AliasNode:
+		return false, "'*" + v.Value + "'"
+	}
+	return v.Tag == "!!str" && valid(v.Value), "'" + v.Value + "'"
 }
 
 // servicePath resolves a service's path: (bash: yq -r '.services."<n>".path

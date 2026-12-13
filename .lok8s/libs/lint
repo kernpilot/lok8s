@@ -99,6 +99,30 @@ _lint_allowed_hint() {
   echo "${out}"
 }
 
+# lint::_text_field <file> <yq path> <ERE>: the check of a field of
+# services.yaml that the Tiltfile reads as text. Returns 0 when the field
+# is a string (the tag !!str) that the ERE matches. Else prints the value
+# as the error names it and returns 1: 'v', with v as yq -r prints it (an
+# alias as *name, a null as the file writes it, a trailing newline kept),
+# or "a map" or "a list". A read with `//` would take a null and a boolean
+# false as no value. Go twin: textField (internal/lint/services.go).
+lint::_text_field() {
+  local file="${1}" path="${2}" re="${3}" tag value
+  tag=$(yq -r "${path} | tag" "${file}" 2>/dev/null)
+  case "${tag}" in
+    '!!map') echo "a map"; return 1 ;;
+    '!!seq') echo "a list"; return 1 ;;
+  esac
+  # yq -r ends the value with one newline. The dot keeps the newlines of
+  # the value itself from the command substitution.
+  value=$(yq -r "${path}" "${file}" 2>/dev/null; echo .)
+  value="${value%.}"
+  value="${value%$'\n'}"
+  [[ "${tag}" == '!!str' && "${value}" =~ ${re} ]] && return 0
+  echo "'${value}'"
+  return 1
+}
+
 # -- services.yaml + every lok8s.yaml -----------------------------------------
 # Validates the repo-root services.yaml against the top-level allow-list, each
 # services.<name> entry, then resolves each enabled service's path: and
@@ -152,11 +176,15 @@ lint::services() {
         errs=$(( errs + 1 ))
       fi
     done
-    local df
-    df=$(yq -r '.defaults.dockerfile // ""' "${svc_file}" 2>/dev/null)
-    if [[ -n "${df}" && "${df}" != "service" && "${df}" != "production" ]]; then
-      error "  services.yaml: defaults.dockerfile must be 'service' or 'production', got '${df}'"
-      errs=$(( errs + 1 ))
+    # defaults.dockerfile, when the key is there, must be the text service
+    # or production. The Tiltfile refuses each other value, a null and a
+    # boolean false too.
+    if [[ "$(yq -r '.defaults | has("dockerfile")' "${svc_file}" 2>/dev/null)" == true ]]; then
+      local df_shown
+      if ! df_shown=$(lint::_text_field "${svc_file}" '.defaults.dockerfile' '^(service|production)$'); then
+        error "  services.yaml: defaults.dockerfile must be 'service' or 'production', got ${df_shown}"
+        errs=$(( errs + 1 ))
+      fi
     fi
   fi
 
@@ -196,6 +224,18 @@ lint::services() {
           errs=$(( errs + 1 ))
         fi
       done
+    fi
+
+    # The path of a service, when the key is there, must be text that is
+    # not empty. The Tiltfile reads each other value as text (false as
+    # False, a null as None, "" as the root), but the read below takes a
+    # null, a boolean false and "" as ./<name>.
+    if [[ "$(yq -r ".services.\"${name}\" | has(\"path\")" "${svc_file}" 2>/dev/null)" == true ]]; then
+      local path_shown
+      if ! path_shown=$(lint::_text_field "${svc_file}" ".services.\"${name}\".path" '.'); then
+        error "  services.yaml: services.${name}.path must be a non-empty string, got ${path_shown}"
+        errs=$(( errs + 1 ))
+      fi
     fi
 
     # Resolve path: and validate the per-service lok8s.yaml.
