@@ -602,6 +602,10 @@ func TestChartParityRefusesAnotherChartRenderer(t *testing.T) {
 	}{
 		{"another khelm", "2.8.0 (helm " + toolchain.KhelmHelmVersion + ")", true},
 		{"another helm", toolchain.KhelmVersion + " (helm 3.21.0)", true},
+		// The linked helm (HelmVersion) is not the helm of the pinned binary
+		// while the two pins differ (internal/toolchain/pins.go). When they
+		// are one number again, this row prints the control line and goes.
+		{"the linked helm", toolchain.KhelmVersion + " (helm " + toolchain.HelmVersion + ")", true},
 		{"control: the pinned release", toolchain.KhelmVersion + " (helm " + toolchain.KhelmHelmVersion + ")", false},
 		{"control: the pinned release with a leading v", "v" + toolchain.KhelmVersion + " (helm v" + toolchain.KhelmHelmVersion + ")", false},
 	} {

@@ -37,12 +37,15 @@ const (
 	//
 	// The two differ by a patch release. go.mod takes helm 3.22.2, a helm
 	// security release. But khelm v2.9.0 is built on helm 3.22.1, and no
-	// khelm v2 release on helm 3.22.2 exists. A chart renders to the same
-	// bytes in both builds, unless a change of 3.22.2 applies to it (the
-	// loader limits; see the deviations catalogue of
-	// docs/reference/go-migration.md). When khelm ships a v2 release on
-	// helm 3.22.2 or later, bump KhelmVersion to it. Then the two pins are
-	// one number again.
+	// khelm v2 release on helm 3.22.2 exists. Most charts render to the
+	// same bytes in both builds. A chart that a change of 3.22.2 applies to
+	// renders in one build and fails in the other: the new loader limits
+	// (one budget of 300 MiB and 50,000 tar entries for a whole chart tree,
+	// where 3.22.1 had 100 MiB for each archive; at most 30 levels of
+	// subcharts) and the refusal of an external $ref in values.schema.json.
+	// The deviations catalogue of docs/reference/go-migration.md lists the
+	// cases. When khelm ships a v2 release on helm 3.22.2 or later, bump
+	// KhelmVersion to it. Then the two pins are one number again.
 	HelmVersion      = "3.22.2"
 	KhelmHelmVersion = "3.22.1"
 )
