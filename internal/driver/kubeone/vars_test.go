@@ -242,6 +242,84 @@ func TestDetectProviderReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 	}
 }
 
+// The fields of ExtractVars are the reads of kubeone::extract_vars. The
+// rows are the output of yq v4.54.3. `yq -r '<path> // "<def>"'` prints the
+// text as written, passes an empty text, and gives the default for a null
+// and for each boolean false, also a tagged `!!bool no`. A bare
+// `yq -r '<path>'` prints null for a missing key and the text otherwise.
+// The spec decoded these fields into Go types before: then a tagged
+// `!!bool no` stopped the load of the whole spec, and a field printed its Go
+// value (`true` for `True`, 31 for `0x1F`).
+func TestExtractVarsReadsTheFieldsAsYq(t *testing.T) {
+	for _, tc := range []struct{ name, meta, spec, env, want string }{
+		{"name True", "True", "", "CLUSTER_NAME", "True"},
+		{"name a tagged no", "!!bool no", "", "CLUSTER_NAME", "no"},
+		{"no version", "test-prod", "", "K8S_VERSION", "null"},
+		{"version a float", "test-prod", "  kubernetes:\n    version: 1.30\n", "K8S_VERSION", "1.30"},
+		{"version a tagged no", "test-prod", "  kubernetes:\n    version: !!bool no\n", "K8S_VERSION", "no"},
+		{"replicas True", "test-prod", "  controlPlane:\n    replicas: True\n", "CP_REPLICAS", "True"},
+		{"replicas a hex int", "test-prod", "  controlPlane:\n    replicas: 0x1F\n", "CP_REPLICAS", "0x1F"},
+		{"replicas 03", "test-prod", "  controlPlane:\n    replicas: 03\n", "CP_REPLICAS", "03"},
+		{"replicas a tagged no", "test-prod", "  controlPlane:\n    replicas: !!bool no\n", "CP_REPLICAS", "1"},
+		{"replicas a tagged yes", "test-prod", "  controlPlane:\n    replicas: !!bool yes\n", "CP_REPLICAS", "yes"},
+		{"replicas FALSE", "test-prod", "  controlPlane:\n    replicas: FALSE\n", "CP_REPLICAS", "1"},
+		{"replicas null", "test-prod", "  controlPlane:\n    replicas: ~\n", "CP_REPLICAS", "1"},
+		{"replicas a quoted false", "test-prod", "  controlPlane:\n    replicas: \"false\"\n", "CP_REPLICAS", "false"},
+		{"cni a tagged no", "test-prod", "  network:\n    cni: !!bool no\n", "CNI_PLUGIN", "canal"},
+		{"cni False", "test-prod", "  network:\n    cni: False\n", "CNI_PLUGIN", "canal"},
+		{"cni empty", "test-prod", "  network:\n    cni: \"\"\n", "CNI_PLUGIN", ""},
+		{"csi a tagged no", "test-prod", "  network:\n    csi: !!bool no\n", "CSI_PLUGIN", "external"},
+		{"podSubnet a tagged no", "test-prod", "  network:\n    podSubnet: !!bool no\n", "POD_SUBNET", "10.244.0.0/16"},
+		{"serviceSubnet empty", "test-prod", "  network:\n    serviceSubnet: \"\"\n", "SERVICE_SUBNET", ""},
+		{"kubeProxy a tagged no", "test-prod", "  network:\n    kubeProxy: !!bool no\n", "KUBE_PROXY_SKIP", "false"},
+		{"domain False", "test-prod", "  cluster:\n    domain: False\n", "LOK8S_SPEC_CLUSTER_DOMAIN", ""},
+		{"domainFilter a tagged no", "test-prod", "  dns:\n    domainFilter: !!bool no\n", "LOK8S_SPEC_DNS_DOMAINFILTER", ""},
+		{"ssh user false", "test-prod", "  ssh:\n    user: false\n", "SSH_USER", "root"},
+		{"ssh port a tagged no", "test-prod", "  ssh:\n    port: !!bool no\n", "SSH_PORT", "22"},
+		{"ssh port a hex int", "test-prod", "  ssh:\n    port: 0x16\n", "SSH_PORT", "0x16"},
+		{"addons enabled True", "test-prod", "  addons:\n    enabled: True\n", "ADDONS_ENABLED", "True"},
+		{"addons enabled a tagged no", "test-prod", "  addons:\n    enabled: !!bool no\n", "ADDONS_ENABLED", "false"},
+		{"addons path False", "test-prod", "  addons:\n    path: False\n", "ADDONS_PATH", "./addons"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearVarEnv(t)
+			d, _, errBuf, _ := testDriver(t, nil)
+			cy := writeSpec(t, d, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: "+tc.meta+
+				"\nspec:\n  provider:\n    name: hetzner\n"+tc.spec)
+			if err := d.ExtractVars(t.Context(), cy); err != nil {
+				t.Fatalf("ExtractVars: %v\nstderr: %s", err, errBuf.String())
+			}
+			if got := os.Getenv(tc.env); got != tc.want {
+				t.Errorf("%s = %q, want %q", tc.env, got, tc.want)
+			}
+		})
+	}
+}
+
+// metadataName is the text of the name for the path of the kubeconfig, and
+// "" when the name is missing, null or not a scalar.
+func TestMetadataNameIsTheText(t *testing.T) {
+	for _, tc := range []struct{ name, spec, want string }{
+		{"a name", "metadata:\n  name: prod\n", "prod"},
+		{"True", "metadata:\n  name: True\n", "True"},
+		{"a tagged no", "metadata:\n  name: !!bool no\n", "no"},
+		{"a hex int", "metadata:\n  name: 0x1F\n", "0x1F"},
+		{"no name", "metadata: {}\n", ""},
+		{"null", "metadata:\n  name: ~\n", ""},
+		{"a map", "metadata:\n  name: {a: b}\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+			if err := os.WriteFile(path, []byte(tc.spec), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := metadataName(path); got != tc.want {
+				t.Errorf("metadataName = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The AWS region is
 // `yq --yaml-fix-merge-anchor-to-spec -r '.spec.aws.region // "eu-central-1"'`
 // in the bash config. A scalar spec.aws must not stop the decode of the

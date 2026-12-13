@@ -15,44 +15,48 @@ import (
 )
 
 // clusterSpec is the subset of a cluster.lok8s.yaml the KubeOne driver
-// reads. Fields that may legally hold non-string YAML scalars decode as
-// `any` and are stringified with yq's `-r` + `//` semantics (yqStr).
+// reads. Each scalar field stays a node, and yqsem reads it as the bash
+// reads it with yq: `yq -r '<path> // "<def>"'` is yqsem.Or, and a bare
+// `yq -r '<path>'` is yqsem.Raw (through fieldNode). So a field gives its
+// text as written (`True`, `0x1F`, `03`), an empty text passes `//`, and
+// each boolean false gives the default, also a tagged `!!bool no`. A typed
+// field cannot decode `!!bool no`, so the whole spec failed to load.
 type clusterSpec struct {
 	Metadata struct {
-		Name any `yaml:"name"`
+		Name yaml.Node `yaml:"name"`
 	} `yaml:"metadata"`
 	Spec struct {
 		Kubernetes struct {
-			Version any `yaml:"version"`
+			Version yaml.Node `yaml:"version"`
 		} `yaml:"kubernetes"`
 		Cluster struct {
-			Domain string `yaml:"domain"`
+			Domain yaml.Node `yaml:"domain"`
 		} `yaml:"cluster"`
 		DNS struct {
-			DomainFilter string `yaml:"domainFilter"`
+			DomainFilter yaml.Node `yaml:"domainFilter"`
 		} `yaml:"dns"`
 		Network struct {
-			PodSubnet     string `yaml:"podSubnet"`
-			ServiceSubnet string `yaml:"serviceSubnet"`
-			CNI           string `yaml:"cni"`
-			CSI           string `yaml:"csi"`
-			KubeProxy     any    `yaml:"kubeProxy"`
+			PodSubnet     yaml.Node `yaml:"podSubnet"`
+			ServiceSubnet yaml.Node `yaml:"serviceSubnet"`
+			CNI           yaml.Node `yaml:"cni"`
+			CSI           yaml.Node `yaml:"csi"`
+			KubeProxy     yaml.Node `yaml:"kubeProxy"`
 		} `yaml:"network"`
 		ControlPlane struct {
-			Replicas any `yaml:"replicas"`
+			Replicas yaml.Node `yaml:"replicas"`
 		} `yaml:"controlPlane"`
 		// AWS stays a node: spec.aws can be a scalar (aws: false is no
 		// aws, aws: FALSE is one), which a typed struct cannot decode.
 		AWS yaml.Node `yaml:"aws"`
 		SSH struct {
-			User string `yaml:"user"`
-			Port any    `yaml:"port"`
+			User yaml.Node `yaml:"user"`
+			Port yaml.Node `yaml:"port"`
 		} `yaml:"ssh"`
 		Addons struct {
-			Enabled any    `yaml:"enabled"`
-			Path    string `yaml:"path"`
+			Enabled yaml.Node `yaml:"enabled"`
+			Path    yaml.Node `yaml:"path"`
 		} `yaml:"addons"`
-		Datacenter string    `yaml:"datacenter"`
+		Datacenter yaml.Node `yaml:"datacenter"`
 		Workers    yaml.Node `yaml:"workers"`
 		Registries yaml.Node `yaml:"registries"`
 	} `yaml:"spec"`
@@ -96,10 +100,9 @@ func loadClusterSpec(path string) (*clusterSpec, error) {
 	return &doc, nil
 }
 
-// yqStr stringifies a decoded YAML scalar with yq's `value // "default"`
-// semantics: the default fires on null/missing AND on `false` (jq/yq
-// alternative-operator falsiness — this is why `kubeProxy: false` reads as
-// the DEFAULT "enabled", exactly as the bash comment documents).
+// yqStr stringifies a decoded JSON value with jq's `value // "default"`
+// semantics: the default fires on null/missing AND on `false`. The port of
+// the provider output reads with it (`jq -r '.access[0].port // 22'`).
 func yqStr(v any, def string) string {
 	if v == nil {
 		return def
@@ -110,13 +113,14 @@ func yqStr(v any, def string) string {
 	return fmt.Sprint(v)
 }
 
-// yqScalar stringifies like a bare `yq -r '.path'` (no `//`): missing/null
-// prints "null".
-func yqScalar(v any) string {
-	if v == nil {
-		return "null"
+// fieldNode is a scalar field of clusterSpec for yqsem: nil for a key that
+// the spec does not have (the zero node of the decode), so yqsem.Raw gives
+// "null" for it as yq does.
+func fieldNode(n *yaml.Node) *yaml.Node {
+	if n.Kind == 0 {
+		return nil
 	}
-	return fmt.Sprint(v)
+	return n
 }
 
 // detectProvider ports provider::detect: explicit spec.provider.name wins;
@@ -194,23 +198,23 @@ func (d *Driver) ExtractVars(ctx context.Context, clusterYAML string) error {
 		return err
 	}
 
-	os.Setenv("CLUSTER_NAME", yqScalar(spec.Metadata.Name))
-	os.Setenv("K8S_VERSION", yqScalar(spec.Spec.Kubernetes.Version))
-	os.Setenv("LOK8S_SPEC_CLUSTER_DOMAIN", spec.Spec.Cluster.Domain)
-	os.Setenv("LOK8S_SPEC_DNS_DOMAINFILTER", spec.Spec.DNS.DomainFilter)
-	os.Setenv("POD_SUBNET", defaultStr(spec.Spec.Network.PodSubnet, "10.244.0.0/16"))
-	os.Setenv("SERVICE_SUBNET", defaultStr(spec.Spec.Network.ServiceSubnet, "10.96.0.0/12"))
-	os.Setenv("CP_REPLICAS", yqStr(spec.Spec.ControlPlane.Replicas, "1"))
-	os.Setenv("CNI_PLUGIN", defaultStr(spec.Spec.Network.CNI, "canal"))
+	os.Setenv("CLUSTER_NAME", yqsem.Raw(fieldNode(&spec.Metadata.Name)))
+	os.Setenv("K8S_VERSION", yqsem.Raw(fieldNode(&spec.Spec.Kubernetes.Version)))
+	os.Setenv("LOK8S_SPEC_CLUSTER_DOMAIN", yqsem.Or(&spec.Spec.Cluster.Domain, ""))
+	os.Setenv("LOK8S_SPEC_DNS_DOMAINFILTER", yqsem.Or(&spec.Spec.DNS.DomainFilter, ""))
+	os.Setenv("POD_SUBNET", yqsem.Or(&spec.Spec.Network.PodSubnet, "10.244.0.0/16"))
+	os.Setenv("SERVICE_SUBNET", yqsem.Or(&spec.Spec.Network.ServiceSubnet, "10.96.0.0/12"))
+	os.Setenv("CP_REPLICAS", yqsem.Or(&spec.Spec.ControlPlane.Replicas, "1"))
+	os.Setenv("CNI_PLUGIN", yqsem.Or(&spec.Spec.Network.CNI, "canal"))
 	// spec.network.csi — provider-CSI selector. Default "external" =
 	// Ceph-first: lok8s owns storage and KubeOne's embedded provider CSI is
 	// shadowed (validated later, in the addon render).
-	os.Setenv("CSI_PLUGIN", defaultStr(spec.Spec.Network.CSI, "external"))
+	os.Setenv("CSI_PLUGIN", yqsem.Or(&spec.Spec.Network.CSI, "external"))
 
 	// spec.network.kubeProxy — STRING enum (a YAML bool `kubeProxy: false`
 	// is NOT recognized as disable: yq's `// "enabled"` treats false as
 	// falsy and yields the default).
-	kubeProxy := yqStr(spec.Spec.Network.KubeProxy, "enabled")
+	kubeProxy := yqsem.Or(&spec.Spec.Network.KubeProxy, "enabled")
 	switch kubeProxy {
 	case "enabled":
 		os.Setenv("KUBE_PROXY_SKIP", "false")
@@ -250,28 +254,28 @@ func (d *Driver) ExtractVars(ctx context.Context, clusterYAML string) error {
 		sshUser = os.Getenv("SSH_USER")
 	}
 	if sshUser == "" {
-		sshUser = defaultStr(spec.Spec.SSH.User, "root")
+		sshUser = yqsem.Or(&spec.Spec.SSH.User, "root")
 	}
 	if sshPort == "" {
 		sshPort = os.Getenv("SSH_PORT")
 	}
 	if sshPort == "" {
-		sshPort = yqStr(spec.Spec.SSH.Port, "22")
+		sshPort = yqsem.Or(&spec.Spec.SSH.Port, "22")
 	}
 	os.Setenv("SSH_USER", sshUser)
 	os.Setenv("SSH_PORT", sshPort)
 
-	os.Setenv("ADDONS_ENABLED", yqStr(spec.Spec.Addons.Enabled, "false"))
-	os.Setenv("ADDONS_PATH", defaultStr(spec.Spec.Addons.Path, "./addons"))
+	os.Setenv("ADDONS_ENABLED", yqsem.Or(&spec.Spec.Addons.Enabled, "false"))
+	os.Setenv("ADDONS_PATH", yqsem.Or(&spec.Spec.Addons.Path, "./addons"))
 	return nil
 }
 
-// metadataName reads .metadata.name for path construction, "" when
-// missing/unreadable.
+// metadataName reads .metadata.name for path construction: the text of
+// the scalar, "" when it is missing, null, not a scalar or unreadable.
 func metadataName(clusterYAML string) string {
 	spec, err := loadClusterSpec(clusterYAML)
-	if err != nil || spec.Metadata.Name == nil {
+	if err != nil || yqsem.IsNull(fieldNode(&spec.Metadata.Name)) {
 		return ""
 	}
-	return fmt.Sprint(spec.Metadata.Name)
+	return yqsem.Scalar(&spec.Metadata.Name)
 }
