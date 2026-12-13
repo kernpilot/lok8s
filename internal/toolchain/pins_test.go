@@ -60,7 +60,7 @@ func TestPinsMatchGoMod(t *testing.T) {
 			"github.com/mgoltzsche/khelm/v2": "v" + KhelmVersion,
 			"helm.sh/helm/v3":                "v" + HelmVersion,
 		}},
-		Sync: "bump go.mod and internal/toolchain/pins.go together: kustomizeAPIToCLI and the b.yaml template follow KustomizeAPI, the khelm ChartRenderer binary must be the library release, HelmVersion is khelm's requirement",
+		Sync: "bump go.mod and internal/toolchain/pins.go together: kustomizeAPIToCLI and the b.yaml template follow KustomizeAPI, the khelm ChartRenderer binary must be the library release, HelmVersion is the helm that lo links (KhelmHelmVersion is the helm of the khelm binary)",
 	}.Check(t)
 }
 

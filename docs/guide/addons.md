@@ -64,7 +64,7 @@ v3.3 or later on `PATH` for it). The exit code is 0 when nothing would change, 1
 completed diff found a change, and 2 for all other failures.
 
 The two implementations decide the chart dependency check the same way. The
-Go implementation uses the Helm v3.22.1 library (the loader and the status
+Go implementation uses the Helm v3.22.2 library (the loader and the status
 rule of `helm dependency list`). The bash implementation runs `helm
 dependency list` and `helm lint` and reads only the table on stdout (helm's
 log lines on stderr, for example about a symlinked subchart, are not part of
@@ -86,7 +86,7 @@ whose render writes into the chart directory.
   `requirements.yaml` that replaces the dependencies. Helm (and khelm) then
   read only `requirements.yaml`, but the bash implementation reads both
   files and is inconclusive.
-- A helm v3 release other than v3.22.1 can give a different status for a
+- A helm v3 release other than v3.22.2 can give a different status for a
   dependency. Then either implementation can be the inconclusive one.
 
 The dry run prevents accidental side effects of legitimate addon code and
@@ -115,7 +115,7 @@ here also exists on `lo provision --bootstrap`.
 A chart can hold Helm hooks: objects with the annotation `helm.sh/hook`.
 khelm puts them into the render, next to the other objects of the chart.
 Helm creates a hook only at its events, but a server-side apply has no
-events. lo reads the events of each hook as Helm v3.22.1 reads them: a list
+events. lo reads the events of each hook as Helm v3.22.2 reads them: a list
 separated by commas, each event trimmed and in lower case.
 
 - An event that Helm does not know (for example `crd-install` of Helm 2,

@@ -75,7 +75,7 @@ binaries:
   # implementation's dry-run chart gate (`lo bootstrap --dry-run` routed to
   # bash) runs `helm dependency list` and `helm lint`, read-only, and needs
   # a helm v3 on PATH. helm is not in this file: install it yourself for
-  # that (CI pins v3.22.1 for the real-helm bats tests).
+  # that (CI pins v3.22.2 for the real-helm bats tests).
   github.com/mgoltzsche/khelm:
     version: v2.9.0
     file: ../.kustomize/khelm.mgoltzsche.github.com/v2/chartrenderer/ChartRenderer

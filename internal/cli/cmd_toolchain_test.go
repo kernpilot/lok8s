@@ -212,7 +212,7 @@ func TestToolchainDoctorSectionAlone(t *testing.T) {
 	home := filepath.Join(p.Base, ".kustomize")
 	t.Setenv("KUSTOMIZE_PLUGIN_HOME", home)
 	stub(filepath.Join(p.Bin, "kustomize"), toolchain.KustomizeCLI)
-	stub(filepath.Join(home, filepath.FromSlash(toolchain.ChartRendererPluginRel)), toolchain.KhelmVersion+" (helm "+toolchain.HelmVersion+")")
+	stub(filepath.Join(home, filepath.FromSlash(toolchain.ChartRendererPluginRel)), toolchain.KhelmVersion+" (helm "+toolchain.KhelmHelmVersion+")")
 	stub(filepath.Join(home, filepath.FromSlash(toolchain.SecretPluginRel)), "v"+strings.TrimPrefix(assets.Version(), "v"))
 	stubB(toolchain.BRelease.Version)
 	stdout, _, err = runLo(t, NewRoot(p), "toolchain", "doctor")

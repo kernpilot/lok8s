@@ -79,7 +79,7 @@ var chartRendererVersionRE = regexp.MustCompile(`^v?(\S+) \(helm v?([^)\s]+)\)$`
 
 // requirePinnedChartRenderer runs `ChartRenderer version` from home and
 // fails the test unless it prints the pinned khelm and helm releases
-// (internal/toolchain: KhelmVersion, HelmVersion). It skips (fails on CI)
+// (internal/toolchain: KhelmVersion, KhelmHelmVersion). It skips (fails on CI)
 // when the binary is not installed. The chart parity test compares this
 // binary with the khelm library that lo-full links, so a binary of another
 // release must stop the test with this line. Without it, a fixture that
@@ -96,10 +96,10 @@ func requirePinnedChartRenderer(t *testing.T, home string) {
 		t.Fatalf("%s version: %v", bin, err)
 	}
 	line := strings.TrimSpace(string(out))
-	want := toolchain.KhelmVersion + " (helm " + toolchain.HelmVersion + ")"
-	if m := chartRendererVersionRE.FindStringSubmatch(line); m == nil || m[1] != toolchain.KhelmVersion || m[2] != toolchain.HelmVersion {
+	want := toolchain.KhelmVersion + " (helm " + toolchain.KhelmHelmVersion + ")"
+	if m := chartRendererVersionRE.FindStringSubmatch(line); m == nil || m[1] != toolchain.KhelmVersion || m[2] != toolchain.KhelmHelmVersion {
 		t.Fatalf("the ChartRenderer under %s is not the pinned release: `version` prints %q, want %q "+
-			"(internal/toolchain/pins.go: KhelmVersion, HelmVersion). Install the pinned release (b install) before the parity test compares the renders.",
+			"(internal/toolchain/pins.go: KhelmVersion, KhelmHelmVersion). Install the pinned release (b install) before the parity test compares the renders.",
 			home, line, want)
 	}
 }
@@ -600,10 +600,10 @@ func TestChartParityRefusesAnotherChartRenderer(t *testing.T) {
 		name, prints string
 		refused      bool
 	}{
-		{"another khelm", "2.8.0 (helm " + toolchain.HelmVersion + ")", true},
+		{"another khelm", "2.8.0 (helm " + toolchain.KhelmHelmVersion + ")", true},
 		{"another helm", toolchain.KhelmVersion + " (helm 3.21.0)", true},
-		{"control: the pinned release", toolchain.KhelmVersion + " (helm " + toolchain.HelmVersion + ")", false},
-		{"control: the pinned release with a leading v", "v" + toolchain.KhelmVersion + " (helm v" + toolchain.HelmVersion + ")", false},
+		{"control: the pinned release", toolchain.KhelmVersion + " (helm " + toolchain.KhelmHelmVersion + ")", false},
+		{"control: the pinned release with a leading v", "v" + toolchain.KhelmVersion + " (helm v" + toolchain.KhelmHelmVersion + ")", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()

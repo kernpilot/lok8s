@@ -1475,7 +1475,7 @@ bootstrap::_csa_after() {
 # also applies the hooks of events that an install or an upgrade never
 # runs: a test Pod, or a pre-delete Job that then runs at each apply.
 #
-# lo reads the events of each hook as Helm v3.22.1 reads them
+# lo reads the events of each hook as Helm v3.22.2 reads them
 # (pkg/releaseutil/manifest_sorter.go): a list separated by commas, each
 # event trimmed and in lower case. A value with a character that is not
 # ASCII makes the entry fail: this shell cannot trim and lower such a value

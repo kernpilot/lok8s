@@ -13,7 +13,7 @@ package bootstrap
 // an install or an upgrade never runs: a test Pod, or a pre-delete Job that
 // then runs at each apply.
 //
-// lo reads the events of each hook as Helm v3.22.1 reads them
+// lo reads the events of each hook as Helm v3.22.2 reads them
 // (pkg/releaseutil/manifest_sorter.go): a list separated by commas, each
 // event trimmed and in lower case. A value with a character that is not
 // ASCII makes the entry fail: the bash twin cannot trim and lower such a
@@ -121,7 +121,7 @@ var (
 	// hookRunEvents are the events of an install or an upgrade: lo creates
 	// a hook with one of them again at each apply.
 	hookRunEvents = map[string]bool{"pre-install": true, "post-install": true, "pre-upgrade": true, "post-upgrade": true}
-	// hookSkipEvents are the other events that Helm v3.22.1 knows: a test
+	// hookSkipEvents are the other events that Helm v3.22.2 knows: a test
 	// (test-success is the name of Helm 2), a delete or a rollback. lo
 	// never runs them, and leaves out a hook that has only these.
 	hookSkipEvents = map[string]bool{
