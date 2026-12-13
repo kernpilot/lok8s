@@ -476,6 +476,97 @@ func TestExitStatusMatchesYq(t *testing.T) {
 	}
 }
 
+// boolCases are the values of k in `k: <value>`, read as
+// `yq -r '.k // "DEF"'`. The want column is the output of yq v4.54.3: a
+// !!bool is false unless its text is y, yes, on or true in any case, and
+// an untagged no, off or fAlSe is a string.
+var boolCases = []struct{ value, want string }{
+	{"false", "DEF"},
+	{"False", "DEF"},
+	{"FALSE", "DEF"},
+	{"true", "true"},
+	{"fAlSe", "fAlSe"},
+	{"no", "no"},
+	{"off", "off"},
+	{`"false"`, "false"},
+	{"!!bool false", "DEF"},
+	{"!!bool fAlSe", "DEF"},
+	{"!!bool no", "DEF"},
+	{"!!bool NO", "DEF"},
+	{"!!bool off", "DEF"},
+	{"!!bool n", "DEF"},
+	{"!!bool 0", "DEF"},
+	{"!!bool 1", "DEF"},
+	{"!!bool t", "DEF"},
+	{"!!bool x", "DEF"},
+	{"!!bool ~", "DEF"},
+	{"!!bool", "DEF"},
+	{`!!bool ""`, "DEF"},
+	{`!!bool " true"`, "DEF"},
+	{`!!bool "no"`, "DEF"},
+	{"!<tag:yaml.org,2002:bool> no", "DEF"},
+	{"!!bool true", "true"},
+	{"!!bool TRUE", "TRUE"},
+	{"!!bool tRuE", "tRuE"},
+	{"!!bool yes", "yes"},
+	{"!!bool yEs", "yEs"},
+	{"!!bool y", "y"},
+	{"!!bool Y", "Y"},
+	{"!!bool on", "on"},
+	{"!!bool ON", "ON"},
+	{`!!bool "true"`, "true"},
+	{"!<tag:yaml.org,2002:bool> yes", "yes"},
+}
+
+// TestOrReadsABooleanAsYq pins the boolean false of `//` for Or, IsFalse,
+// Present and Doc.OrChain.
+func TestOrReadsABooleanAsYq(t *testing.T) {
+	t.Parallel()
+	for _, tc := range boolCases {
+		var root yaml.Node
+		if err := yaml.Unmarshal([]byte("k: "+tc.value+"\n"), &root); err != nil {
+			t.Fatalf("k: %s: %v", tc.value, err)
+		}
+		n := Lookup(&root, "k")
+		if got := Or(n, "DEF"); got != tc.want {
+			t.Errorf("Or(k: %s) = %q, want %q", tc.value, got, tc.want)
+		}
+		if got, want := IsFalse(n), tc.want == "DEF"; got != want {
+			t.Errorf("IsFalse(k: %s) = %v, want %v", tc.value, got, want)
+		}
+		if got, want := Present(n), tc.want != "DEF"; got != want {
+			t.Errorf("Present(k: %s) = %v, want %v", tc.value, got, want)
+		}
+		if got := (Doc{Root: &root}).OrChain("DEF", []string{"k"}); got != tc.want {
+			t.Errorf("OrChain(k: %s) = %q, want %q", tc.value, got, tc.want)
+		}
+	}
+}
+
+// TestOrMatchesYq runs the pinned yq on every boolean case. It needs
+// .bin/yq; it skips without it, and fails without it under CI=true.
+func TestOrMatchesYq(t *testing.T) {
+	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
+	if _, err := os.Stat(yq); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("the pinned yq is missing under CI: %v", err)
+		}
+		t.Skip("no .bin/yq (b install)")
+	}
+	dir := t.TempDir()
+	for i, tc := range boolCases {
+		path := filepath.Join(dir, fmt.Sprintf("bool%d.yaml", i))
+		writeFile(t, path, "k: "+tc.value+"\n")
+		out, err := exec.CommandContext(t.Context(), yq, "-r", `.k // "DEF"`, path).Output()
+		if err != nil {
+			t.Fatalf("k: %s: yq: %v", tc.value, err)
+		}
+		if got := string(out); got != tc.want+"\n" {
+			t.Errorf("k: %s: yq prints %q, the case says %q", tc.value, got, tc.want)
+		}
+	}
+}
+
 // The rows of HasRepeatedKey; tests/unit/domain_yq_repeated_test.bats has
 // the same rows for the bash twin DOMAIN_YQ_REPEATED (utils/domain.sh).
 func TestHasRepeatedKey(t *testing.T) {

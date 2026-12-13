@@ -9,14 +9,15 @@
 // The alternative operator comes in THREE flavours because the ports do not
 // agree, and each call site is parity-pinned to the one it had:
 //
-//   - Or is yq's `//`: null AND boolean false (false/False/FALSE — the
-//     pinned yq treats every spelling as falsy) fall through to the
-//     default.
+//   - Or is yq's `//`: null AND boolean false fall through to the
+//     default. A boolean false is each !!bool whose text is not y, yes,
+//     on or true in any case (IsFalse): false, False, FALSE, and a tagged
+//     `!!bool no` or `!!bool fAlSe`.
 //   - OrNull fires on null only; a false passes through as its text.
 //   - OrLiteralFalse fires on null and the lowercase `false` bool only
 //     (False/FALSE pass through). A port quirk that predates this package;
 //     callers keep it so their output stays byte-identical. It differs from
-//     Or only for the two capitalised spellings.
+//     Or for each boolean false that is not the lowercase `false`.
 //
 // Non-scalar nodes (a map where a string belongs) yield the default in all
 // three — yq would render the whole subtree as YAML, which no caller
@@ -26,6 +27,7 @@ package yqsem
 import (
 	"os"
 	"slices"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -200,12 +202,22 @@ func IsNull(n *yaml.Node) bool {
 	return n == nil || n.Tag == "!!null"
 }
 
-// IsFalse reports a boolean false in any of yq's spellings
-// (false/False/FALSE). A quoted "false" is a string and is NOT false.
+// IsFalse reports a node that yq's `//` takes as false: a !!bool whose
+// text is not y, yes, on or true in any case. So false, False, FALSE and a
+// tagged `!!bool no`, `!!bool fAlSe` or `!!bool 0` are false, and
+// `!!bool yes` or `!!bool TRUE` is not. A quoted "false" and an untagged
+// no or fAlSe are strings, and are NOT false (yq v4.54.3).
 func IsFalse(n *yaml.Node) bool {
 	n = Deref(n)
-	return n != nil && n.Tag == "!!bool" &&
-		(n.Value == "false" || n.Value == "False" || n.Value == "FALSE")
+	if n == nil || n.Tag != "!!bool" {
+		return false
+	}
+	for _, t := range []string{"y", "yes", "on", "true"} {
+		if strings.EqualFold(n.Value, t) {
+			return false
+		}
+	}
+	return true
 }
 
 // isLiteralFalse is the lowercase-only variant OrLiteralFalse is built on.

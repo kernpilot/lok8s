@@ -99,7 +99,7 @@ func yqRenderNode(n *yaml.Node) string {
 // absent, null, or boolean false yields def; anything else its rendering
 // (`//` treats ONLY null and false as empty — an empty string is kept).
 func altNode(n *yaml.Node, def string) string {
-	if !yqsem.Present(n) { // yq flavour: null and false/False/FALSE
+	if !yqsem.Present(n) { // yq flavour: null and a boolean false
 		return def
 	}
 	return yqRenderNode(n)
