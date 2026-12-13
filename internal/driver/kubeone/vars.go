@@ -41,9 +41,9 @@ type clusterSpec struct {
 		ControlPlane struct {
 			Replicas any `yaml:"replicas"`
 		} `yaml:"controlPlane"`
-		AWS struct {
-			Region string `yaml:"region"`
-		} `yaml:"aws"`
+		// AWS stays a node: spec.aws can be a scalar (aws: false is no
+		// aws, aws: FALSE is one), which a typed struct cannot decode.
+		AWS yaml.Node `yaml:"aws"`
 		SSH struct {
 			User string `yaml:"user"`
 			Port any    `yaml:"port"`
@@ -133,6 +133,19 @@ func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (st
 	}
 	ui.ErrorTo(stderr, "No provider found in cluster spec: %s", clusterYAML)
 	return "", ui.Handled(fmt.Errorf("kubeone: no provider in %s", clusterYAML))
+}
+
+// awsRegion is `yq -r '.spec.aws.region // "eu-central-1"'` in the bash
+// config: a missing, null or false region, or a spec.aws that is not a map,
+// gives the default, and an empty string stays empty. A map or a list
+// gives "", which the region check refuses (the bash prints the YAML of
+// the value there).
+func awsRegion(aws *yaml.Node) string {
+	n := yqsem.MapGet(aws, "region")
+	if n != nil && n.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return yqsem.Or(n, "eu-central-1")
 }
 
 func defaultStr(v, def string) string {

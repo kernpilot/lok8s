@@ -126,7 +126,7 @@ func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outp
 				out.WriteString("\n      networks:")
 				out.WriteString("\n        - \"" + os.Getenv("CLUSTER_NAME") + "\"")
 			case "aws":
-				region := defaultStr(spec.Spec.AWS.Region, "eu-central-1")
+				region := awsRegion(&spec.Spec.AWS)
 				ami := pool.field("ami", "")
 				if !safeTokenRe.MatchString(region) {
 					ui.ErrorTo(stderr, "Invalid region: %s", region)

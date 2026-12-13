@@ -4,6 +4,7 @@ package kubeone
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -164,6 +165,40 @@ func TestExportReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 			}
 			if got := os.Getenv("CLOUD_PROVIDER"); got != tc.want {
 				t.Errorf("CLOUD_PROVIDER = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The AWS region is `yq -r '.spec.aws.region // "eu-central-1"'` in the
+// bash config. A scalar spec.aws must not stop the decode of the spec. The
+// rows are the output of yq v4.54.3; a map region is "" here and its YAML
+// in the bash, and the region check refuses both.
+func TestAWSRegionReadsAsYq(t *testing.T) {
+	for _, tc := range []struct{ name, spec, want string }{
+		{"no spec.aws", "  other: 1\n", "eu-central-1"},
+		{"aws false", "  aws: false\n", "eu-central-1"},
+		{"aws FALSE", "  aws: FALSE\n", "eu-central-1"},
+		{"aws a string", "  aws: x\n", "eu-central-1"},
+		{"region set", "  aws:\n    region: eu-west-1\n", "eu-west-1"},
+		{"region null", "  aws:\n    region: ~\n", "eu-central-1"},
+		{"region false", "  aws:\n    region: false\n", "eu-central-1"},
+		{"region False", "  aws:\n    region: False\n", "eu-central-1"},
+		{"region empty", "  aws:\n    region: \"\"\n", ""},
+		{"region a map", "  aws:\n    region: {a: b}\n", ""},
+		{"aws an alias of a map", "  extra: &r {region: eu-north-1}\n  aws: *r\n", "eu-north-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+			if err := os.WriteFile(path, []byte("spec:\n"+tc.spec), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			spec, err := loadClusterSpec(path)
+			if err != nil {
+				t.Fatalf("loadClusterSpec: %v", err)
+			}
+			if got := awsRegion(&spec.Spec.AWS); got != tc.want {
+				t.Errorf("awsRegion = %q, want %q", got, tc.want)
 			}
 		})
 	}
