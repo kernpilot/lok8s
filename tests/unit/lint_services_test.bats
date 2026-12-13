@@ -571,6 +571,8 @@ YAML
     $'defaults:\n  dockerfile: {a: 1}\n@@'"${df} a map"
     $'defaults:\n  dockerfile: [service]\n@@'"${df} a list"
     $'defaults:\n  build: &b service\n  dockerfile: *b\n@@'"${df} '*b'"
+    $'defaults:\n  dockerfile: ! service\n@@'
+    $'defaults:\n  dockerfile: ! 1\n@@'"${df} '1'"
     $'defaults:\n  dockerfile: |\n    service\n@@'"${df} 'service"$'\n'"'"
     $'defaults:\n  build: true\n@@'
     $'services:\n  app:\n    path: ./src/app\n@@'
@@ -580,6 +582,7 @@ YAML
     $'services:\n  app:\n    path: ""\n@@'"${path} ''"
     $'services:\n  app:\n    path: 1\n@@'"${path} '1'"
     $'services:\n  app:\n    path: {a: 1}\n@@'"${path} a map"
+    $'services:\n  app:\n    path: ! ./src\n@@'
     $'services:\n  app:\n    build: true\n@@'
   )
   local row yaml want

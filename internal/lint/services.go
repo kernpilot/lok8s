@@ -227,7 +227,9 @@ func (l *Linter) servicePathText(entry *yaml.Node, name string) int {
 
 // textField checks a field of services.yaml that the Tiltfile reads as
 // text (bash: lint::_text_field). ok is true when the field of m under key
-// is a string (the tag !!str) that valid accepts. Else shown names the
+// is a string (the tag !!str) that valid accepts. yaml.v3 gives a value
+// with the non-specific tag ! (`dockerfile: ! service`) the tag !!str; the
+// bash accepts the tag ! that yq keeps. Else shown names the
 // value for the error: 'v', with v as yq -r prints it (an alias as *name,
 // a null as the file writes it), or "a map" or "a list".
 func textField(m *yaml.Node, key string, valid func(string) bool) (ok bool, shown string) {

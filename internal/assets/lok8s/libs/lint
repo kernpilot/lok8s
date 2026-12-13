@@ -101,7 +101,9 @@ _lint_allowed_hint() {
 
 # lint::_text_field <file> <yq path> <ERE>: the check of a field of
 # services.yaml that the Tiltfile reads as text. Returns 0 when the field
-# is a string (the tag !!str) that the ERE matches. Else prints the value
+# is a string that the ERE matches: the tag !!str, or the non-specific tag
+# ! (`dockerfile: ! service`), which yq keeps and which makes the value a
+# string (yaml.v3 and the Tiltfile read it as one). Else prints the value
 # as the error names it and returns 1: 'v', with v as yq -r prints it (an
 # alias as *name, a null as the file writes it, a trailing newline kept),
 # or "a map" or "a list". A read with `//` would take a null and a boolean
@@ -118,7 +120,7 @@ lint::_text_field() {
   value=$(yq -r "${path}" "${file}" 2>/dev/null; echo .)
   value="${value%.}"
   value="${value%$'\n'}"
-  [[ "${tag}" == '!!str' && "${value}" =~ ${re} ]] && return 0
+  [[ ( "${tag}" == '!!str' || "${tag}" == '!' ) && "${value}" =~ ${re} ]] && return 0
   echo "'${value}'"
   return 1
 }

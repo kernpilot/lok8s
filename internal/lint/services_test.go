@@ -85,6 +85,8 @@ func TestServicesTextFields(t *testing.T) {
 		{"dockerfile map", "defaults:\n  dockerfile: {a: 1}\n", df("a map")},
 		{"dockerfile list", "defaults:\n  dockerfile: [service]\n", df("a list")},
 		{"dockerfile alias", "defaults:\n  build: &b service\n  dockerfile: *b\n", df("'*b'")},
+		{"dockerfile non-specific tag", "defaults:\n  dockerfile: ! service\n", ""},
+		{"dockerfile non-specific tag on a number", "defaults:\n  dockerfile: ! 1\n", df("'1'")},
 		{"dockerfile trailing newline", "defaults:\n  dockerfile: |\n    service\n", df("'service\n'")},
 		{"no dockerfile", "defaults:\n  build: true\n", ""},
 		{"path", "services:\n  app:\n    path: ./src/app\n", ""},
@@ -94,6 +96,7 @@ func TestServicesTextFields(t *testing.T) {
 		{"path empty text", "services:\n  app:\n    path: \"\"\n", path("''")},
 		{"path number", "services:\n  app:\n    path: 1\n", path("'1'")},
 		{"path map", "services:\n  app:\n    path: {a: 1}\n", path("a map")},
+		{"path non-specific tag", "services:\n  app:\n    path: ! ./src\n", ""},
 		{"no path", "services:\n  app:\n    build: true\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
