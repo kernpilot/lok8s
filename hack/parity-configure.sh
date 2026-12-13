@@ -512,6 +512,23 @@ printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata: &m\n  <<: *m\n  name: mcyc
 check - lint --domain mcycle.dev
 lint_err_is mcycle.dev "[error]   the merge keys (<<) in PROJ/clusters/mcycle.dev/cluster.lok8s.yaml form a cycle, so lo lint does not check kind, apiVersion, metadata.name and spec.kind. Remove the cycle.
 [error] 1 validation error(s)"
+# mlist.dev and mlistcycle.dev: deploy specs whose metadata merges a list
+# that names metadata itself, and a scalar. yq reads a merge list from its
+# last item, up to the first item that is not a map. In mlist.dev that is
+# the last item: yq reads no map, and both trees check the fields (the
+# error of the missing apiVersion). In mlistcycle.dev, yq reads metadata
+# again: one error line of the cycle in both, and no field check.
+mkdir -p "${CL}/mlist.dev/secrets" "${CL}/mlistcycle.dev/secrets"
+printf 'kind: Deploy\nmetadata: &m\n  <<: [*m, 5]\n  name: mlist\nspec:\n  clusterRef: {domain: alpha.dev}\n' \
+  > "${CL}/mlist.dev/deploy.lok8s.yaml"
+printf 'kind: Deploy\nmetadata: &m\n  <<: [5, *m]\n  name: mlistcycle\nspec:\n  clusterRef: {domain: alpha.dev}\n' \
+  > "${CL}/mlistcycle.dev/deploy.lok8s.yaml"
+check - lint --domain mlist.dev
+lint_err_is mlist.dev "[error]   Missing required field: apiVersion
+[error] 1 validation error(s)"
+check - lint --domain mlistcycle.dev
+lint_err_is mlistcycle.dev "[error]   the merge keys (<<) in PROJ/clusters/mlistcycle.dev/deploy.lok8s.yaml form a cycle, so lo lint does not check kind, apiVersion and metadata.name. Remove the cycle.
+[error] 1 validation error(s)"
 # kdname.dev: a kind that is not a bare driver name (domain.SpecDriver,
 # domain::spec_driver) is one error with the same line in both, and the
 # rules of the driver do not run: the bad spec.kubernetes.version gives no

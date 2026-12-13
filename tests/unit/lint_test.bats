@@ -366,7 +366,9 @@ _merge_rows_run() {
 # (lint::_merge_guard): a cycle, or more than 10000 map reads, is one error
 # line, and lint::schema checks no field. On a cycle, yq would recurse until
 # it runs out of memory, and print a Go stack dump. A cycle that no read goes
-# through (spec.kubernetes) is not an error of lint::schema. Go twin:
+# through (spec.kubernetes) is not an error of lint::schema. A merge list
+# counts as yq reads it: from its last item, up to the first item that is not
+# a map, so yq reads `[*m, 5]` (no map) and recurses on `[5, *m]`. Go twin:
 # TestSchemaRefusesTheMergeKeysOnItsPath (internal/lint).
 @test "lint::schema refuses the merge keys on its path that yq cannot read" {
   local head='kind: Lo\napiVersion: lok8s.dev/v1\n'
@@ -376,6 +378,8 @@ _merge_rows_run() {
   _merge_rows_run lint::schema "${PATH_CLUSTERS}/m.dev" \
     cluster 'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n' "${cycle}${all}. Remove the cycle." \
     cluster "${head}"'metadata: &m\n  <<: *m\n  name: m\nspec: {}\n' "${cycle}${all}. Remove the cycle." \
+    cluster "${head}"'metadata: &m\n  <<: [*m, 5]\n  name: m\nspec: {}\n' '' \
+    cluster "${head}"'metadata: &m\n  <<: [5, *m]\n  name: m\nspec: {}\n' "${cycle}${all}. Remove the cycle." \
     deploy "${head}"'metadata: &m\n  <<: *m\n  name: m\n' "${cycle}kind, apiVersion and metadata.name. Remove the cycle." \
     cluster "${head}metadata: {name: m}\n$(_merge_chain 13)\nspec:\n  <<: *a13\n" "${reads}${all}. Merge fewer maps." \
     cluster "${head}metadata: {name: m}\n$(_merge_chain 12)\nspec:\n  <<: *a12\n" '' \
@@ -446,6 +450,24 @@ _merge_rows_run() {
   YQB_RC=0 lint::_yq v "${f}" kind -r '.kind' 2>"${BATS_TEST_TMPDIR}/err"
   [ "${v}" = Lo ] || fail "rc 0: value [${v}]"
   [ ! -s "${BATS_TEST_TMPDIR}/err" ] || fail "rc 0: stderr $(cat "${BATS_TEST_TMPDIR}/err")"
+}
+
+# An interrupt of lo while yq runs (yqbound::run gives 130, 131 or 143)
+# ends lo with that status: lint::_yq prints no line, and its caller does
+# not go on. A return would count the interrupt as one lint error, and lo
+# lint would read the next field.
+@test "lint::_yq ends lo with the status of an interrupt" {
+  local f="${PATH_CLUSTERS}/q.dev/cluster.lok8s.yaml" rc
+  mkdir -p "${PATH_CLUSTERS}/q.dev"
+  printf 'kind: Lo\n' > "${f}"
+  yqbound::run() { return "${YQB_RC}"; }
+  _read_then_go_on() { local v; lint::_yq v "${f}" kind -r '.kind'; echo "went on"; }
+  for rc in 130 131 143; do
+    YQB_RC="${rc}" run --separate-stderr _read_then_go_on
+    [ "${status}" -eq "${rc}" ] || fail "rc ${rc}: status ${status}, stdout [${output}], stderr [${stderr}]"
+    [ -z "${output}" ] || fail "rc ${rc}: stdout [${output}]"
+    [ -z "${stderr}" ] || fail "rc ${rc}: stderr [${stderr}]"
+  done
 }
 
 # A read of lint::schema or lint::clusterref that yqbound::run stops is one

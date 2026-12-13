@@ -361,8 +361,14 @@ _SPEC_KVER_MERGES=". as \$root | [... | select(kind == \"map\") | to_entries | .
 _SPEC_KVER_SHARED='([... | select(kind == "map") | [keys[] | alias] as $names | keys[] | select(tag == "!!merge") | (alias) as $n | ([$names[] | select(. == $n)] | length) > 1] | any)'
 _SPEC_KVER_ALIASES='(([... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge") | .value | (select(kind == "alias"), (select(kind == "seq") | .[] | select(kind == "alias")))] | length) > 0)'
 # The merge graph: one line "<map> <merged map>" per map that a merge key
-# names (by position, line:column), once per merge key and list item.
-_SPEC_KVER_EDGES=". as \$root | ... | select(kind == \"map\") | ${_SPEC_KVER_ID} as \$id | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | ((select(kind == \"map\") | \$id + \" \" + ${_SPEC_KVER_ID}), (select(kind == \"seq\") | .[] | ${_SPEC_KVER_NODE} | \$id + \" \" + ${_SPEC_KVER_ID}))"
+# names (by position, line:column), once per merge key and list item. A
+# list counts as yq reads it: from its last item to its first, up to the
+# first item that is not a map (an alias resolved once). yq does not read
+# that item and the items before it, so they add no line (Go twin:
+# yqsem.mergeSources). For `<<: [*m, 5]`, yq reads no map. The version
+# reader refuses such a list first (_SPEC_KVER_MERGES), so only lo lint
+# (lint::_merge_guard) meets it here.
+_SPEC_KVER_EDGES=". as \$root | ... | select(kind == \"map\") | ${_SPEC_KVER_ID} as \$id | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | ((select(kind == \"map\") | \$id + \" \" + ${_SPEC_KVER_ID}), (select(kind == \"seq\") | . as \$s | .[] | (key) as \$k | select(([\$s | .[] | select(key > \$k) | ${_SPEC_KVER_NODE} | select(kind != \"map\")] | length) == 0) | ${_SPEC_KVER_NODE} | select(kind == \"map\") | \$id + \" \" + ${_SPEC_KVER_ID}))"
 # The value: "true"/"false" (a control character), the value as a problem
 # shows it (each control character as '?', at most 80 characters), and the
 # value itself when it has no control character. The control characters

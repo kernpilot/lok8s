@@ -379,6 +379,22 @@ YAML
   assert_output "[error] bootstrap: ${PATH_CLUSTERS}/nan/cluster.lok8s.yaml holds a plain .nan or .inf value, which lo does not stack"
 }
 
+@test "build_json prints no error line of yq for a failed read of the entries" {
+  # A fault of yq itself in the read of the entries, after the form check:
+  # the one error line of bootstrap::_resolve_entries, as the Go twin
+  # prints only the error of the entry read. _yq_fault is in
+  # tests/test_helper.bash.
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
+  printf 'kind: KubeOne\nmetadata: { name: fault }\nspec:\n  bootstrap:\n    - cilium\n' | _spec fault
+  _yq_fault '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?'
+  run --separate-stderr inventory::build_json fault "${PATH_CLUSTERS}/fault/cluster.lok8s.yaml"
+  unset -f yq
+  assert_failure
+  [ -z "${output}" ] || fail "stdout [${output}]"
+  [ "${stderr}" = "[error] bootstrap: ${PATH_CLUSTERS}/fault/cluster.lok8s.yaml holds YAML that lo cannot read, which lo does not stack" ] \
+    || fail "stderr [${stderr}]"
+}
+
 @test "build_json refuses a failed or cut read of the provider and the version" {
   # On main the read had no rc check and no end line: the CR went out with
   # no provider. bash only: the Go twin reads both from the parsed spec.
