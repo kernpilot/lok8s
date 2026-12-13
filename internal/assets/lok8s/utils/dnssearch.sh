@@ -173,7 +173,9 @@ dnssearch::_stop() {
     10) cause="yq ended, but lo cannot pass on its output: the read of its output file in ${tmpdir}, or the write of the output, failed. Run the command again." ;;
     130|131|143)
       # lo got INT, QUIT or TERM while yq ran, and yqbound::run stopped yq.
-      # lo ends with that status, as the Go binary does on an interrupt. Both
+      # lo ends with that status. The Go binary ends with 130 on INT and 143
+      # on TERM (internal/interrupt). It does not catch QUIT: the Go runtime
+      # ends it with the exit status 2 and a dump of its goroutines. Both
       # callers (lint::dns_search, lo::read_dns_search_config) run in the
       # main shell of lo. A problem line would read as a bad spec, and lo
       # lint would go on to the next check.
