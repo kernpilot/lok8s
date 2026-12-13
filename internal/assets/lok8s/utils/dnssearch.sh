@@ -130,7 +130,8 @@ dnssearch::check() {
 # yq before v4.47.1); 6 when yq ended, but its output file is gone; 7 when
 # yq did not start, or its files are gone; 8 without a yq on PATH; 9 when
 # the yq on PATH cannot run; 10 when yq ended, but its output could not be
-# passed on; 64+N when the signal N stopped yq.
+# passed on; 64+N when the signal N stopped yq; 130, 131 or 143 when lo got
+# INT, QUIT or TERM while yq ran.
 dnssearch::_read() {
   local out rc=0
   local -a flags=(--yaml-fix-merge-anchor-to-spec)
@@ -144,8 +145,9 @@ dnssearch::_read() {
 
 # dnssearch::_stop <rc> — end the check after a failed dnssearch::_read (rc as
 # yqbound::run). A yq error of its own reads as "no list" (returns 0), like the
-# Go twin on an unparsable file: yq's stderr is already on stderr. Every
-# other status is one problem line with one cause (returns 1).
+# Go twin on an unparsable file: yq's stderr is already on stderr. An
+# interrupt of lo (130, 131 or 143) ends lo with that status and no line.
+# Every other status is one problem line with one cause (returns 1).
 dnssearch::_stop() {
   DNSSEARCH_NAMES=()
   DNSSEARCH_PROBLEMS=()
@@ -169,6 +171,16 @@ dnssearch::_stop() {
     8) cause="lo cannot find yq on PATH. Install yq v4.54.3 or later (b install installs the pinned yq)." ;;
     9) cause="the yq on PATH cannot run: it has no execute permission, or it is not a program for this system. Install yq v4.54.3 or later (b install installs the pinned yq)." ;;
     10) cause="yq ended, but lo cannot pass on its output: the read of its output file in ${tmpdir}, or the write of the output, failed. Run the command again." ;;
+    130|131|143)
+      # lo got INT, QUIT or TERM while yq ran, and yqbound::run stopped yq.
+      # lo ends with that status. The Go binary ends with 130 on INT and 143
+      # on TERM (internal/interrupt). It does not catch QUIT: the Go runtime
+      # ends it with the exit status 2 and a dump of its goroutines. Both
+      # callers (lint::dns_search, lo::read_dns_search_config) run in the
+      # main shell of lo. A problem line would read as a bad spec, and lo
+      # lint would go on to the next check.
+      exit "${rc}"
+      ;;
     *)
       if (( rc > 64 && rc < 128 )); then
         cause="the signal SIG$(kill -l $(( rc - 64 )) 2>/dev/null || echo $(( rc - 64 ))) stopped yq. Run the command again."
