@@ -478,7 +478,7 @@ YAML
 # spec.bootstrap (the default). The Go twin (ResolveEntries) reads the spec
 # in one parse and has no such reads.
 @test "_resolve_entries: a read that does not give every entry in full is an error" {
-  local mode text want
+  local mode text
   printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium\n    - ccm: {values: {a: 1}}\n' > "${CLUSTER_YAML}"
   run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
   assert_success
@@ -488,15 +488,11 @@ YAML
       has-*) text='.spec | has("bootstrap")' ;;
       *) text='([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' ;;
     esac
-    case "${mode}" in
-      fail|has-fail) want="bootstrap: yq failed to read ${CLUSTER_YAML} with the exit status 1, so lo does not stack. Make sure that yq runs, then run lo again." ;;
-      *) want="bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack" ;;
-    esac
     _yq_cut "${text}" "${mode#has-}"
     run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
     unset -f yq
     [ "${status}" -eq 1 ] || { echo "${mode}: rc ${status}: ${output}"; return 1; }
-    assert_output --partial "${want}"
+    assert_output --partial "bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack"
     [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
   done
   : > "${CLUSTER_YAML}"
@@ -506,19 +502,19 @@ YAML
 }
 
 # A read of the entries that fails after the form check (a fault of yq
-# itself) gives the one error line of the resolve with the exit status of
-# yq, and no error line of yq. The line does not say that the spec is
-# wrong. _yq_fault is in tests/test_helper.bash.
-@test "_resolve_entries: a failed read names the exit status of yq and prints no error line of yq" {
+# itself) gives the one error line of the resolve, with no error line of
+# yq, as the Go twin prints only its error (bootstrap.EntriesError).
+# _yq_fault is in tests/test_helper.bash.
+@test "_resolve_entries: a failed read prints no error line of yq" {
   local text
   printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium\n' > "${CLUSTER_YAML}"
   for text in '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' '.spec | has("bootstrap")'; do
-    _yq_fault "${text}" 7
+    _yq_fault "${text}"
     run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
     unset -f yq
     [ "${status}" -eq 1 ] || fail "${text}: rc ${status}"
     [ -z "${output}" ] || fail "${text}: stdout [${output}]"
-    [ "${stderr}" = "[error] bootstrap: yq failed to read ${CLUSTER_YAML} with the exit status 7, so lo does not stack. Make sure that yq runs, then run lo again." ] \
+    [ "${stderr}" = "[error] bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack" ] \
       || fail "${text}: stderr [${stderr}]"
   done
 }
