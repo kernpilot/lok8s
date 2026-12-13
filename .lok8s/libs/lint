@@ -9,6 +9,7 @@
 import ^utils/types
 import ^utils/domain
 import ^utils/spec
+import ^utils/yqbound
 import ^utils/verbose
 import ^utils/dnssearch
 import ^libs/bootstrap
