@@ -58,8 +58,9 @@ type clusterSpec struct {
 	} `yaml:"spec"`
 
 	// providerName, awsPresent and hcloudPresent back provider detection:
-	// `.spec.provider.name // ""` (yqsem.Or), `yq -e '.spec.aws'` and
-	// `yq -e '.spec.hcloud'` (yqsem.ExitStatus) in provider::detect.
+	// `.spec.provider.name // ""` (yqsem.LookupMerged and yqsem.Or),
+	// `yq -e '.spec.aws'` and `yq -e '.spec.hcloud'` (yqsem.ExitStatus) in
+	// provider::detect, each with the merge rule of the YAML spec.
 	providerName  string
 	awsPresent    bool
 	hcloudPresent bool
@@ -81,10 +82,14 @@ func loadClusterSpec(path string) (*clusterSpec, error) {
 	// `//`: a null and a boolean false are no name (a string field would
 	// take name: false as the text false). The presence probes for the
 	// legacy provider inference have the rule of `yq -e`: spec.hcloud: false
-	// is no hcloud, spec.hcloud: False is one.
+	// is no hcloud, spec.hcloud: False is one. Each read takes a merge key
+	// (<<) as yq --yaml-fix-merge-anchor-to-spec does: a key of the map wins
+	// over a merged key. A merge cycle on the path is no name.
 	var root yaml.Node
 	if yaml.Unmarshal(raw, &root) == nil {
-		doc.providerName = yqsem.Or(yqsem.Lookup(&root, "spec", "provider", "name"), "")
+		if name, err := yqsem.LookupMerged(&root, "spec", "provider", "name"); err == nil {
+			doc.providerName = yqsem.Or(name, "")
+		}
 		doc.hcloudPresent = yqsem.ExitStatus(&root, "spec", "hcloud")
 		doc.awsPresent = yqsem.ExitStatus(&root, "spec", "aws")
 	}
@@ -117,10 +122,11 @@ func yqScalar(v any) string {
 // detectProvider ports provider::detect: explicit spec.provider.name wins;
 // legacy specs are inferred from spec.hcloud / spec.aws.
 //
-// A spec with no provider stops ExtractVars, and with it Export, in both
-// implementations: the bash call inside extract_vars returns 1 when
-// provider::detect fails. Before that check, the bash printed the error and
-// went on with an empty CLOUD_PROVIDER, and its driver::export returned 0.
+// Only GenerateConfig reads the provider (the cloudProvider key of the
+// manifest), as kubeone::generate_config does. ExtractVars, and with it
+// Export, does not read it, so a spec with no provider section (a hosted
+// spec) exports its variables. A spec with no provider stops GenerateConfig
+// before the render, in both implementations.
 func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (string, error) {
 	if spec.providerName != "" {
 		return spec.providerName, nil
@@ -136,11 +142,15 @@ func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (st
 }
 
 // awsRegion is `yq -r '.spec.aws.region // "eu-central-1"'` in the bash
-// config: a missing, null or false region, or a spec.aws that is not a map,
-// gives the default, and an empty string stays empty. A map or a list
-// gives "", which the region check refuses (the bash prints the YAML of
-// the value there).
+// config: a missing, null or false region, or a scalar spec.aws, gives the
+// default, and an empty string stays empty. A list spec.aws gives "": yq
+// cannot read a key of a list, its read fails, and the bash region is
+// empty. A map or a list region gives "" too (the bash prints the YAML of
+// the value there). The region check refuses each "".
 func awsRegion(aws *yaml.Node) string {
+	if a := yqsem.Deref(aws); a != nil && a.Kind == yaml.SequenceNode {
+		return ""
+	}
 	n := yqsem.MapGet(aws, "region")
 	if n != nil && n.Kind != yaml.ScalarNode {
 		return ""
@@ -157,11 +167,12 @@ func defaultStr(v, def string) string {
 
 // ExtractVars ports kubeone::extract_vars: export the spec-derived template
 // and bootstrap env (CLUSTER_NAME, K8S_VERSION, POD_SUBNET, SERVICE_SUBNET,
-// CP_REPLICAS, CNI_PLUGIN, CSI_PLUGIN, CLOUD_PROVIDER, KUBE_PROXY_SKIP,
+// CP_REPLICAS, CNI_PLUGIN, CSI_PLUGIN, KUBE_PROXY_SKIP,
 // SSH_USER, SSH_PORT, ADDONS_ENABLED, ADDONS_PATH,
 // LOK8S_SPEC_CLUSTER_DOMAIN, LOK8S_SPEC_DNS_DOMAINFILTER, and the
 // LOK8S_SPEC_OIDC_* family). Pure spec→env, idempotent, no side effects
-// beyond the process environment.
+// beyond the process environment. It does not read the provider:
+// GenerateConfig reads it (detectProvider).
 func (d *Driver) ExtractVars(ctx context.Context, clusterYAML string) error {
 	stderr := d.stderr()
 
@@ -203,12 +214,6 @@ func (d *Driver) ExtractVars(ctx context.Context, clusterYAML string) error {
 		ui.ErrorTo(stderr, "extract_vars: invalid spec.network.kubeProxy '%s' (expected 'enabled' or 'disabled')", kubeProxy)
 		return ui.Handled(fmt.Errorf("kubeone: invalid spec.network.kubeProxy %q", kubeProxy))
 	}
-
-	provider, err := detectProvider(spec, clusterYAML, stderr)
-	if err != nil {
-		return err
-	}
-	os.Setenv("CLOUD_PROVIDER", provider)
 
 	// SSH config — read from the provider output access[] when a provider
 	// is loaded, fall back to spec.ssh for backward compatibility. The

@@ -205,7 +205,9 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 // Export is driver::export: the spec-derived env consumed by spec.bootstrap
 // addons (LOK8S_SPEC_*). Reuses ExtractVars (pure spec→env; the extra
 // kubeone-config vars it also sets are harmless). Idempotent — the dispatch
-// calls it on BOTH the full provision and the --bootstrap path.
+// calls it on BOTH the full provision and the --bootstrap path. ExtractVars
+// does not read the provider (only GenerateConfig does), so a spec with no
+// provider section, such as a hosted spec, exports its variables.
 func (d *Driver) Export(ctx context.Context, domain string) error {
 	return d.ExtractVars(ctx, d.clusterYAML(domain))
 }

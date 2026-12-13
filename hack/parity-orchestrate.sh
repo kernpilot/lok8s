@@ -692,20 +692,23 @@ for d in dnsbad.dev dnslist.dev dnsnl.dev; do
 done
 unset PARITY_KIND_LOG
 
-# ── lo bootstrap on a KubeOne spec with no provider ──────────────────────────
-# The export of the KubeOne driver reads the provider of the spec
-# (kubeone::extract_vars, Go: ExtractVars). With no spec.provider.name,
-# provider::detect reads spec.hcloud and spec.aws with `yq -e` (Go:
-# yqsem.ExitStatus): false and a null are no value, False is one. A spec
-# with no provider stops the export at the error line of provider::detect,
-# and with it lo provision --bootstrap and lo bootstrap, on both sides:
-# noprov.cloud has no provider field, hcfalse.cloud has spec.hcloud: false,
-# and pnfalse.cloud has spec.provider.name: false, which `// ""` reads as
-# no name.
-# hcbig.cloud has spec.hcloud: False: the export reads hetzner and the run
-# goes on to the cilium entry, whose render fails here (no plugin root).
-# The kubeconfig file of each cluster is there, so the export is the first
-# step that can fail. provision is gated for a cloud kind, so it runs with -f.
+# ── A KubeOne spec with no provider ─────────────────────────────────────────
+# Only the manifest reads the provider of a KubeOne spec
+# (kubeone::generate_config, Go: GenerateConfig). The export of the driver
+# (kubeone::extract_vars, Go: ExtractVars) does not read it, so a spec with
+# no provider section exports its variables, and lo bootstrap and lo
+# provision --bootstrap go on past the export, on both sides.
+# noprov.cloud has no provider field: its run goes on to the cilium entry,
+# whose render fails here (no plugin root). hosted.cloud has the shape of
+# tests/fixtures/kubehz-hosted.lok8s.yaml (kubehz runs the control plane):
+# its run reaches the hosted gate of the bootstrap, which cannot reach the
+# cluster (the kubectl stub fails) and applies no entry. A real run exits 0
+# there, and a dry run exits 2.
+# The full lo provision of noprov.cloud still stops before any render or
+# apply: it loads no provider plugin (no spec.provider.name), and the
+# driver refuses the spec before the manifest.
+# The kubeconfig file of each cluster is there. provision is gated for a
+# cloud kind, so it runs with -f.
 ko_spec() {  # <domain> <name> <spec lines>
   mkdir -p "${PROJ}/clusters/${1}"
   printf 'kind: KubeOne\nmetadata:\n  name: %s\nspec:\n  kubernetes:\n    version: "1.31.0"\n%b  bootstrap:\n    - cilium\n' \
@@ -713,29 +716,53 @@ ko_spec() {  # <domain> <name> <spec lines>
   : > "${PROJ}/.kubeconfig/${2}.yaml"
 }
 ko_spec noprov.cloud noprov ''
-ko_spec hcfalse.cloud hcfalse '  hcloud: false\n'
-ko_spec hcbig.cloud hcbig '  hcloud: False\n'
-ko_spec pnfalse.cloud pnfalse '  provider:\n    name: false\n'
+ko_spec hosted.cloud hosted '  cluster:\n    domain: hosted.kubehz.dev\n    namespace: default\n  kubehz:\n    hosting: hosted\n    access: managed\n    apiUrl: https://api.kubehz.dev\n  runner:\n    type: hetzner\n    location: fsn1\n'
 noprov_re='\[error\] No provider found in cluster spec: '
-for d in noprov.cloud hcfalse.cloud pnfalse.cloud; do
-  check - provision --domain "${d}" --bootstrap -f
-  export_stopped "provision --bootstrap" "${noprov_re}"
-  check - bootstrap --domain "${d}"
-  export_stopped bootstrap "${noprov_re}"
-  check - bootstrap --domain "${d}" --dry-run
-  export_stopped "bootstrap --dry-run" "${noprov_re}" 2
+# no_provider_stop <what>: the last run read no provider at the export.
+no_provider_stop() {
+  local side
+  for side in bash go; do
+    if grep -q "^${noprov_re}" "${WORK}/${side}.err"; then
+      fail "${side}: ${1} read the provider at the export of ${d} (see ${WORK}/${side}.err)"
+    else echo "ok: ${side}: ${1} goes on past the export of ${d}"; fi
+  done
+}
+d=noprov.cloud
+for args in "provision --domain ${d} --bootstrap -f" "bootstrap --domain ${d}" "bootstrap --domain ${d} --dry-run"; do
+  # shellcheck disable=SC2086 # args: the words of one command line
+  check - ${args}
+  no_provider_stop "${args%% *}"
+  for side in bash go; do
+    if grep -q 'cilium' "${WORK}/${side}.out" "${WORK}/${side}.err"; then
+      echo "ok: ${side}: lo ${args} goes on to the cilium entry"
+    else fail "${side}: lo ${args} did not reach the cilium entry (see ${WORK}/${side}.err)"; fi
+  done
 done
-d=hcbig.cloud
-check - bootstrap --domain "${d}"
+check - provision --domain "${d}" -f
 for side in bash go; do
-  if grep -q "^${noprov_re}" "${WORK}/${side}.err"; then
-    fail "${side}: bootstrap read no provider in ${d} (spec.hcloud: False is hetzner)"
-  else echo "ok: ${side}: bootstrap reads a provider in ${d}"; fi
-  if grep -q 'cilium' "${WORK}/${side}.out" "${WORK}/${side}.err"; then
-    echo "ok: ${side}: bootstrap goes on to the cilium entry of ${d}"
-  else fail "${side}: bootstrap did not reach the cilium entry of ${d}"; fi
+  # shellcheck disable=SC2154 # go_rc / bash_rc: set by parity::run_pair (hack/lib/parity.sh)
+  if [[ "${side}" == go ]]; then side_rc="${go_rc}"; else side_rc="${bash_rc}"; fi
+  if [[ "${side_rc}" != 0 ]] && grep -qF 'KubeOne driver requires spec.provider (no provider loaded)' "${WORK}/${side}.err"; then
+    echo "ok: ${side}: lo provision of ${d} refuses a spec with no provider (rc ${side_rc})"
+  else fail "${side}: lo provision of ${d} exits ${side_rc} with no refusal of the missing provider (see ${WORK}/${side}.err)"; fi
+  if [[ -e "${PROJ}/clusters/${d}/.kubeone/kubeone.yaml" ]] || grep -q 'cilium' "${WORK}/${side}.out" "${WORK}/${side}.err"; then
+    fail "${side}: lo provision of ${d} rendered a manifest or ran an entry with no provider"
+  else echo "ok: ${side}: lo provision of ${d} stops before any render"; fi
 done
-rm -f "${PROJ}/.kubeconfig"/{noprov,hcfalse,hcbig,pnfalse}.yaml
+d=hosted.cloud
+for args in "bootstrap --domain ${d}|0" "bootstrap --domain ${d} --dry-run|2"; do
+  want="${args#*|}" args="${args%|*}"
+  # shellcheck disable=SC2086 # args: the words of one command line
+  check - ${args}
+  no_provider_stop "${args%% *}"
+  for side in bash go; do
+    if [[ "${side}" == go ]]; then side_rc="${go_rc}"; else side_rc="${bash_rc}"; fi
+    if [[ "${side_rc}" == "${want}" ]] && grep -qF "[bootstrap] hosted ${d}: cannot reach the cluster" "${WORK}/${side}.err"; then
+      echo "ok: ${side}: lo ${args} reaches the hosted gate (rc ${side_rc})"
+    else fail "${side}: lo ${args} exits ${side_rc} (want ${want}) or did not reach the hosted gate (see ${WORK}/${side}.err)"; fi
+  done
+done
+rm -f "${PROJ}/.kubeconfig"/{noprov,hosted}.yaml
 
 # ── lo up with registry TLS ──────────────────────────────────────────────────
 # Both implementations mint the registry cert through the Secret plugin into

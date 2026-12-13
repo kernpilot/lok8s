@@ -295,8 +295,10 @@ func Present(n *yaml.Node) bool {
 // rule of `//` (Or, Present): False, FALSE and `!!bool no` pass. The keys
 // before the last one resolve aliases and merge keys, as a yq path read
 // does (LookupMerged), but yq does not resolve an alias at the end of the
-// path: an alias there passes, also one of a null or of false. A merge
-// cycle on the path fails.
+// path: an alias there passes, also one of a null or of false. A merge key
+// has the rule of yq --yaml-fix-merge-anchor-to-spec: a key of the map wins
+// over a merged key, and the first merged map wins (yq without the flag
+// takes the last entry). A merge cycle on the path fails.
 func ExitStatus(n *yaml.Node, path ...string) bool {
 	v := Deref(n)
 	if len(path) > 0 {

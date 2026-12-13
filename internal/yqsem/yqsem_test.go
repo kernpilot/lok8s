@@ -1,6 +1,7 @@
 package yqsem
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -372,10 +373,12 @@ func TestLookupMatchesYq(t *testing.T) {
 	}
 }
 
-// exitStatusCases are reads of `yq -e '.spec.hcloud'` (provider::detect),
+// exitStatusCases are reads of
+// `yq --yaml-fix-merge-anchor-to-spec -e '.spec.hcloud'` (provider::detect),
 // pinned to the pinned yq (TestExitStatusMatchesYq): ok is whether yq exits
 // 0. Only a null and a boolean written exactly false fail; an alias at the
-// end of the path passes.
+// end of the path passes. With a merge key, a key of the map wins over a
+// merged key, and the first merged map wins.
 var exitStatusCases = []struct {
 	name, src string
 	ok        bool
@@ -406,6 +409,10 @@ var exitStatusCases = []struct {
 	{"spec as an alias, hcloud a map", "x: &s {hcloud: {a: 1}}\nspec: *s\n", true},
 	{"a merge key, hcloud false", "x: &s {hcloud: false}\nspec:\n  <<: *s\n", false},
 	{"a merge key, hcloud a map", "x: &s {hcloud: {a: 1}}\nspec:\n  <<: *s\n", true},
+	{"a local false, then a merged map", "x: &m {hcloud: {}}\nspec:\n  hcloud: false\n  <<: *m\n", false},
+	{"a merged false, then a local map", "x: &m {hcloud: false}\nspec:\n  <<: *m\n  hcloud: {}\n", true},
+	{"a merge list, the first map false", "a: &a {hcloud: false}\nb: &b {hcloud: {}}\nspec:\n  <<: [*a, *b]\n", false},
+	{"a merge list, the first map a map", "a: &a {hcloud: false}\nb: &b {hcloud: {}}\nspec:\n  <<: [*b, *a]\n", true},
 	{"the last of two entries is false", "spec:\n  hcloud: {a: 1}\n  hcloud: false\n", false},
 	{"the last of two entries is a map", "spec:\n  hcloud: false\n  hcloud: {a: 1}\n", true},
 }
@@ -417,10 +424,18 @@ func TestExitStatusIsYqDashE(t *testing.T) {
 			t.Errorf("%s: ExitStatus = %v, want %v", tc.name, got, tc.ok)
 		}
 	}
-	// A merge cycle on the path fails, as yq does.
+	// A merge cycle on the path fails, as yq does. The map of the cycle
+	// holds the key k itself, so a false here comes from the cycle and not
+	// from a missing key.
 	m := &yaml.Node{Kind: yaml.MappingNode}
-	m.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, {Kind: yaml.AliasNode, Alias: m}}
+	m.Content = []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, {Kind: yaml.AliasNode, Alias: m},
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "k"}, {Kind: yaml.MappingNode, Tag: "!!map"},
+	}
 	root := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "m"}, m}}
+	if _, _, err := MapGetMergedNode(m, "k"); !errors.Is(err, ErrMergeCycle) {
+		t.Fatalf("the read of k in the cycle map: err = %v, want ErrMergeCycle", err)
+	}
 	if ExitStatus(root, "m", "k") {
 		t.Error("ExitStatus on a merge cycle = true, want false")
 	}
@@ -438,9 +453,10 @@ func TestExitStatusIsYqDashE(t *testing.T) {
 	}
 }
 
-// TestExitStatusMatchesYq runs `yq -e '.spec.hcloud'` with the pinned yq on
-// every case of exitStatusCases. It needs .bin/yq; it skips without it,
-// and fails without it under CI=true.
+// TestExitStatusMatchesYq runs
+// `yq --yaml-fix-merge-anchor-to-spec -e '.spec.hcloud'` with the pinned yq
+// on every case of exitStatusCases, as provider::detect runs it. It needs
+// .bin/yq; it skips without it, and fails without it under CI=true.
 func TestExitStatusMatchesYq(t *testing.T) {
 	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
 	if _, err := os.Stat(yq); err != nil {
@@ -453,7 +469,7 @@ func TestExitStatusMatchesYq(t *testing.T) {
 	for i, tc := range exitStatusCases {
 		path := filepath.Join(dir, fmt.Sprintf("case%d.yaml", i))
 		writeFile(t, path, tc.src)
-		err := exec.CommandContext(t.Context(), yq, "-e", ".spec.hcloud", path).Run()
+		err := exec.CommandContext(t.Context(), yq, "--yaml-fix-merge-anchor-to-spec", "-e", ".spec.hcloud", path).Run()
 		if got := err == nil; got != tc.ok {
 			t.Errorf("%s: yq -e exits 0 = %v (%v), the case says %v", tc.name, got, err, tc.ok)
 		}

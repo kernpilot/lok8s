@@ -17,6 +17,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/kapply"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // TemplateVars is CAPI_TEMPLATE_VARS: the template variables Generate feeds
@@ -61,11 +62,15 @@ func whitelisted(vars map[string]string) map[string]string {
 // DetectProvider ports capi::detect_provider → provider::detect: explicit
 // spec.provider.name wins; legacy specs are inferred from spec.hcloud /
 // spec.aws with the rule of `yq -e` (yqsem.ExitStatus): false and a null
-// are no value, False and an alias are one.
+// are no value, False and an alias are one. Each read takes a merge key
+// (<<) as yq --yaml-fix-merge-anchor-to-spec does (yqsem.LookupMerged): a
+// key of the map wins over a merged key.
 func (d *Driver) DetectProvider(clusterYAML string) (string, error) {
 	spec := loadSpec(clusterYAML)
-	if name := spec.Or("", "spec", "provider", "name"); name != "" {
-		return name, nil
+	if n, err := yqsem.LookupMerged(spec.Root, "spec", "provider", "name"); err == nil {
+		if name := yqsem.Or(n, ""); name != "" {
+			return name, nil
+		}
 	}
 	if spec.ExitStatus("spec", "hcloud") {
 		return "hetzner", nil

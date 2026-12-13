@@ -28,7 +28,7 @@ teardown() {
 }
 
 _load_kubeone_config() {
-  # extract_vars calls provider::detect. Stub it so the config sources + runs
+  # generate_config calls provider::detect. Stub it so the config sources + runs
   # without real infra.
   provider::detect() { echo "hetzner"; }
   addons::render() { echo "# stub addon"; }

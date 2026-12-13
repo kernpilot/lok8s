@@ -88,7 +88,7 @@ YAML
 }
 
 _load_kubeone_config() {
-  # extract_vars calls provider::detect, credentials helpers, etc.; stub the
+  # generate_config calls provider::detect, credentials helpers, etc.; stub the
   # ones the OIDC path doesn't need so the file sources cleanly.
   provider::detect() { echo "hetzner"; }
   export -f provider::detect
