@@ -60,16 +60,17 @@ func whitelisted(vars map[string]string) map[string]string {
 
 // DetectProvider ports capi::detect_provider → provider::detect: explicit
 // spec.provider.name wins; legacy specs are inferred from spec.hcloud /
-// spec.aws (`yq -e` presence: exists and not null/false).
+// spec.aws with the rule of `yq -e` (yqsem.ExitStatus): false and a null
+// are no value, False and an alias are one.
 func (d *Driver) DetectProvider(clusterYAML string) (string, error) {
 	spec := loadSpec(clusterYAML)
 	if name := spec.Or("", "spec", "provider", "name"); name != "" {
 		return name, nil
 	}
-	if spec.Present("spec", "hcloud") {
+	if spec.ExitStatus("spec", "hcloud") {
 		return "hetzner", nil
 	}
-	if spec.Present("spec", "aws") {
+	if spec.ExitStatus("spec", "aws") {
 		return "aws", nil
 	}
 	ui.ErrorTo(d.stderr(), "No provider found in cluster spec: %s", clusterYAML)

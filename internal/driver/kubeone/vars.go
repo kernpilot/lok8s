@@ -11,6 +11,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/oidc"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // clusterSpec is the subset of a cluster.lok8s.yaml the KubeOne driver
@@ -59,7 +60,8 @@ type clusterSpec struct {
 		Registries yaml.Node `yaml:"registries"`
 	} `yaml:"spec"`
 
-	// awsPresent/hcloudPresent back provider detection (yq -e '.spec.aws').
+	// awsPresent/hcloudPresent back provider detection: `yq -e '.spec.aws'`
+	// and `yq -e '.spec.hcloud'` in provider::detect (yqsem.ExitStatus).
 	awsPresent    bool
 	hcloudPresent bool
 }
@@ -76,16 +78,12 @@ func loadClusterSpec(path string) (*clusterSpec, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
-	// Presence probes for the legacy provider inference.
-	var probe struct {
-		Spec struct {
-			Hcloud yaml.Node `yaml:"hcloud"`
-			AWS    yaml.Node `yaml:"aws"`
-		} `yaml:"spec"`
-	}
-	if yaml.Unmarshal(raw, &probe) == nil {
-		doc.hcloudPresent = !probe.Spec.Hcloud.IsZero() && probe.Spec.Hcloud.Tag != "!!null"
-		doc.awsPresent = !probe.Spec.AWS.IsZero() && probe.Spec.AWS.Tag != "!!null"
+	// Presence probes for the legacy provider inference, with the rule of
+	// `yq -e`: spec.hcloud: false is no hcloud, spec.hcloud: False is one.
+	var root yaml.Node
+	if yaml.Unmarshal(raw, &root) == nil {
+		doc.hcloudPresent = yqsem.ExitStatus(&root, "spec", "hcloud")
+		doc.awsPresent = yqsem.ExitStatus(&root, "spec", "aws")
 	}
 	return &doc, nil
 }

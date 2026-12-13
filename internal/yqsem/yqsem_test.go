@@ -372,6 +372,94 @@ func TestLookupMatchesYq(t *testing.T) {
 	}
 }
 
+// exitStatusCases are reads of `yq -e '.spec.hcloud'` (provider::detect),
+// pinned to the pinned yq (TestExitStatusMatchesYq): ok is whether yq exits
+// 0. Only a null and a boolean written exactly false fail; an alias at the
+// end of the path passes.
+var exitStatusCases = []struct {
+	name, src string
+	ok        bool
+}{
+	{"a map", "spec:\n  hcloud: {token: x}\n", true},
+	{"an empty map", "spec:\n  hcloud: {}\n", true},
+	{"an empty list", "spec:\n  hcloud: []\n", true},
+	{"true", "spec:\n  hcloud: true\n", true},
+	{"zero", "spec:\n  hcloud: 0\n", true},
+	{"an empty string", "spec:\n  hcloud: \"\"\n", true},
+	{"a quoted false", "spec:\n  hcloud: \"false\"\n", true},
+	{"false", "spec:\n  hcloud: false\n", false},
+	{"a tagged false", "spec:\n  hcloud: !!bool false\n", false},
+	{"False", "spec:\n  hcloud: False\n", true},
+	{"FALSE", "spec:\n  hcloud: FALSE\n", true},
+	{"a tagged no", "spec:\n  hcloud: !!bool no\n", true},
+	{"no", "spec:\n  hcloud: no\n", true},
+	{"null", "spec:\n  hcloud: null\n", false},
+	{"Null", "spec:\n  hcloud: Null\n", false},
+	{"a tilde", "spec:\n  hcloud: ~\n", false},
+	{"an empty value", "spec:\n  hcloud:\n", false},
+	{"a tagged null", "spec:\n  hcloud: !!null \"\"\n", false},
+	{"a missing key", "spec:\n  other: 1\n", false},
+	{"spec is false", "spec: false\n", false},
+	{"an alias of false", "x: &f false\nspec:\n  hcloud: *f\n", true},
+	{"an alias of null", "x: &n null\nspec:\n  hcloud: *n\n", true},
+	{"spec as an alias, hcloud false", "x: &s {hcloud: false}\nspec: *s\n", false},
+	{"spec as an alias, hcloud a map", "x: &s {hcloud: {a: 1}}\nspec: *s\n", true},
+	{"a merge key, hcloud false", "x: &s {hcloud: false}\nspec:\n  <<: *s\n", false},
+	{"a merge key, hcloud a map", "x: &s {hcloud: {a: 1}}\nspec:\n  <<: *s\n", true},
+	{"the last of two entries is false", "spec:\n  hcloud: {a: 1}\n  hcloud: false\n", false},
+	{"the last of two entries is a map", "spec:\n  hcloud: false\n  hcloud: {a: 1}\n", true},
+}
+
+func TestExitStatusIsYqDashE(t *testing.T) {
+	t.Parallel()
+	for _, tc := range exitStatusCases {
+		if got := ExitStatus(parseYAML(t, tc.src), "spec", "hcloud"); got != tc.ok {
+			t.Errorf("%s: ExitStatus = %v, want %v", tc.name, got, tc.ok)
+		}
+	}
+	// A merge cycle on the path fails, as yq does.
+	m := &yaml.Node{Kind: yaml.MappingNode}
+	m.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, {Kind: yaml.AliasNode, Alias: m}}
+	root := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "m"}, m}}
+	if ExitStatus(root, "m", "k") {
+		t.Error("ExitStatus on a merge cycle = true, want false")
+	}
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.yaml")
+	writeFile(t, good, "spec:\n  a: x\n  off: false\n  big: False\n")
+	bad := filepath.Join(dir, "bad.yaml")
+	writeFile(t, bad, "a: [\n")
+	d := Load(good)
+	if !d.ExitStatus("spec", "a") || d.ExitStatus("spec", "off") || !d.ExitStatus("spec", "big") || d.ExitStatus("nope") {
+		t.Error("Doc.ExitStatus")
+	}
+	if Load(bad).ExitStatus("a") {
+		t.Error("Doc.ExitStatus on a failed load = true, want false")
+	}
+}
+
+// TestExitStatusMatchesYq runs `yq -e '.spec.hcloud'` with the pinned yq on
+// every case of exitStatusCases. It needs .bin/yq; it skips without it,
+// and fails without it under CI=true.
+func TestExitStatusMatchesYq(t *testing.T) {
+	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
+	if _, err := os.Stat(yq); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("the pinned yq is missing under CI: %v", err)
+		}
+		t.Skip("no .bin/yq (b install)")
+	}
+	dir := t.TempDir()
+	for i, tc := range exitStatusCases {
+		path := filepath.Join(dir, fmt.Sprintf("case%d.yaml", i))
+		writeFile(t, path, tc.src)
+		err := exec.CommandContext(t.Context(), yq, "-e", ".spec.hcloud", path).Run()
+		if got := err == nil; got != tc.ok {
+			t.Errorf("%s: yq -e exits 0 = %v (%v), the case says %v", tc.name, got, err, tc.ok)
+		}
+	}
+}
+
 // The rows of HasRepeatedKey; tests/unit/domain_yq_repeated_test.bats has
 // the same rows for the bash twin DOMAIN_YQ_REPEATED (utils/domain.sh).
 func TestHasRepeatedKey(t *testing.T) {

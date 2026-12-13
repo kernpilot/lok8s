@@ -670,6 +670,7 @@ harness updated.
 | Q13 | `lo bootstrap` with nothing to apply prints its debug line twice. `LOK8S_BOOTSTRAP_ONLY` defaults to `0` when unset (defer to the driver), never `1`. | `internal/bootstrap/entries.go`, `engine.go` |
 | Q14 | `--no-secrets` has no `=false` off-form: the flag ON wins over `LOK8S_BUILD_NO_SECRETS`, otherwise the env is honoured. | `internal/build/spec.go` |
 | Q15 | The registry ConfigMap block is emitted with jq's blank-line separators, byte-for-byte. | `internal/driver/lo/registries.go` |
+| Q16 | `yq -e '<path>'` (exit 0 when the path has a value) is not the `//` rule of Q1. It fails only on a null (in any spelling) and on a boolean written exactly `false` (also `!!bool false`). `False`, `FALSE` and `!!bool no` pass, and yq does not resolve an alias at the end of the path, so an alias passes, also an alias of `false`. Thus `provider::detect` with no `spec.provider.name` takes `spec.hcloud: false` as no hcloud and `spec.hcloud: False` as hetzner. Both Go twins (KubeOne and CAPI) read it with `yqsem.ExitStatus`, which the yqsem test checks against the pinned yq. | `internal/yqsem/yqsem.go` (`ExitStatus`), `internal/driver/kubeone/vars.go` (`loadClusterSpec`), `internal/driver/capi/generate.go` (`DetectProvider`), `.lok8s/utils/provider.sh` (`provider::detect`), `hack/parity-orchestrate.sh` |
 
 ## Flagged bash defects
 

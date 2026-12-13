@@ -119,6 +119,52 @@ func TestExportStopsOnASpecWithNoProvider(t *testing.T) {
 	}
 }
 
+// With no spec.provider.name, the provider comes from spec.hcloud or
+// spec.aws, with the rule of `yq -e` in provider::detect: false and a null
+// are no value, False and an alias are one. The same rows are in
+// tests/unit/kubeone_provider_test.bats, and hack/parity-orchestrate.sh
+// runs hcloud: false on both sides.
+func TestExportReadsTheLegacyProviderAsYqDashE(t *testing.T) {
+	noProvider := strings.Replace(testSpecYAML, "  provider:\n    name: hetzner\n", "", 1)
+	if noProvider == testSpecYAML {
+		t.Fatal("the test spec has no spec.provider block to remove")
+	}
+	for _, tc := range []struct {
+		name, spec, want string
+	}{
+		{"hcloud false", "  hcloud: false\n", ""},
+		{"hcloud null", "  hcloud: null\n", ""},
+		{"hcloud False", "  hcloud: False\n", "hetzner"},
+		{"hcloud an empty map", "  hcloud: {}\n", "hetzner"},
+		{"hcloud an alias of false", "  extra: &f false\n  hcloud: *f\n", "hetzner"},
+		{"hcloud false, aws a map", "  hcloud: false\n  aws: {region: x}\n", "aws"},
+		{"aws false", "  aws: false\n", ""},
+		{"aws FALSE", "  aws: FALSE\n", "aws"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearVarEnv(t)
+			d, _, errBuf, _ := testDriver(t, nil)
+			cy := writeSpec(t, d, noProvider+tc.spec)
+			err := d.Export(t.Context(), "test.lok8s.dev")
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("Export returned nil, want the stop")
+				}
+				if want := "No provider found in cluster spec: " + cy; !strings.Contains(errBuf.String(), want) {
+					t.Errorf("stderr = %q, want a line with %q", errBuf.String(), want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Export: %v (stderr %q)", err, errBuf.String())
+			}
+			if got := os.Getenv("CLOUD_PROVIDER"); got != tc.want {
+				t.Errorf("CLOUD_PROVIDER = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOIDCHTTPSBoundary(t *testing.T) {
 	clearVarEnv(t)
 	d, _, errBuf, _ := testDriver(t, nil)

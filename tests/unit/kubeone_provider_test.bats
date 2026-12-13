@@ -34,8 +34,9 @@ _load_kubeone_config() {
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
 }
 
-# _kubeone_spec <provider name|none>: a minimal KubeOne spec, with
-# spec.provider.name or with no provider at all.
+# _kubeone_spec <provider name|none> [spec lines]: a minimal KubeOne spec,
+# with spec.provider.name or with no provider at all, and then the spec
+# lines (each with its indent and newline) at the end of spec.
 _kubeone_spec() {
   local path="${BATS_TEST_TMPDIR}/kubeone-cluster.yaml"
   cat >"${path}" <<'YAML'
@@ -50,6 +51,7 @@ YAML
   if [[ "${1}" != none ]]; then
     printf '  provider:\n    name: %s\n' "${1}" >>"${path}"
   fi
+  printf '%s' "${2:-}" >>"${path}"
   echo "${path}"
 }
 
@@ -77,4 +79,39 @@ YAML
   [ -z "${SSH_PORT:-}" ]
   [ -z "${ADDONS_ENABLED:-}" ]
   [ -z "${ADDONS_PATH:-}" ]
+}
+
+# With no spec.provider.name, provider::detect reads spec.hcloud and
+# spec.aws with `yq -e`: false and a null are no value, False and an alias
+# are one. Go twin: TestExportReadsTheLegacyProviderAsYqDashE
+# (internal/driver/kubeone/vars_test.go), with the same rows.
+@test "kubeone::extract_vars reads spec.hcloud and spec.aws as yq -e does" {
+  _load_kubeone_config
+  local rows=(
+    "hcloud false@@  hcloud: false\n@@"
+    "hcloud null@@  hcloud: null\n@@"
+    "hcloud False@@  hcloud: False\n@@hetzner"
+    "hcloud an empty map@@  hcloud: {}\n@@hetzner"
+    "hcloud an alias of false@@  extra: &f false\n  hcloud: *f\n@@hetzner"
+    "hcloud false, aws a map@@  hcloud: false\n  aws: {region: x}\n@@aws"
+    "aws false@@  aws: false\n@@"
+    "aws FALSE@@  aws: FALSE\n@@aws"
+  )
+  local row name lines want spec rc
+  for row in "${rows[@]}"; do
+    name="${row%%@@*}" row="${row#*@@}"
+    lines="${row%%@@*}" want="${row#*@@}"
+    unset CLOUD_PROVIDER
+    spec=$(_kubeone_spec none "$(printf '%b' "${lines}")
+")
+    rc=0
+    kubeone::extract_vars "${spec}" 2>"${BATS_TEST_TMPDIR}/err" || rc=$?
+    if [[ -z "${want}" ]]; then
+      [[ "${rc}" -eq 1 ]] && grep -qF "No provider found in cluster spec: ${spec}" "${BATS_TEST_TMPDIR}/err" \
+        || { echo "${name}: rc ${rc}, stderr: $(cat "${BATS_TEST_TMPDIR}/err")"; return 1; }
+    else
+      [[ "${rc}" -eq 0 && "${CLOUD_PROVIDER:-}" == "${want}" ]] \
+        || { echo "${name}: rc ${rc}, CLOUD_PROVIDER '${CLOUD_PROVIDER:-}', want ${want}"; return 1; }
+    fi
+  done
 }

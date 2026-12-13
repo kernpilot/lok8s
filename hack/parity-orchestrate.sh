@@ -694,12 +694,16 @@ unset PARITY_KIND_LOG
 
 # ── lo bootstrap on a KubeOne spec with no provider ──────────────────────────
 # The export of the KubeOne driver reads the provider of the spec
-# (kubeone::extract_vars, Go: ExtractVars). A spec with no provider (no
-# spec.provider.name, no spec.hcloud, no spec.aws) stops the export at the
-# error line of provider::detect, and with it lo provision --bootstrap and
-# lo bootstrap, on both sides. The kubeconfig file of the cluster is there,
-# so the export is the first step that can fail. provision is gated for a
-# cloud kind, so it runs with -f.
+# (kubeone::extract_vars, Go: ExtractVars). With no spec.provider.name,
+# provider::detect reads spec.hcloud and spec.aws with `yq -e` (Go:
+# yqsem.ExitStatus): false and a null are no value, False is one. A spec
+# with no provider stops the export at the error line of provider::detect,
+# and with it lo provision --bootstrap and lo bootstrap, on both sides:
+# noprov.cloud has no provider field, hcfalse.cloud has spec.hcloud: false.
+# hcbig.cloud has spec.hcloud: False: the export reads hetzner and the run
+# goes on to the cilium entry, whose render fails here (no plugin root).
+# The kubeconfig file of each cluster is there, so the export is the first
+# step that can fail. provision is gated for a cloud kind, so it runs with -f.
 ko_spec() {  # <domain> <name> <spec lines>
   mkdir -p "${PROJ}/clusters/${1}"
   printf 'kind: KubeOne\nmetadata:\n  name: %s\nspec:\n  kubernetes:\n    version: "1.31.0"\n%b  bootstrap:\n    - cilium\n' \
@@ -707,8 +711,10 @@ ko_spec() {  # <domain> <name> <spec lines>
   : > "${PROJ}/.kubeconfig/${2}.yaml"
 }
 ko_spec noprov.cloud noprov ''
+ko_spec hcfalse.cloud hcfalse '  hcloud: false\n'
+ko_spec hcbig.cloud hcbig '  hcloud: False\n'
 noprov_re='\[error\] No provider found in cluster spec: '
-for d in noprov.cloud; do
+for d in noprov.cloud hcfalse.cloud; do
   check - provision --domain "${d}" --bootstrap -f
   export_stopped "provision --bootstrap" "${noprov_re}"
   check - bootstrap --domain "${d}"
@@ -716,7 +722,17 @@ for d in noprov.cloud; do
   check - bootstrap --domain "${d}" --dry-run
   export_stopped "bootstrap --dry-run" "${noprov_re}" 2
 done
-rm -f "${PROJ}/.kubeconfig/noprov.yaml"
+d=hcbig.cloud
+check - bootstrap --domain "${d}"
+for side in bash go; do
+  if grep -q "^${noprov_re}" "${WORK}/${side}.err"; then
+    fail "${side}: bootstrap read no provider in ${d} (spec.hcloud: False is hetzner)"
+  else echo "ok: ${side}: bootstrap reads a provider in ${d}"; fi
+  if grep -q 'cilium' "${WORK}/${side}.out" "${WORK}/${side}.err"; then
+    echo "ok: ${side}: bootstrap goes on to the cilium entry of ${d}"
+  else fail "${side}: bootstrap did not reach the cilium entry of ${d}"; fi
+done
+rm -f "${PROJ}/.kubeconfig"/{noprov,hcfalse,hcbig}.yaml
 
 # ── lo up with registry TLS ──────────────────────────────────────────────────
 # Both implementations mint the registry cert through the Secret plugin into
