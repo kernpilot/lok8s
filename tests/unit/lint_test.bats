@@ -515,6 +515,34 @@ _merge_rows_run() {
     deploy "${dep}"'a: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map."
 }
 
+# lint::_merge_guard reads the shape of all hops in one yq call when the
+# file has no merge key, and each hop on its own read when it has one (the
+# check of the merge keys of a parent comes before the read of its child).
+# The results are the same in both cases.
+@test "lint::_merge_guard reads all hops in one yq call when the file has no merge key" {
+  local f="${PATH_CLUSTERS}/g.dev/cluster.lok8s.yaml" calls_file="${BATS_TEST_TMPDIR}/calls"
+  mkdir -p "${PATH_CLUSTERS}/g.dev"
+  eval "$(declare -f lint::_yq | sed '1s/^lint::_yq /_lint_yq_counted /')"
+  lint::_yq() { echo x >> "${calls_file}"; _lint_yq_counted "${@}"; }
+  local src want_calls want_rc
+  local -a rows=(
+    'kind: Lo\nmetadata: {name: s}\nspec: {kind: Lo}\n' 2 0
+    'kind: Lo\nm: &m {name: s}\nmetadata: *m\nspec: [a]\n' 2 1
+    'kind: Lo\nmetadata: {name: s}\n' 2 0
+    'kind: Lo\nb: &b {kind: Lo}\nmetadata: {name: s}\nspec: {<<: *b}\n' 4 0
+    'kind: Lo\nb: &b {kind: Lo}\nmetadata: {name: s}\nspec: [{<<: *b}]\n' 4 1
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" want_calls="${rows[1]}" want_rc="${rows[2]}"
+    rows=("${rows[@]:3}")
+    printf '%b' "${src}" > "${f}"
+    : > "${calls_file}"
+    run --separate-stderr lint::_merge_guard "${f}" "kind and spec.kind" . .metadata .spec
+    [ "${status}" -eq "${want_rc}" ] || { echo "${src}: rc ${status}: ${stderr}"; return 1; }
+    [ "$(wc -l < "${calls_file}")" -eq "${want_calls}" ] || { echo "${src}: $(wc -l < "${calls_file}") yq calls, want ${want_calls}"; return 1; }
+  done
+}
+
 # _SPEC_ALIAS_NODE (utils/spec.sh) on its own, with and without
 # --yaml-fix-merge-anchor-to-spec (utils/dnssearch.sh reads without it on a
 # yq before v4.47.1). A map or a list is the node at its anchor (kind, tag,
