@@ -298,13 +298,36 @@ exec "'"${real}"'" "$@"'
 
 @test "dnssearch::_stop: an exit status with no own cause is still a failure with its number" {
   local rc=0
-  dnssearch::_stop 130 || rc=$?
+  dnssearch::_stop 42 || rc=$?
   [ "${rc}" -eq 1 ]
   [ "${#DNSSEARCH_PROBLEMS[@]}" -eq 1 ]
-  [ "${DNSSEARCH_PROBLEMS[0]}" == "spec.network.dnsSearch could not be read: yq stopped with the exit status 130. Run the command again." ]
+  [ "${DNSSEARCH_PROBLEMS[0]}" == "spec.network.dnsSearch could not be read: yq stopped with the exit status 42. Run the command again." ]
   rc=0
   dnssearch::_stop 1 || rc=$?
   [ "${rc}" -eq 0 ] && [ "${#DNSSEARCH_PROBLEMS[@]}" -eq 0 ]
+}
+
+# An interrupt of lo while yq runs (yqbound::run gives 130, 131 or 143)
+# ends lo with that status, through both readers: dnssearch::_stop prints
+# no line, and the caller does not go on. Before, the interrupt was a
+# problem line ("yq stopped with the exit status 130"), which read as a bad
+# spec, and lo lint went on to the next check.
+@test "dnssearch::check: an interrupt of lo while yq runs ends lo with its status" {
+  CHECK_SPEC="$(_spec "  network:
+    dnsSearch: [a.example]
+")"
+  yqbound::run() { return "${YQB_RC}"; }
+  _check_then_go_on() { dnssearch::check "${CHECK_SPEC}"; echo "went on"; }
+  _read_then_go_on() { lo::read_dns_search_config "${CHECK_SPEC}"; echo "went on"; }
+  local fn rc
+  for fn in _check_then_go_on _read_then_go_on; do
+    for rc in 130 131 143; do
+      YQB_RC="${rc}" run --separate-stderr "${fn}"
+      [ "${status}" -eq "${rc}" ] || fail "${fn} ${rc}: status ${status}, stdout [${output}], stderr [${stderr}]"
+      [ -z "${output}" ] || fail "${fn} ${rc}: stdout [${output}]"
+      [ -z "${stderr}" ] || fail "${fn} ${rc}: stderr [${stderr}]"
+    done
+  done
 }
 
 # A lost output (6) and a yq that did not start (7) are failures with their
