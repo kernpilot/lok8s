@@ -130,17 +130,7 @@ func (l *Linter) services() bool {
 				errs++
 			}
 		}
-		// defaults.dockerfile, when the key is there, must be the text
-		// service or production. The Tiltfile refuses each other value, a
-		// null and a boolean false too.
-		defaults := yqsem.Lookup(root, "defaults")
-		if yqsem.HasKey(defaults, "dockerfile") {
-			isKind := func(v string) bool { return v == "service" || v == "production" }
-			if ok, shown := textField(defaults, "dockerfile", isKind); !ok {
-				ui.ErrorTo(l.ErrOut, "  services.yaml: defaults.dockerfile must be 'service' or 'production', got %s", shown)
-				errs++
-			}
-		}
+		errs += l.defaultsDockerfile(yqsem.Lookup(root, "defaults"))
 	}
 
 	// -- per-service entries --
@@ -183,16 +173,7 @@ func (l *Linter) services() bool {
 			}
 		}
 
-		// The path of a service, when the key is there, must be text that
-		// is not empty. The Tiltfile reads each other value as text (false
-		// as False, a null as None, "" as the root), but servicePath takes
-		// a null, a boolean false and "" as ./<name>.
-		if yqsem.HasKey(entry, "path") {
-			if ok, shown := textField(entry, "path", func(v string) bool { return v != "" }); !ok {
-				ui.ErrorTo(l.ErrOut, "  services.yaml: services.%s.path must be a non-empty string, got %s", name, shown)
-				errs++
-			}
-		}
+		errs += l.servicePathText(entry, name)
 
 		// Resolve path: and validate the per-service lok8s.yaml.
 		spath := servicePath(root, name)
@@ -208,6 +189,40 @@ func (l *Linter) services() bool {
 	}
 	ui.ErrorTo(l.ErrOut, "  %d services.yaml/lok8s.yaml validation error(s)", errs)
 	return false
+}
+
+// defaultsDockerfile checks defaults.dockerfile, when the key is there: it
+// must be the text service or production. The Tiltfile refuses each other
+// value, a null and a boolean false too. It returns the number of errors it
+// printed (0 or 1).
+func (l *Linter) defaultsDockerfile(defaults *yaml.Node) int {
+	if !yqsem.HasKey(defaults, "dockerfile") {
+		return 0
+	}
+	isKind := func(v string) bool { return v == "service" || v == "production" }
+	ok, shown := textField(defaults, "dockerfile", isKind)
+	if ok {
+		return 0
+	}
+	ui.ErrorTo(l.ErrOut, "  services.yaml: defaults.dockerfile must be 'service' or 'production', got %s", shown)
+	return 1
+}
+
+// servicePathText checks the path of the service name, when the key is
+// there: it must be text that is not empty. The Tiltfile reads each other
+// value as text (false as False, a null as None, "" as the root), but
+// servicePath takes a null, a boolean false and "" as ./<name>. It returns
+// the number of errors it printed (0 or 1).
+func (l *Linter) servicePathText(entry *yaml.Node, name string) int {
+	if !yqsem.HasKey(entry, "path") {
+		return 0
+	}
+	ok, shown := textField(entry, "path", func(v string) bool { return v != "" })
+	if ok {
+		return 0
+	}
+	ui.ErrorTo(l.ErrOut, "  services.yaml: services.%s.path must be a non-empty string, got %s", name, shown)
+	return 1
 }
 
 // textField checks a field of services.yaml that the Tiltfile reads as
