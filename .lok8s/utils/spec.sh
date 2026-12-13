@@ -105,7 +105,7 @@ spec::pool_field() {
 # _SPEC_KVER_TIMEOUT / _SPEC_KVER_MAX_KB: the limits of one yq read
 # (spec::_kver_yq): seconds, and KiB of data memory (ulimit -d, where the OS
 # enforces it). _SPEC_KVER_MAX_READS: the most map reads that the merge keys
-# of one map on the path may cost (Go twin: maxMergeReads).
+# of one map on the path may cost (Go twin: lodriver.MaxMergeReads).
 _SPEC_KVER_TIMEOUT=10
 _SPEC_KVER_MAX_KB=262144
 _SPEC_KVER_MAX_READS=10000

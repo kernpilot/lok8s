@@ -150,6 +150,21 @@ run_pair "${AD}" "${AD}" addons --detail                       # default domain 
 run_pair "${AD}" "${AD}" addons --detail --domain alpha.dev    # lo default → cilium
 run_pair "${AD}" "${AD}" addons --detail --domain beta.cloud
 run_pair "${AD}" "${AD}" addons --detail --domain empty.list
+# merge.only: spec holds only a merge key. Both implementations refuse it
+# with the line of the form check of the apply paths, and list no table
+# (the bash entry read once followed the merge key, the Go read did not).
+mkdir -p "${AD}/clusters/merge.only"
+printf 'kind: Lo\nmetadata:\n  name: m\nspec:\n  <<: {bootstrap: [cert-manager]}\n' \
+  > "${AD}/clusters/merge.only/cluster.lok8s.yaml"
+run_pair "${AD}" "${AD}" addons --detail --domain merge.only
+for side in bash go; do
+  if grep -qxF "[error] bootstrap: PROJ/clusters/merge.only/cluster.lok8s.yaml holds a merge key (<<), which lo does not stack" "${WORK}/${side}.err" \
+     && ! grep -qF "Addons deployed by" "${WORK}/${side}.out"; then
+    echo "ok: ${side}: addons --detail refuses a spec that holds only a merge key"
+  else
+    fail "${side}: addons --detail on a spec that holds only a merge key: no form line in ${WORK}/${side}.err, or a table"
+  fi
+done
 run_pair "${AD}" "${AD}" addons --detail --domain gamma.app
 run_pair "${AD}" "${AD}" addons --detail --domain bad.kind
 run_pair "${AD}" "${AD}" addons --detail --domain ../x

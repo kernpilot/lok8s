@@ -103,7 +103,7 @@ const (
 	kmsReasonAggUnknown    = "a ClusterRole has an aggregation selector that doctor cannot evaluate"
 	kmsReasonRender        = "the addon does not render with the values of its spec.bootstrap entry (see: lo bootstrap --only " + kmsAddon + " --dry-run)"
 	kmsReasonMalformed     = "the render of the addon is malformed (a document that is not an object, an object without a kind, or an RBAC object without a name or, for a Role or RoleBinding, a namespace)"
-	kmsReasonResolve       = "spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)"
+	kmsReasonResolve       = doctorReasonEntries
 )
 
 // kmsReadArgs come after the resource of each read: all namespaces, and

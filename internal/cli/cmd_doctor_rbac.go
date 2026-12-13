@@ -123,6 +123,12 @@ const (
 	rbacSkipped           = "RBAC migration check skipped: "
 )
 
+// doctorReasonEntries is the reason of each check that reads the entries
+// of spec.bootstrap (RBAC, sso-gate, SUC, KMS) when the read fails
+// (bootstrap.EntriesError: a form that lo does not stack, also a file that
+// lo cannot read): the check cannot know the addons, so it warns once.
+const doctorReasonEntries = "spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)"
+
 // rbacNameRe is a DNS-1123 subdomain (with a length of at most 253). An
 // RBAC name can also hold `;`, `$(`, an ESC, a TAB or a newline: a delete
 // command is printed only for a name that matches.
@@ -187,7 +193,14 @@ func doctorRBACLeftovers(ctx context.Context, r execx.Runner, paths *config.Path
 	// An addon counts only as a bare entry name (Builtin), never as a path
 	// entry (bash: the same rule on the entry key).
 	enabled := map[string]bool{}
-	for _, e := range resolve(spec, kind, d) {
+	// A spec whose entries lo cannot read is one warning (bash: the same
+	// line after a failed bootstrap::_resolve_entries).
+	entries, err := resolve(spec, kind, d)
+	if err != nil {
+		doctorWarn(out, rbacNotChecked+doctorReasonEntries)
+		return
+	}
+	for _, e := range entries {
 		if e.Builtin {
 			enabled[filepath.Base(e.Dir)] = true
 		}

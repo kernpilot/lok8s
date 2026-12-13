@@ -411,28 +411,32 @@ YAML
   [ -z "$output" ]
 }
 
-# A merge key in spec: the entry read uses the merge rule of the YAML spec
-# (--yaml-fix-merge-anchor-to-spec), so an own spec.bootstrap wins over a
-# merge key in both orders, and yq prints no warning on stderr. Without the
-# flag, yq v4.54 gave the entries of the merge key after `bootstrap: []`,
-# and it printed a warning for each merge key in spec. Go twin:
-# TestResolveEntriesOwnKeyNextToAMergeKey (internal/bootstrap).
-@test "_resolve_entries: an own spec.bootstrap next to a merge key wins, and yq prints no warning" {
-  local src
-  for src in 'kind: Lo\nspec:\n  bootstrap: []\n  <<: {bootstrap: [a]}\n' \
-    'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: []\n' \
-    'kind: Lo\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  bootstrap: []\n'; do
+# A merge key on the path to spec.bootstrap is the error of the form check
+# of the apply paths (bootstrap::_spec_form_error), also next to an own
+# spec.bootstrap and when spec holds only the merge key: yq follows it to
+# spec.bootstrap and the Go twin does not, so lo reads no entry from such
+# a spec. A merge key twice in one mapping is a key twice, which the check
+# names first, for the whole file. Go twin:
+# TestResolveEntriesRefusesAMergeKeyOnThePath (internal/bootstrap).
+@test "_resolve_entries: a merge key on the path to spec.bootstrap is the error of the form check" {
+  local src problem
+  local -a rows=(
+    'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n' "a merge key (<<)"
+    'kind: Lo\nspec:\n  bootstrap: []\n  <<: {bootstrap: [a]}\n' "a merge key (<<)"
+    'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: [cilium]\n' "a merge key (<<)"
+    'kind: Lo\n<<: {spec: {bootstrap: [a]}}\n' "a merge key (<<)"
+    'kind: Lo\nspec:\n  <<: {x: 1}\n  <<: {y: 2}\n  bootstrap: []\n' "YAML that lo cannot read"
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" problem="${rows[1]}"
+    rows=("${rows[@]:2}")
     printf '%b' "${src}" > "${CLUSTER_YAML}"
     run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
-    assert_success
+    [ "${status}" -eq 1 ] || { echo "${src}: rc ${status}: ${output}"; return 1; }
     [ -z "${output}" ] || { echo "entries for ${src}: ${output}"; return 1; }
-    [ -z "${stderr}" ] || { echo "stderr for ${src}: ${stderr}"; return 1; }
+    [ "${stderr}" = "[error] bootstrap: ${CLUSTER_YAML} holds ${problem}, which lo does not stack" ] \
+      || { echo "stderr for ${src}: ${stderr}"; return 1; }
   done
-  printf 'kind: Lo\nspec:\n  <<: {bootstrap: [a]}\n  bootstrap: [cilium]\n' > "${CLUSTER_YAML}"
-  run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
-  assert_success
-  [ "${output}" = '"cilium"' ]
-  [ -z "${stderr}" ]
 }
 
 @test "_resolve_entries: absent bootstrap defaults to cilium for lo" {
@@ -497,36 +501,51 @@ YAML
   assert_output "cilium"
 }
 
-# A plain .nan in an entry: the JSON of the entries cannot hold it, so the
-# read fails, and the resolve is the error of a file that lo cannot read
-# (rc 1), never fewer entries.
+# A plain .nan in an entry: the JSON of the entries cannot hold it. The
+# form check refuses it first, so the resolve is its error (rc 1), never
+# fewer entries.
 @test "_resolve_entries: a plain .nan in an entry is an error, not a shorter list" {
   printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium\n    - ccm: {values: {a: .nan}}\n' > "${CLUSTER_YAML}"
   run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
   [ "${status}" -eq 1 ] || { echo "rc ${status}: ${output}"; return 1; }
-  assert_output --partial "bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack"
+  assert_output --partial "bootstrap: ${CLUSTER_YAML} holds a plain .nan or .inf value, which lo does not stack"
   refute_output --partial '"cilium"'
 }
 
 # The same rows as the Go twin (TestResolveEntriesRefusesAValueThatJSONCannotHold):
-# each float that JSON cannot hold, also in a list, in a map, with a tag or
-# through an alias, fails the read. A quoted ".nan", a spelling that YAML
-# reads as a string, and a key .nan are strings and pass.
+# the form check refuses each value that JSON cannot hold first, by its
+# form: a plain .nan or .inf in any case (also .Nan, which YAML reads as a
+# string), also in a list and in a map, a tag, a plain key .nan and an
+# alias. A quoted ".nan" is a string and passes.
 @test "bootstrap::_resolve_entries fails on a value that JSON cannot hold" {
-  local v
-  for v in '.nan' '.NaN' '.inf' '-.Inf' '+.INF' '[1, .nan]' '{b: .inf}' '!!float .nan'; do
+  local v problem
+  local -a rows=(
+    '.nan' "a plain .nan or .inf value"
+    '.NaN' "a plain .nan or .inf value"
+    '.inf' "a plain .nan or .inf value"
+    '-.Inf' "a plain .nan or .inf value"
+    '+.INF' "a plain .nan or .inf value"
+    '[1, .nan]' "a plain .nan or .inf value"
+    '{b: .inf}' "a plain .nan or .inf value"
+    '.Nan' "a plain .nan or .inf value"
+    '!!float .nan' "a YAML tag"
+    '{.nan: 1}' "a plain mapping key that YAML can read as a number, a bool, a null or a date"
+  )
+  while (( ${#rows[@]} > 0 )); do
+    v="${rows[0]}" problem="${rows[1]}"
+    rows=("${rows[@]:2}")
     printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n' "${v}" > "${CLUSTER_YAML}"
     run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
     [ "${status}" -eq 1 ] || { echo "${v}: rc ${status}: ${output}"; return 1; }
+    assert_output "[error] bootstrap: ${CLUSTER_YAML} holds ${problem}, which lo does not stack"
   done
   printf 'kind: Lo\nx: &n .nan\nspec:\n  bootstrap:\n    - cilium: {values: {a: *n}}\n' > "${CLUSTER_YAML}"
   run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
   [ "${status}" -eq 1 ] || { echo "alias: rc ${status}: ${output}"; return 1; }
-  for v in '".nan"' '.Nan' '{.nan: 1}'; do
-    printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: %s}}\n' "${v}" > "${CLUSTER_YAML}"
-    run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
-    [ "${status}" -eq 0 ] || { echo "${v}: rc ${status}: ${output}"; return 1; }
-  done
+  assert_output "[error] bootstrap: ${CLUSTER_YAML} holds a YAML anchor or alias, which lo does not stack"
+  printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium: {values: {a: ".nan"}}\n' > "${CLUSTER_YAML}"
+  run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+  [ "${status}" -eq 0 ] || { echo "quoted: rc ${status}: ${output}"; return 1; }
 }
 
 # --- entry parser (bootstrap::_parse_entry) ----------------------------------
@@ -10028,6 +10047,7 @@ _form_rows() {
   _form_texts
   local -a rows=(
     '' 'a: 1\nb: [x, {c: d}]\n'
+    '' ''
     "${tag}" 'a: !!str 1\nb: !!int "2"\n'
     "${tag}" 'a: !!str x\n'
     "${tag}" 'a: !!int 1\n'
@@ -10321,6 +10341,7 @@ _form_rows() {
   local -a rows=(
     '' 'spec:\n  bootstrap:\n    - cilium\n'
     '' 'kind: Lo\n'
+    '' ''
     "${unread}" 'spec: [\n'
     '' 'spec:\n  x: &k 1\n  bootstrap:\n    - cilium: {values: {q: 1}, wait: true}\n'
     "${anchor}" 'spec:\n  bootstrap:\n    - cilium: {values: {a: &v 1}}\n'

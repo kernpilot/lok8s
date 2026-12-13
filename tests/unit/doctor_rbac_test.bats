@@ -325,6 +325,7 @@ _assert_group_signals() {
 @test "rbac: a narrowed cluster passes" { _case narrowed; }
 @test "rbac: no kubeconfig skips with the skip line" { _case no-kubeconfig; }
 @test "rbac: neither addon in spec.bootstrap skips" { _case addon-not-in-spec; }
+@test "rbac: a spec whose entries doctor cannot read warns once" { _case entries-cannot-be-read; }
 @test "rbac: the SUC cluster-admin opt-in skips the SUC check" { _case suc-cluster-admin-opt-in; }
 @test "rbac: the SUC opt-in still reads for redis-operator" { _case suc-opt-in-redis-checked; }
 @test "rbac: no cluster spec skips" { _case no-cluster-spec; }

@@ -417,7 +417,11 @@ in both implementations:
   that name. Two more shapes are refused in such a file, because the two
   implementations can read them in different ways: a merge key and another
   key with the same name in one mapping (for example `<<` twice), and an
-  alias on the path to the value or after a merge key.
+  alias on the path to the value or after a merge key. lo checks each
+  mapping of the file for the two shapes with a merge key, not only the
+  mappings on the path to the value. Thus it also refuses a file from which
+  both implementations read the same version, for example a file with `<<`
+  twice under `metadata.labels`.
 - Each yq call of the bash implementation has a time limit of 10 s and a
   memory limit of 256 MiB (`ulimit -d`) where the operating system enforces
   it. The time limit uses a background `sleep`, not GNU `timeout`, so it
@@ -643,6 +647,9 @@ Framework addons support driver- and provider-specific values files plus inline 
 - Health-wait timeout → logged as warning, non-fatal (the addon might not ship Deployments).
 
 Running `lo lint` validates that every `spec.bootstrap` entry resolves to an existing directory.
+First, `lo lint` checks the spec file for the forms that lo does not stack,
+as the apply does (see [the forms that lo does not
+stack](/guide/addons#the-forms-that-lo-does-not-stack)).
 
 #### IP Validation
 

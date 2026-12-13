@@ -118,7 +118,14 @@ func doctorSSOGateMergeType(ctx context.Context, r execx.Runner, paths *config.P
 	// The addon counts only as a bare entry name (Builtin), never as a path
 	// entry, as in the RBAC migration check.
 	enabled := false
-	for _, e := range resolve(spec, kind, d) {
+	// A spec whose entries lo cannot read is one warning, as in the RBAC
+	// migration check.
+	entries, err := resolve(spec, kind, d)
+	if err != nil {
+		doctorWarn(out, ssoNotChecked+doctorReasonEntries)
+		return
+	}
+	for _, e := range entries {
 		if e.Builtin && filepath.Base(e.Dir) == ssoAddon {
 			enabled = true
 		}

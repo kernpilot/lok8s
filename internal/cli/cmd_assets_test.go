@@ -190,7 +190,7 @@ func TestAssetsEjectRefusesSpecsThatLoCannotRead(t *testing.T) {
 		{"second document", "kind: Lo\n---\nkind: KubeOne\n",
 			"[error] %s holds more than one YAML document. Remove lines 2 to 3 (the '---' at line 2 and everything after it).\n"},
 		{"spec.bootstrap that lo cannot read", "kind: KubeOne\nspec:\n  bootstrap:\n    - cilium: { x: .nan }\n",
-			"[error] assets: failed to read spec.bootstrap of %s\n"},
+			"[error] bootstrap: %s holds a plain .nan or .inf value, which lo does not stack\n"},
 		{"entry that does not parse", "kind: Lo\nspec:\n  bootstrap:\n    - cilium: { wait: maybe }\n",
 			"[error] assets: cannot parse the bootstrap entry 'cilium' of %s\n"},
 	} {

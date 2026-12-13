@@ -560,6 +560,9 @@ func TestStackFormErrorNamesTheFormOfAValuesFile(t *testing.T) {
 	)
 	for _, tc := range []struct{ name, yaml, want string }{
 		{"plain values", "a: 1\nb: [x, {c: d}]\n", ""},
+		// An empty file has no node, and no form (bash: yq gives the line 0
+		// and the column 0 to its null document, which is no place).
+		{"an empty file", "", ""},
 		{"the core tags", "a: !!str 1\nb: !!int \"2\"\n", tag},
 		// Each core tag alone, on the value that it would resolve to. A
 		// check that lets a core tag pass fails each of these rows.

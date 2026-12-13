@@ -22,6 +22,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/secrets"
 	"github.com/kernpilot/lok8s/internal/ui"
 	"github.com/kernpilot/lok8s/internal/yqsem"
+	"gopkg.in/yaml.v3"
 )
 
 // ErrHandled marks an error whose message was already printed in the bash
@@ -201,30 +202,77 @@ func (l *Linter) kindMalformed(domainDir, specFile string) int {
 	return 1
 }
 
+// The problem lines of mergeProblem.
+const (
+	mergeCycleText = "the merge keys (<<) in %s form a cycle, so lo lint does not check %s. Remove the cycle."
+	mergeReadsText = "the merge keys (<<) in %s need more than %d map reads, so lo lint does not check %s. Merge fewer maps."
+)
+
+// mergeProblem is the check before the merged reads of a rule (schema,
+// clusterref). The version reader makes the same check for each mapping on
+// its path (lodriver.KubernetesVersion). Each hop is a path from root,
+// parents first: the reads of the rule go through the mappings at these
+// paths. For each hop that is a mapping, mergeProblem counts the mapping
+// reads that its merge keys cost (yqsem.MergeReads). A merge cycle, or
+// more than lodriver.MaxMergeReads mapping reads, is the problem line,
+// which names the fields that the rule does not check. A hop that is not
+// a mapping costs no read (yqsem.MergeReads), and a hop under it reads nil
+// (mergedOrNil). Bash twin: lint::_merge_guard. Returns "" when the reads
+// can go on.
+func mergeProblem(root *yaml.Node, specFile, fields string, hops ...[]string) string {
+	for _, hop := range hops {
+		reads, err := yqsem.MergeReads(mergedOrNil(root, hop...), lodriver.MaxMergeReads)
+		if err != nil {
+			return fmt.Sprintf(mergeCycleText, specFile, fields)
+		}
+		if reads > lodriver.MaxMergeReads {
+			return fmt.Sprintf(mergeReadsText, specFile, lodriver.MaxMergeReads, fields)
+		}
+	}
+	return ""
+}
+
 // schema validates required fields: kind, apiVersion, metadata.name,
-// spec.kind (cluster). Bash: lint::schema. Returns the number of errors.
+// spec.kind (cluster). Bash: lint::schema. Each read follows merge keys as
+// yq --yaml-fix-merge-anchor-to-spec does (LookupMerged): a field that only
+// a merge key holds is there, and an own key wins over a merge key. First,
+// mergeProblem checks the merge keys of the mappings that the reads go
+// through: a cycle, or too many mapping reads, is one error, and no field
+// is checked. Returns the number of errors.
 func (l *Linter) schema(domainDir, specFile string) int {
 	root := firstDoc(specFile)
 	errs := 0
 
-	if valueOr(yqsem.Lookup(root, "kind"), "") == "" {
+	cluster := fsutil.IsRegular(domainDir + "/cluster.lok8s.yaml")
+	fields := "kind, apiVersion and metadata.name"
+	hops := [][]string{{}, {"metadata"}}
+	if cluster {
+		fields = "kind, apiVersion, metadata.name and spec.kind"
+		hops = append(hops, []string{"spec"})
+	}
+	if problem := mergeProblem(root, specFile, fields, hops...); problem != "" {
+		ui.ErrorTo(l.ErrOut, "  %s", problem)
+		return 1
+	}
+
+	if valueOr(mergedOrNil(root, "kind"), "") == "" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: kind")
 		errs++
 	}
-	if valueOr(yqsem.Lookup(root, "apiVersion"), "") == "" {
+	if valueOr(mergedOrNil(root, "apiVersion"), "") == "" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: apiVersion")
 		errs++
 	}
-	if valueOr(yqsem.Lookup(root, "metadata", "name"), "") == "" {
+	if valueOr(mergedOrNil(root, "metadata", "name"), "") == "" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: metadata.name")
 		errs++
 	}
 
-	if fsutil.IsRegular(domainDir + "/cluster.lok8s.yaml") {
-		// yq: `.spec.kind // .kind // ""`
-		specRuntime := valueOr(yqsem.Lookup(root, "spec", "kind"), "")
+	if cluster {
+		// `.spec.kind // .kind // ""`.
+		specRuntime := valueOr(mergedOrNil(root, "spec", "kind"), "")
 		if specRuntime == "" {
-			specRuntime = valueOr(yqsem.Lookup(root, "kind"), "")
+			specRuntime = valueOr(mergedOrNil(root, "kind"), "")
 		}
 		if specRuntime == "" || specRuntime == "null" {
 			ui.WarnTo(l.ErrOut, "  Missing spec.kind (cluster runtime type)")
@@ -253,7 +301,9 @@ func (l *Linter) kubernetesVersion(domainDir, specFile string) int {
 }
 
 // clusterref validates spec.clusterRef for deploy domains (bash:
-// lint::clusterref). Returns the number of errors.
+// lint::clusterref). The reads follow merge keys as schema does, after the
+// same check of the merge keys on their path (mergeProblem). Returns the
+// number of errors.
 func (l *Linter) clusterref(domainDir, specFile string) int {
 	if !fsutil.IsRegular(domainDir + "/deploy.lok8s.yaml") {
 		return 0
@@ -261,14 +311,18 @@ func (l *Linter) clusterref(domainDir, specFile string) int {
 	root := firstDoc(specFile)
 	errs := 0
 
-	clusterRef := valueOr(yqsem.Lookup(root, "spec", "clusterRef"), "")
+	if problem := mergeProblem(root, specFile, "spec.clusterRef", []string{}, []string{"spec"}, []string{"spec", "clusterRef"}); problem != "" {
+		ui.ErrorTo(l.ErrOut, "  %s", problem)
+		return 1
+	}
+	clusterRef := valueOr(mergedOrNil(root, "spec", "clusterRef"), "")
 	if clusterRef == "" || clusterRef == "null" {
 		ui.ErrorTo(l.ErrOut, "  Missing required field: spec.clusterRef")
 		errs++
 		return errs
 	}
 	// Validate clusterRef.domain points to a valid cluster domain
-	refDomain := valueOr(yqsem.Lookup(root, "spec", "clusterRef", "domain"), "")
+	refDomain := valueOr(mergedOrNil(root, "spec", "clusterRef", "domain"), "")
 	if refDomain != "" {
 		if !fsutil.DirExists(l.Paths.Clusters + "/" + refDomain) {
 			ui.ErrorTo(l.ErrOut, "  clusterRef.domain '%s' not found in .lok8s/", refDomain)

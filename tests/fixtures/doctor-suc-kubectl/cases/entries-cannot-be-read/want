@@ -1,0 +1,1 @@
+  ! system-upgrade-controller kubectl range not checked: spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)

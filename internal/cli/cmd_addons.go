@@ -94,11 +94,16 @@ func newAddonsCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 }
 
 // bootstrapEntries is the addons.EntryResolver over the real bootstrap
-// parser (bash: bootstrap::_resolve_entries 2>/dev/null, then _parse_entry
-// per entry with `|| continue`).
+// parser (bash: bootstrap::_resolve_entries, then _parse_entry per entry
+// with `|| continue`). The error of ResolveEntries goes to the caller:
+// `lo addons --detail` prints it, and each check of lo doctor prints one
+// warning (doctorReasonEntries).
 func bootstrapEntries(paths *config.Paths) addons.EntryResolver {
-	return func(spec, kind, d string) []addons.Resolved {
-		raw, _ := bootstrap.ResolveEntries(spec, kind)
+	return func(spec, kind, d string) ([]addons.Resolved, error) {
+		raw, err := bootstrap.ResolveEntries(spec, kind)
+		if err != nil {
+			return nil, err
+		}
 		var out []addons.Resolved
 		for _, r := range raw {
 			if r == "" {
@@ -110,6 +115,6 @@ func bootstrapEntries(paths *config.Paths) addons.EntryResolver {
 			}
 			out = append(out, addons.Resolved{Name: e.Name, Dir: e.Dir, Builtin: e.Builtin, Inline: e.Inline, Env: bootstrap.EnvMap(e.EnvLines)})
 		}
-		return out
+		return out, nil
 	}
 }

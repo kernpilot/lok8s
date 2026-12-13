@@ -369,14 +369,14 @@ YAML
 
 @test "build_json refuses a spec.bootstrap that lo cannot read" {
   # The spec parses, but JSON cannot hold the .nan of the entry, so
-  # bootstrap::_resolve_entries fails. On main its status was lost in the
-  # process substitution, and the CR had no addons. Go twin:
-  # TestBuildRefusesUnreadableBootstrap.
+  # bootstrap::_resolve_entries fails, and its line names the form. On main
+  # its status was lost in the process substitution, and the CR had no
+  # addons. Go twin: TestBuildRefusesUnreadableBootstrap.
   export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s"
   printf 'kind: KubeOne\nmetadata: { name: nan }\nspec:\n  bootstrap:\n    - cilium: { x: .nan }\n' | _spec nan
   run inventory::build_json nan "${PATH_CLUSTERS}/nan/cluster.lok8s.yaml"
   assert_failure
-  assert_output "[error] inventory: failed to read spec.bootstrap of ${PATH_CLUSTERS}/nan/cluster.lok8s.yaml"
+  assert_output "[error] bootstrap: ${PATH_CLUSTERS}/nan/cluster.lok8s.yaml holds a plain .nan or .inf value, which lo does not stack"
 }
 
 @test "build_json refuses a failed or cut read of the provider and the version" {

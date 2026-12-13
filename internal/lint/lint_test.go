@@ -2,6 +2,7 @@ package lint
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,10 +57,11 @@ func TestSchemaMissingFields(t *testing.T) {
 }
 
 // An own spec.kind: null next to a merge key in spec gives the warning (the
-// file has no kind, so there is no fallback): the schema reads no merge key,
-// and the bash twin reads with the merge rule of the YAML spec
-// (--yaml-fix-merge-anchor-to-spec). Bash twin: "lint::schema reads an own
-// spec.kind next to a merge key, and yq prints no warning".
+// file has no kind, so there is no fallback): an own key wins over a merge
+// key, in the schema (yqsem.LookupMerged) and in the bash twin, which reads
+// with the merge rule of the YAML spec (--yaml-fix-merge-anchor-to-spec).
+// Bash twin: "lint::schema reads an own spec.kind next to a merge key, and
+// yq prints no warning".
 func TestSchemaOwnSpecKindNextToAMergeKey(t *testing.T) {
 	t.Parallel()
 	l, base, _, errOut := newLinter(t)
@@ -71,6 +73,128 @@ func TestSchemaOwnSpecKindNextToAMergeKey(t *testing.T) {
 	}
 	if want := "  Missing spec.kind (cluster runtime type)"; !strings.Contains(errOut.String(), want) {
 		t.Errorf("stderr missing %q; got:\n%s", want, errOut.String())
+	}
+}
+
+// lint::schema reads each field through merge keys as yq does with the merge
+// rule of the YAML spec: a field that only a merge key holds (in spec or in
+// the root mapping) is there, and gives no error or warning. Bats twin:
+// "lint::schema reads its fields through a merge key"
+// (tests/unit/lint_test.bats).
+func TestSchemaReadsFieldsThroughAMergeKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		src  string
+		errs int
+		warn bool
+	}{
+		{"apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: {kind: kind}\n", 1, false},
+		{"apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: [{x: 1}, {kind: kind}]\n", 1, false},
+		{"<<: {kind: Lo, apiVersion: lok8s.dev/v1, metadata: {name: m}}\nspec: {}\n", 0, false},
+		{"<<: {kind: Lo, apiVersion: x}\napiVersion: lok8s.dev/v1\nmetadata:\n  <<: {name: m}\n", 0, false},
+	} {
+		l, base, _, errOut := newLinter(t)
+		dir := filepath.Join(base, "clusters", "m.dev")
+		spec := filepath.Join(dir, "cluster.lok8s.yaml")
+		testutil.WriteFile(t, spec, tc.src)
+		if got := l.schema(dir, spec); got != tc.errs {
+			t.Fatalf("%q: schema errors = %d, want %d; stderr:\n%s", tc.src, got, tc.errs, errOut.String())
+		}
+		warned := strings.Contains(errOut.String(), "  Missing spec.kind (cluster runtime type)")
+		if warned != tc.warn {
+			t.Errorf("%q: the warning = %v, want %v; stderr:\n%s", tc.src, warned, tc.warn, errOut.String())
+		}
+	}
+}
+
+// mergeChain is a spec part with a doubling chain of merge keys: the map
+// a<n> merges a<n-1> twice, so a path read of a key in a map that merges
+// a<n> costs 2^(n+1) map reads. n = 13 is 16384 reads, more than
+// lodriver.MaxMergeReads.
+func mergeChain(n int) string {
+	var b strings.Builder
+	b.WriteString("a0: &a0 {x: 1}\n")
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "a%d: &a%d {<<: [*a%d, *a%d]}\n", i, i, i-1, i-1)
+	}
+	return b.String()
+}
+
+// The merge keys of a map that a read of schema goes through (the root,
+// metadata, and spec of a cluster spec) are checked first (mergeProblem):
+// a cycle, or more than lodriver.MaxMergeReads map reads, is one error
+// line, and schema checks no field. A cycle that no read goes through
+// (spec.kubernetes) is not an error of schema. Bats twin: "lint::schema
+// refuses the merge keys on its path that yq cannot read".
+func TestSchemaRefusesTheMergeKeysOnItsPath(t *testing.T) {
+	t.Parallel()
+	const head = "kind: Lo\napiVersion: lok8s.dev/v1\n"
+	cycle := "the merge keys (<<) in %s form a cycle, so lo lint does not check %s. Remove the cycle."
+	reads := "the merge keys (<<) in %s need more than 10000 map reads, so lo lint does not check %s. Merge fewer maps."
+	for _, tc := range []struct {
+		name, file, src, want, fields string
+	}{
+		{"spec", "cluster", "apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
+		{"metadata", "cluster", head + "metadata: &m\n  <<: *m\n  name: m\nspec: {}\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
+		{"metadata of a deploy spec", "deploy", head + "metadata: &m\n  <<: *m\n  name: m\n", cycle, "kind, apiVersion and metadata.name"},
+		{"a chain in spec", "cluster", head + "metadata: {name: m}\n" + mergeChain(13) + "spec:\n  <<: *a13\n", reads, "kind, apiVersion, metadata.name and spec.kind"},
+		{"a shorter chain", "cluster", head + "metadata: {name: m}\n" + mergeChain(12) + "spec:\n  <<: *a12\n", "", ""},
+		{"a cycle in spec.kubernetes", "cluster", head + "metadata: {name: m}\nspec:\n  kubernetes: &k\n    <<: *k\n", "", ""},
+		{"spec of a deploy spec", "deploy", head + "metadata: {name: m}\nspec: &s\n  <<: *s\n", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			dir := filepath.Join(base, "clusters", "m.dev")
+			spec := filepath.Join(dir, tc.file+".lok8s.yaml")
+			testutil.WriteFile(t, spec, tc.src)
+			wantErrs, wantOut := 0, ""
+			if tc.want != "" {
+				wantErrs, wantOut = 1, "[error]   "+fmt.Sprintf(tc.want, spec, tc.fields)+"\n"
+			}
+			if got := l.schema(dir, spec); got != wantErrs || errOut.String() != wantOut {
+				t.Errorf("schema = %d, stderr %q; want %d, %q", got, errOut.String(), wantErrs, wantOut)
+			}
+		})
+	}
+}
+
+// clusterref checks the merge keys of the maps that its reads go through
+// (the root, spec, spec.clusterRef) first, as schema does. A spec that is a
+// list has no map on that path: the check gives no line, also with a merge
+// key off the path, and the read of spec.clusterRef finds no value. Bats
+// twins: "lint::clusterref refuses the merge keys on its path that yq
+// cannot read" and "lint::clusterref reads a list spec once" (bash also
+// prints the yq error of that read).
+func TestClusterRefRefusesTheMergeKeysOnItsPath(t *testing.T) {
+	t.Parallel()
+	cycle := "the merge keys (<<) in %s form a cycle, so lo lint does not check spec.clusterRef. Remove the cycle."
+	reads := "the merge keys (<<) in %s need more than 10000 map reads, so lo lint does not check spec.clusterRef. Merge fewer maps."
+	for _, tc := range []struct{ name, src, want string }{
+		{"spec", "spec: &s\n  <<: *s\n  clusterRef: {domain: r.dev}\n", cycle},
+		{"clusterRef", "spec:\n  clusterRef: &c\n    <<: *c\n    domain: r.dev\n", cycle},
+		{"a chain in clusterRef", mergeChain(13) + "spec:\n  clusterRef:\n    <<: *a13\n    domain: r.dev\n", reads},
+		{"a cycle off the path", "x: &x\n  <<: *x\nspec:\n  clusterRef: {domain: r.dev}\n", ""},
+		{"a list spec", "x: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n", "Missing required field: spec.clusterRef"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "clusters", "r.dev", "cluster.lok8s.yaml"), "kind: Lo\n")
+			dir := filepath.Join(base, "clusters", "a.dev")
+			spec := filepath.Join(dir, "deploy.lok8s.yaml")
+			testutil.WriteFile(t, spec, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n"+tc.src)
+			wantErrs, wantOut := 0, ""
+			if text := tc.want; text != "" {
+				if strings.Contains(text, "%s") {
+					text = fmt.Sprintf(text, spec)
+				}
+				wantErrs, wantOut = 1, "[error]   "+text+"\n"
+			}
+			if got := l.clusterref(dir, spec); got != wantErrs || errOut.String() != wantOut {
+				t.Errorf("clusterref = %d, stderr %q; want %d, %q", got, errOut.String(), wantErrs, wantOut)
+			}
+		})
 	}
 }
 
@@ -245,6 +369,33 @@ func TestRunGivesNoKindLineForADeploySpec(t *testing.T) {
 				t.Errorf("no OK for a deploy spec that passes:\n%s", out.String())
 			}
 		})
+	}
+}
+
+// clusterref reads spec.clusterRef and its domain through merge keys, as
+// schema does: a clusterRef that only a merge key holds is there, and its
+// domain is checked. Bats twin: "lint::clusterref reads spec.clusterRef
+// through a merge key" (tests/unit/lint_test.bats).
+func TestClusterRefThroughAMergeKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ spec, want string }{
+		{"spec:\n  <<: {clusterRef: {domain: r.dev}}\n", ""},
+		{"spec:\n  clusterRef:\n    <<: {domain: r.dev}\n", ""},
+		{"spec:\n  <<: {clusterRef: {domain: nope.dev}}\n", "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/\n"},
+		{"spec:\n  clusterRef:\n    <<: {domain: nope.dev}\n", "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/\n"},
+	} {
+		l, base, _, errOut := newLinter(t)
+		testutil.WriteFile(t, filepath.Join(base, "clusters", "r.dev", "cluster.lok8s.yaml"), "kind: Lo\n")
+		dir := filepath.Join(base, "clusters", "a.dev")
+		spec := filepath.Join(dir, "deploy.lok8s.yaml")
+		testutil.WriteFile(t, spec, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n"+tc.spec)
+		wantErrs := 0
+		if tc.want != "" {
+			wantErrs = 1
+		}
+		if got := l.clusterref(dir, spec); got != wantErrs || errOut.String() != tc.want {
+			t.Errorf("%q: clusterref = %d, stderr %q; want %d, %q", tc.spec, got, errOut.String(), wantErrs, tc.want)
+		}
 	}
 }
 

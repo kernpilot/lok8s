@@ -291,8 +291,17 @@ doctor::_rbac_check() {
     doctor::_info "${skipped}the bootstrap entry parser is not loaded"
     return 0
   fi
+  # A failed read of the entries (bootstrap::_resolve_entries: a form that
+  # the form check of the apply paths refuses, a file that yq cannot read)
+  # is one warning: the check cannot know the addons. The KMS, sso-gate and
+  # SUC checks print the same reason (Go: doctorReasonEntries).
+  local listed=""
+  if ! listed="$(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)"; then
+    doctor::_warn "${not_checked}spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)"
+    return 0
+  fi
   local -a entries=()
-  mapfile -t entries < <(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)
+  [[ -z "${listed}" ]] || mapfile -t entries <<< "${listed}"
   local e nm dr inl ev wt dp ex key suc=0 suc_admin=0 redis=0 chart_rbac=0
   for e in "${entries[@]+"${entries[@]}"}"; do
     [[ -n "${e}" ]] || continue
@@ -1057,7 +1066,8 @@ doctor::_kms_check() {
      || ! declare -F addons::_read_end >/dev/null; then
     return 0
   fi
-  # bootstrap::_resolve_entries returns 1 when yq cannot read the spec or
+  # bootstrap::_resolve_entries returns 1 when the spec holds a form that the
+  # form check of the apply paths refuses, when yq cannot read the spec or
   # when an entry is not JSON (Go: the error of bootstrap.ResolveEntries).
   local listed=""
   if ! listed="$(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)"; then
@@ -1670,7 +1680,8 @@ doctor::_kms_report() {
 # when v1alpha1 does not (upgrade envoy-gateway first) or the storage version
 # does not (reinstall the CRDs of envoy-gateway first); ℹ (skipped) without a
 # kubeconfig or a CRD; ! (not checked) when jq or kubectl is not there, the
-# read fails, or the CRD has no served v1alpha1, with the fixed reason.
+# entries of spec.bootstrap or the CRD cannot be read, or the CRD has no
+# served v1alpha1, with the fixed reason.
 # Without a domain, with a deploy domain, without a cluster spec, with a
 # malformed kind, or without yq, it prints nothing: the RBAC migration check
 # above says it. A read of the kind that fails or ends early
@@ -1703,9 +1714,15 @@ doctor::_sso_check() {
   fi
   # The addon counts only as a bare entry name, never as a path entry, as in
   # the RBAC migration check (Go: the Builtin flag of the parsed entry), also
-  # with a trailing "/" or "/." (spec::is_addon).
+  # with a trailing "/" or "/." (spec::is_addon). A failed read of the
+  # entries is one warning, as in the RBAC migration check.
+  local listed=""
+  if ! listed="$(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)"; then
+    doctor::_warn "${not_checked}spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)"
+    return 0
+  fi
   local -a entries=()
-  mapfile -t entries < <(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)
+  [[ -z "${listed}" ]] || mapfile -t entries <<< "${listed}"
   local e nm dr inl ev wt dp ex key enabled=0
   for e in "${entries[@]+"${entries[@]}"}"; do
     [[ -n "${e}" ]] || continue
@@ -1865,7 +1882,8 @@ doctor::_sso_state() {
 # reader (spec::kubernetes_version). The lines: ✓ when the minor is in the
 # range; ! with the range and the fixes when it is not; ℹ for a Lo cluster
 # without a version (kind runs its default node image); ! (not checked) when
-# the version cannot be read or is not vX.Y or vX.Y.Z. A cluster of another
+# the entries of spec.bootstrap cannot be read, or the version cannot be
+# read or is not vX.Y or vX.Y.Z. A cluster of another
 # kind without a version gets no line: lo knows no default version for its
 # driver, and no lint rule or schema requires the field there. The addon also
 # counts with a trailing "/" or "/." (spec::is_addon), as in Go. Without a
@@ -1890,10 +1908,21 @@ doctor::_suc_check() {
      || ! declare -F addons::_read_end >/dev/null; then
     return 0
   fi
+  # The read of the entries needs jq (the count check of
+  # bootstrap::_resolve_entries). Without jq the check prints nothing, as
+  # the header says.
+  command -v jq >/dev/null 2>&1 || return 0
   # The addon counts only as a bare entry name, never as a path entry, as in
-  # the RBAC migration check (Go: the Builtin flag of the parsed entry).
+  # the RBAC migration check (Go: the Builtin flag of the parsed entry). A
+  # failed read of the entries is one warning, as in the RBAC migration
+  # check.
+  local listed=""
+  if ! listed="$(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)"; then
+    doctor::_warn "${not_checked}spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)"
+    return 0
+  fi
   local -a entries=()
-  mapfile -t entries < <(bootstrap::_resolve_entries "${spec}" "${kind}" 2>/dev/null)
+  [[ -z "${listed}" ]] || mapfile -t entries <<< "${listed}"
   local e nm dr inl ev wt dp ex key enabled=0
   for e in "${entries[@]+"${entries[@]}"}"; do
     [[ -n "${e}" ]] || continue

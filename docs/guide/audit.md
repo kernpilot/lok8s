@@ -201,6 +201,10 @@ one-line "how to configure" pointer:
 lo addons --detail --domain my-cluster.example.com
 ```
 
+A spec file with a form that lo does not stack gives the error line of the
+form and no table. See [the forms that lo does not
+stack](./addons.md#the-forms-that-lo-does-not-stack).
+
 ```
 Addons deployed by my-cluster.example.com (kind=kubeone)
 

@@ -540,6 +540,16 @@ bootstrap: '<entry>' valueFiles: <file> holds <form>, which lo does not stack
 bootstrap: <spec file> holds <form>, which lo does not stack
 ```
 
+lo checks the spec file before it reads the entries of `spec.bootstrap`.
+The commands that apply the entries do this, and so do `lo lint`,
+`lo addons --detail` and `lo doctor`. Thus each command reads the same
+entries, or none.
+
+On such a spec file, `lo lint`, `lo addons --detail`, `lo assets eject`
+and the build of the cluster inventory print the last line above. Each
+check of `lo doctor` that reads the entries prints one warning: the check
+did not run, because doctor cannot read the list of entries.
+
 In the spec file, lo checks the entries of `spec.bootstrap` as the file
 writes them. Some forms count in the whole spec file, also outside
 `spec.bootstrap`, because they can change which entries a reader finds:

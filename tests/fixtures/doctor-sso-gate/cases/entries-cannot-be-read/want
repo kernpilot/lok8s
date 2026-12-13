@@ -1,0 +1,1 @@
+  ! sso-gate SecurityPolicy CRD not checked: spec.bootstrap: doctor cannot read the list of entries (see: lo bootstrap --dry-run)

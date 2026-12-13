@@ -53,10 +53,10 @@ const (
 	aliasRepeatedText  = "the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias."
 )
 
-// maxMergeReads is the most mapping reads that the merge keys of one
-// mapping on the path may cost (yqsem.MergeReads). Bash twin:
-// _SPEC_KVER_MAX_READS.
-const maxMergeReads = 10000
+// MaxMergeReads is the most mapping reads that the merge keys of one
+// mapping on the path may cost (yqsem.MergeReads). The merged reads of lo
+// lint use the same limit. Bash twin: _SPEC_KVER_MAX_READS.
+const MaxMergeReads = 10000
 
 // versionProblem is a reader error: full sentences for the user, which the
 // caller prints as they are. They end with a period, so they are built
@@ -93,7 +93,7 @@ func displayValue(v string) string {
 // unset: a layout other than one YAML document (domain.SpecLayout), a merge
 // key anywhere in the file that does not refer to a map or a list of maps
 // (yq would skip it), merge keys on the path that form a cycle or need more
-// than maxMergeReads map reads, a spec or spec.kubernetes that is not a
+// than MaxMergeReads map reads, a spec or spec.kubernetes that is not a
 // map, a version that is a map or a list, a value with a control character
 // (bash would drop a NUL byte). The error text has no
 // prefix and no indent: the caller prints it.
@@ -144,12 +144,12 @@ func KubernetesVersion(specFile string) (string, error) {
 		if n.Kind != yaml.MappingNode {
 			return "", unreadable("%s is %s, not a map. Write %s as a YAML map.", hop.name, shapeOf(n), hop.name)
 		}
-		reads, err := yqsem.MergeReads(n, maxMergeReads)
+		reads, err := yqsem.MergeReads(n, MaxMergeReads)
 		if err != nil {
 			return "", unreadable("the merge keys (<<) on the path to the value form a cycle. Remove the cycle.")
 		}
-		if reads > maxMergeReads {
-			return "", unreadable("the merge keys (<<) on the path to the value need more than %d map reads. Merge fewer maps.", maxMergeReads)
+		if reads > MaxMergeReads {
+			return "", unreadable("the merge keys (<<) on the path to the value need more than %d map reads. Merge fewer maps.", MaxMergeReads)
 		}
 		v, _, err := yqsem.MapGetMergedNode(n, hop.key)
 		if err != nil {

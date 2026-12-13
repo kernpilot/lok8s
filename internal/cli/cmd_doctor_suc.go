@@ -72,7 +72,14 @@ func doctorSUCKubectl(paths *config.Paths, d string, resolve addons.EntryResolve
 	// The addon counts only as a bare entry name (Builtin), never as a path
 	// entry, as in the RBAC migration check.
 	enabled := false
-	for _, e := range resolve(spec, kind, d) {
+	// A spec whose entries lo cannot read is one warning, as in the RBAC
+	// migration check.
+	entries, err := resolve(spec, kind, d)
+	if err != nil {
+		doctorWarn(out, sucNotChecked+doctorReasonEntries)
+		return
+	}
+	for _, e := range entries {
 		if e.Builtin && filepath.Base(e.Dir) == addons.SUCAddon {
 			enabled = true
 		}

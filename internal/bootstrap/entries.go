@@ -28,9 +28,7 @@ package bootstrap
 
 import (
 	"fmt"
-	"math"
 	"os"
-	"slices"
 	"sort"
 
 	"gopkg.in/yaml.v3"
@@ -49,19 +47,30 @@ var PlatformOwned = []string{"cilium", "ccm"}
 // exact `yq -o=json -I=0 '.spec.bootstrap[]?'` stream shape, so map entries
 // stay one element and YAML comments are gone). Pure (no cluster access).
 // The cases and the per-driver default are bootstrapspec.Resolve's; the lo
-// default is the bare word `cilium`, matching the bash `echo "cilium"`. A
-// file that does not parse, also in a later document, is an error, never
-// "no entry" (bash: the status of the yq read). An entry that JSON cannot
-// hold (nonFinite) is the same error: bash reads the entries as JSON, and
-// that read fails there.
+// default is the bare word `cilium`, matching the bash `echo "cilium"`.
+//
+// First it runs the form check of the apply paths (yqsem.BootstrapProblem,
+// as SpecFormError): a form that lo does not stack, also a merge key on the
+// path to spec.bootstrap and a file that lo cannot read, is an
+// *EntriesError. Thus each command that lists the entries (lo lint, lo
+// addons --detail, lo doctor) reads the entries that the apply reads, or
+// none (bash: bootstrap::_spec_form_error in bootstrap::_resolve_entries).
+// A file that does not parse, also in a later document, is the same error,
+// never "no entry". The form check also refuses an entry that JSON cannot
+// hold first (a plain .nan or .inf value, yqsem.FormNonFinite; another
+// spelling of such a float needs a tag or an alias, which it refuses too):
+// bash reads the entries as JSON, and that read fails on such a value.
 func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
-		return nil, err
+		return nil, &EntriesError{Spec: clusterYAML, Problem: yqsem.FormUnreadable, Err: err}
+	}
+	if p := yqsem.BootstrapProblem(raw); p != "" {
+		return nil, &EntriesError{Spec: clusterYAML, Problem: p}
 	}
 	docs, err := yqsem.ParseDocs(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%s holds %s: %w", clusterYAML, yqsem.FormUnreadable, err)
+		return nil, &EntriesError{Spec: clusterYAML, Problem: yqsem.FormUnreadable, Err: err}
 	}
 	var root *yaml.Node
 	if len(docs) > 0 {
@@ -72,14 +81,28 @@ func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 		return nil, nil
 	}
 	entries := make([]string, 0, len(items))
-	for i, it := range items {
-		if nonFinite(it.Node) {
-			return nil, fmt.Errorf("%s holds %s: entry %d holds a .nan or .inf value, which JSON cannot hold", clusterYAML, yqsem.FormUnreadable, i+1)
-		}
+	for _, it := range items {
 		entries = append(entries, it.Raw)
 	}
 	return entries, nil
 }
+
+// EntriesError is the error of ResolveEntries: the spec file Spec holds
+// the form Problem (a text of yqsem, such as yqsem.FormMergeKey), which lo
+// does not stack. Err is the cause when lo has one (a read or a parse that
+// fails). Error is the line of bash: bootstrap::_spec_form_error and
+// bootstrap::_resolve_entries print it.
+type EntriesError struct {
+	Spec    string
+	Problem string
+	Err     error
+}
+
+func (e *EntriesError) Error() string {
+	return fmt.Sprintf("bootstrap: %s holds %s, which lo does not stack", e.Spec, e.Problem)
+}
+
+func (e *EntriesError) Unwrap() error { return e.Err }
 
 // EntryKey is the key of a compact-JSON entry of ResolveEntries, for a
 // message that must not print the inline values or env of the entry (bash:
@@ -114,39 +137,6 @@ func EntryKey(entry string) string {
 	}
 	// A bare array entry: jq tostring prints its compact JSON form.
 	return entry
-}
-
-// nonFinite reports a value under n (aliases followed) that YAML reads as a
-// float that JSON cannot hold: .nan, .inf and -.inf in the spellings that
-// YAML reads as a float (.NaN, -.Inf and the others). The yq -o=json read
-// of bash fails on such a value. A key is not checked: yq writes a key of
-// a JSON object as a string. A quoted ".nan", or a spelling that YAML
-// reads as a string (.Nan), is a string.
-func nonFinite(n *yaml.Node) bool {
-	n = yqsem.Deref(n)
-	if n == nil {
-		return false
-	}
-	switch n.Kind {
-	case yaml.ScalarNode:
-		if n.ShortTag() != "!!float" {
-			return false
-		}
-		var f float64
-		if err := n.Decode(&f); err != nil {
-			return false
-		}
-		return math.IsNaN(f) || math.IsInf(f, 0)
-	case yaml.MappingNode:
-		for i := 1; i < len(n.Content); i += 2 {
-			if nonFinite(n.Content[i]) {
-				return true
-			}
-		}
-	case yaml.SequenceNode:
-		return slices.ContainsFunc(n.Content, nonFinite)
-	}
-	return false
 }
 
 // nothingToApplyDebug is the shared debug line both empty-entry exits print

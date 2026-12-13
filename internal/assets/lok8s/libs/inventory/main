@@ -121,16 +121,14 @@ inventory::build_json() {
   rendered_at=$(inventory::_now)
 
   local addons_dir="${PATH_LOK8S}/addons"
-  # A failed resolve (an entry that JSON cannot hold, or a file that changed
-  # after the parse) stops the build: an empty entry list would publish a
+  # A failed resolve (a form that the form check of the apply paths refuses,
+  # or a file that changed after the parse) stops the build: an empty entry list would publish a
   # cluster without its addons. An empty output is one empty line, which
-  # the loop skips.
+  # the loop skips. The error line of the resolve names the form, as lo lint
+  # prints it. It holds no value of the spec.
   local entries_raw
   local -a entries=()
-  entries_raw=$(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}" 2>/dev/null) || {
-    error "inventory: failed to read spec.bootstrap of ${cluster_yaml}"
-    return 1
-  }
+  entries_raw=$(bootstrap::_resolve_entries "${cluster_yaml}" "${kind}") || return 1
   mapfile -t entries <<<"${entries_raw}"
 
   # Build the addons array entry-by-entry with jq --arg (never string
