@@ -145,6 +145,22 @@ _verdict() {
 # "shared" is a merge key and another key of its name in one mapping, "alias"
 # an alias as a merge value or in a merge list in a file with a key name
 # twice, "none" neither (the reader gives the version).
+# A merge list of 100 aliases in spec: the merge graph finds the last item
+# of a list that is not a map once for each list, so the reader gives the
+# version in the time limit (_SPEC_KVER_TIMEOUT, 10 s). A query that read
+# the items after each item again took 20 s for this list.
+@test "spec::kubernetes_version: a merge list of 100 aliases is read in the time limit" {
+  local i maps="" list="" spec="${BATS_TEST_TMPDIR}/list.yaml"
+  for (( i = 0; i < 100; i++ )); do
+    maps+="a${i}: &a${i} {k${i}: ${i}}\n"
+    list+="${list:+, }*a${i}"
+  done
+  printf '%bspec:\n  <<: [%s]\n  kubernetes: {version: v1.31.4}\n' "${maps}" "${list}" > "${spec}"
+  run spec::kubernetes_version "${spec}"
+  assert_success
+  assert_output "v1.31.4"
+}
+
 @test "spec::kubernetes_version: a key name twice refuses the rows of the Go twin" {
   local row want src got spec="${BATS_TEST_TMPDIR}/rows.yaml" fails=""
   local unreadable="spec.kubernetes.version cannot be read:"

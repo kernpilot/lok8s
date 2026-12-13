@@ -390,8 +390,11 @@ lint::_yq() {
       ;;
     130|131|143)
       # lo got INT, QUIT or TERM while yq ran, and yqbound::run stopped yq.
-      # lo ends with that status, as the Go binary does on an interrupt. A
-      # return would count it as a lint error, and lint would go on.
+      # lo ends with that status. The Go binary ends with 130 on INT and 143
+      # on TERM (internal/interrupt). It does not catch QUIT: the Go runtime
+      # ends it with the exit status 2 and a dump of its goroutines. A
+      # return would count the interrupt as a lint error, and lint would go
+      # on.
       exit "${_ly_rc}"
       ;;
     *)

@@ -387,6 +387,21 @@ _merge_rows_run() {
     deploy "${head}"'metadata: {name: m}\nspec: &s\n  <<: *s\n' ''
 }
 
+# A merge list of 100 aliases on the path of lint::schema: the merge graph
+# finds the last item of a list that is not a map once for each list, so
+# lint::_merge_guard reads the spec in the time limit (_SPEC_KVER_TIMEOUT,
+# 10 s). A query that read the items after each item again took 20 s for
+# this list.
+@test "lint::schema reads a merge list of 100 aliases in the time limit" {
+  local i maps="" list=""
+  for (( i = 0; i < 100; i++ )); do
+    maps+="a${i}: &a${i} {k${i}: ${i}}\n"
+    list+="${list:+, }*a${i}"
+  done
+  _merge_rows_run lint::schema "${PATH_CLUSTERS}/l.dev" \
+    cluster "kind: Lo\napiVersion: lok8s.dev/v1\n${maps}metadata:\n  <<: [${list}]\n  name: l\nspec: {}\n" ''
+}
+
 # lint::clusterref checks the merge keys of the maps that its reads go
 # through (the root, spec, spec.clusterRef) first, as lint::schema does. Go
 # twin: TestClusterRefRefusesTheMergeKeysOnItsPath (internal/lint).
