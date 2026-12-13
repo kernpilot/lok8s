@@ -116,9 +116,10 @@ func yqScalar(v any) string {
 // detectProvider ports provider::detect: explicit spec.provider.name wins;
 // legacy specs are inferred from spec.hcloud / spec.aws.
 //
-// DELIBERATE DEVIATION, fail-loud: the bash call inside extract_vars was
-// unguarded under a disabled errexit, so a spec with no detectable provider
-// silently rendered `cloudProvider: "": {}` garbage. Here it errors.
+// A spec with no provider stops ExtractVars, and with it Export, in both
+// implementations: the bash call inside extract_vars returns 1 when
+// provider::detect fails. Before that check, the bash printed the error and
+// went on with an empty CLOUD_PROVIDER, and its driver::export returned 0.
 func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (string, error) {
 	if spec.Spec.Provider.Name != "" {
 		return spec.Spec.Provider.Name, nil

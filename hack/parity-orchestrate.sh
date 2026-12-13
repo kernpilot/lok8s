@@ -638,34 +638,36 @@ for d in 'dns.dev|  dnsSearch: \["corp\.example\.com", "example\.ts\.net"\]' \
     fi
   done
 done
-# dns_stopped <what> [rc]: the pins of a run that must stop at the failed
-# export of the rejected spec ${d}, on each side. The status is <rc>, or
-# not 0 without <rc>. Stderr ends with the spec.network.dnsSearch error
-# lines: from the first of them to the end, each line is one of them or
-# the end of a value that one of them quotes (a value that ends in a
-# newline, as in dnsnl.dev: that line starts with '). The stdout names no
-# entry: a run that goes on renders the default entry of the Lo driver
-# (cilium). In this project that render fails too (no plugin root), so the
-# status alone does not show the stop. A bash run of lo bootstrap that
-# goes on prints that failure on stdout, a dry run on stderr.
-dns_stopped() {
-  local what="${1}" want="${2:-}" side side_rc after
+# export_stopped <what> <re> [rc]: the pins of a run that must stop at the
+# failed export of the spec of ${d}, on each side. <re> is a basic regular
+# expression for the start of the error lines of that export. The status
+# is <rc>, or not 0 without <rc>. Stderr ends with those error lines: from
+# the first of them to the end, each line is one of them or the end of a
+# value that one of them quotes (a value that ends in a newline, as in
+# dnsnl.dev: that line starts with '). The stdout names no entry: a run
+# that goes on renders the first entry of the spec (cilium). In this
+# project that render fails too (no plugin root), so the status alone does
+# not show the stop. A bash run of lo bootstrap that goes on prints that
+# failure on stdout, a dry run on stderr.
+export_stopped() {
+  local what="${1}" re="${2}" want="${3:-}" side side_rc after
   for side in bash go; do
     # shellcheck disable=SC2154 # go_rc / bash_rc: set by parity::run_pair (hack/lib/parity.sh)
     if [[ "${side}" == go ]]; then side_rc="${go_rc}"; else side_rc="${bash_rc}"; fi
     if [[ -n "${want}" && "${side_rc}" == "${want}" ]] || [[ -z "${want}" && "${side_rc}" != 0 ]]; then
-      echo "ok: ${side}: ${what} exits ${side_rc} at the rejected ${d} spec"
-    else fail "${side}: ${what} exits ${side_rc} at the rejected ${d} spec (want ${want:-not 0})"; fi
-    after="$(sed -n '/^error: spec\.network\.dnsSearch/,$p' "${WORK}/${side}.err" \
-      | { grep -v -e '^error: spec\.network\.dnsSearch' -e "^'" || true; } | head -n 1)"
-    if grep -q '^error: spec\.network\.dnsSearch' "${WORK}/${side}.err" && [[ -z "${after}" ]]; then
-      echo "ok: ${side}: ${what} stops at the rejected ${d} spec (stderr ends with its error lines)"
-    else fail "${side}: ${what} went on past the rejected ${d} spec: stderr has no error line of it, or the line '${after}' after it"; fi
+      echo "ok: ${side}: ${what} exits ${side_rc} at the failed export of ${d}"
+    else fail "${side}: ${what} exits ${side_rc} at the failed export of ${d} (want ${want:-not 0})"; fi
+    after="$(sed -n "/^${re}/,\$p" "${WORK}/${side}.err" \
+      | { grep -v -e "^${re}" -e "^'" || true; } | head -n 1)"
+    if grep -q "^${re}" "${WORK}/${side}.err" && [[ -z "${after}" ]]; then
+      echo "ok: ${side}: ${what} stops at the failed export of ${d} (stderr ends with its error lines)"
+    else fail "${side}: ${what} went on past the failed export of ${d}: stderr has no error line of it, or the line '${after}' after it"; fi
     if grep -q 'cilium' "${WORK}/${side}.out"; then
-      fail "${side}: ${what} ran an entry after the rejected ${d} spec (see ${WORK}/${side}.out)"
-    else echo "ok: ${side}: ${what} runs no entry after the rejected ${d} spec"; fi
+      fail "${side}: ${what} ran an entry after the failed export of ${d} (see ${WORK}/${side}.out)"
+    else echo "ok: ${side}: ${what} runs no entry after the failed export of ${d}"; fi
   done
 }
+dns_re='error: spec\.network\.dnsSearch'
 # --bootstrap needs the cluster's kubeconfig file before it reads the spec.
 mkdir -p "${PROJ}/.kubeconfig"
 for d in dnsbad.dev dnslist.dev dnsnl.dev; do
@@ -677,18 +679,44 @@ for d in dnsbad.dev dnslist.dev dnsnl.dev; do
     else fail "${side}: ${d} not rejected in the read pass (see ${WORK}/${side}.err)"; fi
   done
   dns_check - provision --domain "${d}" --bootstrap
-  dns_stopped "provision --bootstrap"
+  export_stopped "provision --bootstrap" "${dns_re}"
   dns_check - bootstrap --domain "${d}"
-  dns_stopped bootstrap
+  export_stopped bootstrap "${dns_re}"
   # A dry run exits 2 on each failure outside the diff of an entry, also
   # on a failed export (bash: bootstrap::_dry_run_exit, Go: the exit of
   # bootstrapModeFlags). A run that goes on also exits 2, so the other two
   # pins show the stop.
   dns_check - bootstrap --domain "${d}" --dry-run
-  dns_stopped "bootstrap --dry-run" 2
+  export_stopped "bootstrap --dry-run" "${dns_re}" 2
   rm -f "${PROJ}/.kubeconfig/${d%.dev}.yaml"
 done
 unset PARITY_KIND_LOG
+
+# ── lo bootstrap on a KubeOne spec with no provider ──────────────────────────
+# The export of the KubeOne driver reads the provider of the spec
+# (kubeone::extract_vars, Go: ExtractVars). A spec with no provider (no
+# spec.provider.name, no spec.hcloud, no spec.aws) stops the export at the
+# error line of provider::detect, and with it lo provision --bootstrap and
+# lo bootstrap, on both sides. The kubeconfig file of the cluster is there,
+# so the export is the first step that can fail. provision is gated for a
+# cloud kind, so it runs with -f.
+ko_spec() {  # <domain> <name> <spec lines>
+  mkdir -p "${PROJ}/clusters/${1}"
+  printf 'kind: KubeOne\nmetadata:\n  name: %s\nspec:\n  kubernetes:\n    version: "1.31.0"\n%b  bootstrap:\n    - cilium\n' \
+    "${2}" "${3}" > "${PROJ}/clusters/${1}/cluster.lok8s.yaml"
+  : > "${PROJ}/.kubeconfig/${2}.yaml"
+}
+ko_spec noprov.cloud noprov ''
+noprov_re='\[error\] No provider found in cluster spec: '
+for d in noprov.cloud; do
+  check - provision --domain "${d}" --bootstrap -f
+  export_stopped "provision --bootstrap" "${noprov_re}"
+  check - bootstrap --domain "${d}"
+  export_stopped bootstrap "${noprov_re}"
+  check - bootstrap --domain "${d}" --dry-run
+  export_stopped "bootstrap --dry-run" "${noprov_re}" 2
+done
+rm -f "${PROJ}/.kubeconfig/noprov.yaml"
 
 # ── lo up with registry TLS ──────────────────────────────────────────────────
 # Both implementations mint the registry cert through the Secret plugin into

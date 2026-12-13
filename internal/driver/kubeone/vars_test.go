@@ -93,6 +93,32 @@ func TestExtractVarsSSHFromProviderOutput(t *testing.T) {
 	}
 }
 
+// A spec with no provider stops Export (driver::export) at the error line of
+// provider::detect: no CLOUD_PROVIDER, and no read after it. The bash twin
+// returns 1 at the same spot, so lo bootstrap and lo provision --bootstrap
+// stop on both sides (hack/parity-orchestrate.sh).
+func TestExportStopsOnASpecWithNoProvider(t *testing.T) {
+	clearVarEnv(t)
+	d, _, errBuf, _ := testDriver(t, nil)
+	noProvider := strings.Replace(testSpecYAML, "  provider:\n    name: hetzner\n", "", 1)
+	if noProvider == testSpecYAML {
+		t.Fatal("the test spec has no spec.provider block to remove")
+	}
+	cy := writeSpec(t, d, noProvider)
+
+	if err := d.Export(t.Context(), "test.lok8s.dev"); err == nil {
+		t.Fatal("Export of a spec with no provider returned nil")
+	}
+	if want := "No provider found in cluster spec: " + cy; !strings.Contains(errBuf.String(), want) {
+		t.Errorf("stderr = %q, want a line with %q", errBuf.String(), want)
+	}
+	for _, k := range []string{"CLOUD_PROVIDER", "SSH_USER", "SSH_PORT", "ADDONS_ENABLED", "ADDONS_PATH"} {
+		if v, ok := os.LookupEnv(k); ok {
+			t.Errorf("%s = %q after the stop, want it unset", k, v)
+		}
+	}
+}
+
 func TestOIDCHTTPSBoundary(t *testing.T) {
 	clearVarEnv(t)
 	d, _, errBuf, _ := testDriver(t, nil)

@@ -92,9 +92,15 @@ kubeone::extract_vars() {
     *) error "extract_vars: invalid spec.network.kubeProxy '${kube_proxy}' (expected 'enabled' or 'disabled')"; return 1 ;;
   esac
 
-  # Map provider name to KubeOne cloudProvider key
+  # Map provider name to KubeOne cloudProvider key. `|| return 1`: the callers
+  # run this function under `||` (driver::export under the `|| return 1` of
+  # bootstrap::dispatch and provision::dispatch, generate_config under its own
+  # `|| return`), so errexit does not stop it. Without the check, a spec with
+  # no provider printed the error of provider::detect and went on with an
+  # empty CLOUD_PROVIDER, and driver::export returned 0. Go twin:
+  # detectProvider (internal/driver/kubeone/vars.go).
   local provider
-  provider=$(kubeone::detect_provider "${cluster_yaml}")
+  provider=$(kubeone::detect_provider "${cluster_yaml}") || return 1
   CLOUD_PROVIDER="${provider}"
 
   # SSH config — read from provider output access[] if available,
