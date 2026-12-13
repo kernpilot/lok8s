@@ -81,9 +81,10 @@ YAML
   [ -z "${ADDONS_PATH:-}" ]
 }
 
-# With no spec.provider.name, provider::detect reads spec.hcloud and
-# spec.aws with `yq -e`: false and a null are no value, False and an alias
-# are one. Go twin: TestExportReadsTheLegacyProviderAsYqDashE
+# provider::detect reads spec.provider.name with `// ""`: name: false is no
+# name. With no name, it reads spec.hcloud and spec.aws with `yq -e`: false
+# and a null are no value, False and an alias are one. Go twin:
+# TestExportReadsTheLegacyProviderAsYqDashE
 # (internal/driver/kubeone/vars_test.go), with the same rows.
 @test "kubeone::extract_vars reads spec.hcloud and spec.aws as yq -e does" {
   _load_kubeone_config
@@ -96,6 +97,8 @@ YAML
     "hcloud false, aws a map@@  hcloud: false\n  aws: {region: x}\n@@aws"
     "aws false@@  aws: false\n@@"
     "aws FALSE@@  aws: FALSE\n@@aws"
+    "name false@@  provider:\n    name: false\n@@"
+    "name false, hcloud an empty map@@  provider:\n    name: false\n  hcloud: {}\n@@hetzner"
   )
   local row name lines want spec rc
   for row in "${rows[@]}"; do

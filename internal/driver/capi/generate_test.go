@@ -67,9 +67,10 @@ func TestDetectProviderLegacyAWS(t *testing.T) {
 	}
 }
 
-// The legacy inference reads spec.hcloud and spec.aws with the rule of
-// `yq -e` in provider::detect (yqsem.ExitStatus), as the KubeOne twin does:
-// false and a null are no value, False and an alias are one.
+// spec.provider.name has the rule of `//` (name: false is no name). The
+// legacy inference reads spec.hcloud and spec.aws with the rule of `yq -e`
+// in provider::detect (yqsem.ExitStatus), as the KubeOne twin does: false
+// and a null are no value, False and an alias are one.
 func TestDetectProviderReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -82,6 +83,8 @@ func TestDetectProviderReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 		{"hcloud false, aws a map", "  hcloud: false\n  aws: {region: x}\n", "aws"},
 		{"aws false", "  aws: false\n", ""},
 		{"aws FALSE", "  aws: FALSE\n", "aws"},
+		{"name false", "  provider:\n    name: false\n", ""},
+		{"name false, hcloud an empty map", "  provider:\n    name: false\n  hcloud: {}\n", "hetzner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

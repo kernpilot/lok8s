@@ -699,7 +699,9 @@ unset PARITY_KIND_LOG
 # yqsem.ExitStatus): false and a null are no value, False is one. A spec
 # with no provider stops the export at the error line of provider::detect,
 # and with it lo provision --bootstrap and lo bootstrap, on both sides:
-# noprov.cloud has no provider field, hcfalse.cloud has spec.hcloud: false.
+# noprov.cloud has no provider field, hcfalse.cloud has spec.hcloud: false,
+# and pnfalse.cloud has spec.provider.name: false, which `// ""` reads as
+# no name.
 # hcbig.cloud has spec.hcloud: False: the export reads hetzner and the run
 # goes on to the cilium entry, whose render fails here (no plugin root).
 # The kubeconfig file of each cluster is there, so the export is the first
@@ -713,8 +715,9 @@ ko_spec() {  # <domain> <name> <spec lines>
 ko_spec noprov.cloud noprov ''
 ko_spec hcfalse.cloud hcfalse '  hcloud: false\n'
 ko_spec hcbig.cloud hcbig '  hcloud: False\n'
+ko_spec pnfalse.cloud pnfalse '  provider:\n    name: false\n'
 noprov_re='\[error\] No provider found in cluster spec: '
-for d in noprov.cloud hcfalse.cloud; do
+for d in noprov.cloud hcfalse.cloud pnfalse.cloud; do
   check - provision --domain "${d}" --bootstrap -f
   export_stopped "provision --bootstrap" "${noprov_re}"
   check - bootstrap --domain "${d}"
@@ -732,7 +735,7 @@ for side in bash go; do
     echo "ok: ${side}: bootstrap goes on to the cilium entry of ${d}"
   else fail "${side}: bootstrap did not reach the cilium entry of ${d}"; fi
 done
-rm -f "${PROJ}/.kubeconfig"/{noprov,hcfalse,hcbig}.yaml
+rm -f "${PROJ}/.kubeconfig"/{noprov,hcfalse,hcbig,pnfalse}.yaml
 
 # ── lo up with registry TLS ──────────────────────────────────────────────────
 # Both implementations mint the registry cert through the Secret plugin into

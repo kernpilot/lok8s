@@ -119,11 +119,13 @@ func TestExportStopsOnASpecWithNoProvider(t *testing.T) {
 	}
 }
 
-// With no spec.provider.name, the provider comes from spec.hcloud or
-// spec.aws, with the rule of `yq -e` in provider::detect: false and a null
-// are no value, False and an alias are one. The same rows are in
-// tests/unit/kubeone_provider_test.bats, and hack/parity-orchestrate.sh
-// runs hcloud: false on both sides.
+// spec.provider.name has the rule of `//` in provider::detect: name: false
+// is no name. With no name, the provider comes from spec.hcloud or
+// spec.aws, with the rule of `yq -e`: false and a null are no value, False
+// and an alias are one. The same rows are in
+// tests/unit/kubeone_provider_test.bats and in the CAPI twin, and
+// hack/parity-orchestrate.sh runs hcloud: false and name: false on both
+// sides.
 func TestExportReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 	noProvider := strings.Replace(testSpecYAML, "  provider:\n    name: hetzner\n", "", 1)
 	if noProvider == testSpecYAML {
@@ -140,6 +142,8 @@ func TestExportReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 		{"hcloud false, aws a map", "  hcloud: false\n  aws: {region: x}\n", "aws"},
 		{"aws false", "  aws: false\n", ""},
 		{"aws FALSE", "  aws: FALSE\n", "aws"},
+		{"name false", "  provider:\n    name: false\n", ""},
+		{"name false, hcloud an empty map", "  provider:\n    name: false\n  hcloud: {}\n", "hetzner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearVarEnv(t)

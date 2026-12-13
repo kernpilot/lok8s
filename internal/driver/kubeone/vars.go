@@ -41,9 +41,6 @@ type clusterSpec struct {
 		ControlPlane struct {
 			Replicas any `yaml:"replicas"`
 		} `yaml:"controlPlane"`
-		Provider struct {
-			Name string `yaml:"name"`
-		} `yaml:"provider"`
 		AWS struct {
 			Region string `yaml:"region"`
 		} `yaml:"aws"`
@@ -60,8 +57,10 @@ type clusterSpec struct {
 		Registries yaml.Node `yaml:"registries"`
 	} `yaml:"spec"`
 
-	// awsPresent/hcloudPresent back provider detection: `yq -e '.spec.aws'`
-	// and `yq -e '.spec.hcloud'` in provider::detect (yqsem.ExitStatus).
+	// providerName, awsPresent and hcloudPresent back provider detection:
+	// `.spec.provider.name // ""` (yqsem.Or), `yq -e '.spec.aws'` and
+	// `yq -e '.spec.hcloud'` (yqsem.ExitStatus) in provider::detect.
+	providerName  string
 	awsPresent    bool
 	hcloudPresent bool
 }
@@ -78,10 +77,14 @@ func loadClusterSpec(path string) (*clusterSpec, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
-	// Presence probes for the legacy provider inference, with the rule of
-	// `yq -e`: spec.hcloud: false is no hcloud, spec.hcloud: False is one.
+	// The reads of provider::detect. spec.provider.name has the rule of
+	// `//`: a null and a boolean false are no name (a string field would
+	// take name: false as the text false). The presence probes for the
+	// legacy provider inference have the rule of `yq -e`: spec.hcloud: false
+	// is no hcloud, spec.hcloud: False is one.
 	var root yaml.Node
 	if yaml.Unmarshal(raw, &root) == nil {
+		doc.providerName = yqsem.Or(yqsem.Lookup(&root, "spec", "provider", "name"), "")
 		doc.hcloudPresent = yqsem.ExitStatus(&root, "spec", "hcloud")
 		doc.awsPresent = yqsem.ExitStatus(&root, "spec", "aws")
 	}
@@ -119,8 +122,8 @@ func yqScalar(v any) string {
 // provider::detect fails. Before that check, the bash printed the error and
 // went on with an empty CLOUD_PROVIDER, and its driver::export returned 0.
 func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (string, error) {
-	if spec.Spec.Provider.Name != "" {
-		return spec.Spec.Provider.Name, nil
+	if spec.providerName != "" {
+		return spec.providerName, nil
 	}
 	if spec.hcloudPresent {
 		return "hetzner", nil
