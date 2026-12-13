@@ -220,6 +220,7 @@ func TestSchemaRefusesAHopThatIsNotAMap(t *testing.T) {
 		{"an alias of a list", "cluster", head + "l: &l [a]\nmetadata: {name: s}\nspec: *l\n", "spec in %s is a list, " + all + " Write spec as a YAML map."},
 		{"a null spec", "cluster", head + "metadata: {name: s}\nspec: ~\n", ""},
 		{"spec of a deploy spec", "deploy", head + "metadata: {name: s}\nspec: [a]\n", ""},
+		{"a list document of a deploy spec", "deploy", "- kind: Deploy\n", "the document in %s is a list, not a map, so lo lint does not check kind, apiVersion and metadata.name. Write the document as a YAML map."},
 		{"a list metadata in an earlier entry of a key written twice", "cluster", head + "a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n", "metadata in %s is a list, " + all + " Write metadata as a YAML map."},
 		{"a text spec in an earlier entry of a key written twice", "cluster", head + "a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n", "spec in %s is a scalar, " + all + " Write spec as a YAML map."},
 		{"a map spec in an earlier entry of a key written twice", "cluster", head + "a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n", ""},
@@ -272,6 +273,22 @@ func TestClusterRefRefusesAHopThatIsNotAMap(t *testing.T) {
 				t.Errorf("clusterref = %d, stderr %q; want 1, %q", got, errOut.String(), "[error]   "+text+"\n")
 			}
 		})
+	}
+}
+
+// A deploy spec whose document is a list is one error of clusterref too, so
+// lint prints two lines for it (the other one is of schema). Bats twin: the
+// row "- kind: Deploy" of "lint::schema and lint::clusterref refuse a map on
+// their path that is a list or a scalar".
+func TestClusterRefRefusesAListDocument(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	dir := filepath.Join(base, "clusters", "a.dev")
+	spec := filepath.Join(dir, "deploy.lok8s.yaml")
+	testutil.WriteFile(t, spec, "- kind: Deploy\n")
+	want := "[error]   the document in " + spec + " is a list, not a map, so lo lint does not check spec.clusterRef. Write the document as a YAML map.\n"
+	if got := l.clusterref(dir, spec); got != 1 || errOut.String() != want {
+		t.Errorf("clusterref = %d, stderr %q; want 1, %q", got, errOut.String(), want)
 	}
 }
 

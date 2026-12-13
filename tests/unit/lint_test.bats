@@ -485,8 +485,10 @@ _merge_rows_run() {
     cluster "${head}"'metadata: {name: s}\nspec: 5\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
     cluster "${head}"'l: &l [a]\nmetadata: {name: s}\nspec: *l\n' "[error]   spec in FILE is a list, ${all} Write spec as a YAML map." \
     cluster "${head}"'metadata: {name: s}\nspec: ~\n' '' \
-    deploy "${head}"'metadata: {name: s}\nspec: [a]\n' ''
+    deploy "${head}"'metadata: {name: s}\nspec: [a]\n' '' \
+    deploy '- kind: Deploy\n' "[error]   the document in FILE is a list, not a map, so lo lint does not check kind, apiVersion and metadata.name. Write the document as a YAML map."
   _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
+    deploy '- kind: Deploy\n' "[error]   the document in FILE is a list, ${ref} Write the document as a YAML map." \
     deploy "${dep}"'spec: {clusterRef: x}\n' "[error]   spec.clusterRef in FILE is a scalar, ${ref} Write spec.clusterRef as a YAML map." \
     deploy "${dep}"'spec: {clusterRef: [a]}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
     deploy "${dep}"'x: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n' "[error]   spec in FILE is a list, ${ref} Write spec as a YAML map." \
