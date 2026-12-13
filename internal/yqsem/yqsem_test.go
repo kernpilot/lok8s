@@ -543,6 +543,29 @@ func TestOrReadsABooleanAsYq(t *testing.T) {
 	}
 }
 
+// boolCollections are a map and a list with the tag !!bool. yq's `//`
+// passes each one (yq v4.54.3 prints it, not the default), so IsFalse is
+// false and Present is true. Or gives the default for them, as for each
+// node that is not a scalar (the package comment).
+var boolCollections = []string{"!!bool {a: b}", "!!bool [x]", "!!bool {}", "!!bool []"}
+
+func TestABooleanTagOnACollectionIsNotFalse(t *testing.T) {
+	t.Parallel()
+	for _, v := range boolCollections {
+		var root yaml.Node
+		if err := yaml.Unmarshal([]byte("k: "+v+"\n"), &root); err != nil {
+			t.Fatalf("k: %s: %v", v, err)
+		}
+		n := Lookup(&root, "k")
+		if IsFalse(n) {
+			t.Errorf("IsFalse(k: %s) = true, want false", v)
+		}
+		if !Present(n) {
+			t.Errorf("Present(k: %s) = false, want true", v)
+		}
+	}
+}
+
 // TestOrMatchesYq runs the pinned yq on every boolean case. It needs
 // .bin/yq; it skips without it, and fails without it under CI=true.
 func TestOrMatchesYq(t *testing.T) {
@@ -563,6 +586,17 @@ func TestOrMatchesYq(t *testing.T) {
 		}
 		if got := string(out); got != tc.want+"\n" {
 			t.Errorf("k: %s: yq prints %q, the case says %q", tc.value, got, tc.want)
+		}
+	}
+	for i, v := range boolCollections {
+		path := filepath.Join(dir, fmt.Sprintf("coll%d.yaml", i))
+		writeFile(t, path, "k: "+v+"\n")
+		out, err := exec.CommandContext(t.Context(), yq, "-r", `.k // "DEF"`, path).Output()
+		if err != nil {
+			t.Fatalf("k: %s: yq: %v", v, err)
+		}
+		if string(out) == "DEF\n" {
+			t.Errorf("k: %s: yq prints the default, boolCollections says that it passes", v)
 		}
 	}
 }

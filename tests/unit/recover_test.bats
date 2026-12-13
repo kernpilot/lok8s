@@ -1021,6 +1021,7 @@ _guard_row() {
   _guard_row "null" none:null $'cluster_name: null\n'
   _guard_row "false" none:false $'cluster_name: false\n'
   _guard_row "False" none:False $'cluster_name: False\n'
+  _guard_row "a tagged no" none:no $'cluster_name: !!bool no\n'
 }
 
 @test "recover guard: reads a cluster_name that is a text, as yq prints it" {

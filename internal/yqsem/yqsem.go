@@ -202,14 +202,15 @@ func IsNull(n *yaml.Node) bool {
 	return n == nil || n.Tag == "!!null"
 }
 
-// IsFalse reports a node that yq's `//` takes as false: a !!bool whose
-// text is not y, yes, on or true in any case. So false, False, FALSE and a
-// tagged `!!bool no`, `!!bool fAlSe` or `!!bool 0` are false, and
+// IsFalse reports a node that yq's `//` takes as false: a scalar !!bool
+// whose text is not y, yes, on or true in any case. So false, False, FALSE
+// and a tagged `!!bool no`, `!!bool fAlSe` or `!!bool 0` are false, and
 // `!!bool yes` or `!!bool TRUE` is not. A quoted "false" and an untagged
-// no or fAlSe are strings, and are NOT false (yq v4.54.3).
+// no or fAlSe are strings, and are NOT false. A map or a list with the tag
+// !!bool is NOT false: yq passes it (yq v4.54.3).
 func IsFalse(n *yaml.Node) bool {
 	n = Deref(n)
-	if n == nil || n.Tag != "!!bool" {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!bool" {
 		return false
 	}
 	for _, t := range []string{"y", "yes", "on", "true"} {
