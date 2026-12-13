@@ -375,6 +375,23 @@ kver_pin() {  # <label> <file> <fixed string> [absent]
   elif [[ -n "${4:-}" ]]; then echo "ok: ${1}"
   else fail "${1} — '${3}' not in ${2}"; fi
 }
+# lint_err_is <domain> <stderr>: the stderr of a domain that fails the
+# last check, on each side, up to its line "[error] N validation error(s)",
+# is <stderr> (PROJ stands for the project directory, as in the WORK files).
+# The project-wide checks print after that line. A pin of an absent line
+# passes also when the check that prints it did not run: the whole text
+# shows what each check of the domain printed.
+lint_err_is() {
+  local side got
+  for side in bash go; do
+    got="$(sed -n '1,/^\[error\] [0-9]* validation error(s)$/p' "${WORK}/${side}.err")"
+    if [[ "${got}" == "${2}" ]]; then
+      echo "ok: ${side}: ${1} prints exactly the expected lines"
+    else
+      fail "${side}: ${1} prints other lines: ${got}"
+    fi
+  done
+}
 kver_problem() {  # <domain> <the problem line, without the indent>
   check - lint --domain "${1}"
   for side in bash go; do
@@ -428,8 +445,10 @@ lay_problem ltwo.dev "holds more than one YAML document. Remove lines 7 to 8 (th
 # key and reported the unknown entry, the Go read took the default of lo).
 # mkind.dev: no kind,
 # and spec.kind only in a merge key: both read spec.kind as yq does, and give
-# no warning for it.
-mkdir -p "${CL}/monly.dev" "${CL}/mkind.dev"
+# no warning for it. The error of the missing kind shows that the field
+# checks ran. The domains of these cases have an empty secrets store, so
+# that their stderr holds only the lines of the checks under test.
+mkdir -p "${CL}/monly.dev" "${CL}/mkind.dev/secrets"
 printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: monly\nspec:\n  <<: {bootstrap: [nope-addon]}\n' \
   > "${CL}/monly.dev/cluster.lok8s.yaml"
 printf 'apiVersion: lok8s.dev/v1\nmetadata:\n  name: mkind\nspec:\n  <<: {kind: kind}\n  bootstrap: []\n' \
@@ -443,28 +462,56 @@ check - lint --domain mkind.dev
 for side in bash go; do
   kver_pin "${side}: mkind.dev reads spec.kind from the merge key" "${WORK}/${side}.err" "Missing spec.kind" absent
 done
+lint_err_is mkind.dev "[error]   Missing required field: kind
+[error] 1 validation error(s)"
 # mroot.dev: kind, apiVersion and metadata.name only in a merge key of the
 # root mapping. The kind is one error in both (not a bare driver name), and
-# the field checks find each field, with no yq warning. mref.dev: a deploy
-# spec with spec.clusterRef only in a merge key: both find it, and check its
-# domain.
-mkdir -p "${CL}/mroot.dev" "${CL}/mref.dev"
+# the field checks find each field, with no yq warning. mrootname.dev: the
+# same without metadata.name: the field checks run on this shape, and report
+# only the field that the merge key does not hold. mref.dev: a deploy spec
+# with spec.clusterRef only in a merge key: both find it, and check its
+# domain. mrefnope.dev: the same with a domain that does not exist: the
+# check reads the domain through the merge key.
+mkdir -p "${CL}/mroot.dev/secrets" "${CL}/mrootname.dev/secrets" "${CL}/mref.dev/secrets" "${CL}/mrefnope.dev/secrets"
 printf '<<: {kind: Lo, apiVersion: lok8s.dev/v1, metadata: {name: mroot}}\nspec:\n  bootstrap: []\n' \
   > "${CL}/mroot.dev/cluster.lok8s.yaml"
+printf '<<: {kind: Lo, apiVersion: lok8s.dev/v1}\nspec:\n  bootstrap: []\n' \
+  > "${CL}/mrootname.dev/cluster.lok8s.yaml"
 printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: mref\nspec:\n  <<: {clusterRef: {domain: alpha.dev}}\n' \
   > "${CL}/mref.dev/deploy.lok8s.yaml"
+printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: mrefnope\nspec:\n  <<: {clusterRef: {domain: nope.dev}}\n' \
+  > "${CL}/mrefnope.dev/deploy.lok8s.yaml"
 check - lint --domain mroot.dev
 for side in bash go; do
   kver_pin "${side}: mroot.dev reports the kind" "${WORK}/${side}.err" "is not a bare driver name"
   kver_pin "${side}: mroot.dev finds each field" "${WORK}/${side}.err" "Missing" absent
   kver_pin "${side}: mroot.dev prints no yq warning" "${WORK}/${side}.err" "yaml-fix-merge-anchor-to-spec" absent
 done
+lint_err_is mroot.dev "[error]   the kind of PROJ/clusters/mroot.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the top mapping has a merge key (<<) or a key that is an alias (*name), remove it. Then run lo lint again.
+[error] 1 validation error(s)"
+check - lint --domain mrootname.dev
+lint_err_is mrootname.dev "[error]   the kind of PROJ/clusters/mrootname.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap. Write kind once, not as an alias, and give it a driver name with no tag, for example kind: Lo. If the top mapping has a merge key (<<) or a key that is an alias (*name), remove it. Then run lo lint again.
+[error]   Missing required field: metadata.name
+[error] 2 validation error(s)"
 check - lint --domain mref.dev
 for side in bash go; do
   kver_pin "${side}: mref.dev finds spec.clusterRef" "${WORK}/${side}.err" "Missing" absent
   kver_pin "${side}: mref.dev prints no yq warning" "${WORK}/${side}.err" "yaml-fix-merge-anchor-to-spec" absent
   kver_pin "${side}: mref.dev passes" "${WORK}/${side}.out" "  OK"
 done
+check - lint --domain mrefnope.dev
+lint_err_is mrefnope.dev "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/
+[error] 1 validation error(s)"
+# mcycle.dev: the merge keys of metadata form a cycle. A read of
+# metadata.name would make yq recurse until it runs out of memory. Both
+# check the merge keys on the path of each read first: one error line, and
+# the field checks do not run. No Go stack dump of yq reaches the output.
+mkdir -p "${CL}/mcycle.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata: &m\n  <<: *m\n  name: mcycle\nspec:\n  bootstrap: []\n' \
+  > "${CL}/mcycle.dev/cluster.lok8s.yaml"
+check - lint --domain mcycle.dev
+lint_err_is mcycle.dev "[error]   the merge keys (<<) in PROJ/clusters/mcycle.dev/cluster.lok8s.yaml form a cycle, so lo lint does not check kind, apiVersion, metadata.name and spec.kind. Remove the cycle.
+[error] 1 validation error(s)"
 # kdname.dev: a kind that is not a bare driver name (domain.SpecDriver,
 # domain::spec_driver) is one error with the same line in both, and the
 # rules of the driver do not run: the bad spec.kubernetes.version gives no

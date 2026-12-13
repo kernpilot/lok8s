@@ -74,9 +74,11 @@ func valueOr(n *yaml.Node, def string) string {
 	return yqsem.OrNull(n, def) // null only: an explicit false stays "false"
 }
 
-// mergedOrNil is yqsem.LookupMerged without its error: a read that fails
-// (a merge cycle, a merge key that names no map) is a missing node, as the
-// failed yq read of bash gives "".
+// mergedOrNil is yqsem.LookupMerged without its error. Its only error is
+// a merge cycle (yqsem.ErrMergeCycle): MapGetMerged skips a merge key that
+// names no map, as yq does, so `<<: 5` reads as no merge key. A read that
+// fails is a missing node. The rules run mergeProblem first, so that a
+// read of a rule does not meet a cycle on its path.
 func mergedOrNil(n *yaml.Node, path ...string) *yaml.Node {
 	v, err := yqsem.LookupMerged(n, path...)
 	if err != nil {

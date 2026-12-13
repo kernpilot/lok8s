@@ -38,6 +38,24 @@ setup() {
   # imports (a no-op under the stubbed import above) — source them here too.
   source "${_PROJECT_ROOT}/.lok8s/utils/yqbound.sh"
   source "${_PROJECT_ROOT}/.lok8s/utils/dnssearch.sh"
+  # lint::_merge_guard counts merge reads with the parts of the version
+  # reader (spec::_kver_reads, _SPEC_KVER_*), and lint::_yq takes its
+  # limits: source spec.sh too.
+  source "${_PROJECT_ROOT}/.lok8s/utils/spec.sh"
+  # The yq mocks of these tests are shell functions. lint::_yq starts yq
+  # through yqbound::run, with exec, which finds only a program on PATH. So
+  # while a test has a yq mock, lint::_yq reads through the mock; without
+  # one, the function of libs/lint runs.
+  eval "_lint_yq_real() $(declare -f lint::_yq | tail -n +2)"
+  lint::_yq() {
+    if declare -F yq >/dev/null; then
+      local _ly_var="${1}" _ly_file="${2}"
+      shift 3
+      printf -v "${_ly_var}" '%s' "$(yq --yaml-fix-merge-anchor-to-spec "${@}" "${_ly_file}")"
+      return 0
+    fi
+    _lint_yq_real "${@}"
+  }
 
   # Create a minimal domain structure
   local domain_dir="${BATS_TEST_TMPDIR}/clusters/test-domain"
@@ -256,23 +274,15 @@ YAML
   refute_output --partial "not found"
 }
 
-# A merge key in spec: the read of spec.kind uses the merge rule of the YAML
-# spec (--yaml-fix-merge-anchor-to-spec), so an own spec.kind: null wins over
-# the merge key after it, and the warning comes (the file has no kind, so
-# there is no fallback). Without the flag, yq gave the merged text. yq prints
-# no warning of its own. Go twin: TestSchemaOwnSpecKindNextToAMergeKey
-# (internal/lint).
 # lint::schema reads each field with the merge rule of the YAML spec: a
 # field that only a merge key holds (in spec or in the root mapping) is
-# there, and gives no error or warning. A merge cycle on the path makes the
-# read fail, and gives the warning. Go twin:
+# there, and gives no error or warning. Go twin:
 # TestSchemaReadsFieldsThroughAMergeKey (internal/lint).
 @test "lint::schema reads its fields through a merge key" {
   local domain_dir="${PATH_CLUSTERS}/m.dev" src errs warn
   local -a rows=(
     'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: {kind: kind}\n' 1 ''
     'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec:\n  <<: [{x: 1}, {kind: kind}]\n' 1 ''
-    'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n' 1 warn
     '<<: {kind: Lo, apiVersion: lok8s.dev/v1, metadata: {name: m}}\nspec: {}\n' 0 ''
     '<<: {kind: Lo, apiVersion: x}\napiVersion: lok8s.dev/v1\nmetadata:\n  <<: {name: m}\n' 0 ''
   )
@@ -316,6 +326,172 @@ YAML
   done
 }
 
+# _merge_chain <n>: a spec part with a doubling chain of merge keys. The map
+# a<n> merges a<n-1> twice, so a path read of a key in a map that merges
+# a<n> costs 2^(n+1) map reads. n = 13 is 16384 reads, more than the limit
+# of 10000. Go twin: mergeChain (internal/lint).
+_merge_chain() {
+  local i
+  printf 'a0: &a0 {x: 1}\n'
+  for (( i = 1; i <= ${1}; i++ )); do
+    printf 'a%d: &a%d {<<: [*a%d, *a%d]}\n' "${i}" "${i}" "$(( i - 1 ))" "$(( i - 1 ))"
+  done
+}
+
+# _merge_rows_run <function> <dir> <row>...: runs <function> <dir>
+# <dir>/<file>.lok8s.yaml for each row of three fields: the file name
+# (cluster or deploy), the spec (printf %b), and the whole stderr that the
+# row expects, with FILE for the path of the spec file. An expected stderr
+# is one error line and status 1, an empty one is status 0. The stderr must
+# be equal to it: so no yq error and no Go runtime dump of yq reach it.
+_merge_rows_run() {
+  local fn="${1}" dir="${2}" file src want
+  shift 2
+  mkdir -p "${dir}"
+  while (( $# > 0 )); do
+    file="${1}" src="${2}" want="${3}"
+    shift 3
+    rm -f "${dir}/cluster.lok8s.yaml" "${dir}/deploy.lok8s.yaml"
+    printf '%b' "${src}" > "${dir}/${file}.lok8s.yaml"
+    want="${want//FILE/${dir}/${file}.lok8s.yaml}"
+    run --separate-stderr "${fn}" "${dir}" "${dir}/${file}.lok8s.yaml"
+    [ "${status}" -eq "$([[ -n "${want}" ]] && echo 1 || echo 0)" ] || { echo "${src}: rc ${status}: ${stderr}"; return 1; }
+    [ "${stderr}" = "${want}" ] || { echo "${src}: stderr [${stderr}], want [${want}]"; return 1; }
+    [ -z "${output}" ] || { echo "${src}: stdout [${output}]"; return 1; }
+  done
+}
+
+# The merge keys of a map that a read of lint::schema goes through (the
+# root, metadata, and spec of a cluster spec) are checked first
+# (lint::_merge_guard): a cycle, or more than 10000 map reads, is one error
+# line, and lint::schema checks no field. On a cycle, yq would recurse until
+# it runs out of memory, and print a Go stack dump. A cycle that no read goes
+# through (spec.kubernetes) is not an error of lint::schema. Go twin:
+# TestSchemaRefusesTheMergeKeysOnItsPath (internal/lint).
+@test "lint::schema refuses the merge keys on its path that yq cannot read" {
+  local head='kind: Lo\napiVersion: lok8s.dev/v1\n'
+  local all='kind, apiVersion, metadata.name and spec.kind'
+  local cycle='[error]   the merge keys (<<) in FILE form a cycle, so lo lint does not check '
+  local reads='[error]   the merge keys (<<) in FILE need more than 10000 map reads, so lo lint does not check '
+  _merge_rows_run lint::schema "${PATH_CLUSTERS}/m.dev" \
+    cluster 'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n' "${cycle}${all}. Remove the cycle." \
+    cluster "${head}"'metadata: &m\n  <<: *m\n  name: m\nspec: {}\n' "${cycle}${all}. Remove the cycle." \
+    deploy "${head}"'metadata: &m\n  <<: *m\n  name: m\n' "${cycle}kind, apiVersion and metadata.name. Remove the cycle." \
+    cluster "${head}metadata: {name: m}\n$(_merge_chain 13)\nspec:\n  <<: *a13\n" "${reads}${all}. Merge fewer maps." \
+    cluster "${head}metadata: {name: m}\n$(_merge_chain 12)\nspec:\n  <<: *a12\n" '' \
+    cluster "${head}"'metadata: {name: m}\nspec:\n  kubernetes: &k\n    <<: *k\n' '' \
+    deploy "${head}"'metadata: {name: m}\nspec: &s\n  <<: *s\n' ''
+}
+
+# lint::clusterref checks the merge keys of the maps that its reads go
+# through (the root, spec, spec.clusterRef) first, as lint::schema does. Go
+# twin: TestClusterRefRefusesTheMergeKeysOnItsPath (internal/lint).
+@test "lint::clusterref refuses the merge keys on its path that yq cannot read" {
+  local head='apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n'
+  local cycle='[error]   the merge keys (<<) in FILE form a cycle, so lo lint does not check spec.clusterRef. Remove the cycle.'
+  local reads='[error]   the merge keys (<<) in FILE need more than 10000 map reads, so lo lint does not check spec.clusterRef. Merge fewer maps.'
+  mkdir -p "${PATH_CLUSTERS}/r.dev"
+  printf 'kind: Lo\n' > "${PATH_CLUSTERS}/r.dev/cluster.lok8s.yaml"
+  _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
+    deploy "${head}"'spec: &s\n  <<: *s\n  clusterRef: {domain: r.dev}\n' "${cycle}" \
+    deploy "${head}"'spec:\n  clusterRef: &c\n    <<: *c\n    domain: r.dev\n' "${cycle}" \
+    deploy "${head}$(_merge_chain 13)\nspec:\n  clusterRef:\n    <<: *a13\n    domain: r.dev\n" "${reads}" \
+    deploy "${head}"'x: &x\n  <<: *x\nspec:\n  clusterRef: {domain: r.dev}\n' ''
+}
+
+# lint::clusterref reads the maps on its path only under a map: a spec that
+# is a list gives the one yq error of the read of spec.clusterRef, not a
+# second one of lint::_merge_guard. The file holds a merge key off the path
+# (y), so that lint::_merge_guard reads the path. Go prints the Missing
+# line, but no yq error: the read of a list spec is not the same, a
+# separate issue.
+@test "lint::clusterref reads a list spec once" {
+  local f="${PATH_CLUSTERS}/a.dev/deploy.lok8s.yaml"
+  mkdir -p "${PATH_CLUSTERS}/a.dev"
+  printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\nx: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n' > "${f}"
+  run --separate-stderr lint::clusterref "${PATH_CLUSTERS}/a.dev" "${f}"
+  [ "$(grep -c '^Error: ' <<<"${stderr}")" -eq 1 ] || fail "stderr: ${stderr}"
+  [ "$(grep -c "cannot index array with 'clusterRef'" <<<"${stderr}")" -eq 1 ] || fail "stderr: ${stderr}"
+  [[ "${stderr}" == *"[error]   Missing required field: spec.clusterRef" ]] || fail "stderr: ${stderr}"
+}
+
+# lint::_yq reads through yqbound::run with the limits of the version reader
+# (10 s, 256 MiB). A read that hits a limit (status 2 or 3) or that fails in
+# another way (status 4 and up, for example no yq) is one error line, and
+# the rule checks no field. A yq error (status 1) is an empty value. The
+# value has no trailing newline, as a read with $( ) gives.
+@test "lint::_yq refuses a read that yqbound::run stops" {
+  local f="${PATH_CLUSTERS}/q.dev/cluster.lok8s.yaml" v
+  mkdir -p "${PATH_CLUSTERS}/q.dev"
+  printf 'kind: Lo\n' > "${f}"
+  v=x
+  lint::_yq v "${f}" kind -r '.kind'
+  [ "${v}" = Lo ] || fail "real yq: value [${v}]"
+  yqbound::run() { printf 'Lo\n\n'; return "${YQB_RC}"; }
+  local limit="[error]   failed to read ${f} in 10 s with 256 MiB, so lo lint does not check kind. Simplify the spec file."
+  local other="[error]   failed to read ${f}, so lo lint does not check kind. Make sure that yq runs, then run lo lint again."
+  local rc want
+  for rc in 2 3 4 127; do
+    want="${limit}"
+    (( rc < 4 )) || want="${other}"
+    YQB_RC="${rc}" run --separate-stderr lint::_yq v "${f}" kind -r '.kind'
+    [ "${status}" -eq 1 ] || fail "rc ${rc}: status ${status}"
+    [ "${stderr}" = "${want}" ] || fail "rc ${rc}: stderr [${stderr}]"
+    [ -z "${output}" ] || fail "rc ${rc}: stdout [${output}]"
+  done
+  v=x
+  YQB_RC=1 lint::_yq v "${f}" kind -r '.kind' 2>"${BATS_TEST_TMPDIR}/err"
+  [ -z "${v}" ] || fail "rc 1: value [${v}]"
+  [ ! -s "${BATS_TEST_TMPDIR}/err" ] || fail "rc 1: stderr $(cat "${BATS_TEST_TMPDIR}/err")"
+  YQB_RC=0 lint::_yq v "${f}" kind -r '.kind' 2>"${BATS_TEST_TMPDIR}/err"
+  [ "${v}" = Lo ] || fail "rc 0: value [${v}]"
+  [ ! -s "${BATS_TEST_TMPDIR}/err" ] || fail "rc 0: stderr $(cat "${BATS_TEST_TMPDIR}/err")"
+}
+
+# A read of lint::schema or lint::clusterref that yqbound::run stops is one
+# error line, and the rule checks no field after it. The status counts the
+# errors before that read too. The stand-in of yqbound::run gives "x" for
+# each read, nothing for the read that matches YQB_EMPTY (a missing field),
+# and status 3 (the memory cap) for the read that matches YQB_STOP ("_"
+# stands for a space). The reads of lint::_merge_guard give nothing (no
+# merge key).
+@test "lint::schema and lint::clusterref stop at a read that yqbound::run stops" {
+  yqbound::run() {
+    [[ -z "${YQB_STOP}" || "${*}" != *"${YQB_STOP}"* ]] || return 3
+    [[ "${*}" == *' // ""' ]] || return 0
+    [[ -n "${YQB_EMPTY}" && "${*}" == *"${YQB_EMPTY}"* ]] || echo x
+  }
+  local c="${PATH_CLUSTERS}/s.dev" d="${PATH_CLUSTERS}/t.dev"
+  mkdir -p "${c}" "${d}" "${PATH_CLUSTERS}/x"
+  printf 'kind: Lo\n' > "${c}/cluster.lok8s.yaml"
+  printf 'kind: Deploy\n' > "${d}/deploy.lok8s.yaml"
+  printf 'kind: Lo\n' > "${PATH_CLUSTERS}/x/cluster.lok8s.yaml"
+  local limit="[error]   failed to read FILE in 10 s with 256 MiB, so lo lint does not check"
+  local all="kind, apiVersion, metadata.name and spec.kind. Simplify the spec file."
+  local ref="spec.clusterRef. Simplify the spec file."
+  local fn dir file empty stop st want
+  while read -r fn dir file empty stop st want; do
+    want="${want//FILE/${dir}/${file}}"
+    [[ "${empty}" != - ]] || empty=""
+    YQB_EMPTY="${empty//_/ }" YQB_STOP="${stop//_/ }" run --separate-stderr "${fn}" "${dir}" "${dir}/${file}"
+    [ "${status}" -eq "${st}" ] || fail "${fn} ${stop}: status ${status}, stderr [${stderr}]"
+    [ "${stderr}" = "$(printf '%b' "${want}")" ] || fail "${fn} ${stop}: stderr [${stderr}]"
+  done <<EOF
+lint::schema ${c} cluster.lok8s.yaml - -r_.kind_// 1 ${limit} ${all}
+lint::schema ${c} cluster.lok8s.yaml -r_.kind_// -r_.apiVersion 2 [error]   Missing required field: kind\n${limit} ${all}
+lint::schema ${c} cluster.lok8s.yaml - -r_.metadata.name 1 ${limit} ${all}
+lint::schema ${c} cluster.lok8s.yaml -r_.metadata.name -r_.spec.kind 2 [error]   Missing required field: metadata.name\n${limit} ${all}
+lint::clusterref ${d} deploy.lok8s.yaml - -r_.spec.clusterRef_// 1 ${limit} ${ref}
+lint::clusterref ${d} deploy.lok8s.yaml - -r_.spec.clusterRef.domain 1 ${limit} ${ref}
+EOF
+}
+
+# A merge key in spec: the read of spec.kind uses the merge rule of the YAML
+# spec (--yaml-fix-merge-anchor-to-spec), so an own spec.kind: null wins over
+# the merge key after it, and the warning comes (the file has no kind, so
+# there is no fallback). Without the flag, yq gave the merged text. yq prints
+# no warning of its own. Go twin: TestSchemaOwnSpecKindNextToAMergeKey
+# (internal/lint).
 @test "lint::schema reads an own spec.kind next to a merge key, and yq prints no warning" {
   local domain_dir="${PATH_CLUSTERS}/mergekind"
   mkdir -p "${domain_dir}"
