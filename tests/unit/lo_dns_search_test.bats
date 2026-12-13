@@ -15,6 +15,7 @@
 
 setup() {
   load "../test_helper"
+  bats_require_minimum_version 1.5.0
   setup_tmpdir
   stub_tools docker kind kubectl helm ssh scp rsync curl
   import() { :; }
