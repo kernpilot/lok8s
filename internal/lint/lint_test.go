@@ -165,12 +165,9 @@ func TestSchemaRefusesTheMergeKeysOnItsPath(t *testing.T) {
 }
 
 // clusterref checks the merge keys of the maps that its reads go through
-// (the root, spec, spec.clusterRef) first, as schema does. A spec that is a
-// list has no map on that path: the check gives no line, also with a merge
-// key off the path, and the read of spec.clusterRef finds no value. Bats
-// twins: "lint::clusterref refuses the merge keys on its path that yq
-// cannot read" and "lint::clusterref reads a list spec once" (bash also
-// prints the yq error of that read).
+// (the root, spec, spec.clusterRef) first, as schema does. Bats twin:
+// "lint::clusterref refuses the merge keys on its path that yq cannot
+// read".
 func TestClusterRefRefusesTheMergeKeysOnItsPath(t *testing.T) {
 	t.Parallel()
 	cycle := "the merge keys (<<) in %s form a cycle, so lo lint does not check spec.clusterRef. Remove the cycle."
@@ -180,7 +177,6 @@ func TestClusterRefRefusesTheMergeKeysOnItsPath(t *testing.T) {
 		{"clusterRef", "spec:\n  clusterRef: &c\n    <<: *c\n    domain: r.dev\n", cycle},
 		{"a chain in clusterRef", mergeChain(13) + "spec:\n  clusterRef:\n    <<: *a13\n    domain: r.dev\n", reads},
 		{"a cycle off the path", "x: &x\n  <<: *x\nspec:\n  clusterRef: {domain: r.dev}\n", ""},
-		{"a list spec", "x: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n", "Missing required field: spec.clusterRef"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -198,6 +194,77 @@ func TestClusterRefRefusesTheMergeKeysOnItsPath(t *testing.T) {
 			}
 			if got := l.clusterref(dir, spec); got != wantErrs || errOut.String() != wantOut {
 				t.Errorf("clusterref = %d, stderr %q; want %d, %q", got, errOut.String(), wantErrs, wantOut)
+			}
+		})
+	}
+}
+
+// A map on the path of schema (the document, metadata, and spec of a
+// cluster spec) that is a list or a scalar, not null, is one error line
+// (mergeProblem), and schema checks no field: yq cannot index a list, and
+// a scalar holds no field. An alias counts as the node that it names. A
+// null map is a missing one, and schema does not read spec of a deploy
+// spec. Bats twin: "lint::schema and lint::clusterref refuse a map on
+// their path that is a list or a scalar".
+func TestSchemaRefusesAHopThatIsNotAMap(t *testing.T) {
+	t.Parallel()
+	const head = "kind: Lo\napiVersion: lok8s.dev/v1\n"
+	const all = "not a map, so lo lint does not check kind, apiVersion, metadata.name and spec.kind."
+	for _, tc := range []struct{ name, file, src, want string }{
+		{"a list document", "cluster", "- kind: Lo\n", "the document in %s is a list, " + all + " Write the document as a YAML map."},
+		{"a scalar document", "cluster", "x\n", "the document in %s is a scalar, " + all + " Write the document as a YAML map."},
+		{"a list metadata", "cluster", head + "metadata: [a]\nspec: {}\n", "metadata in %s is a list, " + all + " Write metadata as a YAML map."},
+		{"a list spec", "cluster", head + "metadata: {name: s}\nspec: [a]\n", "spec in %s is a list, " + all + " Write spec as a YAML map."},
+		{"a text spec", "cluster", head + "metadata: {name: s}\nspec: x\n", "spec in %s is a scalar, " + all + " Write spec as a YAML map."},
+		{"a number spec", "cluster", head + "metadata: {name: s}\nspec: 5\n", "spec in %s is a scalar, " + all + " Write spec as a YAML map."},
+		{"an alias of a list", "cluster", head + "l: &l [a]\nmetadata: {name: s}\nspec: *l\n", "spec in %s is a list, " + all + " Write spec as a YAML map."},
+		{"a null spec", "cluster", head + "metadata: {name: s}\nspec: ~\n", ""},
+		{"spec of a deploy spec", "deploy", head + "metadata: {name: s}\nspec: [a]\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			dir := filepath.Join(base, "clusters", "s.dev")
+			spec := filepath.Join(dir, tc.file+".lok8s.yaml")
+			testutil.WriteFile(t, spec, tc.src)
+			wantErrs, wantOut := 0, ""
+			if tc.want != "" {
+				wantErrs, wantOut = 1, "[error]   "+fmt.Sprintf(tc.want, spec)+"\n"
+			}
+			if got := l.schema(dir, spec); got != wantErrs || errOut.String() != wantOut {
+				t.Errorf("schema = %d, stderr %q; want %d, %q", got, errOut.String(), wantErrs, wantOut)
+			}
+		})
+	}
+}
+
+// A map on the path of clusterref (the document, spec, spec.clusterRef)
+// that is a list or a scalar, not null, is one error line, as in schema,
+// also with a merge key off the path. A null clusterRef is a missing one.
+// Bats twin: "lint::schema and lint::clusterref refuse a map on their path
+// that is a list or a scalar".
+func TestClusterRefRefusesAHopThatIsNotAMap(t *testing.T) {
+	t.Parallel()
+	const ref = "not a map, so lo lint does not check spec.clusterRef."
+	for _, tc := range []struct{ name, src, want string }{
+		{"a text clusterRef", "spec: {clusterRef: x}\n", "spec.clusterRef in %s is a scalar, " + ref + " Write spec.clusterRef as a YAML map."},
+		{"a list clusterRef", "spec: {clusterRef: [a]}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
+		{"a list spec", "x: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n", "spec in %s is a list, " + ref + " Write spec as a YAML map."},
+		{"a text spec", "spec: x\n", "spec in %s is a scalar, " + ref + " Write spec as a YAML map."},
+		{"a null clusterRef", "spec: {clusterRef: ~}\n", "Missing required field: spec.clusterRef"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			dir := filepath.Join(base, "clusters", "a.dev")
+			spec := filepath.Join(dir, "deploy.lok8s.yaml")
+			testutil.WriteFile(t, spec, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n"+tc.src)
+			text := tc.want
+			if strings.Contains(text, "%s") {
+				text = fmt.Sprintf(text, spec)
+			}
+			if got := l.clusterref(dir, spec); got != 1 || errOut.String() != "[error]   "+text+"\n" {
+				t.Errorf("clusterref = %d, stderr %q; want 1, %q", got, errOut.String(), "[error]   "+text+"\n")
 			}
 		})
 	}
@@ -464,15 +531,16 @@ func TestSchemaReadsABooleanFalseAsAMissingField(t *testing.T) {
 	}
 }
 
-// clusterref reads spec.clusterRef and its domain with `//` in the bash
-// twin: spec.clusterRef: false is a missing field, and a domain that is a
-// boolean false is no domain, so lint does not look for it. A quoted
-// "false" is a domain. Bats twin: "lint::schema and lint::clusterref read a
-// boolean false as a missing field" (tests/unit/lint_test.bats).
+// clusterref reads the domain of spec.clusterRef with `//` in the bash
+// twin: a domain that is a boolean false is no domain, so lint does not
+// look for it. A quoted "false" is a domain. spec.clusterRef: false is a
+// scalar on the path of clusterref, so it is the error of mergeProblem, as
+// for each scalar there. Bats twin: "lint::schema and lint::clusterref
+// read a boolean false as a missing field" (tests/unit/lint_test.bats).
 func TestClusterRefReadsABooleanFalseAsYqDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ spec, want string }{
-		{"spec:\n  clusterRef: false\n", "[error]   Missing required field: spec.clusterRef\n"},
+		{"spec:\n  clusterRef: false\n", "[error]   spec.clusterRef in %s is a scalar, not a map, so lo lint does not check spec.clusterRef. Write spec.clusterRef as a YAML map.\n"},
 		{"spec:\n  clusterRef: {domain: False}\n", ""},
 		{"spec:\n  clusterRef: {domain: \"false\"}\n", "[error]   clusterRef.domain 'false' not found in .lok8s/\n"},
 	} {
@@ -480,12 +548,16 @@ func TestClusterRefReadsABooleanFalseAsYqDoes(t *testing.T) {
 		dir := filepath.Join(base, "clusters", "a.dev")
 		spec := filepath.Join(dir, "deploy.lok8s.yaml")
 		testutil.WriteFile(t, spec, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n"+tc.spec)
+		want := tc.want
+		if strings.Contains(want, "%s") {
+			want = fmt.Sprintf(want, spec)
+		}
 		wantErrs := 0
-		if tc.want != "" {
+		if want != "" {
 			wantErrs = 1
 		}
-		if got := l.clusterref(dir, spec); got != wantErrs || errOut.String() != tc.want {
-			t.Errorf("%q: clusterref = %d, stderr %q; want %d, %q", tc.spec, got, errOut.String(), wantErrs, tc.want)
+		if got := l.clusterref(dir, spec); got != wantErrs || errOut.String() != want {
+			t.Errorf("%q: clusterref = %d, stderr %q; want %d, %q", tc.spec, got, errOut.String(), wantErrs, want)
 		}
 	}
 }

@@ -131,6 +131,39 @@ func TestResolveEntriesRefusesAMergeKeyOnThePath(t *testing.T) {
 	}
 }
 
+// TestResolveEntriesRefusesADocumentOrASpecThatIsNotAMapping: a document
+// or a spec that is a list or a scalar is the error of the form check of
+// the apply paths, never the default of the driver: such a node holds no
+// spec.bootstrap, and yq cannot index a list in bash. A null spec reads as
+// no spec.bootstrap (the default). Bash twin: "_resolve_entries: a
+// document or a spec that is not a mapping is the error of the form
+// check".
+func TestResolveEntriesRefusesADocumentOrASpecThatIsNotAMapping(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ src, problem string }{
+		{"- kind: Lo\n", yqsem.FormRoot},
+		{"x\n", yqsem.FormRoot},
+		{"kind: Lo\nspec: [a]\n", yqsem.FormSpec},
+		{"kind: Lo\nspec: x\n", yqsem.FormSpec},
+		{"kind: Lo\nspec: 5\n", yqsem.FormSpec},
+	} {
+		f := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+		testutil.WriteFile(t, f, tc.src)
+		got, err := ResolveEntries(f, "lo")
+		var ee *EntriesError
+		if !errors.As(err, &ee) || ee.Problem != tc.problem || ee.Spec != f || got != nil {
+			t.Errorf("%q: entries %v, error %v; want the error of %q", tc.src, got, err, tc.problem)
+			continue
+		}
+		if want := "bootstrap: " + f + " holds " + tc.problem + ", which lo does not stack"; err.Error() != want {
+			t.Errorf("%q: error %q, want %q", tc.src, err, want)
+		}
+	}
+	if got := resolveFromSpec(t, "kind: Lo\nspec: ~\n", "lo"); len(got) != 1 || got[0] != "cilium" {
+		t.Errorf("a null spec: got %v, want [cilium]", got)
+	}
+}
+
 func TestResolveEntriesAbsentDefaultsToCiliumForLo(t *testing.T) {
 	t.Parallel()
 	got := resolveFromSpec(t, "kind: Lo\nspec:\n  network: {cidr: 10.0.0.0/16}\n", "lo")

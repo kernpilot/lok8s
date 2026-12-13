@@ -559,7 +559,10 @@ on the root mapping, on the value of `spec`, and on a key of either
 (`spec: *x`, `&k spec:`, a merge key in `spec`). On the path, lo names a
 merge key before an anchor or an alias. One elsewhere, for example under
 `spec.kubeone` or in another field of the root mapping, changes no entry,
-and lo accepts it. Each other form counts under `spec.bootstrap` only.
+and lo accepts it. A document that is not a mapping, and a value of `spec`
+that is a list or a scalar (not null), count too: such a node holds no
+`spec.bootstrap`, and the readers would read no entries from it in
+different ways. Each other form counts under `spec.bootstrap` only.
 
 lo shows the first form that it finds, in the order of this table. Two
 forms of `YAML that lo cannot read` come earlier: a NUL byte comes before
@@ -578,7 +581,8 @@ a byte order mark, and the character NEL, LS or PS before a directive.
 | `a mapping key that is not plain or quoted` | a key in a literal block or in a folded block | lo accepts plain, single-quoted and double-quoted keys only. Such a key needs the explicit key `?`, which is YAML that lo cannot read, so lo names that form first. |
 | `a plain mapping key that YAML can read as a number, a bool, a null or a date` | `1:`, `01:`, `0x1:`, `0o1:`, `1_000:`, `.5:`, `1e3:`, `.inf:`, `.nan:`, `yes:`, `no:`, `on:`, `off:`, `y:`, `n:`, `true:`, `~:`, `null:`, an empty key, `2001-12-14:` | YAML 1.1 (Helm) and YAML 1.2 (lo) read such a key as another type than a string, and not always as the same type. Quote the key: `"on":`, `"1":`. |
 | `a plain .nan or .inf value` | `a: .nan`, `a: .inf`, `a: -.Inf`, `a: +.INF`, `a: .Nan` (each case form) | Helm gives the values to the chart as JSON, which has no such number. Quote the value if it is a string. |
-| `a document that is not a mapping` | `- a`, `text` | A values file is a mapping. |
+| `a document that is not a mapping` | `- a`, `text` | A values file is a mapping, and so is a spec file. |
+| `a spec that is not a mapping` | `spec: [a]`, `spec: x`, `spec: 5` | In a spec file only: `spec.bootstrap` is a key of the mapping `spec`. |
 
 These forms are `YAML that lo cannot read` too:
 

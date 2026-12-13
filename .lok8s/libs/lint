@@ -457,27 +457,40 @@ lint::_yq() {
 # _SPEC_KVER_MAX_READS map reads, is one error line that names the
 # <fields> that the rule does not check, and returns 1. On a cycle, yq
 # recurses until the memory limit stops it. A doubling chain costs yq
-# minutes. A hop whose parent is not a map is skipped: the rule reads
-# nothing there, and yq cannot index a list. Go twin: mergeProblem
-# (internal/lint).
+# minutes. A hop that is a list or a scalar (not null, an alias as the
+# node that it names) is one error line too, before its merge keys: the
+# rule cannot read a field there, and yq cannot index a list. A hop whose
+# parent is null or missing is skipped: the rule reads nothing there. Go
+# twin: mergeProblem (internal/lint).
 lint::_merge_guard() {
-  local spec_file="${1}" fields="${2}" graph node hop parent kind id from to
+  local spec_file="${1}" fields="${2}" graph node hop parent kind tag id from to name shape
   shift 2
   local -A _kver_edges=() _kver_state=() _kver_count=() maps=()
   local _kver_n=0
   lint::_yq graph "${spec_file}" "${fields}" -r "${_SPEC_KVER_EDGES}" || return 1
-  # No merge key names a map: no map on a hop has a merge read to count.
-  [[ -n "${graph}" ]] || return 0
   while read -r from to; do
     [[ -z "${from}" ]] || _kver_edges[${from}]+="${to} "
   done <<<"${graph}"
   for hop in "${@}"; do
     parent="${hop%.*}"
     [[ "${hop}" == . || -n "${maps[${parent:-.}]-}" ]] || continue
-    lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_KVER_NODE} | kind + \" \" + ${_SPEC_KVER_ID}" || return 1
-    read -r kind id <<<"${node}"
-    [[ "${kind}" == map ]] || continue
+    lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_KVER_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}" || return 1
+    read -r kind tag id <<<"${node}"
+    case "${kind}" in
+      map) ;;
+      seq) shape="a list" ;;
+      scalar) [[ "${tag}" != '!!null' ]] || continue; shape="a scalar" ;;
+      *) continue ;;
+    esac
+    if [[ "${kind}" != map ]]; then
+      name="${hop#.}"
+      [[ -n "${name}" ]] || name="the document"
+      error "  ${name} in ${spec_file} is ${shape}, not a map, so lo lint does not check ${fields}. Write ${name} as a YAML map."
+      return 1
+    fi
     maps[${hop}]=1
+    # No merge key names a map: no map on a hop has a merge read to count.
+    [[ -n "${graph}" ]] || continue
     if ! spec::_kver_reads "${id}"; then
       error "  the merge keys (<<) in ${spec_file} form a cycle, so lo lint does not check ${fields}. Remove the cycle."
       return 1
@@ -495,9 +508,10 @@ lint::_merge_guard() {
 # a field that only a merge key holds is there, an own key wins over a merge
 # key, and yq v4.54 prints no warning for a merge key. The Go twin reads
 # with yqsem.LookupMerged.
-# The reads are bounded (lint::_yq), and the merge keys of the maps that
-# they go through are checked first (lint::_merge_guard): a cycle, or too
-# many map reads, is one error, and no field is checked.
+# The reads are bounded (lint::_yq), and the maps that they go through are
+# checked first (lint::_merge_guard): one of them that is a list or a
+# scalar, a merge cycle, or too many map reads, is one error, and no field
+# is checked.
 # With kind-unread, the field kind is not checked: lint::all read the kind,
 # the read failed, and lint::all reports that once. The field can be there.
 # Usage: lint::schema <domain_dir> <spec_file> [kind-unread]

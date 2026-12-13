@@ -206,6 +206,7 @@ func (l *Linter) kindMalformed(domainDir, specFile string) int {
 const (
 	mergeCycleText = "the merge keys (<<) in %s form a cycle, so lo lint does not check %s. Remove the cycle."
 	mergeReadsText = "the merge keys (<<) in %s need more than %d map reads, so lo lint does not check %s. Merge fewer maps."
+	mergeShapeText = "%s in %s is %s, not a map, so lo lint does not check %s. Write %s as a YAML map."
 )
 
 // mergeProblem is the check before the merged reads of a rule (schema,
@@ -215,19 +216,46 @@ const (
 // paths. For each hop that is a mapping, mergeProblem counts the mapping
 // reads that its merge keys cost (yqsem.MergeReads). A merge cycle, or
 // more than lodriver.MaxMergeReads mapping reads, is the problem line,
-// which names the fields that the rule does not check. A hop that is not
-// a mapping costs no read (yqsem.MergeReads), and a hop under it reads nil
-// (mergedOrNil). Bash twin: lint::_merge_guard. Returns "" when the reads
-// can go on.
+// which names the fields that the rule does not check. A hop that is a
+// list or a scalar (not null, an alias as the node that it names) is the
+// problem line too, before its merge keys: the rule cannot read a field
+// there, and yq cannot index a list. A null or missing hop costs no read
+// (yqsem.MergeReads), and a hop under it reads nil (mergedOrNil). Bash
+// twin: lint::_merge_guard. Returns "" when the reads can go on.
 func mergeProblem(root *yaml.Node, specFile, fields string, hops ...[]string) string {
 	for _, hop := range hops {
-		reads, err := yqsem.MergeReads(mergedOrNil(root, hop...), lodriver.MaxMergeReads)
+		n := mergedOrNil(root, hop...)
+		if shape := hopShape(n); shape != "" {
+			name := strings.Join(hop, ".")
+			if name == "" {
+				name = "the document"
+			}
+			return fmt.Sprintf(mergeShapeText, name, specFile, shape, fields, name)
+		}
+		reads, err := yqsem.MergeReads(n, lodriver.MaxMergeReads)
 		if err != nil {
 			return fmt.Sprintf(mergeCycleText, specFile, fields)
 		}
 		if reads > lodriver.MaxMergeReads {
 			return fmt.Sprintf(mergeReadsText, specFile, lodriver.MaxMergeReads, fields)
 		}
+	}
+	return ""
+}
+
+// hopShape is "a list" or "a scalar" for a node of mergeProblem that is a
+// list or a scalar that is not null, an alias as the node that it names,
+// or "" (a mapping, a null, a missing node). Bash: the case of
+// lint::_merge_guard.
+func hopShape(n *yaml.Node) string {
+	n = yqsem.Deref(n)
+	switch {
+	case n == nil:
+		return ""
+	case n.Kind == yaml.SequenceNode:
+		return "a list"
+	case n.Kind == yaml.ScalarNode && n.ShortTag() != "!!null":
+		return "a scalar"
 	}
 	return ""
 }

@@ -1166,7 +1166,10 @@ addons::_own_value_files() {
 #     .nan or .inf value"): Helm converts the values to JSON, which has no
 #     such number;
 #   - a document that is not a mapping and not null ("a document that is
-#     not a mapping").
+#     not a mapping");
+#   - with root, a value on the path to root that is not a mapping and not
+#     null, such as a spec that is a list or a scalar for .spec.bootstrap
+#     ("a spec that is not a mapping": the names of the keys on the path).
 # The walk is yq's `...` (each document): it looks at each key and each
 # value, also inside a key, and it does not follow an alias. Of the entries
 # of a mapping whose keys have the same text, it walks the last one only: a
@@ -1185,11 +1188,17 @@ addons::_own_value_files() {
 # yq follows it to root, and the Go twin (yqsem.BootstrapProblem) does not.
 # A mapping on the path with an anchor (or an alias of it) is "a YAML anchor
 # or alias", and its merge keys do not count. Each other form counts under
-# root only, and the type of a document does not count. The check reads the
-# file once (it can be a pipe) and writes no file.
+# root only. With root, a document and each value on the path must be a
+# mapping or null too: such a node holds no root, and the two
+# implementations would read the entries in other ways (yq cannot index a
+# list, and the Go twin reads no entries there). The walk to root stops at
+# a list and at an alias, so a list on the path is this form, and an alias
+# of a list is "a YAML anchor or alias", never a file that yq cannot read.
+# The check reads the file once (it can be a pipe) and writes no file.
 addons::_form_problem() {
   local _q _out _l _src='' _p _pl _pc _bad=''
-  local _path_maps _path_rest _path_at _anchored='. | ...' _path_merge='[select(false)] | length'
+  local _path_maps _path_rest _path_at _path_inner _path_names _path_dot _root
+  local _anchored='. | ...' _path_merge='[select(false)] | length' _path_shape='[select(false)] | length'
   local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB='' _ADDONS_EL=0 _ADDONS_EO=0
   local -a _n=() _pos=() _lines=()
   if [[ -d "${1}" || ! -r "${1}" ]]; then
@@ -1225,19 +1234,31 @@ addons::_form_problem() {
   fi
   # With root, the mappings on the path to root: the document, then the
   # value of each key of root but the last one (., .spec for
-  # .spec.bootstrap). ANCHORED is where an anchor or alias counts: the path,
-  # the keys of the path and root, or the whole file. PATH_MERGE counts the
-  # merge keys of the path, in a mapping on it with no anchor. Without root,
-  # it counts no node: a literal 0 gives one result for each document.
+  # .spec.bootstrap). Each step stops at a list, which yq cannot index, and
+  # at an alias, through which yq can reach a list (an alias on the path is
+  # "a YAML anchor or alias" first). _root is root, with these steps
+  # (. | select(STEP) | .spec | select(STEP) | .bootstrap for
+  # .spec.bootstrap, with STEP kind != "seq" and kind != "alias"). ANCHORED
+  # is where an anchor or alias counts: the path, the keys of the path and
+  # root, or the whole file. PATH_MERGE counts the merge keys of the path,
+  # in a mapping on it with no anchor. PATH_SHAPE counts the values on the path after the document that
+  # are not a mapping and not null, and _path_names names them ("spec").
+  # Without root, the two count no node: a literal 0 gives one result for
+  # each document.
   if [[ -n "${2:-}" ]]; then
-    _path_maps='.' _path_at='' _path_rest="${2#.}"
+    _path_maps='.' _path_at='.' _path_inner='' _path_names='' _path_dot='' _path_rest="${2#.}"
     while [[ "${_path_rest}" == *.* ]]; do
-      _path_at+=".${_path_rest%%.*}"
-      _path_maps+=", ${_path_at}"
+      _path_at+=" | select(kind != \"seq\" and kind != \"alias\") | .${_path_rest%%.*}"
+      _path_maps+=", (${_path_at})"
+      _path_inner+="${_path_inner:+, }(${_path_at})"
+      _path_dot+="${_path_dot:+.}${_path_rest%%.*}"
+      _path_names+="${_path_names:+ or }${_path_dot}"
       _path_rest="${_path_rest#*.}"
     done
-    _anchored="(${_path_maps}), ((${_path_maps}) | select(kind == \"map\") | keys[]), (${2} | ...)"
+    _root="${_path_at} | select(kind != \"seq\" and kind != \"alias\") | .${_path_rest}"
+    _anchored="(${_path_maps}), ((${_path_maps}) | select(kind == \"map\") | keys[]), (${_root} | ...)"
     _path_merge="[(${_path_maps}) | select(kind == \"map\" and anchor == \"\") | keys[] | select(kind == \"scalar\" and (. | tostring) == \"<<\")] | length"
+    [[ -z "${_path_inner}" ]] || _path_shape="[(${_path_inner}) | select(kind != \"map\" and tag != \"!!null\")] | length"
   fi
   # In yq, a pipe binds more tightly than "and" and "or": `key | a and b`
   # tests b on the node before the pipe. So each test after a pipe in a
@@ -1264,6 +1285,7 @@ addons::_form_problem() {
     ([ALL | ... | ((select(anchor != "") | anchor), (select(kind == "alias") | alias)) | select(test("^[0-9A-Za-z_-]+$") | not)] | length),
     ([ROOT | ... | select(kind == "scalar" and style == "" and (. | tostring | test("^[-+]?[.](?i:inf|nan)$")))] | length),
     (PATH_MERGE),
+    (PATH_SHAPE),
     (ALL | ... | (., (select(kind == "map") | keys[])) | select(kind == "scalar" and (style == "double" or style == "single" or style == "<unknown>"))
       | "d " + (line | tostring) + " " + (column | tostring)),
     (ALL | ... | select(kind == "map") | keys[] | "k " + (line | tostring) + " " + (column | tostring)),
@@ -1274,12 +1296,13 @@ addons::_form_problem() {
       | "b " + (line | tostring) + " " + (column | tostring))'
   _q="${_q//ANCHORED/"${_anchored}"}"
   _q="${_q//PATH_MERGE/"${_path_merge}"}"
-  _q="${_q//ROOT/"${2:-.}"}"
+  _q="${_q//PATH_SHAPE/"${_path_shape}"}"
+  _q="${_q//ROOT/"${_root:-.}"}"
   _q="${_q//ALL/.}"
   _q+=", ${_ADDONS_END_EXPR}"
   # One run of yq over the bytes that the check read: the file can be a
   # pipe (the inline values), which a second read cannot read again. On a
-  # success, the output is the fourteen counts, then a line for each
+  # success, the output is the fifteen counts, then a line for each
   # position that the checks below read in the source, then the end line
   # (addons::_read_end). A read that fails or ends early is YAML that lo
   # cannot read.
@@ -1296,12 +1319,9 @@ addons::_form_problem() {
       _pos+=("${_l}")
     fi
   done < <(printf '%s\n' "${_out}")
-  if (( ${#_n[@]} != 14 )); then
+  if (( ${#_n[@]} != 15 )); then
     printf '%s\n' "YAML that lo cannot read"
     return 0
-  fi
-  if [[ -n "${2:-}" ]]; then
-    _n[8]=0
   fi
   if (( _n[7] + _n[9] + _n[10] + _n[11] == 0 && ${#_pos[@]} > 0 )); then
     # The lines as yq counts them: a line ends at LF, CR, CR LF, NEL, LS
@@ -1347,6 +1367,8 @@ addons::_form_problem() {
     printf '%s\n' "a plain .nan or .inf value"
   elif (( _n[8] != 0 )); then
     printf '%s\n' "a document that is not a mapping"
+  elif (( _n[14] != 0 )); then
+    printf '%s\n' "a ${_path_names} that is not a mapping"
   else
     return 1
   fi

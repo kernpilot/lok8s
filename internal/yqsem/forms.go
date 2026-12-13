@@ -38,6 +38,7 @@ const (
 	FormPlainKey   = "a plain mapping key that YAML can read as a number, a bool, a null or a date"
 	FormNonFinite  = "a plain .nan or .inf value"
 	FormRoot       = "a document that is not a mapping"
+	FormSpec       = "a spec that is not a mapping"
 )
 
 // DoubleQuotedEscapes holds the characters that may follow a backslash in
@@ -185,8 +186,14 @@ type Forms struct {
 	// (NonFinitePattern).
 	NonFinite bool
 	// Root is a document that is not a mapping and not null (a list or a
-	// scalar): lo's merge cannot take it. Check sets it, FormsOf does not.
+	// scalar): lo's merge cannot take it, and it holds no spec.bootstrap.
+	// Check and BootstrapProblem set it, FormsOf does not.
 	Root bool
+	// Spec is a value of the key spec of a document that is not a mapping
+	// and not null (a list or a scalar): it holds no spec.bootstrap, and yq
+	// cannot index a list. BootstrapProblem sets it, Check and FormsOf do
+	// not.
+	Spec bool
 }
 
 // Problem returns the text of the first form of f, or "". The order is the
@@ -213,6 +220,8 @@ func (f Forms) Problem() string {
 		return FormNonFinite
 	case f.Root:
 		return FormRoot
+	case f.Spec:
+		return FormSpec
 	}
 	return ""
 }
@@ -291,8 +300,12 @@ func readDocs(src []byte) ([]*yaml.Node, string) {
 // implementations would not read the same entries. An anchor, an alias and
 // a merge key count on the path to spec.bootstrap (pathForms) and under it:
 // one elsewhere (under spec.kubeone, or in a field of the root mapping)
-// changes no entry, and a spec file can use them there. Each other form of
-// Forms.Problem counts under spec.bootstrap of the document only.
+// changes no entry, and a spec file can use them there. A document that is
+// not a mapping and not null is FormRoot, and a spec that is not a mapping
+// and not null is FormSpec (pathForms): the two implementations read no
+// entries from such a node in other ways (the default of the driver in Go,
+// a yq error on a list in bash). Each other form of Forms.Problem counts
+// under spec.bootstrap of the document only.
 //
 // A merge key on the path comes first, after the forms of the whole file:
 // yq follows it to spec.bootstrap, and Lookup does not, so the two
@@ -320,6 +333,8 @@ func BootstrapProblem(src []byte) string {
 	f := FormsOf(src, roots)
 	f.Anchor = f.Anchor || path.Anchor
 	f.Documents = len(docs) > 1
+	f.Root = path.Root
+	f.Spec = path.Spec
 	return f.Problem()
 }
 
@@ -330,6 +345,9 @@ func BootstrapProblem(src []byte) string {
 // one of the two, or on a key of one of them, is Anchor. A key << of one of
 // them is MergeKey, but not in a mapping with an anchor: the anchor comes
 // first there, and yq can read an alias of spec as the mapping it names.
+// A document that is not a mapping and not null is Root, and a value of
+// spec that is not a mapping and not null is Spec: an alias of spec is
+// Spec too, after its Anchor (bash: PATH_SHAPE).
 func pathForms(d *yaml.Node, f *Forms) {
 	n := d
 	if n != nil && n.Kind == yaml.DocumentNode {
@@ -337,6 +355,11 @@ func pathForms(d *yaml.Node, f *Forms) {
 			return
 		}
 		n = n.Content[0]
+	}
+	if n != nil && !mapOrNull(n) {
+		f.Root = true
+	} else if s := MapValue(n, "spec"); s != nil && !mapOrNull(s) {
+		f.Spec = true
 	}
 	for _, m := range []*yaml.Node{n, MapValue(n, "spec")} {
 		if m == nil {

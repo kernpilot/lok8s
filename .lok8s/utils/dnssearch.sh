@@ -9,9 +9,13 @@
 # How the reads stay cheap and match the Go twin:
 #   - Every read selects .spec.network.dnsSearch first and expands YAML
 #     aliases on that node and on each entry only (explode(.) on an alias
-#     node resolves that one alias). An alias cycle or a large anchor tree
-#     anywhere else in the spec costs nothing, and a cycle inside the list
-#     reads as "a list", as in Go (yqsem dereferences one alias per node).
+#     node resolves that one alias). On the way, an alias of spec or of
+#     spec.network is the node that it names (DNSSEARCH_NODE), and a list
+#     there is no value: yq cannot index a list, and the Go twin reads no
+#     names from it (yqsem.LookupMerged). An alias cycle or a large anchor
+#     tree anywhere else in the spec costs nothing, and a cycle inside the
+#     list reads as "a list", as in Go (yqsem dereferences one alias per
+#     node).
 #   - --yaml-fix-merge-anchor-to-spec: a merge key (`<<: *a`) on the path
 #     merges the way the YAML spec says (a key of the map itself wins, then
 #     the merged maps in order), the same rule as yqsem.LookupMerged. The
@@ -34,6 +38,12 @@ DNSSEARCH_MAX=32
 # data memory (ulimit -d, where the OS enforces it).
 DNSSEARCH_YQ_SECONDS=10
 DNSSEARCH_YQ_KIB=1048576
+# A node as yq reads it through an alias: an alias gives the last node with
+# its anchor before the alias, which a walk with `...` finds without an
+# expansion. It needs the yq variable $root. The same query as
+# _SPEC_KVER_NODE in utils/spec.sh: this util loads no util but yqbound.
+# shellcheck disable=SC2016  # yq program text: $root, $a, $l, $c are yq variables
+DNSSEARCH_NODE='((select(kind == "alias") | ((alias) as $a | (line) as $l | (column) as $c | [$root | ... | select(anchor == $a) | select(line < $l or (line == $l and column < $c))] | .[-1:] | .[])), select(kind != "alias"))'
 
 # dnssearch::check <spec-file> — check spec.network.dnsSearch. Sets
 # DNSSEARCH_NAMES (the names as written) and DNSSEARCH_PROBLEMS (one line per
@@ -44,7 +54,7 @@ dnssearch::check() {
   local file="${1}"
   DNSSEARCH_NAMES=()
   DNSSEARCH_PROBLEMS=()
-  local list='.spec.network.dnsSearch | explode(.)'
+  local list=". as \$root | .spec | ${DNSSEARCH_NODE} | select(kind != \"seq\") | .network | ${DNSSEARCH_NODE} | select(kind != \"seq\") | .dnsSearch | explode(.)"
 
   local tag rc=0
   # "" when spec.network is not a map: yq yields no value at all.

@@ -115,6 +115,33 @@ YAML
   done
 }
 
+# A spec or a spec.network that is a list, also through an alias, holds no
+# list of names: the read exports the empty list and prints no yq error
+# (yq cannot index a list). An alias of a map as the spec reads through.
+# Go twin: the rows "spec is a list" up to "an anchored spec" of
+# TestReadDNSSearchConfigAcceptsDNSNames (internal/driver/lo).
+@test "read_dns_search_config: a spec or a spec.network that is a list exports the empty list, with no yq error" {
+  local f="${BATS_TEST_TMPDIR}/list.yaml" src want
+  local -a rows=(
+    'spec: [a]\n' ''
+    'spec:\n  network: [a]\n' ''
+    'l: &l [a]\nspec: *l\n' ''
+    'l: &l [a]\nspec:\n  network: *l\n' ''
+    's: &s {network: {dnsSearch: [b.example]}}\nspec: *s\n' 'b.example'
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" want="${rows[1]}"
+    rows=("${rows[@]:2}")
+    printf 'kind: Lo\nmetadata:\n  name: dns\n%b' "${src}" > "${f}"
+    export LOK8S_NETWORK_DNS_SEARCH="stale.example"
+    lo::read_dns_search_config "${f}" 2> "${BATS_TEST_TMPDIR}/err" || { echo "${src}: failed" >&2; cat "${BATS_TEST_TMPDIR}/err" >&2; return 1; }
+    [ ! -s "${BATS_TEST_TMPDIR}/err" ] || { echo "${src}:" >&2; cat "${BATS_TEST_TMPDIR}/err" >&2; return 1; }
+    [ "${LOK8S_NETWORK_DNS_SEARCH}" == "${want}" ] || {
+      echo "${src}: exported '${LOK8S_NETWORK_DNS_SEARCH}', want '${want}'" >&2; return 1
+    }
+  done
+}
+
 @test "read_dns_search_config: DNS names are exported as written, space-separated" {
   local label63 name253
   label63="$(printf 'a%.0s' {1..63})"

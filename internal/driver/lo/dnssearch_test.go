@@ -147,6 +147,10 @@ func TestReadDNSSearchConfigAcceptsDNSNames(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"no spec.network", "spec:\n  cluster:\n    domain: lok8s.dev\n", ""},
 		{"spec.network is not a map", "spec:\n  network: lok8s\n", ""},
+		{"spec is a list", "spec: [a]\n", ""},
+		{"spec.network is a list", "spec:\n  network: [a]\n", ""},
+		{"spec is an alias of a list", "l: &l [a]\nspec: *l\n", ""},
+		{"spec.network is an alias of a list", "l: &l [a]\nspec:\n  network: *l\n", ""},
 		{"no key", "spec:\n  network:\n    name: n\n", ""},
 		{"null", "spec:\n  network:\n    dnsSearch: ~\n", ""},
 		{"empty value", "spec:\n  network:\n    dnsSearch:\n", ""},
@@ -161,6 +165,7 @@ func TestReadDNSSearchConfigAcceptsDNSNames(t *testing.T) {
 		{"an anchored list", "shared: &s [corp.example.com, x.example]\nspec:\n  network:\n    dnsSearch: *s\n", "corp.example.com x.example"},
 		{"aliased entries", "one: &o corp.example.com\nspec:\n  network:\n    dnsSearch: [*o, y.example, *o]\n", "corp.example.com y.example corp.example.com"},
 		{"an anchored spec.network", "net: &n\n  name: x\n  dnsSearch: [a.example]\nspec:\n  network: *n\n", "a.example"},
+		{"an anchored spec", "s: &s {network: {dnsSearch: [b.example]}}\nspec: *s\n", "b.example"},
 		{"nested aliases", "one: &one corp.example.com\ninner: &inner [*one, two.example]\nnet: &net {name: x, dnsSearch: *inner}\nspec:\n  network: *net\n", "corp.example.com two.example"},
 		{"a merge key on spec.network", "base: &base {dnsSearch: [m.example]}\nspec:\n  network:\n    <<: *base\n    name: x\n", "m.example"},
 		{"a local key over a merge key", "base: &base {dnsSearch: [m.example]}\nspec:\n  network:\n    dnsSearch: [local.example]\n    <<: *base\n", "local.example"},
