@@ -228,6 +228,17 @@ lint::services() {
       done
     fi
 
+    # The dockerfile of a service, when the key is there, must be the text
+    # service or production, as defaults.dockerfile. The Tiltfile refuses
+    # each other value, a null and a boolean false too.
+    if [[ "$(yq -r ".services.\"${name}\" | has(\"dockerfile\")" "${svc_file}" 2>/dev/null)" == true ]]; then
+      local sdf_shown
+      if ! sdf_shown=$(lint::_text_field "${svc_file}" ".services.\"${name}\".dockerfile" '^(service|production)$'); then
+        error "  services.yaml: services.${name}.dockerfile must be 'service' or 'production', got ${sdf_shown}"
+        errs=$(( errs + 1 ))
+      fi
+    fi
+
     # The path of a service, when the key is there, must be text that is
     # not empty. The Tiltfile reads each other value as text (false as
     # False, a null as None, "" as the root), but the read below takes a

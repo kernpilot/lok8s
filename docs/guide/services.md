@@ -885,10 +885,10 @@ services.yaml: services.worker: 'image' and 'registry' are mutually exclusive
 If you see one of these, fix the YAML: the framework won't paper over it
 with silent fallbacks.
 
-`lo lint` checks two fields of `services.yaml` before Tilt reads them:
-`defaults.dockerfile` and the `path` of a service. When you set
-`defaults.dockerfile`, its value must be the text `service` or
-`production`. When you set the `path` of a service, its value must be
+`lo lint` checks three fields of `services.yaml` before Tilt reads them:
+`defaults.dockerfile`, and the `dockerfile` and the `path` of a service.
+When you set `defaults.dockerfile` or the `dockerfile` of a service, its
+value must be the text `service` or `production`. When you set the `path` of a service, its value must be
 text that is not empty. Each other value is one error that names the
 value: a null, a boolean, a number, a map, a list or an alias (`*name`).
 Tilt refuses `dockerfile: false`, and it reads `path: false` as the
@@ -896,6 +896,7 @@ directory `False/`.
 
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
+services.yaml: services.api.dockerfile must be 'service' or 'production', got 'prod'
 services.yaml: services.api.path must be a non-empty string, got ''
 ```
 

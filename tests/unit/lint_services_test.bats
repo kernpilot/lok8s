@@ -599,3 +599,54 @@ YAML
     fi
   done
 }
+
+# services.<name>.dockerfile, when the key is there, must be the text
+# service or production, as defaults.dockerfile: the Tiltfile refuses each
+# other value. The error names the value as yq -r prints it, or "a map" or
+# "a list". The error of defaults.dockerfile comes first, then the errors of
+# each service in the order of the file. The real yq reads the files. Go
+# twin: TestServicesDockerfileText (internal/lint).
+@test "lint::services checks the dockerfile of a service as text" {
+  bats_require_minimum_version 1.5.0
+  local count="[error]   1 services.yaml/lok8s.yaml validation error(s)"
+  local df="[error]   services.yaml: services.app.dockerfile must be 'service' or 'production', got"
+  local -a rows=(
+    $'services:\n  app:\n    dockerfile: service\n@@'
+    $'services:\n  app:\n    dockerfile: "production"\n@@'
+    $'services:\n  app:\n    dockerfile: prod\n@@'"${df} 'prod'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: Dockerfile\n@@'"${df} 'Dockerfile'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: false\n@@'"${df} 'false'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: True\n@@'"${df} 'True'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: null\n@@'"${df} 'null'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: ~\n@@'"${df} '~'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile:\n@@'"${df} ''"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: ""\n@@'"${df} ''"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: 1\n@@'"${df} '1'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: {a: 1}\n@@'"${df} a map"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: [service]\n@@'"${df} a list"$'\n'"${count}"
+    $'services:\n  app:\n    path: &p service\n    dockerfile: *p\n@@'"${df} '*p'"$'\n'"${count}"
+    $'services:\n  app:\n    dockerfile: ! production\n@@'
+    $'services:\n  app:\n    dockerfile: |\n      service\n@@'"${df} 'service"$'\n'"'"$'\n'"${count}"
+    $'services:\n  app:\n    build: true\n@@'
+    $'defaults:\n  dockerfile: dev\nservices:\n  b:\n    dockerfile: false\n  a:\n    dockerfile: production\n  c:\n    dockerfile: x\n@@'"[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'dev'
+[error]   services.yaml: services.b.dockerfile must be 'service' or 'production', got 'false'
+[error]   services.yaml: services.c.dockerfile must be 'service' or 'production', got 'x'
+[error]   3 services.yaml/lok8s.yaml validation error(s)"
+    $'services:\n  app:\n    path: ""\n    dockerfile: prod\n@@'"${df} 'prod'
+[error]   services.yaml: services.app.path must be a non-empty string, got ''
+[error]   2 services.yaml/lok8s.yaml validation error(s)"
+  )
+  local row yaml want
+  for row in "${rows[@]}"; do
+    yaml="${row%%@@*}" want="${row#*@@}"
+    printf '%s' "${yaml}" > "${BATS_TEST_TMPDIR}/services.yaml"
+    run --separate-stderr lint::services
+    if [[ -z "${want}" ]]; then
+      [ "${status}" -eq 0 ] && [ -z "${stderr}" ] \
+        || { printf 'services.yaml:\n%s\nstatus %s, stderr: %s\n' "${yaml}" "${status}" "${stderr}"; return 1; }
+    else
+      [ "${status}" -eq 1 ] && [ "${stderr}" = "${want}" ] \
+        || { printf 'services.yaml:\n%s\nstatus %s, stderr: %s\n' "${yaml}" "${status}" "${stderr}"; return 1; }
+    fi
+  done
+}

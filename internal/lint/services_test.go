@@ -112,3 +112,66 @@ func TestServicesTextFields(t *testing.T) {
 		})
 	}
 }
+
+// services.<name>.dockerfile, when the key is there, must be the text
+// service or production, as defaults.dockerfile: the Tiltfile refuses each
+// other value. The error names the value as yq -r prints it, or "a map" or
+// "a list". The error of defaults.dockerfile comes first, then the errors
+// of each service in the order of the file. Bats twin: "lint::services
+// checks the dockerfile of a service as text"
+// (tests/unit/lint_services_test.bats).
+func TestServicesDockerfileText(t *testing.T) {
+	t.Parallel()
+	const count = "[error]   1 services.yaml/lok8s.yaml validation error(s)\n"
+	df := func(got string) string {
+		return "[error]   services.yaml: services.app.dockerfile must be 'service' or 'production', got " + got + "\n" + count
+	}
+	for _, tc := range []struct {
+		name, yaml, want string
+	}{
+		{"service", "services:\n  app:\n    dockerfile: service\n", ""},
+		{"quoted production", "services:\n  app:\n    dockerfile: \"production\"\n", ""},
+		{"another text", "services:\n  app:\n    dockerfile: prod\n", df("'prod'")},
+		{"a file name", "services:\n  app:\n    dockerfile: Dockerfile\n", df("'Dockerfile'")},
+		{"false", "services:\n  app:\n    dockerfile: false\n", df("'false'")},
+		{"True", "services:\n  app:\n    dockerfile: True\n", df("'True'")},
+		{"null", "services:\n  app:\n    dockerfile: null\n", df("'null'")},
+		{"tilde", "services:\n  app:\n    dockerfile: ~\n", df("'~'")},
+		{"empty value", "services:\n  app:\n    dockerfile:\n", df("''")},
+		{"empty text", "services:\n  app:\n    dockerfile: \"\"\n", df("''")},
+		{"number", "services:\n  app:\n    dockerfile: 1\n", df("'1'")},
+		{"map", "services:\n  app:\n    dockerfile: {a: 1}\n", df("a map")},
+		{"list", "services:\n  app:\n    dockerfile: [service]\n", df("a list")},
+		{"alias", "services:\n  app:\n    path: &p service\n    dockerfile: *p\n", df("'*p'")},
+		{"non-specific tag", "services:\n  app:\n    dockerfile: ! production\n", ""},
+		{"trailing newline", "services:\n  app:\n    dockerfile: |\n      service\n", df("'service\n'")},
+		{"no dockerfile", "services:\n  app:\n    build: true\n", ""},
+		{
+			"defaults and two services",
+			"defaults:\n  dockerfile: dev\nservices:\n  b:\n    dockerfile: false\n  a:\n    dockerfile: production\n  c:\n    dockerfile: x\n",
+			"[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'dev'\n" +
+				"[error]   services.yaml: services.b.dockerfile must be 'service' or 'production', got 'false'\n" +
+				"[error]   services.yaml: services.c.dockerfile must be 'service' or 'production', got 'x'\n" +
+				"[error]   3 services.yaml/lok8s.yaml validation error(s)\n",
+		},
+		{
+			"before the path",
+			"services:\n  app:\n    path: \"\"\n    dockerfile: prod\n",
+			"[error]   services.yaml: services.app.dockerfile must be 'service' or 'production', got 'prod'\n" +
+				"[error]   services.yaml: services.app.path must be a non-empty string, got ''\n" +
+				"[error]   2 services.yaml/lok8s.yaml validation error(s)\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.yaml)
+			if ok := l.services(); ok != (tc.want == "") {
+				t.Errorf("services() = %v, want %v", ok, tc.want == "")
+			}
+			if got := errOut.String(); got != tc.want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", got, tc.want)
+			}
+		})
+	}
+}
