@@ -107,6 +107,62 @@ func TestParseReadsATaggedBooleanNoWaitAsFalse(t *testing.T) {
 	}
 }
 
+// The bash reads the entry as JSON from `yq -o=json`, then `.wait //
+// false`. yq prints each !!bool scalar as true or false in that JSON by the
+// rule of yqsem.IsFalse (yq v4.54.3), and the bash compares the text with
+// true and false. So `wait: True` waits, and `wait: !!bool 1` does not.
+// A quoted "true" is the text true in the JSON too, and an untagged yes is
+// not a boolean.
+func TestParseReadsABooleanWaitAsTheJSONOfYq(t *testing.T) {
+	p := testPaths(t)
+	chart := filepath.Join(p.Clusters, "d.dev", "targets", "app")
+	testutil.WriteFile(t, filepath.Join(chart, "chart.yaml"), "name: app\n")
+	for _, tc := range []struct {
+		value string
+		wait  bool
+		line  string
+	}{
+		{"true", true, ""},
+		{"True", true, ""},
+		{"TRUE", true, ""},
+		{"!!bool yes", true, ""},
+		{"!!bool on", true, ""},
+		{"!!bool y", true, ""},
+		{"!!bool tRuE", true, ""},
+		{"\"true\"", true, ""},
+		{"False", false, ""},
+		{"!!bool 1", false, ""},
+		{"!!bool 0", false, ""},
+		{"!!bool off", false, ""},
+		{"yes", false, "bootstrap: './targets/app' has a non-boolean wait: 'yes' (use true or false)"},
+	} {
+		doc := parseDoc(t, "\n- ./targets/app: {wait: "+tc.value+"}\n")
+		items := Resolve(&yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{
+			{Kind: yaml.ScalarNode, Value: "spec"},
+			{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Value: "bootstrap"}, doc}},
+		}}, "lo")
+		if len(items) != 1 {
+			t.Fatalf("wait: %s: Resolve = %d items", tc.value, len(items))
+		}
+		var reported []string
+		parser := &Parser{
+			Paths:           p,
+			Report:          func(format string, a ...any) { reported = append(reported, fmt.Sprintf(format, a...)) },
+			MergeValueFiles: func([]string, *yaml.Node) error { return nil },
+		}
+		e, ok := parser.Parse("d.dev", items[0])
+		if tc.line != "" {
+			if ok || len(reported) != 1 || reported[0] != tc.line {
+				t.Errorf("wait: %s: ok = %v, reported = %v; want the line %q", tc.value, ok, reported, tc.line)
+			}
+			continue
+		}
+		if !ok || e.Wait != tc.wait || len(reported) != 0 {
+			t.Errorf("wait: %s: entry = %+v, ok = %v, reported = %v; want the wait %v and no line", tc.value, e, ok, reported, tc.wait)
+		}
+	}
+}
+
 // One parse, three callers: the report channel carries the bash message,
 // a silent parser (the audit) still fails the entry, and the merge hook
 // runs at the bash merge point with the resolved files and the values
