@@ -72,9 +72,13 @@ func doctorSUCKubectl(paths *config.Paths, d string, resolve addons.EntryResolve
 	// The addon counts only as a bare entry name (Builtin), never as a path
 	// entry, as in the RBAC migration check.
 	enabled := false
-	// A spec whose entries lo cannot read lists no entry here, as bash
-	// drops the error of bootstrap::_resolve_entries (2>/dev/null).
-	entries, _ := resolve(spec, kind, d)
+	// A spec whose entries lo cannot read is one warning, as in the RBAC
+	// migration check.
+	entries, err := resolve(spec, kind, d)
+	if err != nil {
+		doctorWarn(out, sucNotChecked+doctorReasonEntries)
+		return
+	}
 	for _, e := range entries {
 		if e.Builtin && filepath.Base(e.Dir) == addons.SUCAddon {
 			enabled = true

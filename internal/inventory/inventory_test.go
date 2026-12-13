@@ -411,7 +411,8 @@ func TestBuildRefusesSpecThatLoCannotOpen(t *testing.T) {
 
 // bats: "build_json refuses a spec.bootstrap that lo cannot read". The
 // spec parses, but JSON cannot hold the .nan of the entry, so the resolve
-// of the entries fails. On main the CR had no addons and no error.
+// of the entries fails, and its line names the form. On main the CR had no
+// addons and no error.
 func TestBuildRefusesUnreadableBootstrap(t *testing.T) {
 	p := realPaths(t)
 	spec := writeSpec(t, p, "nan", "kind: KubeOne\nmetadata: { name: nan }\nspec:\n  bootstrap:\n    - cilium: { x: .nan }\n")
@@ -419,7 +420,7 @@ func TestBuildRefusesUnreadableBootstrap(t *testing.T) {
 	if _, err := BuildJSON(p, &errBuf, "nan", spec); err == nil {
 		t.Fatal("expected failure")
 	}
-	if want := "[error] inventory: failed to read spec.bootstrap of " + spec + "\n"; errBuf.String() != want {
+	if want := "[error] bootstrap: " + spec + " holds a plain .nan or .inf value, which lo does not stack\n"; errBuf.String() != want {
 		t.Errorf("stderr = %q, want %q", errBuf.String(), want)
 	}
 }

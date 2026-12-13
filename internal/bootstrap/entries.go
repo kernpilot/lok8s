@@ -28,9 +28,7 @@ package bootstrap
 
 import (
 	"fmt"
-	"math"
 	"os"
-	"slices"
 	"sort"
 
 	"gopkg.in/yaml.v3"
@@ -58,8 +56,10 @@ var PlatformOwned = []string{"cilium", "ccm"}
 // addons --detail, lo doctor) reads the entries that the apply reads, or
 // none (bash: bootstrap::_spec_form_error in bootstrap::_resolve_entries).
 // A file that does not parse, also in a later document, is the same error,
-// never "no entry". An entry that JSON cannot hold (nonFinite) is the same
-// error: bash reads the entries as JSON, and that read fails there.
+// never "no entry". The form check also refuses an entry that JSON cannot
+// hold first (a plain .nan or .inf value, yqsem.FormNonFinite; another
+// spelling of such a float needs a tag or an alias, which it refuses too):
+// bash reads the entries as JSON, and that read fails on such a value.
 func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 	raw, err := os.ReadFile(clusterYAML)
 	if err != nil {
@@ -81,10 +81,7 @@ func ResolveEntries(clusterYAML, kind string) ([]string, error) {
 		return nil, nil
 	}
 	entries := make([]string, 0, len(items))
-	for i, it := range items {
-		if nonFinite(it.Node) {
-			return nil, &EntriesError{Spec: clusterYAML, Problem: yqsem.FormUnreadable, Err: fmt.Errorf("entry %d holds a .nan or .inf value, which JSON cannot hold", i+1)}
-		}
+	for _, it := range items {
 		entries = append(entries, it.Raw)
 	}
 	return entries, nil
@@ -140,39 +137,6 @@ func EntryKey(entry string) string {
 	}
 	// A bare array entry: jq tostring prints its compact JSON form.
 	return entry
-}
-
-// nonFinite reports a value under n (aliases followed) that YAML reads as a
-// float that JSON cannot hold: .nan, .inf and -.inf in the spellings that
-// YAML reads as a float (.NaN, -.Inf and the others). The yq -o=json read
-// of bash fails on such a value. A key is not checked: yq writes a key of
-// a JSON object as a string. A quoted ".nan", or a spelling that YAML
-// reads as a string (.Nan), is a string.
-func nonFinite(n *yaml.Node) bool {
-	n = yqsem.Deref(n)
-	if n == nil {
-		return false
-	}
-	switch n.Kind {
-	case yaml.ScalarNode:
-		if n.ShortTag() != "!!float" {
-			return false
-		}
-		var f float64
-		if err := n.Decode(&f); err != nil {
-			return false
-		}
-		return math.IsNaN(f) || math.IsInf(f, 0)
-	case yaml.MappingNode:
-		for i := 1; i < len(n.Content); i += 2 {
-			if nonFinite(n.Content[i]) {
-				return true
-			}
-		}
-	case yaml.SequenceNode:
-		return slices.ContainsFunc(n.Content, nonFinite)
-	}
-	return false
 }
 
 // nothingToApplyDebug is the shared debug line both empty-entry exits print

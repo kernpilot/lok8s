@@ -202,10 +202,11 @@ func Build(p *config.Paths, stderr io.Writer, domainName, clusterYAML string) (*
 
 	// A failed resolve (a form that the form check of the apply paths
 	// refuses, or a file that changed after the parse) stops the build: an empty entry list would
-	// publish a cluster without its addons.
+	// publish a cluster without its addons. The line of the entry read
+	// (bootstrap.EntriesError) names the form, as lo lint prints it.
 	entries, err := bootstrap.ResolveEntries(clusterYAML, kind)
 	if err != nil {
-		ui.ErrorTo(stderr, "inventory: failed to read spec.bootstrap of %s", clusterYAML)
+		ui.ErrorTo(stderr, "%v", err)
 		return nil, err
 	}
 	for _, e := range entries {

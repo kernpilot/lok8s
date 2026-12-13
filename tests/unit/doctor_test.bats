@@ -586,6 +586,7 @@ _sso_path_without() {
 @test "sso: a deploy domain prints nothing" { _sso_case deploy-domain; }
 @test "sso: no cluster spec prints nothing" { _sso_case no-cluster-spec; }
 @test "sso: an unreadable cluster spec prints nothing" { _sso_case spec-cannot-be-read; }
+@test "sso: a spec whose entries doctor cannot read warns once" { _sso_case entries-cannot-be-read; }
 
 # Each shared case has a test above, so the bats twin runs what the Go twin
 # runs.
@@ -719,6 +720,7 @@ _suc_case() {
 @test "suc: the addon as a path entry does not count" { _suc_case path-entry; }
 @test "suc: a version that is not vX.Y or vX.Y.Z is not checked" { _suc_case not-a-version; }
 @test "suc: a version that cannot be read is not checked" { _suc_case unreadable; }
+@test "suc: a spec whose entries doctor cannot read warns once" { _suc_case entries-cannot-be-read; }
 @test "suc: a pre-release tag is not checked" { _suc_case rc; }
 @test "suc: a YAML float such as 1.30 is read as written and warns" { _suc_case yaml-float; }
 @test "suc: a capital V is not checked" { _suc_case capital-v; }
@@ -728,6 +730,18 @@ _suc_case() {
 @test "suc: a version with a leading space is not checked" { _suc_case whitespace; }
 @test "suc: the addon with a trailing slash counts" { _suc_case trailing-slash; }
 @test "suc: the addon with a trailing /. counts" { _suc_case trailing-dot; }
+
+# The read of the entries needs jq. Without jq, the check prints no line (it
+# does not say that it cannot read the entries).
+@test "suc: no jq prints no line" {
+  _suc_setup
+  mkdir -p "${PATH_CLUSTERS}/suc.example"
+  cp "${SUC_FIX}/cases/v1.31/cluster.lok8s.yaml" "${PATH_CLUSTERS}/suc.example/"
+  local p; p="$(_sso_path_without jq)"
+  PATH="${p}" run doctor::_suc_check suc.example
+  assert_success
+  assert_output ""
+}
 
 @test "suc: every shared case has a bats test" {
   local dir name missing=""

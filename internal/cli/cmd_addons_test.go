@@ -98,8 +98,9 @@ spec:
 // `lo addons --detail` lists only the entries that the apply reads: a spec
 // with a form that the apply paths refuse (a merge key on the path to
 // spec.bootstrap, also when spec holds only the merge key, or a plain .nan
-// value) is the error line of the resolver, and no table. Bash twin:
-// "addons::detail refuses a spec form that the apply paths refuse".
+// value) is the error line of the resolver, and no table: stdout is empty,
+// and stderr is that one line. Bash twin: "addons::detail refuses a spec
+// form that the apply paths refuse".
 func TestAddonsDetailRefusesAFormThatTheApplyRefuses(t *testing.T) {
 	p := addonsProject(t)
 	for _, tc := range []struct{ d, src, problem string }{
@@ -113,8 +114,8 @@ func TestAddonsDetailRefusesAFormThatTheApplyRefuses(t *testing.T) {
 		if !errors.Is(err, ErrHandled) || stdout != "" {
 			t.Errorf("%s: err=%v stdout=%q", tc.d, err, stdout)
 		}
-		if want := "[error] bootstrap: " + spec + " holds " + tc.problem + ", which lo does not stack\n"; !strings.Contains(stderr, want) {
-			t.Errorf("%s: stderr missing %q; got:\n%s", tc.d, want, stderr)
+		if want := "[error] bootstrap: " + spec + " holds " + tc.problem + ", which lo does not stack\n"; stderr != want {
+			t.Errorf("%s: stderr = %q, want %q", tc.d, stderr, want)
 		}
 	}
 }

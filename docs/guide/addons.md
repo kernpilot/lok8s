@@ -545,8 +545,10 @@ The commands that apply the entries do this, and so do `lo lint`,
 `lo addons --detail` and `lo doctor`. Thus each command reads the same
 entries, or none.
 
-On such a spec file, `lo lint` and `lo addons --detail` print the last
-line above, and the checks of `lo doctor` read no entry from it.
+On such a spec file, `lo lint`, `lo addons --detail`, `lo assets eject`
+and the build of the cluster inventory print the last line above. Each
+check of `lo doctor` that reads the entries prints one warning: the check
+did not run, because doctor cannot read the list of entries.
 
 In the spec file, lo checks the entries of `spec.bootstrap` as the file
 writes them. Some forms count in the whole spec file, also outside

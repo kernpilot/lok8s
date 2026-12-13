@@ -1,0 +1,9 @@
+apiVersion: lok8s.dev/v1
+kind: KubeOne
+metadata:
+  name: suc-test
+spec:
+  <<: {x: 1}
+  bootstrap:
+    - cilium
+    - system-upgrade-controller

@@ -373,7 +373,9 @@ func addReferenced(paths *config.Paths, stderr io.Writer, domainName, spec strin
 	}
 	raw, err := bootstrap.ResolveEntries(spec, kind)
 	if err != nil {
-		ui.ErrorTo(stderr, "assets: failed to read spec.bootstrap of %s", spec)
+		// The line of the entry read (bootstrap.EntriesError): it names the
+		// form that lo does not stack, as lo lint and lo provision print it.
+		ui.ErrorTo(stderr, "%v", err)
 		return false
 	}
 	if _, ok := assets.UnitFor("drivers/" + kind + "/cluster"); ok {
