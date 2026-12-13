@@ -474,7 +474,7 @@ lint::_merge_guard() {
   for hop in "${@}"; do
     parent="${hop%.*}"
     [[ "${hop}" == . || -n "${maps[${parent:-.}]-}" ]] || continue
-    lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_KVER_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}" || return 1
+    lint::_yq node "${spec_file}" "${fields}" -r "${hop} | ${_SPEC_ALIAS_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}" || return 1
     read -r kind tag id <<<"${node}"
     case "${kind}" in
       map) ;;

@@ -494,6 +494,73 @@ _merge_rows_run() {
     deploy "${dep}"'spec: {clusterRef: ~}\n' '[error]   Missing required field: spec.clusterRef'
 }
 
+# A hop that is an alias is the node that the YAML parser resolved
+# (_SPEC_ALIAS_NODE), also when its anchor is in an earlier entry of a key
+# written twice: yq keeps only the last entry there, so a walk with `...`
+# does not find that anchor. Go twins: TestSchemaRefusesAHopThatIsNotAMap and
+# TestClusterRefRefusesAHopThatIsNotAMap (internal/lint).
+@test "lint::schema and lint::clusterref read an alias whose anchor is in an earlier entry of a key written twice" {
+  local head='kind: Lo\napiVersion: lok8s.dev/v1\n'
+  local dep='apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n'
+  local all='not a map, so lo lint does not check kind, apiVersion, metadata.name and spec.kind.'
+  local ref='not a map, so lo lint does not check spec.clusterRef.'
+  _merge_rows_run lint::schema "${PATH_CLUSTERS}/s.dev" \
+    cluster "${head}"'a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map." \
+    cluster "${head}"'a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
+    cluster "${head}"'a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n' '' \
+    cluster "${head}"'a: &s ~\na: 1\nmetadata: {name: s}\nspec: *s\n' ''
+  _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
+    deploy "${dep}"'a: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map."
+}
+
+# _SPEC_ALIAS_NODE (utils/spec.sh) on its own, with and without
+# --yaml-fix-merge-anchor-to-spec (utils/dnssearch.sh reads without it on a
+# yq before v4.47.1). A map or a list is the node at its anchor (kind, tag,
+# line:column). A scalar target is named by kind and tag only. An alias of a
+# null gives no node.
+@test "_SPEC_ALIAS_NODE is the node that the alias names, also in an earlier entry of a key written twice" {
+  local f="${BATS_TEST_TMPDIR}/alias.yaml" src want got flag
+  local q=".spec | ${_SPEC_ALIAS_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}"
+  # yq v4.53.3 has no if.
+  [[ "${_SPEC_ALIAS_NODE}" != *'if '* ]] || { echo "the query has an if"; return 1; }
+  local -a rows=(
+    'a: &s {network: {x: 1}}\na: 1\nspec: *s\n' 'map !!map 1:4'
+    'a: &s [x]\na: 1\nspec: *s\n' 'seq !!seq 1:4'
+    'a: &s {}\na: 1\nspec: *s\n' 'map !!map 1:4'
+    'a: &s []\na: 1\nspec: *s\n' 'seq !!seq 1:4'
+    'a: &s ~\na: 1\nspec: *s\n' ''
+    'a: &s null\na: 1\nspec: *s\n' ''
+    'a: &s x\na: 1\nspec: *s\n' 'scalar !!str'
+    'a: &s 5\na: 1\nspec: *s\n' 'scalar !!int'
+    'a: &s false\nspec: *s\n' 'scalar !!bool'
+    'b: &b {x: 1}\nc: &s {<<: *b}\nspec: *s\n' 'map !!map 2:4'
+    'b: &b {x: 1}\nd: &d {z: 1}\nc: &s {<<: [*b, *d]}\nspec: *s\n' 'map !!map 3:4'
+    'b: &b {0: [x]}\nc: &s {<<: *b}\nspec: *s\n' 'map !!map 2:4'
+    'a: &a {x: 1}\nb: &b {y: 1}\nc: &s {<<: *a, <<: *b}\nspec: *s\n' 'map !!map 3:4'
+    'c: &s {<<: {}}\nspec: *s\n' 'map !!map 1:4'
+    'a: &s {"<<": 1}\nspec: *s\n' 'map !!map 1:4'
+    'a: &s !foo {k: v}\nspec: *s\n' 'map !foo 1:4'
+    'a: &s !foo [x]\nspec: *s\n' 'seq !foo 1:4'
+    'a: &s [x]\nspec: *s\nb: &s {k: v}\n' 'seq !!seq 1:4'
+    'a: &s {k: v}\nb: &s [x]\nspec: *s\n' 'seq !!seq 2:4'
+    'spec: {k: v}\n' 'map !!map 1:7'
+    'spec: [x]\n' 'seq !!seq 1:7'
+    'spec: x\n' 'scalar !!str 1:7'
+    'spec: ~\n' 'scalar !!null 1:7'
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" want="${rows[1]}"
+    rows=("${rows[@]:2}")
+    printf '%b' "${src}" > "${f}"
+    for flag in --yaml-fix-merge-anchor-to-spec ''; do
+      got="$(yq ${flag:+"${flag}"} -r "${q}" "${f}" 2> "${BATS_TEST_TMPDIR}/err")" \
+        || { echo "${src} [${flag}]: yq failed: $(cat "${BATS_TEST_TMPDIR}/err")"; return 1; }
+      [[ "${want}" == *:* ]] || got="${got% *}"
+      [ "${got}" = "${want}" ] || { echo "${src} [${flag}]: [${got}], want [${want}]"; return 1; }
+    done
+  done
+}
+
 # lint::_yq reads through yqbound::run with the limits of the version reader
 # (10 s, 256 MiB). A read that hits a limit (status 2 or 3) or that fails in
 # another way (status 4 and up, for example no yq) is one error line, and

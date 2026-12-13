@@ -475,6 +475,26 @@ for d in slist sroot sscalar stext snum smeta sref; do
 [error] 1 validation error(s)" ;;
   esac
 done
+# An alias whose anchor is in an earlier entry of a key written twice: the
+# field checks and the dnsSearch read take the node that the YAML parser
+# resolved, as the Go twins do (yq keeps only the last entry, so a walk with
+# `...` does not find that anchor). The other rules give their own lines for
+# the key written twice.
+mkdir -p "${CL}"/{sdupmeta,sdupdns}.dev/secrets
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\na: &m [x]\na: 1\nmetadata: *m\nspec:\n  bootstrap: []\n' > "${CL}/sdupmeta.dev/cluster.lok8s.yaml"
+printf '%b' "${sp_head}"'a: &s {network: {dnsSearch: ["bad name"]}, bootstrap: []}\na: 1\nspec: *s\n' > "${CL}/sdupdns.dev/cluster.lok8s.yaml"
+for d in sdupmeta sdupdns; do
+  check - lint --domain "${d}.dev"
+  for side in bash go; do
+    kver_pin "${side}: ${d}.dev prints no yq error" "${WORK}/${side}.err" "Error: " absent
+    case "${d}" in
+      sdupmeta) kver_pin "${side}: sdupmeta.dev refuses the list metadata" "${WORK}/${side}.err" \
+        "[error]   metadata in PROJ/clusters/sdupmeta.dev/cluster.lok8s.yaml is a list, ${sp_all} Write metadata as a YAML map." ;;
+      sdupdns) kver_pin "${side}: sdupdns.dev refuses the bad name" "${WORK}/${side}.err" \
+        "spec.network.dnsSearch[0] has a character that is not valid in a DNS name: 'bad name'." ;;
+    esac
+  done
+done
 lay_problem() {  # <domain> <the problem, after the spec path>
   check - lint --domain "${1}"
   for side in bash go; do

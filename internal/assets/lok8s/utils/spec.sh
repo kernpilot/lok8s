@@ -336,6 +336,32 @@ spec::_yq_version() {
 # shellcheck disable=SC2016  # yq program text: $root, $a, $v are yq variables
 _SPEC_KVER_DEREF='((alias) as $a | (line) as $l | (column) as $c | [$root | ... | select(anchor == $a) | select(line < $l or (line == $l and column < $c))] | .[-1:] | .[])'
 _SPEC_KVER_NODE="((select(kind == \"alias\") | ${_SPEC_KVER_DEREF}), select(kind != \"alias\"))"
+# _SPEC_ALIAS_NODE is the node that an alias names, read through the alias,
+# as the YAML parser resolved it: the Go twins (yaml.v3) read the same node.
+# The walk of _SPEC_KVER_DEREF does not visit an earlier entry of a key
+# written twice (yq keeps the last entry), so it does not find an anchor
+# there. lo lint does not refuse such a key, so it reads its hops with this
+# query (lint::_merge_guard), and utils/dnssearch.sh has the same text.
+#   - A map is the parent of its << entry, and a list is the parent of its
+#     first item. Neither read goes into a merged map, and the two reads
+#     give at most one node (yq keeps one << entry of a map).
+#   - yq turns a null into a map with no tag when it indexes it, so a node
+#     with no tag is not a target. A scalar target comes from explode(.),
+#     which has nothing to expand there. An alias of a null gives no node:
+#     the callers read no node as they read a null.
+#   - The reads add a null << and 0 entry to the map in memory, so read
+#     only other keys of that map after this query in the same yq call.
+#   - No `as` binding around this query or the lookup: yq copies the nodes
+#     there, and parent then finds nothing (yq v4.54.3).
+#   - No `if` and no literal value: utils/dnssearch.sh runs this query also
+#     on a yq before v4.47.1, and yq v4.53.3 has no `if`. In yq, a literal
+#     such as null after `select(false) |` still gives a value.
+#   - explode(.) changes the alias node in memory, so the branch of a node
+#     that is not an alias comes first in the union. yq binds `,` looser
+#     than `|`, so the two reads of an alias are in parentheses.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+_SPEC_ALIAS_LOOKUP='[(.["<<"]? | parent | select(kind == "map" and tag != "")), (.[0]? | parent | select(kind == "seq" and tag != ""))]'
+_SPEC_ALIAS_NODE="(select(kind != \"alias\"), (select(kind == \"alias\") | ((${_SPEC_ALIAS_LOOKUP} | .[]), (select((${_SPEC_ALIAS_LOOKUP} | length) == 0) | explode(.) | select(tag != \"\")))))"
 _SPEC_KVER_ID='((line | tostring) + ":" + (column | tostring))'
 # The number of merge keys in the file whose value (an alias resolved once)
 # is not a map or a list of maps: yq skips those without an error.

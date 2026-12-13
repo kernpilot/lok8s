@@ -171,6 +171,9 @@ func TestReadDNSSearchConfigAcceptsDNSNames(t *testing.T) {
 		{"a local key over a merge key", "base: &base {dnsSearch: [m.example]}\nspec:\n  network:\n    dnsSearch: [local.example]\n    <<: *base\n", "local.example"},
 		{"the first of two merged maps", "a: &a {dnsSearch: [a.example]}\nb: &b {dnsSearch: [b.example]}\nspec:\n  network: {<<: [*a, *b]}\n", "a.example"},
 		{"a merge key on spec", "s: &s {network: {dnsSearch: [s.example]}}\nspec:\n  <<: *s\n", "s.example"},
+		{"an anchored spec in an earlier entry of a key written twice", "a: &s {network: {dnsSearch: [b.example]}}\na: 1\nspec: *s\n", "b.example"},
+		{"an anchored spec.network in an earlier entry of a key written twice", "a: &n {dnsSearch: [c.example]}\na: 1\nspec:\n  network: *n\n", "c.example"},
+		{"spec is an alias of a list in an earlier entry of a key written twice", "a: &l [x]\na: 1\nspec: *l\n", ""},
 		{"a merge key in another field", "base: &base {x: 1}\nother: {<<: *base, y: 2}\nspec:\n  network:\n    dnsSearch: [a.example]\n", "a.example"},
 		{"alias cycles and a large anchor tree outside spec.network", "cyc: &cyc [x.example, *cyc]\nother: *cyc\n" + dnsHeavyAnchors + "spec:\n  network:\n    dnsSearch: [a.example]\n", "a.example"},
 	} {
@@ -206,6 +209,21 @@ func TestReadDNSSearchConfigRejectsANonList(t *testing.T) {
 		if got != "" {
 			t.Fatalf("dnsSearch: %s: a rejected read exported %q", tc.value, got)
 		}
+	}
+}
+
+// An alias whose anchor is in an earlier entry of a key written twice names
+// that node, so its bad name stops the read. The bash twin reads the node
+// through the alias (DNSSEARCH_NODE), not with a walk of the tree, which
+// does not visit that entry.
+func TestReadDNSSearchConfigReadsAnAnchorInAKeyWrittenTwice(t *testing.T) {
+	got, stderr, err := readDNSSearch(t, "a: &s {network: {dnsSearch: [\"bad name\"]}}\na: 1\nspec: *s\n")
+	if err == nil || got != "" {
+		t.Fatalf("accepted: exported %q", got)
+	}
+	want := "error: spec.network.dnsSearch[0] has a character that is not valid in a DNS name: 'bad name'. Use only letters, digits, hyphens and dots.\n"
+	if stderr != want {
+		t.Fatalf("stderr\n%q\nwant\n%q", stderr, want)
 	}
 }
 

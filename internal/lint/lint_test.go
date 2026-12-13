@@ -220,6 +220,10 @@ func TestSchemaRefusesAHopThatIsNotAMap(t *testing.T) {
 		{"an alias of a list", "cluster", head + "l: &l [a]\nmetadata: {name: s}\nspec: *l\n", "spec in %s is a list, " + all + " Write spec as a YAML map."},
 		{"a null spec", "cluster", head + "metadata: {name: s}\nspec: ~\n", ""},
 		{"spec of a deploy spec", "deploy", head + "metadata: {name: s}\nspec: [a]\n", ""},
+		{"a list metadata in an earlier entry of a key written twice", "cluster", head + "a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n", "metadata in %s is a list, " + all + " Write metadata as a YAML map."},
+		{"a text spec in an earlier entry of a key written twice", "cluster", head + "a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n", "spec in %s is a scalar, " + all + " Write spec as a YAML map."},
+		{"a map spec in an earlier entry of a key written twice", "cluster", head + "a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n", ""},
+		{"a null spec in an earlier entry of a key written twice", "cluster", head + "a: &s ~\na: 1\nmetadata: {name: s}\nspec: *s\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -252,6 +256,7 @@ func TestClusterRefRefusesAHopThatIsNotAMap(t *testing.T) {
 		{"a list spec", "x: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n", "spec in %s is a list, " + ref + " Write spec as a YAML map."},
 		{"a text spec", "spec: x\n", "spec in %s is a scalar, " + ref + " Write spec as a YAML map."},
 		{"a null clusterRef", "spec: {clusterRef: ~}\n", "Missing required field: spec.clusterRef"},
+		{"a list clusterRef in an earlier entry of a key written twice", "a: &r [x]\na: 1\nspec: {clusterRef: *r}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
