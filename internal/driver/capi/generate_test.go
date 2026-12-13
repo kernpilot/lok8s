@@ -67,6 +67,52 @@ func TestDetectProviderLegacyAWS(t *testing.T) {
 	}
 }
 
+// spec.provider.name has the rule of `//` (name: false is no name). The
+// legacy inference reads spec.hcloud and spec.aws with the rule of `yq -e`
+// in provider::detect (yqsem.ExitStatus), as the KubeOne twin does: false
+// and a null are no value, False and an alias are one. A merge key (<<)
+// has the rule of yq --yaml-fix-merge-anchor-to-spec: a key of the map
+// wins over a merged key, and the first merged map wins.
+func TestDetectProviderReadsTheLegacyProviderAsYqDashE(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, spec, want string
+	}{
+		{"hcloud false", "  hcloud: false\n", ""},
+		{"hcloud null", "  hcloud: null\n", ""},
+		{"hcloud False", "  hcloud: False\n", "hetzner"},
+		{"hcloud an alias of false", "  extra: &f false\n  hcloud: *f\n", "hetzner"},
+		{"hcloud false, aws a map", "  hcloud: false\n  aws: {region: x}\n", "aws"},
+		{"aws false", "  aws: false\n", ""},
+		{"aws FALSE", "  aws: FALSE\n", "aws"},
+		{"name false", "  provider:\n    name: false\n", ""},
+		{"name false, hcloud an empty map", "  provider:\n    name: false\n  hcloud: {}\n", "hetzner"},
+		{"a merged name", "  p: &p {name: hetzner}\n  provider:\n    <<: *p\n", "hetzner"},
+		{"a local name, then a merged name", "  p: &p {name: hetzner}\n  provider:\n    name: aws\n    <<: *p\n", "aws"},
+		{"a local hcloud false, then a merged map", "  m: &m {hcloud: {}}\n  hcloud: false\n  <<: *m\n", ""},
+		{"a merge list, the first map with hcloud false", "  a: &a {hcloud: false}\n  b: &b {hcloud: {}}\n  <<: [*a, *b]\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d, _, stderr := testDriver(t)
+			spec := writeSpec(t, d, "test.dev", "kind: Capi\nmetadata: {name: x}\nspec:\n"+tc.spec)
+			got, err := d.DetectProvider(spec)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("got %q, want the error", got)
+				}
+				if !strings.Contains(stderr.String(), "No provider found in cluster spec") {
+					t.Errorf("stderr = %q", stderr.String())
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("got %q, %v; want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDetectProviderFailsForUnknown(t *testing.T) {
 	t.Parallel()
 	d, _, stderr := testDriver(t)

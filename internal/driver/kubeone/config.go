@@ -62,6 +62,19 @@ func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outp
 	if err := d.ExtractVars(ctx, clusterYAML); err != nil {
 		return err
 	}
+	spec, err := loadClusterSpec(clusterYAML)
+	if err != nil {
+		return err
+	}
+	// The provider of the manifest: the cloudProvider key of the core
+	// template (CLOUD_PROVIDER). Only the manifest reads it, so ExtractVars
+	// and with it Export do not read it. A spec with no provider stops here,
+	// before the render (bash: kubeone::generate_config).
+	cloudProvider, err := detectProvider(spec, clusterYAML, stderr)
+	if err != nil {
+		return err
+	}
+	os.Setenv("CLOUD_PROVIDER", cloudProvider)
 
 	raw, err := os.ReadFile(coreTmpl)
 	if err != nil {
@@ -75,10 +88,6 @@ func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outp
 	var out strings.Builder
 	out.WriteString(strings.TrimRight(string(rendered), "\n"))
 
-	spec, err := loadClusterSpec(clusterYAML)
-	if err != nil {
-		return err
-	}
 	pools := workerPools(&spec.Spec.Workers)
 	if len(pools) > 0 {
 		out.WriteString("\n\ndynamicWorkers:")
@@ -126,7 +135,7 @@ func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outp
 				out.WriteString("\n      networks:")
 				out.WriteString("\n        - \"" + os.Getenv("CLUSTER_NAME") + "\"")
 			case "aws":
-				region := defaultStr(spec.Spec.AWS.Region, "eu-central-1")
+				region := awsRegion(&spec.Spec.AWS)
 				ami := pool.field("ami", "")
 				if !safeTokenRe.MatchString(region) {
 					ui.ErrorTo(stderr, "Invalid region: %s", region)

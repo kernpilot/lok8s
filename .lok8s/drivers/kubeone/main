@@ -120,6 +120,8 @@ driver::provision() {
 # BOTH the full provision and `--bootstrap` paths — without it, `lo provision -b`
 # would render external-dns with an empty domainFilter and mailpit host `mailpit.`
 # (extract_vars normally runs only via generate_config, inside driver::provision).
+# extract_vars does not read the provider (only generate_config does), so a
+# spec with no provider section, such as a hosted spec, exports its variables.
 driver::export() {
   local domain
   local -a args=(

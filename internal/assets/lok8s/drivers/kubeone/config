@@ -33,13 +33,17 @@ kubeone::detect_provider() {
 # Extract and export variables from cluster.lok8s.yaml for template rendering.
 # Usage: kubeone::extract_vars <cluster_yaml>
 # Exports: CLUSTER_NAME, K8S_VERSION, POD_SUBNET, SERVICE_SUBNET,
-#          CP_REPLICAS, CNI_PLUGIN, CSI_PLUGIN, CLOUD_PROVIDER, KUBE_PROXY_SKIP,
+#          CP_REPLICAS, CNI_PLUGIN, CSI_PLUGIN, KUBE_PROXY_SKIP,
 #          SSH_USER, SSH_PORT, ADDONS_ENABLED, ADDONS_PATH
+# The provider of the spec (CLOUD_PROVIDER) is not read here:
+# kubeone::generate_config reads it for the manifest. driver::export runs
+# this function too, and a spec with no provider section (a hosted spec)
+# must export its variables.
 kubeone::extract_vars() {
   local cluster_yaml="${1}"
 
   export CLUSTER_NAME K8S_VERSION POD_SUBNET SERVICE_SUBNET
-  export CP_REPLICAS CNI_PLUGIN CSI_PLUGIN CLOUD_PROVIDER KUBE_PROXY_SKIP
+  export CP_REPLICAS CNI_PLUGIN CSI_PLUGIN KUBE_PROXY_SKIP
   export SSH_USER SSH_PORT
   export ADDONS_ENABLED ADDONS_PATH
   # spec.cluster.domain — the cluster's own domain, exported for addon envsubst
@@ -91,11 +95,6 @@ kubeone::extract_vars() {
     disabled) KUBE_PROXY_SKIP=true ;;
     *) error "extract_vars: invalid spec.network.kubeProxy '${kube_proxy}' (expected 'enabled' or 'disabled')"; return 1 ;;
   esac
-
-  # Map provider name to KubeOne cloudProvider key
-  local provider
-  provider=$(kubeone::detect_provider "${cluster_yaml}")
-  CLOUD_PROVIDER="${provider}"
 
   # SSH config — read from provider output access[] if available,
   # fall back to spec.ssh for backward compatibility
@@ -636,6 +635,16 @@ kubeone::generate_config() {
   # would abort the process instead of cleanly propagating the error to callers.
   kubeone::extract_vars "${cluster_yaml}" || return
 
+  # The provider of the manifest: the cloudProvider key of the core template
+  # (${CLOUD_PROVIDER}). Only the manifest reads it, so extract_vars and with
+  # it driver::export do not read it. `|| return 1`: the callers run this
+  # function under `||`, so errexit does not stop it, and a spec with no
+  # provider stops here, before the render. Go twin: GenerateConfig
+  # (internal/driver/kubeone/config.go).
+  local cloud_provider
+  cloud_provider=$(kubeone::detect_provider "${cluster_yaml}") || return 1
+  export CLOUD_PROVIDER="${cloud_provider}"
+
   # Render the core template
   local rendered
   # template::envsubst (not raw envsubst): this is a WHITELISTED render, and only
@@ -705,7 +714,10 @@ kubeone::generate_config() {
           ;;
         aws)
           local region ami instance_type
-          region=$(yq -r '.spec.aws.region // "eu-central-1"' "${cluster_yaml}")
+          # A merge key (<<) in spec.aws has the merge rule of the YAML spec,
+          # as in provider::detect: a key of the map wins over a merged key.
+          # Go twin: awsRegion (internal/driver/kubeone/vars.go).
+          region=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.aws.region // "eu-central-1"' "${cluster_yaml}")
           ami=$(spec::pool_field "${cluster_yaml}" "${pool}" ami) || return 1
           instance_type="${pool_type}"
           [[ "${region}" =~ ^[a-zA-Z0-9._-]+$ ]] \

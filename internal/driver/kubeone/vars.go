@@ -11,6 +11,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/oidc"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // clusterSpec is the subset of a cluster.lok8s.yaml the KubeOne driver
@@ -40,12 +41,9 @@ type clusterSpec struct {
 		ControlPlane struct {
 			Replicas any `yaml:"replicas"`
 		} `yaml:"controlPlane"`
-		Provider struct {
-			Name string `yaml:"name"`
-		} `yaml:"provider"`
-		AWS struct {
-			Region string `yaml:"region"`
-		} `yaml:"aws"`
+		// AWS stays a node: spec.aws can be a scalar (aws: false is no
+		// aws, aws: FALSE is one), which a typed struct cannot decode.
+		AWS yaml.Node `yaml:"aws"`
 		SSH struct {
 			User string `yaml:"user"`
 			Port any    `yaml:"port"`
@@ -59,7 +57,11 @@ type clusterSpec struct {
 		Registries yaml.Node `yaml:"registries"`
 	} `yaml:"spec"`
 
-	// awsPresent/hcloudPresent back provider detection (yq -e '.spec.aws').
+	// providerName, awsPresent and hcloudPresent back provider detection:
+	// `.spec.provider.name // ""` (yqsem.LookupMerged and yqsem.Or),
+	// `yq -e '.spec.aws'` and `yq -e '.spec.hcloud'` (yqsem.ExitStatus) in
+	// provider::detect, each with the merge rule of the YAML spec.
+	providerName  string
 	awsPresent    bool
 	hcloudPresent bool
 }
@@ -76,16 +78,20 @@ func loadClusterSpec(path string) (*clusterSpec, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
-	// Presence probes for the legacy provider inference.
-	var probe struct {
-		Spec struct {
-			Hcloud yaml.Node `yaml:"hcloud"`
-			AWS    yaml.Node `yaml:"aws"`
-		} `yaml:"spec"`
-	}
-	if yaml.Unmarshal(raw, &probe) == nil {
-		doc.hcloudPresent = !probe.Spec.Hcloud.IsZero() && probe.Spec.Hcloud.Tag != "!!null"
-		doc.awsPresent = !probe.Spec.AWS.IsZero() && probe.Spec.AWS.Tag != "!!null"
+	// The reads of provider::detect. spec.provider.name has the rule of
+	// `//`: a null and a boolean false are no name (a string field would
+	// take name: false as the text false). The presence probes for the
+	// legacy provider inference have the rule of `yq -e`: spec.hcloud: false
+	// is no hcloud, spec.hcloud: False is one. Each read takes a merge key
+	// (<<) as yq --yaml-fix-merge-anchor-to-spec does: a key of the map wins
+	// over a merged key. A merge cycle on the path is no name.
+	var root yaml.Node
+	if yaml.Unmarshal(raw, &root) == nil {
+		if name, err := yqsem.LookupMerged(&root, "spec", "provider", "name"); err == nil {
+			doc.providerName = yqsem.Or(name, "")
+		}
+		doc.hcloudPresent = yqsem.ExitStatus(&root, "spec", "hcloud")
+		doc.awsPresent = yqsem.ExitStatus(&root, "spec", "aws")
 	}
 	return &doc, nil
 }
@@ -116,12 +122,14 @@ func yqScalar(v any) string {
 // detectProvider ports provider::detect: explicit spec.provider.name wins;
 // legacy specs are inferred from spec.hcloud / spec.aws.
 //
-// DELIBERATE DEVIATION, fail-loud: the bash call inside extract_vars was
-// unguarded under a disabled errexit, so a spec with no detectable provider
-// silently rendered `cloudProvider: "": {}` garbage. Here it errors.
+// Only GenerateConfig reads the provider (the cloudProvider key of the
+// manifest), as kubeone::generate_config does. ExtractVars, and with it
+// Export, does not read it, so a spec with no provider section (a hosted
+// spec) exports its variables. A spec with no provider stops GenerateConfig
+// before the render, in both implementations.
 func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (string, error) {
-	if spec.Spec.Provider.Name != "" {
-		return spec.Spec.Provider.Name, nil
+	if spec.providerName != "" {
+		return spec.providerName, nil
 	}
 	if spec.hcloudPresent {
 		return "hetzner", nil
@@ -133,6 +141,29 @@ func detectProvider(spec *clusterSpec, clusterYAML string, stderr io.Writer) (st
 	return "", ui.Handled(fmt.Errorf("kubeone: no provider in %s", clusterYAML))
 }
 
+// awsRegion is `yq -r '.spec.aws.region // "eu-central-1"'` in the bash
+// config: a missing, null or false region, or a scalar spec.aws, gives the
+// default, and an empty string stays empty. A list spec.aws gives "": yq
+// cannot read a key of a list, its read fails, and the bash region is
+// empty. A map or a list region gives "" too (the bash prints the YAML of
+// the value there). The region check refuses each "". A merge key (<<) in
+// spec.aws has the merge rule of the YAML spec, as the bash read with
+// --yaml-fix-merge-anchor-to-spec: a key of the map wins over a merged key,
+// and the first merged map wins. A merge cycle gives "".
+func awsRegion(aws *yaml.Node) string {
+	if a := yqsem.Deref(aws); a != nil && a.Kind == yaml.SequenceNode {
+		return ""
+	}
+	n, _, err := yqsem.MapGetMerged(aws, "region")
+	if err != nil {
+		return ""
+	}
+	if n != nil && n.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return yqsem.Or(n, "eu-central-1")
+}
+
 func defaultStr(v, def string) string {
 	if v == "" {
 		return def
@@ -142,11 +173,12 @@ func defaultStr(v, def string) string {
 
 // ExtractVars ports kubeone::extract_vars: export the spec-derived template
 // and bootstrap env (CLUSTER_NAME, K8S_VERSION, POD_SUBNET, SERVICE_SUBNET,
-// CP_REPLICAS, CNI_PLUGIN, CSI_PLUGIN, CLOUD_PROVIDER, KUBE_PROXY_SKIP,
+// CP_REPLICAS, CNI_PLUGIN, CSI_PLUGIN, KUBE_PROXY_SKIP,
 // SSH_USER, SSH_PORT, ADDONS_ENABLED, ADDONS_PATH,
 // LOK8S_SPEC_CLUSTER_DOMAIN, LOK8S_SPEC_DNS_DOMAINFILTER, and the
 // LOK8S_SPEC_OIDC_* family). Pure spec→env, idempotent, no side effects
-// beyond the process environment.
+// beyond the process environment. It does not read the provider:
+// GenerateConfig reads it (detectProvider).
 func (d *Driver) ExtractVars(ctx context.Context, clusterYAML string) error {
 	stderr := d.stderr()
 
@@ -188,12 +220,6 @@ func (d *Driver) ExtractVars(ctx context.Context, clusterYAML string) error {
 		ui.ErrorTo(stderr, "extract_vars: invalid spec.network.kubeProxy '%s' (expected 'enabled' or 'disabled')", kubeProxy)
 		return ui.Handled(fmt.Errorf("kubeone: invalid spec.network.kubeProxy %q", kubeProxy))
 	}
-
-	provider, err := detectProvider(spec, clusterYAML, stderr)
-	if err != nil {
-		return err
-	}
-	os.Setenv("CLOUD_PROVIDER", provider)
 
 	// SSH config — read from the provider output access[] when a provider
 	// is loaded, fall back to spec.ssh for backward compatibility. The

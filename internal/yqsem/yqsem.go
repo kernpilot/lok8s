@@ -283,9 +283,40 @@ func ToString(n *yaml.Node) string {
 }
 
 // Present reports whether the path resolves to a node that is neither null
-// nor false — `yq -e '<path>'` succeeding.
+// nor false in the sense of `//` (IsFalse). It is not the rule of
+// `yq -e '<path>'`: see ExitStatus.
 func Present(n *yaml.Node) bool {
 	return !IsNull(n) && !IsFalse(n)
+}
+
+// ExitStatus is `yq -e '<path>'` exiting 0 over one document: the path
+// resolves, and the node at its end is not a null (in any spelling) and not
+// a boolean written exactly false (also `!!bool false`). That is not the
+// rule of `//` (Or, Present): False, FALSE and `!!bool no` pass. The keys
+// before the last one resolve aliases and merge keys, as a yq path read
+// does (LookupMerged), but yq does not resolve an alias at the end of the
+// path: an alias there passes, also one of a null or of false. A merge key
+// has the rule of yq --yaml-fix-merge-anchor-to-spec: a key of the map wins
+// over a merged key, and the first merged map wins (yq without the flag
+// takes the last entry). A merge cycle on the path fails.
+func ExitStatus(n *yaml.Node, path ...string) bool {
+	v := Deref(n)
+	if len(path) > 0 {
+		parent, err := LookupMerged(n, path[:len(path)-1]...)
+		if err != nil {
+			return false
+		}
+		if v, _, err = MapGetMergedNode(parent, path[len(path)-1]); err != nil {
+			return false
+		}
+	}
+	if v == nil {
+		return false
+	}
+	if v.Kind == yaml.AliasNode {
+		return true
+	}
+	return v.Tag != "!!null" && !isLiteralFalse(v)
 }
 
 // LoadNode parses a YAML file into its root node (the document wrapper —
@@ -363,7 +394,16 @@ func (d Doc) OrChain(def string, paths ...[]string) string {
 	return def
 }
 
-// Present is `yq -e '<path>'` succeeding over the document.
+// Present is Present over the document (the `//` rule of false).
 func (d Doc) Present(path ...string) bool {
 	return Present(d.Lookup(path...))
+}
+
+// ExitStatus is `yq -e '<path>'` exiting 0 over the document (ExitStatus);
+// false when the document did not load.
+func (d Doc) ExitStatus(path ...string) bool {
+	if d.Err != nil {
+		return false
+	}
+	return ExitStatus(d.Root, path...)
 }

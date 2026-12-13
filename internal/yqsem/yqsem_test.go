@@ -1,6 +1,7 @@
 package yqsem
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -368,6 +369,109 @@ func TestLookupMatchesYq(t *testing.T) {
 		}
 		if got, want := string(out), strconv.FormatBool(tc.has)+"\n"+tc.want+"\n"; got != want {
 			t.Errorf("%s: yq prints %q, the case says %q", tc.name, got, want)
+		}
+	}
+}
+
+// exitStatusCases are reads of
+// `yq --yaml-fix-merge-anchor-to-spec -e '.spec.hcloud'` (provider::detect),
+// pinned to the pinned yq (TestExitStatusMatchesYq): ok is whether yq exits
+// 0. Only a null and a boolean written exactly false fail; an alias at the
+// end of the path passes. With a merge key, a key of the map wins over a
+// merged key, and the first merged map wins.
+var exitStatusCases = []struct {
+	name, src string
+	ok        bool
+}{
+	{"a map", "spec:\n  hcloud: {token: x}\n", true},
+	{"an empty map", "spec:\n  hcloud: {}\n", true},
+	{"an empty list", "spec:\n  hcloud: []\n", true},
+	{"true", "spec:\n  hcloud: true\n", true},
+	{"zero", "spec:\n  hcloud: 0\n", true},
+	{"an empty string", "spec:\n  hcloud: \"\"\n", true},
+	{"a quoted false", "spec:\n  hcloud: \"false\"\n", true},
+	{"false", "spec:\n  hcloud: false\n", false},
+	{"a tagged false", "spec:\n  hcloud: !!bool false\n", false},
+	{"False", "spec:\n  hcloud: False\n", true},
+	{"FALSE", "spec:\n  hcloud: FALSE\n", true},
+	{"a tagged no", "spec:\n  hcloud: !!bool no\n", true},
+	{"no", "spec:\n  hcloud: no\n", true},
+	{"null", "spec:\n  hcloud: null\n", false},
+	{"Null", "spec:\n  hcloud: Null\n", false},
+	{"a tilde", "spec:\n  hcloud: ~\n", false},
+	{"an empty value", "spec:\n  hcloud:\n", false},
+	{"a tagged null", "spec:\n  hcloud: !!null \"\"\n", false},
+	{"a missing key", "spec:\n  other: 1\n", false},
+	{"spec is false", "spec: false\n", false},
+	{"an alias of false", "x: &f false\nspec:\n  hcloud: *f\n", true},
+	{"an alias of null", "x: &n null\nspec:\n  hcloud: *n\n", true},
+	{"spec as an alias, hcloud false", "x: &s {hcloud: false}\nspec: *s\n", false},
+	{"spec as an alias, hcloud a map", "x: &s {hcloud: {a: 1}}\nspec: *s\n", true},
+	{"a merge key, hcloud false", "x: &s {hcloud: false}\nspec:\n  <<: *s\n", false},
+	{"a merge key, hcloud a map", "x: &s {hcloud: {a: 1}}\nspec:\n  <<: *s\n", true},
+	{"a local false, then a merged map", "x: &m {hcloud: {}}\nspec:\n  hcloud: false\n  <<: *m\n", false},
+	{"a merged false, then a local map", "x: &m {hcloud: false}\nspec:\n  <<: *m\n  hcloud: {}\n", true},
+	{"a merge list, the first map false", "a: &a {hcloud: false}\nb: &b {hcloud: {}}\nspec:\n  <<: [*a, *b]\n", false},
+	{"a merge list, the first map a map", "a: &a {hcloud: false}\nb: &b {hcloud: {}}\nspec:\n  <<: [*b, *a]\n", true},
+	{"the last of two entries is false", "spec:\n  hcloud: {a: 1}\n  hcloud: false\n", false},
+	{"the last of two entries is a map", "spec:\n  hcloud: false\n  hcloud: {a: 1}\n", true},
+}
+
+func TestExitStatusIsYqDashE(t *testing.T) {
+	t.Parallel()
+	for _, tc := range exitStatusCases {
+		if got := ExitStatus(parseYAML(t, tc.src), "spec", "hcloud"); got != tc.ok {
+			t.Errorf("%s: ExitStatus = %v, want %v", tc.name, got, tc.ok)
+		}
+	}
+	// A merge cycle on the path fails, as yq does. The map of the cycle
+	// holds the key k itself, so a false here comes from the cycle and not
+	// from a missing key.
+	m := &yaml.Node{Kind: yaml.MappingNode}
+	m.Content = []*yaml.Node{
+		{Kind: yaml.ScalarNode, Tag: "!!merge", Value: "<<"}, {Kind: yaml.AliasNode, Alias: m},
+		{Kind: yaml.ScalarNode, Tag: "!!str", Value: "k"}, {Kind: yaml.MappingNode, Tag: "!!map"},
+	}
+	root := &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Tag: "!!str", Value: "m"}, m}}
+	if _, _, err := MapGetMergedNode(m, "k"); !errors.Is(err, ErrMergeCycle) {
+		t.Fatalf("the read of k in the cycle map: err = %v, want ErrMergeCycle", err)
+	}
+	if ExitStatus(root, "m", "k") {
+		t.Error("ExitStatus on a merge cycle = true, want false")
+	}
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.yaml")
+	writeFile(t, good, "spec:\n  a: x\n  off: false\n  big: False\n")
+	bad := filepath.Join(dir, "bad.yaml")
+	writeFile(t, bad, "a: [\n")
+	d := Load(good)
+	if !d.ExitStatus("spec", "a") || d.ExitStatus("spec", "off") || !d.ExitStatus("spec", "big") || d.ExitStatus("nope") {
+		t.Error("Doc.ExitStatus")
+	}
+	if Load(bad).ExitStatus("a") {
+		t.Error("Doc.ExitStatus on a failed load = true, want false")
+	}
+}
+
+// TestExitStatusMatchesYq runs
+// `yq --yaml-fix-merge-anchor-to-spec -e '.spec.hcloud'` with the pinned yq
+// on every case of exitStatusCases, as provider::detect runs it. It needs
+// .bin/yq; it skips without it, and fails without it under CI=true.
+func TestExitStatusMatchesYq(t *testing.T) {
+	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
+	if _, err := os.Stat(yq); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("the pinned yq is missing under CI: %v", err)
+		}
+		t.Skip("no .bin/yq (b install)")
+	}
+	dir := t.TempDir()
+	for i, tc := range exitStatusCases {
+		path := filepath.Join(dir, fmt.Sprintf("case%d.yaml", i))
+		writeFile(t, path, tc.src)
+		err := exec.CommandContext(t.Context(), yq, "--yaml-fix-merge-anchor-to-spec", "-e", ".spec.hcloud", path).Run()
+		if got := err == nil; got != tc.ok {
+			t.Errorf("%s: yq -e exits 0 = %v (%v), the case says %v", tc.name, got, err, tc.ok)
 		}
 	}
 }

@@ -127,7 +127,7 @@ import ^utils/verbose
 provider::read_name() {
   local cluster_yaml="${1}"
   local name
-  name=$(yq -r '.spec.provider.name // ""' "${cluster_yaml}")
+  name=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.provider.name // ""' "${cluster_yaml}")
   if [[ -z "${name}" ]]; then
     return 1
   fi
@@ -346,9 +346,14 @@ provider::ssh_cmd() {
 provider::detect() {
   local cluster_yaml="${1}"
 
-  # Explicit spec.provider.name takes precedence.
+  # Explicit spec.provider.name takes precedence. Each read here and in
+  # provider::read_name takes a merge key (<<) with the merge rule of the
+  # YAML spec (--yaml-fix-merge-anchor-to-spec): a key of the map wins over
+  # a merged key, and the first merged map wins. Without the flag, yq takes
+  # the last entry, and it prints a warning line. The Go twins read the same
+  # way (yqsem.LookupMerged, yqsem.ExitStatus).
   local provider
-  provider=$(yq -r '.spec.provider.name // ""' "${cluster_yaml}")
+  provider=$(yq --yaml-fix-merge-anchor-to-spec -r '.spec.provider.name // ""' "${cluster_yaml}")
   if [[ -n "${provider}" ]]; then
     echo "${provider}"
     return 0
@@ -357,9 +362,9 @@ provider::detect() {
   # Infer from spec fields (legacy path for specs predating the
   # unified spec.provider block — still occasionally useful for
   # pure-hcloud or pure-aws specs).
-  if yq -e '.spec.hcloud' "${cluster_yaml}" &>/dev/null; then
+  if yq --yaml-fix-merge-anchor-to-spec -e '.spec.hcloud' "${cluster_yaml}" &>/dev/null; then
     echo "hetzner"
-  elif yq -e '.spec.aws' "${cluster_yaml}" &>/dev/null; then
+  elif yq --yaml-fix-merge-anchor-to-spec -e '.spec.aws' "${cluster_yaml}" &>/dev/null; then
     echo "aws"
   else
     error "No provider found in cluster spec: ${cluster_yaml}"
