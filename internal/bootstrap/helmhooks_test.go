@@ -315,7 +315,7 @@ func TestHookGoneText(t *testing.T) {
 	}
 }
 
-// The classes of lo match what Helm v3.22.1 (the module of go.mod) does
+// The classes of lo match what Helm v3.22.2 (the module of go.mod) does
 // with the same value: a hook that Helm keeps runs when one of its events
 // is an event of an install or an upgrade, else it is left out; a hook
 // that Helm skips is unknown. lo refuses a value with a byte that is not

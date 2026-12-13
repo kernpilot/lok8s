@@ -8,7 +8,8 @@
 // bumping one without the others fails `go test`. That is what keeps the
 // exec render (lo core: the pinned kustomize binary + the khelm and
 // Secret exec plugins) byte-identical to the in-process render (lo-full:
-// the same kustomize API release, khelm as a library).
+// the same kustomize API release, khelm as a library). One pair differs
+// by a patch release: HelmVersion and KhelmHelmVersion (below).
 package toolchain
 
 // The render pins. Every number is a release that exists; bump them
@@ -26,10 +27,27 @@ const (
 	// (go.mod: github.com/mgoltzsche/khelm/v2 v2.9.0) and the ChartRenderer
 	// binary b installs under .kustomize/ for lo core.
 	KhelmVersion = "2.9.0"
-	// HelmVersion is helm.sh/helm/v3 as khelm v2.9.0 requires it — pinned in
-	// go.mod as well, so the in-process chart inflation is the helm the khelm
-	// binary was built from.
-	HelmVersion = "3.22.1"
+	// HelmVersion is the helm.sh/helm/v3 module that go.mod pins and lo
+	// links: the chart gate and the hook events of both builds, and the
+	// chart render of lo-full (the khelm library renders with it).
+	// KhelmHelmVersion is the helm that the khelm ChartRenderer binary is
+	// built from (the go.mod of khelm v2.9.0). That binary renders the
+	// charts of lo core and of the bash tree, and `ChartRenderer version`
+	// prints it.
+	//
+	// The two differ by a patch release. go.mod takes helm 3.22.2, a helm
+	// security release. But khelm v2.9.0 is built on helm 3.22.1, and no
+	// khelm v2 release on helm 3.22.2 exists. Most charts render to the
+	// same bytes in both builds. A chart that a change of 3.22.2 applies to
+	// renders in one build and fails in the other: the new loader limits
+	// (one budget of 300 MiB and 50,000 tar entries for a whole chart tree,
+	// where 3.22.1 had 100 MiB for each archive; at most 30 levels of
+	// subcharts) and the refusal of an external $ref in values.schema.json.
+	// The deviations catalogue of docs/reference/go-migration.md lists the
+	// cases. When khelm ships a v2 release on helm 3.22.2 or later, bump
+	// KhelmVersion to it. Then the two pins are one number again.
+	HelmVersion      = "3.22.2"
+	KhelmHelmVersion = "3.22.1"
 )
 
 // YQVersion is the yq release the bash implementation is tested with: the

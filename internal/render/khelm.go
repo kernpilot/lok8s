@@ -24,8 +24,11 @@ import (
 // pins.go — drift-tested against go.mod and the generated .bin/b.yaml;
 // a downstream project pins khelm with kustomize v5.8.1 as the pair
 // proven to reproduce its committed artifacts byte for byte). Its go.mod
-// requires helm.sh/helm/v3 v3.22.1, which the root go.mod pins as well:
-// the chart inflation is the same helm code the binary was built from. The version
+// requires helm.sh/helm/v3 v3.22.1, the helm of the binary
+// (toolchain.KhelmHelmVersion). The root go.mod pins helm v3.22.2, a helm
+// security release, so the linked khelm renders with helm v3.22.2
+// (toolchain.HelmVersion), one patch release after the helm of the binary
+// (the deviations catalogue of docs/reference/go-migration.md). The version
 // strings only feed the "Running khelm …" log line the binary prints
 // (stderr, swallowed by kustomize unless the plugin fails).
 const (

@@ -7717,7 +7717,7 @@ SH
   : > "${b}/report"
   run _gate "chart: charts/app"
   assert_failure
-  assert_output "${p} helm dependency list printed no dependency table (helm v3.22.1+g0000000). Use helm v3.22.1, or use the Go implementation (lok8s.yaml: spec.implementation)."
+  assert_output "${p} helm dependency list printed no dependency table (helm v3.22.1+g0000000). Use helm v3.22.2, or use the Go implementation (lok8s.yaml: spec.implementation)."
   [ "$(cat "${b}/report")" = "chart-deps charts/app" ]
   rm "${FAKE_HELM}/table"
   : > "${b}/report"

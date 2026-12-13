@@ -40,7 +40,7 @@ func TestDoctorFullyProvisionedCore(t *testing.T) {
 	answers := map[string]string{
 		"b --version":           BRelease.Version,
 		"kustomize version":     KustomizeCLI,
-		"ChartRenderer version": KhelmVersion + " (helm " + HelmVersion + ")",
+		"ChartRenderer version": KhelmVersion + " (helm " + KhelmHelmVersion + ")",
 		"Secret --version":      "v0.3.0",
 	}
 	probe := func(path string, args ...string) (string, error) {
