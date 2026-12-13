@@ -417,7 +417,11 @@ in both implementations:
   that name. Two more shapes are refused in such a file, because the two
   implementations can read them in different ways: a merge key and another
   key with the same name in one mapping (for example `<<` twice), and an
-  alias on the path to the value or after a merge key.
+  alias on the path to the value or after a merge key. lo checks each
+  mapping of the file for the two shapes with a merge key, not only the
+  mappings on the path to the value. Thus it also refuses a file from which
+  both implementations read the same version, for example a file with `<<`
+  twice under `metadata.labels`.
 - Each yq call of the bash implementation has a time limit of 10 s and a
   memory limit of 256 MiB (`ulimit -d`) where the operating system enforces
   it. The time limit uses a background `sleep`, not GNU `timeout`, so it
