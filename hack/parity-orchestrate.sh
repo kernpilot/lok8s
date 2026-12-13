@@ -728,15 +728,15 @@ no_provider_stop() {
   done
 }
 d=noprov.cloud
+# A dry run renders in a temporary directory with a random name (bash:
+# mktemp, Go: os.MkdirTemp). With no khelm ChartRenderer in the plugin tree
+# (as in CI), the render of the cilium entry fails, and its error names that
+# directory. The random part becomes RANDOM on both sides, so the rest of
+# the line stays in the diff (as in parity-kubehz.sh).
+parity_normalize() { sed -i -E 's|lok8s-dryrun-[A-Za-z0-9]+/|lok8s-dryrun-RANDOM/|g' "$@"; }
 for args in "provision --domain ${d} --bootstrap -f" "bootstrap --domain ${d}" "bootstrap --domain ${d} --dry-run"; do
-  # A dry run renders in a temporary directory with a random name (bash:
-  # mktemp, Go: os.MkdirTemp), and the failed render of the cilium entry
-  # names that directory. Only the lines that name it are left out of the
-  # diff.
-  ko_allow=-
-  [[ "${args}" != *--dry-run ]] || ko_allow='/lok8s-dryrun-[A-Za-z0-9]+/'
   # shellcheck disable=SC2086 # args: the words of one command line
-  check "${ko_allow}" ${args}
+  check - ${args}
   no_provider_stop "${args%% *}"
   for side in bash go; do
     if grep -q 'cilium' "${WORK}/${side}.out" "${WORK}/${side}.err"; then
@@ -768,6 +768,7 @@ for args in "bootstrap --domain ${d}|0" "bootstrap --domain ${d} --dry-run|2"; d
     else fail "${side}: lo ${args} exits ${side_rc} (want ${want}) or did not reach the hosted gate (see ${WORK}/${side}.err)"; fi
   done
 done
+unset -f parity_normalize
 rm -f "${PROJ}/.kubeconfig"/{noprov,hosted}.yaml
 
 # ── lo up with registry TLS ──────────────────────────────────────────────────
