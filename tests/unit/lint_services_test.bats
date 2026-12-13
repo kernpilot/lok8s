@@ -524,3 +524,21 @@ YAML
   assert_output --partial "no 'lok8s.dev/name: kubehz-operator' label found"
   refute_output --partial "lok8s.dev/name: kubehz-api' label found"
 }
+
+# lint::services and lint::lok8s_yaml read their fields with yq's `//`, so a
+# boolean false is no value: defaults.dockerfile: false is no error, a
+# service with path: false has the path ./<name>, and a component with
+# name: false and build: False misses both. The real yq reads the files. Go
+# twin: TestServicesReadABooleanFalseAsYqDoes (internal/lint).
+@test "lint::services and lint::lok8s_yaml read a boolean false as yq's // does" {
+  bats_require_minimum_version 1.5.0
+  mkdir -p "${BATS_TEST_TMPDIR}/app"
+  printf 'defaults:\n  dockerfile: false\nservices:\n  app:\n    path: false\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'components:\n  - name: false\n    build: False\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+
+  run --separate-stderr lint::services
+  assert_failure
+  [ "${stderr}" = "[error]   lok8s.yaml (app): components[0] is missing required 'name'
+[error]   lok8s.yaml (app): components[[0]] is missing required 'build'
+[error]   2 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; return 1; }
+}

@@ -2,7 +2,8 @@ package lint
 
 // yq-shaped YAML access helpers. The bash implementation reads every file
 // through `yq -r`, and its exact coercions are load-bearing for lint parity
-// (`// ""` fires on missing/null but NOT on an explicit empty string; `keys`
+// (`// ""` fires on a missing key, on a null and on a boolean false, but
+// NOT on an explicit empty string; `keys`
 // errors on a non-map, which under `mapfile < <(yq … 2>/dev/null)` reads as
 // "stop emitting"). These helpers encode those semantics over yaml.v3 nodes.
 //
@@ -63,15 +64,18 @@ func firstDoc(path string) *yaml.Node {
 	return docs[0]
 }
 
-// valueOr renders a scalar the way `yq -r '<expr> // "<def>"'` does: missing
-// or null → def; scalar → its value. A non-scalar returns the placeholder —
-// callers only test the result for emptiness/equality, never print it (yq
-// would render the whole map/seq as YAML there; no lint message does).
+// valueOr renders a scalar the way `yq -r '<expr> // "<def>"'` does: a
+// missing key, a null and a boolean false (false, False or FALSE) give def,
+// and any other scalar gives its value (yqsem.Or). A quoted "false" is a
+// string, so it gives its value. Thus `apiVersion: false` is a missing field
+// in both implementations. A non-scalar returns the placeholder: callers
+// only test the result for emptiness or equality, and never print it (yq
+// would print the whole map or list as YAML there; no lint message does).
 func valueOr(n *yaml.Node, def string) string {
 	if n = yqsem.Deref(n); n != nil && n.Kind != yaml.ScalarNode {
 		return "<non-scalar>"
 	}
-	return yqsem.OrNull(n, def) // null only: an explicit false stays "false"
+	return yqsem.Or(n, def)
 }
 
 // mergedOrNil is yqsem.LookupMerged without its error. Its only error is

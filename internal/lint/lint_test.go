@@ -10,6 +10,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // newLinter builds a Linter over a synthetic project root with capture
@@ -386,6 +387,92 @@ func TestClusterRefThroughAMergeKey(t *testing.T) {
 	} {
 		l, base, _, errOut := newLinter(t)
 		testutil.WriteFile(t, filepath.Join(base, "clusters", "r.dev", "cluster.lok8s.yaml"), "kind: Lo\n")
+		dir := filepath.Join(base, "clusters", "a.dev")
+		spec := filepath.Join(dir, "deploy.lok8s.yaml")
+		testutil.WriteFile(t, spec, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n"+tc.spec)
+		wantErrs := 0
+		if tc.want != "" {
+			wantErrs = 1
+		}
+		if got := l.clusterref(dir, spec); got != wantErrs || errOut.String() != tc.want {
+			t.Errorf("%q: clusterref = %d, stderr %q; want %d, %q", tc.spec, got, errOut.String(), wantErrs, tc.want)
+		}
+	}
+}
+
+// valueOr reads a value as yq's `//` does (bash: `yq -r '<path> // ""'`):
+// a missing key, a null and a boolean false in each spelling give the
+// default. A quoted "false", an empty string and any other scalar give
+// their text. yaml.v3 and yq read `no` as a string.
+func TestValueOrReadsABooleanFalseAsYqDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ src, want string }{
+		{"b: 1\n", "DEF"},
+		{"a: ~\n", "DEF"},
+		{"a: false\n", "DEF"},
+		{"a: False\n", "DEF"},
+		{"a: FALSE\n", "DEF"},
+		{"a: !!bool false\n", "DEF"},
+		{"a: \"false\"\n", "false"},
+		{"a: \"\"\n", ""},
+		{"a: no\n", "no"},
+		{"a: true\n", "true"},
+		{"a: 0\n", "0"},
+		{"a: [false]\n", "<non-scalar>"},
+	} {
+		docs := parseDocs([]byte(tc.src))
+		if len(docs) != 1 {
+			t.Fatalf("%q: %d documents", tc.src, len(docs))
+		}
+		if got := valueOr(yqsem.Lookup(docs[0], "a"), "DEF"); got != tc.want {
+			t.Errorf("%q: valueOr = %q, want %q", tc.src, got, tc.want)
+		}
+	}
+}
+
+// schema reads a boolean false as a missing field, as the bash twin does:
+// it reads each field with `yq -r '<path> // ""'`. A quoted "false" is a
+// value. spec.kind: false falls back to kind, as `.spec.kind // .kind //
+// ""` does. Bats twin: "lint::schema and lint::clusterref read a boolean
+// false as a missing field" (tests/unit/lint_test.bats).
+func TestSchemaReadsABooleanFalseAsAMissingField(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		src, want string
+		errs      int
+	}{
+		{"kind: Lo\napiVersion: false\nmetadata: {name: false}\nspec: {}\n",
+			"[error]   Missing required field: apiVersion\n[error]   Missing required field: metadata.name\n", 2},
+		{"kind: FALSE\napiVersion: lok8s.dev/v1\nmetadata: {name: m}\nspec: {}\n",
+			"[error]   Missing required field: kind\n[warn]   Missing spec.kind (cluster runtime type)\n", 1},
+		{"apiVersion: lok8s.dev/v1\nmetadata: {name: m}\nspec: {kind: false}\n",
+			"[error]   Missing required field: kind\n[warn]   Missing spec.kind (cluster runtime type)\n", 1},
+		{"kind: Lo\napiVersion: lok8s.dev/v1\nmetadata: {name: m}\nspec: {kind: False}\n", "", 0},
+		{"kind: Lo\napiVersion: \"false\"\nmetadata: {name: \"false\"}\nspec: {}\n", "", 0},
+	} {
+		l, base, _, errOut := newLinter(t)
+		dir := filepath.Join(base, "clusters", "f.dev")
+		spec := filepath.Join(dir, "cluster.lok8s.yaml")
+		testutil.WriteFile(t, spec, tc.src)
+		if got := l.schema(dir, spec); got != tc.errs || errOut.String() != tc.want {
+			t.Errorf("%q: schema = %d, stderr %q; want %d, %q", tc.src, got, errOut.String(), tc.errs, tc.want)
+		}
+	}
+}
+
+// clusterref reads spec.clusterRef and its domain with `//` in the bash
+// twin: spec.clusterRef: false is a missing field, and a domain that is a
+// boolean false is no domain, so lint does not look for it. A quoted
+// "false" is a domain. Bats twin: "lint::schema and lint::clusterref read a
+// boolean false as a missing field" (tests/unit/lint_test.bats).
+func TestClusterRefReadsABooleanFalseAsYqDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ spec, want string }{
+		{"spec:\n  clusterRef: false\n", "[error]   Missing required field: spec.clusterRef\n"},
+		{"spec:\n  clusterRef: {domain: False}\n", ""},
+		{"spec:\n  clusterRef: {domain: \"false\"}\n", "[error]   clusterRef.domain 'false' not found in .lok8s/\n"},
+	} {
+		l, base, _, errOut := newLinter(t)
 		dir := filepath.Join(base, "clusters", "a.dev")
 		spec := filepath.Join(dir, "deploy.lok8s.yaml")
 		testutil.WriteFile(t, spec, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n"+tc.spec)

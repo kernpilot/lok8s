@@ -326,6 +326,48 @@ YAML
   done
 }
 
+# lint::schema and lint::clusterref read each field with yq's `//`, which
+# takes a boolean false (false, False or FALSE) as no value: such a field is
+# missing, and spec.kind: false falls back to kind. A quoted "false" is a
+# value. Go twins: TestSchemaReadsABooleanFalseAsAMissingField and
+# TestClusterRefReadsABooleanFalseAsYqDoes (internal/lint).
+@test "lint::schema and lint::clusterref read a boolean false as a missing field" {
+  bats_require_minimum_version 1.5.0
+  local dir="${PATH_CLUSTERS}/f.dev" ref="${PATH_CLUSTERS}/a.dev" src errs want
+  mkdir -p "${dir}" "${ref}"
+  local -a rows=(
+    'kind: Lo\napiVersion: false\nmetadata: {name: false}\nspec: {}\n' 2
+    $'[error]   Missing required field: apiVersion\n[error]   Missing required field: metadata.name'
+    'kind: FALSE\napiVersion: lok8s.dev/v1\nmetadata: {name: m}\nspec: {}\n' 1
+    $'[error]   Missing required field: kind\n[warn]   Missing spec.kind (cluster runtime type)'
+    'apiVersion: lok8s.dev/v1\nmetadata: {name: m}\nspec: {kind: false}\n' 1
+    $'[error]   Missing required field: kind\n[warn]   Missing spec.kind (cluster runtime type)'
+    'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata: {name: m}\nspec: {kind: False}\n' 0 ''
+    'kind: Lo\napiVersion: "false"\nmetadata: {name: "false"}\nspec: {}\n' 0 ''
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" errs="${rows[1]}" want="${rows[2]}"
+    rows=("${rows[@]:3}")
+    printf '%b' "${src}" > "${dir}/cluster.lok8s.yaml"
+    run --separate-stderr lint::schema "${dir}" "${dir}/cluster.lok8s.yaml"
+    [ "${status}" -eq "${errs}" ] || { echo "${src}: rc ${status}, want ${errs}: ${stderr}"; return 1; }
+    [ "${stderr}" = "${want}" ] || { echo "${src}: stderr ${stderr}"; return 1; }
+  done
+  rows=(
+    'spec:\n  clusterRef: false\n' 1 '[error]   Missing required field: spec.clusterRef'
+    'spec:\n  clusterRef: {domain: False}\n' 0 ''
+    'spec:\n  clusterRef: {domain: "false"}\n' 1 "[error]   clusterRef.domain 'false' not found in .lok8s/"
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" errs="${rows[1]}" want="${rows[2]}"
+    rows=("${rows[@]:3}")
+    printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n%b' "${src}" > "${ref}/deploy.lok8s.yaml"
+    run --separate-stderr lint::clusterref "${ref}" "${ref}/deploy.lok8s.yaml"
+    [ "${status}" -eq "${errs}" ] || { echo "${src}: rc ${status}, want ${errs}: ${stderr}"; return 1; }
+    [ "${stderr}" = "${want}" ] || { echo "${src}: stderr ${stderr}"; return 1; }
+  done
+}
+
 # _merge_chain <n>: a spec part with a doubling chain of merge keys. The map
 # a<n> merges a<n-1> twice, so a path read of a key in a map that merges
 # a<n> costs 2^(n+1) map reads. n = 13 is 16384 reads, more than the limit

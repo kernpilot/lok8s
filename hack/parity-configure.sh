@@ -538,6 +538,47 @@ for side in bash go; do
     "/clusters/kdalias.dev/cluster.lok8s.yaml is not a bare driver name, so lo lint does not check spec.kubernetes.version, spec.network.dnsSearch and spec.bootstrap."
   kver_pin "${side}: kdalias.dev runs no rule of the driver" "${WORK}/${side}.err" "spec.kubernetes.version 'kindest" absent
 done
+# fbool.dev: apiVersion and metadata.name are a boolean false. Both read
+# the fields as yq's `//` does, which takes a boolean false as no value:
+# two errors of a missing field. fref.dev: a deploy spec with
+# spec.clusterRef: false misses spec.clusterRef. frefdom.dev: a clusterRef
+# whose domain is False has no domain to check, so the domain passes.
+mkdir -p "${CL}/fbool.dev/secrets" "${CL}/fref.dev/secrets" "${CL}/frefdom.dev/secrets"
+printf 'kind: Lo\napiVersion: false\nmetadata: {name: false}\nspec:\n  bootstrap: []\n' \
+  > "${CL}/fbool.dev/cluster.lok8s.yaml"
+printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: fref\nspec:\n  clusterRef: false\n' \
+  > "${CL}/fref.dev/deploy.lok8s.yaml"
+printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: frefdom\nspec:\n  clusterRef: {domain: False}\n' \
+  > "${CL}/frefdom.dev/deploy.lok8s.yaml"
+check - lint --domain fbool.dev
+lint_err_is fbool.dev "[error]   Missing required field: apiVersion
+[error]   Missing required field: metadata.name
+[error] 2 validation error(s)"
+check - lint --domain fref.dev
+lint_err_is fref.dev "[error]   Missing required field: spec.clusterRef
+[error] 1 validation error(s)"
+check - lint --domain frefdom.dev
+for side in bash go; do
+  kver_pin "${side}: frefdom.dev passes" "${WORK}/${side}.out" "  OK"
+done
+# The same rule in services.yaml and lok8s.yaml, in a project of its own,
+# so that the services.yaml of the cases above stays as it is:
+# defaults.dockerfile: false is no error, a service with path: false has
+# the path ./<name>, and a component with name: false and build: False
+# misses both.
+FBOOL="${WORK}/fbool"
+parity::new_project "${FBOOL}"
+mkdir -p "${FBOOL}/clusters/fb.dev/secrets" "${FBOOL}/app"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fb\nspec:\n  bootstrap: []\n' \
+  > "${FBOOL}/clusters/fb.dev/cluster.lok8s.yaml"
+printf 'defaults:\n  dockerfile: false\nservices:\n  app:\n    path: false\n' > "${FBOOL}/services.yaml"
+printf 'components:\n  - name: false\n    build: False\n' > "${FBOOL}/app/lok8s.yaml"
+PARITY_DIR_GO="${FBOOL}" PARITY_DIR_BASH="${FBOOL}" check - lint --domain fb.dev
+for side in bash go; do
+  kver_pin "${side}: fbool reads the component name as missing" "${WORK}/${side}.err" "lok8s.yaml (app): components[0] is missing required 'name'"
+  kver_pin "${side}: fbool reads the component build as missing" "${WORK}/${side}.err" "lok8s.yaml (app): components[[0]] is missing required 'build'"
+  kver_pin "${side}: fbool reads defaults.dockerfile as unset" "${WORK}/${side}.err" "defaults.dockerfile" absent
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case
