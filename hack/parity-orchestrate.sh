@@ -554,8 +554,8 @@ done
 # dnslist.dev a value that is not a list, and dnsnl.dev two entries that end
 # in a newline (a "…\n" string, a | block scalar): the read pass rejects them
 # with the same lines on both sides, and kind create never runs.
-# `provision --bootstrap` reads the spec through driver::export (bash) /
-# Export (Go) and must stop there too.
+# `provision --bootstrap` and `bootstrap` read the spec through
+# driver::export (bash) / Export (Go) and must stop there too.
 mkdir -p "${PROJ}/clusters"/{dns.dev,dnsalias.dev,dnsmisc.dev,dnsbad.dev,dnslist.dev,dnsnl.dev}
 dns_spec() {  # <domain> <name> <slot> <dnsSearch value…>
   printf 'kind: Lo\nmetadata:\n  name: %s\nspec:\n  runtime: kind\n  network:\n    name: %snet\n    cidr: 10.99.%s.0/24\n    dnsSearch: %s\n  registries:\n    tls: false\n    shared:\n      enabled: false\n' \
@@ -638,6 +638,34 @@ for d in 'dns.dev|  dnsSearch: \["corp\.example\.com", "example\.ts\.net"\]' \
     fi
   done
 done
+# dns_stopped <what> [rc]: the pins of a run that must stop at the failed
+# export of the rejected spec ${d}, on each side. The status is <rc>, or
+# not 0 without <rc>. Stderr ends with the spec.network.dnsSearch error
+# lines: from the first of them to the end, each line is one of them or
+# the end of a value that one of them quotes (a value that ends in a
+# newline, as in dnsnl.dev: that line starts with '). The stdout names no
+# entry: a run that goes on renders the default entry of the Lo driver
+# (cilium). In this project that render fails too (no plugin root), so the
+# status alone does not show the stop. A bash run of lo bootstrap that
+# goes on prints that failure on stdout, a dry run on stderr.
+dns_stopped() {
+  local what="${1}" want="${2:-}" side side_rc after
+  for side in bash go; do
+    # shellcheck disable=SC2154 # go_rc / bash_rc: set by parity::run_pair (hack/lib/parity.sh)
+    if [[ "${side}" == go ]]; then side_rc="${go_rc}"; else side_rc="${bash_rc}"; fi
+    if [[ -n "${want}" && "${side_rc}" == "${want}" ]] || [[ -z "${want}" && "${side_rc}" != 0 ]]; then
+      echo "ok: ${side}: ${what} exits ${side_rc} at the rejected ${d} spec"
+    else fail "${side}: ${what} exits ${side_rc} at the rejected ${d} spec (want ${want:-not 0})"; fi
+    after="$(sed -n '/^error: spec\.network\.dnsSearch/,$p' "${WORK}/${side}.err" \
+      | { grep -v -e '^error: spec\.network\.dnsSearch' -e "^'" || true; } | head -n 1)"
+    if grep -q '^error: spec\.network\.dnsSearch' "${WORK}/${side}.err" && [[ -z "${after}" ]]; then
+      echo "ok: ${side}: ${what} stops at the rejected ${d} spec (stderr ends with its error lines)"
+    else fail "${side}: ${what} went on past the rejected ${d} spec: stderr has no error line of it, or the line '${after}' after it"; fi
+    if grep -q 'cilium' "${WORK}/${side}.out"; then
+      fail "${side}: ${what} ran an entry after the rejected ${d} spec (see ${WORK}/${side}.out)"
+    else echo "ok: ${side}: ${what} runs no entry after the rejected ${d} spec"; fi
+  done
+}
 # --bootstrap needs the cluster's kubeconfig file before it reads the spec.
 mkdir -p "${PROJ}/.kubeconfig"
 for d in dnsbad.dev dnslist.dev dnsnl.dev; do
@@ -649,13 +677,15 @@ for d in dnsbad.dev dnslist.dev dnsnl.dev; do
     else fail "${side}: ${d} not rejected in the read pass (see ${WORK}/${side}.err)"; fi
   done
   dns_check - provision --domain "${d}" --bootstrap
-  for side in bash go; do
-    # shellcheck disable=SC2154 # go_rc / bash_rc: set by parity::run_pair (hack/lib/parity.sh)
-    if [[ "${side}" == go ]]; then side_rc="${go_rc}"; else side_rc="${bash_rc}"; fi
-    if grep -q '^error: spec\.network\.dnsSearch' "${WORK}/${side}.err" && [[ "${side_rc}" != 0 ]]; then
-      echo "ok: ${side}: provision --bootstrap stops at the rejected ${d} spec"
-    else fail "${side}: provision --bootstrap went on past the rejected ${d} spec"; fi
-  done
+  dns_stopped "provision --bootstrap"
+  dns_check - bootstrap --domain "${d}"
+  dns_stopped bootstrap
+  # A dry run exits 2 on each failure outside the diff of an entry, also
+  # on a failed export (bash: bootstrap::_dry_run_exit, Go: the exit of
+  # bootstrapModeFlags). A run that goes on also exits 2, so the other two
+  # pins show the stop.
+  dns_check - bootstrap --domain "${d}" --dry-run
+  dns_stopped "bootstrap --dry-run" 2
   rm -f "${PROJ}/.kubeconfig/${d%.dev}.yaml"
 done
 unset PARITY_KIND_LOG

@@ -329,8 +329,11 @@ bootstrap::dispatch() {
 
   # driver::export: idempotent spec-derived env (LOK8S_SPEC_*, …) — optional per
   # the driver contract (see .lok8s/drivers/README.md), so probe before calling.
+  # A failed export stops the run before the apply, as in provision::dispatch
+  # (the Lo driver fails on a rejected spec.network.dnsSearch). Go twin:
+  # Dispatch (internal/bootstrap/dispatch.go) returns the error of Export.
   if declare -f driver::export &>/dev/null; then
-    driver::export "${domain}"
+    driver::export "${domain}" || return 1
   fi
 
   # A standalone `lo bootstrap` NEVER provisions — the KubeOne driver did not run
