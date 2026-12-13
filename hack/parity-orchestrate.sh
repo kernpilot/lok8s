@@ -554,8 +554,8 @@ done
 # dnslist.dev a value that is not a list, and dnsnl.dev two entries that end
 # in a newline (a "…\n" string, a | block scalar): the read pass rejects them
 # with the same lines on both sides, and kind create never runs.
-# `provision --bootstrap` reads the spec through driver::export (bash) /
-# Export (Go) and must stop there too.
+# `provision --bootstrap` and `bootstrap` read the spec through
+# driver::export (bash) / Export (Go) and must stop there too.
 mkdir -p "${PROJ}/clusters"/{dns.dev,dnsalias.dev,dnsmisc.dev,dnsbad.dev,dnslist.dev,dnsnl.dev}
 dns_spec() {  # <domain> <name> <slot> <dnsSearch value…>
   printf 'kind: Lo\nmetadata:\n  name: %s\nspec:\n  runtime: kind\n  network:\n    name: %snet\n    cidr: 10.99.%s.0/24\n    dnsSearch: %s\n  registries:\n    tls: false\n    shared:\n      enabled: false\n' \
@@ -655,6 +655,13 @@ for d in dnsbad.dev dnslist.dev dnsnl.dev; do
     if grep -q '^error: spec\.network\.dnsSearch' "${WORK}/${side}.err" && [[ "${side_rc}" != 0 ]]; then
       echo "ok: ${side}: provision --bootstrap stops at the rejected ${d} spec"
     else fail "${side}: provision --bootstrap went on past the rejected ${d} spec"; fi
+  done
+  dns_check - bootstrap --domain "${d}"
+  for side in bash go; do
+    if [[ "${side}" == go ]]; then side_rc="${go_rc}"; else side_rc="${bash_rc}"; fi
+    if grep -q '^error: spec\.network\.dnsSearch' "${WORK}/${side}.err" && [[ "${side_rc}" != 0 ]]; then
+      echo "ok: ${side}: bootstrap stops at the rejected ${d} spec"
+    else fail "${side}: bootstrap went on past the rejected ${d} spec"; fi
   done
   rm -f "${PROJ}/.kubeconfig/${d%.dev}.yaml"
 done

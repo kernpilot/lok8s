@@ -2551,6 +2551,28 @@ SCRIPT
   [[ "${output}" != *"spec_domain=[EMPTY]"* ]]
 }
 
+# A failed driver::export stops bootstrap::dispatch before bootstrap::apply
+# and the inventory publish, as provision::dispatch stops (the Lo driver
+# fails on a rejected spec.network.dnsSearch). Go twin: Dispatch
+# (internal/bootstrap/dispatch.go) returns the error of Export.
+@test "bootstrap::dispatch stops when driver::export fails, and applies nothing" {
+  write_cluster_spec "testcni"
+  local driver_dir="${PATH_LOK8S}/drivers/lo"
+  mkdir -p "${driver_dir}"
+  cat > "${driver_dir}/main" <<'SCRIPT'
+driver::export() { echo "export failed: $1" >&2; return 1; }
+SCRIPT
+
+  bootstrap::apply() { echo "apply reached: $1"; }
+  inventory::publish() { echo "publish reached: $1"; }
+
+  run bootstrap::dispatch "test.lok8s.dev"
+  assert_failure
+  assert_output --partial "export failed: test.lok8s.dev"
+  refute_output --partial "apply reached"
+  refute_output --partial "publish reached"
+}
+
 @test "bootstrap::dispatch tolerates a driver without driver::export (still applies)" {
   write_cluster_spec "testcni"
   # Driver implements the contract minimally — no optional driver::export.
