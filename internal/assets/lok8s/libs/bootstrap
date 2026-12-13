@@ -390,17 +390,22 @@ bootstrap::_resolve_entries() {
   # the YAML spec (--yaml-fix-merge-anchor-to-spec), as the version reader
   # does: without the flag, yq v4.54 prints a warning on stderr for a merge
   # key in spec.
-  local _n
+  local _n _rc=0
   local -a _lines=()
   bootstrap::_spec_form_error "${cluster_yaml}" || return 1   # as the apply paths
-  # The two reads hide the error lines of yq: the error line below names the
-  # spec file, as the Go twin does (bootstrap.EntriesError). After the form
-  # check, such a read fails on a root or a spec that is a list, which yq
-  # cannot index (the Go twin reads no entries there), or on a fault of yq
-  # itself (for example a yq older than the flag).
-  if ! out="$(yq --yaml-fix-merge-anchor-to-spec -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" 2>/dev/null && printf .)" \
-     || ! has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}" 2>/dev/null)"; then
-    error "bootstrap: ${cluster_yaml} holds YAML that lo cannot read, which lo does not stack"
+  # The two reads hide the error lines of yq. The form check refuses a
+  # document and a spec that are not a mapping and not null (yq cannot index
+  # a list), and each form that yq cannot read. So after it, such a read
+  # fails only on a fault of yq itself (for example a yq older than the
+  # flag): the error line names the spec file and the exit status of yq,
+  # and does not say that the spec is wrong. The Go twin reads the spec in
+  # memory, with no yq.
+  out="$(yq --yaml-fix-merge-anchor-to-spec -o=json -I=0 '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' "${cluster_yaml}" 2>/dev/null && printf .)" || _rc=$?
+  if (( _rc == 0 )); then
+    has="$(yq -r '.spec | has("bootstrap")' "${cluster_yaml}" 2>/dev/null)" || _rc=$?
+  fi
+  if (( _rc != 0 )); then
+    error "bootstrap: yq failed to read ${cluster_yaml} with the exit status ${_rc}, so lo does not stack. Make sure that yq runs, then run lo again."
     return 1
   fi
   mapfile -t _lines < <(printf '%s' "${out%.}")

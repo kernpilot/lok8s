@@ -533,19 +533,19 @@ _path_without_yq() {
   echo "${1}"
 }
 
-# _yq_fault <text>: defines yq, which runs the real yq, except for a call
-# with an argument equal to <text>: that call prints an error line of yq on
-# stderr and returns 1, as a fault of yq itself does (for example a yq
-# older than a flag). A test runs `unset -f yq` after the call that it
-# checks.
+# _yq_fault <text> [status]: defines yq, which runs the real yq, except for
+# a call with an argument equal to <text>: that call prints an error line of
+# yq on stderr and returns <status> (default 1), as a fault of yq itself does
+# (for example a yq older than a flag). A test runs `unset -f yq` after the
+# call that it checks.
 _yq_fault() {
-  export YQ_FAULT_TEXT="${1}"
+  export YQ_FAULT_TEXT="${1}" YQ_FAULT_RC="${2:-1}"
   yq() {
     local _a
     for _a in "$@"; do
       if [[ "${_a}" == "${YQ_FAULT_TEXT}" ]]; then
         echo "Error: a fault of yq" >&2
-        return 1
+        return "${YQ_FAULT_RC}"
       fi
     done
     command yq "$@"

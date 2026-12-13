@@ -429,6 +429,52 @@ done
 kver_problem khide.dev  "spec.kubernetes.version cannot be read: the spec file has a key twice in one mapping. It also has an alias on the path to the value or in a merge key (<<). Write each key once, or remove the alias."
 kver_problem kshare.dev "spec.kubernetes.version cannot be read: a mapping in the spec file has a merge key (<<) and another key with the same name. Write each key once."
 kver_clean   llead.dev
+# A document, metadata, spec or spec.clusterRef that is a list or a scalar
+# (not null): the field checks give one error line for the map that is not
+# one, and check no field. The other rules give their own lines: the
+# version reader names the spec, and the form check of the entries refuses
+# the spec. A document that is not a map has no kind, so the rules that
+# need the kind do not run. The bash tree prints no yq error for these
+# shapes (yq cannot index a list).
+mkdir -p "${CL}"/{slist,sroot,sscalar,stext,snum,smeta,sref}.dev/secrets
+sp_head='kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: sp\n'
+printf '%b' "${sp_head}spec: [a]\n" > "${CL}/slist.dev/cluster.lok8s.yaml"
+printf -- '- kind: Lo\n' > "${CL}/sroot.dev/cluster.lok8s.yaml"
+printf 'x\n' > "${CL}/sscalar.dev/cluster.lok8s.yaml"
+printf '%b' "${sp_head}spec: x\n" > "${CL}/stext.dev/cluster.lok8s.yaml"
+printf '%b' "${sp_head}spec: 5\n" > "${CL}/snum.dev/cluster.lok8s.yaml"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata: [a]\nspec:\n  bootstrap: []\n' > "${CL}/smeta.dev/cluster.lok8s.yaml"
+printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: sref\nspec:\n  clusterRef: x\n' \
+  > "${CL}/sref.dev/deploy.lok8s.yaml"
+sp_all="not a map, so lo lint does not check kind, apiVersion, metadata.name and spec.kind."
+for d in slist sroot sscalar stext snum smeta sref; do
+  check - lint --domain "${d}.dev"
+  for side in bash go; do
+    kver_pin "${side}: ${d}.dev prints no yq error" "${WORK}/${side}.err" "Error: " absent
+  done
+  case "${d}" in
+    slist) lint_err_is slist.dev "[error]   spec in PROJ/clusters/slist.dev/cluster.lok8s.yaml is a list, ${sp_all} Write spec as a YAML map.
+[error]   spec.kubernetes.version cannot be read: spec is a list, not a map. Write spec as a YAML map.
+[error] bootstrap: PROJ/clusters/slist.dev/cluster.lok8s.yaml holds a spec that is not a mapping, which lo does not stack
+[error] 3 validation error(s)" ;;
+    sroot) lint_err_is sroot.dev "[error]   the document in PROJ/clusters/sroot.dev/cluster.lok8s.yaml is a list, ${sp_all} Write the document as a YAML map.
+[error] 1 validation error(s)" ;;
+    sscalar) lint_err_is sscalar.dev "[error]   the document in PROJ/clusters/sscalar.dev/cluster.lok8s.yaml is a scalar, ${sp_all} Write the document as a YAML map.
+[error] 1 validation error(s)" ;;
+    stext) lint_err_is stext.dev "[error]   spec in PROJ/clusters/stext.dev/cluster.lok8s.yaml is a scalar, ${sp_all} Write spec as a YAML map.
+[error]   spec.kubernetes.version cannot be read: spec is 'x', not a map. Write spec as a YAML map.
+[error] bootstrap: PROJ/clusters/stext.dev/cluster.lok8s.yaml holds a spec that is not a mapping, which lo does not stack
+[error] 3 validation error(s)" ;;
+    snum) lint_err_is snum.dev "[error]   spec in PROJ/clusters/snum.dev/cluster.lok8s.yaml is a scalar, ${sp_all} Write spec as a YAML map.
+[error]   spec.kubernetes.version cannot be read: spec is '5', not a map. Write spec as a YAML map.
+[error] bootstrap: PROJ/clusters/snum.dev/cluster.lok8s.yaml holds a spec that is not a mapping, which lo does not stack
+[error] 3 validation error(s)" ;;
+    smeta) lint_err_is smeta.dev "[error]   metadata in PROJ/clusters/smeta.dev/cluster.lok8s.yaml is a list, ${sp_all} Write metadata as a YAML map.
+[error] 1 validation error(s)" ;;
+    sref) lint_err_is sref.dev "[error]   spec.clusterRef in PROJ/clusters/sref.dev/deploy.lok8s.yaml is a scalar, not a map, so lo lint does not check spec.clusterRef. Write spec.clusterRef as a YAML map.
+[error] 1 validation error(s)" ;;
+  esac
+done
 lay_problem() {  # <domain> <the problem, after the spec path>
   check - lint --domain "${1}"
   for side in bash go; do
@@ -558,8 +604,10 @@ done
 # fbool.dev: apiVersion and metadata.name are a boolean false. Both read
 # the fields as yq's `//` does, which takes a boolean false as no value:
 # two errors of a missing field. fref.dev: a deploy spec with
-# spec.clusterRef: false misses spec.clusterRef. frefdom.dev: a clusterRef
-# whose domain is False has no domain to check, so the domain passes.
+# spec.clusterRef: false has a scalar where lo lint reads a map, so it is
+# the one error line of a map that is not one, as in sref.dev.
+# frefdom.dev: a clusterRef whose domain is False has no domain to check,
+# so the domain passes.
 mkdir -p "${CL}/fbool.dev/secrets" "${CL}/fref.dev/secrets" "${CL}/frefdom.dev/secrets"
 printf 'kind: Lo\napiVersion: false\nmetadata: {name: false}\nspec:\n  bootstrap: []\n' \
   > "${CL}/fbool.dev/cluster.lok8s.yaml"
@@ -572,7 +620,7 @@ lint_err_is fbool.dev "[error]   Missing required field: apiVersion
 [error]   Missing required field: metadata.name
 [error] 2 validation error(s)"
 check - lint --domain fref.dev
-lint_err_is fref.dev "[error]   Missing required field: spec.clusterRef
+lint_err_is fref.dev "[error]   spec.clusterRef in PROJ/clusters/fref.dev/deploy.lok8s.yaml is a scalar, not a map, so lo lint does not check spec.clusterRef. Write spec.clusterRef as a YAML map.
 [error] 1 validation error(s)"
 check - lint --domain frefdom.dev
 for side in bash go; do

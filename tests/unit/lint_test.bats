@@ -329,7 +329,9 @@ YAML
 # lint::schema and lint::clusterref read each field with yq's `//`, which
 # takes a boolean false (false, False or FALSE) as no value: such a field is
 # missing, and spec.kind: false falls back to kind. A quoted "false" is a
-# value. Go twins: TestSchemaReadsABooleanFalseAsAMissingField and
+# value. spec.clusterRef: false is a scalar on the path of
+# lint::clusterref, so lint::_merge_guard refuses it, as each scalar there.
+# Go twins: TestSchemaReadsABooleanFalseAsAMissingField and
 # TestClusterRefReadsABooleanFalseAsYqDoes (internal/lint).
 @test "lint::schema and lint::clusterref read a boolean false as a missing field" {
   bats_require_minimum_version 1.5.0
@@ -354,7 +356,7 @@ YAML
     [ "${stderr}" = "${want}" ] || { echo "${src}: stderr ${stderr}"; return 1; }
   done
   rows=(
-    'spec:\n  clusterRef: false\n' 1 '[error]   Missing required field: spec.clusterRef'
+    'spec:\n  clusterRef: false\n' 1 "[error]   spec.clusterRef in ${ref}/deploy.lok8s.yaml is a scalar, not a map, so lo lint does not check spec.clusterRef. Write spec.clusterRef as a YAML map."
     'spec:\n  clusterRef: {domain: False}\n' 0 ''
     'spec:\n  clusterRef: {domain: "false"}\n' 1 "[error]   clusterRef.domain 'false' not found in .lok8s/"
   )
@@ -460,20 +462,35 @@ _merge_rows_run() {
     deploy "${head}"'x: &x\n  <<: *x\nspec:\n  clusterRef: {domain: r.dev}\n' ''
 }
 
-# lint::clusterref reads the maps on its path only under a map: a spec that
-# is a list gives the one yq error of the read of spec.clusterRef, not a
-# second one of lint::_merge_guard. The file holds a merge key off the path
-# (y), so that lint::_merge_guard reads the path. Go prints the Missing
-# line, but no yq error: the read of a list spec is not the same, a
-# separate issue.
-@test "lint::clusterref reads a list spec once" {
-  local f="${PATH_CLUSTERS}/a.dev/deploy.lok8s.yaml"
-  mkdir -p "${PATH_CLUSTERS}/a.dev"
-  printf 'apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\nx: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n' > "${f}"
-  run --separate-stderr lint::clusterref "${PATH_CLUSTERS}/a.dev" "${f}"
-  [ "$(grep -c '^Error: ' <<<"${stderr}")" -eq 1 ] || fail "stderr: ${stderr}"
-  [ "$(grep -c "cannot index array with 'clusterRef'" <<<"${stderr}")" -eq 1 ] || fail "stderr: ${stderr}"
-  [[ "${stderr}" == *"[error]   Missing required field: spec.clusterRef" ]] || fail "stderr: ${stderr}"
+# A map on the path of lint::schema or lint::clusterref (the document,
+# metadata, spec, spec.clusterRef) that is a list or a scalar, not null, is
+# one error line (lint::_merge_guard), and the rule checks no field: yq
+# cannot index a list, and a scalar holds no field. An alias counts as the
+# node that it names. A null map is a missing one. The stderr holds no yq
+# error. One file holds a merge key off the path (y), so that the merge
+# graph is not empty. Go twins: TestSchemaRefusesAHopThatIsNotAMap and
+# TestClusterRefRefusesAHopThatIsNotAMap (internal/lint).
+@test "lint::schema and lint::clusterref refuse a map on their path that is a list or a scalar" {
+  local head='kind: Lo\napiVersion: lok8s.dev/v1\n'
+  local dep='apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n'
+  local all='not a map, so lo lint does not check kind, apiVersion, metadata.name and spec.kind.'
+  local ref='not a map, so lo lint does not check spec.clusterRef.'
+  _merge_rows_run lint::schema "${PATH_CLUSTERS}/s.dev" \
+    cluster '- kind: Lo\n' "[error]   the document in FILE is a list, ${all} Write the document as a YAML map." \
+    cluster 'x\n' "[error]   the document in FILE is a scalar, ${all} Write the document as a YAML map." \
+    cluster "${head}"'metadata: [a]\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map." \
+    cluster "${head}"'metadata: {name: s}\nspec: [a]\n' "[error]   spec in FILE is a list, ${all} Write spec as a YAML map." \
+    cluster "${head}"'metadata: {name: s}\nspec: x\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
+    cluster "${head}"'metadata: {name: s}\nspec: 5\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
+    cluster "${head}"'l: &l [a]\nmetadata: {name: s}\nspec: *l\n' "[error]   spec in FILE is a list, ${all} Write spec as a YAML map." \
+    cluster "${head}"'metadata: {name: s}\nspec: ~\n' '' \
+    deploy "${head}"'metadata: {name: s}\nspec: [a]\n' ''
+  _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
+    deploy "${dep}"'spec: {clusterRef: x}\n' "[error]   spec.clusterRef in FILE is a scalar, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}"'spec: {clusterRef: [a]}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}"'x: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n' "[error]   spec in FILE is a list, ${ref} Write spec as a YAML map." \
+    deploy "${dep}"'spec: x\n' "[error]   spec in FILE is a scalar, ${ref} Write spec as a YAML map." \
+    deploy "${dep}"'spec: {clusterRef: ~}\n' '[error]   Missing required field: spec.clusterRef'
 }
 
 # lint::_yq reads through yqbound::run with the limits of the version reader

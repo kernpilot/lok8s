@@ -439,6 +439,38 @@ YAML
   done
 }
 
+# A document or a spec that is a list or a scalar is the error of the form
+# check of the apply paths, never the line of a read that yq cannot do:
+# such a node holds no spec.bootstrap, and yq cannot index a list. A null
+# spec reads as no spec.bootstrap (the default of the driver). Go twin:
+# TestResolveEntriesRefusesADocumentOrASpecThatIsNotAMapping
+# (internal/bootstrap).
+@test "_resolve_entries: a document or a spec that is not a mapping is the error of the form check" {
+  local src problem
+  local -a rows=(
+    '- kind: Lo\n' "a document that is not a mapping"
+    'x\n' "a document that is not a mapping"
+    'kind: Lo\nspec: [a]\n' "a spec that is not a mapping"
+    'kind: Lo\nspec: x\n' "a spec that is not a mapping"
+    'kind: Lo\nspec: 5\n' "a spec that is not a mapping"
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" problem="${rows[1]}"
+    rows=("${rows[@]:2}")
+    printf '%b' "${src}" > "${CLUSTER_YAML}"
+    run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+    [ "${status}" -eq 1 ] || { echo "${src}: rc ${status}: ${output}"; return 1; }
+    [ -z "${output}" ] || { echo "entries for ${src}: ${output}"; return 1; }
+    [ "${stderr}" = "[error] bootstrap: ${CLUSTER_YAML} holds ${problem}, which lo does not stack" ] \
+      || { echo "stderr for ${src}: ${stderr}"; return 1; }
+  done
+  printf 'kind: Lo\nspec: ~\n' > "${CLUSTER_YAML}"
+  run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
+  assert_success
+  assert_output "cilium"
+  [ -z "${stderr}" ]
+}
+
 @test "_resolve_entries: absent bootstrap defaults to cilium for lo" {
   cat > "${CLUSTER_YAML}" <<'YAML'
 kind: Lo
@@ -478,7 +510,7 @@ YAML
 # spec.bootstrap (the default). The Go twin (ResolveEntries) reads the spec
 # in one parse and has no such reads.
 @test "_resolve_entries: a read that does not give every entry in full is an error" {
-  local mode text
+  local mode text want
   printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium\n    - ccm: {values: {a: 1}}\n' > "${CLUSTER_YAML}"
   run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
   assert_success
@@ -488,11 +520,15 @@ YAML
       has-*) text='.spec | has("bootstrap")' ;;
       *) text='([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' ;;
     esac
+    case "${mode}" in
+      fail|has-fail) want="bootstrap: yq failed to read ${CLUSTER_YAML} with the exit status 1, so lo does not stack. Make sure that yq runs, then run lo again." ;;
+      *) want="bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack" ;;
+    esac
     _yq_cut "${text}" "${mode#has-}"
     run bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
     unset -f yq
     [ "${status}" -eq 1 ] || { echo "${mode}: rc ${status}: ${output}"; return 1; }
-    assert_output --partial "bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack"
+    assert_output --partial "${want}"
     [[ "$(wc -l < "${YQ_CUT_LOG}")" == 1 ]] || { echo "${mode}: the stub ran $(wc -l < "${YQ_CUT_LOG}") times"; return 1; }
   done
   : > "${CLUSTER_YAML}"
@@ -502,19 +538,19 @@ YAML
 }
 
 # A read of the entries that fails after the form check (a fault of yq
-# itself) gives the one error line of the resolve, with no error line of
-# yq, as the Go twin prints only its error (bootstrap.EntriesError).
-# _yq_fault is in tests/test_helper.bash.
-@test "_resolve_entries: a failed read prints no error line of yq" {
+# itself) gives the one error line of the resolve with the exit status of
+# yq, and no error line of yq. The line does not say that the spec is
+# wrong. _yq_fault is in tests/test_helper.bash.
+@test "_resolve_entries: a failed read names the exit status of yq and prints no error line of yq" {
   local text
   printf 'kind: Lo\nspec:\n  bootstrap:\n    - cilium\n' > "${CLUSTER_YAML}"
   for text in '([.spec.bootstrap[]?] | length), .spec.bootstrap[]?' '.spec | has("bootstrap")'; do
-    _yq_fault "${text}"
+    _yq_fault "${text}" 7
     run --separate-stderr bootstrap::_resolve_entries "${CLUSTER_YAML}" lo
     unset -f yq
     [ "${status}" -eq 1 ] || fail "${text}: rc ${status}"
     [ -z "${output}" ] || fail "${text}: stdout [${output}]"
-    [ "${stderr}" = "[error] bootstrap: ${CLUSTER_YAML} holds YAML that lo cannot read, which lo does not stack" ] \
+    [ "${stderr}" = "[error] bootstrap: yq failed to read ${CLUSTER_YAML} with the exit status 7, so lo does not stack. Make sure that yq runs, then run lo again." ] \
       || fail "${text}: stderr [${stderr}]"
   done
 }
@@ -10405,6 +10441,39 @@ _form_rows() {
     "${bom}" 'x: \xef\xbb\xbf1\nspec:\n  bootstrap:\n    - cilium\n'
     "${directive}" 'spec:\n  bootstrap:\n    - cilium\n%x\n'
     "${unread}" 'spec:\n  bootstrap:\n    - cilium\n\0'
+  )
+  _form_rows .spec.bootstrap "${rows[@]}"
+}
+
+# With a root (.spec.bootstrap), a document that is not a mapping and not
+# null is "a document that is not a mapping", and a spec that is not a
+# mapping and not null is "a spec that is not a mapping": such a node holds
+# no spec.bootstrap, and yq cannot index a list, so the check names the
+# form and is never "YAML that lo cannot read". An alias of a list as the
+# spec is an anchor first. A null spec, a missing spec and an empty file
+# pass. The Go twin is TestBootstrapProblem, with the same rows.
+@test "addons::_form_problem with a root refuses a document or a spec that is not a mapping" {
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
+  local spec="a spec that is not a mapping"
+  _form_texts
+  local -a rows=(
+    "${root}" '- kind: Lo\n'
+    "${root}" '[]\n'
+    "${root}" 'x\n'
+    "${root}" '5\n'
+    "${anchor}" '&a x\n'
+    "${spec}" 'kind: Lo\nspec: [a]\n'
+    "${spec}" 'kind: Lo\nspec: x\n'
+    "${spec}" 'kind: Lo\nspec: 5\n'
+    "${spec}" 'kind: Lo\nspec: false\n'
+    "${spec}" 'kind: Lo\nspec: ""\n'
+    "${spec}" 'kind: Lo\nspec: [&a x, *a]\n'
+    "${anchor}" 'x: &s [a]\nspec: *s\n'
+    "${docs}" 'kind: Lo\nspec: [a]\n---\nkind: Lo\n'
+    '' 'kind: Lo\nspec: ~\n'
+    '' 'kind: Lo\nspec:\n'
+    '' 'kind: Lo\nspec: {}\n'
+    '' ''
   )
   _form_rows .spec.bootstrap "${rows[@]}"
 }

@@ -277,7 +277,7 @@ func TestNonSpecificTagFindsTheBangOnly(t *testing.T) {
 // (addons::_form_problem), and each form has its own text.
 func TestFormsProblemOrder(t *testing.T) {
 	all := Forms{Unreadable: true, Anchor: true, Documents: true, Tag: true, MergeKey: true, ComplexKey: true,
-		KeyStyle: true, PlainKey: true, NonFinite: true, Root: true}
+		KeyStyle: true, PlainKey: true, NonFinite: true, Root: true, Spec: true}
 	steps := []struct {
 		drop func(*Forms)
 		text string
@@ -292,6 +292,7 @@ func TestFormsProblemOrder(t *testing.T) {
 		{func(f *Forms) { f.PlainKey = false }, FormPlainKey},
 		{func(f *Forms) { f.NonFinite = false }, FormNonFinite},
 		{func(f *Forms) { f.Root = false }, FormRoot},
+		{func(f *Forms) { f.Spec = false }, FormSpec},
 	}
 	f := all
 	for _, st := range steps {
@@ -326,8 +327,9 @@ func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 		FormPlainKey:   "a plain mapping key that YAML can read as a number, a bool, a null or a date",
 		FormNonFinite:  "a plain .nan or .inf value",
 		FormRoot:       "a document that is not a mapping",
+		FormSpec:       "a spec that is not a mapping",
 	}
-	if len(texts) != 12 {
+	if len(texts) != 13 {
 		t.Fatalf("two forms have the same text: %d texts", len(texts))
 	}
 	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), ".lok8s", "libs", "addons"))
@@ -339,8 +341,14 @@ func TestFormTextsAndPatternsMatchTheBashTwin(t *testing.T) {
 		if got != want {
 			t.Errorf("form text %q, want %q", got, want)
 		}
-		if !strings.Contains(bash, "printf '%s\\n' \""+got+"\"") {
-			t.Errorf("addons::_form_problem does not print %q", got)
+		line := got
+		if got == FormSpec {
+			// The bash twin names the keys on the path to its root, spec for
+			// .spec.bootstrap.
+			line = strings.Replace(got, "spec", "${_path_names}", 1)
+		}
+		if !strings.Contains(bash, "printf '%s\\n' \""+line+"\"") {
+			t.Errorf("addons::_form_problem does not print %q", line)
 		}
 	}
 	for _, pat := range []string{PlainKeyPattern, PlainNumberPattern, NonFinitePattern} {
@@ -812,9 +820,14 @@ func TestPlainKeyNotString(t *testing.T) {
 // mapping on the path with an anchor is an anchor, also when it holds a
 // merge key. An alias as a key has its own name, as in yq: *a is not the
 // key spec, also when a names the text spec, and it is an anchor on the
-// path. Each other form counts under spec.bootstrap only. The bats
-// twin is "addons::_form_problem with a root reads an anchor, an alias and
-// a merge key on the path to it" in tests/unit/bootstrap_test.bats.
+// path. A document that is not a mapping and not null is FormRoot, and a
+// spec that is not a mapping and not null is FormSpec, also an alias of a
+// list after its anchor, and a list with an anchor in it. Each other form
+// counts under spec.bootstrap only. The bats twins are
+// "addons::_form_problem with a root reads an anchor, an alias and a merge
+// key on the path to it" and "addons::_form_problem with a root refuses a
+// document or a spec that is not a mapping" in
+// tests/unit/bootstrap_test.bats.
 func TestBootstrapProblem(t *testing.T) {
 	for _, tc := range []struct{ src, want string }{
 		{"spec:\n  bootstrap:\n    - cilium\n", ""},
@@ -860,6 +873,23 @@ func TestBootstrapProblem(t *testing.T) {
 		{"x: \xef\xbb\xbf1\nspec:\n  bootstrap:\n    - cilium\n", FormBOM},
 		{"spec:\n  bootstrap:\n    - cilium\n%x\n", FormDirective},
 		{"spec:\n  bootstrap:\n    - cilium\n\x00", FormUnreadable},
+		{"- kind: Lo\n", FormRoot},
+		{"[]\n", FormRoot},
+		{"x\n", FormRoot},
+		{"5\n", FormRoot},
+		{"&a x\n", FormAnchor},
+		{"kind: Lo\nspec: [a]\n", FormSpec},
+		{"kind: Lo\nspec: x\n", FormSpec},
+		{"kind: Lo\nspec: 5\n", FormSpec},
+		{"kind: Lo\nspec: false\n", FormSpec},
+		{"kind: Lo\nspec: \"\"\n", FormSpec},
+		{"kind: Lo\nspec: [&a x, *a]\n", FormSpec},
+		{"x: &s [a]\nspec: *s\n", FormAnchor},
+		{"kind: Lo\nspec: [a]\n---\nkind: Lo\n", FormDocuments},
+		{"kind: Lo\nspec: ~\n", ""},
+		{"kind: Lo\nspec:\n", ""},
+		{"kind: Lo\nspec: {}\n", ""},
+		{"", ""},
 	} {
 		if got := BootstrapProblem([]byte(tc.src)); got != tc.want {
 			t.Errorf("BootstrapProblem(%q) = %q, want %q", tc.src, got, tc.want)
