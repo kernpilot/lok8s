@@ -868,6 +868,64 @@ YAML
   done
 }
 
+# An anchor whose value holds an alias of itself: yaml.v2, which Tilt reads
+# services.yaml with, stops on the file ("anchor 'x' value contains
+# itself"). Each such anchor is one error, in the order of the document,
+# also for an alias in a key and for an anchor on the whole document, and
+# lint goes on with the other checks. An alias after an inner anchor of the
+# same name, and an alias of an earlier anchor, are no error. Go twin:
+# TestServicesRefusesAnAliasThatContainsItself (internal/lint/services_test.go).
+@test "lint::services refuses an anchor whose value holds an alias of itself" {
+  bats_require_minimum_version 1.5.0
+  local row file e want n
+  _self() { printf "the value of the anchor &%s holds the alias *%s, and Tilt stops on such a file (anchor '%s' value contains itself). Remove the alias." "$1" "$1" "$1"; }
+  local -a rows=(
+    $'services:\n  app:\n    watch: &w [*w]|w'
+    'registry: &r {endpoint: *r}|r'
+    'metadata: {a: &a [&b [*b], *a]}|a b'
+    'metadata: {d: &d {*d: 1}}|d'
+    'metadata: {w: &w [*w, {x: *w}]}|w'
+    'metadata: {z: &z [*z], a: &a [*a]}|z a'
+    'metadata: {a: &x [*x], b: &x [*x]}|x'
+    $'&r\nmetadata: {self: *r}|r'
+    'metadata: {c: &c {k: &c [1], j: *c}}|'
+    'metadata: {x: &x [1], y: [*x, *x]}|'
+  )
+  for row in "${rows[@]}"; do
+    file="${row%|*}"
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/services.yaml"
+    want="" n=0
+    for e in ${row##*|}; do
+      want+="${want:+$'\n'}[error]   services.yaml: $(_self "${e}")"
+      n=$(( n + 1 ))
+    done
+    run --separate-stderr lint::services
+    if (( n == 0 )); then
+      [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "${file}: status ${status}, stderr: ${stderr}"; return 1; }
+    else
+      want+=$'\n'"[error]   ${n} services.yaml/lok8s.yaml validation error(s)"
+      [ "${status}" -eq 1 ] && [ "${stderr}" = "${want}" ] || { echo "${file}: status ${status}"; echo "stderr: ${stderr}"; echo "want: ${want}"; return 1; }
+    fi
+  done
+
+  # With another error: the anchor comes first, and lint goes on.
+  printf 'registry:\n  parallel: &p [*p]\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  run --separate-stderr lint::services
+  [ "${status}" -eq 1 ]
+  [ "${stderr}" = "[error]   services.yaml: $(_self p)
+[error]   services.yaml: registry.parallel must be a non-negative integer in digits, got a list
+[error]   2 services.yaml/lok8s.yaml validation error(s)" ]
+}
+
+# lint::_self_aliases reads the first document only, as the Go twin reads
+# the first document of services.yaml.
+@test "lint::_self_aliases reads the first document of the file" {
+  printf 'metadata: {z: &z [*z]}\n---\nx: &x [*x]\n' > "${BATS_TEST_TMPDIR}/two.yaml"
+  run lint::_self_aliases "${BATS_TEST_TMPDIR}/two.yaml"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "z" ]
+}
+
 # The reads go to a copy of services.yaml with each merge list in reverse
 # order (lint::_merge_copy), a new file under TMPDIR. A RETURN trap removes
 # it at the return of lint::services and of lint::drift, also when lint

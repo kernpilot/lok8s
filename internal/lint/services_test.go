@@ -394,6 +394,57 @@ func TestServicesRefusesTheMergeKeys(t *testing.T) {
 	}
 }
 
+// An anchor whose value holds an alias of itself: yaml.v2, which Tilt
+// reads services.yaml with, stops on the file ("anchor 'x' value contains
+// itself"). Each such anchor is one error, in the order of the document,
+// also for an alias in a key and for an anchor on the whole document, and
+// lint goes on with the other checks. An alias after an inner anchor of
+// the same name, and an alias of an earlier anchor, are no error. Bats
+// twin: "lint::services refuses an anchor whose value holds an alias of
+// itself" (tests/unit/lint_services_test.bats).
+func TestServicesRefusesAnAliasThatContainsItself(t *testing.T) {
+	t.Parallel()
+	self := func(a string) string {
+		return "the value of the anchor &" + a + " holds the alias *" + a + ", and Tilt stops on such a file (anchor '" + a + "' value contains itself). Remove the alias."
+	}
+	for _, tc := range []struct {
+		name, yaml string
+		errs       []string
+	}{
+		{"a watch list", "services:\n  app:\n    watch: &w [*w]\n", []string{self("w")}},
+		{"a registry", "registry: &r {endpoint: *r}\n", []string{self("r")}},
+		{"two anchors, one in the other", "metadata: {a: &a [&b [*b], *a]}\n", []string{self("a"), self("b")}},
+		{"a key", "metadata: {d: &d {*d: 1}}\n", []string{self("d")}},
+		{"two aliases of one anchor", "metadata: {w: &w [*w, {x: *w}]}\n", []string{self("w")}},
+		{"two anchors in the order of the document", "metadata: {z: &z [*z], a: &a [*a]}\n", []string{self("z"), self("a")}},
+		{"two nodes with one anchor name", "metadata: {a: &x [*x], b: &x [*x]}\n", []string{self("x")}},
+		{"the whole document", "&r\nmetadata: {self: *r}\n", []string{self("r")}},
+		{"with another error", "registry:\n  parallel: &p [*p]\n", []string{self("p"), "registry.parallel must be a non-negative integer in digits, got a list"}},
+		{"an inner anchor of the same name", "metadata: {c: &c {k: &c [1], j: *c}}\n", nil},
+		{"an alias of an earlier anchor", "metadata: {x: &x [1], y: [*x, *x]}\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var wantB strings.Builder
+			for _, e := range tc.errs {
+				wantB.WriteString("[error]   services.yaml: " + e + "\n")
+			}
+			if len(tc.errs) > 0 {
+				wantB.WriteString("[error]   " + strconv.Itoa(len(tc.errs)) + " services.yaml/lok8s.yaml validation error(s)\n")
+			}
+			want := wantB.String()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.yaml)
+			if ok := l.services(); ok != (want == "") {
+				t.Errorf("services() = %v, want %v", ok, want == "")
+			}
+			if got := errOut.String(); got != want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
+			}
+		})
+	}
+}
+
 // The types of services.yaml that the Tiltfile checks. registry, defaults,
 // services and each entry are maps, registry.parallel is an integer in
 // digits, build is a bool as Tilt reads it (YAML 1.1: also a plain yes,

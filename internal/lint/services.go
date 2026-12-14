@@ -106,6 +106,14 @@ func (l *Linter) services() bool {
 		return false
 	}
 
+	// -- anchors -- an anchor whose value holds an alias of itself: Tilt
+	// stops on the file. Each such anchor is one error, and lint goes on:
+	// yaml.v3 and yq read the file without a loop.
+	for _, a := range selfContainingAnchors(root) {
+		ui.ErrorTo(l.ErrOut, "  services.yaml: "+selfAliasText, a)
+		errs++
+	}
+
 	// -- top-level keys --
 	topKeys := mergedKeys(root)
 	for _, k := range topKeys {
@@ -266,6 +274,63 @@ func servicesMergeProblem(root *yaml.Node) string {
 	default:
 		return fmt.Sprintf(mergeReadsText, file, lodriver.MaxMergeReads, file)
 	}
+}
+
+// selfAliasText is the problem of an anchor whose value holds an alias of
+// itself (selfContainingAnchors), with the anchor as its argument. The
+// text in the parentheses is the error of yaml.v2.
+const selfAliasText = "the value of the anchor &%[1]s holds the alias *%[1]s, and Tilt stops on such a file (anchor '%[1]s' value contains itself). Remove the alias."
+
+// selfContainingAnchors lists the anchor of each node of services.yaml
+// whose value holds an alias of that node, each name once, in the order of
+// the document. Tilt reads services.yaml with yaml.v2. yaml.v2 decodes the
+// whole file, and an alias decodes the node that it names, so it stops on
+// such a node: "anchor 'x' value contains itself". An alias names the node
+// of the last anchor of its name before it (the Alias of yaml.v3), so an
+// alias after an inner anchor of the same name names the inner node. The
+// walk includes the keys: yaml.v2 also decodes a key that is an alias of
+// its own map. A merge key (<<) that names an enclosing map is a merge
+// cycle, and servicesMergeProblem stops lint before this check. Bash twin:
+// lint::_self_aliases.
+func selfContainingAnchors(root *yaml.Node) []string {
+	if root == nil {
+		return nil
+	}
+	open := map[*yaml.Node]bool{}
+	cyclic := map[*yaml.Node]bool{}
+	var mark func(n *yaml.Node)
+	mark = func(n *yaml.Node) {
+		if n.Kind == yaml.AliasNode {
+			if open[n.Alias] {
+				cyclic[n.Alias] = true
+			}
+			return
+		}
+		open[n] = true
+		for _, c := range n.Content {
+			mark(c)
+		}
+		delete(open, n)
+	}
+	mark(root)
+
+	var names []string
+	seen := map[string]bool{}
+	var list func(n *yaml.Node)
+	list = func(n *yaml.Node) {
+		if cyclic[n] && !seen[n.Anchor] {
+			seen[n.Anchor] = true
+			names = append(names, n.Anchor)
+		}
+		if n.Kind == yaml.AliasNode {
+			return
+		}
+		for _, c := range n.Content {
+			list(c)
+		}
+	}
+	list(root)
+	return names
 }
 
 // mergedKeys lists the keys of the map m as Tilt reads services.yaml: its

@@ -971,6 +971,14 @@ else in `services.yaml`:
 the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.
 ```
 
+Tilt also stops on an anchor whose value holds an alias of itself, as in
+`watch: &w [*w]` or `registry: &r {endpoint: *r}`. `lo lint` counts one
+error for each such anchor and goes on with the other checks:
+
+```
+services.yaml: the value of the anchor &w holds the alias *w, and Tilt stops on such a file (anchor 'w' value contains itself). Remove the alias.
+```
+
 ## Unlabeled resources
 
 The Tilt extension routes manifests to services using two labels:

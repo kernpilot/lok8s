@@ -161,6 +161,28 @@ lint::_services_merges() {
     ", so lo lint does not check services.yaml. Define the anchor outside the merge list."
 }
 
+# lint::_self_aliases <file>: the anchor of each node of the first document
+# whose value holds an alias of that node, one on each line, each name
+# once, in the order of the document. Tilt reads services.yaml with
+# yaml.v2. yaml.v2 decodes the whole file, and an alias decodes the node
+# that it names, so it stops on such a node: "anchor 'x' value contains
+# itself". An alias names the node of the last anchor of its name before
+# it. So in the nodes of an anchored value (... gives them in the order of
+# the document, each key before its value), the first node after the
+# anchored node that has the same anchor or is an alias of it decides: an
+# alias names the anchored node, and an inner anchor of the same name
+# takes the later aliases. The walk includes the keys: yaml.v2 also
+# decodes a key that is an alias of its own map. The anchor comes from the
+# node, not from $a: yq gives a variable also after an empty select. A
+# merge key (<<) that names an enclosing map is a merge cycle, and
+# lint::_services_merges stops lint before this check. Go twin:
+# selfContainingAnchors (internal/lint/services.go).
+lint::_self_aliases() {
+  yq -r '[select(document_index == 0) | ... | select(anchor != "") | anchor as $a
+    | select(([... | select(anchor == $a or (kind == "alias" and alias == $a))] | .[1] | kind) == "alias")
+    | anchor] | unique | .[]' "${1}" 2>/dev/null
+}
+
 # lint::_merge_copy <file> <var>: sets <var> to the file that the reads of
 # lint::services and lint::drift go to. A yq path read goes through a merge
 # key (<<) in the order of yaml.v2, which Tilt reads services.yaml with,
@@ -331,6 +353,16 @@ lint::services() {
     error "  1 services.yaml/lok8s.yaml validation error(s)"
     return 1
   fi
+
+  # -- anchors -- an anchor whose value holds an alias of itself: Tilt
+  # stops on the file. Each such anchor is one error, and lint goes on: yq
+  # reads the file without a loop.
+  local self_alias
+  while IFS= read -r self_alias; do
+    [[ -n "${self_alias}" ]] || continue
+    error "  services.yaml: the value of the anchor &${self_alias} holds the alias *${self_alias}, and Tilt stops on such a file (anchor '${self_alias}' value contains itself). Remove the alias."
+    errs=$(( errs + 1 ))
+  done < <(lint::_self_aliases "${svc_file}")
 
   # -- top-level keys --
   local -a top_keys=()
