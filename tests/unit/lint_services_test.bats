@@ -680,7 +680,8 @@ YAML
 
 # The types of services.yaml that the Tiltfile checks. registry, defaults,
 # services and each entry are maps, registry.parallel is an integer in
-# digits, build is a bool, watch is a list, the registry of an entry is a
+# digits, build is a bool as Tilt reads it (YAML 1.1: also a plain yes, on,
+# n or Off), watch is a list, the registry of an entry is a
 # map, and image is text that is not empty. Each other value is one error
 # that names the value as yq -r prints it, or "a map" or "a list". A map or
 # a list can be an alias of one, but an alias of a scalar is an error. lint
@@ -703,7 +704,8 @@ YAML
     $'registry:\n  endpoint: &n 2\n  parallel: *n\n@@'$'[error]   services.yaml: registry.parallel must be a non-negative integer in digits, got \'*n\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n  build: true\n@@'
     $'defaults:\n  build: False\n@@'
-    $'defaults:\n  build: yes\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'yes\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'defaults:\n  build: yes\n@@'
+    $'defaults:\n  build: maybe\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'maybe\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n  build: "true"\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'true\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n  build: ~\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'~\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n  build: ! true\n@@'
@@ -712,7 +714,7 @@ YAML
     $'registry: [a]\n@@'$'[error]   services.yaml: registry must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n@@'$'[error]   services.yaml: defaults must be a mapping, got \'\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services: app\n@@'$'[error]   services.yaml: services must be a mapping, got \'app\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
-    $'services:\n  - build: yes\n@@'$'[error]   services.yaml: services must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  - build: maybe\n@@'$'[error]   services.yaml: services must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services: {}\n@@'
     $'defaults: &d {}\nservices: *d\n@@'
     $'services:\n  app: x\n@@'$'[error]   services.yaml: services.app must be a mapping, got \'x\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
@@ -731,7 +733,14 @@ YAML
     $'services:\n  app:\n    build: false\n@@'
     $'services:\n  app:\n    build: TRUE\n@@'
     $'services:\n  app:\n    build: "false"\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'false\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
-    $'services:\n  app:\n    build: no\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'no\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  app:\n    build: no\n@@'
+    $'services:\n  app:\n    build: on\n@@'
+    $'services:\n  app:\n    build: Off\n@@'
+    $'services:\n  app:\n    build: Y\n@@'
+    $'services:\n  app:\n    build: n\n@@'
+    $'services:\n  app:\n    build: !!bool yes\n@@'
+    $'services:\n  app:\n    build: !!bool maybe\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'maybe\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  app:\n    build: !!str on\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'on\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    build: 1\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'1\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    registry:\n      tag: v1\n@@'
     $'services:\n  app:\n    registry: ghcr.io\n@@'$'[error]   services.yaml: services.app.registry must be a mapping, got \'ghcr.io\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
@@ -744,11 +753,11 @@ YAML
     $'services:\n  app:\n    image: ! 1\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'1\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    image: {a: 1}\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got a map\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    path: &i nginx\n    image: *i\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'*i\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
-    $'services:\n  a: &e\n    watch: src\n    build: yes\n    image: ""\n  b: *e\n@@'$'[error]   services.yaml: services.a.watch must be a list, got \'src\'\n[error]   services.yaml: services.a.build must be a bool, got \'yes\'\n[error]   services.yaml: services.a.image must be a non-empty string, got \'\'\n[error]   services.yaml: services.b.watch must be a list, got \'src\'\n[error]   services.yaml: services.b.build must be a bool, got \'yes\'\n[error]   services.yaml: services.b.image must be a non-empty string, got \'\'\n[error]   6 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  a: &e\n    watch: src\n    build: maybe\n    image: ""\n  b: *e\n@@'$'[error]   services.yaml: services.a.watch must be a list, got \'src\'\n[error]   services.yaml: services.a.build must be a bool, got \'maybe\'\n[error]   services.yaml: services.a.image must be a non-empty string, got \'\'\n[error]   services.yaml: services.b.watch must be a list, got \'src\'\n[error]   services.yaml: services.b.build must be a bool, got \'maybe\'\n[error]   services.yaml: services.b.image must be a non-empty string, got \'\'\n[error]   6 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  a: &e\n    registry: [x]\n  b: *e\n@@'$'[error]   services.yaml: services.a.registry must be a mapping, got a list\n[error]   services.yaml: services.b.registry must be a mapping, got a list\n[error]   2 services.yaml/lok8s.yaml validation error(s)'
-    $'services:\n  a: &d\n    build: yes\ndefaults: *d\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'yes\'\n[error]   services.yaml: services.a.build must be a bool, got \'yes\'\n[error]   2 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  a: &d\n    build: "yes"\ndefaults: *d\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'yes\'\n[error]   services.yaml: services.a.build must be a bool, got \'yes\'\n[error]   2 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  a:\n    watch:\n      - &r {parallel: -1}\nregistry: *r\n@@'$'[error]   services.yaml: registry.parallel must be a non-negative integer in digits, got \'-1\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
-    $'registry: [x]\ndefaults:\n  build: yes\nservices:\n  b: x\n  a:\n    image: ""\n    build: 1\n    watch: w\n    dockerfile: prod\n    path: ""\n@@'$'[error]   services.yaml: registry must be a mapping, got a list\n[error]   services.yaml: defaults.build must be a bool, got \'yes\'\n[error]   services.yaml: services.b must be a mapping, got \'x\'\n[error]   services.yaml: services.a.dockerfile must be \'service\' or \'production\', got \'prod\'\n[error]   services.yaml: services.a.watch must be a list, got \'w\'\n[error]   services.yaml: services.a.build must be a bool, got \'1\'\n[error]   services.yaml: services.a.image must be a non-empty string, got \'\'\n[error]   services.yaml: services.a.path must be a non-empty string, got \'\'\n[error]   8 services.yaml/lok8s.yaml validation error(s)'
+    $'registry: [x]\ndefaults:\n  build: "yes"\nservices:\n  b: x\n  a:\n    image: ""\n    build: 1\n    watch: w\n    dockerfile: prod\n    path: ""\n@@'$'[error]   services.yaml: registry must be a mapping, got a list\n[error]   services.yaml: defaults.build must be a bool, got \'yes\'\n[error]   services.yaml: services.b must be a mapping, got \'x\'\n[error]   services.yaml: services.a.dockerfile must be \'service\' or \'production\', got \'prod\'\n[error]   services.yaml: services.a.watch must be a list, got \'w\'\n[error]   services.yaml: services.a.build must be a bool, got \'1\'\n[error]   services.yaml: services.a.image must be a non-empty string, got \'\'\n[error]   services.yaml: services.a.path must be a non-empty string, got \'\'\n[error]   8 services.yaml/lok8s.yaml validation error(s)'
   )
   local row yaml want
   for row in "${rows[@]}"; do

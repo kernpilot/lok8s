@@ -219,7 +219,8 @@ func TestServicesChecksNoDockerfileThroughAMergeKey(t *testing.T) {
 
 // The types of services.yaml that the Tiltfile checks. registry, defaults,
 // services and each entry are maps, registry.parallel is an integer in
-// digits, build is a bool, watch is a list, the registry of an entry is a
+// digits, build is a bool as Tilt reads it (YAML 1.1: also a plain yes,
+// on, n or Off), watch is a list, the registry of an entry is a
 // map, and image is text that is not empty. Each other value is one error
 // that names the value as yq -r prints it, or "a map" or "a list". A map or
 // a list can be an alias of one, but an alias of a scalar is an error. lint
@@ -246,7 +247,8 @@ func TestServicesKinds(t *testing.T) {
 		{"parallel alias", "registry:\n  endpoint: &n 2\n  parallel: *n\n", []string{"registry.parallel must be a non-negative integer in digits, got '*n'"}},
 		{"defaults build true", "defaults:\n  build: true\n", nil},
 		{"defaults build False", "defaults:\n  build: False\n", nil},
-		{"defaults build yes", "defaults:\n  build: yes\n", []string{"defaults.build must be a bool, got 'yes'"}},
+		{"defaults build yes", "defaults:\n  build: yes\n", nil},
+		{"defaults build maybe", "defaults:\n  build: maybe\n", []string{"defaults.build must be a bool, got 'maybe'"}},
 		{"defaults build text", "defaults:\n  build: \"true\"\n", []string{"defaults.build must be a bool, got 'true'"}},
 		{"defaults build tilde", "defaults:\n  build: ~\n", []string{"defaults.build must be a bool, got '~'"}},
 		{"defaults build non-specific tag", "defaults:\n  build: ! true\n", nil},
@@ -255,7 +257,7 @@ func TestServicesKinds(t *testing.T) {
 		{"registry list", "registry: [a]\n", []string{"registry must be a mapping, got a list"}},
 		{"defaults null", "defaults:\n", []string{"defaults must be a mapping, got ''"}},
 		{"services text", "services: app\n", []string{"services must be a mapping, got 'app'"}},
-		{"services list", "services:\n  - build: yes\n", []string{"services must be a mapping, got a list"}},
+		{"services list", "services:\n  - build: maybe\n", []string{"services must be a mapping, got a list"}},
 		{"services empty map", "services: {}\n", nil},
 		{"services alias of a map", "defaults: &d {}\nservices: *d\n", nil},
 		{"entry text", "services:\n  app: x\n", []string{"services.app must be a mapping, got 'x'"}},
@@ -274,7 +276,14 @@ func TestServicesKinds(t *testing.T) {
 		{"build false", "services:\n  app:\n    build: false\n", nil},
 		{"build TRUE", "services:\n  app:\n    build: TRUE\n", nil},
 		{"build text", "services:\n  app:\n    build: \"false\"\n", []string{"services.app.build must be a bool, got 'false'"}},
-		{"build no", "services:\n  app:\n    build: no\n", []string{"services.app.build must be a bool, got 'no'"}},
+		{"build no", "services:\n  app:\n    build: no\n", nil},
+		{"build on", "services:\n  app:\n    build: on\n", nil},
+		{"build Off", "services:\n  app:\n    build: Off\n", nil},
+		{"build Y", "services:\n  app:\n    build: Y\n", nil},
+		{"build n", "services:\n  app:\n    build: n\n", nil},
+		{"build yes with the tag of a boolean", "services:\n  app:\n    build: !!bool yes\n", nil},
+		{"build maybe with the tag of a boolean", "services:\n  app:\n    build: !!bool maybe\n", []string{"services.app.build must be a bool, got 'maybe'"}},
+		{"build on with the tag of a string", "services:\n  app:\n    build: !!str on\n", []string{"services.app.build must be a bool, got 'on'"}},
 		{"build number", "services:\n  app:\n    build: 1\n", []string{"services.app.build must be a bool, got '1'"}},
 		{"entry registry map", "services:\n  app:\n    registry:\n      tag: v1\n", nil},
 		{"entry registry text", "services:\n  app:\n    registry: ghcr.io\n", []string{"services.app.registry must be a mapping, got 'ghcr.io'"}},
@@ -289,13 +298,13 @@ func TestServicesKinds(t *testing.T) {
 		{"image alias", "services:\n  app:\n    path: &i nginx\n    image: *i\n", []string{"services.app.image must be a non-empty string, got '*i'"}},
 		{
 			"entry alias with a watch, a build and an image of the wrong type",
-			"services:\n  a: &e\n    watch: src\n    build: yes\n    image: \"\"\n  b: *e\n",
+			"services:\n  a: &e\n    watch: src\n    build: maybe\n    image: \"\"\n  b: *e\n",
 			[]string{
 				"services.a.watch must be a list, got 'src'",
-				"services.a.build must be a bool, got 'yes'",
+				"services.a.build must be a bool, got 'maybe'",
 				"services.a.image must be a non-empty string, got ''",
 				"services.b.watch must be a list, got 'src'",
-				"services.b.build must be a bool, got 'yes'",
+				"services.b.build must be a bool, got 'maybe'",
 				"services.b.image must be a non-empty string, got ''",
 			},
 		},
@@ -309,7 +318,7 @@ func TestServicesKinds(t *testing.T) {
 		},
 		{
 			"defaults alias with a text build",
-			"services:\n  a: &d\n    build: yes\ndefaults: *d\n",
+			"services:\n  a: &d\n    build: \"yes\"\ndefaults: *d\n",
 			[]string{
 				"defaults.build must be a bool, got 'yes'",
 				"services.a.build must be a bool, got 'yes'",
@@ -318,7 +327,7 @@ func TestServicesKinds(t *testing.T) {
 		{"registry alias with a parallel below 0", "services:\n  a:\n    watch:\n      - &r {parallel: -1}\nregistry: *r\n", []string{"registry.parallel must be a non-negative integer in digits, got '-1'"}},
 		{
 			"the order of the errors",
-			"registry: [x]\ndefaults:\n  build: yes\nservices:\n  b: x\n  a:\n    image: \"\"\n    build: 1\n    watch: w\n    dockerfile: prod\n    path: \"\"\n",
+			"registry: [x]\ndefaults:\n  build: \"yes\"\nservices:\n  b: x\n  a:\n    image: \"\"\n    build: 1\n    watch: w\n    dockerfile: prod\n    path: \"\"\n",
 			[]string{
 				"registry must be a mapping, got a list",
 				"defaults.build must be a bool, got 'yes'",

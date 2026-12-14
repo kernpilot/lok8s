@@ -165,7 +165,8 @@ lint::_text_field() {
 # field is of the kind:
 # - map or list: a map or a list, also through an alias, which yq and the
 #   Tiltfile follow.
-# - bool: a scalar with the tag !!bool, as lint::_kind_tag reads it.
+# - bool: a scalar that Tilt reads as a boolean (_SPEC_YAML11_BOOL in
+#   utils/spec.sh): Tilt reads YAML 1.1, so a plain `yes` or `off` is one.
 # - count: a scalar with the tag !!int, in digits only. The Tiltfile
 #   refuses an integer below 0, and lo image refuses each value of
 #   registry.parallel that is not digits.
@@ -182,10 +183,10 @@ lint::_kind_field() {
         map:map | list:seq) return 0 ;;
       esac
       ;;
+    bool) [[ -z "$(yq -r "${path} | ${_SPEC_YAML11_BOOL}" "${file}" 2>/dev/null)" ]] || return 0 ;;
   esac
   shown=$(lint::_shown "${file}" "${path}")
   case "${kind}:$(lint::_kind_tag "${file}" "${path}")" in
-    'bool:scalar !!bool') return 0 ;;
     # shown is the value in single quotes.
     'count:scalar !!int') [[ "${shown:1:-1}" =~ ^[0-9]+$ ]] && return 0 ;;
   esac

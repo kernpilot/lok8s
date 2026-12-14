@@ -699,3 +699,31 @@ spec::suc_kubectl_out_of_range_line() {
   r="$(spec::suc_kubectl_range)"
   echo "system-upgrade-controller: the kubectl image of the drain container serves Kubernetes ${r}, not ${1}, so a Plan with cordon or drain runs the newest kubectl of the image, outside the kubectl version skew policy: set spec.kubernetes.version to a version from ${r}, or use a Plan without cordon or drain"
 }
+
+# -- YAML 1.1 booleans ----------------------------------------------------------
+# _SPEC_YAML11_BOOL reads a node as Tilt reads a boolean of services.yaml:
+# the text "true" or "false" for a scalar that Tilt reads as a boolean, and
+# no value for each other node. Lint (lint::_kind_field) reads build and
+# defaults.build with it. Go twin: yqsem.YAML11BoolValue. The texts that
+# only YAML 1.1 reads as a boolean are the list of _ADDONS_CANON in
+# libs/addons (Go: yqsem.YAML11Bool).
+#
+# The Tiltfile decodes the output of `lo env services` with decode_yaml.
+# Tilt reads that text with sigs.k8s.io/yaml, which reads YAML 1.1 with
+# go.yaml.in/yaml/v2. yaml.v2 reads these plain texts as a boolean: y, Y,
+# yes, Yes, YES, true, True, TRUE, on, On and ON as true, and n, N, no, No,
+# NO, false, False, FALSE, off, Off and OFF as false. With the tag !!bool,
+# it reads the same texts also when they are quoted, and it refuses each
+# other text (`!!bool maybe`): then Tilt stops. A quoted or a block scalar,
+# and a scalar with the tag !!str, is text.
+#   - yq and yaml.v3 read YAML 1.2: they give the plain `yes` the tag !!str.
+#     So the query also takes a plain scalar with the tag !!str.
+#   - yaml.v3 reads the plain `! yes` as if it had no tag, and yq keeps the
+#     tag !. So the query takes a plain scalar with the tag ! as yaml.v3
+#     does. yaml.v2 reads it as text, so Tilt refuses `build: ! yes`.
+#   - An alias gives no value: yq -r prints it as *name.
+#   - No `if`: yq v4.53.3 has none. In yq, a literal value after
+#     `select(false) |` still gives a value, so the query sets the value
+#     (`. = "true"`), which gives no value when the select gives none.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+_SPEC_YAML11_BOOL='select(kind == "scalar" and (tag == "!!bool" or (style == "" and (tag == "!!str" or tag == "!")))) | tostring | ((select(test("^(y|Y|yes|Yes|YES|true|True|TRUE|on|On|ON)$")) | . = "true"), (select(test("^(n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$")) | . = "false"))'

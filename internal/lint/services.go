@@ -273,7 +273,8 @@ var countText = regexp.MustCompile(`^[0-9]+$`)
 // key is of the kind:
 //   - "map" or "list": a map or a list, also through an alias, which yq
 //     and the Tiltfile follow.
-//   - "bool": a scalar with the tag !!bool.
+//   - "bool": a scalar that Tilt reads as a boolean (yqsem.YAML11BoolValue):
+//     Tilt reads YAML 1.1, so a plain `yes` or `off` is one.
 //   - "count": a scalar with the tag !!int, in digits only. The Tiltfile
 //     refuses an integer below 0, and lo image refuses each value of
 //     registry.parallel that is not digits.
@@ -293,7 +294,7 @@ func kindField(m *yaml.Node, key, kind string) (ok bool, shown string) {
 		case "list":
 			ok = d.Kind == yaml.SequenceNode
 		case "bool":
-			ok = v.Kind == yaml.ScalarNode && v.Tag == "!!bool"
+			_, ok = yqsem.YAML11BoolValue(v)
 		case "count":
 			ok = v.Kind == yaml.ScalarNode && v.Tag == "!!int" && countText.MatchString(v.Value)
 		}

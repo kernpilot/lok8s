@@ -704,14 +704,15 @@ done
 # The types that the Tiltfile checks, in a project of its own: a
 # registry.parallel below 0, a defaults.build that is text, an entry that
 # is not a map, a watch, a build and an image of the wrong type, and the
-# registry of an entry that is a list. Service c has each of these right.
+# registry of an entry that is a list. Service c has each of these right:
+# its build is off, which Tilt reads as a boolean (YAML 1.1).
 # The entry e is an alias of the entry b: both trees check it as b.
 FTYPE="${WORK}/ftype"
 parity::new_project "${FTYPE}"
 mkdir -p "${FTYPE}/clusters/fy.dev/secrets"
 printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fy\nspec:\n  bootstrap: []\n' \
   > "${FTYPE}/clusters/fy.dev/cluster.lok8s.yaml"
-printf 'registry:\n  parallel: -1\ndefaults:\n  build: "yes"\nservices:\n  a: x\n  b: &b\n    watch: src\n    build: "true"\n    image: ""\n  c:\n    watch: [src]\n    build: false\n    image: nginx:1\n  d:\n    registry: [x]\n  e: *b\n' \
+printf 'registry:\n  parallel: -1\ndefaults:\n  build: "yes"\nservices:\n  a: x\n  b: &b\n    watch: src\n    build: "true"\n    image: ""\n  c:\n    watch: [src]\n    build: off\n    image: nginx:1\n  d:\n    registry: [x]\n  e: *b\n' \
   > "${FTYPE}/services.yaml"
 PARITY_DIR_GO="${FTYPE}" PARITY_DIR_BASH="${FTYPE}" check - lint --domain fy.dev
 for side in bash go; do

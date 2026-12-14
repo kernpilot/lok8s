@@ -892,7 +892,7 @@ When you set one of these keys, its value must be:
 |---|---|
 | `registry`, `defaults`, `services`, each `services.<name>` and its `registry` | a map |
 | `registry.parallel` | an integer in digits that is not below 0 (`0`, `4`) |
-| `defaults.build` and the `build` of a service | a boolean |
+| `defaults.build` and the `build` of a service | a boolean, as Tilt reads it (see below) |
 | `defaults.dockerfile` and the `dockerfile` of a service | the text `service` or `production` |
 | The `path` and the `image` of a service | text that is not empty |
 | The `watch` of a service | a list |
@@ -903,11 +903,17 @@ can also be an alias of one. lint checks no key in a map that has the
 wrong type. Tilt refuses `dockerfile: false`, and it reads `path: false`
 as the directory `False/`.
 
+Tilt reads `services.yaml` as YAML 1.1. So a boolean is also one of the
+texts `yes`, `no`, `on`, `off`, `y` and `n` when you write it without
+quotes: in lower case, with a capital first letter (`Off`), or in
+capitals (`YES`). A quoted `"yes"` is text, and so is `!!str yes`. Tilt
+cannot read `!!bool maybe`, so lint refuses it.
+
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
 services.yaml: services.api.dockerfile must be 'service' or 'production', got 'prod'
 services.yaml: services.api.path must be a non-empty string, got ''
-services.yaml: services.api.build must be a bool, got 'yes'
+services.yaml: services.api.build must be a bool, got 'maybe'
 services.yaml: services.worker must be a mapping, got ''
 ```
 
