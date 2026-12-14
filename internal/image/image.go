@@ -225,17 +225,14 @@ func ipAdd(ip string, offset int) (string, bool) {
 	return fmt.Sprintf("%d.%d.%d.%d", n>>24, n>>16&0xff, n>>8&0xff, n&0xff), true
 }
 
-// mergedServices reads the merged services env once (bash:
-// `env::services 2>/dev/null`).
+// mergedServices reads the merged services config once, through its merge
+// keys as Tilt and lo env read them (env.Context.ServicesYAML11; bash:
+// env::merge_read). A text that does not parse, and merge keys that lo env
+// refuses, stop the cache in both modes with the [error] line of lo env:
+// lo env writes no image swap and no cache queue for such a file.
 func (c *Context) mergedServices(ctx context.Context) (*yaml.Node, error) {
-	e := &env.Context{Paths: c.Paths, Runner: c.Runner, ErrOut: io.Discard, Domain: c.Domain}
-	raw, err := e.ServicesRaw(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var doc yaml.Node
-	_ = yaml.Unmarshal(raw, &doc)
-	return &doc, nil
+	e := &env.Context{Paths: c.Paths, Runner: c.Runner, ErrOut: c.ErrOut, Domain: c.Domain}
+	return e.ServicesYAML11(ctx)
 }
 
 // Cache pre-pulls image(s) into the local cache registry (bash:
@@ -273,7 +270,7 @@ func (c *Context) Cache(ctx context.Context, service string, force, all bool) er
 	if err != nil {
 		return err
 	}
-	parallel := yqsem.ToString(yqsem.Lookup(merged, "registry", "parallel"))
+	parallel := yqsem.ToString(yqsem.LookupYAML11(merged, "registry", "parallel"))
 	if parallel == "null" {
 		parallel = "1"
 	}
@@ -298,20 +295,21 @@ func (c *Context) Cache(ctx context.Context, service string, force, all bool) er
 		return ErrHandled
 	}
 
-	pinned := yqsem.OrLiteralFalse(yqsem.Lookup(merged, "services", service, "image"), "")
+	pinned := yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "image"), "")
 	if pinned != "" {
 		ui.ErrorTo(c.ErrOut, "service '%s' has an explicit 'image:' pin — there is nothing to cache, kind pulls it directly", service)
 		return ErrHandled
 	}
 
-	// Resolve effective registry coordinates for this service.
-	gEndpoint := subst(yqsem.OrLiteralFalse(yqsem.Lookup(merged, "registry", "endpoint"), "${DOCKER_REGISTRY}"))
-	gBranch := subst(yqsem.OrLiteralFalse(yqsem.Lookup(merged, "registry", "branch"), "${DOCKER_PROJECT}"))
-	gTag := subst(yqsem.OrLiteralFalse(yqsem.Lookup(merged, "registry", "tag"), "${DOCKER_TAG}"))
+	// Resolve effective registry coordinates for this service, as lo env
+	// reads them for its image swap (yqsem.LookupYAML11).
+	gEndpoint := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "registry", "endpoint"), "${DOCKER_REGISTRY}"))
+	gBranch := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "registry", "branch"), "${DOCKER_PROJECT}"))
+	gTag := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "registry", "tag"), "${DOCKER_TAG}"))
 
-	sEndpoint := subst(yqsem.OrLiteralFalse(yqsem.Lookup(merged, "services", service, "registry", "endpoint"), gEndpoint))
-	sBranch := subst(yqsem.OrLiteralFalse(yqsem.Lookup(merged, "services", service, "registry", "branch"), gBranch))
-	sTag := subst(yqsem.OrLiteralFalse(yqsem.Lookup(merged, "services", service, "registry", "tag"), gTag))
+	sEndpoint := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "registry", "endpoint"), gEndpoint))
+	sBranch := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "registry", "branch"), gBranch))
+	sTag := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "registry", "tag"), gTag))
 
 	if sEndpoint == "" {
 		ui.ErrorTo(c.ErrOut, "service '%s' has no registry.endpoint configured (set spec.registries.endpoint or services.%s.registry.endpoint)", service, service)

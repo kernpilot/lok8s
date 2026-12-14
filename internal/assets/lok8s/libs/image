@@ -20,6 +20,7 @@
 
 import ^utils/types
 import ^utils/domain
+import ^utils/spec
 import ^utils/verbose
 
 # image::_registry_tls [domain] — is the domain's cache registry TLS?
@@ -131,9 +132,17 @@ image::cache() {
 
   local queue_file="${PATH_CLUSTERS}/${domain}/artifacts/.cache-queue"
 
+  # Read the merged services env once, through its merge keys as Tilt and
+  # lo env read them (env::merge_read). A file that lo env refuses stops
+  # the cache here in both modes, with the [error] line of lo env: lo env
+  # writes no image swap and no cache queue for such a file.
+  local merged
+  merged=$(env::services 2>/dev/null)
+  merged=$(env::merge_read "${merged}") || return 1
+
   # Resolve parallelism (registry.parallel; default 1).
   local parallel
-  parallel=$(env::services 2>/dev/null | yq -r '.registry.parallel | tostring')
+  parallel=$(echo "${merged}" | spec::merge_quiet yq -r '.registry.parallel | tostring')
   [[ "${parallel}" == "null" ]] && parallel="1"
   if ! [[ "${parallel}" =~ ^[0-9]+$ ]]; then
     error "registry.parallel must be a non-negative integer, got: ${parallel}"
@@ -157,26 +166,24 @@ image::cache() {
   fi
 
   local svc="${service}"
-  local merged
-  merged=$(env::services 2>/dev/null)
-
   local pinned
-  pinned=$(echo "${merged}" | yq -r ".services.\"${svc}\".image // \"\"")
+  pinned=$(echo "${merged}" | spec::merge_quiet yq -r ".services.\"${svc}\".image // \"\"")
   if [[ -n "${pinned}" ]]; then
     error "service '${svc}' has an explicit 'image:' pin — there is nothing to cache, kind pulls it directly"
     return 1
   fi
 
-  # Resolve effective registry coordinates for this service.
+  # Resolve effective registry coordinates for this service, as lo env
+  # reads them for its image swap.
   local g_endpoint g_branch g_tag
-  g_endpoint=$(echo "${merged}" | yq -r '.registry.endpoint // "${DOCKER_REGISTRY}"' | envsubst)
-  g_branch=$(echo "${merged}"   | yq -r '.registry.branch   // "${DOCKER_PROJECT}"'  | envsubst)
-  g_tag=$(echo "${merged}"      | yq -r '.registry.tag      // "${DOCKER_TAG}"'      | envsubst)
+  g_endpoint=$(echo "${merged}" | spec::merge_quiet yq -r '.registry.endpoint // "${DOCKER_REGISTRY}"' | envsubst)
+  g_branch=$(echo "${merged}"   | spec::merge_quiet yq -r '.registry.branch   // "${DOCKER_PROJECT}"'  | envsubst)
+  g_tag=$(echo "${merged}"      | spec::merge_quiet yq -r '.registry.tag      // "${DOCKER_TAG}"'      | envsubst)
 
   local s_endpoint s_branch s_tag
-  s_endpoint=$(echo "${merged}" | yq -r ".services.\"${svc}\".registry.endpoint // \"${g_endpoint}\"" | envsubst)
-  s_branch=$(echo "${merged}"   | yq -r ".services.\"${svc}\".registry.branch   // \"${g_branch}\""   | envsubst)
-  s_tag=$(echo "${merged}"      | yq -r ".services.\"${svc}\".registry.tag      // \"${g_tag}\""      | envsubst)
+  s_endpoint=$(echo "${merged}" | spec::merge_quiet yq -r ".services.\"${svc}\".registry.endpoint // \"${g_endpoint}\"" | envsubst)
+  s_branch=$(echo "${merged}"   | spec::merge_quiet yq -r ".services.\"${svc}\".registry.branch   // \"${g_branch}\""   | envsubst)
+  s_tag=$(echo "${merged}"      | spec::merge_quiet yq -r ".services.\"${svc}\".registry.tag      // \"${g_tag}\""      | envsubst)
 
   if [[ -z "${s_endpoint}" ]]; then
     error "service '${svc}' has no registry.endpoint configured (set spec.registries.endpoint or services.${svc}.registry.endpoint)"
