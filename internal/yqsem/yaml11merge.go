@@ -17,6 +17,7 @@ package yqsem
 
 import (
 	"errors"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -111,9 +112,8 @@ func keysYAML11(n *yaml.Node, path map[*yaml.Node]bool, done map[*yaml.Node][]st
 			add(k.Value)
 			continue
 		}
-		srcs := mergeSources(n.Content[i+1])
-		for j := len(srcs) - 1; j >= 0; j-- {
-			sub, err := keysYAML11(srcs[j], path, done)
+		for _, src := range slices.Backward(mergeSources(n.Content[i+1])) {
+			sub, err := keysYAML11(src, path, done)
 			if err != nil {
 				return nil, err
 			}
