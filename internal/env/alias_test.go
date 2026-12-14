@@ -13,16 +13,17 @@ import (
 // and of cacheAliasFixture in internal/image/alias_test.go. Each value at
 // the end of a read path is an alias (*name), except the list of the tag
 // of maps.
-const aliasFixture = `x-pre: &pre px.local
-x-end: &end r.example
-x-br: &br b1
-x-tag: &tag t1
-x-par: &par 1
-x-pin: &pin pin.example/web:2
-x-none: &none ""
-x-own: &own o.example
-x-map: &map {a: 1}
-x-nul: &nul ~
+const aliasFixture = `metadata:
+  pre: &pre px.local
+  end: &end r.example
+  br: &br b1
+  tag: &tag t1
+  par: &par 3
+  pin: &pin pin.example/web:2
+  none: &none ""
+  own: &own o.example
+  map: &map {a: 1}
+  nul: &nul ~
 registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
 defaults: {build: false}
 services:

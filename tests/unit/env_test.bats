@@ -487,15 +487,16 @@ registry:
   endpoint: r.example
 defaults:
   build: false
-x: &s
-  web:
-    patches:
-      - target: {name: web.app, kind: Deployment, group: apps}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
-  api: {}
+metadata:
+  s: &s
+    web:
+      patches:
+        - target: {name: web.app, kind: Deployment, group: apps}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
+    api: {}
 services: *s
 YAML
 )"
@@ -534,12 +535,13 @@ YAML
 # run the real yq. Go twins: internal/env/merge_test.go.
 _merge_fixture() {
   cat <<'YAML'
-x-reg: &reg {endpoint: r.example, branch: main, tag: t1}
-x-def: &def {build: false}
-x-off: &off {enabled: false, image: off.example/app:0}
-x-p1: &p1 {image: one.example/app:1}
-x-p2: &p2 {image: two.example/app:2}
-x-n: &n {<<: *p2, enabled: true}
+metadata:
+  reg: &reg {endpoint: r.example, branch: main, tag: t1}
+  def: &def {build: false}
+  off: &off {enabled: false, image: off.example/app:0}
+  p1: &p1 {image: one.example/app:1}
+  p2: &p2 {image: two.example/app:2}
+  n: &n {<<: *p2, enabled: true}
 registry: {<<: *reg}
 defaults: {<<: *def}
 services:
@@ -593,16 +595,17 @@ _doubling_chain() {
 # list of the tag of maps.
 _alias_fixture() {
   cat <<'YAML'
-x-pre: &pre px.local
-x-end: &end r.example
-x-br: &br b1
-x-tag: &tag t1
-x-par: &par 1
-x-pin: &pin pin.example/web:2
-x-none: &none ""
-x-own: &own o.example
-x-map: &map {a: 1}
-x-nul: &nul ~
+metadata:
+  pre: &pre px.local
+  end: &end r.example
+  br: &br b1
+  tag: &tag t1
+  par: &par 3
+  pin: &pin pin.example/web:2
+  none: &none ""
+  own: &own o.example
+  map: &map {a: 1}
+  nul: &nul ~
 registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
 defaults: {build: false}
 services:
@@ -693,7 +696,8 @@ YAML
   _images_setup "$(cat <<'YAML'
 registry:
   endpoint: ""
-x-b: &b {build: false}
+metadata:
+  b: &b {build: false}
 services:
   web: {<<: *b}
 YAML
@@ -736,7 +740,7 @@ YAML
 # as no services, as in Tilt. Go twin: TestKustomizationStopsOnAServicesList.
 @test "env::kustomization stops on a services block that is a list" {
   local text
-  for text in $'services:\n  - app' $'x-l: &l [{app: {}}]\nservices: *l' $'x-b: &b {services: [app]}\n<<: *b'; do
+  for text in $'services:\n  - app' $'metadata: {l: &l [{app: {}}]}\nservices: *l' $'metadata: {b: &b {services: [app]}}\n<<: *b'; do
     _images_setup "${text}"
     rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
     run env::kustomization --no-build
@@ -851,7 +855,8 @@ YAML
 # TestKustomizationReadsTheServicesOfAMergeKey.
 @test "env::kustomization reads the services of a merge key in the services block" {
   _images_setup "$(cat <<'YAML'
-x-s: &s {web: {image: w.example/web:1}}
+metadata:
+  s: &s {web: {image: w.example/web:1}}
 services:
   <<: *s
   api: {image: a.example/api:2}
@@ -878,13 +883,13 @@ YAML
   fi
   envsubst() { cat; }
   export -f envsubst
-  printf '%s\n' 'x-p1: &p1 {image: one.example/app:1}' 'x-p2: &p2 {image: two.example/app:2}' \
+  printf '%s\n' 'metadata:' '  p1: &p1 {image: one.example/app:1}' '  p2: &p2 {image: two.example/app:2}' \
     'services:' '  list: {<<: [*p1, *p2]}' > "${BATS_TEST_TMPDIR}/services.yaml"
 
   run env::services
   assert_success
-  assert_output "$(printf '%s\n' 'x-p1: &p1' '  image: one.example/app:1' 'x-p2: &p2' \
-    '  image: two.example/app:2' 'services:' '  list:' '    <<: [*p1, *p2]')"
+  assert_output "$(printf '%s\n' 'metadata:' '  p1: &p1' '    image: one.example/app:1' '  p2: &p2' \
+    '    image: two.example/app:2' 'services:' '  list:' '    <<: [*p1, *p2]')"
 }
 
 # A service that a merge key in the services block adds gets its patches,
@@ -892,14 +897,15 @@ YAML
 # twin: TestKustomizationReadsThePatchesOfAServiceOfAMergeKey.
 @test "env::kustomization reads the patches of a service of a merge key in the services block" {
   _patches_setup "$(cat <<'YAML'
-x-s: &s
-  web:
-    patches:
-      - target: {name: web.app, kind: Deployment, group: apps}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
+metadata:
+  s: &s
+    web:
+      patches:
+        - target: {name: web.app, kind: Deployment, group: apps}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
 services:
   <<: *s
 YAML
@@ -915,13 +921,14 @@ YAML
 
 @test "env::kustomization reads the patches of a merge key" {
   _patches_setup "$(cat <<'YAML'
-x-pw: &pw
-  patches:
-    - target: {name: web.app, kind: Deployment, group: apps}
-      patch: |
-        - op: add
-          path: /metadata/annotations
-          value: {patched: "yes"}
+metadata:
+  pw: &pw
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
 services:
   web: {<<: *pw}
 YAML

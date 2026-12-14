@@ -58,12 +58,13 @@ teardown() {
 # g1 (parallel 1, where g2 has the text many).
 _cache_merge_fixture() {
   cat <<'YAML'
-x-e: &e {image: ""}
-x-p: &p {image: pin.example/app:1}
-x-r1: &r1 {registry: {endpoint: one.example, branch: b1, tag: t1}}
-x-r2: &r2 {registry: {endpoint: two.example, branch: b2, tag: t2}}
-x-g1: &g1 {endpoint: g1.example, branch: gb1, tag: gt1, parallel: 1}
-x-g2: &g2 {endpoint: g2.example, branch: gb2, tag: gt2, parallel: many}
+metadata:
+  e: &e {image: ""}
+  p: &p {image: pin.example/app:1}
+  r1: &r1 {registry: {endpoint: one.example, branch: b1, tag: t1}}
+  r2: &r2 {registry: {endpoint: two.example, branch: b2, tag: t2}}
+  g1: &g1 {endpoint: g1.example, branch: gb1, tag: gt1, parallel: 1}
+  g2: &g2 {endpoint: g2.example, branch: gb2, tag: gt2, parallel: many}
 registry: {<<: [*g1, *g2]}
 defaults: {build: false}
 services:
@@ -208,16 +209,17 @@ YAML
 # tests/unit/env_test.bats.
 _cache_alias_fixture() {
   cat <<'YAML'
-x-pre: &pre px.local
-x-end: &end r.example
-x-br: &br b1
-x-tag: &tag t1
-x-par: &par 1
-x-pin: &pin pin.example/web:2
-x-none: &none ""
-x-own: &own o.example
-x-map: &map {a: 1}
-x-nul: &nul ~
+metadata:
+  pre: &pre px.local
+  end: &end r.example
+  br: &br b1
+  tag: &tag t1
+  par: &par 3
+  pin: &pin pin.example/web:2
+  none: &none ""
+  own: &own o.example
+  map: &map {a: 1}
+  nul: &nul ~
 registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
 defaults: {build: false}
 services:
@@ -231,7 +233,7 @@ YAML
 # The cache reads an alias at the end of a read path as lo env does, as
 # the value that it names (env::read_text): it pulls the ref that lo env
 # queued for each service, refuses the pin of web, and reads
-# registry.parallel: *par as 1 for --all. yq -r alone prints an alias as
+# registry.parallel: *par as 3 for --all. yq -r alone prints an alias as
 # *name. Go twin: TestCacheReadsAnAliasAsItsValue.
 @test "image::cache reads an alias as the value that it names, as lo env does" {
   local queue="${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
@@ -253,8 +255,9 @@ YAML
   assert_failure
   assert_output --partial "[error] service 'web' has an explicit 'image:' pin"
 
-  run image::cache --all
+  DEBUG=1 run image::cache --all
   assert_success
+  assert_line --partial "image cache: processing 3 entries (parallel=3)"
   assert_line "cache_one api r.example/b1/api:t1 b1 t1 10.0.0.2 0 test.example"
   assert_line "cache_one own o.example/b1/own:b1 b1 b1 10.0.0.2 0 test.example"
   assert_line "cache_one maps r.example/b1/maps:t1 b1 t1 10.0.0.2 0 test.example"
@@ -314,8 +317,8 @@ YAML
   unset -f envsubst
   unset DOCKER_REGISTRY DOCKER_PROJECT DOCKER_TAG
   local text
-  for text in 'registry: &r {endpoint: *r}\nservices:\n  app: {build: false}' \
-    'x-e: &e ""\nservices:\n  app: {image: *e}'; do
+  for text in 'metadata: {r: &r {a: 1}}\nregistry: {endpoint: *r}\nservices:\n  app: {build: false}' \
+    'metadata: {e: &e ""}\nservices:\n  app: {image: *e}'; do
     printf '%b\n' "${text}" > "${BATS_TEST_TMPDIR}/merged.yaml"
     run image::cache app
     assert_failure

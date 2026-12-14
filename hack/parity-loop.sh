@@ -240,12 +240,13 @@ parity::record "${envb_ok}" "lo env kustomization --no-build (enabled and build 
 # a merge in a merged map counts, an inline merge map counts, and a quoted
 # "<<" is a plain key. Both implementations must write the same overlay and
 # queue and print no warning of yq, and the pin holds each image swap.
-ENVM_SERVICES='x-reg: &reg {endpoint: r.example, branch: main, tag: t1}
-x-def: &def {build: false}
-x-off: &off {enabled: false, image: off.example/app:0}
-x-p1: &p1 {image: one.example/app:1}
-x-p2: &p2 {image: two.example/app:2}
-x-n: &n {<<: *p2, enabled: true}
+ENVM_SERVICES='metadata:
+  reg: &reg {endpoint: r.example, branch: main, tag: t1}
+  def: &def {build: false}
+  off: &off {enabled: false, image: off.example/app:0}
+  p1: &p1 {image: one.example/app:1}
+  p2: &p2 {image: two.example/app:2}
+  n: &n {<<: *p2, enabled: true}
 registry: {<<: *reg}
 defaults: {<<: *def}
 services:
@@ -335,15 +336,16 @@ envm_refused "two anchors of other names in a merge list" $'services:\n  web: {<
 # reads the block (spec::merge_keys, yqsem.MapKeysYAML11): web comes from
 # the merge key, before api, with its image swap and its patch, and no
 # service is named <<.
-ENVS_SERVICES='x-s: &s
-  web:
-    image: w.example/web:1
-    patches:
-      - target: {kind: Deployment, name: web}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
+ENVS_SERVICES='metadata:
+  s: &s
+    web:
+      image: w.example/web:1
+      patches:
+        - target: {kind: Deployment, name: web}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
 services:
   <<: *s
   api: {image: a.example/api:2}'
@@ -408,16 +410,17 @@ env_stop s "a services block that is an alias of a text" $'metadata: {s: &s web}
 # a list in a text field, also an alias of one, and an alias of a null
 # give the default. Both implementations must write the same overlay and
 # queue, and the pin holds each image swap with its name.
-ENVA_SERVICES='x-pre: &pre px.local
-x-end: &end r.example
-x-br: &br b1
-x-tag: &tag t1
-x-par: &par 1
-x-pin: &pin pin.example/web:2
-x-none: &none ""
-x-own: &own o.example
-x-map: &map {a: 1}
-x-nul: &nul ~
+ENVA_SERVICES='metadata:
+  pre: &pre px.local
+  end: &end r.example
+  br: &br b1
+  tag: &tag t1
+  par: &par 3
+  pin: &pin pin.example/web:2
+  none: &none ""
+  own: &own o.example
+  map: &map {a: 1}
+  nul: &nul ~
 registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
 defaults: {build: false}
 services:
@@ -705,15 +708,16 @@ registry:
   endpoint: r.example
 defaults:
   build: false
-x: &s
-  web:
-    patches:
-      - target: {name: web.app, kind: Deployment, group: apps}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
-  api: {}
+metadata:
+  s: &s
+    web:
+      patches:
+        - target: {name: web.app, kind: Deployment, group: apps}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
+    api: {}
 services: *s
 YAML
 envp_alias_ok=1
@@ -1336,7 +1340,7 @@ check - image cache svc --domain alpha.dev              # no endpoint configured
 # reads the pin of the last map. The next two files stop both
 # implementations with the [error] line of lo env, also with --all. Each
 # check pins the exit code and the [error] line (check_stop).
-printf 'x-e: &e {image: ""}\nx-p: &p {image: pin.example/app:1}\nservices:\n  hidden: {<<: [*e, *p]}\n' > "${PROJ}/services.yaml"
+printf 'metadata: {e: &e {image: ""}, p: &p {image: pin.example/app:1}}\nservices:\n  hidden: {<<: [*e, *p]}\n' > "${PROJ}/services.yaml"
 check_stop 1 "[error] service 'hidden' has no registry.endpoint configured (set spec.registries.endpoint or services.hidden.registry.endpoint)" \
   image cache hidden --domain alpha.dev                 # no pin for Tilt: no endpoint configured
 printf 'services:\n  app: {<<: 1}\n' > "${PROJ}/services.yaml"
@@ -1350,17 +1354,17 @@ check_stop 1 '[error] registry.parallel must be a non-negative integer, got: man
   image cache --all --domain alpha.dev                  # parallel of the first map: many
 # Aliases (*name) at the end of a read path: the cache reads the value that
 # each one names, as Tilt and lo env read it. An empty pin through an alias
-# is no pin. A global endpoint that is an alias of the map that holds it
-# gives the default, which is empty here. Both stop on the missing
-# endpoint. registry.parallel: *n reads 1, and the queue is empty.
-printf 'x-e: &e ""\nservices:\n  app: {image: *e}\n' > "${PROJ}/services.yaml"
+# is no pin. A global endpoint that is an alias of a map gives the
+# default, which is empty here. Both stop on the missing endpoint.
+# registry.parallel: *n reads 3, and the queue is empty.
+printf 'metadata: {e: &e ""}\nservices:\n  app: {image: *e}\n' > "${PROJ}/services.yaml"
 check_stop 1 "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)" \
   image cache app --domain alpha.dev                    # an empty pin through an alias
-printf 'registry: &r {endpoint: *r}\nservices:\n  app: {build: false}\n' > "${PROJ}/services.yaml"
+printf 'metadata: {r: &r {a: 1}}\nregistry: {endpoint: *r}\nservices:\n  app: {build: false}\n' > "${PROJ}/services.yaml"
 check_stop 1 "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)" \
   image cache app --domain alpha.dev                    # an endpoint that is an alias of a map
-printf 'x-n: &n 1\nregistry: {parallel: *n}\n' > "${PROJ}/services.yaml"
-check - image cache --all --domain alpha.dev            # parallel: *n reads 1
+printf 'metadata: {n: &n 3}\nregistry: {parallel: *n}\n' > "${PROJ}/services.yaml"
+check - image cache --all --domain alpha.dev            # parallel: *n reads 3
 expect_rc 0 image cache --all --domain alpha.dev
 printf 'registry: {endpoint: r.example}\nservices:\n  - app\n' > "${PROJ}/services.yaml"
 check_stop 1 "${ENVL_LINE}" image cache app --domain alpha.dev  # a services list: Tilt stops on it

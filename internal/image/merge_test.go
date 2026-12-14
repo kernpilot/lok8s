@@ -20,12 +20,13 @@ import (
 // map that has the key, and yq reads the last one: hidden has no pin for
 // Tilt, pinned has one, own takes its registry from r1, and registry takes
 // g1 (parallel 1, where g2 has the text many).
-const cacheMergeFixture = `x-e: &e {image: ""}
-x-p: &p {image: pin.example/app:1}
-x-r1: &r1 {registry: {endpoint: one.example, branch: b1, tag: t1}}
-x-r2: &r2 {registry: {endpoint: two.example, branch: b2, tag: t2}}
-x-g1: &g1 {endpoint: g1.example, branch: gb1, tag: gt1, parallel: 1}
-x-g2: &g2 {endpoint: g2.example, branch: gb2, tag: gt2, parallel: many}
+const cacheMergeFixture = `metadata:
+  e: &e {image: ""}
+  p: &p {image: pin.example/app:1}
+  r1: &r1 {registry: {endpoint: one.example, branch: b1, tag: t1}}
+  r2: &r2 {registry: {endpoint: two.example, branch: b2, tag: t2}}
+  g1: &g1 {endpoint: g1.example, branch: gb1, tag: gt1, parallel: 1}
+  g2: &g2 {endpoint: g2.example, branch: gb2, tag: gt2, parallel: many}
 registry: {<<: [*g1, *g2]}
 defaults: {build: false}
 services:

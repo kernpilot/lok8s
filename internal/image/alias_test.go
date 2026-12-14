@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,16 +15,17 @@ import (
 
 // cacheAliasFixture is the text of aliasFixture in internal/env/alias_test.go
 // and of _cache_alias_fixture in tests/unit/image_cache_test.bats.
-const cacheAliasFixture = `x-pre: &pre px.local
-x-end: &end r.example
-x-br: &br b1
-x-tag: &tag t1
-x-par: &par 1
-x-pin: &pin pin.example/web:2
-x-none: &none ""
-x-own: &own o.example
-x-map: &map {a: 1}
-x-nul: &nul ~
+const cacheAliasFixture = `metadata:
+  pre: &pre px.local
+  end: &end r.example
+  br: &br b1
+  tag: &tag t1
+  par: &par 3
+  pin: &pin pin.example/web:2
+  none: &none ""
+  own: &own o.example
+  map: &map {a: 1}
+  nul: &nul ~
 registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
 defaults: {build: false}
 services:
@@ -35,8 +37,8 @@ services:
 
 // The cache reads an alias at the end of a read path as lo env does, as
 // the value that it names: it pulls the ref that lo env queued for each
-// service, refuses the pin of web, and reads registry.parallel: *par as 1
-// for --all. yq -r alone prints an alias as *name. Bats twin:
+// service, refuses the pin of web, and reads registry.parallel: *par as 3
+// for --all, so it pulls the queue in three goroutines. yq -r alone prints an alias as *name. Bats twin:
 // "image::cache reads an alias as the value that it names, as lo env does".
 func TestCacheReadsAnAliasAsItsValue(t *testing.T) {
 	c, runner, _, errOut := testCtx(t)
@@ -85,12 +87,24 @@ func TestCacheReadsAnAliasAsItsValue(t *testing.T) {
 		t.Errorf("docker must not run for a pin: %v", got)
 	}
 
+	// The goroutines of --all write to c.Out and c.ErrOut, so these take a
+	// lock, and the pulls come in any order. The debug line names the
+	// parallel that the cache read.
+	t.Setenv("DEBUG", "1")
+	var allOut, allErr syncBuffer
+	c.Out, c.ErrOut = &allOut, &allErr
 	runner.calls = nil
 	if err := c.Cache(t.Context(), "", false, true); err != nil {
-		t.Fatalf("cache --all: %v: %s", err, errOut.String())
+		t.Fatalf("cache --all: %v: %s", err, allErr.String())
 	}
-	if got := runner.matching("docker pull"); strings.Join(got, "|") != strings.Join(pulls, "|") {
+	got := runner.matching("docker pull")
+	slices.Sort(got)
+	slices.Sort(pulls)
+	if !slices.Equal(got, pulls) {
 		t.Errorf("cache --all pulls %v, want %v", got, pulls)
+	}
+	if want := "image cache: processing 3 entries (parallel=3)"; !strings.Contains(allErr.String(), want) {
+		t.Errorf("stderr of --all = %q, want the line %q", allErr.String(), want)
 	}
 }
 
@@ -103,8 +117,8 @@ func TestCacheReadsAnAliasAsItsValue(t *testing.T) {
 // stops when an alias gives no endpoint".
 func TestCacheStopsWhenAnAliasGivesNoEndpoint(t *testing.T) {
 	for _, tc := range []struct{ name, src string }{
-		{"an alias of a map", "registry: &r {endpoint: *r}\nservices:\n  app: {build: false}\n"},
-		{"an empty pin", "x-e: &e \"\"\nservices:\n  app: {image: *e}\n"},
+		{"an alias of a map", "metadata: {r: &r {a: 1}}\nregistry: {endpoint: *r}\nservices:\n  app: {build: false}\n"},
+		{"an empty pin", "metadata: {e: &e \"\"}\nservices:\n  app: {image: *e}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, runner, _, errOut := testCtx(t)
