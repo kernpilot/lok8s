@@ -82,6 +82,9 @@ func loadClusterSpec(path string) (*clusterSpec, error) {
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
+	if err := doc.checkScalars(); err != nil {
+		return nil, err
+	}
 	// The reads of provider::detect. spec.provider.name has the rule of
 	// `//`: a null and a boolean false are no name (a string field would
 	// take name: false as the text false). The presence probes for the
@@ -98,6 +101,44 @@ func loadClusterSpec(path string) (*clusterSpec, error) {
 		doc.awsPresent = yqsem.ExitStatus(&root, "spec", "aws")
 	}
 	return &doc, nil
+}
+
+// checkScalars refuses a scalar field of the spec that holds a map or a
+// list, also through an alias. yq -r prints such a field as YAML text: the
+// bash then refuses that text at a later check (kubeProxy, the datacenter)
+// or puts it into the manifest. yqsem.Or would give the default without
+// an error. The typed fields of the spec refused most of these values at
+// the load.
+func (c *clusterSpec) checkScalars() error {
+	for _, f := range []struct {
+		path string
+		n    *yaml.Node
+	}{
+		{"metadata.name", &c.Metadata.Name},
+		{"spec.kubernetes.version", &c.Spec.Kubernetes.Version},
+		{"spec.cluster.domain", &c.Spec.Cluster.Domain},
+		{"spec.dns.domainFilter", &c.Spec.DNS.DomainFilter},
+		{"spec.network.podSubnet", &c.Spec.Network.PodSubnet},
+		{"spec.network.serviceSubnet", &c.Spec.Network.ServiceSubnet},
+		{"spec.network.cni", &c.Spec.Network.CNI},
+		{"spec.network.csi", &c.Spec.Network.CSI},
+		{"spec.network.kubeProxy", &c.Spec.Network.KubeProxy},
+		{"spec.controlPlane.replicas", &c.Spec.ControlPlane.Replicas},
+		{"spec.ssh.user", &c.Spec.SSH.User},
+		{"spec.ssh.port", &c.Spec.SSH.Port},
+		{"spec.addons.enabled", &c.Spec.Addons.Enabled},
+		{"spec.addons.path", &c.Spec.Addons.Path},
+		{"spec.datacenter", &c.Spec.Datacenter},
+	} {
+		switch n := yqsem.Deref(fieldNode(f.n)); {
+		case n == nil || n.Kind == yaml.ScalarNode:
+		case n.Kind == yaml.MappingNode:
+			return fmt.Errorf("cluster spec: %s must be a scalar, got a map", f.path)
+		default:
+			return fmt.Errorf("cluster spec: %s must be a scalar, got a list", f.path)
+		}
+	}
+	return nil
 }
 
 // yqStr stringifies a decoded JSON value with jq's `value // "default"`
