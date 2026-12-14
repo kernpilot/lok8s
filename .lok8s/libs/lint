@@ -183,6 +183,7 @@ lint::_merge_copy() {
     rm -f -- "${copy}"
     return 1
   fi
+  # shellcheck disable=SC2016 # single quotes keep ${#FUNCNAME[@]} for the trap; printf fills only the depth and the path
   printf -v cleanup '(( ${#FUNCNAME[@]} > %d )) || { rm -f -- %q; trap - RETURN; }' "$(( ${#FUNCNAME[@]} - 1 ))" "${copy}"
   # shellcheck disable=SC2064 # printf %q quoted the path for the trap now
   trap "${cleanup}" RETURN
