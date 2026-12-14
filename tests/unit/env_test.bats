@@ -751,6 +751,45 @@ YAML
   [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
 }
 
+# Tilt also stops on a services block that is a null or a single value,
+# also through an alias or a merge key: it iterates the block. lo env stops
+# there too, with one [error] line, and writes no overlay
+# (env::merge_read). A file without the key services and an empty map hold
+# no service, as in Tilt. Go twin:
+# TestKustomizationStopsOnANullOrSingleValueServicesBlock.
+@test "env::kustomization stops on a services block that is null or a single value" {
+  local text
+  local -a texts=(
+    $'registry: {endpoint: r.example}\nservices:'
+    'services: ~'
+    'services: web'
+    'services: ""'
+    'services: 1'
+    'services: false'
+    $'metadata: {s: &s web}\nservices: *s'
+    $'metadata: {n: &n ~}\nservices: *n'
+    $'metadata: {b: &b {services: web}}\n<<: *b'
+    '<<: {services: ~}'
+    $'metadata: {b: &b {services: ~}}\n<<: [*b]'
+  )
+  for text in "${texts[@]}"; do
+    _images_setup "${text}"
+    rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
+    run env::kustomization --no-build
+    assert_failure
+    assert_output "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
+    [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  done
+
+  for text in 'registry: {endpoint: r.example}' 'services: {}'; do
+    _images_setup "${text}"
+    rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
+    run env::kustomization --no-build
+    assert_success
+    [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  done
+}
+
 # An anchor that a merge list defines: spec::merge_order would move it, so
 # lo stops, with the anchor in the line, although Tilt reads the file. In
 # the first text, yq could not parse the reversed copy, and the bash wrote

@@ -930,8 +930,10 @@ is text there. A text written as a block (`endpoint: |`) loses the line
 breaks at its end.
 
 Tilt reads the `services` block as a map. It stops when the block is a
-list with entries, and so do `lo env` and `lo image cache`, also with
-`--all`. An empty list holds no service.
+list with entries, a null (`services:` with no value) or a single value
+(a text, a number or a boolean). `lo env` and `lo image cache` stop on
+each of these too, also with `--all`. An empty list holds no service,
+and so does a file without the key `services`.
 
 The Tiltfile skips a service when its entry has the key `enabled` and the
 value is false in Starlark, and `lo env` reads the value the same way.

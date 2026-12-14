@@ -76,8 +76,9 @@ func (c *Context) Services(ctx context.Context, onlyServices, onlyRegistry bool)
 // alike (bash: `env::services 2>/dev/null`, then env::merge_read). It drops
 // the debug lines and the yq stderr of the merge, as the bash does. For a
 // text that does not parse, for merge keys that yqsem.CheckYAML11Merges
-// refuses, and for a services block that is a list with entries, it prints
-// the [error] line to c.ErrOut and returns ErrHandled.
+// refuses, and for a services block that is a list with entries, a null or
+// a single value, it prints the [error] line to c.ErrOut and returns
+// ErrHandled.
 func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 	merged, err := c.servicesYAML(ctx, false, false, io.Discard)
 	if err != nil {
@@ -124,12 +125,26 @@ func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 		ui.ErrorTo(c.ErrOut, "%s", servicesListProblem)
 		return nil, ErrHandled
 	}
+	// Tilt also stops on a services block that is a null or a single value
+	// (a text, a number, a boolean): it iterates the block. lint refuses
+	// both. Stop on such a block too, also through an alias or a merge key
+	// (bash: env::merge_read). Before, lo env read no service from it, and
+	// the cache pulled the queue (--all) or a ref of the global registry. A
+	// file without the key services holds no service, as in Tilt.
+	if s := yqsem.Deref(yqsem.LookupYAML11(&doc, "services")); s != nil && s.Kind == yaml.ScalarNode {
+		ui.ErrorTo(c.ErrOut, "%s", servicesScalarProblem)
+		return nil, ErrHandled
+	}
 	return &doc, nil
 }
 
 // servicesListProblem is the [error] text of a services block that is a
 // list with entries (ServicesYAML11; bash: env::merge_read).
 const servicesListProblem = "cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+
+// servicesScalarProblem is the [error] text of a services block that is a
+// null or a single value (ServicesYAML11; bash: env::merge_read).
+const servicesScalarProblem = "cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
 
 // servicesYAML is the capture form of Services. errOut receives yq's stderr
 // and the debug lines (env::kustomization calls it as `env::services

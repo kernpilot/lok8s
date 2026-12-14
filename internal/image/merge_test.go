@@ -164,6 +164,43 @@ func TestCacheStopsOnAServicesList(t *testing.T) {
 	}
 }
 
+// A services block that is a null or a single value stops the cache with
+// the line of lo env, for a service and for --all, before any pull, as
+// Tilt stops on it. Before, the cache read no service from the block: it
+// pulled the queue (--all) or the ref of the global registry. Bats twin:
+// "image::cache stops on a services block that is null or a single value,
+// in both modes".
+func TestCacheStopsOnANullOrSingleValueServicesBlock(t *testing.T) {
+	for _, tc := range []struct{ name, src string }{
+		{"a null", "registry: {endpoint: r.example}\nservices:\n"},
+		{"a text", "registry: {endpoint: r.example}\nservices: web\n"},
+		{"an alias of a text", "metadata: {s: &s web}\nregistry: {endpoint: r.example}\nservices: *s\n"},
+	} {
+		for _, all := range []bool{false, true} {
+			t.Run(tc.name+" all="+strconv.FormatBool(all), func(t *testing.T) {
+				c, runner, _, errOut := testCtx(t)
+				writeSpec(t, c, loSpec)
+				writeServices(t, c, tc.src)
+				seedQueue(t, c, "app\tq.example/b/app:t\tb\tt\n")
+				runner.handler = pullHandler
+				service := "app"
+				if all {
+					service = ""
+				}
+				if err := c.Cache(t.Context(), service, false, all); !errors.Is(err, ErrHandled) {
+					t.Fatalf("err = %v, want ErrHandled", err)
+				}
+				if want := "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map.\n"; !strings.Contains(errOut.String(), want) {
+					t.Errorf("stderr = %q, want %q", errOut.String(), want)
+				}
+				if got := runner.matching("docker"); len(got) != 0 {
+					t.Errorf("docker must not run: %v", got)
+				}
+			})
+		}
+	}
+}
+
 // The merge keys that lo env refuses stop the cache with the same line,
 // for a service and for --all, before any pull. So does a merged text that
 // does not parse. envsubst makes one after the yq merge: `tag: $X` with

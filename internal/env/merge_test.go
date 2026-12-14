@@ -160,6 +160,59 @@ func TestKustomizationStopsOnAServicesList(t *testing.T) {
 	})
 }
 
+// Tilt also stops on a services block that is a null or a single value (a
+// text, a number, a boolean), also through an alias or a merge key: it
+// iterates the block. Kustomization stops there too, with one [error]
+// line, and writes no overlay. Before, it read no service from the block.
+// A file without the key services and an empty map hold no service, as in
+// Tilt. Bats twin: "env::kustomization stops on a services block that is
+// null or a single value".
+func TestKustomizationStopsOnANullOrSingleValueServicesBlock(t *testing.T) {
+	const want = "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map.\n"
+	for _, tc := range []struct{ name, src string }{
+		{"a null", "registry: {endpoint: r.example}\nservices:\n"},
+		{"a tilde", "services: ~\n"},
+		{"a text", "services: web\n"},
+		{"an empty text", "services: \"\"\n"},
+		{"a number", "services: 1\n"},
+		{"a boolean", "services: false\n"},
+		{"an alias of a text", "metadata: {s: &s web}\nservices: *s\n"},
+		{"an alias of a null", "metadata: {n: &n ~}\nservices: *n\n"},
+		{"a merge key", "metadata: {b: &b {services: web}}\n<<: *b\n"},
+		{"an inline merge key", "<<: {services: ~}\n"},
+		{"a merge list", "metadata: {b: &b {services: ~}}\n<<: [*b]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, domainDir := kustomizationCtx(t, tc.src)
+			var errOut bytes.Buffer
+			c.ErrOut = &errOut
+			if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want ErrHandled", err)
+			}
+			if errOut.String() != want {
+				t.Errorf("stderr = %q, want %q", errOut.String(), want)
+			}
+			if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("an overlay was written (stat: %v)", err)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, src string }{
+		{"no services key", "registry: {endpoint: r.example}\n"},
+		{"an empty map", "services: {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, domainDir := kustomizationCtx(t, tc.src)
+			if err := c.Kustomization(t.Context(), true, false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); err != nil {
+				t.Errorf("no overlay: %v", err)
+			}
+		})
+	}
+}
+
 // An anchor that a merge list defines stops Kustomization, with the anchor
 // in the line, although yaml.v2 reads the file: the bash twin reverses each
 // merge list in the text and would move the anchor. In the first file the

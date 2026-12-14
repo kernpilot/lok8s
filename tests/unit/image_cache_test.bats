@@ -160,6 +160,24 @@ YAML
   done
 }
 
+# A services block that is a null or a single value stops the cache with
+# the line of lo env, for a service and for --all, before any pull, as
+# Tilt stops on it (env::merge_read). Go twin:
+# TestCacheStopsOnANullOrSingleValueServicesBlock.
+@test "image::cache stops on a services block that is null or a single value, in both modes" {
+  mkdir -p "${PATH_CLUSTERS}/test.example/artifacts"
+  printf '%s\t%s\t%s\t%s\n' app q.example/b/app:t b t > "${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  local text mode
+  for text in $'registry: {endpoint: r.example}\nservices:' $'registry: {endpoint: r.example}\nservices: web' $'metadata: {s: &s web}\nregistry: {endpoint: r.example}\nservices: *s'; do
+    printf '%s\n' "${text}" > "${BATS_TEST_TMPDIR}/merged.yaml"
+    for mode in app --all; do
+      run image::cache "${mode}"
+      assert_failure
+      assert_output "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
+    done
+  done
+}
+
 # A merged text that yq cannot parse skips the checks, as in lo env.
 # envsubst can make such a text after the yq merge: `tag: $X` with X='a: b'
 # gives `tag: a: b`. lo runs with set -e, so the first read of the text
