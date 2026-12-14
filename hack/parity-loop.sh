@@ -368,6 +368,50 @@ if ! grep -qxF "      labelSelector: 'lok8s.dev/name=web'" "${WORK}/envs-go/clus
 fi
 parity::record "${envs_ok}" "lo env kustomization --no-build (the services of a merge key)"
 
+# Aliases (*name) at the end of a read path: _alias_fixture of
+# tests/unit/env_test.bats (aliasFixture in internal/env/alias_test.go).
+# Each alias reads as the value that it names, as Tilt reads it. A map or
+# a list in a text field, also an alias of one, and an alias of a null
+# give the default. Both implementations must write the same overlay and
+# queue, and the pin holds each image swap with its name.
+ENVA_SERVICES='x-pre: &pre px.local
+x-end: &end r.example
+x-br: &br b1
+x-tag: &tag t1
+x-par: &par 1
+x-pin: &pin pin.example/web:2
+x-none: &none ""
+x-own: &own o.example
+x-map: &map {a: 1}
+x-nul: &nul ~
+registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
+defaults: {build: false}
+services:
+  web: {image: *pin}
+  api: {image: *none}
+  own: {registry: {endpoint: *own, tag: *br}}
+  maps: {registry: {endpoint: *map, branch: *nul, tag: [x]}}'
+for impl in go bash; do
+  mkproj "${WORK}/enva-${impl}"
+  printf '%s\n' "${ENVA_SERVICES}" > "${WORK}/enva-${impl}/services.yaml"
+  printf '# placeholder\n' > "${WORK}/enva-${impl}/clusters/alpha.dev/artifacts.yaml"
+done
+PARITY_DIR_GO="${WORK}/enva-go" PARITY_DIR_BASH="${WORK}/enva-bash" \
+  parity::run_pair --domain alpha.dev env kustomization --no-build
+enva_ok=1
+parity::compare "env kustomization (aliases)" || enva_ok=0
+for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/artifacts/.cache-queue; do
+  parity::state_same "${WORK}/enva-bash/${state}" "${WORK}/enva-go/${state}" "aliases: ${state}" || enva_ok=0
+done
+enva_got="$(awk '/^  - name: /{n = $3} /^    newName: /{m = $2} /^    newTag: /{gsub(/"/, "", $2); print n "=" m ":" $2}' \
+  "${WORK}/enva-go/clusters/alpha.dev/artifacts/kustomization.yaml" | LC_ALL=C sort | tr '\n' ' ')"
+enva_want='px.local/api=lok8s.cache/b1/api:t1 px.local/maps=lok8s.cache/b1/maps:t1 px.local/own=lok8s.cache/b1/own:b1 px.local/web=pin.example/web:2 '
+if [[ "${enva_got}" != "${enva_want}" ]]; then
+  echo "FAIL: env kustomization (aliases): the image swaps are ${enva_got}"
+  enva_ok=0
+fi
+parity::record "${enva_ok}" "lo env kustomization --no-build (aliases as Tilt reads them)"
+
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the
 # same domain artifact (ENVP_ART). A passing case writes the same overlay in
@@ -1230,6 +1274,20 @@ check_stop 1 '[error] cannot read the merged services config: a merge list (<<: 
 printf 'registry: {<<: [{parallel: many}, {parallel: 2}]}\n' > "${PROJ}/services.yaml"
 check_stop 1 '[error] registry.parallel must be a non-negative integer, got: many' \
   image cache --all --domain alpha.dev                  # parallel of the first map: many
+# Aliases (*name) at the end of a read path: the cache reads the value that
+# each one names, as Tilt and lo env read it. An empty pin through an alias
+# is no pin. A global endpoint that is an alias of the map that holds it
+# gives the default, which is empty here. Both stop on the missing
+# endpoint. registry.parallel: *n reads 1, and the queue is empty.
+printf 'x-e: &e ""\nservices:\n  app: {image: *e}\n' > "${PROJ}/services.yaml"
+check_stop 1 "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)" \
+  image cache app --domain alpha.dev                    # an empty pin through an alias
+printf 'registry: &r {endpoint: *r}\nservices:\n  app: {build: false}\n' > "${PROJ}/services.yaml"
+check_stop 1 "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)" \
+  image cache app --domain alpha.dev                    # an endpoint that is an alias of a map
+printf 'x-n: &n 1\nregistry: {parallel: *n}\n' > "${PROJ}/services.yaml"
+check - image cache --all --domain alpha.dev            # parallel: *n reads 1
+expect_rc 0 image cache --all --domain alpha.dev
 rm -f "${PROJ}/services.yaml"
 # --domain BEFORE the verb (D3): bash main resolves the spec — and with it
 # KIND_EXPERIMENTAL_DOCKER_NETWORK, hence the registry name — from the

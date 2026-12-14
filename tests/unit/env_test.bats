@@ -589,6 +589,58 @@ _doubling_chain() {
   assert_output "$(printf 'quoted\tr.example/main/quoted:t1\tmain\tt1')"
 }
 
+# _alias_fixture: the text of aliasFixture in internal/env/alias_test.go.
+# Each value at the end of a read path is an alias (*name), except the
+# list of the tag of maps.
+_alias_fixture() {
+  cat <<'YAML'
+x-pre: &pre px.local
+x-end: &end r.example
+x-br: &br b1
+x-tag: &tag t1
+x-par: &par 1
+x-pin: &pin pin.example/web:2
+x-none: &none ""
+x-own: &own o.example
+x-map: &map {a: 1}
+x-nul: &nul ~
+registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
+defaults: {build: false}
+services:
+  web: {image: *pin}
+  api: {image: *none}
+  own: {registry: {endpoint: *own, tag: *br}}
+  maps: {registry: {endpoint: *map, branch: *nul, tag: [x]}}
+YAML
+}
+
+# An alias at the end of a read path reads as the value that it names, as
+# Tilt reads it (env::read_text): yq -r prints the alias itself as *name.
+# The prefix, the global registry, the pin of web, the empty pin of api
+# (no pin) and the registry of own come from aliases. A map or a list in a
+# text field, also an alias of one, and an alias of a null give the
+# default: maps takes the global registry. Go twin:
+# TestKustomizationReadsAnAliasAsItsValue.
+@test "env::kustomization reads an alias as the value that it names" {
+  _images_setup "$(_alias_fixture)"
+
+  run env::kustomization --no-build
+  assert_success
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  local row svc name tag
+  for row in "web pin.example/web 2" "api lok8s.cache/b1/api t1" "own lok8s.cache/b1/own b1" \
+    "maps lok8s.cache/b1/maps t1"; do
+    read -r svc name tag <<< "${row}"
+    assert_output --partial "$(printf '  - name: px.local/%s\n    newName: %s\n    newTag: "%s"' "${svc}" "${name}" "${tag}")"
+  done
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/.cache-queue"
+  assert_output "$(printf '%s\t%s\t%s\t%s\n' api r.example/b1/api:t1 b1 t1 \
+    own o.example/b1/own:b1 b1 b1 maps r.example/b1/maps:t1 b1 t1)"
+}
+
 @test "env::kustomization keeps a warning of lo and drops the merge warning of yq" {
   _images_setup "$(cat <<'YAML'
 registry:

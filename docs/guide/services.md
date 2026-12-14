@@ -918,6 +918,12 @@ text `1`.
 builds the service. It takes a value that is not a boolean as missing,
 but Tilt stops on that value.
 
+`lo env` and `lo image cache` read an alias (`*name`) as the value that
+it names, as Tilt does: `endpoint: *reg` reads the text that the anchor
+`&reg` marks, and `parallel: *n` reads the number. They read a map or a
+list in a text field (`prefix`, `endpoint`, `branch`, `tag` and the
+`image` of a service) as a missing value.
+
 The Tiltfile skips a service when its entry has the key `enabled` and the
 value is false in Starlark, and `lo env` reads the value the same way.
 These values are false:

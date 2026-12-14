@@ -112,6 +112,17 @@ env::merge_read() {
   printf '%s\n' "${merged}"
 }
 
+# env::read_text <merged> <path> <default>: the text at the yq path <path>
+# of the merged services text <merged>, as Tilt and the binary read it
+# (yqsem.OrLiteralFalse of yqsem.LookupYAML11). An alias at the end of the
+# path reads as the value that it names (_SPEC_YAML11_DEREF): yq -r prints
+# the alias itself as *name. A map or a list gives <default>, and so does
+# each value on which the // of yq gives it: a missing key, a null and a
+# boolean false. env::kustomization and image::cache read each text here.
+env::read_text() {
+  echo "${1}" | spec::merge_quiet yq -r "(${2} | ${_SPEC_YAML11_DEREF} | select(kind == \"scalar\")) // \"${3}\""
+}
+
 env::kustomization() {
   debug "Generate kustomization.yaml"
 
@@ -140,11 +151,12 @@ env::kustomization() {
   #              when pre-pulling a non-built service into the cache.
   # branch/tag are the path components of both the remote and the cache ref.
   local g_prefix g_cache g_endpoint g_branch g_tag
-  g_prefix=$(echo "${merged}"   | spec::merge_quiet yq -r '.registry.prefix   // "lok8s.local"')
+  # Each text reads as Tilt reads it (env::read_text).
+  g_prefix=$(env::read_text "${merged}" '.registry.prefix' 'lok8s.local')
   g_cache="lok8s.cache"
-  g_endpoint=$(echo "${merged}" | spec::merge_quiet yq -r '.registry.endpoint // "${DOCKER_REGISTRY}"' | envsubst)
-  g_branch=$(echo "${merged}"   | spec::merge_quiet yq -r '.registry.branch   // "${DOCKER_PROJECT}"'  | envsubst)
-  g_tag=$(echo "${merged}"      | spec::merge_quiet yq -r '.registry.tag      // "${DOCKER_TAG}"'      | envsubst)
+  g_endpoint=$(env::read_text "${merged}" '.registry.endpoint' '${DOCKER_REGISTRY}' | envsubst)
+  g_branch=$(env::read_text "${merged}" '.registry.branch' '${DOCKER_PROJECT}' | envsubst)
+  g_tag=$(env::read_text "${merged}" '.registry.tag' '${DOCKER_TAG}' | envsubst)
 
   # Default for the per-service `build:` field, as the Tiltfile reads it:
   # per-service > defaults.build > true. Tilt reads each value as a boolean
@@ -256,7 +268,7 @@ env::generate_images() {
 
     # Pinned image (mutually exclusive with registry per validator).
     local pinned
-    pinned=$(echo "${merged}" | yq -r ".services.\"${svc}\".image // \"\"")
+    pinned=$(env::read_text "${merged}" ".services.\"${svc}\".image" "")
     if [[ -n "${pinned}" ]]; then
       if [[ "${pinned}" == *@sha256:* ]]; then
         cat <<EOF
@@ -287,9 +299,9 @@ EOF
     # build:false branch on registry-presence:
     #   per-service.registry.endpoint > global.registry.endpoint > skip+warn
     local s_endpoint s_branch s_tag
-    s_endpoint=$(echo "${merged}" | yq -r ".services.\"${svc}\".registry.endpoint // \"${g_endpoint}\"" | envsubst)
-    s_branch=$(echo "${merged}"   | yq -r ".services.\"${svc}\".registry.branch   // \"${g_branch}\""   | envsubst)
-    s_tag=$(echo "${merged}"      | yq -r ".services.\"${svc}\".registry.tag      // \"${g_tag}\""      | envsubst)
+    s_endpoint=$(env::read_text "${merged}" ".services.\"${svc}\".registry.endpoint" "${g_endpoint}" | envsubst)
+    s_branch=$(env::read_text "${merged}" ".services.\"${svc}\".registry.branch" "${g_branch}" | envsubst)
+    s_tag=$(env::read_text "${merged}" ".services.\"${svc}\".registry.tag" "${g_tag}" | envsubst)
 
     if [[ -z "${s_endpoint}" ]]; then
       echo "warn: service '${svc}' has build:false but no registry.endpoint configured — skipping image swap (define registry.endpoint, set image:, or set build:true)" >&2

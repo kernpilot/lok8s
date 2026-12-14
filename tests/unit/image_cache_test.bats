@@ -169,3 +169,80 @@ YAML
     ! grep -qE 'cache_one|went on|cannot read the merged services config' "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
   done
 }
+
+# _cache_alias_fixture: the text of cacheAliasFixture in
+# internal/image/alias_test.go and of _alias_fixture in
+# tests/unit/env_test.bats.
+_cache_alias_fixture() {
+  cat <<'YAML'
+x-pre: &pre px.local
+x-end: &end r.example
+x-br: &br b1
+x-tag: &tag t1
+x-par: &par 1
+x-pin: &pin pin.example/web:2
+x-none: &none ""
+x-own: &own o.example
+x-map: &map {a: 1}
+x-nul: &nul ~
+registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
+defaults: {build: false}
+services:
+  web: {image: *pin}
+  api: {image: *none}
+  own: {registry: {endpoint: *own, tag: *br}}
+  maps: {registry: {endpoint: *map, branch: *nul, tag: [x]}}
+YAML
+}
+
+# The cache reads an alias at the end of a read path as lo env does, as
+# the value that it names (env::read_text): it pulls the ref that lo env
+# queued for each service, refuses the pin of web, and reads
+# registry.parallel: *par as 1 for --all. yq -r alone prints an alias as
+# *name. Go twin: TestCacheReadsAnAliasAsItsValue.
+@test "image::cache reads an alias as the value that it names, as lo env does" {
+  local queue="${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  _cache_alias_fixture > "${BATS_TEST_TMPDIR}/merged.yaml"
+
+  run env::kustomization --no-build
+  assert_success
+  assert_equal "$(cat "${queue}")" "$(printf '%s\t%s\t%s\t%s\n' api r.example/b1/api:t1 b1 t1 \
+    own o.example/b1/own:b1 b1 b1 maps r.example/b1/maps:t1 b1 t1)"
+
+  local svc ref branch tag
+  while IFS=$'\t' read -r svc ref branch tag; do
+    run image::cache "${svc}"
+    assert_success
+    assert_output "cache_one ${svc} ${ref} ${branch} ${tag} 10.0.0.2 0 test.example"
+  done < "${queue}"
+
+  run image::cache web
+  assert_failure
+  assert_output --partial "[error] service 'web' has an explicit 'image:' pin"
+
+  run image::cache --all
+  assert_success
+  assert_line "cache_one api r.example/b1/api:t1 b1 t1 10.0.0.2 0 test.example"
+  assert_line "cache_one own o.example/b1/own:b1 b1 b1 10.0.0.2 0 test.example"
+  assert_line "cache_one maps r.example/b1/maps:t1 b1 t1 10.0.0.2 0 test.example"
+}
+
+# An alias that gives no endpoint stops the cache before any pull, as lo
+# env skips the swap. The global endpoint is an alias of the map that
+# holds it, and a map gives the default ${DOCKER_REGISTRY}, which is unset
+# here. An empty pin through an alias is no pin, and the registry has no
+# endpoint. Go twin: TestCacheStopsWhenAnAliasGivesNoEndpoint.
+@test "image::cache stops when an alias gives no endpoint" {
+  command -v envsubst &>/dev/null || skip "envsubst not available"
+  unset -f envsubst
+  unset DOCKER_REGISTRY DOCKER_PROJECT DOCKER_TAG
+  local text
+  for text in 'registry: &r {endpoint: *r}\nservices:\n  app: {build: false}' \
+    'x-e: &e ""\nservices:\n  app: {image: *e}'; do
+    printf '%b\n' "${text}" > "${BATS_TEST_TMPDIR}/merged.yaml"
+    run image::cache app
+    assert_failure
+    assert_output --partial "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)"
+    refute_output --partial "cache_one"
+  done
+}
