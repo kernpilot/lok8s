@@ -18,10 +18,11 @@ import "gopkg.in/yaml.v3"
 //   - a scalar with the tag !!bool and such a text, also quoted.
 //
 // yaml.v2 refuses each other text with the tag !!bool (`!!bool maybe`),
-// and it reads a quoted or a block scalar and the tag !!str as a string.
-// yaml.v3 reads the plain `! yes` as if it had no tag, so YAML11BoolValue
-// takes it, and yaml.v2 reads it as a string. An alias is not a boolean
-// here: yq -r prints it as *name.
+// and it reads a quoted or a block scalar, the tag !!str and the
+// non-specific tag ! as a string. yaml.v3 reads the plain `! yes` as if it
+// had no tag, so YAML11BoolValue takes it, unless the caller sets the tag
+// from the source first (MarkNonSpecificTags): the tag "!" is no boolean
+// here. An alias is not a boolean here: yq -r prints it as *name.
 func YAML11BoolValue(n *yaml.Node) (value, ok bool) {
 	if n == nil || n.Kind != yaml.ScalarNode {
 		return false, false

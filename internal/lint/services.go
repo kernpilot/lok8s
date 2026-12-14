@@ -91,6 +91,13 @@ func (l *Linter) services() bool {
 	fmt.Fprintln(l.Out, "Validating: services.yaml")
 	errs := 0
 	root := firstDoc(svcFile)
+	// Tilt reads services.yaml with yaml.v2, which reads a scalar with the
+	// non-specific tag ! as text (`build: ! true` is the text true).
+	// yaml.v3 hides that tag, so set it from the source, as yq keeps it
+	// (bash: lint::_kind_tag).
+	if src, err := os.ReadFile(svcFile); err == nil {
+		yqsem.MarkNonSpecificTags(src, root)
+	}
 
 	// -- top-level keys --
 	topKeys, _ := yqsem.MapKeys(root)
@@ -255,14 +262,17 @@ func (l *Linter) servicePathText(entry *yaml.Node, name string) int {
 
 // textField checks a field of services.yaml that the Tiltfile reads as
 // text (bash: lint::_text_field). ok is true when the field of m under key
-// is a scalar with the tag !!str that valid accepts. yaml.v3 resolves the
-// non-specific tag ! (`dockerfile: ! service`): on a plain scalar as if it
-// had no tag (`! true` is a bool), on a quoted or a block scalar as !!str.
-// The bash resolves it the same way (lint::_kind_tag). shown names the
+// is a scalar that valid accepts, with the tag !!str or the non-specific
+// tag ! (services marks it: yqsem.MarkNonSpecificTags), and that Tilt does
+// not read as a boolean (yqsem.YAML11BoolValue: the plain `yes` and `Off`
+// are booleans). yaml.v2, which Tilt reads services.yaml with, reads a
+// scalar with the tag ! as text (`! 1` is the text 1). shown names the
 // value as shownValue does.
 func textField(m *yaml.Node, key string, valid func(string) bool) (ok bool, shown string) {
 	v := yqsem.MapValue(m, key)
-	return v != nil && v.Kind == yaml.ScalarNode && v.Tag == "!!str" && valid(v.Value), shownValue(v)
+	_, isBool := yqsem.YAML11BoolValue(v)
+	text := v != nil && v.Kind == yaml.ScalarNode && (v.Tag == "!!str" || v.Tag == "!") && !isBool
+	return text && valid(v.Value), shownValue(v)
 }
 
 // countText is the text of a count: digits only.
@@ -274,10 +284,11 @@ var countText = regexp.MustCompile(`^[0-9]+$`)
 //   - "map" or "list": a map or a list, also through an alias, which yq
 //     and the Tiltfile follow.
 //   - "bool": a scalar that Tilt reads as a boolean (yqsem.YAML11BoolValue):
-//     Tilt reads YAML 1.1, so a plain `yes` or `off` is one.
-//   - "count": a scalar with the tag !!int, in digits only. The Tiltfile
-//     refuses an integer below 0, and lo image refuses each value of
-//     registry.parallel that is not digits.
+//     Tilt reads YAML 1.1, so a plain `yes` or `off` is one, and `! true`
+//     (the tag "!") is text.
+//   - "count": a scalar with the tag !!int, in digits only (`! 5` has the
+//     tag "!": it is text). The Tiltfile refuses an integer below 0, and lo
+//     image refuses each value of registry.parallel that is not digits.
 //   - "text": a string that is not empty (textField).
 //
 // yq -r prints an alias to a scalar as *name, so that alias is no bool, no

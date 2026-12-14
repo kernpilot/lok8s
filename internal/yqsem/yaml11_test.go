@@ -6,7 +6,8 @@ import "testing"
 // with the tag !!bool also quoted. A quoted or a block scalar, the tag
 // !!str, another tag, a text that is not in the table, a null, a list and
 // an alias are not a boolean. The plain `! yes` is one, as yaml.v3 reads
-// it (Tilt reads it as a string). Bash twin: the rows of
+// it (Tilt reads it as a string; TestMarkNonSpecificTags reads it as Tilt
+// does). Bash twin: the rows of
 // _SPEC_YAML11_BOOL in "lint::services checks the types that the Tiltfile
 // checks" (tests/unit/lint_services_test.bats).
 func TestYAML11BoolValue(t *testing.T) {

@@ -894,7 +894,7 @@ When you set one of these keys, its value must be:
 | `registry.parallel` | an integer in digits that is not below 0 (`0`, `4`) |
 | `defaults.build` and the `build` of a service | a boolean, as Tilt reads it (see below) |
 | `defaults.dockerfile` and the `dockerfile` of a service | the text `service` or `production` |
-| The `path` and the `image` of a service | text that is not empty |
+| The `path` and the `image` of a service | text that is not empty, as Tilt reads it (see below) |
 | The `watch` of a service | a list |
 
 Each other value is one error that names the value: for example a null, a
@@ -908,6 +908,11 @@ texts `yes`, `no`, `on`, `off`, `y` and `n` when you write it without
 quotes: in lower case, with a capital first letter (`Off`), or in
 capitals (`YES`). A quoted `"yes"` is text, and so is `!!str yes`. Tilt
 cannot read `!!bool maybe`, so lint refuses it.
+
+A boolean is not text, so `image: yes` and `path: Off` are errors. Tilt
+reads a value with the tag `!` as text (`! true` is the text `true`). So
+`build: ! true` and `parallel: ! 5` are errors, but `image: ! 1` is the
+text `1`.
 
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'

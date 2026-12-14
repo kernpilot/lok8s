@@ -747,6 +747,34 @@ for side in bash go; do
   kver_pin "${side}: fblock checks no entry of the services list" "${WORK}/${side}.err" "services.0" absent
   kver_pin "${side}: fblock counts three errors" "${WORK}/${side}.err" "3 services.yaml/lok8s.yaml validation error(s)"
 done
+# The tag ! and the YAML 1.1 booleans as Tilt reads them, and a services
+# block that is an alias, in a project of its own. yaml.v2 reads a scalar
+# with the tag ! as text: `parallel: ! 5` and `build: ! true` are wrong,
+# and `path: ! 1` and `image: ! 1` are text. A plain yes or Off is a
+# boolean to Tilt, so it is no text. Both trees read the entries of the
+# alias, and the keys of an alias entry and of an alias registry.
+FBANG="${WORK}/fbang"
+parity::new_project "${FBANG}"
+mkdir -p "${FBANG}/clusters/fg.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fg\nspec:\n  bootstrap: []\n' \
+  > "${FBANG}/clusters/fg.dev/cluster.lok8s.yaml"
+printf 'registry:\n  parallel: ! 5\n  endpoint: &s\n    a:\n      watch: src\n      build: ! true\n      image: yes\n      path: Off\n      nope: 1\n    b: &b\n      registry: &r {tag: v1, odd: 2}\n    c: *b\n    d:\n      registry: *r\n      path: ! 1\n    e:\n      image: ! 1\ndefaults:\n  build: ! yes\nservices: *s\n' \
+  > "${FBANG}/services.yaml"
+PARITY_DIR_GO="${FBANG}" PARITY_DIR_BASH="${FBANG}" check - lint --domain fg.dev
+for side in bash go; do
+  kver_pin "${side}: fbang refuses a parallel with the tag !" "${WORK}/${side}.err" "services.yaml: registry.parallel must be a non-negative integer in digits, got '5'"
+  kver_pin "${side}: fbang refuses a defaults.build with the tag !" "${WORK}/${side}.err" "services.yaml: defaults.build must be a bool, got 'yes'"
+  kver_pin "${side}: fbang reads the keys of an entry of the alias" "${WORK}/${side}.err" "unknown key 'services.a.nope'"
+  kver_pin "${side}: fbang refuses the text watch of an entry of the alias" "${WORK}/${side}.err" "services.yaml: services.a.watch must be a list, got 'src'"
+  kver_pin "${side}: fbang refuses a build with the tag !" "${WORK}/${side}.err" "services.yaml: services.a.build must be a bool, got 'true'"
+  kver_pin "${side}: fbang refuses the image yes" "${WORK}/${side}.err" "services.yaml: services.a.image must be a non-empty string, got 'yes'"
+  kver_pin "${side}: fbang refuses the path Off" "${WORK}/${side}.err" "services.yaml: services.a.path must be a non-empty string, got 'Off'"
+  kver_pin "${side}: fbang reads the keys of the registry of an alias entry" "${WORK}/${side}.err" "unknown key 'services.c.registry.odd'"
+  kver_pin "${side}: fbang reads the keys of an alias registry" "${WORK}/${side}.err" "unknown key 'services.d.registry.odd'"
+  kver_pin "${side}: fbang passes a path with the tag !" "${WORK}/${side}.err" "services.d.path" absent
+  kver_pin "${side}: fbang passes an image with the tag !" "${WORK}/${side}.err" "services.e" absent
+  kver_pin "${side}: fbang counts ten errors" "${WORK}/${side}.err" "10 services.yaml/lok8s.yaml validation error(s)"
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

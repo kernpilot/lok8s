@@ -718,12 +718,14 @@ spec::suc_kubectl_out_of_range_line() {
 # and a scalar with the tag !!str, is text.
 #   - yq and yaml.v3 read YAML 1.2: they give the plain `yes` the tag !!str.
 #     So the query also takes a plain scalar with the tag !!str.
-#   - yaml.v3 reads the plain `! yes` as if it had no tag, and yq keeps the
-#     tag !. So the query takes a plain scalar with the tag ! as yaml.v3
-#     does. yaml.v2 reads it as text, so Tilt refuses `build: ! yes`.
+#   - yaml.v2 reads a scalar with the non-specific tag ! as text, also the
+#     plain `! yes` and `! true`, so Tilt refuses `build: ! yes`. yq keeps
+#     the tag !, so the query takes no such scalar. yaml.v3 reads the plain
+#     `! yes` as if it had no tag: the Go twin sees the tag ! only after
+#     yqsem.MarkNonSpecificTags.
 #   - An alias gives no value: yq -r prints it as *name.
-#   - No `if`: yq v4.53.3 has none. In yq, a literal value after
-#     `select(false) |` still gives a value, so the query sets the value
-#     (`. = "true"`), which gives no value when the select gives none.
+#   - In yq, a literal value after `select(false) |` still gives a value,
+#     so the query sets the value (`. = "true"`), which gives no value when
+#     the select gives none.
 # shellcheck disable=SC2016  # yq program text, no shell expansion
-_SPEC_YAML11_BOOL='select(kind == "scalar" and (tag == "!!bool" or (style == "" and (tag == "!!str" or tag == "!")))) | tostring | ((select(test("^(y|Y|yes|Yes|YES|true|True|TRUE|on|On|ON)$")) | . = "true"), (select(test("^(n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$")) | . = "false"))'
+_SPEC_YAML11_BOOL='select(kind == "scalar" and (tag == "!!bool" or (style == "" and tag == "!!str"))) | tostring | ((select(test("^(y|Y|yes|Yes|YES|true|True|TRUE|on|On|ON)$")) | . = "true"), (select(test("^(n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$")) | . = "false"))'

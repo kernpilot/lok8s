@@ -273,6 +273,49 @@ func TestNonSpecificTagFindsTheBangOnly(t *testing.T) {
 	}
 }
 
+// MarkNonSpecificTags gives each scalar with the tag ! the tag "!", also a
+// key, an item of a list and a scalar with an anchor, and changes no other
+// node. Then YAML11BoolValue takes no such scalar: yaml.v2 reads it as a
+// string.
+func TestMarkNonSpecificTags(t *testing.T) {
+	t.Parallel()
+	src := []byte("a: ! 5\nb: 5\nc: ! \"x\"\nd: !!str 5\ne: &e ! yes\nf: *e\n! g: [! true, true]\nh: ! {i: 1}\n")
+	docs, err := ParseDocs(src)
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("ParseDocs = %d docs, %v", len(docs), err)
+	}
+	root := docs[0].Content[0]
+	MarkNonSpecificTags(src, root)
+	c := root.Content
+	for _, tc := range []struct {
+		name string
+		n    *yaml.Node
+		tag  string
+	}{
+		{"a", c[1], "!"},
+		{"b", c[3], "!!int"},
+		{"c", c[5], "!"},
+		{"d", c[7], "!!str"},
+		{"e", c[9], "!"},
+		{"the key g", c[12], "!"},
+		{"the first item of g", c[13].Content[0], "!"},
+		{"the second item of g", c[13].Content[1], "!!bool"},
+		{"g", c[13], "!!seq"},
+		{"h", c[15], "!!map"},
+	} {
+		if tc.n.Tag != tc.tag {
+			t.Errorf("%s: tag %q, want %q", tc.name, tc.n.Tag, tc.tag)
+		}
+	}
+	if c[11].Kind != yaml.AliasNode || c[11].Alias != c[9] {
+		t.Errorf("f: kind %v, want the alias of e", c[11].Kind)
+	}
+	if v, ok := YAML11BoolValue(c[9]); v || ok {
+		t.Errorf("e = %v, %v; want false, false", v, ok)
+	}
+	MarkNonSpecificTags(src, nil)
+}
+
 // Problem gives the text of the first form, in the order of the bash twin
 // (addons::_form_problem), and each form has its own text.
 func TestFormsProblemOrder(t *testing.T) {

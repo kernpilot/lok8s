@@ -97,11 +97,15 @@ func TestServicesTextFields(t *testing.T) {
 		{"path null", "services:\n  app:\n    path: null\n", path("'null'")},
 		{"path empty text", "services:\n  app:\n    path: \"\"\n", path("''")},
 		{"path number", "services:\n  app:\n    path: 1\n", path("'1'")},
+		{"path yes", "services:\n  app:\n    path: yes\n", path("'yes'")},
+		{"path Off", "services:\n  app:\n    path: Off\n", path("'Off'")},
+		{"path quoted yes", "services:\n  app:\n    path: \"yes\"\n", ""},
 		{"path map", "services:\n  app:\n    path: {a: 1}\n", path("a map")},
 		{"path list with a non-specific tag", "services:\n  app:\n    path: ! [./src]\n", path("a list")},
 		{"path non-specific tag", "services:\n  app:\n    path: ! ./src\n", ""},
-		{"path non-specific tag on a number", "services:\n  app:\n    path: ! 1\n", path("'1'")},
+		{"path non-specific tag on a number", "services:\n  app:\n    path: ! 1\n", ""},
 		{"path non-specific tag on a quoted number", "services:\n  app:\n    path: ! \"1\"\n", ""},
+		{"path yes with a non-specific tag", "services:\n  app:\n    path: ! yes\n", ""},
 		{"no path", "services:\n  app:\n    build: true\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -236,7 +240,7 @@ func TestServicesKinds(t *testing.T) {
 		{"parallel 4", "registry:\n  parallel: 4\n", nil},
 		{"parallel 0", "registry:\n  parallel: 0\n", nil},
 		{"parallel with the tag of an integer", "registry:\n  parallel: !!int \"7\"\n", nil},
-		{"parallel with a non-specific tag", "registry:\n  parallel: ! 5\n", nil},
+		{"parallel with a non-specific tag", "registry:\n  parallel: ! 5\n", []string{"registry.parallel must be a non-negative integer in digits, got '5'"}},
 		{"parallel below 0", "registry:\n  parallel: -1\n", []string{"registry.parallel must be a non-negative integer in digits, got '-1'"}},
 		{"parallel in hex", "registry:\n  parallel: 0x10\n", []string{"registry.parallel must be a non-negative integer in digits, got '0x10'"}},
 		{"parallel with a plus", "registry:\n  parallel: +3\n", []string{"registry.parallel must be a non-negative integer in digits, got '+3'"}},
@@ -251,8 +255,9 @@ func TestServicesKinds(t *testing.T) {
 		{"defaults build maybe", "defaults:\n  build: maybe\n", []string{"defaults.build must be a bool, got 'maybe'"}},
 		{"defaults build text", "defaults:\n  build: \"true\"\n", []string{"defaults.build must be a bool, got 'true'"}},
 		{"defaults build tilde", "defaults:\n  build: ~\n", []string{"defaults.build must be a bool, got '~'"}},
-		{"defaults build non-specific tag", "defaults:\n  build: ! true\n", nil},
+		{"defaults build non-specific tag", "defaults:\n  build: ! true\n", []string{"defaults.build must be a bool, got 'true'"}},
 		{"defaults build quoted with a non-specific tag", "defaults:\n  build: ! \"true\"\n", []string{"defaults.build must be a bool, got 'true'"}},
+		{"defaults build yes with a non-specific tag", "defaults:\n  build: ! yes\n", []string{"defaults.build must be a bool, got 'yes'"}},
 		{"defaults build alias", "registry:\n  endpoint: &b true\ndefaults:\n  build: *b\n", []string{"defaults.build must be a bool, got '*b'"}},
 		{"registry list", "registry: [a]\n", []string{"registry must be a mapping, got a list"}},
 		{"defaults null", "defaults:\n", []string{"defaults must be a mapping, got ''"}},
@@ -260,6 +265,11 @@ func TestServicesKinds(t *testing.T) {
 		{"services list", "services:\n  - build: maybe\n", []string{"services must be a mapping, got a list"}},
 		{"services empty map", "services: {}\n", nil},
 		{"services alias of a map", "defaults: &d {}\nservices: *d\n", nil},
+		{
+			"services alias of a map with entries",
+			"registry:\n  endpoint: &s\n    app:\n      build: maybe\n      watch: src\nservices: *s\n",
+			[]string{"services.app.watch must be a list, got 'src'", "services.app.build must be a bool, got 'maybe'"},
+		},
 		{"entry text", "services:\n  app: x\n", []string{"services.app must be a mapping, got 'x'"}},
 		{"entry null", "services:\n  app:\n", []string{"services.app must be a mapping, got ''"}},
 		{"entry list", "services:\n  app: [image, registry]\n", []string{"services.app must be a mapping, got a list"}},
@@ -281,6 +291,7 @@ func TestServicesKinds(t *testing.T) {
 		{"build Off", "services:\n  app:\n    build: Off\n", nil},
 		{"build Y", "services:\n  app:\n    build: Y\n", nil},
 		{"build n", "services:\n  app:\n    build: n\n", nil},
+		{"build true with a non-specific tag", "services:\n  app:\n    build: ! true\n", []string{"services.app.build must be a bool, got 'true'"}},
 		{"build yes with the tag of a boolean", "services:\n  app:\n    build: !!bool yes\n", nil},
 		{"build maybe with the tag of a boolean", "services:\n  app:\n    build: !!bool maybe\n", []string{"services.app.build must be a bool, got 'maybe'"}},
 		{"build on with the tag of a string", "services:\n  app:\n    build: !!str on\n", []string{"services.app.build must be a bool, got 'on'"}},
@@ -293,7 +304,13 @@ func TestServicesKinds(t *testing.T) {
 		{"image empty text", "services:\n  app:\n    image: \"\"\n", []string{"services.app.image must be a non-empty string, got ''"}},
 		{"image null", "services:\n  app:\n    image:\n", []string{"services.app.image must be a non-empty string, got ''"}},
 		{"image number", "services:\n  app:\n    image: 1\n", []string{"services.app.image must be a non-empty string, got '1'"}},
-		{"image number with a non-specific tag", "services:\n  app:\n    image: ! 1\n", []string{"services.app.image must be a non-empty string, got '1'"}},
+		{"image number with a non-specific tag", "services:\n  app:\n    image: ! 1\n", nil},
+		{"image yes", "services:\n  app:\n    image: yes\n", []string{"services.app.image must be a non-empty string, got 'yes'"}},
+		{"image y", "services:\n  app:\n    image: y\n", []string{"services.app.image must be a non-empty string, got 'y'"}},
+		{"image Off", "services:\n  app:\n    image: Off\n", []string{"services.app.image must be a non-empty string, got 'Off'"}},
+		{"image quoted yes", "services:\n  app:\n    image: \"yes\"\n", nil},
+		{"image yes with a non-specific tag", "services:\n  app:\n    image: ! yes\n", nil},
+		{"image true with a non-specific tag", "services:\n  app:\n    image: ! true\n", nil},
 		{"image map", "services:\n  app:\n    image: {a: 1}\n", []string{"services.app.image must be a non-empty string, got a map"}},
 		{"image alias", "services:\n  app:\n    path: &i nginx\n    image: *i\n", []string{"services.app.image must be a non-empty string, got '*i'"}},
 		{
@@ -359,6 +376,41 @@ func TestServicesKinds(t *testing.T) {
 				t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
 			}
 		})
+	}
+}
+
+// lint reads the keys of a block, an entry and the registry of an entry
+// that is an alias as the keys of the map that it names, in both trees. A
+// merge key (<<) stays one key, also in an entry that is an alias. Bats
+// twin: "lint::services reads the keys of an alias"
+// (tests/unit/lint_services_test.bats).
+func TestServicesReadsTheKeysOfAnAlias(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"),
+		"services:\n  a: &e\n    watch:\n      - &r {endpoint: x, bad: 1}\n    nope: 1\n    registry: &sr {tag: v1, odd: 2}\n"+
+			"  b: *e\n  c:\n    registry: *sr\n  m: &m\n    <<: *e\n  n: *m\nregistry: *r\n")
+	if l.services() {
+		t.Fatal("services() = ok, want the errors of the unknown keys")
+	}
+	got := errOut.String()
+	keys := []string{
+		"registry.bad", "services.a.nope", "services.a.registry.odd", "services.b.nope",
+		"services.b.registry.odd", "services.c.registry.odd", "services.m.<<", "services.n.<<",
+	}
+	rest := got
+	for _, k := range keys {
+		_, after, found := strings.Cut(rest, "[error]   services.yaml: unknown key '"+k+"' ")
+		if !found {
+			t.Fatalf("stderr:\n%s\nwant the unknown key %s, in the order %v", got, k, keys)
+		}
+		rest = after
+	}
+	if n := strings.Count(got, "[error]"); n != len(keys)+1 {
+		t.Errorf("stderr:\n%s\nwant %d lines", got, len(keys)+1)
+	}
+	if !strings.HasSuffix(got, "[error]   8 services.yaml/lok8s.yaml validation error(s)\n") {
+		t.Errorf("stderr:\n%s\nwant 8 errors", got)
 	}
 }
 

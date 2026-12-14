@@ -248,9 +248,9 @@ YAML
     local query="$2"
     case "${query}" in
       'keys | .[]') printf '%s\n' services ;;
-      '.services // {} | keys | .[]') echo "api" ;;
-      '.services."api" | keys | .[]') printf '%s\n' image registry ;;
-      '.services."api".registry | keys | .[]') printf '%s\n' endpoint ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | keys | .[]') echo "api" ;;
+      '.services."api" | (select(kind == "alias") | explode(.)) // . | keys | .[]') printf '%s\n' image registry ;;
+      '.services."api".registry | (select(kind == "alias") | explode(.)) // . | keys | .[]') printf '%s\n' endpoint ;;
       '.services."api".path // "./api"') echo "./api" ;;
       *) echo "" ;;
     esac
@@ -286,8 +286,8 @@ YAML
           *services.yaml) printf '%s\n' services ;;
         esac
         ;;
-      '.services // {} | keys | .[]') echo "api" ;;
-      '.services."api" | keys | .[]') printf '%s\n' path ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | keys | .[]') echo "api" ;;
+      '.services."api" | (select(kind == "alias") | explode(.)) // . | keys | .[]') printf '%s\n' path ;;
       '.services."api".path // "./api"') echo "./src/api" ;;
       *) echo "" ;;
     esac
@@ -582,11 +582,15 @@ YAML
     $'services:\n  app:\n    path: null\n@@'"${path} 'null'"
     $'services:\n  app:\n    path: ""\n@@'"${path} ''"
     $'services:\n  app:\n    path: 1\n@@'"${path} '1'"
+    $'services:\n  app:\n    path: yes\n@@'"${path} 'yes'"
+    $'services:\n  app:\n    path: Off\n@@'"${path} 'Off'"
+    $'services:\n  app:\n    path: "yes"\n@@'
     $'services:\n  app:\n    path: {a: 1}\n@@'"${path} a map"
     $'services:\n  app:\n    path: ! [./src]\n@@'"${path} a list"
     $'services:\n  app:\n    path: ! ./src\n@@'
-    $'services:\n  app:\n    path: ! 1\n@@'"${path} '1'"
+    $'services:\n  app:\n    path: ! 1\n@@'
     $'services:\n  app:\n    path: ! "1"\n@@'
+    $'services:\n  app:\n    path: ! yes\n@@'
     $'services:\n  app:\n    build: true\n@@'
   )
   local row yaml want
@@ -693,7 +697,7 @@ YAML
     $'registry:\n  parallel: 4\n@@'
     $'registry:\n  parallel: 0\n@@'
     $'registry:\n  parallel: !!int "7"\n@@'
-    $'registry:\n  parallel: ! 5\n@@'
+    $'registry:\n  parallel: ! 5\n@@'$'[error]   services.yaml: registry.parallel must be a non-negative integer in digits, got \'5\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'registry:\n  parallel: -1\n@@'$'[error]   services.yaml: registry.parallel must be a non-negative integer in digits, got \'-1\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'registry:\n  parallel: 0x10\n@@'$'[error]   services.yaml: registry.parallel must be a non-negative integer in digits, got \'0x10\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'registry:\n  parallel: +3\n@@'$'[error]   services.yaml: registry.parallel must be a non-negative integer in digits, got \'+3\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
@@ -708,8 +712,9 @@ YAML
     $'defaults:\n  build: maybe\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'maybe\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n  build: "true"\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'true\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n  build: ~\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'~\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
-    $'defaults:\n  build: ! true\n@@'
+    $'defaults:\n  build: ! true\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'true\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n  build: ! "true"\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'true\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'defaults:\n  build: ! yes\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'yes\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'registry:\n  endpoint: &b true\ndefaults:\n  build: *b\n@@'$'[error]   services.yaml: defaults.build must be a bool, got \'*b\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'registry: [a]\n@@'$'[error]   services.yaml: registry must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n@@'$'[error]   services.yaml: defaults must be a mapping, got \'\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
@@ -717,6 +722,7 @@ YAML
     $'services:\n  - build: maybe\n@@'$'[error]   services.yaml: services must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services: {}\n@@'
     $'defaults: &d {}\nservices: *d\n@@'
+    $'registry:\n  endpoint: &s\n    app:\n      build: maybe\n      watch: src\nservices: *s\n@@'$'[error]   services.yaml: services.app.watch must be a list, got \'src\'\n[error]   services.yaml: services.app.build must be a bool, got \'maybe\'\n[error]   2 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app: x\n@@'$'[error]   services.yaml: services.app must be a mapping, got \'x\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n@@'$'[error]   services.yaml: services.app must be a mapping, got \'\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app: [image, registry]\n@@'$'[error]   services.yaml: services.app must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
@@ -738,6 +744,7 @@ YAML
     $'services:\n  app:\n    build: Off\n@@'
     $'services:\n  app:\n    build: Y\n@@'
     $'services:\n  app:\n    build: n\n@@'
+    $'services:\n  app:\n    build: ! true\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'true\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    build: !!bool yes\n@@'
     $'services:\n  app:\n    build: !!bool maybe\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'maybe\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    build: !!str on\n@@'$'[error]   services.yaml: services.app.build must be a bool, got \'on\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
@@ -750,7 +757,13 @@ YAML
     $'services:\n  app:\n    image: ""\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    image:\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    image: 1\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'1\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
-    $'services:\n  app:\n    image: ! 1\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'1\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  app:\n    image: ! 1\n@@'
+    $'services:\n  app:\n    image: yes\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'yes\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  app:\n    image: y\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'y\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  app:\n    image: Off\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'Off\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  app:\n    image: "yes"\n@@'
+    $'services:\n  app:\n    image: ! yes\n@@'
+    $'services:\n  app:\n    image: ! true\n@@'
     $'services:\n  app:\n    image: {a: 1}\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got a map\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  app:\n    path: &i nginx\n    image: *i\n@@'$'[error]   services.yaml: services.app.image must be a non-empty string, got \'*i\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services:\n  a: &e\n    watch: src\n    build: maybe\n    image: ""\n  b: *e\n@@'$'[error]   services.yaml: services.a.watch must be a list, got \'src\'\n[error]   services.yaml: services.a.build must be a bool, got \'maybe\'\n[error]   services.yaml: services.a.image must be a non-empty string, got \'\'\n[error]   services.yaml: services.b.watch must be a list, got \'src\'\n[error]   services.yaml: services.b.build must be a bool, got \'maybe\'\n[error]   services.yaml: services.b.image must be a non-empty string, got \'\'\n[error]   6 services.yaml/lok8s.yaml validation error(s)'
@@ -772,6 +785,28 @@ YAML
         || { printf 'services.yaml:\n%s\nstatus %s, stderr: %s\n' "${yaml}" "${status}" "${stderr}"; return 1; }
     fi
   done
+}
+
+# lint reads the keys of a block, an entry and the registry of an entry
+# that is an alias as the keys of the map that it names, as Go does. A
+# merge key (<<) stays one key, also in an entry that is an alias. Go
+# twin: TestServicesReadsTheKeysOfAnAlias (internal/lint).
+@test "lint::services reads the keys of an alias" {
+  bats_require_minimum_version 1.5.0
+  printf 'services:\n  a: &e\n    watch:\n      - &r {endpoint: x, bad: 1}\n    nope: 1\n    registry: &sr {tag: v1, odd: 2}\n  b: *e\n  c:\n    registry: *sr\n  m: &m\n    <<: *e\n  n: *m\nregistry: *r\n' \
+    > "${BATS_TEST_TMPDIR}/services.yaml"
+
+  run --separate-stderr lint::services
+  assert_failure
+  local k rest="${stderr}"
+  for k in registry.bad services.a.nope services.a.registry.odd services.b.nope \
+    services.b.registry.odd services.c.registry.odd 'services.m.<<' 'services.n.<<'; do
+    [[ "${rest}" == *"[error]   services.yaml: unknown key '${k}' "* ]] \
+      || { printf 'no unknown key %s in the order, stderr:\n%s\n' "${k}" "${stderr}"; return 1; }
+    rest="${rest#*"[error]   services.yaml: unknown key '${k}' "}"
+  done
+  [ "$(grep -c '^\[error\]' <<< "${stderr}")" -eq 9 ] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" == *$'\n[error]   8 services.yaml/lok8s.yaml validation error(s)' ]] || { echo "stderr: ${stderr}"; return 1; }
 }
 
 # An entry that is not a map is one error, and lint checks no lok8s.yaml at
