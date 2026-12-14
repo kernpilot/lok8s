@@ -224,7 +224,7 @@ func TestCheckYAML11MergesStopsFast(t *testing.T) {
 
 // mergeAnchorCases: the first anchor that a merge list defines, in file
 // order, "" for none. An alias is not followed, and a quoted "<<" is no
-// merge key. The two first cases break the reverse of env::_merge_order:
+// merge key. The two first cases break the reverse of spec::merge_order:
 // the text does not parse after it, and api reads the other &a.
 var mergeAnchorCases = []struct{ name, src, anchor string }{
 	{"an anchor before its alias", "services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}\n", "a"},
@@ -243,7 +243,7 @@ var mergeAnchorCases = []struct{ name, src, anchor string }{
 }
 
 // CheckYAML11Merges refuses an anchor that a merge list defines, and names
-// the first one. Bash twin: env::_merge_guard (_ENV_MERGE_ANCHORS).
+// the first one. Bash twin: spec::merge_anchor (_SPEC_MERGE_ANCHORS).
 func TestCheckYAML11MergesNamesTheAnchor(t *testing.T) {
 	for _, tc := range mergeAnchorCases {
 		err := CheckYAML11Merges(parseYAML(t, tc.src), 10000)
@@ -257,26 +257,26 @@ func TestCheckYAML11MergesNamesTheAnchor(t *testing.T) {
 	}
 }
 
-// mergeAnchorsQuery is the yq query of _ENV_MERGE_ANCHORS in libs/env, as
-// bash expands it: \" is a quote, and ${_ENV_MERGE_LISTS} is that query.
+// mergeAnchorsQuery is the yq query of _SPEC_MERGE_ANCHORS in utils/spec.sh,
+// as bash expands it: \" is a quote, and ${_SPEC_MERGE_LISTS} is that query.
 func mergeAnchorsQuery(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "libs", "env"))
+	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "utils", "spec.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		if q, ok := strings.CutPrefix(line, `_ENV_MERGE_ANCHORS="`); ok {
+		if q, ok := strings.CutPrefix(line, `_SPEC_MERGE_ANCHORS="`); ok {
 			q = strings.ReplaceAll(strings.TrimSuffix(q, `"`), `\"`, `"`)
-			return strings.ReplaceAll(q, "${_ENV_MERGE_LISTS}", mergeListsQuery(t))
+			return strings.ReplaceAll(q, "${_SPEC_MERGE_LISTS}", mergeListsQuery(t))
 		}
 	}
-	t.Fatal("no _ENV_MERGE_ANCHORS in libs/env")
+	t.Fatal("no _SPEC_MERGE_ANCHORS in utils/spec.sh")
 	return ""
 }
 
 // TestCheckYAML11MergesAnchorMatchesYq runs the pinned yq: in each case,
-// the first anchor of _ENV_MERGE_ANCHORS (the bash twin) is the anchor of
+// the first anchor of _SPEC_MERGE_ANCHORS (the bash twin) is the anchor of
 // the MergeAnchorError, and no anchor is no error. It needs .bin/yq; it
 // skips without it, and fails without it under CI=true.
 func TestCheckYAML11MergesAnchorMatchesYq(t *testing.T) {
@@ -314,25 +314,25 @@ func TestCheckYAML11MergesAnchorMatchesYq(t *testing.T) {
 	}
 }
 
-// mergeListsQuery is the yq query of _ENV_MERGE_LISTS in libs/env: the
-// merge lists that env::_merge_order reverses before the path reads.
+// mergeListsQuery is the yq query of _SPEC_MERGE_LISTS in utils/spec.sh:
+// the merge lists that spec::merge_order reverses before the path reads.
 func mergeListsQuery(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "libs", "env"))
+	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "utils", "spec.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		if q, ok := strings.CutPrefix(line, "_ENV_MERGE_LISTS='"); ok {
+		if q, ok := strings.CutPrefix(line, "_SPEC_MERGE_LISTS='"); ok {
 			return strings.TrimSuffix(q, "'")
 		}
 	}
-	t.Fatal("no _ENV_MERGE_LISTS in libs/env")
+	t.Fatal("no _SPEC_MERGE_LISTS in utils/spec.sh")
 	return ""
 }
 
 // TestMapGetYAML11MatchesYq runs the pinned yq. The bash twin reads each
-// case with a yq path read after env::_merge_order, which reverses each
+// case with a yq path read after spec::merge_order, which reverses each
 // merge list: that read gives the value of MapGetYAML11 in every case. For
 // the cases after, before, list and nested, `explode(.)` of the whole
 // document gives the same values too. It needs .bin/yq; it skips without

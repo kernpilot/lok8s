@@ -9,9 +9,9 @@ package yqsem
 // the first map wins.
 //
 // The bash twin reads the same values with yq path reads after
-// env::_merge_order (libs/env). A yq path read without
+// spec::merge_order (utils/spec.sh). A yq path read without
 // --yaml-fix-merge-anchor-to-spec has this order, but in a merge list the
-// last map wins, so env::_merge_order first reverses each merge list.
+// last map wins, so spec::merge_order first reverses each merge list.
 // `explode(.)` is not this order: it drops an inline merge map and merges a
 // quoted "<<".
 
@@ -128,14 +128,14 @@ func LookupYAML11(n *yaml.Node, path ...string) *yaml.Node {
 //     twin minutes. yaml.v2 reads such a file until its own alias limit.
 //   - *MergeAnchorError (ErrMergeAnchor): an anchor that a merge list
 //     defines (mergeListAnchor). The bash twin reverses each merge list in
-//     the text (env::_merge_order), so it would move such an anchor: after
+//     the text (spec::merge_order), so it would move such an anchor: after
 //     an alias of it, yq cannot parse the text, and of two anchors of one
 //     name, an alias after the list names the other one. yaml.v2 reads such
 //     a file. This stop is lo's own, as the read limit is.
 //
 // The mappings with a merge key are checked in file order, each node once
 // and the aliases not followed, as yq visits them with `...`. Bash twin:
-// env::_merge_guard (libs/env).
+// spec::merge_guard, then spec::merge_anchor (utils/spec.sh).
 func CheckYAML11Merges(n *yaml.Node, limit int) error {
 	var merging []*yaml.Node
 	var walk func(n *yaml.Node) error
@@ -185,7 +185,7 @@ func CheckYAML11Merges(n *yaml.Node, limit int) error {
 
 // mergeListAnchor returns the first anchor that a merge list under n
 // defines, in file order: on the list, or on a node in it, keys included.
-// The aliases are not followed. Bash twin: _ENV_MERGE_ANCHORS (libs/env),
+// The aliases are not followed. Bash twin: _SPEC_MERGE_ANCHORS (utils/spec.sh),
 // which visits each merge list with `...`.
 func mergeListAnchor(n *yaml.Node) (string, bool) {
 	if n == nil || n.Kind == yaml.AliasNode {

@@ -630,7 +630,7 @@ YAML
   done
 }
 
-# An anchor that a merge list defines: env::_merge_order would move it, so
+# An anchor that a merge list defines: spec::merge_order would move it, so
 # lo stops, with the anchor in the line, although Tilt reads the file. In
 # the first text, yq could not parse the reversed copy, and the bash wrote
 # an overlay without image swaps. In the second, api would read the other

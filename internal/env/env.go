@@ -183,11 +183,12 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 
 	// The merge keys (<<), as Tilt reads them with yaml.v2. Before any
 	// read, stop on a file that yaml.v2 refuses (a merge cycle, a merge
-	// value that is not a map, an alias of a map or a list of maps), or
-	// whose merge keys cost the bash twin more than lodriver.MaxMergeReads
-	// map reads (yqsem.CheckYAML11Merges; bash: env::_merge_guard). The
-	// reads below follow the merge keys in the order of yaml.v2
-	// (yqsem.LookupYAML11; bash: env::_merge_order).
+	// value that is not a map, an alias of a map or a list of maps), whose
+	// merge keys cost the bash twin more than lodriver.MaxMergeReads map
+	// reads, or in which a merge list defines an anchor
+	// (yqsem.CheckYAML11Merges; bash: spec::merge_guard and
+	// spec::merge_anchor). The reads below follow the merge keys in the
+	// order of yaml.v2 (yqsem.LookupYAML11; bash: spec::merge_order).
 	if err := yqsem.CheckYAML11Merges(&doc, lodriver.MaxMergeReads); err != nil {
 		ui.ErrorTo(c.ErrOut, "%s", mergeProblem(err))
 		return ErrHandled
@@ -351,7 +352,8 @@ func serviceDisabled(svcNode *yaml.Node) bool {
 }
 
 // mergeProblem is the [error] text of a merged services config that
-// yqsem.CheckYAML11Merges refuses. Bash twin: env::_merge_guard.
+// yqsem.CheckYAML11Merges refuses. Bash twin: the texts that
+// env::kustomization passes to spec::merge_guard and spec::merge_anchor.
 func mergeProblem(err error) string {
 	const what = "cannot read the merged services config: "
 	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
