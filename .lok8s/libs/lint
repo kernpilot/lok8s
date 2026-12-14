@@ -461,10 +461,17 @@ lint::_yq() {
 # node that it names) is one error line too, before its merge keys: the
 # rule cannot read a field there, and yq cannot index a list. A hop whose
 # parent is null or missing is skipped: the rule reads nothing there.
-# Without a merge key in the file, no read can loop, so one yq call reads
-# the shape of each hop. With a merge key, each hop has its own read, after
-# the check of the merge keys of its parent: so no read goes through a merge
-# cycle. Go twin: mergeProblem (internal/lint).
+# The read of a hop goes through the merge keys of its parents, but not
+# through the merge keys of the hop itself: _SPEC_HOP_NODE reads no key of
+# the hop. With an empty merge graph, one yq call reads the shape of each
+# hop: no merge key in the graph names a map, so no read can loop.
+# Otherwise each hop has its own read, after the check of the merge keys of
+# its parent. The graph does not hold a merge key in an earlier entry of a
+# key written twice (`...` does not visit that entry), or a merge key whose
+# alias names an anchor there. The guard does not check a read through such
+# a merge key, and the rule did not check it before the guard either: the
+# limits of lint::_yq stop that read. Go twin: mergeProblem (internal/lint),
+# which counts these merge keys too.
 lint::_merge_guard() {
   local spec_file="${1}" fields="${2}" graph node hop parent kind tag id from to name shape
   local reads='' path rest seg
@@ -483,11 +490,11 @@ lint::_merge_guard() {
       while [[ -n "${rest}" ]]; do
         seg="${rest%%.*}" rest="${rest#*"${seg}"}"
         rest="${rest#.}"
-        path+=" | ${_SPEC_ALIAS_NODE} | select(kind == \"map\") | .${seg}"
+        path+=" | ${_SPEC_HOP_NODE} | select(kind == \"map\") | .${seg}"
       done
-      reads+="${reads:+, }(${path} | ${_SPEC_ALIAS_NODE} | \"${hop} \" + kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID})"
+      reads+="${reads:+, }(${path} | ${_SPEC_HOP_NODE} | \"${hop} \" + kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID})"
     done
-    lint::_yq node "${spec_file}" "${fields}" -r "${reads}" || return 1
+    lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | (${reads})" || return 1
     while read -r hop kind tag id; do
       [[ -z "${hop}" ]] || shapes[${hop}]="${kind} ${tag} ${id}"
     done <<<"${node}"
@@ -496,7 +503,7 @@ lint::_merge_guard() {
     parent="${hop%.*}"
     [[ "${hop}" == . || -n "${maps[${parent:-.}]-}" ]] || continue
     if [[ -n "${graph}" ]]; then
-      lint::_yq node "${spec_file}" "${fields}" -r "${hop} | ${_SPEC_ALIAS_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}" || return 1
+      lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_HOP_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}" || return 1
     else
       node="${shapes[${hop}]-}"
     fi

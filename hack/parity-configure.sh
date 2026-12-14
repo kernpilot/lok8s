@@ -578,6 +578,15 @@ printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata: &m\n  <<: *m\n  name: mcyc
 check - lint --domain mcycle.dev
 lint_err_is mcycle.dev "[error]   the merge keys (<<) in PROJ/clusters/mcycle.dev/cluster.lok8s.yaml form a cycle, so lo lint does not check kind, apiVersion, metadata.name and spec.kind. Remove the cycle.
 [error] 1 validation error(s)"
+# maliascycle.dev: metadata is an alias of a map whose merge keys form a
+# cycle. Both count the merge keys of the map that the alias names before
+# a read goes into it: the same error line as mcycle.dev.
+mkdir -p "${CL}/maliascycle.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nx: &x\n  <<: *x\n  name: maliascycle\nmetadata: *x\nspec:\n  bootstrap: []\n' \
+  > "${CL}/maliascycle.dev/cluster.lok8s.yaml"
+check - lint --domain maliascycle.dev
+lint_err_is maliascycle.dev "[error]   the merge keys (<<) in PROJ/clusters/maliascycle.dev/cluster.lok8s.yaml form a cycle, so lo lint does not check kind, apiVersion, metadata.name and spec.kind. Remove the cycle.
+[error] 1 validation error(s)"
 # mlist.dev and mlistcycle.dev: deploy specs whose metadata merges a list
 # that names metadata itself, and a scalar. yq reads a merge list from its
 # last item, up to the first item that is not a map. In mlist.dev that is

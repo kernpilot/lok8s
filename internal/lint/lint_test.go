@@ -127,8 +127,9 @@ func mergeChain(n int) string {
 // line, and schema checks no field. A cycle that no read goes through
 // (spec.kubernetes) is not an error of schema. A merge list counts as yq
 // reads it: from its last item, up to the first item that is not a map, so
-// `[*m, 5]` reads no map and `[5, *m]` reads m. Bats twin: "lint::schema
-// refuses the merge keys on its path that yq cannot read".
+// `[*m, 5]` reads no map and `[5, *m]` reads m. An alias of metadata or
+// spec counts as the map that it names. Bats twin: "lint::schema refuses
+// the merge keys on its path that yq cannot read".
 func TestSchemaRefusesTheMergeKeysOnItsPath(t *testing.T) {
 	t.Parallel()
 	const head = "kind: Lo\napiVersion: lok8s.dev/v1\n"
@@ -139,11 +140,13 @@ func TestSchemaRefusesTheMergeKeysOnItsPath(t *testing.T) {
 	}{
 		{"spec", "cluster", "apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
 		{"metadata", "cluster", head + "metadata: &m\n  <<: *m\n  name: m\nspec: {}\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
+		{"an alias of metadata to a map with a cycle", "cluster", head + "x: &x {<<: *x, name: m}\nmetadata: *x\nspec: {}\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
 		{"a list that yq reads up to a scalar", "cluster", head + "metadata: &m\n  <<: [*m, 5]\n  name: m\nspec: {}\n", "", ""},
 		{"a list that ends with the cycle", "cluster", head + "metadata: &m\n  <<: [5, *m]\n  name: m\nspec: {}\n", cycle, "kind, apiVersion, metadata.name and spec.kind"},
 		{"metadata of a deploy spec", "deploy", head + "metadata: &m\n  <<: *m\n  name: m\n", cycle, "kind, apiVersion and metadata.name"},
 		{"a chain in spec", "cluster", head + "metadata: {name: m}\n" + mergeChain(13) + "spec:\n  <<: *a13\n", reads, "kind, apiVersion, metadata.name and spec.kind"},
 		{"a shorter chain", "cluster", head + "metadata: {name: m}\n" + mergeChain(12) + "spec:\n  <<: *a12\n", "", ""},
+		{"a chain of 25 maps behind an alias of spec", "cluster", head + "metadata: {name: m}\n" + mergeChain(25) + "spec: *a25\n", reads, "kind, apiVersion, metadata.name and spec.kind"},
 		{"a cycle in spec.kubernetes", "cluster", head + "metadata: {name: m}\nspec:\n  kubernetes: &k\n    <<: *k\n", "", ""},
 		{"spec of a deploy spec", "deploy", head + "metadata: {name: m}\nspec: &s\n  <<: *s\n", "", ""},
 	} {
@@ -165,7 +168,8 @@ func TestSchemaRefusesTheMergeKeysOnItsPath(t *testing.T) {
 }
 
 // clusterref checks the merge keys of the maps that its reads go through
-// (the root, spec, spec.clusterRef) first, as schema does. Bats twin:
+// (the root, spec, spec.clusterRef) first, as schema does, also of a map
+// that an alias names. Bats twin:
 // "lint::clusterref refuses the merge keys on its path that yq cannot
 // read".
 func TestClusterRefRefusesTheMergeKeysOnItsPath(t *testing.T) {
@@ -175,6 +179,8 @@ func TestClusterRefRefusesTheMergeKeysOnItsPath(t *testing.T) {
 	for _, tc := range []struct{ name, src, want string }{
 		{"spec", "spec: &s\n  <<: *s\n  clusterRef: {domain: r.dev}\n", cycle},
 		{"clusterRef", "spec:\n  clusterRef: &c\n    <<: *c\n    domain: r.dev\n", cycle},
+		{"an alias of spec to a map with a cycle", "s: &s {<<: *s, clusterRef: {domain: r.dev}}\nspec: *s\n", cycle},
+		{"an alias of clusterRef to a map with a cycle", "c: &c {<<: *c, domain: r.dev}\nspec: {clusterRef: *c}\n", cycle},
 		{"a chain in clusterRef", mergeChain(13) + "spec:\n  clusterRef:\n    <<: *a13\n    domain: r.dev\n", reads},
 		{"a cycle off the path", "x: &x\n  <<: *x\nspec:\n  clusterRef: {domain: r.dev}\n", ""},
 	} {
@@ -210,6 +216,7 @@ func TestSchemaRefusesAHopThatIsNotAMap(t *testing.T) {
 	t.Parallel()
 	const head = "kind: Lo\napiVersion: lok8s.dev/v1\n"
 	const all = "not a map, so lo lint does not check kind, apiVersion, metadata.name and spec.kind."
+	const off = "y: &y {k: 1}\nz: {<<: *y}\n"
 	for _, tc := range []struct{ name, file, src, want string }{
 		{"a list document", "cluster", "- kind: Lo\n", "the document in %s is a list, " + all + " Write the document as a YAML map."},
 		{"a scalar document", "cluster", "x\n", "the document in %s is a scalar, " + all + " Write the document as a YAML map."},
@@ -225,6 +232,9 @@ func TestSchemaRefusesAHopThatIsNotAMap(t *testing.T) {
 		{"a text spec in an earlier entry of a key written twice", "cluster", head + "a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n", "spec in %s is a scalar, " + all + " Write spec as a YAML map."},
 		{"a map spec in an earlier entry of a key written twice", "cluster", head + "a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n", ""},
 		{"a null spec in an earlier entry of a key written twice", "cluster", head + "a: &s ~\na: 1\nmetadata: {name: s}\nspec: *s\n", ""},
+		{"a list metadata in an earlier entry, a merge key off the path", "cluster", head + off + "a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n", "metadata in %s is a list, " + all + " Write metadata as a YAML map."},
+		{"a text spec in an earlier entry, a merge key off the path", "cluster", head + off + "a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n", "spec in %s is a scalar, " + all + " Write spec as a YAML map."},
+		{"a map spec in an earlier entry, a merge key off the path", "cluster", head + off + "a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -251,6 +261,7 @@ func TestSchemaRefusesAHopThatIsNotAMap(t *testing.T) {
 func TestClusterRefRefusesAHopThatIsNotAMap(t *testing.T) {
 	t.Parallel()
 	const ref = "not a map, so lo lint does not check spec.clusterRef."
+	const off = "y: &y {k: 1}\nz: {<<: *y}\n"
 	for _, tc := range []struct{ name, src, want string }{
 		{"a text clusterRef", "spec: {clusterRef: x}\n", "spec.clusterRef in %s is a scalar, " + ref + " Write spec.clusterRef as a YAML map."},
 		{"a list clusterRef", "spec: {clusterRef: [a]}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
@@ -258,6 +269,8 @@ func TestClusterRefRefusesAHopThatIsNotAMap(t *testing.T) {
 		{"a text spec", "spec: x\n", "spec in %s is a scalar, " + ref + " Write spec as a YAML map."},
 		{"a null clusterRef", "spec: {clusterRef: ~}\n", "Missing required field: spec.clusterRef"},
 		{"a list clusterRef in an earlier entry of a key written twice", "a: &r [x]\na: 1\nspec: {clusterRef: *r}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
+		{"a list clusterRef in an earlier entry, a merge key off the path", off + "a: &r [x]\na: 1\nspec: {clusterRef: *r}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
+		{"a list clusterRef in a spec in an earlier entry, a merge key off the path", off + "a: &s {clusterRef: [x]}\na: 1\nspec: *s\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
