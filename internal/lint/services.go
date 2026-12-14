@@ -258,9 +258,10 @@ const equalKeyText = "%s in %s has the key '%s' twice (the second one at line %d
 // equalKeyFix is the fix of equalKeyText for each key but the merge key.
 const equalKeyFix = "Write each key once."
 
-// equalMergeKeyFix is the fix of equalKeyText for two merge keys (<<): one
-// merge list with the later map first. Of two merge keys the later one
-// wins, but in a merge list the first map wins (yaml.v2).
+// equalMergeKeyFix is the fix of equalKeyText for two plain merge keys
+// (<<, the tag !!merge): one merge list with the later map first. In Tilt
+// (yaml.v2), of two merge keys the later one wins, but in a merge list the
+// first map wins.
 const equalMergeKeyFix = "Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
 
 // equalKeyNULText is the problem line of a map with a key twice when the
@@ -282,27 +283,32 @@ const equalKeyNULText = "a map in %s has a key twice (the second one at line %d)
 // does. It does not follow an alias. The path of the map joins the keys
 // and the list indexes on the way to it with ".", as `path` of yq gives
 // them: a key that is a map or a list adds "". The top level has no path
-// and is "the top-level map", and a map with the path "" (a key of the
-// top-level map) is "the map in a key of the top-level map". Two merge
-// keys get equalMergeKeyFix. A NUL character in the key or the path gives
+// and is "the top-level map". A map with the path "" is a key of the
+// top-level map, "the map in a key of the top-level map", or the value of
+// the empty key "" of the top-level map, "the map under the empty key of
+// the top-level map" (yq: is_key). Two plain merge keys (the tag !!merge)
+// get equalMergeKeyFix. A key "<<" in quotes or with a tag is a text key
+// for Tilt, so a pair with such a key gets equalKeyFix. A NUL character in
+// the key or the path gives
 // equalKeyNULText, as the bash twin cannot read such a value from yq.
 // Bash twin: lint::_equal_keys.
 func equalKeyProblem(root *yaml.Node) string {
 	const file = "services.yaml"
 	var problem string
-	var walk func(n *yaml.Node, path []string) bool
-	walk = func(n *yaml.Node, path []string) bool {
+	var walk func(n *yaml.Node, path []string, isKey bool) bool
+	walk = func(n *yaml.Node, path []string, isKey bool) bool {
 		if n == nil {
 			return false
 		}
 		next := func(step string) []string { return append(slices.Clip(path), step) }
 		switch n.Kind {
 		case yaml.MappingNode:
-			seen := map[string]bool{}
+			seen := map[string]*yaml.Node{}
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				k := n.Content[i]
-				if !seen[k.Value] {
-					seen[k.Value] = true
+				first, twice := seen[k.Value]
+				if !twice {
+					seen[k.Value] = k
 					continue
 				}
 				pathText := strings.Join(path, ".")
@@ -314,11 +320,13 @@ func equalKeyProblem(root *yaml.Node) string {
 				switch {
 				case len(path) == 0:
 					where = "the top-level map"
-				case pathText == "":
+				case pathText == "" && isKey:
 					where = "the map in a key of the top-level map"
+				case pathText == "":
+					where = "the map under the empty key of the top-level map"
 				}
 				fix := equalKeyFix
-				if k.Value == "<<" {
+				if first.ShortTag() == "!!merge" && k.ShortTag() == "!!merge" {
 					fix = equalMergeKeyFix
 				}
 				problem = fmt.Sprintf(equalKeyText, where, file, k.Value, k.Line, file, fix)
@@ -326,20 +334,20 @@ func equalKeyProblem(root *yaml.Node) string {
 			}
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				p := next(n.Content[i].Value)
-				if walk(n.Content[i], p) || walk(n.Content[i+1], p) {
+				if walk(n.Content[i], p, true) || walk(n.Content[i+1], p, false) {
 					return true
 				}
 			}
 		case yaml.SequenceNode:
 			for i, c := range n.Content {
-				if walk(c, next(strconv.Itoa(i))) {
+				if walk(c, next(strconv.Itoa(i)), false) {
 					return true
 				}
 			}
 		}
 		return false
 	}
-	walk(root, nil)
+	walk(root, nil, false)
 	return problem
 }
 

@@ -164,44 +164,53 @@ lint::_service_path() {
 # such map in the order of the file (each map before the maps in it, so
 # yq sees that map) as one [error] line: the path of the map, the key and
 # the line of its second entry. The depth of the path selects the name of
-# the map: no step is "the top-level map", and one empty step (a map that
-# is a key of the top-level map) is "the map in a key of the top-level
-# map". For two merge keys, the line gives one merge list with the later
-# map first: of two merge keys the later one wins, but in a list the first
-# map wins. yq -0 stops with an error on a value that holds a NUL
-# character, so the program gives the line and the depth first. When the
-# path or the key holds a NUL, fewer than four values come, and the line
-# names the line only. Returns 1 then, else 0. A file that yq cannot read
+# the map: no step is "the top-level map". One empty step is a map that is
+# a key of the top-level map (is_key), "the map in a key of the top-level
+# map", or the value of the empty key "" of the top-level map, "the map
+# under the empty key of the top-level map". For two plain merge keys
+# (the tag !!merge), the line gives one merge list with the later map
+# first: in Tilt (yaml.v2), of two merge keys the later one wins, but in a
+# list the first map wins. A key "<<" in quotes or with a tag is a text
+# key for Tilt, so a pair with such a key gets "Write each key once." yq
+# -0 stops with an error on a value that holds a NUL character, so the
+# program gives the line, the depth and the two flags first. When the path
+# or the key holds a NUL, fewer than six values come, and the line names
+# the line only. Returns 1 then, else 0. A file that yq cannot read
 # passes. yq gives a list [...], a map(...) and a variable such as $p
 # also for an empty input, so the program keeps only a found entry (a
-# map) and gives its four values as reads of it: each other map adds no
+# map) and gives its six values as reads of it: each other map adds no
 # value. Go twin: equalKeyProblem (internal/lint/services.go).
 lint::_equal_keys() {
   local file="${1}" where fix
   local -a found=()
-  # shellcheck disable=SC2016 # yq program text: $p and $d are yq variables
+  # shellcheck disable=SC2016 # yq program text: $p, $d and $k are yq variables
   local program='select(document_index == 0) | [... | select(kind == "map")
-    | ([path[] | tostring] | join(".")) as $p | (path | length) as $d
+    | ([path[] | tostring] | join(".")) as $p | (path | length) as $d | (is_key | tostring) as $k
     | [keys[] | {"id": ([(select(kind == "scalar") | tostring), (select(kind == "alias") | alias),
-        (select(kind == "map" or kind == "seq") | kind | sub("^.*$"; ""))] | .[0]), "line": line, "p": $p, "d": $d}]
+        (select(kind == "map" or kind == "seq") | kind | sub("^.*$"; ""))] | .[0]), "line": line,
+        "m": (tag == "!!merge"), "p": $p, "d": $d, "k": $k}]
     | select(length != ([.[] | .id] | unique | length))
-    | to_entries | group_by(.value.id) | map(select(length > 1) | .[1]) | sort_by(.key) | .[0].value
-    | select(kind == "map") | ((.line | tostring), (.d | tostring), .p, .id)] | .[0:4] | .[]'
+    | to_entries | group_by(.value.id)
+    | map(select(length > 1) | .[1].value.mm = ((.[0].value.m and .[1].value.m) | tostring) | .[1])
+    | sort_by(.key) | .[0].value
+    | select(kind == "map") | ((.line | tostring), (.d | tostring), .k, .mm, .p, .id)] | .[0:6] | .[]'
   mapfile -d '' -t found < <(yq -0 -r "${program}" "${file}" 2>/dev/null)
   (( ${#found[@]} > 0 )) || return 0
-  if (( ${#found[@]} != 4 )); then
+  if (( ${#found[@]} != 6 )); then
     error "  a map in services.yaml has a key twice (the second one at line ${found[0]}). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once."
     return 1
   fi
-  where="the map ${found[2]}"
+  where="the map ${found[4]}"
   if [[ "${found[1]}" == 0 ]]; then
     where="the top-level map"
-  elif [[ -z "${found[2]}" ]]; then
+  elif [[ -z "${found[4]}" && "${found[2]}" == true ]]; then
     where="the map in a key of the top-level map"
+  elif [[ -z "${found[4]}" ]]; then
+    where="the map under the empty key of the top-level map"
   fi
   fix="Write each key once."
-  [[ "${found[3]}" != "<<" ]] || fix="Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
-  error "  ${where} in services.yaml has the key '${found[3]}' twice (the second one at line ${found[0]}), so lo lint does not check services.yaml. ${fix}"
+  [[ "${found[3]}" != true ]] || fix="Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
+  error "  ${where} in services.yaml has the key '${found[5]}' twice (the second one at line ${found[0]}), so lo lint does not check services.yaml. ${fix}"
   return 1
 }
 

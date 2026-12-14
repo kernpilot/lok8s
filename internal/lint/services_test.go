@@ -468,9 +468,11 @@ func TestServicesRefusesAnAliasThatContainsItself(t *testing.T) {
 // others. The text of a key is its Value (also `1` and "1", `x` and
 // ! x, two merge keys, and no text for two keys that are lists). The
 // problem names the first such map in the order of the file, its path,
-// the key and the line of its second entry. The depth of the path selects
-// the name of a map with no path text, two merge keys get one merge list,
-// and a NUL character in the key or the path gives the line only. drift
+// the key and the line of its second entry. The depth of the path and the
+// side of the walk (a key or a value) select the name of a map with no
+// path text, two plain merge keys get one merge list, a key "<<" in quotes
+// or with a tag gets "Write each key once.", and a NUL character in the
+// key or the path gives the line only. drift
 // prints nothing then. A
 // null `~` and a `null` have other texts, an alias key has the name of
 // the alias, and lint reads the first document only. Bats twin:
@@ -483,13 +485,16 @@ func TestServicesRefusesAMapWithAKeyTwice(t *testing.T) {
 		{"an alias of its own anchor before an equal key", "metadata: &a {x: *a, x: 1}\n", "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 		{"a service twice", "services:\n  app:\n    build: true\n  web: {}\n  app:\n    build: 5\n", "the map services in services.yaml has the key 'app' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once."},
 		{"two merge keys", "a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}\n", "the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."},
-		{"a merge key and a key \"<<\" in quotes", "a: &a {k: 1}\nservices:\n  app: {<<: *a, \"<<\": {j: 2}}\n", "the map services.app in services.yaml has the key '<<' twice (the second one at line 3), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."},
+		{"a merge key and a key \"<<\" in quotes", "a: &a {k: 1}\nservices:\n  app: {<<: *a, \"<<\": {j: 2}}\n", "the map services.app in services.yaml has the key '<<' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once."},
+		{"a key \"<<\" in quotes and a merge key", "a: &a {k: 1}\nservices:\n  app: {\"<<\": {j: 2}, <<: *a}\n", "the map services.app in services.yaml has the key '<<' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once."},
+		{"a merge key and a key << with the tag !", "a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, ! <<: *b}\n", "the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write each key once."},
 		{"a plain key and a quoted key", "metadata: {x: 1, 'x': 2}\n", "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 		{"a number and a text", "metadata: {1: a, \"1\": b}\n", "the map metadata in services.yaml has the key '1' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 		{"the tag ! and no tag", "metadata: {x: 1, ! x: 2}\n", "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 		{"two keys that are lists", "metadata: {? [1] : a, ? [2] : b}\n", "the map metadata in services.yaml has the key '' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 		{"a map in a key", "metadata: {? {a: 1, a: 2} : v}\n", "the map metadata. in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 		{"a map in a key of the top level", "? {a: 1, a: 2}\n: v\nservices:\n  app: {}\n", "the map in a key of the top-level map in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"the value of the empty key of the top level", "\"\": {a: 1, a: 2}\nservices:\n  app: {}\n", "the map under the empty key of the top-level map in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 		{"a NUL character in the key", "metadata: {\"a\\0b\": 1, \"a\\0b\": 2}\nservices:\n  app: {}\n", "a map in services.yaml has a key twice (the second one at line 1). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once."},
 		{"a NUL character in the path", "metadata:\n  \"a\\0b\":\n    x: 1\n    x: 2\nservices:\n  app: {}\n", "a map in services.yaml has a key twice (the second one at line 4). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once."},
 		{"a NUL character in another key", "metadata: {\"a\\0b\": 1, c: 1, c: 2}\nservices:\n  app: {}\n", "the map metadata in services.yaml has the key 'c' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},

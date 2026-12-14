@@ -1013,13 +1013,17 @@ the map services in services.yaml has the key 'app' twice (the second one at lin
 ```
 
 For two merge keys, write one merge key with a list, and put the later
-map first: `<<: *a` and `<<: *b` become `<<: [*b, *a]`. Of two merge keys
-the later one wins, but in a list the first map wins. The error gives
-the same advice:
+map first: `<<: *a` and `<<: *b` become `<<: [*b, *a]`. In Tilt, of two
+merge keys the later one wins, but in a list the first map wins. The
+error gives the same advice:
 
 ```
 the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'.
 ```
+
+A key `"<<"` in quotes, or a key `<<` with a tag, is a text key for Tilt,
+not a merge key. A map with such a key and a merge key gets the error
+with "Write each key once."
 
 ## Unlabeled resources
 

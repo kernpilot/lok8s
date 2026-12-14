@@ -922,6 +922,8 @@ done
 # stops lint first: a merge key that reads itself before an equal key
 # (fke), an alias of its own anchor before an equal key (fka), a service
 # twice (fkt), two merge keys (fkm, with the advice of one merge list), a
+# merge key and a key "<<" in quotes (fkq, a text key for Tilt, so no merge
+# list), a
 # map in a key of the top level (fkk), and a key with a NUL character
 # (fkz, the line only). yq reads one entry of the key, so the checks after
 # it would not see the others.
@@ -955,6 +957,7 @@ fmg_case fke $'services: &s {app: {<<: *s}, app: {}}' "the map services in servi
 fmg_case fka $'metadata: &a {x: *a, x: 1}\nservices:\n  app: {}' "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."
 fmg_case fkt $'services:\n  app:\n    build: true\n  web: {}\n  app:\n    build: 5' "the map services in services.yaml has the key 'app' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once."
 fmg_case fkm $'a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}' "the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
+fmg_case fkq $'a: &a {k: 1}\nservices:\n  app: {<<: *a, "<<": {j: 2}}' "the map services.app in services.yaml has the key '<<' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once."
 fmg_case fkk $'? {a: 1, a: 2}\n: v\nservices:\n  app: {}' "the map in a key of the top-level map in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."
 fmg_case fkz $'metadata: {"a\\0b": 1, "a\\0b": 2}\nservices:\n  app: {}' "a map in services.yaml has a key twice (the second one at line 1). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once."
 # An anchor whose value holds an alias of itself, which Tilt refuses: one
