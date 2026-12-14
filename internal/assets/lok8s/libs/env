@@ -15,21 +15,6 @@ import ^utils/spec
 import ^utils/types
 import ^utils/verbose
 
-# The merge keys (<<) of the merged services config, read in the order of
-# yaml.v2, as Tilt decodes services.yaml (env::_merge_order).
-# _ENV_MERGE_LISTS: the merge lists (`<<: [*a, *b]`).
-# _ENV_MERGE_REFUSED: the number of merge keys whose value yaml.v2 refuses:
-# a value that is not a map, an alias of a map, or a list of maps and
-# aliases of maps. yq skips such a value without an error.
-# _ENV_MERGE_ANCHORS: the anchors that the merge lists define, on a list or
-# on a node in it (keys too), in file order. `...` follows no alias.
-# _ENV_MERGE_WARNING: the line that yq prints on stderr for each read through
-# a merge key without --yaml-fix-merge-anchor-to-spec (both texts of yq).
-_ENV_MERGE_LISTS='(.. | select(kind == "seq" and (key | tag) == "!!merge"))'
-_ENV_MERGE_ANCHORS="[${_ENV_MERGE_LISTS} | ... | select(anchor != \"\") | anchor]"
-_ENV_MERGE_REFUSED=". as \$root | [... | select(kind == \"map\") | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | select((kind == \"seq\" and ([.[] | ${_SPEC_KVER_NODE} | select(kind != \"map\")] | length) > 0) or (kind != \"seq\" and (${_SPEC_KVER_NODE} | kind) != \"map\"))] | length"
-_ENV_MERGE_WARNING="time=[^ ]+ level=WARN msg=\"--yaml-fix-merge-anchor-to-spec is false; causing merge anchors to override the existing values which isn't to the yaml spec\\. This flag will default to true in late 2025\\.( See https://mikefarah\\.gitbook\\.io/yq/operators/traverse-read for more details\\.)?\""
-
 main::env() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
@@ -117,15 +102,22 @@ env::kustomization() {
 
   # The merge keys (<<), as Tilt reads them with yaml.v2. Before any read,
   # stop on a file that yaml.v2 refuses or that costs yq too much
-  # (env::_merge_guard). Then put each merge list in the order of yaml.v2
-  # (env::_merge_order): only this copy, for the reads below. `lo env
+  # (spec::merge_guard), and on an anchor that a merge list defines
+  # (spec::merge_anchor). Then put each merge list in the order of yaml.v2
+  # (spec::merge_order): only this copy, for the reads below. `lo env
   # services` prints the text as the merge wrote it, and Tilt merges that
   # text itself. A text that yq cannot parse skips both, and the reads go on
   # as before (the binary stops on it: a Go-only row of the deviations
   # catalogue in docs/reference/go-migration.md).
   if yq 'true' <<< "${merged}" > /dev/null 2>&1; then
-    env::_merge_quiet env::_merge_guard "${merged}" || return 1
-    merged=$(env::_merge_quiet env::_merge_order "${merged}") || return 1
+    spec::merge_quiet spec::merge_guard "${merged}" \
+      "cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key." \
+      "cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle." \
+      "cannot read the merged services config: the merge keys (<<) of a map need more than ${_SPEC_KVER_MAX_READS} map reads. Merge fewer maps." || return 1
+    spec::merge_quiet spec::merge_anchor "${merged}" \
+      "cannot read the merged services config: a merge list (<<: [...]) defines the anchor &" \
+      ", and lo does not read an anchor in a merge list. Define the anchor outside the merge list." || return 1
+    merged=$(spec::merge_quiet spec::merge_order "${merged}") || return 1
   fi
 
   # Global registry config. Three distinct concepts:
@@ -137,11 +129,11 @@ env::kustomization() {
   #              when pre-pulling a non-built service into the cache.
   # branch/tag are the path components of both the remote and the cache ref.
   local g_prefix g_cache g_endpoint g_branch g_tag
-  g_prefix=$(echo "${merged}"   | env::_merge_quiet yq -r '.registry.prefix   // "lok8s.local"')
+  g_prefix=$(echo "${merged}"   | spec::merge_quiet yq -r '.registry.prefix   // "lok8s.local"')
   g_cache="lok8s.cache"
-  g_endpoint=$(echo "${merged}" | env::_merge_quiet yq -r '.registry.endpoint // "${DOCKER_REGISTRY}"' | envsubst)
-  g_branch=$(echo "${merged}"   | env::_merge_quiet yq -r '.registry.branch   // "${DOCKER_PROJECT}"'  | envsubst)
-  g_tag=$(echo "${merged}"      | env::_merge_quiet yq -r '.registry.tag      // "${DOCKER_TAG}"'      | envsubst)
+  g_endpoint=$(echo "${merged}" | spec::merge_quiet yq -r '.registry.endpoint // "${DOCKER_REGISTRY}"' | envsubst)
+  g_branch=$(echo "${merged}"   | spec::merge_quiet yq -r '.registry.branch   // "${DOCKER_PROJECT}"'  | envsubst)
+  g_tag=$(echo "${merged}"      | spec::merge_quiet yq -r '.registry.tag      // "${DOCKER_TAG}"'      | envsubst)
 
   # Default for the per-service `build:` field, as the Tiltfile reads it:
   # per-service > defaults.build > true. Tilt reads each value as a boolean
@@ -149,7 +141,7 @@ env::kustomization() {
   # a value that is not such a boolean (lo lint names it), so here that
   # value counts as missing.
   local default_build
-  default_build=$(echo "${merged}" | env::_merge_quiet yq -r ".defaults.build | ${_SPEC_YAML11_DEREF} | ${_SPEC_YAML11_BOOL}")
+  default_build=$(echo "${merged}" | spec::merge_quiet yq -r ".defaults.build | ${_SPEC_YAML11_DEREF} | ${_SPEC_YAML11_BOOL}")
   [[ -n "${default_build}" ]] || default_build="true"
 
   # Cache pre-pull queue: services that need a remote image fetched and
@@ -164,13 +156,13 @@ env::kustomization() {
   # cache queue and the overlay are written: a patch that matches none of its
   # service's objects fails the run and leaves both as they were.
   local patches
-  patches=$(env::_merge_quiet env::generate_patches "${merged}" "${domain_artifact}" "${domain}") || return 1
+  patches=$(spec::merge_quiet env::generate_patches "${merged}" "${domain_artifact}" "${domain}") || return 1
 
   local cache_queue="${artifacts_dir}/.cache-queue"
   : > "${cache_queue}"
 
   local images
-  images=$(env::_merge_quiet env::generate_images "${merged}" "${default_build}" "${g_prefix}" "${g_cache}" "${g_endpoint}" "${g_branch}" "${g_tag}" "${cache_queue}")
+  images=$(spec::merge_quiet env::generate_images "${merged}" "${default_build}" "${g_prefix}" "${g_cache}" "${g_endpoint}" "${g_branch}" "${g_tag}" "${cache_queue}")
 
   # Write the Tilt overlay kustomization into the domain's artifacts/ directory.
   # It wraps the SINGLE domain artifact (clusters/<domain>/artifacts.yaml, built
@@ -233,9 +225,10 @@ env::generate_images() {
 
   local svc_names svc
   # The names of the services, as Tilt reads the block: a block that is an
-  # alias reads as the map that it names (yq keys fails on an alias), and a
-  # block that is not a map holds no service, as the Go side reads it.
-  svc_names=$(echo "${merged}" | yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]')
+  # alias reads as the map that it names, a merge key in the block adds the
+  # services of its maps (spec::merge_keys), and a block that is not a map
+  # holds no service, as the Go side reads it.
+  svc_names=$(spec::merge_keys "${merged}" '.services')
   [[ -z "${svc_names}" ]] && return 0
 
   while IFS= read -r svc; do
@@ -317,84 +310,6 @@ env::_disabled() {
   [[ -n "$(S="${2}" yq -r ".services[strenv(S)] | select(([.[] | select(key == \"enabled\")] | length) > 0) | .enabled | ${_SPEC_YAML11_DEREF} | ${_SPEC_YAML11_FALSY}" <<< "${1}")" ]]
 }
 
-# env::_merge_quiet <command> [<arg>...]: runs the command with the line of
-# _ENV_MERGE_WARNING taken out of its stderr. Every other line of stderr
-# stays, in its order: a yq error, an [error] line, a warning of lo. The
-# reads of env::kustomization go through merge keys on purpose, in the order
-# of Tilt, and the binary prints no such line. Returns the status of the
-# command.
-env::_merge_quiet() {
-  { "${@}" 2>&1 1>&3 3>&- | { grep -v -x -E -e "${_ENV_MERGE_WARNING}" || :; } >&2; return "${PIPESTATUS[0]}"; } 3>&1
-}
-
-# env::_merge_guard <merged>: refuses the merged services config before any
-# read, with one [error] line, and returns 1, in this order: a merge value
-# that yaml.v2 refuses (_ENV_MERGE_REFUSED), a merge cycle, a map whose
-# merge keys cost more than _SPEC_KVER_MAX_READS map reads
-# (spec::_kver_reads on the graph of _SPEC_KVER_EDGES), and an anchor that a
-# merge list defines (_ENV_MERGE_ANCHORS). Tilt stops on the first two. yq
-# reads a merged map again for each merge key that names it, so a doubling
-# chain costs it minutes, and a cycle makes it recurse until the memory runs
-# out. The maps come in the order of `...`. env::_merge_order reverses each
-# merge list in the text, so it would move an anchor in a list: after an
-# alias of it, yq cannot parse the text, and of two anchors of one name, an
-# alias after the list names the other one. Tilt reads such a file. So the
-# last two stops are lo's own. Go twin: yqsem.CheckYAML11Merges.
-env::_merge_guard() {
-  local merged="${1}" out from to
-  local -a froms=()
-  local -A _kver_edges=() _kver_state=() _kver_count=() seen=()
-  local _kver_n=0
-  out=$(yq -r "${_ENV_MERGE_REFUSED}" <<< "${merged}") || return 1
-  if [[ "${out}" != "0" ]]; then
-    error "cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key."
-    return 1
-  fi
-  out=$(yq -r "${_SPEC_KVER_EDGES}" <<< "${merged}") || return 1
-  while read -r from to; do
-    [[ -n "${from}" ]] || continue
-    _kver_edges[${from}]+="${to} "
-    [[ -n "${seen[${from}]-}" ]] || froms+=("${from}")
-    seen[${from}]=1
-  done <<< "${out}"
-  for from in "${froms[@]}"; do
-    if ! spec::_kver_reads "${from}"; then
-      error "cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle."
-      return 1
-    fi
-    if (( _kver_n > _SPEC_KVER_MAX_READS )); then
-      error "cannot read the merged services config: the merge keys (<<) of a map need more than ${_SPEC_KVER_MAX_READS} map reads. Merge fewer maps."
-      return 1
-    fi
-  done
-  out=$(yq -r "${_ENV_MERGE_ANCHORS} | length" <<< "${merged}") || return 1
-  if [[ "${out}" != "0" ]]; then
-    out=$(yq -r "${_ENV_MERGE_ANCHORS} | .[0]" <<< "${merged}") || return 1
-    error "cannot read the merged services config: a merge list (<<: [...]) defines the anchor &${out}, and lo does not read an anchor in a merge list. Define the anchor outside the merge list."
-    return 1
-  fi
-}
-
-# env::_merge_order <merged>: prints the merged services config with each
-# merge list in reverse order, for the reads of env::kustomization only.
-# Tilt reads services.yaml with yaml.v2: a key after << wins, a key before
-# << loses, and in a merge list the first map wins. A yq path read without
-# --yaml-fix-merge-anchor-to-spec has that order, but in a merge list the
-# last map wins, so after the reverse the reads give the order of Tilt.
-# explode(.) does not: it drops an inline merge map and merges a quoted
-# "<<". A text with no merge list prints unchanged. Never for the text of
-# `lo env services`: Tilt merges that text itself. Go twin:
-# yqsem.MapGetYAML11.
-env::_merge_order() {
-  local merged="${1}" lists
-  lists=$(yq -r "[${_ENV_MERGE_LISTS}] | length" <<< "${merged}") || return 1
-  if [[ "${lists}" == "0" ]]; then
-    printf '%s\n' "${merged}"
-    return 0
-  fi
-  yq "${_ENV_MERGE_LISTS} |= reverse" <<< "${merged}"
-}
-
 # Generate the `patches:` list items for kustomization.yaml from the
 # services.<name>.patches entries of the merged services config. Each patch is
 # validated, matched against the domain artifact, and emitted with a label
@@ -415,9 +330,10 @@ env::generate_patches() {
 
   local svc_names svc
   # The names of the services, as Tilt reads the block: a block that is an
-  # alias reads as the map that it names (yq keys fails on an alias), and a
-  # block that is not a map holds no service, as the Go side reads it.
-  svc_names=$(echo "${merged}" | yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]')
+  # alias reads as the map that it names, a merge key in the block adds the
+  # services of its maps (spec::merge_keys), and a block that is not a map
+  # holds no service, as the Go side reads it.
+  svc_names=$(spec::merge_keys "${merged}" '.services')
   [[ -z "${svc_names}" ]] && return 0
 
   while IFS= read -r svc; do

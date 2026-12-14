@@ -26,6 +26,7 @@ package lint
 // -----------------------------------------------------------------------------
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -34,6 +35,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	lodriver "github.com/kernpilot/lok8s/internal/driver/lo"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/ui"
 	"github.com/kernpilot/lok8s/internal/yqsem"
@@ -80,8 +82,10 @@ func (l *Linter) servicesFile() string {
 // services validates the repo-root services.yaml against the top-level
 // allow-list, each services.<name> entry, then resolves each enabled
 // service's path: and validates the per-service lok8s.yaml there (bash:
-// lint::services). Returns false if any errors were found (true also when no
-// services.yaml).
+// lint::services). Each read goes through the merge keys (<<) as Tilt reads
+// services.yaml with yaml.v2 (mergedKeys, mapValue, yqsem.LookupYAML11),
+// after the check of the merge keys (servicesMergeProblem). Returns false if
+// any errors were found (true also when no services.yaml).
 func (l *Linter) services() bool {
 	svcFile := l.servicesFile()
 	if svcFile == "" {
@@ -92,8 +96,18 @@ func (l *Linter) services() bool {
 	errs := 0
 	root := servicesDoc(svcFile)
 
+	// -- merge keys -- before any read through them: a file that yaml.v2
+	// refuses, whose merge keys cost the bash twin too many map reads, or
+	// in which a merge list defines an anchor, is one error, and lint
+	// checks nothing else in services.yaml.
+	if problem := servicesMergeProblem(root); problem != "" {
+		ui.ErrorTo(l.ErrOut, "  %s", problem)
+		ui.ErrorTo(l.ErrOut, "  1 services.yaml/lok8s.yaml validation error(s)")
+		return false
+	}
+
 	// -- top-level keys --
-	topKeys, _ := yqsem.MapKeys(root)
+	topKeys := mergedKeys(root)
 	for _, k := range topKeys {
 		if k == "" {
 			continue
@@ -105,8 +119,8 @@ func (l *Linter) services() bool {
 	}
 
 	// -- the blocks: registry, defaults and services must each be a map
-	// (also through an alias), as the Tiltfile reads them. MapKeys and
-	// HasKey find no key in a block that is not a map, so lint checks no
+	// (also through an alias), as the Tiltfile reads them. mergedKeys and
+	// mapValue find no key in a block that is not a map, so lint checks no
 	// key of it.
 	for _, block := range []string{"registry", "defaults", "services"} {
 		errs += l.kindCheck(root, block, "map", block, "a mapping")
@@ -114,7 +128,7 @@ func (l *Linter) services() bool {
 
 	// -- registry block --
 	if inList("registry", topKeys) {
-		regKeys, _ := yqsem.MapKeys(yqsem.Lookup(root, "registry"))
+		regKeys := mergedKeys(yqsem.LookupYAML11(root, "registry"))
 		for _, k := range regKeys {
 			if k == "" {
 				continue
@@ -124,12 +138,12 @@ func (l *Linter) services() bool {
 				errs++
 			}
 		}
-		errs += l.kindCheck(yqsem.Lookup(root, "registry"), "parallel", "count", "registry.parallel", "a non-negative integer in digits")
+		errs += l.kindCheck(yqsem.LookupYAML11(root, "registry"), "parallel", "count", "registry.parallel", "a non-negative integer in digits")
 	}
 
 	// -- defaults block --
 	if inList("defaults", topKeys) {
-		defKeys, _ := yqsem.MapKeys(yqsem.Lookup(root, "defaults"))
+		defKeys := mergedKeys(yqsem.LookupYAML11(root, "defaults"))
 		for _, k := range defKeys {
 			if k == "" {
 				continue
@@ -139,12 +153,12 @@ func (l *Linter) services() bool {
 				errs++
 			}
 		}
-		errs += l.dockerfileText(yqsem.Lookup(root, "defaults"), "defaults.dockerfile")
-		errs += l.kindCheck(yqsem.Lookup(root, "defaults"), "build", "bool", "defaults.build", "a bool")
+		errs += l.dockerfileText(yqsem.LookupYAML11(root, "defaults"), "defaults.dockerfile")
+		errs += l.kindCheck(yqsem.LookupYAML11(root, "defaults"), "build", "bool", "defaults.build", "a bool")
 	}
 
 	// -- per-service entries --
-	svcNames, _ := yqsem.MapKeys(yqsem.Lookup(root, "services"))
+	svcNames := mergedKeys(yqsem.LookupYAML11(root, "services"))
 	for _, name := range svcNames {
 		if name == "" {
 			continue
@@ -152,12 +166,12 @@ func (l *Linter) services() bool {
 		// An entry must be a map (also through an alias), as the Tiltfile
 		// checks. lint checks no key of an entry that is not a map, and not
 		// the lok8s.yaml of its path.
-		if l.kindCheck(yqsem.Lookup(root, "services"), name, "map", "services."+name, "a mapping") > 0 {
+		if l.kindCheck(yqsem.LookupYAML11(root, "services"), name, "map", "services."+name, "a mapping") > 0 {
 			errs++
 			continue
 		}
-		entry := yqsem.Lookup(root, "services", name)
-		entryKeys, _ := yqsem.MapKeys(entry)
+		entry := yqsem.LookupYAML11(root, "services", name)
+		entryKeys := mergedKeys(entry)
 		for _, k := range entryKeys {
 			if k == "" {
 				continue
@@ -177,10 +191,10 @@ func (l *Linter) services() bool {
 		}
 
 		// per-service registry: a map, as the Tiltfile checks, then its
-		// sub-keys (MapKeys finds none in a registry that is not a map).
+		// sub-keys (mergedKeys finds none in a registry that is not a map).
 		errs += l.kindCheck(entry, "registry", "map", "services."+name+".registry", "a mapping")
 		if hasRegistry {
-			sregKeys, _ := yqsem.MapKeys(yqsem.Lookup(entry, "registry"))
+			sregKeys := mergedKeys(yqsem.LookupYAML11(entry, "registry"))
 			for _, k := range sregKeys {
 				if k == "" {
 					continue
@@ -218,13 +232,70 @@ func (l *Linter) services() bool {
 	return false
 }
 
+// mergeValueText is the problem line of a merge value that yaml.v2
+// refuses (servicesMergeProblem).
+const mergeValueText = "a merge key (<<) in %s has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check %s. Correct the merge key."
+
+// mergeAnchorText is the problem line of an anchor that a merge list
+// defines (servicesMergeProblem): the file, the anchor, the file.
+const mergeAnchorText = "a merge list (<<: [...]) in %s defines the anchor &%s, so lo lint does not check %s. Define the anchor outside the merge list."
+
+// servicesMergeProblem checks the merge keys (<<) of services.yaml before
+// the reads of services and drift go through them
+// (yqsem.CheckYAML11Merges), and returns the problem line, or "" when the
+// reads can go on: a merge value that yaml.v2 refuses and a merge cycle,
+// which Tilt stops on, and a map whose merge keys cost more than
+// lodriver.MaxMergeReads map reads. On a cycle, yq recurses until the
+// memory runs out, and a doubling chain costs it minutes. Then an anchor
+// that a merge list defines: the bash twin reverses each merge list in its
+// copy of the file (lint::_merge_copy), and the reverse would move the
+// anchor. Bash twin: lint::_services_merges.
+func servicesMergeProblem(root *yaml.Node) string {
+	const file = "services.yaml"
+	err := yqsem.CheckYAML11Merges(root, lodriver.MaxMergeReads)
+	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
+		return fmt.Sprintf(mergeAnchorText, file, anchor.Anchor, file)
+	}
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, yqsem.ErrMergeValue):
+		return fmt.Sprintf(mergeValueText, file, file)
+	case errors.Is(err, yqsem.ErrMergeCycle):
+		return fmt.Sprintf(mergeCycleText, file, file)
+	default:
+		return fmt.Sprintf(mergeReadsText, file, lodriver.MaxMergeReads, file)
+	}
+}
+
+// mergedKeys lists the keys of the map m as Tilt reads services.yaml: its
+// own keys and the keys of the maps that its merge keys (<<) name, each key
+// once, without the merge keys (yqsem.MapKeysYAML11). Thus a key that only
+// a merge key gives is checked under the map that merges it. A value that
+// is not a map has no keys. Bash twin: lint::_keys.
+func mergedKeys(m *yaml.Node) []string {
+	keys, _, _ := yqsem.MapKeysYAML11(m)
+	return keys
+}
+
+// mapValue reads key from the map m as Tilt reads services.yaml: through
+// the merge keys (<<) in the order of yaml.v2 (yqsem.MapValueYAML11). v is
+// the value as the file writes it (an alias stays an alias, as a yq path
+// read gives it), and found reports a key that is there, also with a null
+// value. Bash twin: the yq path reads of the copy of lint::_merge_copy, and
+// lint::_has.
+func mapValue(m *yaml.Node, key string) (v *yaml.Node, found bool) {
+	v, found, _ = yqsem.MapValueYAML11(m, key)
+	return v, found
+}
+
 // dockerfileText checks the dockerfile of m (the defaults or the entry of
 // a service), when the key is there: it must be the text service or
 // production. The Tiltfile refuses each other value, a null and a boolean
 // false too. field is the name of the field in the error. It returns the
 // number of errors it printed (0 or 1).
 func (l *Linter) dockerfileText(m *yaml.Node, field string) int {
-	if !yqsem.HasKey(m, "dockerfile") {
+	if _, found := mapValue(m, "dockerfile"); !found {
 		return 0
 	}
 	isKind := func(v string) bool { return v == "service" || v == "production" }
@@ -242,7 +313,7 @@ func (l *Linter) dockerfileText(m *yaml.Node, field string) int {
 // servicePath takes a null, a boolean false and "" as ./<name>. It returns
 // the number of errors it printed (0 or 1).
 func (l *Linter) servicePathText(entry *yaml.Node, name string) int {
-	if !yqsem.HasKey(entry, "path") {
+	if _, found := mapValue(entry, "path"); !found {
 		return 0
 	}
 	ok, shown := textField(entry, "path", func(v string) bool { return v != "" })
@@ -262,7 +333,7 @@ func (l *Linter) servicePathText(entry *yaml.Node, name string) int {
 // scalar with the tag ! as text (`! 1` is the text 1). shown names the
 // value as shownValue does.
 func textField(m *yaml.Node, key string, valid func(string) bool) (ok bool, shown string) {
-	v := yqsem.MapValue(m, key)
+	v, _ := mapValue(m, key)
 	_, isBool := yqsem.YAML11BoolValue(v)
 	text := v != nil && v.Kind == yaml.ScalarNode && (v.Tag == "!!str" || v.Tag == "!") && !isBool
 	return text && valid(v.Value), shownValue(v)
@@ -287,7 +358,7 @@ var countText = regexp.MustCompile(`^[0-9]+$`)
 // yq -r prints an alias to a scalar as *name, so that alias is no bool, no
 // count and no text. shown names the value as shownValue does.
 func kindField(m *yaml.Node, key, kind string) (ok bool, shown string) {
-	v := yqsem.MapValue(m, key)
+	v, _ := mapValue(m, key)
 	if kind == "text" {
 		return textField(m, key, func(s string) bool { return s != "" })
 	}
@@ -311,7 +382,7 @@ func kindField(m *yaml.Node, key, kind string) (ok bool, shown string) {
 // error "<field> must be <want>, got <value>". It returns the number of
 // errors it printed (0 or 1).
 func (l *Linter) kindCheck(m *yaml.Node, key, kind, field, want string) int {
-	if !yqsem.HasKey(m, key) {
+	if _, found := mapValue(m, key); !found {
 		return 0
 	}
 	ok, shown := kindField(m, key, kind)
@@ -340,10 +411,14 @@ func shownValue(v *yaml.Node) string {
 	return "'" + v.Value + "'"
 }
 
-// servicePath resolves a service's path: (bash: yq -r '.services."<n>".path
-// // "./<n>"', with the extra empty/"null" belt-and-braces re-default).
+// servicePath resolves a service's path: (bash: lint::_service_path, yq -r
+// '(.services."<n>".path | explode(.)) // "./<n>"' on the file of
+// lint::_merge_copy, with the extra empty/"null" belt-and-braces
+// re-default). The read goes through the merge keys (<<) in the order of
+// yaml.v2 (yqsem.LookupYAML11), and an alias path reads as the value that it
+// names, as Tilt reads it.
 func servicePath(root *yaml.Node, name string) string {
-	spath := valueOr(yqsem.Lookup(root, "services", name, "path"), "./"+name)
+	spath := valueOr(yqsem.LookupYAML11(root, "services", name, "path"), "./"+name)
 	if spath == "" || spath == "null" {
 		spath = "./" + name
 	}
@@ -453,9 +528,16 @@ func (l *Linter) drift() {
 		return
 	}
 	root := servicesDoc(svcFile)
+	// The reads below go through the merge keys (<<) as Tilt reads them.
+	// A file whose merge keys services refuses gets no drift warning:
+	// services printed the problem.
+	if servicesMergeProblem(root) != "" {
+		return
+	}
 
-	// Does services.yaml actually declare any services?
-	svcNames, _ := yqsem.MapKeys(yqsem.Lookup(root, "services"))
+	// Does services.yaml actually declare any services? The services of a
+	// merge key in the services block count (mergedKeys).
+	svcNames := mergedKeys(yqsem.LookupYAML11(root, "services"))
 	svcCount := len(svcNames)
 
 	// (a) root Tiltfile hardcodes builds/manifests alongside a populated catalog.

@@ -100,21 +100,94 @@ _lint_allowed_hint() {
 }
 
 # lint::_has <file> <yq path> <key>: true when the map at the path has the
-# key. A map that is an alias reads as the map that it names, as the Go
-# reader reads it (yq has on an alias is false). A merge key (<<) adds no
-# key here, as in Go (explode would add the keys of the merge key).
+# key, as Tilt reads services.yaml: also a key that a merge key (<<) gives
+# (lint::_keys). A map that is an alias reads as the map that it names.
+# Go twin: mapValue (internal/lint/services.go).
 lint::_has() {
-  local file="${1}" path="${2}" key="${3}"
-  [[ "$(yq -r "${path} | (select(kind == \"alias\") | explode(.)) // . | has(\"${key}\")" "${file}" 2>/dev/null)" == true ]]
+  local file="${1}" path="${2}" key="${3}" k
+  while IFS= read -r k; do
+    [[ "${k}" != "${key}" ]] || return 0
+  done < <(lint::_keys "${file}" "${path}")
+  return 1
 }
 
 # lint::_keys <file> <yq path of a map>: the keys of the map at the path,
-# one on each line. A map that is an alias reads as the map that it names,
-# as the Go reader (yqsem.MapKeys) reads it: yq keys fails on an alias. A
-# merge key (<<) stays one key, as in Go: explode of the alias does not
-# add the keys of the merge key.
+# one on each line, as Tilt reads services.yaml (spec::merge_keys): its own
+# keys and the keys of the maps that its merge keys (<<) name, each key
+# once, without the merge keys. Thus a key that only a merge key gives is
+# checked under the map that merges it. A map that is an alias reads as
+# the map that it names. A value that is not a map has no keys. Read the
+# file of lint::_merge_copy, after lint::_services_merges. Go twin:
+# mergedKeys (internal/lint/services.go).
 lint::_keys() {
-  yq -r "${2} | (select(kind == \"alias\") | explode(.)) // . | keys | .[]" "${1}" 2>/dev/null
+  spec::merge_keys "$(<"${1}")" "${2}" 2>/dev/null
+}
+
+# lint::_service_path <file> <name>: the path of the service, as Tilt
+# reads it: an alias path reads as the value that it names (yq -r prints
+# an alias as *name), and a missing, null or false path, and an empty one,
+# is ./<name> (yq //, then the re-default). Read the file of
+# lint::_merge_copy, after lint::_services_merges. Go twin: servicePath
+# (internal/lint/services.go).
+lint::_service_path() {
+  local file="${1}" name="${2}" spath
+  spath=$(yq -r "(.services.\"${name}\".path | explode(.)) // \"./${name}\"" "${file}" 2>/dev/null)
+  [[ -n "${spath}" && "${spath}" != "null" ]] || spath="./${name}"
+  printf '%s\n' "${spath}"
+}
+
+# lint::_services_merges <file>: the check of the merge keys (<<) of
+# services.yaml before the reads of lint::services and lint::drift go
+# through them (spec::merge_guard): a merge value that yaml.v2 refuses and
+# a merge cycle, which Tilt stops on, and a map whose merge keys cost more
+# than _SPEC_KVER_MAX_READS map reads. On a cycle, yq recurses until the
+# memory runs out, and a doubling chain costs it minutes. Then an anchor
+# that a merge list defines (spec::merge_anchor): lint::_merge_copy
+# reverses each merge list, and the reverse would move the anchor. Prints
+# the problem as one [error] line and returns 1. A file with no merge key,
+# or that yq cannot read, passes: no read goes through a merge key there.
+# Go twin: servicesMergeProblem (internal/lint/services.go).
+lint::_services_merges() {
+  local file="${1}" merges text
+  merges=$(yq ea -r '[... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge")] | length' "${file}" 2>/dev/null)
+  [[ "${merges}" =~ ^[1-9][0-9]*$ ]] || return 0
+  text=$(<"${file}")
+  spec::merge_quiet spec::merge_guard "${text}" \
+    "  a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key." \
+    "  the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle." \
+    "  the merge keys (<<) in services.yaml need more than ${_SPEC_KVER_MAX_READS} map reads, so lo lint does not check services.yaml. Merge fewer maps." || return 1
+  spec::merge_quiet spec::merge_anchor "${text}" \
+    "  a merge list (<<: [...]) in services.yaml defines the anchor &" \
+    ", so lo lint does not check services.yaml. Define the anchor outside the merge list."
+}
+
+# lint::_merge_copy <file> <var>: sets <var> to the file that the reads of
+# lint::services and lint::drift go to. A yq path read goes through a merge
+# key (<<) in the order of yaml.v2, which Tilt reads services.yaml with,
+# but in a merge list the last map wins in yq and the first in yaml.v2
+# (spec::merge_order). So when the file has a merge list, the reads go to
+# a copy with each merge list in reverse order: a new file under TMPDIR
+# (mktemp, mode 0600). A RETURN trap removes the copy at the return of the
+# caller, on each path. The trap runs again at the return of each function
+# one level deeper (set -T, as bats runs, makes functions inherit it), so
+# it compares the depth of FUNCNAME, and it removes itself after it ran.
+# Returns 1 when it cannot write the copy, and leaves no file. The file
+# itself is read when it has no merge list.
+lint::_merge_copy() {
+  local file="${1}" lists copy cleanup
+  printf -v "${2}" '%s' "${file}"
+  lists=$(yq ea -r "[${_SPEC_MERGE_LISTS}] | length" "${file}" 2>/dev/null)
+  [[ "${lists}" =~ ^[1-9][0-9]*$ ]] || return 0
+  copy=$(mktemp "${TMPDIR:-/tmp}/lo-lint-services.XXXXXX" 2>/dev/null) || return 1
+  if ! yq "${_SPEC_MERGE_LISTS} |= reverse" "${file}" > "${copy}" 2>/dev/null; then
+    rm -f -- "${copy}"
+    return 1
+  fi
+  # shellcheck disable=SC2016 # single quotes keep ${#FUNCNAME[@]} for the trap; printf fills only the depth and the path
+  printf -v cleanup '(( ${#FUNCNAME[@]} > %d )) || { rm -f -- %q; trap - RETURN; }' "$(( ${#FUNCNAME[@]} - 1 ))" "${copy}"
+  # shellcheck disable=SC2064 # printf %q quoted the path for the trap now
+  trap "${cleanup}" RETURN
+  printf -v "${2}" '%s' "${copy}"
 }
 
 # lint::_shown <file> <yq path>: the value of a field of services.yaml as
@@ -224,7 +297,10 @@ lint::_kind_check() {
 # -- services.yaml + every lok8s.yaml -----------------------------------------
 # Validates the repo-root services.yaml against the top-level allow-list, each
 # services.<name> entry, then resolves each enabled service's path: and
-# validates the per-service lok8s.yaml there.
+# validates the per-service lok8s.yaml there. Each read goes through the
+# merge keys (<<) as Tilt reads services.yaml with yaml.v2 (lint::_keys,
+# lint::_has, and yq path reads of the file of lint::_merge_copy), after
+# the check of the merge keys (lint::_services_merges).
 # Usage: lint::services
 # Returns: 1 if any errors found, 0 otherwise (also 0 when no services.yaml).
 lint::services() {
@@ -238,9 +314,27 @@ lint::services() {
   echo "Validating: services.yaml"
   local errs=0
 
+  # -- merge keys -- before any read through them: a file that yaml.v2
+  # refuses, whose merge keys cost too many map reads, or in which a merge
+  # list defines an anchor, is one error, and lint checks nothing else in
+  # services.yaml.
+  if ! lint::_services_merges "${svc_file}"; then
+    error "  1 services.yaml/lok8s.yaml validation error(s)"
+    return 1
+  fi
+  # The reads below go to svc_read: services.yaml, or its copy with each
+  # merge list in reverse order. The copy can fail only here: the Go twin
+  # reads the merge lists in the order of yaml.v2 and writes no copy.
+  local svc_read
+  if ! lint::_merge_copy "${svc_file}" svc_read; then
+    error "  cannot write a copy of services.yaml under ${TMPDIR:-/tmp}, so lo lint does not check services.yaml. Make sure that TMPDIR is a directory that lo can write to."
+    error "  1 services.yaml/lok8s.yaml validation error(s)"
+    return 1
+  fi
+
   # -- top-level keys --
   local -a top_keys=()
-  mapfile -t top_keys < <(yq -r 'keys | .[]' "${svc_file}" 2>/dev/null)
+  mapfile -t top_keys < <(lint::_keys "${svc_read}" .)
   local k
   for k in "${top_keys[@]}"; do
     [[ -n "${k}" ]] || continue
@@ -256,7 +350,7 @@ lint::services() {
   local -a map_blocks=()
   local block
   for block in registry defaults services; do
-    if ! lint::_kind_check "${svc_file}" . "${block}" map "${block}" 'a mapping'; then
+    if ! lint::_kind_check "${svc_read}" . "${block}" map "${block}" 'a mapping'; then
       errs=$(( errs + 1 ))
     elif _lint_in_list "${block}" "${top_keys[@]}"; then
       map_blocks+=("${block}")
@@ -266,7 +360,7 @@ lint::services() {
   # -- registry block --
   if _lint_in_list registry "${map_blocks[@]}"; then
     local -a reg_keys=()
-    mapfile -t reg_keys < <(lint::_keys "${svc_file}" .registry)
+    mapfile -t reg_keys < <(lint::_keys "${svc_read}" .registry)
     for k in "${reg_keys[@]}"; do
       [[ -n "${k}" ]] || continue
       if ! _lint_in_list "${k}" "${_LINT_SERVICES_REGISTRY[@]}"; then
@@ -274,13 +368,13 @@ lint::services() {
         errs=$(( errs + 1 ))
       fi
     done
-    lint::_kind_check "${svc_file}" .registry parallel count registry.parallel 'a non-negative integer in digits' || errs=$(( errs + 1 ))
+    lint::_kind_check "${svc_read}" .registry parallel count registry.parallel 'a non-negative integer in digits' || errs=$(( errs + 1 ))
   fi
 
   # -- defaults block --
   if _lint_in_list defaults "${map_blocks[@]}"; then
     local -a def_keys=()
-    mapfile -t def_keys < <(lint::_keys "${svc_file}" .defaults)
+    mapfile -t def_keys < <(lint::_keys "${svc_read}" .defaults)
     for k in "${def_keys[@]}"; do
       [[ -n "${k}" ]] || continue
       if ! _lint_in_list "${k}" "${_LINT_SERVICES_DEFAULTS[@]}"; then
@@ -291,20 +385,20 @@ lint::services() {
     # defaults.dockerfile, when the key is there, must be the text service
     # or production. The Tiltfile refuses each other value, a null and a
     # boolean false too.
-    if lint::_has "${svc_file}" .defaults dockerfile; then
+    if lint::_has "${svc_read}" .defaults dockerfile; then
       local df_shown
-      if ! df_shown=$(lint::_text_field "${svc_file}" '.defaults.dockerfile' '^(service|production)$'); then
+      if ! df_shown=$(lint::_text_field "${svc_read}" '.defaults.dockerfile' '^(service|production)$'); then
         error "  services.yaml: defaults.dockerfile must be 'service' or 'production', got ${df_shown}"
         errs=$(( errs + 1 ))
       fi
     fi
-    lint::_kind_check "${svc_file}" .defaults build bool defaults.build 'a bool' || errs=$(( errs + 1 ))
+    lint::_kind_check "${svc_read}" .defaults build bool defaults.build 'a bool' || errs=$(( errs + 1 ))
   fi
 
   # -- per-service entries --
   local -a svc_names=()
   if _lint_in_list services "${map_blocks[@]}"; then
-    mapfile -t svc_names < <(lint::_keys "${svc_file}" .services)
+    mapfile -t svc_names < <(lint::_keys "${svc_read}" .services)
   fi
   local name
   for name in "${svc_names[@]}"; do
@@ -312,12 +406,12 @@ lint::services() {
     # An entry must be a map (also through an alias), as the Tiltfile
     # checks. lint checks no key of an entry that is not a map, and not the
     # lok8s.yaml of its path.
-    if ! lint::_kind_check "${svc_file}" .services "${name}" map "services.${name}" 'a mapping'; then
+    if ! lint::_kind_check "${svc_read}" .services "${name}" map "services.${name}" 'a mapping'; then
       errs=$(( errs + 1 ))
       continue
     fi
     local -a entry_keys=()
-    mapfile -t entry_keys < <(lint::_keys "${svc_file}" ".services.\"${name}\"")
+    mapfile -t entry_keys < <(lint::_keys "${svc_read}" ".services.\"${name}\"")
     for k in "${entry_keys[@]}"; do
       [[ -n "${k}" ]] || continue
       if ! _lint_in_list "${k}" "${_LINT_SERVICE_ENTRY[@]}"; then
@@ -338,11 +432,11 @@ lint::services() {
     # per-service registry: a map, as the Tiltfile checks, then its
     # sub-keys (only of a map: yq keys gives the indices of a list). Both
     # read an entry and a registry that is an alias, as Go does.
-    if ! lint::_kind_check "${svc_file}" ".services.\"${name}\"" registry map "services.${name}.registry" 'a mapping'; then
+    if ! lint::_kind_check "${svc_read}" ".services.\"${name}\"" registry map "services.${name}.registry" 'a mapping'; then
       errs=$(( errs + 1 ))
     elif [[ "${has_registry}" == 1 ]]; then
       local -a sreg_keys=()
-      mapfile -t sreg_keys < <(lint::_keys "${svc_file}" ".services.\"${name}\".registry")
+      mapfile -t sreg_keys < <(lint::_keys "${svc_read}" ".services.\"${name}\".registry")
       for k in "${sreg_keys[@]}"; do
         [[ -n "${k}" ]] || continue
         if ! _lint_in_list "${k}" "${_LINT_SERVICE_ENTRY_REGISTRY[@]}"; then
@@ -355,9 +449,9 @@ lint::services() {
     # The dockerfile of a service, when the key is there, must be the text
     # service or production, as defaults.dockerfile. The Tiltfile refuses
     # each other value, a null and a boolean false too.
-    if lint::_has "${svc_file}" ".services.\"${name}\"" dockerfile; then
+    if lint::_has "${svc_read}" ".services.\"${name}\"" dockerfile; then
       local sdf_shown
-      if ! sdf_shown=$(lint::_text_field "${svc_file}" ".services.\"${name}\".dockerfile" '^(service|production)$'); then
+      if ! sdf_shown=$(lint::_text_field "${svc_read}" ".services.\"${name}\".dockerfile" '^(service|production)$'); then
         error "  services.yaml: services.${name}.dockerfile must be 'service' or 'production', got ${sdf_shown}"
         errs=$(( errs + 1 ))
       fi
@@ -367,17 +461,17 @@ lint::services() {
     # checks them: a list, a bool, and text. An empty image is an error
     # too: lo env reads it as no pin, but the Tiltfile reads it as a pin and
     # does not build the service.
-    lint::_kind_check "${svc_file}" ".services.\"${name}\"" watch list "services.${name}.watch" 'a list' || errs=$(( errs + 1 ))
-    lint::_kind_check "${svc_file}" ".services.\"${name}\"" build bool "services.${name}.build" 'a bool' || errs=$(( errs + 1 ))
-    lint::_kind_check "${svc_file}" ".services.\"${name}\"" image text "services.${name}.image" 'a non-empty string' || errs=$(( errs + 1 ))
+    lint::_kind_check "${svc_read}" ".services.\"${name}\"" watch list "services.${name}.watch" 'a list' || errs=$(( errs + 1 ))
+    lint::_kind_check "${svc_read}" ".services.\"${name}\"" build bool "services.${name}.build" 'a bool' || errs=$(( errs + 1 ))
+    lint::_kind_check "${svc_read}" ".services.\"${name}\"" image text "services.${name}.image" 'a non-empty string' || errs=$(( errs + 1 ))
 
     # The path of a service, when the key is there, must be text that is
     # not empty. The Tiltfile reads each other value as text (false as
     # False, a null as None, "" as the root), but the read below takes a
     # null, a boolean false and "" as ./<name>.
-    if lint::_has "${svc_file}" ".services.\"${name}\"" path; then
+    if lint::_has "${svc_read}" ".services.\"${name}\"" path; then
       local path_shown
-      if ! path_shown=$(lint::_text_field "${svc_file}" ".services.\"${name}\".path" '.'); then
+      if ! path_shown=$(lint::_text_field "${svc_read}" ".services.\"${name}\".path" '.'); then
         error "  services.yaml: services.${name}.path must be a non-empty string, got ${path_shown}"
         errs=$(( errs + 1 ))
       fi
@@ -385,8 +479,7 @@ lint::services() {
 
     # Resolve path: and validate the per-service lok8s.yaml.
     local spath
-    spath=$(yq -r ".services.\"${name}\".path // \"./${name}\"" "${svc_file}" 2>/dev/null)
-    [[ -n "${spath}" && "${spath}" != "null" ]] || spath="./${name}"
+    spath=$(lint::_service_path "${svc_read}" "${name}")
     local lok8s_file="${PATH_BASE}/${spath#./}/lok8s.yaml"
     if [[ -f "${lok8s_file}" ]]; then
       lint::lok8s_yaml "${name}" "${lok8s_file}"; errs=$(( errs + $? ))
@@ -494,13 +587,20 @@ lint::drift() {
   [[ -f "${svc_file}" ]] || svc_file="${PATH_BASE}/services.base.yaml"
   [[ -f "${svc_file}" ]] || return 0
 
-  # The services, as Tilt reads the block: a block that is an alias reads
-  # as the map that it names (yq keys fails on an alias), and a block that
-  # is not a map holds no service, as yqsem.MapKeys reads it (keys of a
-  # list gives its indexes, and length of a text gives its length).
+  # The reads below go through the merge keys (<<) as Tilt reads them, as
+  # in lint::services. A file whose merge keys lint::services refuses gets
+  # no drift warning: lint::services printed the problem.
+  lint::_services_merges "${svc_file}" 2>/dev/null || return 0
+  local svc_read
+  lint::_merge_copy "${svc_file}" svc_read || return 0
+
+  # The services, as Tilt reads the block (lint::_keys, as yqsem.MapKeysYAML11
+  # reads it): a block that is an alias reads as the map that it names, a
+  # block that is not a map holds no service (keys of a list gives its
+  # indexes), and a merge key in the block adds the services of its map.
   local -a svc_names=()
-  mapfile -t svc_names < <(yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]' "${svc_file}" 2>/dev/null)
-  local svc_count=${#svc_names[@]}
+  mapfile -t svc_names < <(lint::_keys "${svc_read}" .services)
+  local svc_count="${#svc_names[@]}"
 
   # (a) root Tiltfile hardcodes builds/manifests alongside a populated catalog.
   local tiltfile="${PATH_BASE}/Tiltfile"
@@ -515,8 +615,7 @@ lint::drift() {
   for name in "${svc_names[@]}"; do
     [[ -n "${name}" ]] || continue
     local spath
-    spath=$(yq -r ".services.\"${name}\".path // \"./${name}\"" "${svc_file}" 2>/dev/null)
-    [[ -n "${spath}" && "${spath}" != "null" ]] || spath="./${name}"
+    spath=$(lint::_service_path "${svc_read}" "${name}")
     local sdir="${PATH_BASE}/${spath#./}"
 
     # (b) redundant per-submodule Tiltfile.
@@ -533,7 +632,11 @@ lint::drift() {
       local lokfile="${sdir}/lok8s.yaml" ncomp
       local -a route_names=("${name}")
       if [[ -f "${lokfile}" ]]; then
-        ncomp=$(yq -r '.components // [] | length' "${lokfile}" 2>/dev/null)
+        # A lok8s.yaml that yq cannot parse counts as no components, as the
+        # Go twin reads it: the label of the service name. lo runs with
+        # set -e, so a failed read here would end lo before the RETURN trap
+        # of lint::_merge_copy removes the copy of services.yaml.
+        ncomp=$(yq -r '.components // [] | length' "${lokfile}" 2>/dev/null) || ncomp=""
         if [[ "${ncomp}" =~ ^[0-9]+$ ]] && (( ncomp > 0 )); then
           mapfile -t route_names < <(yq -r '.components[].name' "${lokfile}" 2>/dev/null)
         fi

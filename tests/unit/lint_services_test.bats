@@ -3,8 +3,10 @@
 # schema validation and Tilt/label drift checks added to libs/lint.
 #
 # These exercise lint::services / lint::lok8s_yaml / lint::drift directly.
-# Like lint_test.bats, every external (yq, grep) the function calls is either
-# mocked (yq) or runs against real scratch files (grep over the tmpdir).
+# The tests of lint::lok8s_yaml mock yq. The tests of lint::services and
+# lint::drift run the real yq on scratch files: lint reads services.yaml
+# through its merge keys (<<) with yq expressions that a mock cannot answer.
+# grep runs over the tmpdir.
 
 setup() {
   load "../test_helper"
@@ -220,16 +222,6 @@ spec:
 services: {}
 YAML
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' spec services ;;
-      '.services // {} | keys | .[]') echo "" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::services
   assert_failure
   assert_output --partial "services.yaml: unknown top-level key 'spec' — allowed: apiVersion, kind, metadata, registry, defaults, services"
@@ -243,19 +235,6 @@ services:
     registry:
       endpoint: ghcr.io/org
 YAML
-
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' services ;;
-      '.services | (select(kind == "alias") | explode(.)) // . | keys | .[]') echo "api" ;;
-      '.services."api" | (select(kind == "alias") | explode(.)) // . | keys | .[]') printf '%s\n' image registry ;;
-      '.services."api".registry | (select(kind == "alias") | explode(.)) // . | keys | .[]') printf '%s\n' endpoint ;;
-      '.services."api".path // "./api"') echo "./api" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
 
   run lint::services
   assert_failure
@@ -275,24 +254,6 @@ kind: Service
 build:
   context: .
 YAML
-
-  yq() {
-    local query="$2"
-    local file="$3"
-    case "${query}" in
-      'keys | .[]')
-        case "${file}" in
-          *src/api/lok8s.yaml) printf '%s\n' kind build ;;
-          *services.yaml) printf '%s\n' services ;;
-        esac
-        ;;
-      '.services | (select(kind == "alias") | explode(.)) // . | keys | .[]') echo "api" ;;
-      '.services."api" | (select(kind == "alias") | explode(.)) // . | keys | .[]') printf '%s\n' path ;;
-      '.services."api".path // "./api"') echo "./src/api" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
 
   run lint::services
   assert_failure
@@ -318,16 +279,6 @@ docker_build('lok8s.local/api', 'api')
 k8s_yaml('api/deploy.yaml')
 TILT
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
-      '.services."api".path // "./api"') echo "./api" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::drift
   assert_success
   assert_output --partial "Tiltfile: contains docker_build()/k8s_yaml() while services.yaml declares 1 service(s)"
@@ -345,16 +296,6 @@ load('./.lok8s/tilt/Tiltfile', 'lok8s')
 lok8s()
 TILT
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
-      '.services."api".path // "./api"') echo "./api" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::drift
   assert_success
   refute_output --partial "prefer the 2-line form"
@@ -370,16 +311,6 @@ YAML
   cat > "${BATS_TEST_TMPDIR}/api/Tiltfile" <<'TILT'
 # redundant per-submodule Tiltfile
 TILT
-
-  yq() {
-    local query="$2"
-    case "${query}" in
-      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
-      '.services."api".path // "./api"') echo "./api" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
 
   run lint::drift
   assert_success
@@ -455,16 +386,6 @@ spec:
   replicas: 1
 YAML
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
-      '.services."api".path // "./api"') echo "./api" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::drift
   assert_success
   assert_output --partial "no 'lok8s.dev/name: api' label found in ./api/deploy"
@@ -488,16 +409,6 @@ spec:
   replicas: 1
 YAML
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
-      '.services."api".path // "./api"') echo "./api" ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::drift
   assert_success
   refute_output --partial "will silently drop"
@@ -520,18 +431,6 @@ YAML
   printf 'metadata:\n  labels:\n    lok8s.dev/name: kubehz-api\n' > "${BATS_TEST_TMPDIR}/core/deploy/api/d.yaml"
   printf 'metadata:\n  labels:\n    lok8s.dev/name: kubehz-operator\n' > "${BATS_TEST_TMPDIR}/core/deploy/operator/d.yaml"
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "kubehz-core" ;;
-      '.services."kubehz-core".path // "./kubehz-core"') echo "./core" ;;
-      '.components // [] | length') echo "2" ;;
-      '.components[].name') printf 'kubehz-api\nkubehz-operator\n' ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::drift
   assert_success
   refute_output --partial "silently drop"
@@ -552,18 +451,6 @@ components:
     build: { context: ., dockerfile: Dockerfile.operator }
 YAML
   printf 'metadata:\n  labels:\n    lok8s.dev/name: kubehz-api\n' > "${BATS_TEST_TMPDIR}/core/deploy/api/d.yaml"
-
-  yq() {
-    local query="$2"
-    case "${query}" in
-      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "kubehz-core" ;;
-      '.services."kubehz-core".path // "./kubehz-core"') echo "./core" ;;
-      '.components // [] | length') echo "2" ;;
-      '.components[].name') printf 'kubehz-api\nkubehz-operator\n' ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
 
   run lint::drift
   assert_success
@@ -713,18 +600,17 @@ YAML
   done
 }
 
-# A merge key (<<) in a service entry gives the entry no dockerfile to
-# check: lint reads the keys of the entry itself, in both trees (the bash
-# follows an alias, not a merge key). The Tiltfile reads through the merge
-# key. Go twin: TestServicesChecksNoDockerfileThroughAMergeKey
-# (internal/lint).
-@test "lint::services checks no dockerfile through a merge key" {
+# A merge key (<<) in a service entry gives the entry the keys of its map,
+# as the Tiltfile reads them: lint checks the dockerfile that the merge key
+# gives, and names no key <<. Go twin:
+# TestServicesChecksTheDockerfileOfAMergeKey (internal/lint).
+@test "lint::services checks the dockerfile that a merge key gives" {
   printf 'services:\n  a:\n    watch:\n      - &x {dockerfile: prod}\n  b:\n    <<: *x\n' \
     > "${BATS_TEST_TMPDIR}/services.yaml"
   run lint::services
   assert_failure
-  assert_output --partial "unknown key 'services.b.<<'"
-  refute_output --partial "services.b.dockerfile"
+  assert_output --partial "services.yaml: services.b.dockerfile must be 'service' or 'production', got 'prod'"
+  refute_output --partial "services.b.<<"
   assert_output --partial "[error]   1 services.yaml/lok8s.yaml validation error(s)"
 }
 
@@ -835,8 +721,9 @@ YAML
 
 # lint reads the keys of a block, an entry and the registry of an entry
 # that is an alias as the keys of the map that it names, as Go does. A
-# merge key (<<) stays one key, also in an entry that is an alias. Go
-# twin: TestServicesReadsTheKeysOfAnAlias (internal/lint).
+# merge key (<<) gives the keys of its map, also to an entry that is an
+# alias of the entry with the merge key. Go twin:
+# TestServicesReadsTheKeysOfAnAlias (internal/lint).
 @test "lint::services reads the keys of an alias" {
   bats_require_minimum_version 1.5.0
   printf 'services:\n  a: &e\n    watch:\n      - &r {endpoint: x, bad: 1}\n    nope: 1\n    registry: &sr {tag: v1, odd: 2}\n  b: *e\n  c:\n    registry: *sr\n  m: &m\n    <<: *e\n  n: *m\nregistry: *r\n' \
@@ -846,13 +733,184 @@ YAML
   assert_failure
   local k rest="${stderr}"
   for k in registry.bad services.a.nope services.a.registry.odd services.b.nope \
-    services.b.registry.odd services.c.registry.odd 'services.m.<<' 'services.n.<<'; do
+    services.b.registry.odd services.c.registry.odd services.m.nope services.m.registry.odd \
+    services.n.nope services.n.registry.odd; do
     [[ "${rest}" == *"[error]   services.yaml: unknown key '${k}' "* ]] \
       || { printf 'no unknown key %s in the order, stderr:\n%s\n' "${k}" "${stderr}"; return 1; }
     rest="${rest#*"[error]   services.yaml: unknown key '${k}' "}"
   done
-  [ "$(grep -c '^\[error\]' <<< "${stderr}")" -eq 9 ] || { echo "stderr: ${stderr}"; return 1; }
-  [[ "${stderr}" == *$'\n[error]   8 services.yaml/lok8s.yaml validation error(s)' ]] || { echo "stderr: ${stderr}"; return 1; }
+  [ "$(grep -c '^\[error\]' <<< "${stderr}")" -eq 11 ] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" == *$'\n[error]   10 services.yaml/lok8s.yaml validation error(s)' ]] || { echo "stderr: ${stderr}"; return 1; }
+}
+
+# lint reads services.yaml through its merge keys (<<) as the Tiltfile reads
+# it with yaml.v2: a key after << wins, a merged key wins over a key before
+# <<, and in a merge list the first map wins. A key that only a merge key
+# gives is checked under the entry that merges it, once for each such
+# entry. A merge key in the services block adds the services of its map,
+# also for lint::drift. Go twin: TestServicesReadsTheMergeKeysAsTilt
+# (internal/lint).
+@test "lint::services and lint::drift read the merge keys as Tilt does" {
+  bats_require_minimum_version 1.5.0
+  local d
+  d=$(printf '\342\200\224')  # the dash of the lint messages
+  printf '%s\n' 'registry:' \
+    '  endpoint: &a {dockerfile: prod, nope: 1, path: ./pa}' \
+    '  tag: &c {dockerfile: production, image: x:1, odd: 2, path: ./pc}' \
+    'services:' \
+    '  <<: {s1: {<<: *c}}' \
+    '  m:' \
+    '    <<: [*a, *c]' \
+    '    build: yes' \
+    '  n:' \
+    '    dockerfile: service' \
+    '    <<: *a' > "${BATS_TEST_TMPDIR}/services.yaml"
+  mkdir -p "${BATS_TEST_TMPDIR}/pa" "${BATS_TEST_TMPDIR}/pc"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/pa/Tiltfile"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/pc/Tiltfile"
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+
+  run --separate-stderr lint::services
+  assert_failure
+  [ "${stderr}" = "[error]   services.yaml: unknown key 'services.s1.odd' ${d} allowed: enabled, build, path, namespace, dockerfile, watch, registry, image, patches
+[error]   services.yaml: unknown key 'services.m.odd' ${d} allowed: enabled, build, path, namespace, dockerfile, watch, registry, image, patches
+[error]   services.yaml: unknown key 'services.m.nope' ${d} allowed: enabled, build, path, namespace, dockerfile, watch, registry, image, patches
+[error]   services.yaml: services.m.dockerfile must be 'service' or 'production', got 'prod'
+[error]   services.yaml: unknown key 'services.n.nope' ${d} allowed: enabled, build, path, namespace, dockerfile, watch, registry, image, patches
+[error]   services.yaml: services.n.dockerfile must be 'service' or 'production', got 'prod'
+[error]   6 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; return 1; }
+
+  run --separate-stderr lint::drift
+  assert_success
+  [ "${stderr}" = "[warn]   Tiltfile: contains docker_build()/k8s_yaml() while services.yaml declares 3 service(s) ${d} prefer the 2-line form: load('./.lok8s/tilt/Tiltfile','lok8s'); lok8s()
+[warn]   s1: ./pc/Tiltfile is redundant ${d} lok8s() reads ./pc/lok8s.yaml directly (remove the per-service Tiltfile)
+[warn]   m: ./pa/Tiltfile is redundant ${d} lok8s() reads ./pa/lok8s.yaml directly (remove the per-service Tiltfile)
+[warn]   n: ./pa/Tiltfile is redundant ${d} lok8s() reads ./pa/lok8s.yaml directly (remove the per-service Tiltfile)" ] || { echo "stderr: ${stderr}"; return 1; }
+}
+
+# A merge key at the top level and in a block gives keys as Tilt reads
+# them: lint checks the defaults that the top-level merge key gives, the
+# dockerfile that a merge key in defaults gives, and the key that a merge
+# key in registry gives. Go twin: TestServicesReadsTheMergeKeysOfTheBlocks
+# (internal/lint).
+@test "lint::services reads the merge keys of the top level and of the blocks" {
+  bats_require_minimum_version 1.5.0
+  printf '%s\n' '<<: {defaults: {build: "yes", <<: {dockerfile: prod}}}' 'registry:' '  <<: {odd: 1}' 'services: {}' > "${BATS_TEST_TMPDIR}/services.yaml"
+
+  run --separate-stderr lint::services
+  assert_failure
+  local k rest="${stderr}"
+  for k in "unknown key 'registry.odd' " "defaults.dockerfile must be 'service' or 'production', got 'prod'" \
+    "defaults.build must be a bool, got 'yes'" "3 services.yaml/lok8s.yaml validation error(s)"; do
+    [[ "${rest}" == *"[error]   ${k}"* || "${rest}" == *"[error]   services.yaml: ${k}"* ]] \
+      || { printf 'no line %s in the order, stderr:\n%s\n' "${k}" "${stderr}"; return 1; }
+    rest="${rest#*"${k}"}"
+  done
+  [ "$(grep -c '^\[error\]' <<< "${stderr}")" -eq 4 ] || { echo "stderr: ${stderr}"; return 1; }
+}
+
+# An alias path reads as the value that it names, as Tilt reads it: lint
+# checks the lok8s.yaml there, and drift reads its Tiltfile. lint names the
+# alias path itself an error, as yq -r prints it (*p: no text), in both
+# trees. Go twin: TestServicesReadsAnAliasPathAsTilt (internal/lint).
+@test "lint::services and lint::drift read an alias path as Tilt does" {
+  bats_require_minimum_version 1.5.0
+  printf 'registry:\n  endpoint: &p ./src\nservices:\n  a:\n    path: *p\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  mkdir -p "${BATS_TEST_TMPDIR}/src"
+  printf 'kind: App\nbuild:\n  context: .\n' > "${BATS_TEST_TMPDIR}/src/lok8s.yaml"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/src/Tiltfile"
+
+  run --separate-stderr lint::services
+  assert_failure
+  [[ "${stderr}" == *"[error]   services.yaml: services.a.path must be a non-empty string, got '*p'"* ]] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" == *"[error]   lok8s.yaml (a): unknown key 'kind' "* ]] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" == *"[error]   2 services.yaml/lok8s.yaml validation error(s)" ]] || { echo "stderr: ${stderr}"; return 1; }
+
+  run --separate-stderr lint::drift
+  assert_success
+  [[ "${stderr}" == *"[warn]   a: ./src/Tiltfile is redundant "* ]] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" != *'*p'* ]] || { echo "stderr: ${stderr}"; return 1; }
+}
+
+# The merge keys (<<) that Tilt refuses (a merge value that is not a map,
+# an alias of a map or a list of maps, and a merge cycle), a map whose
+# merge keys cost more than 10000 map reads, and an anchor that a merge
+# list defines: lint::services prints one error and checks nothing else in
+# services.yaml, and lint::drift warns about nothing. yq would recurse on
+# the cycle until the memory runs out, and the reverse of
+# lint::_merge_copy would move the anchor. The line names the first anchor
+# in file order. Go twin: TestServicesRefusesTheMergeKeys (internal/lint).
+@test "lint::services refuses the merge keys that Tilt refuses, and lint::drift skips them" {
+  bats_require_minimum_version 1.5.0
+  local chain="a0: &a0 {x: 1}" i row file want
+  for (( i = 1; i <= 13; i++ )); do
+    chain+=$'\n'"a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
+  done
+  local -a rows=(
+    $'services:\n  app: {<<: [1]}|a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key.'
+    $'k: &k\n  <<: *k\nservices:\n  app: {}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
+    "${chain}"$'\nservices:\n  app: {<<: *a13}|the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps.'
+    $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}|a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
+    $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}|a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
+    $'services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}|a merge list (<<: [...]) in services.yaml defines the anchor &i, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
+  )
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+  for row in "${rows[@]}"; do
+    file="${row%%|*}"
+    want="${row#*|}"
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/services.yaml"
+    run --separate-stderr lint::services
+    [ "${status}" -eq 1 ] || { echo "${want}: status ${status}"; return 1; }
+    [ "${stderr}" = "[error]   ${want}
+[error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; return 1; }
+    run --separate-stderr lint::drift
+    [ "${status}" -eq 0 ] && [ -z "${output}${stderr}" ] || { echo "drift of ${want}: ${output}${stderr}"; return 1; }
+  done
+}
+
+# The reads go to a copy of services.yaml with each merge list in reverse
+# order (lint::_merge_copy), a new file under TMPDIR. A RETURN trap removes
+# it at the return of lint::services and of lint::drift, also when lint
+# fails, and removes itself. bats runs with set -T, so the trap also runs at
+# the return of each function that lint calls. A copy that cannot be
+# written is one error. The Go twin writes no copy.
+@test "lint::services and lint::drift leave no copy of services.yaml" {
+  bats_require_minimum_version 1.5.0
+  local rc=0
+  printf 'registry:\n  endpoint: &a {nope: 1}\nservices:\n  m:\n    <<: [*a]\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  mkdir "${BATS_TEST_TMPDIR}/tmp"
+  TMPDIR="${BATS_TEST_TMPDIR}/tmp" lint::services 2> "${BATS_TEST_TMPDIR}/err" || rc=$?
+  [ "${rc}" -eq 1 ] || { echo "rc ${rc}"; return 1; }
+  grep -qF "unknown key 'services.m.nope'" "${BATS_TEST_TMPDIR}/err" || { cat "${BATS_TEST_TMPDIR}/err"; return 1; }
+  TMPDIR="${BATS_TEST_TMPDIR}/tmp" lint::drift
+  [ -z "$(ls -A "${BATS_TEST_TMPDIR}/tmp")" ] || { ls -A "${BATS_TEST_TMPDIR}/tmp"; return 1; }
+  [ -z "$(trap -p RETURN)" ] || { trap -p RETURN; return 1; }
+
+  TMPDIR="${BATS_TEST_TMPDIR}/none" run --separate-stderr lint::services
+  [ "${status}" -eq 1 ] || { echo "status ${status}"; return 1; }
+  [ "${stderr}" = "[error]   cannot write a copy of services.yaml under ${BATS_TEST_TMPDIR}/none, so lo lint does not check services.yaml. Make sure that TMPDIR is a directory that lo can write to.
+[error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; return 1; }
+}
+
+# lo runs with set -e, and main::lint calls lint::drift outside a test. A
+# lok8s.yaml that yq cannot parse counts as no components, as in the Go
+# twin: lint::drift checks the label of the service name, goes on, and the
+# RETURN trap removes the copy of services.yaml. Before, the failed read
+# ended the shell and left the copy in TMPDIR.
+@test "lint::drift reads a lok8s.yaml that yq cannot parse as no components, and leaves no copy" {
+  local rc
+  mkdir -p "${BATS_TEST_TMPDIR}/tmp" "${BATS_TEST_TMPDIR}/app/deploy"
+  printf 'x-a: &a {path: ./app}\nservices:\n  app:\n    <<: [*a]\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'components: [\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+  printf 'kind: ConfigMap\n' > "${BATS_TEST_TMPDIR}/app/deploy/cm.yaml"
+  set +e
+  ( set -e; TMPDIR="${BATS_TEST_TMPDIR}/tmp" lint::drift; trap -p RETURN ) > "${BATS_TEST_TMPDIR}/out" 2>&1
+  rc=$?
+  set -e
+  [ "${rc}" -eq 0 ] || { echo "rc ${rc}"; cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+  grep -qF "app: no 'lok8s.dev/name: app' label found in ./app/deploy" "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+  ! grep -qF "trap -- " "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+  [ -z "$(ls -A "${BATS_TEST_TMPDIR}/tmp")" ] || { ls -A "${BATS_TEST_TMPDIR}/tmp"; return 1; }
 }
 
 # An entry that is not a map is one error, and lint checks no lok8s.yaml at

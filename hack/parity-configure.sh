@@ -840,6 +840,105 @@ for side in bash go; do
   kver_pin "${side}: fdrifta counts the service of the alias block" "${WORK}/${side}.err" "services.yaml declares 1 service(s)"
   kver_pin "${side}: fdrifta reads the entry of the alias block" "${WORK}/${side}.err" "web: ./web/Tiltfile is redundant"
 done
+# The merge keys (<<) of services.yaml as Tilt reads them with yaml.v2, in
+# a project of its own: in a merge list the first map wins (services.m), a
+# merged key wins over a key before << (services.n), a key that only a
+# merge key gives is checked under each entry that merges it, and a merge
+# key in the services block adds the services of its map (s1). The drift
+# warnings read the same services and paths. No key is named <<.
+FMERGE="${WORK}/fmerge"
+parity::new_project "${FMERGE}"
+mkdir -p "${FMERGE}/clusters/fm.dev/secrets" "${FMERGE}/pa" "${FMERGE}/pc"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fm\nspec:\n  bootstrap: []\n' \
+  > "${FMERGE}/clusters/fm.dev/cluster.lok8s.yaml"
+printf '%s\n' 'registry:' \
+  '  endpoint: &a {dockerfile: prod, nope: 1, path: ./pa}' \
+  '  tag: &c {dockerfile: production, image: x:1, odd: 2, path: ./pc}' \
+  'services:' \
+  '  <<: {s1: {<<: *c}}' \
+  '  m:' \
+  '    <<: [*a, *c]' \
+  '    build: yes' \
+  '  n:' \
+  '    dockerfile: service' \
+  '    <<: *a' > "${FMERGE}/services.yaml"
+printf '# redundant\n' > "${FMERGE}/pa/Tiltfile"
+printf '# redundant\n' > "${FMERGE}/pc/Tiltfile"
+printf "docker_build('x', '.')\n" > "${FMERGE}/Tiltfile"
+PARITY_DIR_GO="${FMERGE}" PARITY_DIR_BASH="${FMERGE}" check - lint --domain fm.dev
+for side in bash go; do
+  kver_pin "${side}: fmerge reads the first map of a merge list" "${WORK}/${side}.err" "services.yaml: services.m.dockerfile must be 'service' or 'production', got 'prod'"
+  kver_pin "${side}: fmerge reads a merged key over the key before <<" "${WORK}/${side}.err" "services.yaml: services.n.dockerfile must be 'service' or 'production', got 'prod'"
+  kver_pin "${side}: fmerge checks a merged key under the services block merge" "${WORK}/${side}.err" "unknown key 'services.s1.odd'"
+  kver_pin "${side}: fmerge checks a merged key under each entry" "${WORK}/${side}.err" "unknown key 'services.m.odd'"
+  kver_pin "${side}: fmerge names no key <<" "${WORK}/${side}.err" "<<" absent
+  kver_pin "${side}: fmerge counts six errors" "${WORK}/${side}.err" "6 services.yaml/lok8s.yaml validation error(s)"
+  kver_pin "${side}: fmerge counts the services of the merge key" "${WORK}/${side}.err" "while services.yaml declares 3 service(s)"
+  kver_pin "${side}: fmerge reads the path of the services block merge" "${WORK}/${side}.err" "s1: ./pc/Tiltfile is redundant"
+  kver_pin "${side}: fmerge reads the path of the first map of a merge list" "${WORK}/${side}.err" "m: ./pa/Tiltfile is redundant"
+done
+# A merge key at the top level and in a block, in a project of its own:
+# lint checks the defaults that the top-level merge key gives, the
+# dockerfile that a merge key in defaults gives, and the key that a merge
+# key in registry gives.
+FMTOP="${WORK}/fmtop"
+parity::new_project "${FMTOP}"
+mkdir -p "${FMTOP}/clusters/ft2.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: ft2\nspec:\n  bootstrap: []\n' \
+  > "${FMTOP}/clusters/ft2.dev/cluster.lok8s.yaml"
+printf '%s\n' '<<: {defaults: {build: "yes", <<: {dockerfile: prod}}}' 'registry:' '  <<: {odd: 1}' 'services: {}' > "${FMTOP}/services.yaml"
+PARITY_DIR_GO="${FMTOP}" PARITY_DIR_BASH="${FMTOP}" check - lint --domain ft2.dev
+for side in bash go; do
+  kver_pin "${side}: fmtop checks the key of a merge key in registry" "${WORK}/${side}.err" "unknown key 'registry.odd'"
+  kver_pin "${side}: fmtop checks the dockerfile of a merge key in defaults" "${WORK}/${side}.err" "services.yaml: defaults.dockerfile must be 'service' or 'production', got 'prod'"
+  kver_pin "${side}: fmtop counts three errors" "${WORK}/${side}.err" "3 services.yaml/lok8s.yaml validation error(s)"
+done
+# An alias path of a service reads as the value that it names, as Tilt
+# reads it, in a project of its own: lint checks the lok8s.yaml there, and
+# drift reads its Tiltfile. lint names the alias path itself an error.
+FAPATH="${WORK}/fapath"
+parity::new_project "${FAPATH}"
+mkdir -p "${FAPATH}/clusters/fa.dev/secrets" "${FAPATH}/src"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fa\nspec:\n  bootstrap: []\n' \
+  > "${FAPATH}/clusters/fa.dev/cluster.lok8s.yaml"
+printf 'registry:\n  endpoint: &p ./src\nservices:\n  a:\n    path: *p\n' > "${FAPATH}/services.yaml"
+printf 'kind: App\nbuild:\n  context: .\n' > "${FAPATH}/src/lok8s.yaml"
+printf '# redundant\n' > "${FAPATH}/src/Tiltfile"
+PARITY_DIR_GO="${FAPATH}" PARITY_DIR_BASH="${FAPATH}" check - lint --domain fa.dev
+for side in bash go; do
+  kver_pin "${side}: fapath checks the lok8s.yaml of the alias path" "${WORK}/${side}.err" "lok8s.yaml (a): unknown key 'kind'"
+  kver_pin "${side}: fapath reads the Tiltfile of the alias path" "${WORK}/${side}.err" "a: ./src/Tiltfile is redundant"
+  kver_pin "${side}: fapath counts two errors" "${WORK}/${side}.err" "2 services.yaml/lok8s.yaml validation error(s)"
+done
+# The merge keys (<<) of services.yaml that Tilt refuses (a merge value
+# that is not a map, an alias of a map or a list of maps, and a merge
+# cycle), a map whose merge keys cost more than 10000 map reads, and an
+# anchor that a merge list defines (the bash copy of lint reverses the
+# list), each in a project of its own: one error, no other check of
+# services.yaml, and no drift warning.
+fmg_case() {  # <name> <services.yaml> <the problem line>
+  local dir="${WORK}/fmg-${1}" side
+  parity::new_project "${dir}"
+  mkdir -p "${dir}/clusters/${1}.dev/secrets"
+  printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: %s\nspec:\n  bootstrap: []\n' "${1}" \
+    > "${dir}/clusters/${1}.dev/cluster.lok8s.yaml"
+  printf '%s\n' "${2}" > "${dir}/services.yaml"
+  printf "docker_build('x', '.')\n" > "${dir}/Tiltfile"
+  PARITY_DIR_GO="${dir}" PARITY_DIR_BASH="${dir}" check - lint --domain "${1}.dev"
+  for side in bash go; do
+    kver_pin "${side}: ${1} refuses the merge keys" "${WORK}/${side}.err" "[error]   ${3}"
+    kver_pin "${side}: ${1} counts one error" "${WORK}/${side}.err" "[error]   1 services.yaml/lok8s.yaml validation error(s)"
+    kver_pin "${side}: ${1} gives no drift warning" "${WORK}/${side}.err" "Tiltfile: contains" absent
+  done
+}
+fmg_chain="a0: &a0 {x: 1}"
+for (( fmg_i = 1; fmg_i <= 13; fmg_i++ )); do
+  fmg_chain+=$'\n'"a${fmg_i}: &a${fmg_i} {<<: [*a$(( fmg_i - 1 )), *a$(( fmg_i - 1 ))]}"
+done
+fmg_case fmv $'services:\n  app: {<<: [1]}' "a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key."
+fmg_case fmc $'k: &k\n  <<: *k\nservices:\n  app: {}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
+fmg_case fmr "${fmg_chain}"$'\nservices:\n  app: {<<: *a13}' "the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps."
+fmg_case fma $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}' "a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list."
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

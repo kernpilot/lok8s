@@ -183,11 +183,12 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 
 	// The merge keys (<<), as Tilt reads them with yaml.v2. Before any
 	// read, stop on a file that yaml.v2 refuses (a merge cycle, a merge
-	// value that is not a map, an alias of a map or a list of maps), or
-	// whose merge keys cost the bash twin more than lodriver.MaxMergeReads
-	// map reads (yqsem.CheckYAML11Merges; bash: env::_merge_guard). The
-	// reads below follow the merge keys in the order of yaml.v2
-	// (yqsem.LookupYAML11; bash: env::_merge_order).
+	// value that is not a map, an alias of a map or a list of maps), whose
+	// merge keys cost the bash twin more than lodriver.MaxMergeReads map
+	// reads, or in which a merge list defines an anchor
+	// (yqsem.CheckYAML11Merges; bash: spec::merge_guard and
+	// spec::merge_anchor). The reads below follow the merge keys in the
+	// order of yaml.v2 (yqsem.LookupYAML11; bash: spec::merge_order).
 	if err := yqsem.CheckYAML11Merges(&doc, lodriver.MaxMergeReads); err != nil {
 		ui.ErrorTo(c.ErrOut, "%s", mergeProblem(err))
 		return ErrHandled
@@ -351,7 +352,8 @@ func serviceDisabled(svcNode *yaml.Node) bool {
 }
 
 // mergeProblem is the [error] text of a merged services config that
-// yqsem.CheckYAML11Merges refuses. Bash twin: env::_merge_guard.
+// yqsem.CheckYAML11Merges refuses. Bash twin: the texts that
+// env::kustomization passes to spec::merge_guard and spec::merge_anchor.
 func mergeProblem(err error) string {
 	const what = "cannot read the merged services config: "
 	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
@@ -382,12 +384,16 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 	}
 
 	var out strings.Builder
-	for i := 0; i+1 < len(services.Content); i += 2 {
-		svc := services.Content[i].Value
+	// The services as Tilt reads the block: a merge key in it adds the
+	// services of its maps (yqsem.MapKeysYAML11; bash: spec::merge_keys).
+	// Kustomization checked the merge keys before (CheckYAML11Merges), so
+	// the reads find no cycle.
+	names, _, _ := yqsem.MapKeysYAML11(services)
+	for _, svc := range names {
 		if svc == "" {
 			continue
 		}
-		svcNode := yqsem.Deref(services.Content[i+1])
+		svcNode, _, _ := yqsem.MapGetYAML11(services, svc)
 
 		// Skip a service that the Tiltfile skips (serviceDisabled).
 		if serviceDisabled(svcNode) {

@@ -464,6 +464,127 @@ spec::_kver_reads() {
   _kver_n="${total}"
 }
 
+# The merge keys (<<) of a YAML text that Tilt reads with yaml.v2: the
+# merged services config of lo env (env::kustomization). Tilt writes the
+# keys and the merge keys of a map in file order, each one over the ones
+# before it: a key after << wins, a key before << loses, and in a merge
+# list the first map wins. A yq path read without
+# --yaml-fix-merge-anchor-to-spec has that order, but in a merge list the
+# last map wins (spec::merge_order). Go twins: yqsem.MapGetYAML11,
+# yqsem.CheckYAML11Merges.
+# _SPEC_MERGE_LISTS: the merge lists (`<<: [*a, *b]`).
+# _SPEC_MERGE_REFUSED: the number of merge keys whose value yaml.v2 refuses:
+# a value that is not a map, an alias of a map, or a list of maps and
+# aliases of maps. yq skips such a value without an error.
+# _SPEC_MERGE_ANCHORS: the anchors that the merge lists define, on a list
+# or on a node in it (keys too), in file order. `...` follows no alias.
+# _SPEC_MERGE_WARNING: the line that yq prints on stderr for each read
+# through a merge key without --yaml-fix-merge-anchor-to-spec (both texts
+# of yq).
+_SPEC_MERGE_LISTS='(.. | select(kind == "seq" and (key | tag) == "!!merge"))'
+_SPEC_MERGE_ANCHORS="[${_SPEC_MERGE_LISTS} | ... | select(anchor != \"\") | anchor]"
+_SPEC_MERGE_REFUSED=". as \$root | [... | select(kind == \"map\") | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | select((kind == \"seq\" and ([.[] | ${_SPEC_KVER_NODE} | select(kind != \"map\")] | length) > 0) or (kind != \"seq\" and (${_SPEC_KVER_NODE} | kind) != \"map\"))] | length"
+_SPEC_MERGE_WARNING="time=[^ ]+ level=WARN msg=\"--yaml-fix-merge-anchor-to-spec is false; causing merge anchors to override the existing values which isn't to the yaml spec\\. This flag will default to true in late 2025\\.( See https://mikefarah\\.gitbook\\.io/yq/operators/traverse-read for more details\\.)?\""
+
+# spec::merge_quiet <command> [<arg>...]: runs the command with the line of
+# _SPEC_MERGE_WARNING taken out of its stderr. Every other line of stderr
+# stays, in its order: a yq error, an [error] line, a warning of lo. The
+# reads of a text that Tilt reads go through merge keys on purpose, in the
+# order of Tilt, and the binary prints no such line. Returns the status of
+# the command.
+spec::merge_quiet() {
+  { "${@}" 2>&1 1>&3 3>&- | { grep -v -x -E -e "${_SPEC_MERGE_WARNING}" || :; } >&2; return "${PIPESTATUS[0]}"; } 3>&1
+}
+
+# spec::merge_guard <text> <refused> <cycle> <reads>: refuses the YAML text
+# before any read through its merge keys, prints one [error] line and
+# returns 1, in this order: a merge value that yaml.v2 refuses
+# (_SPEC_MERGE_REFUSED) prints <refused>, a merge cycle prints <cycle>, and
+# a map whose merge keys cost more than _SPEC_KVER_MAX_READS map reads
+# (spec::_kver_reads on the graph of _SPEC_KVER_EDGES) prints <reads>. Tilt
+# stops on the first two. yq reads a merged map again for each merge key
+# that names it, so a doubling chain costs it minutes, and a cycle makes
+# it recurse until the memory runs out. The maps come in the order of
+# `...`. Go twin: yqsem.CheckYAML11Merges.
+spec::merge_guard() {
+  local text="${1}" refused="${2}" cycle="${3}" reads="${4}" out from to
+  local -a froms=()
+  local -A _kver_edges=() _kver_state=() _kver_count=() seen=()
+  local _kver_n=0
+  out=$(yq -r "${_SPEC_MERGE_REFUSED}" <<< "${text}") || return 1
+  if [[ "${out}" != "0" ]]; then
+    error "${refused}"
+    return 1
+  fi
+  out=$(yq -r "${_SPEC_KVER_EDGES}" <<< "${text}") || return 1
+  while read -r from to; do
+    [[ -n "${from}" ]] || continue
+    _kver_edges[${from}]+="${to} "
+    [[ -n "${seen[${from}]-}" ]] || froms+=("${from}")
+    seen[${from}]=1
+  done <<< "${out}"
+  for from in "${froms[@]}"; do
+    if ! spec::_kver_reads "${from}"; then
+      error "${cycle}"
+      return 1
+    fi
+    if (( _kver_n > _SPEC_KVER_MAX_READS )); then
+      error "${reads}"
+      return 1
+    fi
+  done
+}
+
+# spec::merge_anchor <text> <before> <after>: refuses the YAML text when a
+# merge list defines an anchor (_SPEC_MERGE_ANCHORS), prints one [error]
+# line <before><anchor><after> with the first such anchor in file order,
+# and returns 1. Call it after spec::merge_guard, before spec::merge_order.
+# spec::merge_order reverses each merge list in the text, so it would move
+# such an anchor: after an alias of it, yq cannot parse the text, and of
+# two anchors of one name, an alias after the list names the other one.
+# Tilt reads such a file, so this stop is lo's own, as the read limit of
+# spec::merge_guard is. Go twin: the last check of yqsem.CheckYAML11Merges.
+spec::merge_anchor() {
+  local text="${1}" before="${2}" after="${3}" out
+  out=$(yq -r "${_SPEC_MERGE_ANCHORS} | length" <<< "${text}") || return 1
+  if [[ "${out}" != "0" ]]; then
+    out=$(yq -r "${_SPEC_MERGE_ANCHORS} | .[0]" <<< "${text}") || return 1
+    error "${before}${out}${after}"
+    return 1
+  fi
+}
+
+# spec::merge_order <text>: prints the YAML text with each merge list in
+# reverse order, so that a yq path read gives the value of yaml.v2. Only
+# for a copy that lo reads: never for a text that lo prints or writes for
+# Tilt, because Tilt merges that text itself. explode(.) does not give the
+# order of yaml.v2: it drops an inline merge map and merges a quoted "<<".
+# A text with no merge list prints unchanged. Go twin: yqsem.MapGetYAML11.
+spec::merge_order() {
+  local text="${1}" lists
+  lists=$(yq -r "[${_SPEC_MERGE_LISTS}] | length" <<< "${text}") || return 1
+  if [[ "${lists}" == "0" ]]; then
+    printf '%s\n' "${text}"
+    return 0
+  fi
+  yq "${_SPEC_MERGE_LISTS} |= reverse" <<< "${text}"
+}
+
+# spec::merge_keys <text> <path>: prints the keys of the map at the yq
+# <path> of the text, one on each line, as yaml.v2 decodes the map: its own
+# keys and the keys of the maps that its merge keys name, with their own
+# merge keys, each key once. A merge key is no key, and a quoted "<<" is a
+# key. yq lists them (`[.[] | key]`) through the merge keys: a key at its
+# first place, the keys of a merge key at the place of <<, and a merge list
+# in the order of the text. Run it on the copy of spec::merge_order (a
+# merge list from its last map to its first), after spec::merge_guard: yq
+# recurses on a merge cycle until the memory runs out. A map that is an
+# alias reads as the map that it names. A value that is not a map prints
+# nothing. Go twin: yqsem.MapKeysYAML11.
+spec::merge_keys() {
+  yq -r ". as \$root | ${2} | select((${_SPEC_KVER_NODE} | kind) == \"map\") | [.[] | key] | .[]" <<< "${1}"
+}
+
 # spec::_kver_read <cluster_yaml> — the shared read. Prints nothing for an
 # unset version, or two lines: the value as a problem shows it, and the
 # value. On a problem prints it (no prefix, no indent) and returns 1.

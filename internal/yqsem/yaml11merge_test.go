@@ -224,8 +224,10 @@ func TestCheckYAML11MergesStopsFast(t *testing.T) {
 
 // mergeAnchorCases: the first anchor that a merge list defines, in file
 // order, "" for none. An alias is not followed, and a quoted "<<" is no
-// merge key. The two first cases break the reverse of env::_merge_order:
-// the text does not parse after it, and api reads the other &a.
+// merge key. A merge list in a key is not searched, as yq `..` does not
+// visit keys, but a key in a merge list is (`...`). The two first cases
+// break the reverse of spec::merge_order: the text does not parse after
+// it, and api reads the other &a.
 var mergeAnchorCases = []struct{ name, src, anchor string }{
 	{"an anchor before its alias", "services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}\n", "a"},
 	{"two anchors of one name", "services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}\n", "a"},
@@ -240,10 +242,13 @@ var mergeAnchorCases = []struct{ name, src, anchor string }{
 	{"an anchor on a merge map", "web: {<<: &a {image: one}}\napi: {<<: *a}\n", ""},
 	{"a quoted key", "web: {\"<<\": [&q {a: 1}]}\n", ""},
 	{"an anchor in the map of an alias", "x: &a {y: &b 1}\nweb: {<<: [*a]}\n", ""},
+	{"a merge list in a key", "? {<<: [&c {a: 1}]} : v\n", ""},
+	{"a merge list in a key, then one in a value", "? {<<: [&c {a: 1}]} : v\nweb: {<<: [&d {b: 2}]}\n", "d"},
+	{"a merge list in a key in a merge list", "web: {<<: [{? {<<: [&c {x: 1}]} : v}]}\n", "c"},
 }
 
 // CheckYAML11Merges refuses an anchor that a merge list defines, and names
-// the first one. Bash twin: env::_merge_guard (_ENV_MERGE_ANCHORS).
+// the first one. Bash twin: spec::merge_anchor (_SPEC_MERGE_ANCHORS).
 func TestCheckYAML11MergesNamesTheAnchor(t *testing.T) {
 	for _, tc := range mergeAnchorCases {
 		err := CheckYAML11Merges(parseYAML(t, tc.src), 10000)
@@ -257,26 +262,26 @@ func TestCheckYAML11MergesNamesTheAnchor(t *testing.T) {
 	}
 }
 
-// mergeAnchorsQuery is the yq query of _ENV_MERGE_ANCHORS in libs/env, as
-// bash expands it: \" is a quote, and ${_ENV_MERGE_LISTS} is that query.
+// mergeAnchorsQuery is the yq query of _SPEC_MERGE_ANCHORS in utils/spec.sh,
+// as bash expands it: \" is a quote, and ${_SPEC_MERGE_LISTS} is that query.
 func mergeAnchorsQuery(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "libs", "env"))
+	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "utils", "spec.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		if q, ok := strings.CutPrefix(line, `_ENV_MERGE_ANCHORS="`); ok {
+		if q, ok := strings.CutPrefix(line, `_SPEC_MERGE_ANCHORS="`); ok {
 			q = strings.ReplaceAll(strings.TrimSuffix(q, `"`), `\"`, `"`)
-			return strings.ReplaceAll(q, "${_ENV_MERGE_LISTS}", mergeListsQuery(t))
+			return strings.ReplaceAll(q, "${_SPEC_MERGE_LISTS}", mergeListsQuery(t))
 		}
 	}
-	t.Fatal("no _ENV_MERGE_ANCHORS in libs/env")
+	t.Fatal("no _SPEC_MERGE_ANCHORS in utils/spec.sh")
 	return ""
 }
 
 // TestCheckYAML11MergesAnchorMatchesYq runs the pinned yq: in each case,
-// the first anchor of _ENV_MERGE_ANCHORS (the bash twin) is the anchor of
+// the first anchor of _SPEC_MERGE_ANCHORS (the bash twin) is the anchor of
 // the MergeAnchorError, and no anchor is no error. It needs .bin/yq; it
 // skips without it, and fails without it under CI=true.
 func TestCheckYAML11MergesAnchorMatchesYq(t *testing.T) {
@@ -314,25 +319,25 @@ func TestCheckYAML11MergesAnchorMatchesYq(t *testing.T) {
 	}
 }
 
-// mergeListsQuery is the yq query of _ENV_MERGE_LISTS in libs/env: the
-// merge lists that env::_merge_order reverses before the path reads.
+// mergeListsQuery is the yq query of _SPEC_MERGE_LISTS in utils/spec.sh:
+// the merge lists that spec::merge_order reverses before the path reads.
 func mergeListsQuery(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "libs", "env"))
+	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "utils", "spec.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for line := range strings.SplitSeq(string(raw), "\n") {
-		if q, ok := strings.CutPrefix(line, "_ENV_MERGE_LISTS='"); ok {
+		if q, ok := strings.CutPrefix(line, "_SPEC_MERGE_LISTS='"); ok {
 			return strings.TrimSuffix(q, "'")
 		}
 	}
-	t.Fatal("no _ENV_MERGE_LISTS in libs/env")
+	t.Fatal("no _SPEC_MERGE_LISTS in utils/spec.sh")
 	return ""
 }
 
 // TestMapGetYAML11MatchesYq runs the pinned yq. The bash twin reads each
-// case with a yq path read after env::_merge_order, which reverses each
+// case with a yq path read after spec::merge_order, which reverses each
 // merge list: that read gives the value of MapGetYAML11 in every case. For
 // the cases after, before, list and nested, `explode(.)` of the whole
 // document gives the same values too. It needs .bin/yq; it skips without
@@ -390,6 +395,133 @@ func TestMapGetYAML11MatchesYq(t *testing.T) {
 			if found != efound || (found && fmt.Sprint(ev) != v.Value) {
 				t.Errorf("%s.%s: explode gives %v (%v), MapGetYAML11 %q (%v)", name, key, ev, efound, yaml11Value(v, found), found)
 			}
+		}
+	}
+}
+
+// keysYAML11Doc holds the cases of MapKeysYAML11 under k. The bash twin
+// reads the same file (tests/unit/spec_merge_keys_test.bats).
+const keysYAML11Doc = `x-a: &a {p: 1, q: 2}
+x-b: &b {r: 3, p: 4}
+x-c: &c {<<: [*a, *b], s: 5}
+x-svc: &svc {web: {image: w}, api: {}}
+k:
+  after: {<<: *a, z: 1, p: 9}
+  before: {z: 1, p: 9, <<: *a}
+  nested: {<<: [*c, *b], t: 6}
+  twice: {p: 1, p: 2, q: 3}
+  alias: *svc
+  block: {<<: *svc, db: {}}
+  inline: {<<: {t: 6}}
+  inlist: {<<: [{u: 7}, *a]}
+  quoted: {"<<": 1, z: 2}
+  mixed: {z: 0, <<: [*a, *c], 1: i}
+  empty: {}
+  list: [a, b]
+`
+
+// keysYAML11Cases: the keys of each case, "-" for a value that is not a
+// mapping. A merge list gives its mappings from the last to the first
+// (nested: b before c, and in c b before a), and each key comes once.
+var keysYAML11Cases = []struct{ name, want string }{
+	{"after", "p q z"},
+	{"before", "z p q"},
+	{"nested", "r p q s t"},
+	{"twice", "p q"},
+	{"alias", "web api"},
+	{"block", "web api db"},
+	{"inline", "t"},
+	{"inlist", "p q u"},
+	{"quoted", "<< z"},
+	{"mixed", "z r p q s 1"},
+	{"empty", ""},
+	{"list", "-"},
+}
+
+func TestMapKeysYAML11(t *testing.T) {
+	k := LookupYAML11(parseYAML(t, keysYAML11Doc), "k")
+	for _, tc := range keysYAML11Cases {
+		keys, ok, err := MapKeysYAML11(LookupYAML11(k, tc.name))
+		got := strings.Join(keys, " ")
+		if !ok {
+			got = "-"
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: keys %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	if _, _, err := MapKeysYAML11(LookupYAML11(parseYAML(t, "k: &k\n  a: 1\n  <<: *k\n"), "k")); !errors.Is(err, ErrMergeCycle) {
+		t.Errorf("a cycle: err = %v, want ErrMergeCycle", err)
+	}
+}
+
+// MapKeysYAML11 reads each mapping once, so the keys of a doubling chain of
+// 30 mappings (2^31 paths) come fast. The read runs in its own goroutine,
+// so that a read of all the paths fails the test at the deadline and does
+// not hold it until the timeout of go test.
+func TestMapKeysYAML11ReusesReads(t *testing.T) {
+	kubernetes := LookupYAML11(parseYAML(t, doublingChain(30)), "spec", "kubernetes")
+	got := make(chan string, 1)
+	go func() {
+		keys, ok, err := MapKeysYAML11(kubernetes)
+		got <- fmt.Sprintf("%q %v %v", keys, ok, err)
+	}()
+	select {
+	case r := <-got:
+		if want := `["version"] true <nil>`; r != want {
+			t.Errorf("keys, ok, err = %s; want %s", r, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the keys took more than 2s: the shared mappings are read again")
+	}
+}
+
+// MapValueYAML11 keeps an alias as the file writes it, as a yq path read
+// gives it, and MapGetYAML11 resolves it. Both read through a merge key.
+func TestMapValueYAML11KeepsAnAlias(t *testing.T) {
+	m := LookupYAML11(parseYAML(t, "v: &v 1\nm: {<<: {k: *v}}\n"), "m")
+	raw, found, err := MapValueYAML11(m, "k")
+	if err != nil || !found || raw == nil || raw.Kind != yaml.AliasNode {
+		t.Fatalf("MapValueYAML11 = %v, %v, %v; want the alias", raw, found, err)
+	}
+	v, _, _ := MapGetYAML11(m, "k")
+	if v == nil || v.Kind != yaml.ScalarNode || v.Value != "1" {
+		t.Errorf("MapGetYAML11 = %v; want the scalar 1", v)
+	}
+}
+
+// TestMapKeysYAML11MatchesYq runs the pinned yq: the bash twin lists the
+// keys with `[.[] | key]` on the copy of spec::merge_order, and gives the
+// keys of MapKeysYAML11 in the same order.
+func TestMapKeysYAML11MatchesYq(t *testing.T) {
+	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
+	if _, err := os.Stat(yq); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("the pinned yq is missing under CI: %v", err)
+		}
+		t.Skip("no .bin/yq (b install)")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "doc.yaml")
+	writeFile(t, src, keysYAML11Doc)
+	reversed, err := exec.CommandContext(t.Context(), yq, mergeListsQuery(t)+" |= reverse", src).Output()
+	if err != nil {
+		t.Fatalf("yq (the merge order): %v", err)
+	}
+	rev := filepath.Join(dir, "reversed.yaml")
+	writeFile(t, rev, string(reversed))
+	k := LookupYAML11(parseYAML(t, keysYAML11Doc), "k")
+	for _, tc := range keysYAML11Cases {
+		if tc.want == "-" {
+			continue
+		}
+		out, err := exec.CommandContext(t.Context(), yq, "-r", ".k."+tc.name+" | [.[] | key] | .[]", rev).Output()
+		if err != nil {
+			t.Fatalf("%s: yq: %v", tc.name, err)
+		}
+		keys, _, _ := MapKeysYAML11(LookupYAML11(k, tc.name))
+		if got, want := strings.Fields(string(out)), keys; strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: yq lists %q, MapKeysYAML11 %q", tc.name, got, want)
 		}
 	}
 }

@@ -531,7 +531,7 @@ YAML
 # loses, the first map of a merge list wins, a merge in a merged map counts,
 # an inline merge map counts, and a quoted "<<" is a plain key. lo env reads
 # the merge keys of registry, defaults and each entry in that order
-# (env::_merge_order), and prints no warning of yq about them. These tests
+# (spec::merge_order), and prints no warning of yq about them. These tests
 # run the real yq. Go twins: internal/env/merge_test.go.
 _merge_fixture() {
   cat <<'YAML'
@@ -630,7 +630,7 @@ YAML
   done
 }
 
-# An anchor that a merge list defines: env::_merge_order would move it, so
+# An anchor that a merge list defines: spec::merge_order would move it, so
 # lo stops, with the anchor in the line, although Tilt reads the file. In
 # the first text, yq could not parse the reversed copy, and the bash wrote
 # an overlay without image swaps. In the second, api would read the other
@@ -667,6 +667,30 @@ YAML
   [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
 }
 
+# A merge key in the services block adds the services of its map, as Tilt
+# reads the block (spec::merge_keys): web comes from the merge key, before
+# api, and no service is named <<. Go twin:
+# TestKustomizationReadsTheServicesOfAMergeKey.
+@test "env::kustomization reads the services of a merge key in the services block" {
+  _images_setup "$(cat <<'YAML'
+x-s: &s {web: {image: w.example/web:1}}
+services:
+  <<: *s
+  api: {image: a.example/api:2}
+YAML
+)"
+
+  run env::kustomization --no-build
+  assert_success
+  refute_output --partial "yaml-fix-merge-anchor-to-spec"
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  assert_output --partial "$(printf '%s\n' '  - name: lok8s.local/web' '    newName: w.example/web' '    newTag: "1"' \
+    '  - name: lok8s.local/api' '    newName: a.example/api' '    newTag: "2"')"
+  refute_output --partial "lok8s.local/<<"
+}
+
 # The reverse of the merge lists is only for the reads of env::kustomization:
 # `lo env services` prints the merged text with each list in its order, as
 # Tilt merges it. Go twin: TestServicesKeepsTheOrderOfAMergeList.
@@ -683,6 +707,32 @@ YAML
   assert_success
   assert_output "$(printf '%s\n' 'x-p1: &p1' '  image: one.example/app:1' 'x-p2: &p2' \
     '  image: two.example/app:2' 'services:' '  list:' '    <<: [*p1, *p2]')"
+}
+
+# A service that a merge key in the services block adds gets its patches,
+# as Tilt reads the block (spec::merge_keys in env::generate_patches). Go
+# twin: TestKustomizationReadsThePatchesOfAServiceOfAMergeKey.
+@test "env::kustomization reads the patches of a service of a merge key in the services block" {
+  _patches_setup "$(cat <<'YAML'
+x-s: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+services:
+  <<: *s
+YAML
+)"
+
+  env::kustomization --no-build
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  assert_output --partial "      labelSelector: 'lok8s.dev/name=web'"
+  refute_output --partial "<<"
 }
 
 @test "env::kustomization reads the patches of a merge key" {

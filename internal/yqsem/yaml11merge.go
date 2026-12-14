@@ -9,14 +9,15 @@ package yqsem
 // the first map wins.
 //
 // The bash twin reads the same values with yq path reads after
-// env::_merge_order (libs/env). A yq path read without
+// spec::merge_order (utils/spec.sh). A yq path read without
 // --yaml-fix-merge-anchor-to-spec has this order, but in a merge list the
-// last map wins, so env::_merge_order first reverses each merge list.
+// last map wins, so spec::merge_order first reverses each merge list.
 // `explode(.)` is not this order: it drops an inline merge map and merges a
 // quoted "<<".
 
 import (
 	"errors"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
@@ -51,12 +52,78 @@ func (e *MergeAnchorError) Unwrap() error { return ErrMergeAnchor }
 // it: a list up to its last item that is not a mapping, from its end
 // (mergeSources), and any other value not at all.
 func MapGetYAML11(n *yaml.Node, key string) (v *yaml.Node, found bool, err error) {
+	v, found, err = MapValueYAML11(n, key)
+	return Deref(v), found, err
+}
+
+// MapValueYAML11 is MapGetYAML11 without the resolve of an alias: v is the
+// value as the file writes it, so an alias to a scalar stays an alias, as
+// a yq path read gives it. lo lint names a value of services.yaml by that
+// node.
+func MapValueYAML11(n *yaml.Node, key string) (v *yaml.Node, found bool, err error) {
 	n = Deref(n)
 	if n == nil || n.Kind != yaml.MappingNode {
 		return nil, false, nil
 	}
-	v, found, err = mapGetYAML11(n, key, map[*yaml.Node]bool{}, map[*yaml.Node]mergedRead{})
-	return Deref(v), found, err
+	return mapGetYAML11(n, key, map[*yaml.Node]bool{}, map[*yaml.Node]mergedRead{})
+}
+
+// MapKeysYAML11 lists the keys of the mapping n as yaml.v2 decodes it: the
+// keys of n and of each mapping that its merge keys name, with their own
+// merge keys, each key once. A merge key is no key. ok is false when n is
+// not a mapping (an alias of a mapping is one).
+//
+// The order is the order of the bash twin: spec::merge_keys lists the keys
+// with yq (`[.[] | key]`) on the copy of spec::merge_order, where each merge
+// list is reversed. So the entries of a mapping come in file order, a merge
+// key gives the keys of its mappings at its place, from the last mapping of
+// a merge list to the first, and a key that came before is not listed
+// again. A key is named as MapKeys names it. Each mapping is read once. A
+// merge chain that leads back to a mapping on the way is ErrMergeCycle. A
+// reader checks the document with CheckYAML11Merges first.
+func MapKeysYAML11(n *yaml.Node) (keys []string, ok bool, err error) {
+	n = Deref(n)
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil, false, nil
+	}
+	keys, err = keysYAML11(n, map[*yaml.Node]bool{}, map[*yaml.Node][]string{})
+	return keys, true, err
+}
+
+func keysYAML11(n *yaml.Node, path map[*yaml.Node]bool, done map[*yaml.Node][]string) ([]string, error) {
+	if keys, ok := done[n]; ok {
+		return keys, nil
+	}
+	if path[n] {
+		return nil, ErrMergeCycle
+	}
+	path[n] = true
+	defer delete(path, n)
+	var keys []string
+	seen := map[string]bool{}
+	add := func(k string) {
+		if !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; !isMergeKey(k) {
+			add(k.Value)
+			continue
+		}
+		for _, src := range slices.Backward(mergeSources(n.Content[i+1])) {
+			sub, err := keysYAML11(src, path, done)
+			if err != nil {
+				return nil, err
+			}
+			for _, k := range sub {
+				add(k)
+			}
+		}
+	}
+	done[n] = keys
+	return keys, nil
 }
 
 func mapGetYAML11(n *yaml.Node, key string, path map[*yaml.Node]bool, done map[*yaml.Node]mergedRead) (*yaml.Node, bool, error) {
@@ -128,14 +195,14 @@ func LookupYAML11(n *yaml.Node, path ...string) *yaml.Node {
 //     twin minutes. yaml.v2 reads such a file until its own alias limit.
 //   - *MergeAnchorError (ErrMergeAnchor): an anchor that a merge list
 //     defines (mergeListAnchor). The bash twin reverses each merge list in
-//     the text (env::_merge_order), so it would move such an anchor: after
+//     the text (spec::merge_order), so it would move such an anchor: after
 //     an alias of it, yq cannot parse the text, and of two anchors of one
 //     name, an alias after the list names the other one. yaml.v2 reads such
 //     a file. This stop is lo's own, as the read limit is.
 //
 // The mappings with a merge key are checked in file order, each node once
 // and the aliases not followed, as yq visits them with `...`. Bash twin:
-// env::_merge_guard (libs/env).
+// spec::merge_guard, then spec::merge_anchor (utils/spec.sh).
 func CheckYAML11Merges(n *yaml.Node, limit int) error {
 	var merging []*yaml.Node
 	var walk func(n *yaml.Node) error
@@ -185,14 +252,20 @@ func CheckYAML11Merges(n *yaml.Node, limit int) error {
 
 // mergeListAnchor returns the first anchor that a merge list under n
 // defines, in file order: on the list, or on a node in it, keys included.
-// The aliases are not followed. Bash twin: _ENV_MERGE_ANCHORS (libs/env),
-// which visits each merge list with `...`.
+// It finds the merge lists in the values only, not in the keys of a
+// mapping, as yq `..` visits the nodes, and it follows no alias. Bash
+// twin: _SPEC_MERGE_ANCHORS (utils/spec.sh), which finds the merge lists
+// with `..` and visits each one with `...`. spec::merge_order reverses only
+// the lists that `..` finds, so the reverse moves no anchor in a key.
 func mergeListAnchor(n *yaml.Node) (string, bool) {
 	if n == nil || n.Kind == yaml.AliasNode {
 		return "", false
 	}
 	for i, c := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 1 && isMergeKey(n.Content[i-1]) && c.Kind == yaml.SequenceNode {
+		if n.Kind == yaml.MappingNode && i%2 == 0 {
+			continue
+		}
+		if n.Kind == yaml.MappingNode && isMergeKey(n.Content[i-1]) && c.Kind == yaml.SequenceNode {
 			if anchor, found := firstAnchor(c); found {
 				return anchor, true
 			}

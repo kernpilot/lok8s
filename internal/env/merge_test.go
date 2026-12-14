@@ -152,6 +152,35 @@ func TestKustomizationStopsOnAnAnchorInAMergeList(t *testing.T) {
 	}
 }
 
+// A merge key in the services block adds the services of its map, as Tilt
+// reads the block (yqsem.MapKeysYAML11): web comes from the merge key,
+// before api, and no service is named <<. Bats twin: "env::kustomization
+// reads the services of a merge key in the services block".
+func TestKustomizationReadsTheServicesOfAMergeKey(t *testing.T) {
+	c, domainDir := kustomizationCtx(t, `x-s: &s {web: {image: w.example/web:1}}
+services:
+  <<: *s
+  api: {image: a.example/api:2}
+`)
+	var errOut bytes.Buffer
+	c.ErrOut = &errOut
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatalf("%v: %s", err, errOut.String())
+	}
+	raw, err := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "  - name: lok8s.local/web\n    newName: w.example/web\n    newTag: \"1\"\n" +
+		"  - name: lok8s.local/api\n    newName: a.example/api\n    newTag: \"2\"\n"
+	if !strings.Contains(string(raw), want) {
+		t.Errorf("no swaps of web and api (%q) in the overlay:\n%s", want, raw)
+	}
+	if strings.Contains(string(raw), "lok8s.local/<<") {
+		t.Errorf("a service named <<:\n%s", raw)
+	}
+}
+
 // `lo env services` prints the merged text as the merge wrote it: the
 // order of yaml.v2 is only for the reads of Kustomization, and Tilt merges
 // that text itself. The fake yq passes the merge through, so this pins
@@ -168,6 +197,31 @@ func TestServicesKeepsTheOrderOfAMergeList(t *testing.T) {
 	}
 	if out.String() != src {
 		t.Errorf("lo env services = %q, want the merged text %q", out.String(), src)
+	}
+}
+
+// A service that a merge key in the services block adds gets its patches,
+// as Tilt reads the block (yqsem.MapKeysYAML11 in generatePatches). Bats
+// twin: "env::kustomization reads the patches of a service of a merge key in
+// the services block".
+func TestKustomizationReadsThePatchesOfAServiceOfAMergeKey(t *testing.T) {
+	c, domainDir, errOut := patchesCtx(t, `x-s: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+services:
+  <<: *s
+`)
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatalf("%v: %s", err, errOut)
+	}
+	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	if !strings.Contains(string(raw), "      labelSelector: 'lok8s.dev/name=web'\n") || strings.Contains(string(raw), "<<") {
+		t.Errorf("no patch of web, or a service named <<:\n%s", raw)
 	}
 }
 
