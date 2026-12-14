@@ -413,8 +413,11 @@ _merge_rows_run() {
 # it runs out of memory, and print a Go stack dump. A cycle that no read goes
 # through (spec.kubernetes) is not an error of lint::schema. A merge list
 # counts as yq reads it: from its last item, up to the first item that is not
-# a map, so yq reads `[*m, 5]` (no map) and recurses on `[5, *m]`. Go twin:
-# TestSchemaRefusesTheMergeKeysOnItsPath (internal/lint).
+# a map, so yq reads `[*m, 5]` (no map) and recurses on `[5, *m]`. An alias
+# of metadata or spec counts as the map that it names, and its merge keys
+# are counted before a read goes into that map: a chain of 25 maps behind
+# an alias is the error of the map reads, not 2^25 map reads and the time
+# limit. Go twin: TestSchemaRefusesTheMergeKeysOnItsPath (internal/lint).
 @test "lint::schema refuses the merge keys on its path that yq cannot read" {
   local head='kind: Lo\napiVersion: lok8s.dev/v1\n'
   local all='kind, apiVersion, metadata.name and spec.kind'
@@ -423,11 +426,13 @@ _merge_rows_run() {
   _merge_rows_run lint::schema "${PATH_CLUSTERS}/m.dev" \
     cluster 'apiVersion: lok8s.dev/v1\nmetadata:\n  name: m\nspec: &s\n  <<: *s\n' "${cycle}${all}. Remove the cycle." \
     cluster "${head}"'metadata: &m\n  <<: *m\n  name: m\nspec: {}\n' "${cycle}${all}. Remove the cycle." \
+    cluster "${head}"'x: &x {<<: *x, name: m}\nmetadata: *x\nspec: {}\n' "${cycle}${all}. Remove the cycle." \
     cluster "${head}"'metadata: &m\n  <<: [*m, 5]\n  name: m\nspec: {}\n' '' \
     cluster "${head}"'metadata: &m\n  <<: [5, *m]\n  name: m\nspec: {}\n' "${cycle}${all}. Remove the cycle." \
     deploy "${head}"'metadata: &m\n  <<: *m\n  name: m\n' "${cycle}kind, apiVersion and metadata.name. Remove the cycle." \
     cluster "${head}metadata: {name: m}\n$(_merge_chain 13)\nspec:\n  <<: *a13\n" "${reads}${all}. Merge fewer maps." \
     cluster "${head}metadata: {name: m}\n$(_merge_chain 12)\nspec:\n  <<: *a12\n" '' \
+    cluster "${head}metadata: {name: m}\n$(_merge_chain 25)\nspec: *a25\n" "${reads}${all}. Merge fewer maps." \
     cluster "${head}"'metadata: {name: m}\nspec:\n  kubernetes: &k\n    <<: *k\n' '' \
     deploy "${head}"'metadata: {name: m}\nspec: &s\n  <<: *s\n' ''
 }
@@ -448,8 +453,9 @@ _merge_rows_run() {
 }
 
 # lint::clusterref checks the merge keys of the maps that its reads go
-# through (the root, spec, spec.clusterRef) first, as lint::schema does. Go
-# twin: TestClusterRefRefusesTheMergeKeysOnItsPath (internal/lint).
+# through (the root, spec, spec.clusterRef) first, as lint::schema does,
+# also of a map that an alias names. Go twin:
+# TestClusterRefRefusesTheMergeKeysOnItsPath (internal/lint).
 @test "lint::clusterref refuses the merge keys on its path that yq cannot read" {
   local head='apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n'
   local cycle='[error]   the merge keys (<<) in FILE form a cycle, so lo lint does not check spec.clusterRef. Remove the cycle.'
@@ -459,6 +465,8 @@ _merge_rows_run() {
   _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
     deploy "${head}"'spec: &s\n  <<: *s\n  clusterRef: {domain: r.dev}\n' "${cycle}" \
     deploy "${head}"'spec:\n  clusterRef: &c\n    <<: *c\n    domain: r.dev\n' "${cycle}" \
+    deploy "${head}"'s: &s {<<: *s, clusterRef: {domain: r.dev}}\nspec: *s\n' "${cycle}" \
+    deploy "${head}"'c: &c {<<: *c, domain: r.dev}\nspec: {clusterRef: *c}\n' "${cycle}" \
     deploy "${head}$(_merge_chain 13)\nspec:\n  clusterRef:\n    <<: *a13\n    domain: r.dev\n" "${reads}" \
     deploy "${head}"'x: &x\n  <<: *x\nspec:\n  clusterRef: {domain: r.dev}\n' ''
 }
@@ -485,13 +493,139 @@ _merge_rows_run() {
     cluster "${head}"'metadata: {name: s}\nspec: 5\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
     cluster "${head}"'l: &l [a]\nmetadata: {name: s}\nspec: *l\n' "[error]   spec in FILE is a list, ${all} Write spec as a YAML map." \
     cluster "${head}"'metadata: {name: s}\nspec: ~\n' '' \
-    deploy "${head}"'metadata: {name: s}\nspec: [a]\n' ''
+    deploy "${head}"'metadata: {name: s}\nspec: [a]\n' '' \
+    deploy '- kind: Deploy\n' "[error]   the document in FILE is a list, not a map, so lo lint does not check kind, apiVersion and metadata.name. Write the document as a YAML map."
   _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
+    deploy '- kind: Deploy\n' "[error]   the document in FILE is a list, ${ref} Write the document as a YAML map." \
     deploy "${dep}"'spec: {clusterRef: x}\n' "[error]   spec.clusterRef in FILE is a scalar, ${ref} Write spec.clusterRef as a YAML map." \
     deploy "${dep}"'spec: {clusterRef: [a]}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
     deploy "${dep}"'x: &x {a: 1}\ny: {<<: *x}\nspec: [a]\n' "[error]   spec in FILE is a list, ${ref} Write spec as a YAML map." \
     deploy "${dep}"'spec: x\n' "[error]   spec in FILE is a scalar, ${ref} Write spec as a YAML map." \
     deploy "${dep}"'spec: {clusterRef: ~}\n' '[error]   Missing required field: spec.clusterRef'
+}
+
+# A hop that is an alias is the node that the YAML parser resolved, also
+# when its anchor is in an earlier entry of a key written twice: yq keeps
+# only the last entry there, so a walk with `...` does not find that anchor,
+# and _SPEC_HOP_NODE reads a copy of the node (explode). The same holds when
+# the earlier entry holds a later anchor of the same name as an anchor
+# that the walk finds (x): the shape is of the later anchor. The rows with the
+# merge key off the path (y, z) read each hop on its own, the others read
+# all hops in one yq call. Go twins: TestSchemaRefusesAHopThatIsNotAMap and
+# TestClusterRefRefusesAHopThatIsNotAMap (internal/lint).
+@test "lint::schema and lint::clusterref read an alias whose anchor is in an earlier entry of a key written twice" {
+  local head='kind: Lo\napiVersion: lok8s.dev/v1\n'
+  local dep='apiVersion: cluster.lok8s.dev/v1beta1\nkind: Deploy\nmetadata:\n  name: a\n'
+  local all='not a map, so lo lint does not check kind, apiVersion, metadata.name and spec.kind.'
+  local ref='not a map, so lo lint does not check spec.clusterRef.'
+  local off='y: &y {k: 1}\nz: {<<: *y}\n'
+  _merge_rows_run lint::schema "${PATH_CLUSTERS}/s.dev" \
+    cluster "${head}"'a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map." \
+    cluster "${head}"'a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
+    cluster "${head}"'a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n' '' \
+    cluster "${head}"'a: &s ~\na: 1\nmetadata: {name: s}\nspec: *s\n' '' \
+    cluster "${head}${off}"'a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map." \
+    cluster "${head}${off}"'a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
+    cluster "${head}${off}"'a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n' '' \
+    cluster "${head}"'x: &m [x]\na: &m {name: s}\na: 1\nmetadata: *m\nspec: {kind: Lo}\n' '' \
+    cluster "${head}"'x: &m {name: s}\na: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map." \
+    cluster "${head}${off}"'x: &m [x]\na: &m {name: s}\na: 1\nmetadata: *m\nspec: {kind: Lo}\n' '' \
+    cluster "${head}${off}"'x: &m {name: s}\na: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map."
+  _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
+    deploy "${dep}"'a: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}${off}"'a: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}${off}"'a: &s {clusterRef: [x]}\na: 1\nspec: *s\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}"'x: &r [x]\na: &r {domain: nope.dev}\na: 1\nspec: {clusterRef: *r}\n' "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/" \
+    deploy "${dep}"'x: &r {domain: nope.dev}\na: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}${off}"'x: &r [x]\na: &r {domain: nope.dev}\na: 1\nspec: {clusterRef: *r}\n' "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/" \
+    deploy "${dep}${off}"'x: &r {domain: nope.dev}\na: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map."
+}
+
+# lint::_merge_guard reads the shape of all hops in one yq call when the
+# merge graph is empty, and each hop on its own read when it is not (the
+# check of the merge keys of a parent comes before the read of its child).
+# Each row checks the status, the number of yq calls and the whole stderr.
+# The last row has a merge cycle in an earlier entry of a key written twice.
+# The merge graph does not hold it, and the guard reads no key of metadata,
+# so its read ends with no error. A later read of metadata.name goes through
+# the cycle and stops at the limits of lint::_yq, as before the guard.
+@test "lint::_merge_guard reads all hops in one yq call when the merge graph is empty" {
+  local f="${PATH_CLUSTERS}/g.dev/cluster.lok8s.yaml" calls_file="${BATS_TEST_TMPDIR}/calls"
+  mkdir -p "${PATH_CLUSTERS}/g.dev"
+  eval "$(declare -f lint::_yq | sed '1s/^lint::_yq /_lint_yq_counted /')"
+  lint::_yq() { echo x >> "${calls_file}"; _lint_yq_counted "${@}"; }
+  local src want_calls want_rc want
+  local list="[error]   spec in ${f} is a list, not a map, so lo lint does not check kind and spec.kind. Write spec as a YAML map."
+  local cycle="[error]   the merge keys (<<) in ${f} form a cycle, so lo lint does not check kind and spec.kind. Remove the cycle."
+  local -a rows=(
+    'kind: Lo\nmetadata: {name: s}\nspec: {kind: Lo}\n' 2 0 ''
+    'kind: Lo\nm: &m {name: s}\nmetadata: *m\nspec: [a]\n' 2 1 "${list}"
+    'kind: Lo\nmetadata: {name: s}\n' 2 0 ''
+    'kind: Lo\nb: &b {kind: Lo}\nmetadata: {name: s}\nspec: {<<: *b}\n' 4 0 ''
+    'kind: Lo\nb: &b {kind: Lo}\nmetadata: {name: s}\nspec: [{<<: *b}]\n' 4 1 "${list}"
+    'kind: Lo\nx: &x {<<: *x, name: s}\nmetadata: *x\nspec: {kind: Lo}\n' 3 1 "${cycle}"
+    'kind: Lo\nx: &x {<<: *x, name: s}\nx: 1\nmetadata: *x\nspec: {kind: Lo}\n' 2 0 ''
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" want_calls="${rows[1]}" want_rc="${rows[2]}" want="${rows[3]}"
+    rows=("${rows[@]:4}")
+    printf '%b' "${src}" > "${f}"
+    : > "${calls_file}"
+    run --separate-stderr lint::_merge_guard "${f}" "kind and spec.kind" . .metadata .spec
+    [ "${status}" -eq "${want_rc}" ] || { echo "${src}: rc ${status}: ${stderr}"; return 1; }
+    [ "$(wc -l < "${calls_file}")" -eq "${want_calls}" ] || { echo "${src}: $(wc -l < "${calls_file}") yq calls, want ${want_calls}"; return 1; }
+    [ "${stderr}" = "${want}" ] || { echo "${src}: stderr [${stderr}], want [${want}]"; return 1; }
+  done
+}
+
+# _SPEC_ALIAS_NODE (utils/spec.sh) on its own, with and without
+# --yaml-fix-merge-anchor-to-spec. A map or a list is the node at its anchor
+# (kind, tag, line:column). A scalar target is named by kind and tag only.
+# An alias of a null gives no node. All rows run on the yq of the tests
+# (v4.54.3): the rows without the flag do not show how a yq before v4.47.1
+# reads the query (utils/dnssearch.sh reads without the flag on such a yq).
+# The check for an `if` holds the query to the syntax of yq v4.53.3.
+@test "_SPEC_ALIAS_NODE is the node that the alias names, also in an earlier entry of a key written twice" {
+  local f="${BATS_TEST_TMPDIR}/alias.yaml" src want got flag
+  local q=".spec | ${_SPEC_ALIAS_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}"
+  # yq v4.53.3 has no if.
+  [[ "${_SPEC_ALIAS_NODE}" != *'if '* ]] || { echo "the query has an if"; return 1; }
+  local -a rows=(
+    'a: &s {network: {x: 1}}\na: 1\nspec: *s\n' 'map !!map 1:4'
+    'a: &s [x]\na: 1\nspec: *s\n' 'seq !!seq 1:4'
+    'a: &s {}\na: 1\nspec: *s\n' 'map !!map 1:4'
+    'a: &s []\na: 1\nspec: *s\n' 'seq !!seq 1:4'
+    'a: &s ~\na: 1\nspec: *s\n' ''
+    'a: &s null\na: 1\nspec: *s\n' ''
+    'a: &s x\na: 1\nspec: *s\n' 'scalar !!str'
+    'a: &s 5\na: 1\nspec: *s\n' 'scalar !!int'
+    'a: &s false\nspec: *s\n' 'scalar !!bool'
+    'b: &b {x: 1}\nc: &s {<<: *b}\nspec: *s\n' 'map !!map 2:4'
+    'b: &b {x: 1}\nd: &d {z: 1}\nc: &s {<<: [*b, *d]}\nspec: *s\n' 'map !!map 3:4'
+    'b: &b {0: [x]}\nc: &s {<<: *b}\nspec: *s\n' 'map !!map 2:4'
+    'a: &a {x: 1}\nb: &b {y: 1}\nc: &s {<<: *a, <<: *b}\nspec: *s\n' 'map !!map 3:4'
+    'c: &s {<<: {}}\nspec: *s\n' 'map !!map 1:4'
+    'a: &s {"<<": 1}\nspec: *s\n' 'map !!map 1:4'
+    'a: &s !foo {k: v}\nspec: *s\n' 'map !foo 1:4'
+    'a: &s !foo [x]\nspec: *s\n' 'seq !foo 1:4'
+    'a: &s [x]\nspec: *s\nb: &s {k: v}\n' 'seq !!seq 1:4'
+    'a: &s {k: v}\nb: &s [x]\nspec: *s\n' 'seq !!seq 2:4'
+    'spec: {k: v}\n' 'map !!map 1:7'
+    'spec: [x]\n' 'seq !!seq 1:7'
+    'spec: x\n' 'scalar !!str 1:7'
+    'spec: ~\n' 'scalar !!null 1:7'
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" want="${rows[1]}"
+    rows=("${rows[@]:2}")
+    printf '%b' "${src}" > "${f}"
+    for flag in --yaml-fix-merge-anchor-to-spec ''; do
+      got="$(yq ${flag:+"${flag}"} -r "${q}" "${f}" 2> "${BATS_TEST_TMPDIR}/err")" \
+        || { echo "${src} [${flag}]: yq failed: $(cat "${BATS_TEST_TMPDIR}/err")"; return 1; }
+      [[ "${want}" == *:* ]] || got="${got% *}"
+      [ "${got}" = "${want}" ] || { echo "${src} [${flag}]: [${got}], want [${want}]"; return 1; }
+    done
+  done
 }
 
 # lint::_yq reads through yqbound::run with the limits of the version reader

@@ -1241,8 +1241,9 @@ addons::_form_problem() {
   # .spec.bootstrap, with STEP kind != "seq" and kind != "alias"). ANCHORED
   # is where an anchor or alias counts: the path, the keys of the path and
   # root, or the whole file. PATH_MERGE counts the merge keys of the path,
-  # in a mapping on it with no anchor. PATH_SHAPE counts the values on the path after the document that
-  # are not a mapping and not null, and _path_names names them ("spec").
+  # in a mapping on it with no anchor. PATH_SHAPE counts the values on the
+  # path after the document that are not a mapping and not null, and
+  # _path_names names them ("spec").
   # Without root, the two count no node: a literal 0 gives one result for
   # each document.
   if [[ -n "${2:-}" ]]; then
