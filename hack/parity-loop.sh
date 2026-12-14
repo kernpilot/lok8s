@@ -312,15 +312,25 @@ envm_refused "two anchors of other names in a merge list" $'services:\n  web: {<
 
 # A merge key in the services block adds the services of its map, as Tilt
 # reads the block (spec::merge_keys, yqsem.MapKeysYAML11): web comes from
-# the merge key, before api, and no service is named <<.
-ENVS_SERVICES='x-s: &s {web: {image: w.example/web:1}}
+# the merge key, before api, with its image swap and its patch, and no
+# service is named <<.
+ENVS_SERVICES='x-s: &s
+  web:
+    image: w.example/web:1
+    patches:
+      - target: {kind: Deployment, name: web}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
 services:
   <<: *s
   api: {image: a.example/api:2}'
 for impl in go bash; do
   mkproj "${WORK}/envs-${impl}"
   printf '%s\n' "${ENVS_SERVICES}" > "${WORK}/envs-${impl}/services.yaml"
-  printf '# placeholder\n' > "${WORK}/envs-${impl}/clusters/alpha.dev/artifacts.yaml"
+  printf '%s\n' 'apiVersion: apps/v1' 'kind: Deployment' 'metadata:' '  name: web' '  labels:' \
+    '    lok8s.dev/name: web' > "${WORK}/envs-${impl}/clusters/alpha.dev/artifacts.yaml"
 done
 PARITY_DIR_GO="${WORK}/envs-go" PARITY_DIR_BASH="${WORK}/envs-bash" \
   parity::run_pair --domain alpha.dev env kustomization --no-build
@@ -332,6 +342,10 @@ done
 envs_got="$(sed -n 's#^  - name: lok8s\.local/##p' "${WORK}/envs-go/clusters/alpha.dev/artifacts/kustomization.yaml" | tr '\n' ' ')"
 if [[ "${envs_got}" != "web api " ]]; then
   echo "FAIL: env kustomization (the services of a merge key): the image swaps are ${envs_got}"
+  envs_ok=0
+fi
+if ! grep -qxF "      labelSelector: 'lok8s.dev/name=web'" "${WORK}/envs-go/clusters/alpha.dev/artifacts/kustomization.yaml"; then
+  echo "FAIL: env kustomization (the services of a merge key): no patch of web"
   envs_ok=0
 fi
 parity::record "${envs_ok}" "lo env kustomization --no-build (the services of a merge key)"

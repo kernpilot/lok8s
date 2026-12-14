@@ -709,6 +709,32 @@ YAML
     '  image: two.example/app:2' 'services:' '  list:' '    <<: [*p1, *p2]')"
 }
 
+# A service that a merge key in the services block adds gets its patches,
+# as Tilt reads the block (spec::merge_keys in env::generate_patches). Go
+# twin: TestKustomizationReadsThePatchesOfAServiceOfAMergeKey.
+@test "env::kustomization reads the patches of a service of a merge key in the services block" {
+  _patches_setup "$(cat <<'YAML'
+x-s: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+services:
+  <<: *s
+YAML
+)"
+
+  env::kustomization --no-build
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  assert_output --partial "      labelSelector: 'lok8s.dev/name=web'"
+  refute_output --partial "<<"
+}
+
 @test "env::kustomization reads the patches of a merge key" {
   _patches_setup "$(cat <<'YAML'
 x-pw: &pw

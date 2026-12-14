@@ -200,6 +200,31 @@ func TestServicesKeepsTheOrderOfAMergeList(t *testing.T) {
 	}
 }
 
+// A service that a merge key in the services block adds gets its patches,
+// as Tilt reads the block (yqsem.MapKeysYAML11 in generatePatches). Bats
+// twin: "env::kustomization reads the patches of a service of a merge key in
+// the services block".
+func TestKustomizationReadsThePatchesOfAServiceOfAMergeKey(t *testing.T) {
+	c, domainDir, errOut := patchesCtx(t, `x-s: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+services:
+  <<: *s
+`)
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatalf("%v: %s", err, errOut)
+	}
+	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	if !strings.Contains(string(raw), "      labelSelector: 'lok8s.dev/name=web'\n") || strings.Contains(string(raw), "<<") {
+		t.Errorf("no patch of web, or a service named <<:\n%s", raw)
+	}
+}
+
 // The patches of an entry can come from a merge key. Bats twin:
 // "env::kustomization reads the patches of a merge key".
 func TestKustomizationReadsThePatchesOfAMergeKey(t *testing.T) {
