@@ -504,18 +504,20 @@ services:
         patch: x
 YAML
 # A malformed services config has no patches; the run is not failed here
-# (lint and the Tilt extension refuse it). The image-swap half differs on it
-# before this feature: the bash reads `build` of a non-mapping as "" (a
-# swallowed yq error) and warns, the binary reads "null" and does not.
+# (lint and the Tilt extension refuse it). For an entry that is not a map,
+# the image-swap half differs: the bash reads `build` of a non-mapping as ""
+# (a swallowed yq error) and warns, the binary reads "null" and does not. A
+# services block that is a list or a text holds no service in either
+# implementation, so their output is the same.
 ENVP_ALLOW="^warn: service '[^']*' has build:false" envp_case "service not a mapping" 0 <<'YAML'
 services:
   web: just-a-string
 YAML
-ENVP_ALLOW="^warn: service '[^']*' has build:false" envp_case "services a list" 0 <<'YAML'
+envp_case "services a list" 0 <<'YAML'
 services:
   - web
 YAML
-ENVP_ALLOW="^Error: cannot get keys of" envp_case "services a string" 0 <<'YAML'
+envp_case "services a string" 0 <<'YAML'
 services: web
 YAML
 # Tilt reads a services block that is an alias as the map that it names,
