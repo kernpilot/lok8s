@@ -1194,6 +1194,18 @@ check - image cache pinned --domain alpha.dev           # explicit image: pin
 check - image cache --domain alpha.dev                  # no service, no --all
 rm -f "${PROJ}/services.yaml" "${PROJ}/services.local.yaml"
 check - image cache svc --domain alpha.dev              # no endpoint configured
+# Merge keys (<<): the cache reads a service entry as lo env reads it, in
+# the order of yaml.v2. In the merge list of hidden the first map wins, so
+# hidden has no pin, and the cache stops on the missing endpoint. yq alone
+# reads the pin of the last map. The next two files stop both
+# implementations with the [error] line of lo env, also with --all.
+printf 'x-e: &e {image: ""}\nx-p: &p {image: pin.example/app:1}\nservices:\n  hidden: {<<: [*e, *p]}\n' > "${PROJ}/services.yaml"
+check - image cache hidden --domain alpha.dev           # no pin for Tilt: no endpoint configured
+printf 'services:\n  app: {<<: 1}\n' > "${PROJ}/services.yaml"
+check - image cache app --domain alpha.dev              # a merge value that lo env refuses
+printf 'services:\n  app: {<<: [&a {image: a.example/x:1}, {build: false}]}\n' > "${PROJ}/services.yaml"
+check - image cache --all --domain alpha.dev            # an anchor that a merge list defines
+rm -f "${PROJ}/services.yaml"
 # --domain BEFORE the verb (D3): bash main resolves the spec — and with it
 # KIND_EXPERIMENTAL_DOCKER_NETWORK, hence the registry name — from the
 # domain it parsed before dispatch, so a trailing --domain is invisible to
