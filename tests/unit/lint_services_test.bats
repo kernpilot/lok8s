@@ -788,6 +788,29 @@ YAML
 [warn]   n: ./pa/Tiltfile is redundant ${d} lok8s() reads ./pa/lok8s.yaml directly (remove the per-service Tiltfile)" ] || { echo "stderr: ${stderr}"; return 1; }
 }
 
+# An alias path reads as the value that it names, as Tilt reads it: lint
+# checks the lok8s.yaml there, and drift reads its Tiltfile. lint names the
+# alias path itself an error, as yq -r prints it (*p: no text), in both
+# trees. Go twin: TestServicesReadsAnAliasPathAsTilt (internal/lint).
+@test "lint::services and lint::drift read an alias path as Tilt does" {
+  bats_require_minimum_version 1.5.0
+  printf 'registry:\n  endpoint: &p ./src\nservices:\n  a:\n    path: *p\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  mkdir -p "${BATS_TEST_TMPDIR}/src"
+  printf 'kind: App\nbuild:\n  context: .\n' > "${BATS_TEST_TMPDIR}/src/lok8s.yaml"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/src/Tiltfile"
+
+  run --separate-stderr lint::services
+  assert_failure
+  [[ "${stderr}" == *"[error]   services.yaml: services.a.path must be a non-empty string, got '*p'"* ]] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" == *"[error]   lok8s.yaml (a): unknown key 'kind' "* ]] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" == *"[error]   2 services.yaml/lok8s.yaml validation error(s)" ]] || { echo "stderr: ${stderr}"; return 1; }
+
+  run --separate-stderr lint::drift
+  assert_success
+  [[ "${stderr}" == *"[warn]   a: ./src/Tiltfile is redundant "* ]] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" != *'*p'* ]] || { echo "stderr: ${stderr}"; return 1; }
+}
+
 # The merge keys (<<) that Tilt refuses (a merge value that is not a map,
 # an alias of a map or a list of maps, and a merge cycle), and a map whose
 # merge keys cost more than 10000 map reads: lint::services prints one

@@ -123,6 +123,19 @@ lint::_keys() {
   spec::merge_keys "$(<"${1}")" "${2}" 2>/dev/null
 }
 
+# lint::_service_path <file> <name>: the path of the service, as Tilt
+# reads it: an alias path reads as the value that it names (yq -r prints
+# an alias as *name), and a missing, null or false path, and an empty one,
+# is ./<name> (yq //, then the re-default). Read the file of
+# lint::_merge_copy, after lint::_services_merges. Go twin: servicePath
+# (internal/lint/services.go).
+lint::_service_path() {
+  local file="${1}" name="${2}" spath
+  spath=$(yq -r "(.services.\"${name}\".path | explode(.)) // \"./${name}\"" "${file}" 2>/dev/null)
+  [[ -n "${spath}" && "${spath}" != "null" ]] || spath="./${name}"
+  printf '%s\n' "${spath}"
+}
+
 # lint::_services_merges <file>: the check of the merge keys (<<) of
 # services.yaml before the reads of lint::services and lint::drift go
 # through them (spec::merge_guard): a merge value that yaml.v2 refuses and
@@ -458,8 +471,7 @@ lint::services() {
 
     # Resolve path: and validate the per-service lok8s.yaml.
     local spath
-    spath=$(yq -r ".services.\"${name}\".path // \"./${name}\"" "${svc_read}" 2>/dev/null)
-    [[ -n "${spath}" && "${spath}" != "null" ]] || spath="./${name}"
+    spath=$(lint::_service_path "${svc_read}" "${name}")
     local lok8s_file="${PATH_BASE}/${spath#./}/lok8s.yaml"
     if [[ -f "${lok8s_file}" ]]; then
       lint::lok8s_yaml "${name}" "${lok8s_file}"; errs=$(( errs + $? ))
@@ -595,8 +607,7 @@ lint::drift() {
   for name in "${svc_names[@]}"; do
     [[ -n "${name}" ]] || continue
     local spath
-    spath=$(yq -r ".services.\"${name}\".path // \"./${name}\"" "${svc_read}" 2>/dev/null)
-    [[ -n "${spath}" && "${spath}" != "null" ]] || spath="./${name}"
+    spath=$(lint::_service_path "${svc_read}" "${name}")
     local sdir="${PATH_BASE}/${spath#./}"
 
     # (b) redundant per-submodule Tiltfile.

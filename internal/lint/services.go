@@ -401,10 +401,12 @@ func shownValue(v *yaml.Node) string {
 	return "'" + v.Value + "'"
 }
 
-// servicePath resolves a service's path: (bash: yq -r '.services."<n>".path
-// // "./<n>"' on the copy of lint::_merge_copy, with the extra
-// empty/"null" belt-and-braces re-default). The read goes through the merge
-// keys (<<) in the order of yaml.v2 (yqsem.LookupYAML11).
+// servicePath resolves a service's path: (bash: lint::_service_path, yq -r
+// '(.services."<n>".path | explode(.)) // "./<n>"' on the file of
+// lint::_merge_copy, with the extra empty/"null" belt-and-braces
+// re-default). The read goes through the merge keys (<<) in the order of
+// yaml.v2 (yqsem.LookupYAML11), and an alias path reads as the value that it
+// names, as Tilt reads it.
 func servicePath(root *yaml.Node, name string) string {
 	spath := valueOr(yqsem.LookupYAML11(root, "services", name, "path"), "./"+name)
 	if spath == "" || spath == "null" {

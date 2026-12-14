@@ -877,6 +877,23 @@ for side in bash go; do
   kver_pin "${side}: fmerge reads the path of the services block merge" "${WORK}/${side}.err" "s1: ./pc/Tiltfile is redundant"
   kver_pin "${side}: fmerge reads the path of the first map of a merge list" "${WORK}/${side}.err" "m: ./pa/Tiltfile is redundant"
 done
+# An alias path of a service reads as the value that it names, as Tilt
+# reads it, in a project of its own: lint checks the lok8s.yaml there, and
+# drift reads its Tiltfile. lint names the alias path itself an error.
+FAPATH="${WORK}/fapath"
+parity::new_project "${FAPATH}"
+mkdir -p "${FAPATH}/clusters/fa.dev/secrets" "${FAPATH}/src"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fa\nspec:\n  bootstrap: []\n' \
+  > "${FAPATH}/clusters/fa.dev/cluster.lok8s.yaml"
+printf 'registry:\n  endpoint: &p ./src\nservices:\n  a:\n    path: *p\n' > "${FAPATH}/services.yaml"
+printf 'kind: App\nbuild:\n  context: .\n' > "${FAPATH}/src/lok8s.yaml"
+printf '# redundant\n' > "${FAPATH}/src/Tiltfile"
+PARITY_DIR_GO="${FAPATH}" PARITY_DIR_BASH="${FAPATH}" check - lint --domain fa.dev
+for side in bash go; do
+  kver_pin "${side}: fapath checks the lok8s.yaml of the alias path" "${WORK}/${side}.err" "lok8s.yaml (a): unknown key 'kind'"
+  kver_pin "${side}: fapath reads the Tiltfile of the alias path" "${WORK}/${side}.err" "a: ./src/Tiltfile is redundant"
+  kver_pin "${side}: fapath counts two errors" "${WORK}/${side}.err" "2 services.yaml/lok8s.yaml validation error(s)"
+done
 # The merge keys (<<) of services.yaml that Tilt refuses (a merge value
 # that is not a map, an alias of a map or a list of maps, and a merge
 # cycle), and a map whose merge keys cost more than 10000 map reads, each in

@@ -275,6 +275,42 @@ func TestServicesReadsTheMergeKeysAsTilt(t *testing.T) {
 	}
 }
 
+// An alias path reads as the value that it names, as Tilt reads it: lint
+// checks the lok8s.yaml there, and drift reads its Tiltfile. lint names the
+// alias path itself an error, as yq -r prints it (*p: no text), in both
+// trees. Bats twin: "lint::services and lint::drift read an alias path as
+// Tilt does" (tests/unit/lint_services_test.bats).
+func TestServicesReadsAnAliasPathAsTilt(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"),
+		"registry:\n  endpoint: &p ./src\nservices:\n  a:\n    path: *p\n")
+	testutil.WriteFile(t, filepath.Join(base, "src", "lok8s.yaml"), "kind: App\nbuild:\n  context: .\n")
+	testutil.WriteFile(t, filepath.Join(base, "src", "Tiltfile"), "# redundant\n")
+
+	if l.services() {
+		t.Fatal("services() = ok, want the errors of the alias path and of src/lok8s.yaml")
+	}
+	got := errOut.String()
+	for _, want := range []string{
+		"[error]   services.yaml: services.a.path must be a non-empty string, got '*p'\n",
+		"[error]   lok8s.yaml (a): unknown key 'kind' ",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stderr:\n%s\nwant %q", got, want)
+		}
+	}
+	if !strings.HasSuffix(got, "[error]   2 services.yaml/lok8s.yaml validation error(s)\n") {
+		t.Errorf("stderr:\n%s\nwant 2 errors", got)
+	}
+
+	errOut.Reset()
+	l.drift()
+	if got := errOut.String(); !strings.Contains(got, "[warn]   a: ./src/Tiltfile is redundant ") || strings.Contains(got, "*p") {
+		t.Errorf("drift stderr:\n%s\nwant the Tiltfile of ./src", got)
+	}
+}
+
 // The merge keys (<<) that Tilt refuses (a merge value that is not a map,
 // an alias of a map or a list of maps, and a merge cycle), and a map whose
 // merge keys cost more than 10000 map reads: services prints one error and
