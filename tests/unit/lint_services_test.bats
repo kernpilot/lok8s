@@ -1043,6 +1043,52 @@ YAML
 [error]   2 services.yaml/lok8s.yaml validation error(s)" ]
 }
 
+# A per-service lok8s.yaml with an anchor whose value holds an alias of
+# itself: Tilt stops on it as on such a services.yaml. Each such anchor is
+# one error, in the order of the document, and lint checks nothing else in
+# that file (an unknown key here). A yq path read through the merge key of
+# the second row recurses until the memory runs out. The same file without
+# the alias gets the error of the key, and an alias of an earlier anchor is
+# no error. Go twin: TestLok8sYAMLRefusesAnAliasThatContainsItself
+# (internal/lint/services_test.go).
+@test "lint::lok8s_yaml refuses an anchor whose value holds an alias of itself, and checks nothing else in the file" {
+  bats_require_minimum_version 1.5.0
+  local row file rest other e want n
+  _self() { printf "lok8s.yaml (app): the value of the anchor &%s holds the alias *%s, and Tilt stops on such a file (anchor '%s' value contains itself). Remove the alias." "$1" "$1" "$1"; }
+  local -a rows=(
+    $'build: &b {context: ., watch: [*b]}@@b@@'
+    $'components:\n  - &c\n    <<: *c\n    name: x\n    build: {context: .}@@c@@'
+    $'build: &b {context: ., watch: [*b]}\nports: &p [*p]@@b p@@'
+    $'kind: App\nbuild: &b {watch: [*b]}@@b@@'
+    $'kind: App\nbuild: {context: .}@@@@lok8s.yaml (app): unknown key \'kind\' \xe2\x80\x94 allowed: build, ports, links, workloads, tilt, components'
+    $'build: &b {context: .}\nlinks: [*b]@@@@'
+  )
+  mkdir -p "${BATS_TEST_TMPDIR}/app"
+  printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  for row in "${rows[@]}"; do
+    file="${row%%@@*}"
+    rest="${row#*@@}"
+    other="${rest#*@@}"
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+    want="" n=0
+    for e in ${rest%%@@*}; do
+      want+="${want:+$'\n'}[error]   $(_self "${e}")"
+      n=$(( n + 1 ))
+    done
+    if [[ -n "${other}" ]]; then
+      want+="${want:+$'\n'}[error]   ${other}"
+      n=$(( n + 1 ))
+    fi
+    run --separate-stderr lint::services
+    if (( n == 0 )); then
+      [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "${file}: status ${status}, stderr: ${stderr}"; return 1; }
+    else
+      want+=$'\n'"[error]   ${n} services.yaml/lok8s.yaml validation error(s)"
+      [ "${status}" -eq 1 ] && [ "${stderr}" = "${want}" ] || { echo "${file}: status ${status}"; echo "stderr: ${stderr}"; echo "want: ${want}"; return 1; }
+    fi
+  done
+}
+
 # lint::_alias_walk reads the first document only, as the Go twin reads
 # the first document of services.yaml. Go twin:
 # TestTheAliasChecksReadTheFirstDocument (internal/lint/services_test.go).

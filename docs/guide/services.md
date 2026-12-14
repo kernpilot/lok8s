@@ -990,6 +990,14 @@ error for each such anchor and goes on with the other checks:
 services.yaml: the value of the anchor &w holds the alias *w, and Tilt stops on such a file (anchor 'w' value contains itself). Remove the alias.
 ```
 
+A per-service `lok8s.yaml` gets the same check. `lo lint` counts one error
+for each such anchor in that file, and it checks nothing else in that
+file:
+
+```
+lok8s.yaml (app): the value of the anchor &c holds the alias *c, and Tilt stops on such a file (anchor 'c' value contains itself). Remove the alias.
+```
+
 A merge key that reads itself through such an alias is a merge cycle for
 `lo lint`, also a key `"<<"` in quotes. In `services: &s {app: {<<: *s}}`
 the merge key merges the map that holds it. In

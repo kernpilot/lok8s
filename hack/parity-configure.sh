@@ -976,6 +976,23 @@ for side in bash go; do
   kver_pin "${side}: fsa goes on with the other checks" "${WORK}/${side}.err" "[error]   services.yaml: services.app.build must be a bool, got '1'"
   kver_pin "${side}: fsa counts three errors" "${WORK}/${side}.err" "[error]   3 services.yaml/lok8s.yaml validation error(s)"
 done
+# The same check for a per-service lok8s.yaml (fsl): one error for each
+# such anchor, and no other check of that file, so no unknown key. The
+# merge key reads its own map: a yq path read through it recurses until the
+# memory runs out.
+fsl_dir="${WORK}/fsl"
+parity::new_project "${fsl_dir}"
+mkdir -p "${fsl_dir}/clusters/fsl.dev/secrets" "${fsl_dir}/app"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fsl\nspec:\n  bootstrap: []\n' \
+  > "${fsl_dir}/clusters/fsl.dev/cluster.lok8s.yaml"
+printf 'services:\n  app: {}\n' > "${fsl_dir}/services.yaml"
+printf 'kind: App\ncomponents:\n  - &c\n    <<: *c\n    name: x\n    build: {context: .}\n' > "${fsl_dir}/app/lok8s.yaml"
+PARITY_DIR_GO="${fsl_dir}" PARITY_DIR_BASH="${fsl_dir}" check - lint --domain fsl.dev
+for side in bash go; do
+  kver_pin "${side}: fsl refuses the anchor &c" "${WORK}/${side}.err" "[error]   lok8s.yaml (app): the value of the anchor &c holds the alias *c, and Tilt stops on such a file (anchor 'c' value contains itself). Remove the alias."
+  kver_pin "${side}: fsl checks nothing else in the file" "${WORK}/${side}.err" "unknown key 'kind'" absent
+  kver_pin "${side}: fsl counts one error" "${WORK}/${side}.err" "[error]   1 services.yaml/lok8s.yaml validation error(s)"
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

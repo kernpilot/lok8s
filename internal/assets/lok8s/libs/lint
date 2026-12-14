@@ -360,7 +360,8 @@ lint::_alias_walk() {
 
 # lint::_self_aliases <file>: the anchor of each node of the first document
 # whose value holds an alias of that node, one on each line, each name
-# once, in the order of the document (lint::_alias_walk self).
+# once, in the order of the document (lint::_alias_walk self). lint reads
+# services.yaml and each per-service lok8s.yaml with it.
 lint::_self_aliases() {
   lint::_alias_walk "${1}" self
 }
@@ -720,6 +721,20 @@ lint::services() {
 lint::lok8s_yaml() {
   local name="${1}" file="${2}"
   local errs=0
+
+  # -- anchors -- an anchor whose value holds an alias of itself: Tilt
+  # stops on the file (read_yaml decodes it with yaml.v2: "anchor 'x' value
+  # contains itself"). Each such anchor is one error, and lint checks
+  # nothing else in this file: a yq path read through a merge key that
+  # reads its own map (`- &c {<<: *c, name: x}`) recurses until the memory
+  # runs out. Go twin: the same step of lok8sYAML.
+  local self_alias
+  while IFS= read -r self_alias; do
+    [[ -n "${self_alias}" ]] || continue
+    error "  lok8s.yaml (${name}): the value of the anchor &${self_alias} holds the alias *${self_alias}, and Tilt stops on such a file (anchor '${self_alias}' value contains itself). Remove the alias."
+    errs=$(( errs + 1 ))
+  done < <(lint::_self_aliases "${file}")
+  (( errs == 0 )) || return "${errs}"
 
   local -a keys=()
   mapfile -t keys < <(yq -r 'keys | .[]' "${file}" 2>/dev/null)

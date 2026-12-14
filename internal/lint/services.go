@@ -395,9 +395,10 @@ func servicesMergeProblem(root *yaml.Node) string {
 // text in the parentheses is the error of yaml.v2.
 const selfAliasText = "the value of the anchor &%[1]s holds the alias *%[1]s, and Tilt stops on such a file (anchor '%[1]s' value contains itself). Remove the alias."
 
-// selfContainingAnchors lists the anchor of each node of services.yaml
-// whose value holds an alias of that node, each name once, in the order of
-// the document. Tilt reads services.yaml with yaml.v2. yaml.v2 decodes the
+// selfContainingAnchors lists the anchor of each node of services.yaml, or
+// of a per-service lok8s.yaml (lok8sYAML), whose value holds an alias of
+// that node, each name once, in the order of the document. Tilt reads both
+// files with yaml.v2. yaml.v2 decodes the
 // whole file, and an alias decodes the node that it names, so it stops on
 // such a node: "anchor 'x' value contains itself". An alias names the node
 // of the last anchor of its name before it (the Alias of yaml.v3), so an
@@ -687,6 +688,19 @@ func servicePath(root *yaml.Node, name string) string {
 func (l *Linter) lok8sYAML(name, file string) int {
 	errs := 0
 	root := firstDoc(file)
+
+	// -- anchors -- an anchor whose value holds an alias of itself: Tilt
+	// stops on the file (read_yaml decodes it with yaml.v2). Each such
+	// anchor is one error, and lint checks nothing else in this file: the
+	// bash twin reads it with yq path reads, and such a read through a
+	// merge key that reads its own map recurses until the memory runs out.
+	for _, a := range selfContainingAnchors(root) {
+		ui.ErrorTo(l.ErrOut, "  lok8s.yaml (%s): %s", name, fmt.Sprintf(selfAliasText, a))
+		errs++
+	}
+	if errs > 0 {
+		return errs
+	}
 
 	keys, _ := yqsem.MapKeys(root)
 	for _, k := range keys {
