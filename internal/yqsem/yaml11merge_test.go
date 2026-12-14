@@ -235,6 +235,7 @@ var mergeAnchorCases = []struct{ name, src, anchor string }{
 	{"a key in a list", "web: {<<: [{&k a: 1}]}\n", "k"},
 	{"the first in file order", "web: {<<: [{a: &p 1}, {<<: [&q {b: 2}]}, &r {c: 3}]}\nm: {<<: [&s {d: 4}]}\n", "p"},
 	{"a later list", "web: {<<: [{a: 1}]}\nm: {<<: [&s {d: 4}]}\n", "s"},
+	{"a later list in the same map", "web: {<<: [{a: 1}], api: {<<: [&s {d: 4}]}}\n", "s"},
 	{"aliases only", "x-a: &a {image: one}\nweb: {<<: [*a, {b: 1}]}\n", ""},
 	{"an anchor on a merge map", "web: {<<: &a {image: one}}\napi: {<<: *a}\n", ""},
 	{"a quoted key", "web: {\"<<\": [&q {a: 1}]}\n", ""},
