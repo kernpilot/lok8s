@@ -475,6 +475,58 @@ YAML
   refute_output --partial "not-checked"
 }
 
+# Tilt reads a services block that is an alias as the map that it names,
+# and a list holds no service. yq keys fails on an alias, and gives the
+# indexes of a list. These tests run the real yq. Go twins:
+# TestKustomizationReadsAnAliasServicesBlock and
+# TestKustomizationReadsNoServiceOfAList (internal/env/patches_test.go).
+@test "env::kustomization reads a services block that is an alias" {
+  _patches_setup "$(cat <<'YAML'
+registry:
+  endpoint: r.example
+defaults:
+  build: false
+x: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+  api: {}
+services: *s
+YAML
+)"
+
+  env::kustomization --no-build
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  assert_output --partial "  - name: lok8s.local/web"
+  assert_output --partial "  - name: lok8s.local/api"
+  assert_output --partial "      labelSelector: 'lok8s.dev/name=web'"
+}
+
+@test "env::kustomization reads no service of a services list" {
+  _patches_setup "$(cat <<'YAML'
+registry:
+  endpoint: r.example
+defaults:
+  build: false
+services:
+  - web: {}
+YAML
+)"
+
+  env::kustomization --no-build
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  refute_output --partial "lok8s.local/"
+  refute_output --partial "labelSelector"
+}
+
 @test "env::kustomization fails on a patch that matches none of its service's objects" {
   _patches_setup "$(cat <<'YAML'
 services:

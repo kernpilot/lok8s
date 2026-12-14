@@ -421,6 +421,39 @@ YAML
 ENVP_ALLOW="^Error: cannot get keys of" envp_case "services a string" 0 <<'YAML'
 services: web
 YAML
+# Tilt reads a services block that is an alias as the map that it names,
+# and a list holds no service. The overlay of the alias block holds the
+# patch of web and the image swaps of web and api (defaults.build false).
+envp_case "a services block that is an alias" 0 <<'YAML'
+registry:
+  endpoint: r.example
+defaults:
+  build: false
+x: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+  api: {}
+services: *s
+YAML
+envp_alias_ok=1
+for want in "  - name: lok8s.local/web" "  - name: lok8s.local/api" "      labelSelector: 'lok8s.dev/name=web'"; do
+  grep -qxF -- "${want}" "${WORK}/envp-go/clusters/alpha.dev/artifacts/kustomization.yaml" \
+    || { echo "FAIL: env kustomization patches (the overlay of an alias block): no line ${want}"; envp_alias_ok=0; }
+done
+parity::record "${envp_alias_ok}" "lo env kustomization --no-build (patches: the overlay of an alias block)"
+envp_case "a services list" 0 <<'YAML'
+registry:
+  endpoint: r.example
+defaults:
+  build: false
+services:
+  - web: {}
+YAML
 envp_case "not a list" 1 <<'YAML'
 services:
   web:

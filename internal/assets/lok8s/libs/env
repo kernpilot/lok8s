@@ -204,7 +204,10 @@ env::generate_images() {
   local g_endpoint="${5}" g_branch="${6}" g_tag="${7}" cache_queue="${8}"
 
   local svc_names svc
-  svc_names=$(echo "${merged}" | yq -r '.services // {} | keys | .[]')
+  # The names of the services, as Tilt reads the block: a block that is an
+  # alias reads as the map that it names (yq keys fails on an alias), and a
+  # block that is not a map holds no service, as the Go side reads it.
+  svc_names=$(echo "${merged}" | yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]')
   [[ -z "${svc_names}" ]] && return 0
 
   while IFS= read -r svc; do
@@ -305,8 +308,10 @@ env::generate_patches() {
   local re_unsafe='[\x{00}-\x{08}\x{0B}-\x{1F}\x{7F}-\x{9F}\x{2028}\x{2029}\x{FEFF}\x{FFFE}\x{FFFF}]'
 
   local svc_names svc
-  [[ "$(echo "${merged}" | yq -r '.services | type')" == "!!map" ]] || return 0
-  svc_names=$(echo "${merged}" | yq -r '.services | keys | .[]')
+  # The names of the services, as Tilt reads the block: a block that is an
+  # alias reads as the map that it names (yq keys fails on an alias), and a
+  # block that is not a map holds no service, as the Go side reads it.
+  svc_names=$(echo "${merged}" | yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]')
   [[ -z "${svc_names}" ]] && return 0
 
   while IFS= read -r svc; do

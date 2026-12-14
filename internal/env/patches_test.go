@@ -357,3 +357,56 @@ func TestKustomizationPatchesSkipANonMappingService(t *testing.T) {
 		t.Errorf("overlay has patches:\n%s", raw)
 	}
 }
+
+// Tilt reads a services block that is an alias as the map that it names
+// (yqsem.Lookup follows the alias): web gets its patch, and web and api get
+// an image swap, as defaults.build is false. Bats twin: "env::kustomization
+// reads a services block that is an alias".
+func TestKustomizationReadsAnAliasServicesBlock(t *testing.T) {
+	c, domainDir, errOut := patchesCtx(t, `registry:
+  endpoint: r.example
+defaults:
+  build: false
+x: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+  api: {}
+services: *s
+`)
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatalf("%v: %s", err, errOut)
+	}
+	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	for _, want := range []string{
+		"  - name: lok8s.local/web\n", "  - name: lok8s.local/api\n",
+		"      labelSelector: 'lok8s.dev/name=web'\n",
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("no %q in the overlay:\n%s", want, raw)
+		}
+	}
+}
+
+// A services block that is a list holds no service, as in Tilt. Bats twin:
+// "env::kustomization reads no service of a services list".
+func TestKustomizationReadsNoServiceOfAList(t *testing.T) {
+	c, domainDir, errOut := patchesCtx(t, `registry:
+  endpoint: r.example
+defaults:
+  build: false
+services:
+  - web: {}
+`)
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatalf("%v: %s", err, errOut)
+	}
+	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	if strings.Contains(string(raw), "lok8s.local/") || strings.Contains(string(raw), "labelSelector") {
+		t.Errorf("an image swap or a patch of a list:\n%s", raw)
+	}
+}
