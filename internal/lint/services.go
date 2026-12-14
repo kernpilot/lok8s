@@ -97,8 +97,9 @@ func (l *Linter) services() bool {
 	root := servicesDoc(svcFile)
 
 	// -- merge keys -- before any read through them: a file that yaml.v2
-	// refuses, or whose merge keys cost the bash twin too many map reads,
-	// is one error, and lint checks nothing else in services.yaml.
+	// refuses, whose merge keys cost the bash twin too many map reads, or
+	// in which a merge list defines an anchor, is one error, and lint
+	// checks nothing else in services.yaml.
 	if problem := servicesMergeProblem(root); problem != "" {
 		ui.ErrorTo(l.ErrOut, "  %s", problem)
 		ui.ErrorTo(l.ErrOut, "  1 services.yaml/lok8s.yaml validation error(s)")
