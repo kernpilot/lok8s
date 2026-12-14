@@ -201,19 +201,23 @@ lint::_services_merges() {
 # the arrays. Go twins: selfContainingAnchors and mergeReadsItself
 # (internal/lint/services.go).
 lint::_alias_walk() {
-  local file="${1}" what="${2}" depth merge anchor alias n=0 i t m
+  local file="${1}" what="${2}" depth merge anchor alias n=0 i t m sp=0 tp
   local -a deps=() ends=() names=() targets=() merges=() open=() loops=() todo=() seen=() items=()
   local -A last=() said=()
   # One line for each node: its depth, true for the alias of a merge key,
   # &anchor and *alias, each with no name when the node has none.
   while read -r depth merge anchor alias; do
     # The nodes on the stack at this depth or below end before this node.
-    while (( ${#open[@]} > 0 && deps[open[-1]] >= depth )); do
-      ends[open[-1]]=$(( n - 1 ))
-      unset 'open[-1]'
+    # sp is the size of the stack: bash 5.2 refuses the subscript -1 in
+    # deps[open[-1]].
+    while (( sp > 0 && deps[open[sp - 1]] >= depth )); do
+      ends[open[sp - 1]]=$(( n - 1 ))
+      sp=$(( sp - 1 ))
+      unset "open[sp]"
     done
     deps[n]=${depth}
-    open+=("${n}")
+    open[sp]=${n}
+    sp=$(( sp + 1 ))
     anchor="${anchor#&}" alias="${alias#\*}"
     if [[ -n "${alias}" && -n "${last[_${alias}]+set}" ]]; then
       targets[n]=${last[_${alias}]}
@@ -247,15 +251,16 @@ lint::_alias_walk() {
   # For each merged node: the nodes that a read of it reads, then its
   # merge keys.
   for t in "${!merges[@]}"; do
-    seen=() todo=("${t}")
-    while (( ${#todo[@]} > 0 )); do
-      i=${todo[-1]}
-      unset 'todo[-1]'
+    seen=() todo=("${t}") tp=1
+    while (( tp > 0 )); do
+      tp=$(( tp - 1 ))
+      i=${todo[tp]}
+      unset "todo[tp]"
       [[ -z "${seen[i]+set}" ]] || continue
       for (( m = i; m <= ends[i]; m++ )); do
         [[ -z "${seen[m]+set}" ]] || continue
         seen[m]=1
-        [[ -z "${targets[m]+set}" ]] || todo+=("${targets[m]}")
+        [[ -z "${targets[m]+set}" ]] || { todo[tp]=${targets[m]}; tp=$(( tp + 1 )); }
       done
     done
     read -ra items <<< "${merges[t]}"
