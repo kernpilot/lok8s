@@ -136,13 +136,15 @@ func TestCacheReadsRegistryParallelThroughItsMergeKeys(t *testing.T) {
 
 // The merge keys that lo env refuses stop the cache with the same line,
 // for a service and for --all, before any pull. So does a merged text that
-// does not parse (envsubst can make one): the bash stops there too, at its
-// first yq read, with the parse error of yq (a Go-only row of the
-// deviations catalogue in docs/reference/go-migration.md). Bats twins:
+// does not parse. envsubst makes one after the yq merge: `tag: $X` with
+// X='a: b' gives `tag: a: b`. The bash stops there too, at its first yq
+// read, with the parse error of yq (a Go-only row of the deviations
+// catalogue in docs/reference/go-migration.md). Bats twins:
 // "image::cache stops on the merge keys that lo env refuses, in both
 // modes" and "image::cache stops at its first read of a merged text that
 // yq cannot parse".
 func TestCacheStopsOnTheMergeKeysThatLoEnvRefuses(t *testing.T) {
+	t.Setenv("LOK8S_TEST_TAG", "a: b")
 	const parse = "[error] cannot read the merged services config ("
 	for _, tc := range []struct{ name, src, want string }{
 		{"a scalar", "services:\n  app: {<<: 1}\n",
@@ -151,7 +153,7 @@ func TestCacheStopsOnTheMergeKeysThatLoEnvRefuses(t *testing.T) {
 			"[error] cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle.\n"},
 		{"an anchor in a merge list", "services:\n  app: {<<: [&a {image: a.example/x:1}, {build: false}]}\n",
 			"[error] cannot read the merged services config: a merge list (<<: [...]) defines the anchor &a, and lo does not read an anchor in a merge list. Define the anchor outside the merge list.\n"},
-		{"a text that does not parse", "registry:\n  tag: a: b\nservices:\n  app: {}\n", parse},
+		{"a text that does not parse", "registry:\n  tag: $LOK8S_TEST_TAG\nservices:\n  app: {}\n", parse},
 	} {
 		for _, all := range []bool{false, true} {
 			name := tc.name + "/app"

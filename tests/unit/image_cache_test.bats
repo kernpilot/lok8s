@@ -145,20 +145,27 @@ YAML
   done
 }
 
-# A merged text that yq cannot parse (envsubst can make one) skips the
-# checks, as in lo env. lo runs with set -e, so the first read of the text
+# A merged text that yq cannot parse skips the checks, as in lo env.
+# envsubst can make such a text after the yq merge: `tag: $X` with X='a: b'
+# gives `tag: a: b`. lo runs with set -e, so the first read of the text
 # (registry.parallel) ends the bash, with the parse error of yq, before any
 # pull. The binary stops on that text with the line of lo env (a Go-only
 # row of the deviations catalogue in docs/reference/go-migration.md).
 @test "image::cache stops at its first read of a merged text that yq cannot parse" {
+  command -v envsubst &>/dev/null || skip "envsubst not available"
+  # The real env::services and envsubst: the yq merge, then envsubst.
+  source "${_PROJECT_ROOT}/.lok8s/libs/env"
+  unset -f envsubst
+  printf '%s\n' 'registry:' '  tag: $LOK8S_TEST_TAG' 'services:' '  app: {}' > "${BATS_TEST_TMPDIR}/services.yaml"
+  export LOK8S_TEST_TAG='a: b'
   local rc mode
-  printf '%s\n' 'registry:' '  tag: a: b' 'services:' '  app: {}' > "${BATS_TEST_TMPDIR}/merged.yaml"
   for mode in app --all; do
     set +e
     ( set -e; image::cache "${mode}"; echo "went on" ) > "${BATS_TEST_TMPDIR}/out" 2>&1
     rc=$?
     set -e
     [ "${rc}" -ne 0 ] || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+    grep -qF 'mapping values are not allowed' "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
     ! grep -qE 'cache_one|went on|cannot read the merged services config' "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
   done
 }
