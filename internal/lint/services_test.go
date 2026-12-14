@@ -201,23 +201,119 @@ func TestServicesDockerfileText(t *testing.T) {
 	}
 }
 
-// A merge key (<<) in a service entry gives the entry no dockerfile to
-// check: lint reads the keys of the entry itself, in both trees (the bash
-// follows an alias, not a merge key). The Tiltfile reads through the merge
-// key. Bats twin: "lint::services checks no dockerfile through a merge key"
-// (tests/unit/lint_services_test.bats).
-func TestServicesChecksNoDockerfileThroughAMergeKey(t *testing.T) {
+// A merge key (<<) in a service entry gives the entry the keys of its map,
+// as the Tiltfile reads them: lint checks the dockerfile that the merge key
+// gives, and names no key <<. Bats twin: "lint::services checks the
+// dockerfile that a merge key gives" (tests/unit/lint_services_test.bats).
+func TestServicesChecksTheDockerfileOfAMergeKey(t *testing.T) {
 	t.Parallel()
 	l, base, _, errOut := newLinter(t)
 	testutil.WriteFile(t, filepath.Join(base, "services.yaml"),
 		"services:\n  a:\n    watch:\n      - &x {dockerfile: prod}\n  b:\n    <<: *x\n")
 	if l.services() {
-		t.Fatal("services() = ok, want the error of the key <<")
+		t.Fatal("services() = ok, want the error of the dockerfile of services.b")
 	}
 	got := errOut.String()
-	if !strings.Contains(got, "unknown key 'services.b.<<'") || strings.Contains(got, "services.b.dockerfile") ||
+	if !strings.Contains(got, "services.yaml: services.b.dockerfile must be 'service' or 'production', got 'prod'") ||
+		strings.Contains(got, "services.b.<<") ||
 		!strings.HasSuffix(got, "[error]   1 services.yaml/lok8s.yaml validation error(s)\n") {
-		t.Errorf("stderr:\n%s\nwant the error of the key << of services.b only", got)
+		t.Errorf("stderr:\n%s\nwant the error of the dockerfile of services.b only", got)
+	}
+}
+
+// lint reads services.yaml through its merge keys (<<) as the Tiltfile reads
+// it with yaml.v2: a key after << wins, a merged key wins over a key before
+// <<, and in a merge list the first map wins. A key that only a merge key
+// gives is checked under the entry that merges it, once for each such
+// entry. A merge key in the services block adds the services of its map,
+// also for drift. Bats twin: "lint::services and lint::drift read the merge
+// keys as Tilt does" (tests/unit/lint_services_test.bats).
+func TestServicesReadsTheMergeKeysAsTilt(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"), strings.Join([]string{
+		"registry:",
+		"  endpoint: &a {dockerfile: prod, nope: 1, path: ./pa}",
+		"  tag: &c {dockerfile: production, image: x:1, odd: 2, path: ./pc}",
+		"services:",
+		"  <<: {s1: {<<: *c}}",
+		"  m:",
+		"    <<: [*a, *c]",
+		"    build: yes",
+		"  n:",
+		"    dockerfile: service",
+		"    <<: *a",
+	}, "\n")+"\n")
+	testutil.WriteFile(t, filepath.Join(base, "pa", "Tiltfile"), "# redundant\n")
+	testutil.WriteFile(t, filepath.Join(base, "pc", "Tiltfile"), "# redundant\n")
+	testutil.WriteFile(t, filepath.Join(base, "Tiltfile"), "docker_build('x', '.')\n")
+
+	if l.services() {
+		t.Fatal("services() = ok, want the errors of the merged keys")
+	}
+	allowed := "' \u2014 allowed: enabled, build, path, namespace, dockerfile, watch, registry, image, patches\n"
+	want := "[error]   services.yaml: unknown key 'services.s1.odd" + allowed +
+		"[error]   services.yaml: unknown key 'services.m.odd" + allowed +
+		"[error]   services.yaml: unknown key 'services.m.nope" + allowed +
+		"[error]   services.yaml: services.m.dockerfile must be 'service' or 'production', got 'prod'\n" +
+		"[error]   services.yaml: unknown key 'services.n.nope" + allowed +
+		"[error]   services.yaml: services.n.dockerfile must be 'service' or 'production', got 'prod'\n" +
+		"[error]   6 services.yaml/lok8s.yaml validation error(s)\n"
+	if got := errOut.String(); got != want {
+		t.Errorf("stderr:\n%s\nwant:\n%s", got, want)
+	}
+
+	errOut.Reset()
+	l.drift()
+	redundant := "/Tiltfile is redundant \u2014 lok8s() reads ./"
+	wantDrift := "[warn]   Tiltfile: contains docker_build()/k8s_yaml() while services.yaml declares 3 service(s) \u2014 prefer the 2-line form: load('./.lok8s/tilt/Tiltfile','lok8s'); lok8s()\n" +
+		"[warn]   s1: ./pc" + redundant + "pc/lok8s.yaml directly (remove the per-service Tiltfile)\n" +
+		"[warn]   m: ./pa" + redundant + "pa/lok8s.yaml directly (remove the per-service Tiltfile)\n" +
+		"[warn]   n: ./pa" + redundant + "pa/lok8s.yaml directly (remove the per-service Tiltfile)\n"
+	if got := errOut.String(); got != wantDrift {
+		t.Errorf("drift stderr:\n%s\nwant:\n%s", got, wantDrift)
+	}
+}
+
+// The merge keys (<<) that Tilt refuses (a merge value that is not a map,
+// an alias of a map or a list of maps, and a merge cycle), and a map whose
+// merge keys cost more than 10000 map reads: services prints one error and
+// checks nothing else in services.yaml, and drift warns about nothing. Bats
+// twin: "lint::services refuses the merge keys that Tilt refuses, and
+// lint::drift skips them" (tests/unit/lint_services_test.bats).
+func TestServicesRefusesTheMergeKeys(t *testing.T) {
+	t.Parallel()
+	chain := "a0: &a0 {x: 1}"
+	for i := 1; i <= 13; i++ {
+		prev := "*a" + strconv.Itoa(i-1)
+		chain += "\na" + strconv.Itoa(i) + ": &a" + strconv.Itoa(i) + " {<<: [" + prev + ", " + prev + "]}"
+	}
+	for _, tc := range []struct{ name, file, want string }{
+		{"a merge value that is not a map", "services:\n  app: {<<: [1]}\n",
+			"a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key."},
+		{"a cycle", "k: &k\n  <<: *k\nservices:\n  app: {}\n",
+			"the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
+		{"13 doublings", chain + "\nservices:\n  app: {<<: *a13}\n",
+			"the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.file)
+			testutil.WriteFile(t, filepath.Join(base, "Tiltfile"), "docker_build('x', '.')\n")
+			if l.services() {
+				t.Fatal("services() = ok, want the error of the merge keys")
+			}
+			want := "[error]   " + tc.want + "\n[error]   1 services.yaml/lok8s.yaml validation error(s)\n"
+			if got := errOut.String(); got != want {
+				t.Errorf("stderr:\n%s\nwant:\n%s", got, want)
+			}
+			errOut.Reset()
+			l.drift()
+			if got := errOut.String(); got != "" {
+				t.Errorf("drift stderr:\n%s\nwant none", got)
+			}
+		})
 	}
 }
 
@@ -381,7 +477,8 @@ func TestServicesKinds(t *testing.T) {
 
 // lint reads the keys of a block, an entry and the registry of an entry
 // that is an alias as the keys of the map that it names, in both trees. A
-// merge key (<<) stays one key, also in an entry that is an alias. Bats
+// merge key (<<) gives the keys of its map, also to an entry that is an
+// alias of the entry with the merge key. Bats
 // twin: "lint::services reads the keys of an alias"
 // (tests/unit/lint_services_test.bats).
 func TestServicesReadsTheKeysOfAnAlias(t *testing.T) {
@@ -396,7 +493,8 @@ func TestServicesReadsTheKeysOfAnAlias(t *testing.T) {
 	got := errOut.String()
 	keys := []string{
 		"registry.bad", "services.a.nope", "services.a.registry.odd", "services.b.nope",
-		"services.b.registry.odd", "services.c.registry.odd", "services.m.<<", "services.n.<<",
+		"services.b.registry.odd", "services.c.registry.odd", "services.m.nope", "services.m.registry.odd",
+		"services.n.nope", "services.n.registry.odd",
 	}
 	rest := got
 	for _, k := range keys {
@@ -409,8 +507,8 @@ func TestServicesReadsTheKeysOfAnAlias(t *testing.T) {
 	if n := strings.Count(got, "[error]"); n != len(keys)+1 {
 		t.Errorf("stderr:\n%s\nwant %d lines", got, len(keys)+1)
 	}
-	if !strings.HasSuffix(got, "[error]   8 services.yaml/lok8s.yaml validation error(s)\n") {
-		t.Errorf("stderr:\n%s\nwant 8 errors", got)
+	if !strings.HasSuffix(got, "[error]   10 services.yaml/lok8s.yaml validation error(s)\n") {
+		t.Errorf("stderr:\n%s\nwant 10 errors", got)
 	}
 }
 
