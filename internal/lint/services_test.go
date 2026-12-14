@@ -347,11 +347,13 @@ func TestServicesReadsAnAliasPathAsTilt(t *testing.T) {
 }
 
 // The merge keys (<<) that Tilt refuses (a merge value that is not a map,
-// an alias of a map or a list of maps, and a merge cycle), and a map whose
-// merge keys cost more than 10000 map reads: services prints one error and
-// checks nothing else in services.yaml, and drift warns about nothing. Bats
-// twin: "lint::services refuses the merge keys that Tilt refuses, and
-// lint::drift skips them" (tests/unit/lint_services_test.bats).
+// an alias of a map or a list of maps, and a merge cycle), a map whose
+// merge keys cost more than 10000 map reads, and an anchor that a merge
+// list defines: services prints one error and checks nothing else in
+// services.yaml, and drift warns about nothing. The line names the first
+// anchor in file order. Bats twin: "lint::services refuses the merge keys
+// that Tilt refuses, and lint::drift skips them"
+// (tests/unit/lint_services_test.bats).
 func TestServicesRefusesTheMergeKeys(t *testing.T) {
 	t.Parallel()
 	var chain strings.Builder
@@ -367,6 +369,9 @@ func TestServicesRefusesTheMergeKeys(t *testing.T) {
 			"the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
 		{"13 doublings", chain.String() + "\nservices:\n  app: {<<: *a13}\n",
 			"the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps."},
+		{"an anchor before its alias in a merge list", "services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}\n", "a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list."},
+		{"two anchors of one name in a merge list", "services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}\n", "a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list."},
+		{"two anchors of other names in a merge list", "services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}\n", "a merge list (<<: [...]) in services.yaml defines the anchor &i, so lo lint does not check services.yaml. Define the anchor outside the merge list."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

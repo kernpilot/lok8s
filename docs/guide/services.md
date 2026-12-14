@@ -949,12 +949,11 @@ names no key `<<`.
 
 Both stop on a merge key that Tilt also refuses: a merge cycle, or a
 value that is not a map, an alias of a map or a list of maps. They also
-stop when the merge keys of one map need more than 10000 map reads.
-`lo env` also stops when a merge list defines an anchor
-(`<<: [&a {image: x}, *b]`). Tilt reads such files, so the last two stops
-are lo's own. Define such an anchor outside the merge list. `lo env`
-stops with an error. `lo lint` counts one error and checks nothing else
-in `services.yaml`:
+stop when the merge keys of one map need more than 10000 map reads, and
+when a merge list defines an anchor (`<<: [&a {image: x}, *b]`). Tilt
+reads such files, so the last two stops are lo's own. Define such an
+anchor outside the merge list. `lo env` stops with an error. `lo lint`
+counts one error and checks nothing else in `services.yaml`:
 
 ```
 the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.

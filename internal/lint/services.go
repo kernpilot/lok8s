@@ -235,17 +235,26 @@ func (l *Linter) services() bool {
 // refuses (servicesMergeProblem).
 const mergeValueText = "a merge key (<<) in %s has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check %s. Correct the merge key."
 
+// mergeAnchorText is the problem line of an anchor that a merge list
+// defines (servicesMergeProblem): the file, the anchor, the file.
+const mergeAnchorText = "a merge list (<<: [...]) in %s defines the anchor &%s, so lo lint does not check %s. Define the anchor outside the merge list."
+
 // servicesMergeProblem checks the merge keys (<<) of services.yaml before
 // the reads of services and drift go through them
 // (yqsem.CheckYAML11Merges), and returns the problem line, or "" when the
 // reads can go on: a merge value that yaml.v2 refuses and a merge cycle,
 // which Tilt stops on, and a map whose merge keys cost more than
 // lodriver.MaxMergeReads map reads. On a cycle, yq recurses until the
-// memory runs out, and a doubling chain costs it minutes. Bash twin:
-// lint::_services_merges.
+// memory runs out, and a doubling chain costs it minutes. Then an anchor
+// that a merge list defines: the bash twin reverses each merge list in its
+// copy of the file (lint::_merge_copy), and the reverse would move the
+// anchor. Bash twin: lint::_services_merges.
 func servicesMergeProblem(root *yaml.Node) string {
 	const file = "services.yaml"
 	err := yqsem.CheckYAML11Merges(root, lodriver.MaxMergeReads)
+	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
+		return fmt.Sprintf(mergeAnchorText, file, anchor.Anchor, file)
+	}
 	switch {
 	case err == nil:
 		return ""

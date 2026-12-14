@@ -141,18 +141,24 @@ lint::_service_path() {
 # through them (spec::merge_guard): a merge value that yaml.v2 refuses and
 # a merge cycle, which Tilt stops on, and a map whose merge keys cost more
 # than _SPEC_KVER_MAX_READS map reads. On a cycle, yq recurses until the
-# memory runs out, and a doubling chain costs it minutes. Prints the
-# problem as one [error] line and returns 1. A file with no merge key, or
-# that yq cannot read, passes: no read goes through a merge key there. Go
-# twin: servicesMergeProblem (internal/lint/services.go).
+# memory runs out, and a doubling chain costs it minutes. Then an anchor
+# that a merge list defines (spec::merge_anchor): lint::_merge_copy
+# reverses each merge list, and the reverse would move the anchor. Prints
+# the problem as one [error] line and returns 1. A file with no merge key,
+# or that yq cannot read, passes: no read goes through a merge key there.
+# Go twin: servicesMergeProblem (internal/lint/services.go).
 lint::_services_merges() {
-  local file="${1}" merges
+  local file="${1}" merges text
   merges=$(yq ea -r '[... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge")] | length' "${file}" 2>/dev/null)
   [[ "${merges}" =~ ^[1-9][0-9]*$ ]] || return 0
-  spec::merge_quiet spec::merge_guard "$(<"${file}")" \
+  text=$(<"${file}")
+  spec::merge_quiet spec::merge_guard "${text}" \
     "  a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key." \
     "  the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle." \
-    "  the merge keys (<<) in services.yaml need more than ${_SPEC_KVER_MAX_READS} map reads, so lo lint does not check services.yaml. Merge fewer maps."
+    "  the merge keys (<<) in services.yaml need more than ${_SPEC_KVER_MAX_READS} map reads, so lo lint does not check services.yaml. Merge fewer maps." || return 1
+  spec::merge_quiet spec::merge_anchor "${text}" \
+    "  a merge list (<<: [...]) in services.yaml defines the anchor &" \
+    ", so lo lint does not check services.yaml. Define the anchor outside the merge list."
 }
 
 # lint::_merge_copy <file> <var>: sets <var> to the file that the reads of
@@ -308,8 +314,9 @@ lint::services() {
   local errs=0
 
   # -- merge keys -- before any read through them: a file that yaml.v2
-  # refuses, or whose merge keys cost too many map reads, is one error, and
-  # lint checks nothing else in services.yaml.
+  # refuses, whose merge keys cost too many map reads, or in which a merge
+  # list defines an anchor, is one error, and lint checks nothing else in
+  # services.yaml.
   if ! lint::_services_merges "${svc_file}"; then
     error "  1 services.yaml/lok8s.yaml validation error(s)"
     return 1

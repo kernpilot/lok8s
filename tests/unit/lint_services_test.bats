@@ -833,11 +833,13 @@ YAML
 }
 
 # The merge keys (<<) that Tilt refuses (a merge value that is not a map,
-# an alias of a map or a list of maps, and a merge cycle), and a map whose
-# merge keys cost more than 10000 map reads: lint::services prints one
-# error and checks nothing else in services.yaml, and lint::drift warns
-# about nothing. yq would recurse on the cycle until the memory runs out.
-# Go twin: TestServicesRefusesTheMergeKeys (internal/lint).
+# an alias of a map or a list of maps, and a merge cycle), a map whose
+# merge keys cost more than 10000 map reads, and an anchor that a merge
+# list defines: lint::services prints one error and checks nothing else in
+# services.yaml, and lint::drift warns about nothing. yq would recurse on
+# the cycle until the memory runs out, and the reverse of
+# lint::_merge_copy would move the anchor. The line names the first anchor
+# in file order. Go twin: TestServicesRefusesTheMergeKeys (internal/lint).
 @test "lint::services refuses the merge keys that Tilt refuses, and lint::drift skips them" {
   bats_require_minimum_version 1.5.0
   local chain="a0: &a0 {x: 1}" i row file want
@@ -848,6 +850,9 @@ YAML
     $'services:\n  app: {<<: [1]}|a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key.'
     $'k: &k\n  <<: *k\nservices:\n  app: {}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
     "${chain}"$'\nservices:\n  app: {<<: *a13}|the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps.'
+    $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}|a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
+    $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}|a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
+    $'services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}|a merge list (<<: [...]) in services.yaml defines the anchor &i, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
   )
   printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
   for row in "${rows[@]}"; do

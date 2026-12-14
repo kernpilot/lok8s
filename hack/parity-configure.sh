@@ -912,9 +912,10 @@ for side in bash go; do
 done
 # The merge keys (<<) of services.yaml that Tilt refuses (a merge value
 # that is not a map, an alias of a map or a list of maps, and a merge
-# cycle), and a map whose merge keys cost more than 10000 map reads, each in
-# a project of its own: one error, no other check of services.yaml, and no
-# drift warning.
+# cycle), a map whose merge keys cost more than 10000 map reads, and an
+# anchor that a merge list defines (the bash copy of lint reverses the
+# list), each in a project of its own: one error, no other check of
+# services.yaml, and no drift warning.
 fmg_case() {  # <name> <services.yaml> <the problem line>
   local dir="${WORK}/fmg-${1}" side
   parity::new_project "${dir}"
@@ -937,6 +938,7 @@ done
 fmg_case fmv $'services:\n  app: {<<: [1]}' "a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key."
 fmg_case fmc $'k: &k\n  <<: *k\nservices:\n  app: {}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
 fmg_case fmr "${fmg_chain}"$'\nservices:\n  app: {<<: *a13}' "the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps."
+fmg_case fma $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}' "a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list."
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case
