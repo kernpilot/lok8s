@@ -885,19 +885,41 @@ services.yaml: services.worker: 'image' and 'registry' are mutually exclusive
 If you see one of these, fix the YAML: the framework won't paper over it
 with silent fallbacks.
 
-`lo lint` checks three fields of `services.yaml` before Tilt reads them:
-`defaults.dockerfile`, and the `dockerfile` and the `path` of a service.
-When you set `defaults.dockerfile` or the `dockerfile` of a service, its
-value must be the text `service` or `production`. When you set the `path`
-of a service, its value must be text that is not empty. Each other value
-is one error that names the value: a null, a boolean, a number, a map, a
-list or an alias (`*name`). Tilt refuses `dockerfile: false`, and it reads
-`path: false` as the directory `False/`.
+`lo lint` checks the types in `services.yaml` before Tilt reads them.
+When you set one of these keys, its value must be:
+
+| Key | Value |
+|---|---|
+| `registry`, `defaults`, `services`, each `services.<name>` and its `registry` | a map |
+| `registry.parallel` | an integer in digits that is not below 0 (`0`, `4`) |
+| `defaults.build` and the `build` of a service | a boolean, as Tilt reads it (see below) |
+| `defaults.dockerfile` and the `dockerfile` of a service | the text `service` or `production` |
+| The `path` and the `image` of a service | text that is not empty, as Tilt reads it (see below) |
+| The `watch` of a service | a list |
+
+Each other value is one error that names the value: for example a null, a
+boolean, a number, a map, a list or an alias (`*name`). A map or a list
+can also be an alias of one. lint checks no key in a map that has the
+wrong type. Tilt refuses `dockerfile: false`, and it reads `path: false`
+as the directory `False/`.
+
+Tilt reads `services.yaml` as YAML 1.1. So a boolean is also one of the
+texts `yes`, `no`, `on`, `off`, `y` and `n` when you write it without
+quotes: in lower case, with a capital first letter (`Off`), or in
+capitals (`YES`). A quoted `"yes"` is text, and so is `!!str yes`. Tilt
+cannot read `!!bool maybe`, so lint refuses it.
+
+A boolean is not text, so `image: yes` and `path: Off` are errors. Tilt
+reads a value with the tag `!` as text (`! true` is the text `true`). So
+`build: ! true` and `parallel: ! 5` are errors, but `image: ! 1` is the
+text `1`.
 
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
 services.yaml: services.api.dockerfile must be 'service' or 'production', got 'prod'
 services.yaml: services.api.path must be a non-empty string, got ''
+services.yaml: services.api.build must be a bool, got 'maybe'
+services.yaml: services.worker must be a mapping, got ''
 ```
 
 ## Unlabeled resources

@@ -730,6 +730,80 @@ for side in bash go; do
   kver_pin "${side}: fdock refuses the dockerfile of an alias entry" "${WORK}/${side}.err" "services.yaml: services.f.dockerfile must be 'service' or 'production', got 'prod'"
   kver_pin "${side}: fdock counts five errors" "${WORK}/${side}.err" "5 services.yaml/lok8s.yaml validation error(s)"
 done
+# The types that the Tiltfile checks, in a project of its own: a
+# registry.parallel below 0, a defaults.build that is text, an entry that
+# is not a map, a watch, a build and an image of the wrong type, and the
+# registry of an entry that is a list. Service c has each of these right:
+# its build is off, which Tilt reads as a boolean (YAML 1.1).
+# The entry e is an alias of the entry b: both trees check it as b.
+FTYPE="${WORK}/ftype"
+parity::new_project "${FTYPE}"
+mkdir -p "${FTYPE}/clusters/fy.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fy\nspec:\n  bootstrap: []\n' \
+  > "${FTYPE}/clusters/fy.dev/cluster.lok8s.yaml"
+printf 'registry:\n  parallel: -1\ndefaults:\n  build: "yes"\nservices:\n  a: x\n  b: &b\n    watch: src\n    build: "true"\n    image: ""\n  c:\n    watch: [src]\n    build: off\n    image: nginx:1\n  d:\n    registry: [x]\n  e: *b\n' \
+  > "${FTYPE}/services.yaml"
+PARITY_DIR_GO="${FTYPE}" PARITY_DIR_BASH="${FTYPE}" check - lint --domain fy.dev
+for side in bash go; do
+  kver_pin "${side}: ftype passes service c" "${WORK}/${side}.err" "services.c" absent
+  kver_pin "${side}: ftype refuses a parallel below 0" "${WORK}/${side}.err" "services.yaml: registry.parallel must be a non-negative integer in digits, got '-1'"
+  kver_pin "${side}: ftype refuses a text defaults.build" "${WORK}/${side}.err" "services.yaml: defaults.build must be a bool, got 'yes'"
+  kver_pin "${side}: ftype refuses an entry that is not a map" "${WORK}/${side}.err" "services.yaml: services.a must be a mapping, got 'x'"
+  kver_pin "${side}: ftype refuses a text watch" "${WORK}/${side}.err" "services.yaml: services.b.watch must be a list, got 'src'"
+  kver_pin "${side}: ftype refuses a text build" "${WORK}/${side}.err" "services.yaml: services.b.build must be a bool, got 'true'"
+  kver_pin "${side}: ftype refuses an empty image" "${WORK}/${side}.err" "services.yaml: services.b.image must be a non-empty string, got ''"
+  kver_pin "${side}: ftype refuses a registry list of an entry" "${WORK}/${side}.err" "services.yaml: services.d.registry must be a mapping, got a list"
+  kver_pin "${side}: ftype refuses the text watch of an alias entry" "${WORK}/${side}.err" "services.yaml: services.e.watch must be a list, got 'src'"
+  kver_pin "${side}: ftype refuses the text build of an alias entry" "${WORK}/${side}.err" "services.yaml: services.e.build must be a bool, got 'true'"
+  kver_pin "${side}: ftype refuses the empty image of an alias entry" "${WORK}/${side}.err" "services.yaml: services.e.image must be a non-empty string, got ''"
+  kver_pin "${side}: ftype counts ten errors" "${WORK}/${side}.err" "10 services.yaml/lok8s.yaml validation error(s)"
+done
+# The three blocks of services.yaml, each not a map: lint names each one
+# and checks no key in them (no registry.0, and no services.0.build for
+# the text build of the list item).
+FBLOCK="${WORK}/fblock"
+parity::new_project "${FBLOCK}"
+mkdir -p "${FBLOCK}/clusters/fk.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fk\nspec:\n  bootstrap: []\n' \
+  > "${FBLOCK}/clusters/fk.dev/cluster.lok8s.yaml"
+printf 'registry: [x]\ndefaults:\nservices:\n  - build: yes\n' > "${FBLOCK}/services.yaml"
+PARITY_DIR_GO="${FBLOCK}" PARITY_DIR_BASH="${FBLOCK}" check - lint --domain fk.dev
+for side in bash go; do
+  kver_pin "${side}: fblock refuses a registry list" "${WORK}/${side}.err" "services.yaml: registry must be a mapping, got a list"
+  kver_pin "${side}: fblock refuses a null defaults" "${WORK}/${side}.err" "services.yaml: defaults must be a mapping, got ''"
+  kver_pin "${side}: fblock refuses a services list" "${WORK}/${side}.err" "services.yaml: services must be a mapping, got a list"
+  kver_pin "${side}: fblock checks no key of the registry list" "${WORK}/${side}.err" "registry.0" absent
+  kver_pin "${side}: fblock checks no entry of the services list" "${WORK}/${side}.err" "services.0" absent
+  kver_pin "${side}: fblock counts three errors" "${WORK}/${side}.err" "3 services.yaml/lok8s.yaml validation error(s)"
+done
+# The tag ! and the YAML 1.1 booleans as Tilt reads them, and a services
+# block that is an alias, in a project of its own. yaml.v2 reads a scalar
+# with the tag ! as text: `parallel: ! 5` and `build: ! true` are wrong,
+# and `path: ! 1` and `image: ! 1` are text. A plain yes or Off is a
+# boolean to Tilt, so it is no text. Both trees read the entries of the
+# alias, and the keys of an alias entry and of an alias registry.
+FBANG="${WORK}/fbang"
+parity::new_project "${FBANG}"
+mkdir -p "${FBANG}/clusters/fg.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fg\nspec:\n  bootstrap: []\n' \
+  > "${FBANG}/clusters/fg.dev/cluster.lok8s.yaml"
+printf 'registry:\n  parallel: ! 5\n  endpoint: &s\n    a:\n      watch: src\n      build: ! true\n      image: yes\n      path: Off\n      nope: 1\n    b: &b\n      registry: &r {tag: v1, odd: 2}\n    c: *b\n    d:\n      registry: *r\n      path: ! 1\n    e:\n      image: ! 1\ndefaults:\n  build: ! yes\nservices: *s\n' \
+  > "${FBANG}/services.yaml"
+PARITY_DIR_GO="${FBANG}" PARITY_DIR_BASH="${FBANG}" check - lint --domain fg.dev
+for side in bash go; do
+  kver_pin "${side}: fbang refuses a parallel with the tag !" "${WORK}/${side}.err" "services.yaml: registry.parallel must be a non-negative integer in digits, got '5'"
+  kver_pin "${side}: fbang refuses a defaults.build with the tag !" "${WORK}/${side}.err" "services.yaml: defaults.build must be a bool, got 'yes'"
+  kver_pin "${side}: fbang reads the keys of an entry of the alias" "${WORK}/${side}.err" "unknown key 'services.a.nope'"
+  kver_pin "${side}: fbang refuses the text watch of an entry of the alias" "${WORK}/${side}.err" "services.yaml: services.a.watch must be a list, got 'src'"
+  kver_pin "${side}: fbang refuses a build with the tag !" "${WORK}/${side}.err" "services.yaml: services.a.build must be a bool, got 'true'"
+  kver_pin "${side}: fbang refuses the image yes" "${WORK}/${side}.err" "services.yaml: services.a.image must be a non-empty string, got 'yes'"
+  kver_pin "${side}: fbang refuses the path Off" "${WORK}/${side}.err" "services.yaml: services.a.path must be a non-empty string, got 'Off'"
+  kver_pin "${side}: fbang reads the keys of the registry of an alias entry" "${WORK}/${side}.err" "unknown key 'services.c.registry.odd'"
+  kver_pin "${side}: fbang reads the keys of an alias registry" "${WORK}/${side}.err" "unknown key 'services.d.registry.odd'"
+  kver_pin "${side}: fbang passes a path with the tag !" "${WORK}/${side}.err" "services.d.path" absent
+  kver_pin "${side}: fbang passes an image with the tag !" "${WORK}/${side}.err" "services.e" absent
+  kver_pin "${side}: fbang counts ten errors" "${WORK}/${side}.err" "10 services.yaml/lok8s.yaml validation error(s)"
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

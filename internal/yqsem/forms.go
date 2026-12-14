@@ -986,6 +986,30 @@ func HasNonSpecificTag(src []byte, doc, n *yaml.Node) bool {
 	return n != nil && nonSpecificTag(n, sourceLines(src), startOwners([]*yaml.Node{doc}))
 }
 
+// MarkNonSpecificTags gives each scalar under root that has the
+// non-specific tag ! in src (nonSpecificTag) the tag "!", as yq keeps it.
+// yaml.v3 parsed root from src, and it gives such a scalar the tag that it
+// resolves (`! 5` is !!int). go.yaml.in/yaml/v2, which Tilt reads
+// services.yaml with, reads it as a string. A key and an item of a list
+// get the mark too. A map and a list keep their tag, and the walk does not
+// follow an alias: it marks the scalar at its anchor.
+func MarkNonSpecificTags(src []byte, root *yaml.Node) {
+	if root == nil {
+		return
+	}
+	lines, owners := sourceLines(src), startOwners([]*yaml.Node{root})
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode && nonSpecificTag(n, lines, owners) {
+			n.Tag = "!"
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	walk(root)
+}
+
 // charAt returns the character at p, or 0 when p is outside lines.
 func charAt(lines [][]rune, p srcPos) rune {
 	if p.line < 1 || p.line > len(lines) {

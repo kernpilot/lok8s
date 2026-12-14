@@ -91,6 +91,13 @@ func (l *Linter) services() bool {
 	fmt.Fprintln(l.Out, "Validating: services.yaml")
 	errs := 0
 	root := firstDoc(svcFile)
+	// Tilt reads services.yaml with yaml.v2, which reads a scalar with the
+	// non-specific tag ! as text (`build: ! true` is the text true).
+	// yaml.v3 hides that tag, so set it from the source, as yq keeps it
+	// (bash: lint::_kind_tag).
+	if src, err := os.ReadFile(svcFile); err == nil {
+		yqsem.MarkNonSpecificTags(src, root)
+	}
 
 	// -- top-level keys --
 	topKeys, _ := yqsem.MapKeys(root)
@@ -102,6 +109,14 @@ func (l *Linter) services() bool {
 			ui.ErrorTo(l.ErrOut, "  services.yaml: unknown top-level key '%s' — allowed: %s", k, allowedHint(lintServicesTop))
 			errs++
 		}
+	}
+
+	// -- the blocks: registry, defaults and services must each be a map
+	// (also through an alias), as the Tiltfile reads them. MapKeys and
+	// HasKey find no key in a block that is not a map, so lint checks no
+	// key of it.
+	for _, block := range []string{"registry", "defaults", "services"} {
+		errs += l.kindCheck(root, block, "map", block, "a mapping")
 	}
 
 	// -- registry block --
@@ -116,6 +131,7 @@ func (l *Linter) services() bool {
 				errs++
 			}
 		}
+		errs += l.kindCheck(yqsem.Lookup(root, "registry"), "parallel", "count", "registry.parallel", "a non-negative integer in digits")
 	}
 
 	// -- defaults block --
@@ -131,12 +147,20 @@ func (l *Linter) services() bool {
 			}
 		}
 		errs += l.dockerfileText(yqsem.Lookup(root, "defaults"), "defaults.dockerfile")
+		errs += l.kindCheck(yqsem.Lookup(root, "defaults"), "build", "bool", "defaults.build", "a bool")
 	}
 
 	// -- per-service entries --
 	svcNames, _ := yqsem.MapKeys(yqsem.Lookup(root, "services"))
 	for _, name := range svcNames {
 		if name == "" {
+			continue
+		}
+		// An entry must be a map (also through an alias), as the Tiltfile
+		// checks. lint checks no key of an entry that is not a map, and not
+		// the lok8s.yaml of its path.
+		if l.kindCheck(yqsem.Lookup(root, "services"), name, "map", "services."+name, "a mapping") > 0 {
+			errs++
 			continue
 		}
 		entry := yqsem.Lookup(root, "services", name)
@@ -159,7 +183,9 @@ func (l *Linter) services() bool {
 			errs++
 		}
 
-		// per-service registry sub-keys.
+		// per-service registry: a map, as the Tiltfile checks, then its
+		// sub-keys (MapKeys finds none in a registry that is not a map).
+		errs += l.kindCheck(entry, "registry", "map", "services."+name+".registry", "a mapping")
 		if hasRegistry {
 			sregKeys, _ := yqsem.MapKeys(yqsem.Lookup(entry, "registry"))
 			for _, k := range sregKeys {
@@ -174,6 +200,13 @@ func (l *Linter) services() bool {
 		}
 
 		errs += l.dockerfileText(entry, "services."+name+".dockerfile")
+		// watch, build and image, when the key is there, as the Tiltfile
+		// checks them: a list, a bool, and text. An empty image is an error
+		// too: lo env reads it as no pin, but the Tiltfile reads it as a pin
+		// and does not build the service.
+		errs += l.kindCheck(entry, "watch", "list", "services."+name+".watch", "a list")
+		errs += l.kindCheck(entry, "build", "bool", "services."+name+".build", "a bool")
+		errs += l.kindCheck(entry, "image", "text", "services."+name+".image", "a non-empty string")
 		errs += l.servicePathText(entry, name)
 
 		// Resolve path: and validate the per-service lok8s.yaml.
@@ -229,24 +262,89 @@ func (l *Linter) servicePathText(entry *yaml.Node, name string) int {
 
 // textField checks a field of services.yaml that the Tiltfile reads as
 // text (bash: lint::_text_field). ok is true when the field of m under key
-// is a string (the tag !!str) that valid accepts. yaml.v3 gives a value
-// with the non-specific tag ! (`dockerfile: ! service`) the tag !!str; the
-// bash accepts the tag ! that yq keeps. Else shown names the
-// value for the error: 'v', with v as yq -r prints it (an alias as *name,
-// a null as the file writes it), or "a map" or "a list".
+// is a scalar that valid accepts, with the tag !!str or the non-specific
+// tag ! (services marks it: yqsem.MarkNonSpecificTags), and that Tilt does
+// not read as a boolean (yqsem.YAML11BoolValue: the plain `yes` and `Off`
+// are booleans). yaml.v2, which Tilt reads services.yaml with, reads a
+// scalar with the tag ! as text (`! 1` is the text 1). shown names the
+// value as shownValue does.
 func textField(m *yaml.Node, key string, valid func(string) bool) (ok bool, shown string) {
 	v := yqsem.MapValue(m, key)
+	_, isBool := yqsem.YAML11BoolValue(v)
+	text := v != nil && v.Kind == yaml.ScalarNode && (v.Tag == "!!str" || v.Tag == "!") && !isBool
+	return text && valid(v.Value), shownValue(v)
+}
+
+// countText is the text of a count: digits only.
+var countText = regexp.MustCompile(`^[0-9]+$`)
+
+// kindField checks a field of services.yaml that the Tiltfile checks by
+// its type (bash: lint::_kind_field). ok is true when the field of m under
+// key is of the kind:
+//   - "map" or "list": a map or a list, also through an alias, which yq
+//     and the Tiltfile follow.
+//   - "bool": a scalar that Tilt reads as a boolean (yqsem.YAML11BoolValue):
+//     Tilt reads YAML 1.1, so a plain `yes` or `off` is one, and `! true`
+//     (the tag "!") is text.
+//   - "count": a scalar with the tag !!int, in digits only (`! 5` has the
+//     tag "!": it is text). The Tiltfile refuses an integer below 0, and lo
+//     image refuses each value of registry.parallel that is not digits.
+//   - "text": a string that is not empty (textField).
+//
+// yq -r prints an alias to a scalar as *name, so that alias is no bool, no
+// count and no text. shown names the value as shownValue does.
+func kindField(m *yaml.Node, key, kind string) (ok bool, shown string) {
+	v := yqsem.MapValue(m, key)
+	if kind == "text" {
+		return textField(m, key, func(s string) bool { return s != "" })
+	}
+	if d := yqsem.Deref(v); d != nil {
+		switch kind {
+		case "map":
+			ok = d.Kind == yaml.MappingNode
+		case "list":
+			ok = d.Kind == yaml.SequenceNode
+		case "bool":
+			_, ok = yqsem.YAML11BoolValue(v)
+		case "count":
+			ok = v.Kind == yaml.ScalarNode && v.Tag == "!!int" && countText.MatchString(v.Value)
+		}
+	}
+	return ok, shownValue(v)
+}
+
+// kindCheck checks the value of key in the map m, when the key is there,
+// with kindField (bash: lint::_kind_check). A value of another kind is the
+// error "<field> must be <want>, got <value>". It returns the number of
+// errors it printed (0 or 1).
+func (l *Linter) kindCheck(m *yaml.Node, key, kind, field, want string) int {
+	if !yqsem.HasKey(m, key) {
+		return 0
+	}
+	ok, shown := kindField(m, key, kind)
+	if ok {
+		return 0
+	}
+	ui.ErrorTo(l.ErrOut, "  services.yaml: %s must be %s, got %s", field, want, shown)
+	return 1
+}
+
+// shownValue names a value of services.yaml for an error of lint (bash:
+// lint::_shown): "a map" or "a list" (also with a tag, as `! [a]`), else
+// 'v', with v as yq -r prints it (an alias as *name, a null as the file
+// writes it). No value shows as two single quotes.
+func shownValue(v *yaml.Node) string {
 	switch {
 	case v == nil:
-		return false, "''"
+		return "''"
 	case v.Kind == yaml.MappingNode:
-		return false, "a map"
+		return "a map"
 	case v.Kind == yaml.SequenceNode:
-		return false, "a list"
+		return "a list"
 	case v.Kind == yaml.AliasNode:
-		return false, "'*" + v.Value + "'"
+		return "'*" + v.Value + "'"
 	}
-	return v.Tag == "!!str" && valid(v.Value), "'" + v.Value + "'"
+	return "'" + v.Value + "'"
 }
 
 // servicePath resolves a service's path: (bash: yq -r '.services."<n>".path

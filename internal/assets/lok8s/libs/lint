@@ -108,29 +108,116 @@ lint::_has() {
   [[ "$(yq -r "${path} | (select(kind == \"alias\") | explode(.)) // . | has(\"${key}\")" "${file}" 2>/dev/null)" == true ]]
 }
 
-# lint::_text_field <file> <yq path> <ERE>: the check of a field of
-# services.yaml that the Tiltfile reads as text. Returns 0 when the field
-# is a string that the ERE matches: the tag !!str, or the non-specific tag
-# ! (`dockerfile: ! service`), which yq keeps and which makes the value a
-# string (yaml.v3 and the Tiltfile read it as one). Else prints the value
-# as the error names it and returns 1: 'v', with v as yq -r prints it (an
-# alias as *name, a null as the file writes it, a trailing newline kept),
-# or "a map" or "a list". A read with `//` would take a null and a boolean
-# false as no value. Go twin: textField (internal/lint/services.go).
-lint::_text_field() {
-  local file="${1}" path="${2}" re="${3}" tag value
-  tag=$(yq -r "${path} | tag" "${file}" 2>/dev/null)
-  case "${tag}" in
-    '!!map') echo "a map"; return 1 ;;
-    '!!seq') echo "a list"; return 1 ;;
+# lint::_keys <file> <yq path of a map>: the keys of the map at the path,
+# one on each line. A map that is an alias reads as the map that it names,
+# as the Go reader (yqsem.MapKeys) reads it: yq keys fails on an alias. A
+# merge key (<<) stays one key, as in Go: explode of the alias does not
+# add the keys of the merge key.
+lint::_keys() {
+  yq -r "${2} | (select(kind == \"alias\") | explode(.)) // . | keys | .[]" "${1}" 2>/dev/null
+}
+
+# lint::_shown <file> <yq path>: the value of a field of services.yaml as
+# the error of lint names it: "a map" or "a list" (also with a tag, as
+# `! [a]`), else 'v', with v as yq -r prints it (an alias as *name, a null
+# as the file writes it, a trailing newline kept). Go twin: shownValue
+# (internal/lint/services.go).
+lint::_shown() {
+  local file="${1}" path="${2}" value
+  case "$(yq -r "${path} | kind" "${file}" 2>/dev/null)" in
+    map) echo "a map"; return 0 ;;
+    seq) echo "a list"; return 0 ;;
   esac
   # yq -r ends the value with one newline. The dot keeps the newlines of
   # the value itself from the command substitution.
   value=$(yq -r "${path}" "${file}" 2>/dev/null; echo .)
   value="${value%.}"
   value="${value%$'\n'}"
-  [[ ( "${tag}" == '!!str' || "${tag}" == '!' ) && "${value}" =~ ${re} ]] && return 0
   echo "'${value}'"
+}
+
+# lint::_kind_tag <file> <yq path>: the kind of a value of services.yaml
+# (scalar, map, seq or alias) and its tag, as Tilt reads them. yq keeps
+# the non-specific tag ! (`build: ! true`), and yaml.v2, which Tilt reads
+# services.yaml with, reads a scalar with that tag as text: `! true` and
+# `! 5` are a scalar !!str here. yaml.v3 hides the tag, and the Go twin
+# sets it from the source (yqsem.MarkNonSpecificTags).
+lint::_kind_tag() {
+  local file="${1}" path="${2}" kts
+  kts=$(yq -r "${path} | kind + \" \" + tag + \" \" + style" "${file}" 2>/dev/null)
+  case "${kts}" in
+    'scalar ! '*) echo "scalar !!str" ;;
+    *) echo "${kts% *}" ;;
+  esac
+}
+
+# lint::_text_field <file> <yq path> <ERE>: the check of a field of
+# services.yaml that the Tiltfile reads as text. Returns 0 when the field
+# is a string that the ERE matches: a scalar with the tag !!str, as
+# lint::_kind_tag reads it (`dockerfile: ! service` is one), that Tilt does
+# not read as a boolean (_SPEC_YAML11_BOOL: the plain `yes` and `Off` are
+# booleans). Else prints the value as lint::_shown names it and returns 1.
+# A read with `//` would take a null and a boolean false as no value. Go
+# twin: textField (internal/lint/services.go).
+lint::_text_field() {
+  local file="${1}" path="${2}" re="${3}" shown
+  shown=$(lint::_shown "${file}" "${path}")
+  case "$(lint::_kind_tag "${file}" "${path}")" in
+    # shown is the value in single quotes.
+    'scalar !!str')
+      [[ "${shown:1:-1}" =~ ${re} && -z "$(yq -r "${path} | ${_SPEC_YAML11_BOOL}" "${file}" 2>/dev/null)" ]] && return 0
+      ;;
+  esac
+  echo "${shown}"
+  return 1
+}
+
+# lint::_kind_field <file> <yq path> <kind>: the check of a field of
+# services.yaml that the Tiltfile checks by its type. Returns 0 when the
+# field is of the kind:
+# - map or list: a map or a list, also through an alias, which yq and the
+#   Tiltfile follow.
+# - bool: a scalar that Tilt reads as a boolean (_SPEC_YAML11_BOOL in
+#   utils/spec.sh): Tilt reads YAML 1.1, so a plain `yes` or `off` is one,
+#   and `! true` is text.
+# - count: a scalar with the tag !!int, in digits only (lint::_kind_tag:
+#   `! 5` is text). The Tiltfile refuses an integer below 0, and lo image
+#   refuses each value of registry.parallel that is not digits.
+# - text: a string that is not empty (lint::_text_field).
+# yq -r prints an alias to a scalar as *name, so that alias is no bool, no
+# count and no text. Else prints the value as lint::_shown names it and
+# returns 1. Go twin: kindField (internal/lint/services.go).
+lint::_kind_field() {
+  local file="${1}" path="${2}" kind="${3}" shown
+  case "${kind}" in
+    text) lint::_text_field "${file}" "${path}" '.'; return ;;
+    map | list)
+      case "${kind}:$(yq -r "${path} | explode(.) | kind" "${file}" 2>/dev/null)" in
+        map:map | list:seq) return 0 ;;
+      esac
+      ;;
+    bool) [[ -z "$(yq -r "${path} | ${_SPEC_YAML11_BOOL}" "${file}" 2>/dev/null)" ]] || return 0 ;;
+  esac
+  shown=$(lint::_shown "${file}" "${path}")
+  case "${kind}:$(lint::_kind_tag "${file}" "${path}")" in
+    # shown is the value in single quotes.
+    'count:scalar !!int') [[ "${shown:1:-1}" =~ ^[0-9]+$ ]] && return 0 ;;
+  esac
+  echo "${shown}"
+  return 1
+}
+
+# lint::_kind_check <file> <yq path of a map> <key> <kind> <field> <want>:
+# when the map has the key (lint::_has: a map that is an alias counts as
+# the map that it names), checks its value with lint::_kind_field. A
+# value of another kind is the error "<field> must be <want>, got <value>".
+# Returns 1 when it printed the error, else 0. Go twin: kindCheck
+# (internal/lint/services.go).
+lint::_kind_check() {
+  local file="${1}" map="${2}" key="${3}" kind="${4}" field="${5}" want="${6}" shown
+  lint::_has "${file}" "${map}" "${key}" || return 0
+  shown=$(lint::_kind_field "${file}" "${map%.}.\"${key}\"" "${kind}") && return 0
+  error "  services.yaml: ${field} must be ${want}, got ${shown}"
   return 1
 }
 
@@ -163,10 +250,23 @@ lint::services() {
     fi
   done
 
+  # -- the blocks: registry, defaults and services must each be a map
+  # (also through an alias), as the Tiltfile reads them. lint checks no key
+  # of a block that is not a map: yq keys gives the indices of a list.
+  local -a map_blocks=()
+  local block
+  for block in registry defaults services; do
+    if ! lint::_kind_check "${svc_file}" . "${block}" map "${block}" 'a mapping'; then
+      errs=$(( errs + 1 ))
+    elif _lint_in_list "${block}" "${top_keys[@]}"; then
+      map_blocks+=("${block}")
+    fi
+  done
+
   # -- registry block --
-  if _lint_in_list registry "${top_keys[@]}"; then
+  if _lint_in_list registry "${map_blocks[@]}"; then
     local -a reg_keys=()
-    mapfile -t reg_keys < <(yq -r '.registry | keys | .[]' "${svc_file}" 2>/dev/null)
+    mapfile -t reg_keys < <(lint::_keys "${svc_file}" .registry)
     for k in "${reg_keys[@]}"; do
       [[ -n "${k}" ]] || continue
       if ! _lint_in_list "${k}" "${_LINT_SERVICES_REGISTRY[@]}"; then
@@ -174,12 +274,13 @@ lint::services() {
         errs=$(( errs + 1 ))
       fi
     done
+    lint::_kind_check "${svc_file}" .registry parallel count registry.parallel 'a non-negative integer in digits' || errs=$(( errs + 1 ))
   fi
 
   # -- defaults block --
-  if _lint_in_list defaults "${top_keys[@]}"; then
+  if _lint_in_list defaults "${map_blocks[@]}"; then
     local -a def_keys=()
-    mapfile -t def_keys < <(yq -r '.defaults | keys | .[]' "${svc_file}" 2>/dev/null)
+    mapfile -t def_keys < <(lint::_keys "${svc_file}" .defaults)
     for k in "${def_keys[@]}"; do
       [[ -n "${k}" ]] || continue
       if ! _lint_in_list "${k}" "${_LINT_SERVICES_DEFAULTS[@]}"; then
@@ -197,16 +298,26 @@ lint::services() {
         errs=$(( errs + 1 ))
       fi
     fi
+    lint::_kind_check "${svc_file}" .defaults build bool defaults.build 'a bool' || errs=$(( errs + 1 ))
   fi
 
   # -- per-service entries --
   local -a svc_names=()
-  mapfile -t svc_names < <(yq -r '.services // {} | keys | .[]' "${svc_file}" 2>/dev/null)
+  if _lint_in_list services "${map_blocks[@]}"; then
+    mapfile -t svc_names < <(lint::_keys "${svc_file}" .services)
+  fi
   local name
   for name in "${svc_names[@]}"; do
     [[ -n "${name}" ]] || continue
+    # An entry must be a map (also through an alias), as the Tiltfile
+    # checks. lint checks no key of an entry that is not a map, and not the
+    # lok8s.yaml of its path.
+    if ! lint::_kind_check "${svc_file}" .services "${name}" map "services.${name}" 'a mapping'; then
+      errs=$(( errs + 1 ))
+      continue
+    fi
     local -a entry_keys=()
-    mapfile -t entry_keys < <(yq -r ".services.\"${name}\" | keys | .[]" "${svc_file}" 2>/dev/null)
+    mapfile -t entry_keys < <(lint::_keys "${svc_file}" ".services.\"${name}\"")
     for k in "${entry_keys[@]}"; do
       [[ -n "${k}" ]] || continue
       if ! _lint_in_list "${k}" "${_LINT_SERVICE_ENTRY[@]}"; then
@@ -224,10 +335,14 @@ lint::services() {
       errs=$(( errs + 1 ))
     fi
 
-    # per-service registry sub-keys.
-    if [[ "${has_registry}" == 1 ]]; then
+    # per-service registry: a map, as the Tiltfile checks, then its
+    # sub-keys (only of a map: yq keys gives the indices of a list). Both
+    # read an entry and a registry that is an alias, as Go does.
+    if ! lint::_kind_check "${svc_file}" ".services.\"${name}\"" registry map "services.${name}.registry" 'a mapping'; then
+      errs=$(( errs + 1 ))
+    elif [[ "${has_registry}" == 1 ]]; then
       local -a sreg_keys=()
-      mapfile -t sreg_keys < <(yq -r ".services.\"${name}\".registry | keys | .[]" "${svc_file}" 2>/dev/null)
+      mapfile -t sreg_keys < <(lint::_keys "${svc_file}" ".services.\"${name}\".registry")
       for k in "${sreg_keys[@]}"; do
         [[ -n "${k}" ]] || continue
         if ! _lint_in_list "${k}" "${_LINT_SERVICE_ENTRY_REGISTRY[@]}"; then
@@ -247,6 +362,14 @@ lint::services() {
         errs=$(( errs + 1 ))
       fi
     fi
+
+    # watch, build and image, when the key is there, as the Tiltfile
+    # checks them: a list, a bool, and text. An empty image is an error
+    # too: lo env reads it as no pin, but the Tiltfile reads it as a pin and
+    # does not build the service.
+    lint::_kind_check "${svc_file}" ".services.\"${name}\"" watch list "services.${name}.watch" 'a list' || errs=$(( errs + 1 ))
+    lint::_kind_check "${svc_file}" ".services.\"${name}\"" build bool "services.${name}.build" 'a bool' || errs=$(( errs + 1 ))
+    lint::_kind_check "${svc_file}" ".services.\"${name}\"" image text "services.${name}.image" 'a non-empty string' || errs=$(( errs + 1 ))
 
     # The path of a service, when the key is there, must be text that is
     # not empty. The Tiltfile reads each other value as text (false as

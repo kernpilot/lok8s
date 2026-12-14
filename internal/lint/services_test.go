@@ -4,6 +4,7 @@ package lint
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -84,7 +85,8 @@ func TestServicesTextFields(t *testing.T) {
 		{"dockerfile number", "defaults:\n  dockerfile: 1\n", df("'1'")},
 		{"dockerfile map", "defaults:\n  dockerfile: {a: 1}\n", df("a map")},
 		{"dockerfile list", "defaults:\n  dockerfile: [service]\n", df("a list")},
-		{"dockerfile alias", "defaults:\n  build: &b service\n  dockerfile: *b\n", df("'*b'")},
+		{"dockerfile list with a non-specific tag", "defaults:\n  dockerfile: ! [service]\n", df("a list")},
+		{"dockerfile alias", "registry:\n  endpoint: &b service\ndefaults:\n  dockerfile: *b\n", df("'*b'")},
 		{"dockerfile non-specific tag", "defaults:\n  dockerfile: ! service\n", ""},
 		{"dockerfile non-specific tag on a number", "defaults:\n  dockerfile: ! 1\n", df("'1'")},
 		{"dockerfile trailing newline", "defaults:\n  dockerfile: |\n    service\n", df("'service\n'")},
@@ -95,8 +97,15 @@ func TestServicesTextFields(t *testing.T) {
 		{"path null", "services:\n  app:\n    path: null\n", path("'null'")},
 		{"path empty text", "services:\n  app:\n    path: \"\"\n", path("''")},
 		{"path number", "services:\n  app:\n    path: 1\n", path("'1'")},
+		{"path yes", "services:\n  app:\n    path: yes\n", path("'yes'")},
+		{"path Off", "services:\n  app:\n    path: Off\n", path("'Off'")},
+		{"path quoted yes", "services:\n  app:\n    path: \"yes\"\n", ""},
 		{"path map", "services:\n  app:\n    path: {a: 1}\n", path("a map")},
+		{"path list with a non-specific tag", "services:\n  app:\n    path: ! [./src]\n", path("a list")},
 		{"path non-specific tag", "services:\n  app:\n    path: ! ./src\n", ""},
+		{"path non-specific tag on a number", "services:\n  app:\n    path: ! 1\n", ""},
+		{"path non-specific tag on a quoted number", "services:\n  app:\n    path: ! \"1\"\n", ""},
+		{"path yes with a non-specific tag", "services:\n  app:\n    path: ! yes\n", ""},
 		{"no path", "services:\n  app:\n    build: true\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -209,5 +218,217 @@ func TestServicesChecksNoDockerfileThroughAMergeKey(t *testing.T) {
 	if !strings.Contains(got, "unknown key 'services.b.<<'") || strings.Contains(got, "services.b.dockerfile") ||
 		!strings.HasSuffix(got, "[error]   1 services.yaml/lok8s.yaml validation error(s)\n") {
 		t.Errorf("stderr:\n%s\nwant the error of the key << of services.b only", got)
+	}
+}
+
+// The types of services.yaml that the Tiltfile checks. registry, defaults,
+// services and each entry are maps, registry.parallel is an integer in
+// digits, build is a bool as Tilt reads it (YAML 1.1: also a plain yes,
+// on, n or Off), watch is a list, the registry of an entry is a
+// map, and image is text that is not empty. Each other value is one error
+// that names the value as yq -r prints it, or "a map" or "a list". A map or
+// a list can be an alias of one, but an alias of a scalar is an error. lint
+// checks no key of a block or an entry that is not a map. Bats twin:
+// "lint::services checks the types that the Tiltfile checks"
+// (tests/unit/lint_services_test.bats).
+func TestServicesKinds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, yaml string
+		errs       []string
+	}{
+		{"parallel 4", "registry:\n  parallel: 4\n", nil},
+		{"parallel 0", "registry:\n  parallel: 0\n", nil},
+		{"parallel with the tag of an integer", "registry:\n  parallel: !!int \"7\"\n", nil},
+		{"parallel with a non-specific tag", "registry:\n  parallel: ! 5\n", []string{"registry.parallel must be a non-negative integer in digits, got '5'"}},
+		{"parallel below 0", "registry:\n  parallel: -1\n", []string{"registry.parallel must be a non-negative integer in digits, got '-1'"}},
+		{"parallel in hex", "registry:\n  parallel: 0x10\n", []string{"registry.parallel must be a non-negative integer in digits, got '0x10'"}},
+		{"parallel with a plus", "registry:\n  parallel: +3\n", []string{"registry.parallel must be a non-negative integer in digits, got '+3'"}},
+		{"parallel text", "registry:\n  parallel: \"2\"\n", []string{"registry.parallel must be a non-negative integer in digits, got '2'"}},
+		{"parallel float", "registry:\n  parallel: 1.0\n", []string{"registry.parallel must be a non-negative integer in digits, got '1.0'"}},
+		{"parallel null", "registry:\n  parallel:\n", []string{"registry.parallel must be a non-negative integer in digits, got ''"}},
+		{"parallel list", "registry:\n  parallel: [1]\n", []string{"registry.parallel must be a non-negative integer in digits, got a list"}},
+		{"parallel alias", "registry:\n  endpoint: &n 2\n  parallel: *n\n", []string{"registry.parallel must be a non-negative integer in digits, got '*n'"}},
+		{"defaults build true", "defaults:\n  build: true\n", nil},
+		{"defaults build False", "defaults:\n  build: False\n", nil},
+		{"defaults build yes", "defaults:\n  build: yes\n", nil},
+		{"defaults build maybe", "defaults:\n  build: maybe\n", []string{"defaults.build must be a bool, got 'maybe'"}},
+		{"defaults build text", "defaults:\n  build: \"true\"\n", []string{"defaults.build must be a bool, got 'true'"}},
+		{"defaults build tilde", "defaults:\n  build: ~\n", []string{"defaults.build must be a bool, got '~'"}},
+		{"defaults build non-specific tag", "defaults:\n  build: ! true\n", []string{"defaults.build must be a bool, got 'true'"}},
+		{"defaults build quoted with a non-specific tag", "defaults:\n  build: ! \"true\"\n", []string{"defaults.build must be a bool, got 'true'"}},
+		{"defaults build yes with a non-specific tag", "defaults:\n  build: ! yes\n", []string{"defaults.build must be a bool, got 'yes'"}},
+		{"defaults build alias", "registry:\n  endpoint: &b true\ndefaults:\n  build: *b\n", []string{"defaults.build must be a bool, got '*b'"}},
+		{"registry list", "registry: [a]\n", []string{"registry must be a mapping, got a list"}},
+		{"defaults null", "defaults:\n", []string{"defaults must be a mapping, got ''"}},
+		{"services text", "services: app\n", []string{"services must be a mapping, got 'app'"}},
+		{"services list", "services:\n  - build: maybe\n", []string{"services must be a mapping, got a list"}},
+		{"services empty map", "services: {}\n", nil},
+		{"services alias of a map", "defaults: &d {}\nservices: *d\n", nil},
+		{
+			"services alias of a map with entries",
+			"registry:\n  endpoint: &s\n    app:\n      build: maybe\n      watch: src\nservices: *s\n",
+			[]string{"services.app.watch must be a list, got 'src'", "services.app.build must be a bool, got 'maybe'"},
+		},
+		{"entry text", "services:\n  app: x\n", []string{"services.app must be a mapping, got 'x'"}},
+		{"entry null", "services:\n  app:\n", []string{"services.app must be a mapping, got ''"}},
+		{"entry list", "services:\n  app: [image, registry]\n", []string{"services.app must be a mapping, got a list"}},
+		{"entry empty map", "services:\n  app: {}\n", nil},
+		{"entry with a non-specific tag", "services:\n  app: ! {path: ./app}\n", nil},
+		{"watch list", "services:\n  app:\n    watch: [a, b]\n", nil},
+		{"watch empty list", "services:\n  app:\n    watch: []\n", nil},
+		{"watch with a non-specific tag", "services:\n  app:\n    watch: ! [a]\n", nil},
+		{"watch alias of a list", "services:\n  base:\n    watch: &w [a]\n  app:\n    watch: *w\n", nil},
+		{"watch text", "services:\n  app:\n    watch: src\n", []string{"services.app.watch must be a list, got 'src'"}},
+		{"watch null", "services:\n  app:\n    watch:\n", []string{"services.app.watch must be a list, got ''"}},
+		{"watch map", "services:\n  app:\n    watch: {a: 1}\n", []string{"services.app.watch must be a list, got a map"}},
+		{"watch alias of a map", "services:\n  base:\n    registry: &m {tag: v1}\n  app:\n    watch: *m\n", []string{"services.app.watch must be a list, got '*m'"}},
+		{"build false", "services:\n  app:\n    build: false\n", nil},
+		{"build TRUE", "services:\n  app:\n    build: TRUE\n", nil},
+		{"build text", "services:\n  app:\n    build: \"false\"\n", []string{"services.app.build must be a bool, got 'false'"}},
+		{"build no", "services:\n  app:\n    build: no\n", nil},
+		{"build on", "services:\n  app:\n    build: on\n", nil},
+		{"build Off", "services:\n  app:\n    build: Off\n", nil},
+		{"build Y", "services:\n  app:\n    build: Y\n", nil},
+		{"build n", "services:\n  app:\n    build: n\n", nil},
+		{"build true with a non-specific tag", "services:\n  app:\n    build: ! true\n", []string{"services.app.build must be a bool, got 'true'"}},
+		{"build yes with the tag of a boolean", "services:\n  app:\n    build: !!bool yes\n", nil},
+		{"build maybe with the tag of a boolean", "services:\n  app:\n    build: !!bool maybe\n", []string{"services.app.build must be a bool, got 'maybe'"}},
+		{"build on with the tag of a string", "services:\n  app:\n    build: !!str on\n", []string{"services.app.build must be a bool, got 'on'"}},
+		{"build number", "services:\n  app:\n    build: 1\n", []string{"services.app.build must be a bool, got '1'"}},
+		{"entry registry map", "services:\n  app:\n    registry:\n      tag: v1\n", nil},
+		{"entry registry text", "services:\n  app:\n    registry: ghcr.io\n", []string{"services.app.registry must be a mapping, got 'ghcr.io'"}},
+		{"entry registry list", "services:\n  app:\n    registry: [endpoint]\n", []string{"services.app.registry must be a mapping, got a list"}},
+		{"image ref", "services:\n  app:\n    image: nginx:1.27\n", nil},
+		{"image with a non-specific tag", "services:\n  app:\n    image: ! nginx\n", nil},
+		{"image empty text", "services:\n  app:\n    image: \"\"\n", []string{"services.app.image must be a non-empty string, got ''"}},
+		{"image null", "services:\n  app:\n    image:\n", []string{"services.app.image must be a non-empty string, got ''"}},
+		{"image number", "services:\n  app:\n    image: 1\n", []string{"services.app.image must be a non-empty string, got '1'"}},
+		{"image number with a non-specific tag", "services:\n  app:\n    image: ! 1\n", nil},
+		{"image yes", "services:\n  app:\n    image: yes\n", []string{"services.app.image must be a non-empty string, got 'yes'"}},
+		{"image y", "services:\n  app:\n    image: y\n", []string{"services.app.image must be a non-empty string, got 'y'"}},
+		{"image Off", "services:\n  app:\n    image: Off\n", []string{"services.app.image must be a non-empty string, got 'Off'"}},
+		{"image quoted yes", "services:\n  app:\n    image: \"yes\"\n", nil},
+		{"image yes with a non-specific tag", "services:\n  app:\n    image: ! yes\n", nil},
+		{"image true with a non-specific tag", "services:\n  app:\n    image: ! true\n", nil},
+		{"image map", "services:\n  app:\n    image: {a: 1}\n", []string{"services.app.image must be a non-empty string, got a map"}},
+		{"image alias", "services:\n  app:\n    path: &i nginx\n    image: *i\n", []string{"services.app.image must be a non-empty string, got '*i'"}},
+		{
+			"entry alias with a watch, a build and an image of the wrong type",
+			"services:\n  a: &e\n    watch: src\n    build: maybe\n    image: \"\"\n  b: *e\n",
+			[]string{
+				"services.a.watch must be a list, got 'src'",
+				"services.a.build must be a bool, got 'maybe'",
+				"services.a.image must be a non-empty string, got ''",
+				"services.b.watch must be a list, got 'src'",
+				"services.b.build must be a bool, got 'maybe'",
+				"services.b.image must be a non-empty string, got ''",
+			},
+		},
+		{
+			"entry alias with a registry list",
+			"services:\n  a: &e\n    registry: [x]\n  b: *e\n",
+			[]string{
+				"services.a.registry must be a mapping, got a list",
+				"services.b.registry must be a mapping, got a list",
+			},
+		},
+		{
+			"defaults alias with a text build",
+			"services:\n  a: &d\n    build: \"yes\"\ndefaults: *d\n",
+			[]string{
+				"defaults.build must be a bool, got 'yes'",
+				"services.a.build must be a bool, got 'yes'",
+			},
+		},
+		{"registry alias with a parallel below 0", "services:\n  a:\n    watch:\n      - &r {parallel: -1}\nregistry: *r\n", []string{"registry.parallel must be a non-negative integer in digits, got '-1'"}},
+		{
+			"the order of the errors",
+			"registry: [x]\ndefaults:\n  build: \"yes\"\nservices:\n  b: x\n  a:\n    image: \"\"\n    build: 1\n    watch: w\n    dockerfile: prod\n    path: \"\"\n",
+			[]string{
+				"registry must be a mapping, got a list",
+				"defaults.build must be a bool, got 'yes'",
+				"services.b must be a mapping, got 'x'",
+				"services.a.dockerfile must be 'service' or 'production', got 'prod'",
+				"services.a.watch must be a list, got 'w'",
+				"services.a.build must be a bool, got '1'",
+				"services.a.image must be a non-empty string, got ''",
+				"services.a.path must be a non-empty string, got ''",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var wantB strings.Builder
+			for _, e := range tc.errs {
+				wantB.WriteString("[error]   services.yaml: " + e + "\n")
+			}
+			if len(tc.errs) > 0 {
+				wantB.WriteString("[error]   " + strconv.Itoa(len(tc.errs)) + " services.yaml/lok8s.yaml validation error(s)\n")
+			}
+			want := wantB.String()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.yaml)
+			if ok := l.services(); ok != (want == "") {
+				t.Errorf("services() = %v, want %v", ok, want == "")
+			}
+			if got := errOut.String(); got != want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
+			}
+		})
+	}
+}
+
+// lint reads the keys of a block, an entry and the registry of an entry
+// that is an alias as the keys of the map that it names, in both trees. A
+// merge key (<<) stays one key, also in an entry that is an alias. Bats
+// twin: "lint::services reads the keys of an alias"
+// (tests/unit/lint_services_test.bats).
+func TestServicesReadsTheKeysOfAnAlias(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"),
+		"services:\n  a: &e\n    watch:\n      - &r {endpoint: x, bad: 1}\n    nope: 1\n    registry: &sr {tag: v1, odd: 2}\n"+
+			"  b: *e\n  c:\n    registry: *sr\n  m: &m\n    <<: *e\n  n: *m\nregistry: *r\n")
+	if l.services() {
+		t.Fatal("services() = ok, want the errors of the unknown keys")
+	}
+	got := errOut.String()
+	keys := []string{
+		"registry.bad", "services.a.nope", "services.a.registry.odd", "services.b.nope",
+		"services.b.registry.odd", "services.c.registry.odd", "services.m.<<", "services.n.<<",
+	}
+	rest := got
+	for _, k := range keys {
+		_, after, found := strings.Cut(rest, "[error]   services.yaml: unknown key '"+k+"' ")
+		if !found {
+			t.Fatalf("stderr:\n%s\nwant the unknown key %s, in the order %v", got, k, keys)
+		}
+		rest = after
+	}
+	if n := strings.Count(got, "[error]"); n != len(keys)+1 {
+		t.Errorf("stderr:\n%s\nwant %d lines", got, len(keys)+1)
+	}
+	if !strings.HasSuffix(got, "[error]   8 services.yaml/lok8s.yaml validation error(s)\n") {
+		t.Errorf("stderr:\n%s\nwant 8 errors", got)
+	}
+}
+
+// An entry that is not a map is one error, and lint checks no lok8s.yaml at
+// the path of the entry (./<name>). Bats twin: "lint::services checks no
+// lok8s.yaml of an entry that is not a map"
+// (tests/unit/lint_services_test.bats).
+func TestServicesChecksNoLok8sYAMLOfAnEntryThatIsNotAMap(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app: x\n")
+	testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), "components:\n  - build: .\n")
+	if l.services() {
+		t.Error("services() = true, want false")
+	}
+	want := "[error]   services.yaml: services.app must be a mapping, got 'x'\n" +
+		"[error]   1 services.yaml/lok8s.yaml validation error(s)\n"
+	if got := errOut.String(); got != want {
+		t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
 	}
 }
