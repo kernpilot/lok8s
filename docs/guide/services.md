@@ -924,6 +924,10 @@ it names, as Tilt does: `endpoint: *reg` reads the text that the anchor
 list in a text field (`prefix`, `endpoint`, `branch`, `tag` and the
 `image` of a service) as a missing value.
 
+Tilt reads the `services` block as a map. It stops when the block is a
+list with entries, and so do `lo env` and `lo image cache`, also with
+`--all`. An empty list holds no service.
+
 The Tiltfile skips a service when its entry has the key `enabled` and the
 value is false in Starlark, and `lo env` reads the value the same way.
 These values are false:

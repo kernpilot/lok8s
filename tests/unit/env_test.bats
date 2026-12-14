@@ -476,10 +476,11 @@ YAML
 }
 
 # Tilt reads a services block that is an alias as the map that it names,
-# and a list holds no service. yq keys fails on an alias, and gives the
-# indexes of a list. These tests run the real yq. Go twins:
-# TestKustomizationReadsAnAliasServicesBlock and
-# TestKustomizationReadsNoServiceOfAList (internal/env/patches_test.go).
+# and it stops on a list with entries (env::merge_read). yq keys fails on
+# an alias, and gives the indexes of a list. These tests run the real yq.
+# Go twins: TestKustomizationReadsAnAliasServicesBlock and
+# TestKustomizationStopsOnAListBeforeAnyPatch
+# (internal/env/patches_test.go).
 @test "env::kustomization reads a services block that is an alias" {
   _patches_setup "$(cat <<'YAML'
 registry:
@@ -508,7 +509,7 @@ YAML
   assert_output --partial "      labelSelector: 'lok8s.dev/name=web'"
 }
 
-@test "env::kustomization reads no service of a services list" {
+@test "env::kustomization stops on a services list before any patch" {
   _patches_setup "$(cat <<'YAML'
 registry:
   endpoint: r.example
@@ -519,12 +520,10 @@ services:
 YAML
 )"
 
-  env::kustomization --no-build
-
-  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
-  assert_success
-  refute_output --partial "lok8s.local/"
-  refute_output --partial "labelSelector"
+  run env::kustomization --no-build
+  assert_failure
+  assert_output "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+  [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
 }
 
 # Tilt reads services.yaml with yaml.v2: a key after << wins, a key before <<
@@ -680,6 +679,27 @@ YAML
     refute_output --partial "yaml-fix-merge-anchor-to-spec"
     [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
   done
+}
+
+# Tilt reads the services block as a map: it stops on a list with entries,
+# also through an alias or a merge key. lo env stops there too, with one
+# [error] line, and writes no overlay (env::merge_read). An empty list reads
+# as no services, as in Tilt. Go twin: TestKustomizationStopsOnAServicesList.
+@test "env::kustomization stops on a services block that is a list" {
+  local text
+  for text in $'services:\n  - app' $'x-l: &l [{app: {}}]\nservices: *l' $'x-b: &b {services: [app]}\n<<: *b'; do
+    _images_setup "${text}"
+    rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
+    run env::kustomization --no-build
+    assert_failure
+    assert_output "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+    [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  done
+
+  _images_setup 'services: []'
+  run env::kustomization --no-build
+  assert_success
+  [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
 }
 
 # An anchor that a merge list defines: spec::merge_order would move it, so

@@ -145,6 +145,21 @@ YAML
   done
 }
 
+# A services block that is a list with entries stops the cache with the
+# line of lo env, for a service and for --all, before any pull, as Tilt
+# stops on it (env::merge_read). Go twin: TestCacheStopsOnAServicesList.
+@test "image::cache stops on a services block that is a list, in both modes" {
+  printf '%s\n' 'registry: {endpoint: r.example}' 'services:' '  - app' > "${BATS_TEST_TMPDIR}/merged.yaml"
+  mkdir -p "${PATH_CLUSTERS}/test.example/artifacts"
+  printf '%s\t%s\t%s\t%s\n' app q.example/b/app:t b t > "${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  local mode
+  for mode in app --all; do
+    run image::cache "${mode}"
+    assert_failure
+    assert_output "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+  done
+}
+
 # A merged text that yq cannot parse skips the checks, as in lo env.
 # envsubst can make such a text after the yq merge: `tag: $X` with X='a: b'
 # gives `tag: a: b`. lo runs with set -e, so the first read of the text
