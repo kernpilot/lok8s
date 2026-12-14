@@ -342,13 +342,14 @@ func TestServicesKinds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			want := ""
+			var wantB strings.Builder
 			for _, e := range tc.errs {
-				want += "[error]   services.yaml: " + e + "\n"
+				wantB.WriteString("[error]   services.yaml: " + e + "\n")
 			}
 			if len(tc.errs) > 0 {
-				want += "[error]   " + strconv.Itoa(len(tc.errs)) + " services.yaml/lok8s.yaml validation error(s)\n"
+				wantB.WriteString("[error]   " + strconv.Itoa(len(tc.errs)) + " services.yaml/lok8s.yaml validation error(s)\n")
 			}
+			want := wantB.String()
 			l, base, _, errOut := newLinter(t)
 			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.yaml)
 			if ok := l.services(); ok != (want == "") {
