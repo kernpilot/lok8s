@@ -303,13 +303,13 @@ func (c *Context) Cache(ctx context.Context, service string, force, all bool) er
 
 	// Resolve effective registry coordinates for this service, as lo env
 	// reads them for its image swap (yqsem.LookupYAML11).
-	gEndpoint := env.ReadText(yqsem.LookupYAML11(merged, "registry", "endpoint"), "${DOCKER_REGISTRY}", subst)
-	gBranch := env.ReadText(yqsem.LookupYAML11(merged, "registry", "branch"), "${DOCKER_PROJECT}", subst)
-	gTag := env.ReadText(yqsem.LookupYAML11(merged, "registry", "tag"), "${DOCKER_TAG}", subst)
+	gEndpoint := env.ReadText(yqsem.LookupYAML11(merged, "registry", "endpoint"), "${DOCKER_REGISTRY}", env.Subst)
+	gBranch := env.ReadText(yqsem.LookupYAML11(merged, "registry", "branch"), "${DOCKER_PROJECT}", env.Subst)
+	gTag := env.ReadText(yqsem.LookupYAML11(merged, "registry", "tag"), "${DOCKER_TAG}", env.Subst)
 
-	sEndpoint := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "endpoint"), gEndpoint, subst)
-	sBranch := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "branch"), gBranch, subst)
-	sTag := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "tag"), gTag, subst)
+	sEndpoint := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "endpoint"), gEndpoint, env.Subst)
+	sBranch := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "branch"), gBranch, env.Subst)
+	sTag := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "tag"), gTag, env.Subst)
 
 	if sEndpoint == "" {
 		ui.ErrorTo(c.ErrOut, "service '%s' has no registry.endpoint configured (set spec.registries.endpoint or services.%s.registry.endpoint)", service, service)
@@ -533,8 +533,4 @@ func (c *Context) Clean(ctx context.Context, network string) error {
 		Stdout: c.Out, Stderr: io.Discard})
 	fmt.Fprintf(c.Out, ":: run 'lo registry up --cache' or 'lo provision' to recreate\n")
 	return nil
-}
-
-func subst(s string) string {
-	return string(env.BareEnvsubst([]byte(s)))
 }
