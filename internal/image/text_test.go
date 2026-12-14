@@ -31,6 +31,17 @@ services:
       tag: !!bool no
 `
 
+// cacheTextFixture is the same as _cache_text_fixture, the bats copy of
+// the cache. TestTheTextFixtureCopiesAreTheSame (internal/env) compares
+// that copy and the other three with textFixture. The heredoc adds the
+// last line break.
+func TestCacheTextFixtureIsTheBatsCopy(t *testing.T) {
+	got := testutil.Between(t, "tests/unit/image_cache_test.bats", "\n_cache_text_fixture() {\n  cat <<'YAML'\n", "\nYAML\n") + "\n"
+	if got != cacheTextFixture {
+		t.Errorf("_cache_text_fixture differs from cacheTextFixture: %s", testutil.FirstDiff(cacheTextFixture, got))
+	}
+}
+
 // The cache reads each text as lo env does (env.ReadText): a boolean
 // false gives the default, and the line breaks at the end of a block go.
 // So it pulls the ref that lo env queued for web and api. Before, the
