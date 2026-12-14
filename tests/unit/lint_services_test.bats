@@ -884,7 +884,10 @@ YAML
 # and ! x, two merge keys), the name of an alias, and no text for a key
 # that is a list. The error names the first such map in the order of the
 # file, its path, the key and the line of its second entry, and lint::drift
-# prints nothing. A null `~` and a `null` have other texts, an alias key
+# prints nothing. The depth of the path selects the name of a map with no
+# path text, two merge keys get one merge list, and a NUL character in the
+# key or the path gives the line only. A null `~` and a `null` have other
+# texts, an alias key
 # has the name of the alias, and lint reads the first document only. Go
 # twin: TestServicesRefusesAMapWithAKeyTwice (internal/lint/services_test.go).
 @test "lint::services refuses a map with a key twice, and lint::drift skips it" {
@@ -894,13 +897,17 @@ YAML
     $'services: &s {app: {<<: *s}, app: {}}|the map services in services.yaml has the key \'app\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
     $'metadata: &a {x: *a, x: 1}|the map metadata in services.yaml has the key \'x\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
     $'services:\n  app:\n    build: true\n  web: {}\n  app:\n    build: 5|the map services in services.yaml has the key \'app\' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.'
-    $'a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 4), so lo lint does not check services.yaml. Write each key once.'
-    $'a: &a {k: 1}\nservices:\n  app: {<<: *a, "<<": {j: 2}}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once.'
+    $'a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: \'<<: *a\' and \'<<: *b\' become \'<<: [*b, *a]\'.'
+    $'a: &a {k: 1}\nservices:\n  app: {<<: *a, "<<": {j: 2}}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 3), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: \'<<: *a\' and \'<<: *b\' become \'<<: [*b, *a]\'.'
     $'metadata: {x: 1, \'x\': 2}|the map metadata in services.yaml has the key \'x\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
     $'metadata: {1: a, "1": b}|the map metadata in services.yaml has the key \'1\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
     $'metadata: {x: 1, ! x: 2}|the map metadata in services.yaml has the key \'x\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
     $'metadata: {? [1] : a, ? [2] : b}|the map metadata in services.yaml has the key \'\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
     $'metadata: {? {a: 1, a: 2} : v}|the map metadata. in services.yaml has the key \'a\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'? {a: 1, a: 2}\n: v\nservices:\n  app: {}|the map in a key of the top-level map in services.yaml has the key \'a\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {"a\\0b": 1, "a\\0b": 2}\nservices:\n  app: {}|a map in services.yaml has a key twice (the second one at line 1). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once.'
+    $'metadata:\n  "a\\0b":\n    x: 1\n    x: 2\nservices:\n  app: {}|a map in services.yaml has a key twice (the second one at line 4). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {"a\\0b": 1, c: 1, c: 2}\nservices:\n  app: {}|the map metadata in services.yaml has the key \'c\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
     $'services: {}\nservices: {}|the top-level map in services.yaml has the key \'services\' twice (the second one at line 2), so lo lint does not check services.yaml. Write each key once.'
     $'services:\n  app:\n    patches: [{a: 1, a: 2}]|the map services.app.patches.0 in services.yaml has the key \'a\' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once.'
     $'metadata:\n  a:\n    b: {q: 1, q: 2}\n    p: 1\n    p: 2|the map metadata.a in services.yaml has the key \'p\' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.'

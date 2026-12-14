@@ -252,8 +252,22 @@ const mergeAnchorText = "a merge list (<<: [...]) in %s defines the anchor &%s, 
 
 // equalKeyText is the problem line of a map with a key twice
 // (equalKeyProblem): the map, the file, the key, the line of its second
-// entry, the file.
-const equalKeyText = "%s in %s has the key '%s' twice (the second one at line %d), so lo lint does not check %s. Write each key once."
+// entry, the file, and the fix (equalKeyFix or equalMergeKeyFix).
+const equalKeyText = "%s in %s has the key '%s' twice (the second one at line %d), so lo lint does not check %s. %s"
+
+// equalKeyFix is the fix of equalKeyText for each key but the merge key.
+const equalKeyFix = "Write each key once."
+
+// equalMergeKeyFix is the fix of equalKeyText for two merge keys (<<): one
+// merge list with the later map first. Of two merge keys the later one
+// wins, but in a merge list the first map wins (yaml.v2).
+const equalMergeKeyFix = "Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
+
+// equalKeyNULText is the problem line of a map with a key twice when the
+// key or the path of the map holds a NUL character (equalKeyProblem): the
+// file, the line of the second entry, the file. yq -0 cannot give such a
+// value, so the bash twin names the line only.
+const equalKeyNULText = "a map in %s has a key twice (the second one at line %d). The key or the path of the map holds a NUL character, so lo lint does not check %s. Write each key once."
 
 // equalKeyProblem checks the keys of the maps of services.yaml, and returns
 // the problem line of the first map, in the order of the file, that has
@@ -261,12 +275,17 @@ const equalKeyText = "%s in %s has the key '%s' twice (the second one at line %d
 // text of a scalar (`x` and 'x' are the same key, and so are `1` and "1",
 // and two merge keys <<), the name of an alias, and no text for a map or a
 // list. That is how yq holds a key: it keeps one entry of the text, and
-// `...` and a path read do not see the entries before the last one. YAML
-// 1.2 does not allow such a map, and yaml.v3 refuses it. The walk visits a
+// `...` and a path read do not see the entries before the last one. lo
+// lint compares the text only, so `1` and "1" are one key here, although
+// YAML reads two keys. The walk visits a
 // map before the maps in it, and each key before its value, as `...` of yq
 // does. It does not follow an alias. The path of the map joins the keys
 // and the list indexes on the way to it with ".", as `path` of yq gives
-// them: a key that is a map or a list adds "". The top level has no path.
+// them: a key that is a map or a list adds "". The top level has no path
+// and is "the top-level map", and a map with the path "" (a key of the
+// top-level map) is "the map in a key of the top-level map". Two merge
+// keys get equalMergeKeyFix. A NUL character in the key or the path gives
+// equalKeyNULText, as the bash twin cannot read such a value from yq.
 // Bash twin: lint::_equal_keys.
 func equalKeyProblem(root *yaml.Node) string {
 	const file = "services.yaml"
@@ -286,11 +305,23 @@ func equalKeyProblem(root *yaml.Node) string {
 					seen[k.Value] = true
 					continue
 				}
-				where := "the map " + strings.Join(path, ".")
-				if len(path) == 0 {
-					where = "the top-level map"
+				pathText := strings.Join(path, ".")
+				if strings.ContainsRune(pathText, 0) || strings.ContainsRune(k.Value, 0) {
+					problem = fmt.Sprintf(equalKeyNULText, file, k.Line, file)
+					return true
 				}
-				problem = fmt.Sprintf(equalKeyText, where, file, k.Value, k.Line, file)
+				where := "the map " + pathText
+				switch {
+				case len(path) == 0:
+					where = "the top-level map"
+				case pathText == "":
+					where = "the map in a key of the top-level map"
+				}
+				fix := equalKeyFix
+				if k.Value == "<<" {
+					fix = equalMergeKeyFix
+				}
+				problem = fmt.Sprintf(equalKeyText, where, file, k.Value, k.Line, file, fix)
 				return true
 			}
 			for i := 0; i+1 < len(n.Content); i += 2 {

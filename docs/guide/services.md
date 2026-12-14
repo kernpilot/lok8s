@@ -999,17 +999,26 @@ alias brings it back. `lo lint` then prints the error of a merge cycle
 nothing else in `services.yaml`.
 
 `lo lint` also stops on a map that has a key twice, before all other
-checks of `services.yaml`. YAML 1.2 does not allow such a map. Two keys
-are the same key when their text is the same: `app` and `app`, and also
-`x` and `'x'`, `1` and `"1"`, or two merge keys `<<`. yq reads only the
-last entry of such a key, so `lo lint` cannot check the entries before
-it. Tilt keeps the last entry too, but it also reads the entries before
-it, and it stops when one of them holds an alias of itself. Write each
-key once, and put two merged maps in one list: `<<: [*a, *b]`. `lo lint`
-counts one error for the first such map in the file:
+checks of `services.yaml`. `lo lint` compares the text of the keys: two
+keys are the same key when their text is the same. That is `app` and
+`app`, and also `x` and `'x'`, `1` and `"1"`, or two merge keys `<<`,
+although YAML reads `1` and `"1"` as two keys. yq reads only the last
+entry of such a key, so `lo lint` cannot check the entries before it.
+Tilt keeps the last entry too, but it also reads the entries before it,
+and it stops when one of them holds an alias of itself. Write each key
+once. `lo lint` counts one error for the first such map in the file:
 
 ```
 the map services in services.yaml has the key 'app' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.
+```
+
+For two merge keys, write one merge key with a list, and put the later
+map first: `<<: *a` and `<<: *b` become `<<: [*b, *a]`. Of two merge keys
+the later one wins, but in a list the first map wins. The error gives
+the same advice:
+
+```
+the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'.
 ```
 
 ## Unlabeled resources
