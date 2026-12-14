@@ -630,6 +630,19 @@ YAML
   done
 }
 
+# A merged text that yq cannot parse (envsubst can make one) skips the
+# checks and the reverse of the merge keys: the bash goes on as before and
+# writes the overlay. The binary stops on that text (a Go-only row of the
+# deviations catalogue in docs/reference/go-migration.md).
+@test "env::kustomization goes on with a merged text that yq cannot parse" {
+  _images_setup "$(printf '%s\n' 'registry:' '  tag: a: b' 'services:' '  app: {}')"
+
+  run env::kustomization --no-build
+  assert_success
+  refute_output --partial "cannot read the merged services config"
+  [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+}
+
 # The reverse of the merge lists is only for the reads of env::kustomization:
 # `lo env services` prints the merged text with each list in its order, as
 # Tilt merges it. Go twin: TestServicesKeepsTheOrderOfAMergeList.
