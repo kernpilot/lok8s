@@ -163,6 +163,11 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	}
 	var doc yaml.Node
 	_ = yaml.Unmarshal(merged, &doc)
+	// Tilt reads a scalar with the non-specific tag ! as text (yaml.v2), so
+	// `build: ! true` is no boolean and `enabled: ! 0` is the text 0. yq
+	// keeps the tag in the merged text, and yaml.v3 hides it, so set it
+	// from that text, as the bash reads it from yq.
+	yqsem.MarkNonSpecificTags(merged, &doc)
 
 	// Global registry config. Three distinct concepts:
 	//   prefix   = canonical local image name (lok8s.local — what manifests

@@ -159,6 +159,8 @@ services:
   run-list: {enabled: [x]}
   run-map: {enabled: &m {a: 1}}
   run-alias-map: {enabled: *m}
+  run-bang-zero: {enabled: ! 0}
+  run-bang-false: {enabled: ! false}
   skip-false: {enabled: &f false}
   skip-no: {enabled: no}
   skip-off: {enabled: Off}
@@ -178,6 +180,7 @@ services:
   skip-alias-list: {enabled: *el}
   skip-n: &skip {enabled: n}
   skip-entry-alias: *skip
+  skip-bang-empty: {enabled: ! ""}
   build-yes: {build: yes}
   build-on: {build: On}
   build-bool-tag: {build: !!bool "yes"}
@@ -185,7 +188,8 @@ services:
   build-alias: {build: *y}
   swap-build-no: {build: no}
   swap-build-quoted: {build: "true"}
-  swap-build-maybe: {build: maybe}'
+  swap-build-maybe: {build: maybe}
+  swap-build-bang: {build: ! true}'
 for impl in go bash; do
   mkproj "${WORK}/envb-${impl}"
   printf '%s\n' "${ENVB_SERVICES}" > "${WORK}/envb-${impl}/services.yaml"
@@ -199,7 +203,7 @@ for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/
   parity::state_same "${WORK}/envb-bash/${state}" "${WORK}/envb-go/${state}" "enabled and build: ${state}" || envb_ok=0
 done
 envb_got="$(sed -n 's#^  - name: lok8s\.local/##p' "${WORK}/envb-go/clusters/alpha.dev/artifacts/kustomization.yaml" | LC_ALL=C sort | tr '\n' ' ')"
-envb_want='run-absent run-alias-map run-list run-map run-one run-quoted-false run-str-zero run-text run-true run-yes swap-build-maybe swap-build-no swap-build-quoted '
+envb_want='run-absent run-alias-map run-bang-false run-bang-zero run-list run-map run-one run-quoted-false run-str-zero run-text run-true run-yes swap-build-bang swap-build-maybe swap-build-no swap-build-quoted '
 if [[ "${envb_got}" != "${envb_want}" ]]; then
   echo "FAIL: env kustomization (enabled and build): the image swaps are ${envb_got}"
   envb_ok=0

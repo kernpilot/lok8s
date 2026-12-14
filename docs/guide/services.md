@@ -929,8 +929,8 @@ These values are false:
 - an empty list or map: `[]` or `{}`.
 
 Each other value enables the service. A quoted `"false"` is text that is
-not empty, so the service runs. Without the key `enabled`, the service
-runs too.
+not empty, so the service runs. Tilt reads `! 0` as the text `0`, so that
+service runs too. Without the key `enabled`, the service runs too.
 
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'

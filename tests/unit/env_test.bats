@@ -289,6 +289,8 @@ services:
   run-list: {enabled: [x]}
   run-map: {enabled: &m {a: 1}}
   run-alias-map: {enabled: *m}
+  run-bang-zero: {enabled: ! 0}
+  run-bang-false: {enabled: ! false}
   skip-false: {enabled: &f false}
   skip-no: {enabled: no}
   skip-off: {enabled: Off}
@@ -308,6 +310,7 @@ services:
   skip-alias-list: {enabled: *el}
   skip-n: &skip {enabled: n}
   skip-entry-alias: *skip
+  skip-bang-empty: {enabled: ! ""}
   build-yes: {build: yes}
   build-on: {build: On}
   build-bool-tag: {build: !!bool "yes"}
@@ -316,16 +319,17 @@ services:
   swap-build-no: {build: no}
   swap-build-quoted: {build: "true"}
   swap-build-maybe: {build: maybe}
+  swap-build-bang: {build: ! true}
 YAML
 )"
 
   env::kustomization --no-build
 
   local out="${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" svc
-  for svc in run-absent run-true run-yes run-quoted-false run-str-zero run-one run-text run-list run-map run-alias-map swap-build-no swap-build-quoted swap-build-maybe; do
+  for svc in run-absent run-true run-yes run-quoted-false run-str-zero run-one run-text run-list run-map run-alias-map run-bang-zero run-bang-false swap-build-no swap-build-quoted swap-build-maybe swap-build-bang; do
     grep -qxF "  - name: lok8s.local/${svc}" "${out}" || { echo "no image swap of ${svc}"; cat "${out}"; return 1; }
   done
-  for svc in skip-false skip-no skip-off skip-null skip-empty skip-zero skip-zero-float skip-zero-hex skip-zero-underscore skip-zero-dot skip-quoted-empty skip-list skip-map skip-int-tag skip-alias skip-alias-list skip-n skip-entry-alias build-yes build-on build-bool-tag build-y build-alias; do
+  for svc in skip-false skip-no skip-off skip-null skip-empty skip-zero skip-zero-float skip-zero-hex skip-zero-underscore skip-zero-dot skip-quoted-empty skip-list skip-map skip-int-tag skip-alias skip-alias-list skip-n skip-entry-alias skip-bang-empty build-yes build-on build-bool-tag build-y build-alias; do
     ! grep -qxF "  - name: lok8s.local/${svc}" "${out}" || { echo "an image swap of ${svc}"; cat "${out}"; return 1; }
   done
 }

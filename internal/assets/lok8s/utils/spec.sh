@@ -762,18 +762,16 @@ _SPEC_YAML11_DEREF='(select(kind != "alias"), (select(kind == "alias") | select(
 #       - It gives a text that starts with a dot to strconv.ParseFloat as
 #         it is. ParseFloat takes a _ between two digits, so .0 and .0_0
 #         are 0.
-#   - each other scalar (quoted, a block, or with another tag) when its
-#     text is empty: yaml.v2 reads it as text.
+#   - each other scalar (quoted, a block, with another tag, or with the
+#     non-specific tag !) when its text is empty: yaml.v2 reads it as text.
+#     So `! 0` and `! false` are true. yq keeps the tag !, and the Go twin
+#     sees it after yqsem.MarkNonSpecificTags.
 # So the quoted "false" and `!!str 0` are text that is not empty, and they
 # are true, as in Tilt. The query reads the node itself: for an alias, run
-# _SPEC_YAML11_DEREF first. Gaps, which the Go side has too:
-#   - The plain tag !: yaml.v3 reads `! 0` and `! false` as if they had no
-#     tag, so the query reads them as false. yaml.v2 reads them as text,
-#     so Tilt reads them as true.
-#   - A map with only merge keys: yaml.v2 merges the maps that they name,
-#     so `{<<: *empty}` is an empty map in Tilt. The query counts the merge
-#     key as an entry.
+# _SPEC_YAML11_DEREF first. A gap, which the Go side has too: yaml.v2
+# merges the maps that the merge keys of a map name, so `{<<: *empty}` is
+# an empty map in Tilt. The query counts the merge key as an entry.
 # In yq, `or` and `and` bind less than `|`, so each `tostring | ...` has
 # its own parentheses.
 # shellcheck disable=SC2016  # yq program text, no shell expansion
-_SPEC_YAML11_FALSY='(select((kind == "map" or kind == "seq") and length == 0), select(kind == "scalar" and (style == "" or tag == "!!bool" or tag == "!!null" or tag == "!!int" or tag == "!!float") and (tostring | (test("^(|~|null|Null|NULL|n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$") or (test("^[-+0-9]") and (sub("_"; "") | test("^[-+]?(0[xXoObB]0+|([.]0+|0+([.]0*)?)([eE][-+]?[0-9]+)?)$"))) or test("^[.]0+(_0+)*([eE][-+]?[0-9]+(_[0-9]+)*)?$")))), select(kind == "scalar" and style != "" and tag != "!!bool" and tag != "!!null" and tag != "!!int" and tag != "!!float" and (tostring | . == ""))) | . = "false"'
+_SPEC_YAML11_FALSY='(select((kind == "map" or kind == "seq") and length == 0), select(kind == "scalar" and tag != "!" and (style == "" or tag == "!!bool" or tag == "!!null" or tag == "!!int" or tag == "!!float") and (tostring | (test("^(|~|null|Null|NULL|n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$") or (test("^[-+0-9]") and (sub("_"; "") | test("^[-+]?(0[xXoObB]0+|([.]0+|0+([.]0*)?)([eE][-+]?[0-9]+)?)$"))) or test("^[.]0+(_0+)*([eE][-+]?[0-9]+(_[0-9]+)*)?$")))), select(kind == "scalar" and (tag == "!" or (style != "" and tag != "!!bool" and tag != "!!null" and tag != "!!int" and tag != "!!float")) and (tostring | . == ""))) | . = "false"'

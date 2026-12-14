@@ -77,13 +77,15 @@ var (
 //     (empty, ~, null, Null, NULL), a false text of YAML11BoolValue or a
 //     number 0. yaml.v2 resolves a plain scalar and a scalar with the tag
 //     !!bool, !!null, !!int or !!float;
-//   - each other scalar (quoted, a block, or with another tag) when its
-//     text is empty: yaml.v2 reads it as text.
+//   - each other scalar (quoted, a block, with another tag, or with the
+//     tag "!" that MarkNonSpecificTags sets) when its text is empty:
+//     yaml.v2 reads it as text.
 //
-// So the quoted "false" and `!!str 0` are true, as in Tilt. Gaps, which the
-// bash twin has too: yaml.v3 reads the plain `! 0` as if it had no tag, so
-// it is false here and text (true) in Tilt; and a map with only merge keys
-// (`{<<: *empty}`) is a map with an entry here and an empty map in Tilt.
+// So the quoted "false", `!!str 0` and `! 0` are true, as in Tilt. yaml.v3
+// reads the plain `! 0` as if it had no tag, so a caller marks the tag
+// first (MarkNonSpecificTags). A gap, which the bash twin has too: a map
+// with only merge keys (`{<<: *empty}`) is a map with an entry here and an
+// empty map in Tilt.
 func YAML11Falsy(n *yaml.Node) bool {
 	n = Deref(n)
 	if n == nil {
@@ -93,7 +95,7 @@ func YAML11Falsy(n *yaml.Node) bool {
 	case yaml.MappingNode, yaml.SequenceNode:
 		return len(n.Content) == 0
 	case yaml.ScalarNode:
-		if n.Style != 0 && !yaml11Resolved[n.Tag] {
+		if n.Tag == "!" || (n.Style != 0 && !yaml11Resolved[n.Tag]) {
 			return n.Value == ""
 		}
 		return yaml11FalseText(n.Value)

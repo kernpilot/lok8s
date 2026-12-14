@@ -323,7 +323,8 @@ services:
 // (tests/unit/env_test.bats) and the harness parity-loop.sh hold the same
 // text. defaults.build is Off, so each service that runs and does not
 // build gets an image swap. Tilt skips the services skip-*, and it builds
-// the services build-*.
+// the services build-*. Tilt reads a value with the tag ! as text: the
+// services run-bang-* run, and swap-build-bang has no boolean build.
 const enabledBuildFixture = `registry:
   endpoint: r.example
   branch: b
@@ -341,6 +342,8 @@ services:
   run-list: {enabled: [x]}
   run-map: {enabled: &m {a: 1}}
   run-alias-map: {enabled: *m}
+  run-bang-zero: {enabled: ! 0}
+  run-bang-false: {enabled: ! false}
   skip-false: {enabled: &f false}
   skip-no: {enabled: no}
   skip-off: {enabled: Off}
@@ -360,6 +363,7 @@ services:
   skip-alias-list: {enabled: *el}
   skip-n: &skip {enabled: n}
   skip-entry-alias: *skip
+  skip-bang-empty: {enabled: ! ""}
   build-yes: {build: yes}
   build-on: {build: On}
   build-bool-tag: {build: !!bool "yes"}
@@ -368,6 +372,7 @@ services:
   swap-build-no: {build: no}
   swap-build-quoted: {build: "true"}
   swap-build-maybe: {build: maybe}
+  swap-build-bang: {build: ! true}
 `
 
 // lo env reads enabled and build as Tilt does: Starlark truthiness of the
@@ -384,7 +389,8 @@ func TestKustomizationReadsEnabledAndBuildAsTilt(t *testing.T) {
 	for _, svc := range []string{
 		"run-absent", "run-true", "run-yes", "run-quoted-false", "run-str-zero",
 		"run-one", "run-text", "run-list", "run-map", "run-alias-map",
-		"swap-build-no", "swap-build-quoted", "swap-build-maybe",
+		"run-bang-zero", "run-bang-false",
+		"swap-build-no", "swap-build-quoted", "swap-build-maybe", "swap-build-bang",
 	} {
 		if !strings.Contains(got, "  - name: lok8s.local/"+svc+"\n") {
 			t.Errorf("no image swap of %s:\n%s", svc, got)
@@ -395,8 +401,8 @@ func TestKustomizationReadsEnabledAndBuildAsTilt(t *testing.T) {
 		"skip-zero", "skip-zero-float", "skip-zero-hex", "skip-zero-underscore",
 		"skip-zero-dot", "skip-quoted-empty", "skip-list", "skip-map",
 		"skip-int-tag", "skip-alias", "skip-alias-list", "skip-n",
-		"skip-entry-alias", "build-yes", "build-on", "build-bool-tag", "build-y",
-		"build-alias",
+		"skip-entry-alias", "skip-bang-empty", "build-yes", "build-on",
+		"build-bool-tag", "build-y", "build-alias",
 	} {
 		if strings.Contains(got, "  - name: lok8s.local/"+svc+"\n") {
 			t.Errorf("an image swap of %s:\n%s", svc, got)

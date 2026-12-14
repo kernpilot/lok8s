@@ -154,16 +154,19 @@ func TestYAML11Falsy(t *testing.T) {
 		{"k: {a: 1}\n", false},
 		{"a: &a {b: 1}\nk: *a\n", false},
 		{"a: &a yes\nk: *a\n", false},
-		// The gaps of the doc comment, as this reader reads them: Tilt
-		// reads the plain `! 0` as the text "0" (true), and the map of a
-		// merge key of an empty map as an empty map (false).
-		{"k: ! 0\n", true},
+		// The tag ! (MarkNonSpecificTags): text, as yaml.v2 reads it.
+		{"k: ! 0\n", false},
+		{"k: ! false\n", false},
+		{"k: ! \"\"\n", true},
+		// The gap of the doc comment, as this reader reads it: Tilt reads
+		// the map of a merge key of an empty map as an empty map (false).
 		{"e: &e {}\nk: {<<: *e}\n", false},
 	} {
 		docs, err := ParseDocs([]byte(tc.src))
 		if err != nil || len(docs) != 1 {
 			t.Fatalf("ParseDocs(%q) = %d docs, %v", tc.src, len(docs), err)
 		}
+		MarkNonSpecificTags([]byte(tc.src), docs[0])
 		if got := YAML11Falsy(MapValue(docs[0], "k")); got != tc.want {
 			t.Errorf("%q: YAML11Falsy = %v, want %v", tc.src, got, tc.want)
 		}
