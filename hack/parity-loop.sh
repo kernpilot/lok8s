@@ -284,6 +284,7 @@ envm_refused() {
   PARITY_DIR_GO="${WORK}/envr-go" PARITY_DIR_BASH="${WORK}/envr-bash" \
     parity::run_pair --domain alpha.dev env kustomization --no-build
   parity::compare "env kustomization (merge keys: ${label})" || ok=0
+  # shellcheck disable=SC2154 # go_rc: set by parity::run_pair (hack/lib/parity.sh)
   if (( go_rc != 1 )) || ! grep -qF '[error] cannot read the merged services config: ' "${WORK}/go.err"; then
     echo "FAIL: env kustomization (merge keys: ${label}): rc ${go_rc}, no [error] line of the merge keys"
     ok=0
