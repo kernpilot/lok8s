@@ -248,9 +248,9 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	reg := imageRegistry{
 		prefix:   ReadText(yqsem.LookupYAML11(doc, "registry", "prefix"), "lok8s.local", nil),
 		cache:    "lok8s.cache",
-		endpoint: ReadText(yqsem.LookupYAML11(doc, "registry", "endpoint"), "${DOCKER_REGISTRY}", subst),
-		branch:   ReadText(yqsem.LookupYAML11(doc, "registry", "branch"), "${DOCKER_PROJECT}", subst),
-		tag:      ReadText(yqsem.LookupYAML11(doc, "registry", "tag"), "${DOCKER_TAG}", subst),
+		endpoint: ReadText(yqsem.LookupYAML11(doc, "registry", "endpoint"), "${DOCKER_REGISTRY}", Subst),
+		branch:   ReadText(yqsem.LookupYAML11(doc, "registry", "branch"), "${DOCKER_PROJECT}", Subst),
+		tag:      ReadText(yqsem.LookupYAML11(doc, "registry", "tag"), "${DOCKER_TAG}", Subst),
 	}
 
 	// Default for the per-service `build:` field, as the Tiltfile reads it:
@@ -473,9 +473,9 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 		// build:false branch on registry-presence:
 		//   per-service.registry.endpoint > global.registry.endpoint > skip+warn
 		reg := yqsem.LookupYAML11(svcNode, "registry")
-		sEndpoint := ReadText(yqsem.LookupYAML11(reg, "endpoint"), g.endpoint, subst)
-		sBranch := ReadText(yqsem.LookupYAML11(reg, "branch"), g.branch, subst)
-		sTag := ReadText(yqsem.LookupYAML11(reg, "tag"), g.tag, subst)
+		sEndpoint := ReadText(yqsem.LookupYAML11(reg, "endpoint"), g.endpoint, Subst)
+		sBranch := ReadText(yqsem.LookupYAML11(reg, "branch"), g.branch, Subst)
+		sTag := ReadText(yqsem.LookupYAML11(reg, "tag"), g.tag, Subst)
 
 		if sEndpoint == "" {
 			fmt.Fprintf(c.ErrOut, "warn: service '%s' has build:false but no registry.endpoint configured — skipping image swap (define registry.endpoint, set image:, or set build:true)\n", svc)
@@ -495,10 +495,6 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 	}
 	// Command substitution stripped the trailing newline in bash.
 	return strings.TrimRight(out.String(), "\n"), nil
-}
-
-func subst(s string) string {
-	return string(BareEnvsubst([]byte(s)))
 }
 
 // ReadText is a text of the merged services config (a prefix, an endpoint,

@@ -62,3 +62,9 @@ func isIdentStartByte(c byte) bool {
 func isIdentByte(c byte) bool {
 	return isIdentStartByte(c) || (c >= '0' && c <= '9')
 }
+
+// Subst is BareEnvsubst on a text: the envsubst of the bash that lo env
+// and lo image cache run on each text they read (ReadText).
+func Subst(s string) string {
+	return string(BareEnvsubst([]byte(s)))
+}

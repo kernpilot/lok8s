@@ -692,6 +692,31 @@ YAML
   assert_output "$(printf '%s\t%s\t%s\t%s\n' web r.example/b1/web:t1 b1 t1 api e.example/b1/api:t1 b1 t1)"
 }
 
+# The $(...) around env::read_text drops only the line breaks at the end of
+# a text: a space at either end and a carriage return stay, as in the
+# binary. Go twin: the space and carriage return cases of TestReadText.
+@test "env::read_text keeps a space at either end and a carriage return" {
+  if ! command -v yq &>/dev/null; then
+    skip "yq not available"
+  fi
+  local row src want got n=0
+  local -a rows=(
+    'v: "r.example "@@r.example '
+    'v: " r.example"@@ r.example'
+    $'v: |\n  r.example  @@r.example  '
+    'v: "r.example\r"@@'$'r.example\r'
+    'v: "r.example\r\n"@@'$'r.example\r'
+  )
+  for row in "${rows[@]}"; do
+    src="${row%%@@*}"
+    want="${row#*@@}"
+    got="$(env::read_text "${src}" '.v' def)"
+    [ "${got}" = "${want}" ] || { printf 'text %q: got %q, want %q\n' "${src}" "${got}" "${want}"; return 1; }
+    n=$(( n + 1 ))
+  done
+  [ "${n}" -eq 5 ]
+}
+
 @test "env::kustomization keeps a warning of lo and drops the merge warning of yq" {
   _images_setup "$(cat <<'YAML'
 registry:
@@ -757,8 +782,8 @@ YAML
 
 # Tilt also stops on a services block that is a null or a single value,
 # also through an alias or a merge key: it iterates the block. lo env stops
-# there too, with one [error] line, and writes no overlay
-# (env::merge_read). A file without the key services and an empty map hold
+# there too, with one [error] line, writes no overlay, and leaves the cache
+# queue of an earlier run as it is (env::merge_read). A file without the key services and an empty map hold
 # no service, as in Tilt. Go twin:
 # TestKustomizationStopsOnANullOrSingleValueServicesBlock.
 @test "env::kustomization stops on a services block that is null or a single value" {
@@ -776,13 +801,19 @@ YAML
     '<<: {services: ~}'
     $'metadata: {b: &b {services: ~}}\n<<: [*b]'
   )
+  local queue="${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/.cache-queue" seeded
+  seeded="$(printf '%s\t%s\t%s\t%s' app q.example/b/app:t b t)"
   for text in "${texts[@]}"; do
     _images_setup "${text}"
     rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
+    # A queue of an earlier run: the stop leaves it as it is.
+    mkdir -p "${queue%/*}"
+    printf '%s\n' "${seeded}" > "${queue}"
     run env::kustomization --no-build
     assert_failure
     assert_output "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
     [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+    assert_equal "$(cat "${queue}")" "${seeded}"
   done
 
   for text in 'registry: {endpoint: r.example}' 'services: {}'; do

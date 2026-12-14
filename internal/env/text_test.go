@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/kernpilot/lok8s/internal/testutil"
 	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
@@ -17,7 +18,8 @@ import (
 // envsubst): the // of yq gives the default for a boolean false in each
 // spelling, a null and a missing key; a plain no and a quoted "false" are
 // text. subst runs on the value first, and then each line break at the
-// end goes, also one that subst makes.
+// end goes, also one that subst makes. Only the line breaks go, as $(...)
+// removes only them: a space at either end and a carriage return stay.
 func TestReadText(t *testing.T) {
 	up := func(s string) string { return strings.ToUpper(s) + "\n" }
 	for _, tc := range []struct {
@@ -36,6 +38,11 @@ func TestReadText(t *testing.T) {
 		{"a block", "v: |\n  r.example\n", nil, "r.example"},
 		{"a kept block", "v: |+\n  r.example\n\n\nw: x\n", nil, "r.example"},
 		{"a line break inside", "v: |\n  a\n  b\n", nil, "a\nb"},
+		{"a space at the end", `v: "r.example "`, nil, "r.example "},
+		{"a space at the start", `v: " r.example"`, nil, " r.example"},
+		{"a block with spaces at the end", "v: |\n  r.example  \n", nil, "r.example  "},
+		{"a carriage return", `v: "r.example\r"`, nil, "r.example\r"},
+		{"a carriage return before the line break", `v: "r.example\r\n"`, nil, "r.example\r"},
 		{"subst first", "v: r.example", up, "R.EXAMPLE"},
 		{"subst on the default", "v: False", up, "DEF"},
 	} {
@@ -73,6 +80,26 @@ services:
       branch: FALSE
       tag: !!bool no
 `
+
+// The text fixture has five copies: textFixture, cacheTextFixture
+// (internal/image/text_test.go), _text_fixture
+// (tests/unit/env_test.bats), _cache_text_fixture
+// (tests/unit/image_cache_test.bats) and ENVT_SERVICES
+// (hack/parity-loop.sh). This test compares the three copies outside Go
+// with textFixture, and TestCacheTextFixtureIsTheBatsCopy compares
+// cacheTextFixture with _cache_text_fixture. So all five stay the same.
+// A heredoc and the printf of the harness each add the last line break.
+func TestTheTextFixtureCopiesAreTheSame(t *testing.T) {
+	for _, c := range []struct{ file, start, end string }{
+		{"tests/unit/env_test.bats", "\n_text_fixture() {\n  cat <<'YAML'\n", "\nYAML\n"},
+		{"tests/unit/image_cache_test.bats", "\n_cache_text_fixture() {\n  cat <<'YAML'\n", "\nYAML\n"},
+		{"hack/parity-loop.sh", "\nENVT_SERVICES='", "'\n"},
+	} {
+		if got := testutil.Between(t, c.file, c.start, c.end) + "\n"; got != textFixture {
+			t.Errorf("%s: the copy of the text fixture differs from textFixture: %s", c.file, testutil.FirstDiff(textFixture, got))
+		}
+	}
+}
 
 // lo env reads each text as the bash reads it (ReadText): a boolean false
 // gives the default, and the line breaks at the end of a block go. So the

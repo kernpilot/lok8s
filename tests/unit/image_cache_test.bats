@@ -148,7 +148,8 @@ YAML
 
 # A services block that is a list with entries stops the cache with the
 # line of lo env, for a service and for --all, before any pull, as Tilt
-# stops on it (env::merge_read). Go twin: TestCacheStopsOnAServicesList.
+# stops on it (env::merge_read). The queue stays as it is. Go twin:
+# TestCacheStopsOnAServicesList.
 @test "image::cache stops on a services block that is a list, in both modes" {
   printf '%s\n' 'registry: {endpoint: r.example}' 'services:' '  - app' > "${BATS_TEST_TMPDIR}/merged.yaml"
   mkdir -p "${PATH_CLUSTERS}/test.example/artifacts"
@@ -158,12 +159,13 @@ YAML
     run image::cache "${mode}"
     assert_failure
     assert_output "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+    assert_equal "$(cat "${PATH_CLUSTERS}/test.example/artifacts/.cache-queue")" "$(printf '%s\t%s\t%s\t%s' app q.example/b/app:t b t)"
   done
 }
 
 # A services block that is a null or a single value stops the cache with
 # the line of lo env, for a service and for --all, before any pull, as
-# Tilt stops on it (env::merge_read). Go twin:
+# Tilt stops on it (env::merge_read). The queue stays as it is. Go twin:
 # TestCacheStopsOnANullOrSingleValueServicesBlock.
 @test "image::cache stops on a services block that is null or a single value, in both modes" {
   mkdir -p "${PATH_CLUSTERS}/test.example/artifacts"
@@ -175,6 +177,7 @@ YAML
       run image::cache "${mode}"
       assert_failure
       assert_output "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
+      assert_equal "$(cat "${PATH_CLUSTERS}/test.example/artifacts/.cache-queue")" "$(printf '%s\t%s\t%s\t%s' app q.example/b/app:t b t)"
     done
   done
 }
@@ -299,12 +302,16 @@ YAML
   assert_success
   assert_equal "$(cat "${queue}")" "$(printf '%s\t%s\t%s\t%s\n' web r.example/b1/web:t1 b1 t1 api e.example/b1/api:t1 b1 t1)"
 
-  local svc ref branch tag
+  local svc ref branch tag n=0
   while IFS=$'\t' read -r svc ref branch tag; do
     run image::cache "${svc}"
     assert_success
     assert_output "cache_one ${svc} ${ref} ${branch} ${tag} 10.0.0.2 0 test.example"
+    n=$(( n + 1 ))
   done < "${queue}"
+  # The loop reads the queue on its stdin, and so does each command in it.
+  # Both lines must come to the loop.
+  assert_equal "${n}" 2
 }
 
 # An alias that gives no endpoint stops the cache before any pull, as lo

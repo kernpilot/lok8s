@@ -164,7 +164,8 @@ func TestKustomizationStopsOnAServicesList(t *testing.T) {
 // Tilt also stops on a services block that is a null or a single value (a
 // text, a number, a boolean), also through an alias or a merge key: it
 // iterates the block. Kustomization stops there too, with one [error]
-// line, and writes no overlay. Before, it read no service from the block.
+// line, writes no overlay, and leaves the cache queue of an earlier run as
+// it is. Before, it read no service from the block.
 // A file without the key services and an empty map hold no service, as in
 // Tilt. Bats twin: "env::kustomization stops on a services block that is
 // null or a single value".
@@ -185,6 +186,15 @@ func TestKustomizationStopsOnANullOrSingleValueServicesBlock(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, domainDir := kustomizationCtx(t, tc.src)
+			// A queue of an earlier run: the stop leaves it as it is.
+			queue := filepath.Join(domainDir, "artifacts", ".cache-queue")
+			const seeded = "app\tq.example/b/app:t\tb\tt\n"
+			if err := os.MkdirAll(filepath.Dir(queue), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(queue, []byte(seeded), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			var errOut bytes.Buffer
 			c.ErrOut = &errOut
 			if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
@@ -195,6 +205,9 @@ func TestKustomizationStopsOnANullOrSingleValueServicesBlock(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("an overlay was written (stat: %v)", err)
+			}
+			if got, err := os.ReadFile(queue); err != nil || string(got) != seeded {
+				t.Errorf(".cache-queue = %q (%v), want %q: the stop leaves the queue", got, err, seeded)
 			}
 		})
 	}

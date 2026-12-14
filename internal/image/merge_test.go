@@ -135,6 +135,21 @@ func TestCacheReadsRegistryParallelThroughItsMergeKeys(t *testing.T) {
 	}
 }
 
+// stopQueue is the cache queue that the stop tests seed. A stop leaves
+// the queue as it is: the cache pulls none of it, and --all does not
+// drain it. Bats twins: the stop tests of tests/unit/image_cache_test.bats.
+const stopQueue = "app\tq.example/b/app:t\tb\tt\n"
+
+// readQueue is the text of the cache queue of the domain.
+func readQueue(t *testing.T, c *Context) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(c.Paths.Clusters, c.Domain, "artifacts", ".cache-queue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 // A services block that is a list with entries stops the cache with the
 // line of lo env, for a service and for --all, before any pull, as Tilt
 // stops on it. Before, the cache pulled a ref of the global registry for
@@ -146,7 +161,7 @@ func TestCacheStopsOnAServicesList(t *testing.T) {
 			c, runner, _, errOut := testCtx(t)
 			writeSpec(t, c, loSpec)
 			writeServices(t, c, "registry: {endpoint: r.example}\nservices:\n  - app\n")
-			seedQueue(t, c, "app\tq.example/b/app:t\tb\tt\n")
+			seedQueue(t, c, stopQueue)
 			runner.handler = pullHandler
 			service := "app"
 			if all {
@@ -155,11 +170,14 @@ func TestCacheStopsOnAServicesList(t *testing.T) {
 			if err := c.Cache(t.Context(), service, false, all); !errors.Is(err, ErrHandled) {
 				t.Fatalf("err = %v, want ErrHandled", err)
 			}
-			if want := "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map.\n"; !strings.Contains(errOut.String(), want) {
-				t.Errorf("stderr = %q, want %q", errOut.String(), want)
+			if want := "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map.\n"; strings.Count(errOut.String(), want) != 1 {
+				t.Errorf("stderr = %q, want %q once", errOut.String(), want)
 			}
 			if got := runner.matching("docker"); len(got) != 0 {
 				t.Errorf("docker must not run: %v", got)
+			}
+			if got := readQueue(t, c); got != stopQueue {
+				t.Errorf(".cache-queue = %q, want %q: the stop leaves the queue", got, stopQueue)
 			}
 		})
 	}
@@ -182,7 +200,7 @@ func TestCacheStopsOnANullOrSingleValueServicesBlock(t *testing.T) {
 				c, runner, _, errOut := testCtx(t)
 				writeSpec(t, c, loSpec)
 				writeServices(t, c, tc.src)
-				seedQueue(t, c, "app\tq.example/b/app:t\tb\tt\n")
+				seedQueue(t, c, stopQueue)
 				runner.handler = pullHandler
 				service := "app"
 				if all {
@@ -191,11 +209,14 @@ func TestCacheStopsOnANullOrSingleValueServicesBlock(t *testing.T) {
 				if err := c.Cache(t.Context(), service, false, all); !errors.Is(err, ErrHandled) {
 					t.Fatalf("err = %v, want ErrHandled", err)
 				}
-				if want := "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map.\n"; !strings.Contains(errOut.String(), want) {
-					t.Errorf("stderr = %q, want %q", errOut.String(), want)
+				if want := "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map.\n"; strings.Count(errOut.String(), want) != 1 {
+					t.Errorf("stderr = %q, want %q once", errOut.String(), want)
 				}
 				if got := runner.matching("docker"); len(got) != 0 {
 					t.Errorf("docker must not run: %v", got)
+				}
+				if got := readQueue(t, c); got != stopQueue {
+					t.Errorf(".cache-queue = %q, want %q: the stop leaves the queue", got, stopQueue)
 				}
 			})
 		}
