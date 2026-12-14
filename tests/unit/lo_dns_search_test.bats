@@ -142,6 +142,46 @@ YAML
   done
 }
 
+# An alias of spec or of spec.network is the node that the YAML parser
+# resolved, also when its anchor is in an earlier entry of a key written
+# twice: yq keeps only the last entry there, so a walk with `...` does not
+# find that anchor. Go twins: the rows "... in an earlier entry of a key
+# written twice" of TestReadDNSSearchConfigAcceptsDNSNames, and
+# TestReadDNSSearchConfigReadsAnAnchorInAKeyWrittenTwice.
+@test "read_dns_search_config: an alias whose anchor is in an earlier entry of a key written twice" {
+  local f="${BATS_TEST_TMPDIR}/dup.yaml" src want
+  local -a rows=(
+    'a: &s {network: {dnsSearch: [b.example]}}\na: 1\nspec: *s\n' 'b.example'
+    'a: &n {dnsSearch: [c.example]}\na: 1\nspec:\n  network: *n\n' 'c.example'
+    'a: &l [x]\na: 1\nspec: *l\n' ''
+  )
+  while (( ${#rows[@]} > 0 )); do
+    src="${rows[0]}" want="${rows[1]}"
+    rows=("${rows[@]:2}")
+    printf 'kind: Lo\nmetadata:\n  name: dns\n%b' "${src}" > "${f}"
+    export LOK8S_NETWORK_DNS_SEARCH="stale.example"
+    lo::read_dns_search_config "${f}" 2> "${BATS_TEST_TMPDIR}/err" || { echo "${src}: failed" >&2; cat "${BATS_TEST_TMPDIR}/err" >&2; return 1; }
+    [ ! -s "${BATS_TEST_TMPDIR}/err" ] || { echo "${src}:" >&2; cat "${BATS_TEST_TMPDIR}/err" >&2; return 1; }
+    [ "${LOK8S_NETWORK_DNS_SEARCH}" == "${want}" ] || {
+      echo "${src}: exported '${LOK8S_NETWORK_DNS_SEARCH}', want '${want}'" >&2; return 1
+    }
+  done
+  printf 'kind: Lo\nmetadata:\n  name: dns\na: &s {network: {dnsSearch: ["bad name"]}}\na: 1\nspec: *s\n' > "${f}"
+  run --separate-stderr lo::read_dns_search_config "${f}"
+  [ "${status}" -ne 0 ] || { echo "a bad name was accepted"; return 1; }
+  [ "${stderr}" = "error: spec.network.dnsSearch[0] has a character that is not valid in a DNS name: 'bad name'. Use only letters, digits, hyphens and dots." ] \
+    || { echo "stderr [${stderr}]"; return 1; }
+}
+
+# utils/dnssearch.sh loads no util but yqbound, so it has its own copy of
+# the query of utils/spec.sh.
+@test "DNSSEARCH_NODE is the text of _SPEC_ALIAS_NODE" {
+  local node
+  node=$(import() { :; }; source "${_PROJECT_ROOT}/.lok8s/utils/spec.sh" && printf '%s' "${_SPEC_ALIAS_NODE}")
+  [ -n "${node}" ]
+  [ "${node}" = "${DNSSEARCH_NODE}" ]
+}
+
 @test "read_dns_search_config: DNS names are exported as written, space-separated" {
   local label63 name253
   label63="$(printf 'a%.0s' {1..63})"

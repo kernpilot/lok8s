@@ -38,12 +38,12 @@ DNSSEARCH_MAX=32
 # data memory (ulimit -d, where the OS enforces it).
 DNSSEARCH_YQ_SECONDS=10
 DNSSEARCH_YQ_KIB=1048576
-# A node as yq reads it through an alias: an alias gives the last node with
-# its anchor before the alias, which a walk with `...` finds without an
-# expansion. It needs the yq variable $root. The same query as
-# _SPEC_KVER_NODE in utils/spec.sh: this util loads no util but yqbound.
-# shellcheck disable=SC2016  # yq program text: $root, $a, $l, $c are yq variables
-DNSSEARCH_NODE='((select(kind == "alias") | ((alias) as $a | (line) as $l | (column) as $c | [$root | ... | select(anchor == $a) | select(line < $l or (line == $l and column < $c))] | .[-1:] | .[])), select(kind != "alias"))'
+# The node that an alias names, read through the alias, as the YAML parser
+# resolved it (also an anchor in an earlier entry of a key written twice).
+# The same text as _SPEC_ALIAS_NODE in utils/spec.sh, where its comment
+# names the limits: this util loads no util but yqbound.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+DNSSEARCH_NODE='(select(kind != "alias"), (select(kind == "alias") | (([(.["<<"]? | parent | select(kind == "map" and tag != "")), (.[0]? | parent | select(kind == "seq" and tag != ""))] | .[]), (select(([(.["<<"]? | parent | select(kind == "map" and tag != "")), (.[0]? | parent | select(kind == "seq" and tag != ""))] | length) == 0) | explode(.) | select(tag != "")))))'
 
 # dnssearch::check <spec-file> — check spec.network.dnsSearch. Sets
 # DNSSEARCH_NAMES (the names as written) and DNSSEARCH_PROBLEMS (one line per
@@ -54,7 +54,7 @@ dnssearch::check() {
   local file="${1}"
   DNSSEARCH_NAMES=()
   DNSSEARCH_PROBLEMS=()
-  local list=". as \$root | .spec | ${DNSSEARCH_NODE} | select(kind != \"seq\") | .network | ${DNSSEARCH_NODE} | select(kind != \"seq\") | .dnsSearch | explode(.)"
+  local list=".spec | ${DNSSEARCH_NODE} | select(kind != \"seq\") | .network | ${DNSSEARCH_NODE} | select(kind != \"seq\") | .dnsSearch | explode(.)"
 
   local tag rc=0
   # "" when spec.network is not a map: yq yields no value at all.

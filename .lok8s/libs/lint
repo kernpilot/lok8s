@@ -604,21 +604,56 @@ lint::_yq() {
 # minutes. A hop that is a list or a scalar (not null, an alias as the
 # node that it names) is one error line too, before its merge keys: the
 # rule cannot read a field there, and yq cannot index a list. A hop whose
-# parent is null or missing is skipped: the rule reads nothing there. Go
-# twin: mergeProblem (internal/lint).
+# parent is null or missing is skipped: the rule reads nothing there.
+# The read of a hop goes through the merge keys of its parents, but not
+# through the merge keys of the hop itself: _SPEC_HOP_NODE and
+# _SPEC_HOP_SHAPE read no key of the hop. With an empty merge graph, one yq
+# call reads the shape of each hop. Otherwise each hop has its own read,
+# after the check of the merge keys of its parent. The graph does not hold
+# a merge key in an earlier entry of a key written twice (`...` does not
+# visit that entry), or a merge key whose alias names an anchor there. The
+# guard does not count such a merge key, and the rule did not count it
+# before the guard either. A read through a cycle there stops at the
+# limits of lint::_yq. A doubling chain of 14 maps or more there needs
+# more than _SPEC_KVER_MAX_READS map reads. Up to about 25 maps, its read
+# ends in the limits, so lint checks the fields. A longer chain stops at
+# the limits. Go twin: mergeProblem (internal/lint), which counts these
+# merge keys too: it prints the error of the cycle or of the map reads.
 lint::_merge_guard() {
   local spec_file="${1}" fields="${2}" graph node hop parent kind tag id from to name shape
+  local reads='' path rest seg
   shift 2
-  local -A _kver_edges=() _kver_state=() _kver_count=() maps=()
+  local -A _kver_edges=() _kver_state=() _kver_count=() maps=() shapes=()
   local _kver_n=0
   lint::_yq graph "${spec_file}" "${fields}" -r "${_SPEC_KVER_EDGES}" || return 1
   while read -r from to; do
     [[ -z "${from}" ]] || _kver_edges[${from}]+="${to} "
   done <<<"${graph}"
+  if [[ -z "${graph}" ]]; then
+    # One line "<hop> <kind> <tag> <id>" for each hop whose parents are
+    # maps, as the loop below reads them.
+    for hop in "${@}"; do
+      path='.' rest="${hop#.}"
+      while [[ -n "${rest}" ]]; do
+        seg="${rest%%.*}" rest="${rest#*"${seg}"}"
+        rest="${rest#.}"
+        path+=" | ${_SPEC_HOP_NODE} | select(kind == \"map\") | .${seg}"
+      done
+      reads+="${reads:+, }(${path} | ${_SPEC_HOP_SHAPE} | \"${hop} \" + .)"
+    done
+    lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | (${reads})" || return 1
+    while read -r hop kind tag id; do
+      [[ -z "${hop}" ]] || shapes[${hop}]="${kind} ${tag} ${id}"
+    done <<<"${node}"
+  fi
   for hop in "${@}"; do
     parent="${hop%.*}"
     [[ "${hop}" == . || -n "${maps[${parent:-.}]-}" ]] || continue
-    lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_KVER_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}" || return 1
+    if [[ -n "${graph}" ]]; then
+      lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_HOP_SHAPE}" || return 1
+    else
+      node="${shapes[${hop}]-}"
+    fi
     read -r kind tag id <<<"${node}"
     case "${kind}" in
       map) ;;

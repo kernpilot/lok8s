@@ -16,6 +16,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/oidc"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 	"github.com/kernpilot/lok8s/kustomize/pkg/storeguard"
 )
 
@@ -119,7 +120,7 @@ func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outp
 
 			switch provider {
 			case "hetzner":
-				datacenter := defaultStr(spec.Spec.Datacenter, "fsn1")
+				datacenter := yqsem.Or(&spec.Spec.Datacenter, "fsn1")
 				image := pool.field("image", "ubuntu-22.04")
 				if !safeTokenRe.MatchString(datacenter) {
 					ui.ErrorTo(stderr, "Invalid datacenter: %s", datacenter)

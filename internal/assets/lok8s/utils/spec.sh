@@ -336,7 +336,66 @@ spec::_yq_version() {
 # shellcheck disable=SC2016  # yq program text: $root, $a, $v are yq variables
 _SPEC_KVER_DEREF='((alias) as $a | (line) as $l | (column) as $c | [$root | ... | select(anchor == $a) | select(line < $l or (line == $l and column < $c))] | .[-1:] | .[])'
 _SPEC_KVER_NODE="((select(kind == \"alias\") | ${_SPEC_KVER_DEREF}), select(kind != \"alias\"))"
+# _SPEC_ALIAS_NODE is the node that an alias names, read through the alias,
+# as the YAML parser resolved it: the Go twins (yaml.v3) read the same node.
+# No file of the tree reads it now: it is the reference text of the copy in
+# utils/dnssearch.sh, and the tests read it (tests/unit/lint_test.bats,
+# tests/unit/lo_dns_search_test.bats). lint::_merge_guard reads its hops with
+# _SPEC_HOP_NODE and _SPEC_HOP_SHAPE.
+# The walk of _SPEC_KVER_DEREF does not visit an earlier entry of a key
+# written twice (yq keeps the last entry), so it does not find an anchor
+# there. utils/dnssearch.sh has the same text (DNSSEARCH_NODE).
+#   - A map is the parent of its << entry, and a list is the parent of its
+#     first item. The two reads give at most one node (yq keeps one <<
+#     entry of a map).
+#   - Both reads are key reads. With --yaml-fix-merge-anchor-to-spec, yq
+#     merges the merge keys of a map before it reads a key of that map: on
+#     a merge cycle the read does not end, and a doubling chain of n maps
+#     costs 2^n map reads. utils/dnssearch.sh then reads a key of the same
+#     map (.network), which has the same cost. lint::_merge_guard counts
+#     the merge keys of a map before a read goes into that map, so it reads
+#     no key of a hop.
+#   - yq turns a null into a map with no tag when it indexes it, so a node
+#     with no tag is not a target. A scalar target comes from explode(.),
+#     which has nothing to expand there. An alias of a null gives no node:
+#     the callers read no node as they read a null.
+#   - The reads add a null << and 0 entry to the map in memory, so read
+#     only other keys of that map after this query in the same yq call.
+#   - No `as` binding around this query or the lookup: yq copies the nodes
+#     there, and parent then finds nothing (yq v4.54.3).
+#   - No `if` and no literal value: utils/dnssearch.sh runs this query also
+#     on a yq before v4.47.1, and yq v4.53.3 has no `if`. In yq, a literal
+#     such as null after `select(false) |` still gives a value.
+#   - explode(.) changes the alias node in memory, so the branch of a node
+#     that is not an alias comes first in the union. yq binds `,` looser
+#     than `|`, so the two reads of an alias are in parentheses.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+_SPEC_ALIAS_LOOKUP='[(.["<<"]? | parent | select(kind == "map" and tag != "")), (.[0]? | parent | select(kind == "seq" and tag != ""))]'
+_SPEC_ALIAS_NODE="(select(kind != \"alias\"), (select(kind == \"alias\") | ((${_SPEC_ALIAS_LOOKUP} | .[]), (select((${_SPEC_ALIAS_LOOKUP} | length) == 0) | explode(.) | select(tag != \"\")))))"
 _SPEC_KVER_ID='((line | tostring) + ":" + (column | tostring))'
+# _SPEC_HOP_NODE is the node at a hop of lint::_merge_guard. A node that
+# is not an alias is itself. An alias is a copy of the node that it names
+# (explode(.)), the node that yq reads. _SPEC_HOP_SHAPE is the line
+# "<kind> <tag> <id>" of that node, with the yq variable $root bound. The id
+# of an alias is the line:column of the node that the walk of
+# _SPEC_KVER_DEREF finds: the merge graph (_SPEC_KVER_EDGES) names that
+# node by the same id. For an alias to an anchor in an earlier entry of a
+# key written twice, which the walk does not visit, the id is the
+# line:column of the alias: no line of the merge graph names it. When an
+# earlier entry also holds a later anchor of the same name, the walk finds
+# the anchor before it, and yq reads the later one. Then the kind and the
+# tag are of the node that yq reads, and the id is of the other node: the
+# guard counts the merge keys of that other node.
+#   - The queries read no key of the node. explode(.) of an alias does not
+#     merge the merge keys of the node that it names (yq v4.54.3). So the
+#     guard counts the merge keys of a map before a read goes into it. A
+#     key read, as in _SPEC_ALIAS_NODE, merges them first.
+#   - _SPEC_KVER_DEREF runs only on an alias: on another node it finds the
+#     nodes with no anchor. It runs before explode(.), which changes the
+#     alias node in memory. For the same reason, the branch of a node that
+#     is not an alias comes first in the union.
+_SPEC_HOP_NODE='(select(kind != "alias"), (select(kind == "alias") | explode(.)))'
+_SPEC_HOP_SHAPE="([select(kind == \"alias\") | ${_SPEC_KVER_DEREF} | ${_SPEC_KVER_ID}] as \$ids | ${_SPEC_HOP_NODE} | kind + \" \" + tag + \" \" + ((\$ids | .[0]) // ${_SPEC_KVER_ID}))"
 # The number of merge keys in the file whose value (an alias resolved once)
 # is not a map or a list of maps: yq skips those without an error.
 _SPEC_KVER_MERGES=". as \$root | [... | select(kind == \"map\") | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | select(kind != \"map\" and (kind != \"seq\" or ([.[]? | ${_SPEC_KVER_NODE} | select(kind != \"map\")] | length) > 0))] | length"
@@ -704,9 +763,10 @@ spec::suc_kubectl_out_of_range_line() {
 # _SPEC_YAML11_BOOL reads a node as Tilt reads a boolean of services.yaml:
 # the text "true" or "false" for a scalar that Tilt reads as a boolean, and
 # no value for each other node. Lint (lint::_kind_field) reads build and
-# defaults.build with it. Go twin: yqsem.YAML11BoolValue. The texts that
-# only YAML 1.1 reads as a boolean are the list of _ADDONS_CANON in
-# libs/addons (Go: yqsem.YAML11Bool).
+# defaults.build with it, and so does lo env (env::kustomization,
+# env::generate_images), after _SPEC_YAML11_DEREF. Go twin:
+# yqsem.YAML11BoolValue. The texts that only YAML 1.1 reads as a boolean
+# are the list of _ADDONS_CANON in libs/addons (Go: yqsem.YAML11Bool).
 #
 # The Tiltfile decodes the output of `lo env services` with decode_yaml.
 # Tilt reads that text with sigs.k8s.io/yaml, which reads YAML 1.1 with
@@ -729,3 +789,48 @@ spec::suc_kubectl_out_of_range_line() {
 #     the select gives none.
 # shellcheck disable=SC2016  # yq program text, no shell expansion
 _SPEC_YAML11_BOOL='select(kind == "scalar" and (tag == "!!bool" or (style == "" and tag == "!!str"))) | tostring | ((select(test("^(y|Y|yes|Yes|YES|true|True|TRUE|on|On|ON)$")) | . = "true"), (select(test("^(n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$")) | . = "false"))'
+
+# _SPEC_YAML11_DEREF reads an alias as the node that it names, as Tilt
+# does, for the readers of lo env. An alias of a scalar, or of an empty
+# map or list, gives the node that it names (explode). An alias of a map or
+# a list with entries stays an alias: [.[]] counts the entries of the node
+# that it names without explode, so the aliases in that node cost nothing.
+# A map or a list with entries is a value for _SPEC_YAML11_FALSY and no
+# boolean for _SPEC_YAML11_BOOL, so the readers need no more. Each other
+# node stays as it is. Go: yqsem.Deref. explode changes the node in place,
+# so the branch of a node that is not an alias comes first: with the other
+# order, an alias gives two values.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+_SPEC_YAML11_DEREF='(select(kind != "alias"), (select(kind == "alias") | select(([.[]] | length) == 0) | explode(.)))'
+
+# _SPEC_YAML11_FALSY reads a node as Tilt reads the value of `enabled` in
+# services.yaml: the text "false" for a value that is false in Starlark
+# after the decode of YAML 1.1, and no value for each other node. The
+# Tiltfile skips a service when its entry has the key enabled and that
+# value is false (`not service['enabled']`). Go twin: yqsem.YAML11Falsy.
+# These values are false:
+#   - an empty map or list;
+#   - a scalar that yaml.v2 resolves, when its text is a null of yaml.v2
+#     (empty, ~, null, Null, NULL), a false text of _SPEC_YAML11_BOOL or a
+#     number 0. yaml.v2 resolves a plain scalar (in yq, the style "") and a
+#     scalar with the tag !!bool, !!null, !!int or !!float. resolve.go of
+#     yaml.v2 reads a number so:
+#       - It removes each _ from a text that starts with a digit or a sign.
+#         Then 0, 00, -0, 0x0, 0o0 and 0b0 (strconv.ParseInt, base 0), and
+#         0.0, 0., .0 and 0e5 (the regex yamlStyleFloat) are 0.
+#       - It gives a text that starts with a dot to strconv.ParseFloat as
+#         it is. ParseFloat takes a _ between two digits, so .0 and .0_0
+#         are 0.
+#   - each other scalar (quoted, a block, with another tag, or with the
+#     non-specific tag !) when its text is empty: yaml.v2 reads it as text.
+#     So `! 0` and `! false` are true. yq keeps the tag !, and the Go twin
+#     sees it after yqsem.MarkNonSpecificTags.
+# So the quoted "false" and `!!str 0` are text that is not empty, and they
+# are true, as in Tilt. The query reads the node itself: for an alias, run
+# _SPEC_YAML11_DEREF first. A gap, which the Go side has too: yaml.v2
+# merges the maps that the merge keys of a map name, so `{<<: *empty}` is
+# an empty map in Tilt. The query counts the merge key as an entry.
+# In yq, `or` and `and` bind less than `|`, so each `tostring | ...` has
+# its own parentheses.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+_SPEC_YAML11_FALSY='(select((kind == "map" or kind == "seq") and length == 0), select(kind == "scalar" and tag != "!" and (style == "" or tag == "!!bool" or tag == "!!null" or tag == "!!int" or tag == "!!float") and (tostring | (test("^(|~|null|Null|NULL|n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$") or (test("^[-+0-9]") and (sub("_"; "") | test("^[-+]?(0[xXoObB]0+|([.]0+|0+([.]0*)?)([eE][-+]?[0-9]+)?)$"))) or test("^[.]0+(_0+)*([eE][-+]?[0-9]+(_[0-9]+)*)?$")))), select(kind == "scalar" and (tag == "!" or (style != "" and tag != "!!bool" and tag != "!!null" and tag != "!!int" and tag != "!!float")) and (tostring | . == ""))) | . = "false"'

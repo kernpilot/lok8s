@@ -11,6 +11,7 @@
 # keeps the parent's inherited value (flag > env > default).
 # argsh disable-file=AG012
 
+import ^utils/spec
 import ^utils/types
 import ^utils/verbose
 
@@ -114,15 +115,14 @@ env::kustomization() {
   g_branch=$(echo "${merged}"   | yq -r '.registry.branch   // "${DOCKER_PROJECT}"'  | envsubst)
   g_tag=$(echo "${merged}"      | yq -r '.registry.tag      // "${DOCKER_TAG}"'      | envsubst)
 
-  # Default for the per-service `build:` field. Mirrors Tiltfile resolution:
-  # per-service > defaults.build > true.
-  # NOTE: yq's `//` operator is "alternative on null OR false" — it
-  # swallows legitimate `false` values. The only reliable way to
-  # distinguish "missing" from "present and false" is `| tostring`,
-  # which emits "null" for missing keys and "false"/"true" for bools.
+  # Default for the per-service `build:` field, as the Tiltfile reads it:
+  # per-service > defaults.build > true. Tilt reads each value as a boolean
+  # of YAML 1.1 (_SPEC_YAML11_BOOL), so `build: yes` builds. Tilt stops on
+  # a value that is not such a boolean (lo lint names it), so here that
+  # value counts as missing.
   local default_build
-  default_build=$(echo "${merged}" | yq -r '.defaults.build | tostring')
-  [[ "${default_build}" == "null" ]] && default_build="true"
+  default_build=$(echo "${merged}" | yq -r ".defaults.build | ${_SPEC_YAML11_DEREF} | ${_SPEC_YAML11_BOOL}")
+  [[ -n "${default_build}" ]] || default_build="true"
 
   # Cache pre-pull queue: services that need a remote image fetched and
   # pushed into the cache registry before kind tries to pull them. Written
@@ -210,16 +210,14 @@ env::generate_images() {
   while IFS= read -r svc; do
     [[ -z "${svc}" ]] && continue
 
-    # Skip disabled services (tostring-sentinel because // swallows false)
-    local enabled
-    enabled=$(echo "${merged}" | yq -r ".services.\"${svc}\".enabled | tostring")
-    [[ "${enabled}" == "null" ]] && enabled="true"
-    [[ "${enabled}" == "false" ]] && continue
+    # Skip a service that the Tiltfile skips (env::_disabled).
+    env::_disabled "${merged}" "${svc}" && continue
 
-    # Resolve effective build (per-service > defaults > true).
+    # Resolve effective build (per-service > defaults > true), each value a
+    # boolean of YAML 1.1 as Tilt reads it (see env::kustomization).
     local svc_build
-    svc_build=$(echo "${merged}" | yq -r ".services.\"${svc}\".build | tostring")
-    [[ "${svc_build}" == "null" ]] && svc_build="${default_build}"
+    svc_build=$(echo "${merged}" | yq -r ".services.\"${svc}\".build | ${_SPEC_YAML11_DEREF} | ${_SPEC_YAML11_BOOL}")
+    [[ -n "${svc_build}" ]] || svc_build="${default_build}"
 
     # Pinned image (mutually exclusive with registry per validator).
     local pinned
@@ -276,6 +274,18 @@ EOF
   done <<< "${svc_names}"
 }
 
+# env::_disabled <merged> <service>: succeeds when the Tiltfile skips the
+# service. The Tiltfile skips a service when its entry has the key enabled
+# and the value is false in Starlark (`not service['enabled']`), after the
+# decode of YAML 1.1 (_SPEC_YAML11_FALSY): false, no, off, a null, 0, 0.0,
+# the empty text, and an empty map or list. The quoted "false" is text, and
+# the service runs, as in Tilt. A missing key enables the service. [.[] |
+# key] also finds the key in an entry that is an alias, where has() gives
+# false. Go twin: serviceDisabled (internal/env).
+env::_disabled() {
+  [[ -n "$(S="${2}" yq -r ".services[strenv(S)] | select(([.[] | select(key == \"enabled\")] | length) > 0) | .enabled | ${_SPEC_YAML11_DEREF} | ${_SPEC_YAML11_FALSY}" <<< "${1}")" ]]
+}
+
 # Generate the `patches:` list items for kustomization.yaml from the
 # services.<name>.patches entries of the merged services config. Each patch is
 # validated, matched against the domain artifact, and emitted with a label
@@ -305,9 +315,7 @@ env::generate_patches() {
     [[ "$(S="${svc}" yq -r '.services[strenv(S)] | type' <<< "${merged}")" == "!!map" ]] || continue
 
     # A disabled service gets no patches, as it gets no image swap.
-    local enabled
-    enabled=$(S="${svc}" yq -r '.services[strenv(S)].enabled | tostring' <<< "${merged}")
-    [[ "${enabled}" == "false" ]] && continue
+    env::_disabled "${merged}" "${svc}" && continue
 
     local list_type count
     list_type=$(S="${svc}" yq -r '.services[strenv(S)].patches | type' <<< "${merged}")

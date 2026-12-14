@@ -318,6 +318,123 @@ services:
 	}
 }
 
+// enabledBuildFixture holds the rows of the YAML 1.1 reads of lo env. The
+// bats twin "env::kustomization reads enabled and build as Tilt does"
+// (tests/unit/env_test.bats) and the harness parity-loop.sh hold the same
+// text. defaults.build is Off, so each service that runs and does not
+// build gets an image swap. Tilt skips the services skip-*, and it builds
+// the services build-*. Tilt reads a value with the tag ! as text: the
+// services run-bang-* run, and swap-build-bang has no boolean build.
+const enabledBuildFixture = `registry:
+  endpoint: r.example
+  branch: b
+  tag: t
+defaults:
+  build: Off
+services:
+  run-absent: {}
+  run-true: {enabled: true}
+  run-yes: {enabled: yes}
+  run-quoted-false: {enabled: "false"}
+  run-str-zero: {enabled: !!str 0}
+  run-one: {enabled: 1}
+  run-text: {enabled: x}
+  run-list: {enabled: [x]}
+  run-map: {enabled: &m {a: 1}}
+  run-alias-map: {enabled: *m}
+  run-bang-zero: {enabled: ! 0}
+  run-bang-false: {enabled: ! false}
+  skip-false: {enabled: &f false}
+  skip-no: {enabled: no}
+  skip-off: {enabled: Off}
+  skip-null: {enabled: ~}
+  skip-empty:
+    enabled:
+  skip-zero: {enabled: 0}
+  skip-zero-float: {enabled: 0.0}
+  skip-zero-hex: {enabled: 0x0}
+  skip-zero-underscore: {enabled: 0_0}
+  skip-zero-dot: {enabled: .0_0}
+  skip-quoted-empty: {enabled: ""}
+  skip-list: {enabled: &el []}
+  skip-map: {enabled: {}}
+  skip-int-tag: {enabled: !!int "0"}
+  skip-alias: {enabled: *f}
+  skip-alias-list: {enabled: *el}
+  skip-n: &skip {enabled: n}
+  skip-entry-alias: *skip
+  skip-bang-empty: {enabled: ! ""}
+  skip-bang-none:
+    enabled: !
+  build-yes: {build: yes}
+  build-on: {build: On}
+  build-bool-tag: {build: !!bool "yes"}
+  build-y: {build: &y Y}
+  build-alias: {build: *y}
+  swap-build-no: {build: no}
+  swap-build-quoted: {build: "true"}
+  swap-build-maybe: {build: maybe}
+  swap-build-bang: {build: ! true}
+`
+
+// lo env reads enabled and build as Tilt does: Starlark truthiness of the
+// YAML 1.1 decode for enabled (yqsem.YAML11Falsy), a boolean of YAML 1.1 for
+// build (yqsem.YAML11BoolValue). A value of build that is not such a
+// boolean counts as missing.
+func TestKustomizationReadsEnabledAndBuildAsTilt(t *testing.T) {
+	c, domainDir := kustomizationCtx(t, enabledBuildFixture)
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	got := string(raw)
+	for _, svc := range []string{
+		"run-absent", "run-true", "run-yes", "run-quoted-false", "run-str-zero",
+		"run-one", "run-text", "run-list", "run-map", "run-alias-map",
+		"run-bang-zero", "run-bang-false",
+		"swap-build-no", "swap-build-quoted", "swap-build-maybe", "swap-build-bang",
+	} {
+		if !strings.Contains(got, "  - name: lok8s.local/"+svc+"\n") {
+			t.Errorf("no image swap of %s:\n%s", svc, got)
+		}
+	}
+	for _, svc := range []string{
+		"skip-false", "skip-no", "skip-off", "skip-null", "skip-empty",
+		"skip-zero", "skip-zero-float", "skip-zero-hex", "skip-zero-underscore",
+		"skip-zero-dot", "skip-quoted-empty", "skip-list", "skip-map",
+		"skip-int-tag", "skip-alias", "skip-alias-list", "skip-n",
+		"skip-entry-alias", "skip-bang-empty", "skip-bang-none", "build-yes",
+		"build-on", "build-bool-tag", "build-y", "build-alias",
+	} {
+		if strings.Contains(got, "  - name: lok8s.local/"+svc+"\n") {
+			t.Errorf("an image swap of %s:\n%s", svc, got)
+		}
+	}
+}
+
+// defaults.build is a boolean of YAML 1.1 too: yes builds each service that
+// has no build of its own. Bats twin: "env::kustomization reads
+// defaults.build as Tilt does".
+func TestKustomizationReadsDefaultsBuildAsTilt(t *testing.T) {
+	c, domainDir := kustomizationCtx(t, `registry:
+  endpoint: r.example
+  branch: b
+  tag: t
+defaults:
+  build: yes
+services:
+  built: {}
+  swapped: {build: n}
+`)
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	if strings.Contains(string(raw), "lok8s.local/built") || !strings.Contains(string(raw), "  - name: lok8s.local/swapped\n") {
+		t.Errorf("kustomization:\n%s", raw)
+	}
+}
+
 func TestKustomizationDigestPin(t *testing.T) {
 	c, domainDir := kustomizationCtx(t, `services:
   pinned:
@@ -409,6 +526,34 @@ func TestKustomizationPullFailureIsLoud(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "image::cache --all failed; check upstream credentials and network") {
 		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+// The merged text goes through envsubst after the yq merge (BareEnvsubst),
+// as in the bash. A variable whose value holds ": " breaks the text there:
+// `tag: $X` with X='a: b' gives `tag: a: b`, which yaml.v3 refuses, and so
+// does yaml.v2, the decoder of Tilt. Kustomization then stops with an
+// [error] line and writes no overlay: before, it dropped the parse error,
+// read no services and returned nil.
+func TestKustomizationStopsOnUnreadableServices(t *testing.T) {
+	t.Setenv("LOK8S_TEST_TAG", "a: b")
+	c, domainDir := kustomizationCtx(t, "registry:\n  tag: $LOK8S_TEST_TAG\nservices:\n  app: {}\n")
+	var errOut bytes.Buffer
+	c.ErrOut = &errOut
+	if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
+		t.Fatalf("err = %v, want ErrHandled", err)
+	}
+	for _, want := range []string{
+		"cannot read the merged services config (yaml: line 2: ",
+		"mapping values are not allowed",
+		"Run 'lo env services' to see the merged text.",
+	} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("stderr = %q, want %q", errOut.String(), want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an overlay was written (stat: %v)", err)
 	}
 }
 
