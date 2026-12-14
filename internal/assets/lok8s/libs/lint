@@ -178,6 +178,7 @@ lint::_services_merges() {
 # lint::_services_merges stops lint before this check. Go twin:
 # selfContainingAnchors (internal/lint/services.go).
 lint::_self_aliases() {
+  # shellcheck disable=SC2016 # a yq program: $a is a yq variable, not a shell expansion
   yq -r '[select(document_index == 0) | ... | select(anchor != "") | anchor as $a
     | select(([... | select(anchor == $a or (kind == "alias" and alias == $a))] | .[1] | kind) == "alias")
     | anchor] | unique | .[]' "${1}" 2>/dev/null
