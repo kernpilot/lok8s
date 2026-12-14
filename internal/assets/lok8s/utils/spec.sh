@@ -763,9 +763,10 @@ spec::suc_kubectl_out_of_range_line() {
 # _SPEC_YAML11_BOOL reads a node as Tilt reads a boolean of services.yaml:
 # the text "true" or "false" for a scalar that Tilt reads as a boolean, and
 # no value for each other node. Lint (lint::_kind_field) reads build and
-# defaults.build with it. Go twin: yqsem.YAML11BoolValue. The texts that
-# only YAML 1.1 reads as a boolean are the list of _ADDONS_CANON in
-# libs/addons (Go: yqsem.YAML11Bool).
+# defaults.build with it, and so does lo env (env::kustomization,
+# env::generate_images), after _SPEC_YAML11_DEREF. Go twin:
+# yqsem.YAML11BoolValue. The texts that only YAML 1.1 reads as a boolean
+# are the list of _ADDONS_CANON in libs/addons (Go: yqsem.YAML11Bool).
 #
 # The Tiltfile decodes the output of `lo env services` with decode_yaml.
 # Tilt reads that text with sigs.k8s.io/yaml, which reads YAML 1.1 with
@@ -788,3 +789,48 @@ spec::suc_kubectl_out_of_range_line() {
 #     the select gives none.
 # shellcheck disable=SC2016  # yq program text, no shell expansion
 _SPEC_YAML11_BOOL='select(kind == "scalar" and (tag == "!!bool" or (style == "" and tag == "!!str"))) | tostring | ((select(test("^(y|Y|yes|Yes|YES|true|True|TRUE|on|On|ON)$")) | . = "true"), (select(test("^(n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$")) | . = "false"))'
+
+# _SPEC_YAML11_DEREF reads an alias as the node that it names, as Tilt
+# does, for the readers of lo env. An alias of a scalar, or of an empty
+# map or list, gives the node that it names (explode). An alias of a map or
+# a list with entries stays an alias: [.[]] counts the entries of the node
+# that it names without explode, so the aliases in that node cost nothing.
+# A map or a list with entries is a value for _SPEC_YAML11_FALSY and no
+# boolean for _SPEC_YAML11_BOOL, so the readers need no more. Each other
+# node stays as it is. Go: yqsem.Deref. explode changes the node in place,
+# so the branch of a node that is not an alias comes first: with the other
+# order, an alias gives two values.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+_SPEC_YAML11_DEREF='(select(kind != "alias"), (select(kind == "alias") | select(([.[]] | length) == 0) | explode(.)))'
+
+# _SPEC_YAML11_FALSY reads a node as Tilt reads the value of `enabled` in
+# services.yaml: the text "false" for a value that is false in Starlark
+# after the decode of YAML 1.1, and no value for each other node. The
+# Tiltfile skips a service when its entry has the key enabled and that
+# value is false (`not service['enabled']`). Go twin: yqsem.YAML11Falsy.
+# These values are false:
+#   - an empty map or list;
+#   - a scalar that yaml.v2 resolves, when its text is a null of yaml.v2
+#     (empty, ~, null, Null, NULL), a false text of _SPEC_YAML11_BOOL or a
+#     number 0. yaml.v2 resolves a plain scalar (in yq, the style "") and a
+#     scalar with the tag !!bool, !!null, !!int or !!float. resolve.go of
+#     yaml.v2 reads a number so:
+#       - It removes each _ from a text that starts with a digit or a sign.
+#         Then 0, 00, -0, 0x0, 0o0 and 0b0 (strconv.ParseInt, base 0), and
+#         0.0, 0., .0 and 0e5 (the regex yamlStyleFloat) are 0.
+#       - It gives a text that starts with a dot to strconv.ParseFloat as
+#         it is. ParseFloat takes a _ between two digits, so .0 and .0_0
+#         are 0.
+#   - each other scalar (quoted, a block, with another tag, or with the
+#     non-specific tag !) when its text is empty: yaml.v2 reads it as text.
+#     So `! 0` and `! false` are true. yq keeps the tag !, and the Go twin
+#     sees it after yqsem.MarkNonSpecificTags.
+# So the quoted "false" and `!!str 0` are text that is not empty, and they
+# are true, as in Tilt. The query reads the node itself: for an alias, run
+# _SPEC_YAML11_DEREF first. A gap, which the Go side has too: yaml.v2
+# merges the maps that the merge keys of a map name, so `{<<: *empty}` is
+# an empty map in Tilt. The query counts the merge key as an entry.
+# In yq, `or` and `and` bind less than `|`, so each `tostring | ...` has
+# its own parentheses.
+# shellcheck disable=SC2016  # yq program text, no shell expansion
+_SPEC_YAML11_FALSY='(select((kind == "map" or kind == "seq") and length == 0), select(kind == "scalar" and tag != "!" and (style == "" or tag == "!!bool" or tag == "!!null" or tag == "!!int" or tag == "!!float") and (tostring | (test("^(|~|null|Null|NULL|n|N|no|No|NO|false|False|FALSE|off|Off|OFF)$") or (test("^[-+0-9]") and (sub("_"; "") | test("^[-+]?(0[xXoObB]0+|([.]0+|0+([.]0*)?)([eE][-+]?[0-9]+)?)$"))) or test("^[.]0+(_0+)*([eE][-+]?[0-9]+(_[0-9]+)*)?$")))), select(kind == "scalar" and (tag == "!" or (style != "" and tag != "!!bool" and tag != "!!null" and tag != "!!int" and tag != "!!float")) and (tostring | . == ""))) | . = "false"'

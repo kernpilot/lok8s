@@ -279,7 +279,7 @@ func TestNonSpecificTagFindsTheBangOnly(t *testing.T) {
 // string.
 func TestMarkNonSpecificTags(t *testing.T) {
 	t.Parallel()
-	src := []byte("a: ! 5\nb: 5\nc: ! \"x\"\nd: !!str 5\ne: &e ! yes\nf: *e\n! g: [! true, true]\nh: ! {i: 1}\n")
+	src := []byte("a: ! 5\nb: 5\nc: ! \"x\"\nd: !!str 5\ne: &e ! yes\nf: *e\n! g: [! true, true]\nh: ! {i: 1}\nk: &k\n! m: 1\n")
 	docs, err := ParseDocs(src)
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("ParseDocs = %d docs, %v", len(docs), err)
@@ -302,6 +302,10 @@ func TestMarkNonSpecificTags(t *testing.T) {
 		{"the second item of g", c[13].Content[1], "!!bool"},
 		{"g", c[13], "!!seq"},
 		{"h", c[15], "!!map"},
+		// The empty value of k ends before the next line, so the ! there
+		// is the tag of the key m, not of that value.
+		{"k", c[17], "!!null"},
+		{"the key m", c[18], "!"},
 	} {
 		if tc.n.Tag != tc.tag {
 			t.Errorf("%s: tag %q, want %q", tc.name, tc.n.Tag, tc.tag)

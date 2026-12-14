@@ -246,6 +246,119 @@ YAML
   refute_output --partial "name: lok8s.local"
 }
 
+# _images_setup <merged>: env::kustomization reads <merged> as the merged
+# services config, with one domain artifact.
+_images_setup() {
+  local merged="${1}"
+  build::artifacts() { :; }
+  export -f build::artifacts
+  if ! command -v yq &>/dev/null; then
+    skip "yq not available"
+  fi
+  export DOMAIN_NAME="test.example"
+  mkdir -p "${BATS_TEST_TMPDIR}/clusters/test.example"
+  echo "# placeholder" > "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts.yaml"
+  printf '%s\n' "${merged}" > "${BATS_TEST_TMPDIR}/merged.yaml"
+  env::services() { cat "${BATS_TEST_TMPDIR}/merged.yaml"; }
+  export -f env::services
+  envsubst() { cat; }
+  export -f envsubst
+}
+
+# lo env reads enabled and build as Tilt does: Starlark truthiness of the
+# YAML 1.1 decode for enabled (_SPEC_YAML11_FALSY), a boolean of YAML 1.1 for
+# build (_SPEC_YAML11_BOOL). The rows are the text of enabledBuildFixture
+# (internal/env/env_test.go). defaults.build is Off, so each service that
+# runs and does not build gets an image swap.
+@test "env::kustomization reads enabled and build as Tilt does" {
+  _images_setup "$(cat <<'YAML'
+registry:
+  endpoint: r.example
+  branch: b
+  tag: t
+defaults:
+  build: Off
+services:
+  run-absent: {}
+  run-true: {enabled: true}
+  run-yes: {enabled: yes}
+  run-quoted-false: {enabled: "false"}
+  run-str-zero: {enabled: !!str 0}
+  run-one: {enabled: 1}
+  run-text: {enabled: x}
+  run-list: {enabled: [x]}
+  run-map: {enabled: &m {a: 1}}
+  run-alias-map: {enabled: *m}
+  run-bang-zero: {enabled: ! 0}
+  run-bang-false: {enabled: ! false}
+  skip-false: {enabled: &f false}
+  skip-no: {enabled: no}
+  skip-off: {enabled: Off}
+  skip-null: {enabled: ~}
+  skip-empty:
+    enabled:
+  skip-zero: {enabled: 0}
+  skip-zero-float: {enabled: 0.0}
+  skip-zero-hex: {enabled: 0x0}
+  skip-zero-underscore: {enabled: 0_0}
+  skip-zero-dot: {enabled: .0_0}
+  skip-quoted-empty: {enabled: ""}
+  skip-list: {enabled: &el []}
+  skip-map: {enabled: {}}
+  skip-int-tag: {enabled: !!int "0"}
+  skip-alias: {enabled: *f}
+  skip-alias-list: {enabled: *el}
+  skip-n: &skip {enabled: n}
+  skip-entry-alias: *skip
+  skip-bang-empty: {enabled: ! ""}
+  skip-bang-none:
+    enabled: !
+  build-yes: {build: yes}
+  build-on: {build: On}
+  build-bool-tag: {build: !!bool "yes"}
+  build-y: {build: &y Y}
+  build-alias: {build: *y}
+  swap-build-no: {build: no}
+  swap-build-quoted: {build: "true"}
+  swap-build-maybe: {build: maybe}
+  swap-build-bang: {build: ! true}
+YAML
+)"
+
+  env::kustomization --no-build
+
+  local out="${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" svc
+  for svc in run-absent run-true run-yes run-quoted-false run-str-zero run-one run-text run-list run-map run-alias-map run-bang-zero run-bang-false swap-build-no swap-build-quoted swap-build-maybe swap-build-bang; do
+    grep -qxF "  - name: lok8s.local/${svc}" "${out}" || { echo "no image swap of ${svc}"; cat "${out}"; return 1; }
+  done
+  for svc in skip-false skip-no skip-off skip-null skip-empty skip-zero skip-zero-float skip-zero-hex skip-zero-underscore skip-zero-dot skip-quoted-empty skip-list skip-map skip-int-tag skip-alias skip-alias-list skip-n skip-entry-alias skip-bang-empty skip-bang-none build-yes build-on build-bool-tag build-y build-alias; do
+    ! grep -qxF "  - name: lok8s.local/${svc}" "${out}" || { echo "an image swap of ${svc}"; cat "${out}"; return 1; }
+  done
+}
+
+# defaults.build is a boolean of YAML 1.1 too: yes builds each service that
+# has no build of its own. Go twin: TestKustomizationReadsDefaultsBuildAsTilt.
+@test "env::kustomization reads defaults.build as Tilt does" {
+  _images_setup "$(cat <<'YAML'
+registry:
+  endpoint: r.example
+  branch: b
+  tag: t
+defaults:
+  build: yes
+services:
+  built: {}
+  swapped: {build: n}
+YAML
+)"
+
+  env::kustomization --no-build
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_output --partial "  - name: lok8s.local/swapped"
+  refute_output --partial "lok8s.local/built"
+}
+
 # --- env::generate_patches ---
 
 # _patches_setup <services-yaml>: env::services answers <services-yaml>; the
@@ -323,6 +436,42 @@ patches:
         value: {patched: "yes"}
 YAML
 )"
+  refute_output --partial "not-checked"
+}
+
+# A service that the Tiltfile skips gets no patches, with enabled read as
+# Tilt reads it (env::_disabled): `no` and 0 skip the service, so their
+# patches are not checked, and the quoted "false" is text, so the service
+# runs and gets its patch. Go twin: TestKustomizationPatchesReadEnabledAsTilt.
+@test "env::kustomization emits no patches of a service that Tilt skips" {
+  _patches_setup "$(cat <<'YAML'
+services:
+  web:
+    enabled: "false"
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+  api:
+    enabled: no
+    patches:
+      - target: {kind: Deployment, name: not-checked}
+        patch: x
+  db:
+    enabled: 0
+    patches:
+      - target: {kind: Deployment, name: not-checked}
+        patch: x
+YAML
+)"
+
+  env::kustomization --no-build
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  assert_output --partial "$(printf '%s\n%s' "      name: 'web\\.app'" "      labelSelector: 'lok8s.dev/name=web'")"
   refute_output --partial "not-checked"
 }
 

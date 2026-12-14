@@ -161,8 +161,23 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	if err != nil {
 		return err
 	}
+	// The bash reads each value of the merged text with yq. The binary
+	// parses the text once with yaml.v3. The text can fail to parse after
+	// envsubst: `tag: $X` with X='a: b' gives `tag: a: b`, which yaml.v3
+	// refuses, and so does yaml.v2, the decoder of Tilt. Stop then, as Tilt
+	// stops: an empty document would drop every image swap and patch
+	// without a word (a Go-only row of the deviations catalogue in
+	// docs/reference/go-migration.md).
 	var doc yaml.Node
-	_ = yaml.Unmarshal(merged, &doc)
+	if err := yaml.Unmarshal(merged, &doc); err != nil {
+		ui.ErrorTo(c.ErrOut, "cannot read the merged services config (%v). Run 'lo env services' to see the merged text.", err)
+		return ErrHandled
+	}
+	// Tilt reads a scalar with the non-specific tag ! as text (yaml.v2), so
+	// `build: ! true` is no boolean and `enabled: ! 0` is the text 0. yq
+	// keeps the tag in the merged text, and yaml.v3 hides it, so set it
+	// from that text, as the bash reads it from yq.
+	yqsem.MarkNonSpecificTags(merged, &doc)
 
 	// Global registry config. Three distinct concepts:
 	//   prefix   = canonical local image name (lok8s.local — what manifests
@@ -180,15 +195,14 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 		tag:      subst(yqsem.OrLiteralFalse(yqsem.Lookup(&doc, "registry", "tag"), "${DOCKER_TAG}")),
 	}
 
-	// Default for the per-service `build:` field. Mirrors Tiltfile resolution:
-	// per-service > defaults.build > true.
-	// NOTE: yq's `//` operator is "alternative on null OR false" — it
-	// swallows legitimate `false` values. The only reliable way to
-	// distinguish "missing" from "present and false" is `| tostring`,
-	// which emits "null" for missing keys and "false"/"true" for bools.
-	reg.defaultBuild = yqsem.ToString(yqsem.Lookup(&doc, "defaults", "build"))
-	if reg.defaultBuild == "null" {
-		reg.defaultBuild = "true"
+	// Default for the per-service `build:` field, as the Tiltfile reads it:
+	// per-service > defaults.build > true. Tilt reads each value as a
+	// boolean of YAML 1.1 (yqsem.YAML11BoolValue), so `build: yes` builds.
+	// Tilt stops on a value that is not such a boolean (lo lint names it),
+	// so here that value counts as missing.
+	reg.defaultBuild = true
+	if v, ok := yqsem.YAML11BoolValue(yqsem.Lookup(&doc, "defaults", "build")); ok {
+		reg.defaultBuild = v
 	}
 
 	// Cache pre-pull queue: services that need a remote image fetched and
@@ -304,10 +318,21 @@ type imageRegistry struct {
 	// endpoint, branch, tag are the remote registry target and the path
 	// components of both the remote and the cache ref.
 	endpoint, branch, tag string
-	// defaultBuild is the per-service `build:` default ("true"/"false").
-	defaultBuild string
+	// defaultBuild is the per-service `build:` default.
+	defaultBuild bool
 	// cacheQueue is the TSV file the pre-pull entries are appended to.
 	cacheQueue string
+}
+
+// serviceDisabled reports a service that the Tiltfile skips (bash:
+// env::_disabled). The Tiltfile skips a service when its entry has the key
+// enabled and the value is false in Starlark (`not service['enabled']`),
+// after the decode of YAML 1.1 (yqsem.YAML11Falsy): false, no, off, a null,
+// 0, 0.0, the empty text, and an empty map or list. The quoted "false" is
+// text, and the service runs, as in Tilt. A missing key enables the
+// service. svcNode is the entry with its alias followed.
+func serviceDisabled(svcNode *yaml.Node) bool {
+	return yqsem.YAML11Falsy(yqsem.MapValue(svcNode, "enabled"))
 }
 
 // generateImages generates the image override lines for kustomization.yaml
@@ -332,19 +357,16 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 		}
 		svcNode := yqsem.Deref(services.Content[i+1])
 
-		// Skip disabled services (tostring-sentinel because // swallows false).
-		enabled := yqsem.ToString(yqsem.MapGet(svcNode, "enabled"))
-		if enabled == "null" {
-			enabled = "true"
-		}
-		if enabled == "false" {
+		// Skip a service that the Tiltfile skips (serviceDisabled).
+		if serviceDisabled(svcNode) {
 			continue
 		}
 
-		// Resolve effective build (per-service > defaults > true).
-		svcBuild := yqsem.ToString(yqsem.MapGet(svcNode, "build"))
-		if svcBuild == "null" {
-			svcBuild = g.defaultBuild
+		// Resolve effective build (per-service > defaults > true), each
+		// value a boolean of YAML 1.1 as Tilt reads it (see Kustomization).
+		svcBuild := g.defaultBuild
+		if v, ok := yqsem.YAML11BoolValue(yqsem.MapGet(svcNode, "build")); ok {
+			svcBuild = v
 		}
 
 		// Pinned image (mutually exclusive with registry per validator).
@@ -363,7 +385,7 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 		}
 
 		// No pin: only emit a swap if we're NOT building locally.
-		if svcBuild == "true" {
+		if svcBuild {
 			continue
 		}
 
