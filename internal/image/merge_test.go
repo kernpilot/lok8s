@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -103,6 +104,33 @@ func TestCacheReadsAServiceEntryAsLoEnv(t *testing.T) {
 	}
 	if got := runner.matching("docker pull"); strings.Join(got, "|") != strings.Join(pulls, "|") {
 		t.Errorf("cache --all pulls %v, want %v", got, pulls)
+	}
+}
+
+// registry.parallel comes through its merge keys too. The first map of
+// the merge list wins, so the cache stops on the text many, as Tilt does,
+// for a service and for --all. yq alone reads 2, and a read that skips
+// the merge keys reads the default 1. Bats twin: "image::cache reads
+// registry.parallel through its merge keys".
+func TestCacheReadsRegistryParallelThroughItsMergeKeys(t *testing.T) {
+	for _, service := range []string{"app", ""} {
+		all := service == ""
+		t.Run("all="+strconv.FormatBool(all), func(t *testing.T) {
+			c, runner, _, errOut := testCtx(t)
+			writeSpec(t, c, loSpec)
+			writeServices(t, c, "registry: {<<: [{parallel: many}, {parallel: 2}]}\nservices:\n  app: {}\n")
+			seedQueue(t, c, "app\tq.example/b/app:t\tb\tt\n")
+			runner.handler = pullHandler
+			if err := c.Cache(t.Context(), service, false, all); !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want ErrHandled", err)
+			}
+			if want := "registry.parallel must be a non-negative integer, got: many"; !strings.Contains(errOut.String(), want) {
+				t.Errorf("stderr = %q, want %q", errOut.String(), want)
+			}
+			if got := runner.matching("docker"); len(got) != 0 {
+				t.Errorf("docker must not run: %v", got)
+			}
+		})
 	}
 }
 

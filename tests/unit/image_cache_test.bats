@@ -106,6 +106,20 @@ YAML
   refute_output --partial "yaml-fix-merge-anchor-to-spec"
 }
 
+# registry.parallel comes through its merge keys too. The first map of
+# the merge list wins, so the cache stops on the text many, as Tilt does,
+# for a service and for --all. yq alone reads 2. Go twin:
+# TestCacheReadsRegistryParallelThroughItsMergeKeys.
+@test "image::cache reads registry.parallel through its merge keys" {
+  local mode
+  printf '%s\n' 'registry: {<<: [{parallel: many}, {parallel: 2}]}' 'services:' '  app: {}' > "${BATS_TEST_TMPDIR}/merged.yaml"
+  for mode in app --all; do
+    run image::cache "${mode}"
+    assert_failure
+    assert_output "[error] registry.parallel must be a non-negative integer, got: many"
+  done
+}
+
 # The merge keys that lo env refuses stop the cache with the same line, for
 # a service and for --all, before any pull. Go twin:
 # TestCacheStopsOnTheMergeKeysThatLoEnvRefuses.

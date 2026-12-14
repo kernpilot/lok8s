@@ -1205,6 +1205,8 @@ printf 'services:\n  app: {<<: 1}\n' > "${PROJ}/services.yaml"
 check - image cache app --domain alpha.dev              # a merge value that lo env refuses
 printf 'services:\n  app: {<<: [&a {image: a.example/x:1}, {build: false}]}\n' > "${PROJ}/services.yaml"
 check - image cache --all --domain alpha.dev            # an anchor that a merge list defines
+printf 'registry: {<<: [{parallel: many}, {parallel: 2}]}\n' > "${PROJ}/services.yaml"
+check - image cache --all --domain alpha.dev            # parallel of the first map: many
 rm -f "${PROJ}/services.yaml"
 # --domain BEFORE the verb (D3): bash main resolves the spec — and with it
 # KIND_EXPERIMENTAL_DOCKER_NETWORK, hence the registry name — from the
