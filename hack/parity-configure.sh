@@ -915,7 +915,10 @@ done
 # cycle), a map whose merge keys cost more than 10000 map reads, and an
 # anchor that a merge list defines (the bash copy of lint reverses the
 # list), each in a project of its own: one error, no other check of
-# services.yaml, and no drift warning.
+# services.yaml, and no drift warning. A merge key that reads itself is a
+# merge cycle: one in its own anchor (fms), one that merges a map with an
+# alias of the anchor around the merge key (fmb), and a key "<<" in quotes
+# (fmq). explode(.) of the yq of the bash twin recurses on each of them.
 fmg_case() {  # <name> <services.yaml> <the problem line>
   local dir="${WORK}/fmg-${1}" side
   parity::new_project "${dir}"
@@ -939,6 +942,25 @@ fmg_case fmv $'services:\n  app: {<<: [1]}' "a merge key (<<) in services.yaml h
 fmg_case fmc $'k: &k\n  <<: *k\nservices:\n  app: {}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
 fmg_case fmr "${fmg_chain}"$'\nservices:\n  app: {<<: *a13}' "the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps."
 fmg_case fma $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}' "a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list."
+fmg_case fms $'services: &s\n  app: {<<: *s}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
+fmg_case fmb $'services: &s\n  app: &a {x: *s}\n  web: {<<: *a}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
+fmg_case fmq $'services: &s\n  app: {"<<": *s}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
+# An anchor whose value holds an alias of itself, which Tilt refuses: one
+# error for each such anchor, in the order of the document, and lint goes
+# on with the other checks of services.yaml.
+fsa_dir="${WORK}/fsa"
+parity::new_project "${fsa_dir}"
+mkdir -p "${fsa_dir}/clusters/fsa.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fsa\nspec:\n  bootstrap: []\n' \
+  > "${fsa_dir}/clusters/fsa.dev/cluster.lok8s.yaml"
+printf 'registry: &r {endpoint: *r}\nservices:\n  app:\n    watch: &w [*w]\n    build: 1\n' > "${fsa_dir}/services.yaml"
+PARITY_DIR_GO="${fsa_dir}" PARITY_DIR_BASH="${fsa_dir}" check - lint --domain fsa.dev
+for side in bash go; do
+  kver_pin "${side}: fsa refuses the anchor &r" "${WORK}/${side}.err" "[error]   services.yaml: the value of the anchor &r holds the alias *r, and Tilt stops on such a file (anchor 'r' value contains itself). Remove the alias."
+  kver_pin "${side}: fsa refuses the anchor &w" "${WORK}/${side}.err" "[error]   services.yaml: the value of the anchor &w holds the alias *w, and Tilt stops on such a file (anchor 'w' value contains itself). Remove the alias."
+  kver_pin "${side}: fsa goes on with the other checks" "${WORK}/${side}.err" "[error]   services.yaml: services.app.build must be a bool, got '1'"
+  kver_pin "${side}: fsa counts three errors" "${WORK}/${side}.err" "[error]   3 services.yaml/lok8s.yaml validation error(s)"
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

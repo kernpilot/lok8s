@@ -982,6 +982,21 @@ else in `services.yaml`:
 the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.
 ```
 
+Tilt also stops on an anchor whose value holds an alias of itself, as in
+`watch: &w [*w]` or `registry: &r {endpoint: *r}`. `lo lint` counts one
+error for each such anchor and goes on with the other checks:
+
+```
+services.yaml: the value of the anchor &w holds the alias *w, and Tilt stops on such a file (anchor 'w' value contains itself). Remove the alias.
+```
+
+A merge key that reads itself through such an alias is a merge cycle for
+`lo lint`, also a key `"<<"` in quotes. In `services: &s {app: {<<: *s}}`
+the merge key merges the map that holds it. In
+`services: &s {app: &a {x: *s}, web: {<<: *a}}` it merges a map whose
+alias brings it back. `lo lint` then prints the merge cycle error above
+and checks nothing else in `services.yaml`.
+
 ## Unlabeled resources
 
 The Tilt extension routes manifests to services using two labels:
