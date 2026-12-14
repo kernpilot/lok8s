@@ -494,10 +494,13 @@ lint::drift() {
   [[ -f "${svc_file}" ]] || svc_file="${PATH_BASE}/services.base.yaml"
   [[ -f "${svc_file}" ]] || return 0
 
-  # Does services.yaml actually declare any services?
-  local svc_count
-  svc_count=$(yq -r '.services // {} | length' "${svc_file}" 2>/dev/null)
-  [[ "${svc_count}" =~ ^[0-9]+$ ]] || svc_count=0
+  # The services, as Tilt reads the block: a block that is an alias reads
+  # as the map that it names (yq keys fails on an alias), and a block that
+  # is not a map holds no service, as yqsem.MapKeys reads it (keys of a
+  # list gives its indexes, and length of a text gives its length).
+  local -a svc_names=()
+  mapfile -t svc_names < <(yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]' "${svc_file}" 2>/dev/null)
+  local svc_count=${#svc_names[@]}
 
   # (a) root Tiltfile hardcodes builds/manifests alongside a populated catalog.
   local tiltfile="${PATH_BASE}/Tiltfile"
@@ -508,8 +511,6 @@ lint::drift() {
   fi
 
   # Per-service drift: redundant Tiltfile + missing routing label.
-  local -a svc_names=()
-  mapfile -t svc_names < <(yq -r '.services // {} | keys | .[]' "${svc_file}" 2>/dev/null)
   local name
   for name in "${svc_names[@]}"; do
     [[ -n "${name}" ]] || continue
