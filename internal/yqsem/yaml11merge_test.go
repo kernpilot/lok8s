@@ -224,8 +224,10 @@ func TestCheckYAML11MergesStopsFast(t *testing.T) {
 
 // mergeAnchorCases: the first anchor that a merge list defines, in file
 // order, "" for none. An alias is not followed, and a quoted "<<" is no
-// merge key. The two first cases break the reverse of spec::merge_order:
-// the text does not parse after it, and api reads the other &a.
+// merge key. A merge list in a key is not searched, as yq `..` does not
+// visit keys, but a key in a merge list is (`...`). The two first cases
+// break the reverse of spec::merge_order: the text does not parse after
+// it, and api reads the other &a.
 var mergeAnchorCases = []struct{ name, src, anchor string }{
 	{"an anchor before its alias", "services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}\n", "a"},
 	{"two anchors of one name", "services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}\n", "a"},
@@ -240,6 +242,9 @@ var mergeAnchorCases = []struct{ name, src, anchor string }{
 	{"an anchor on a merge map", "web: {<<: &a {image: one}}\napi: {<<: *a}\n", ""},
 	{"a quoted key", "web: {\"<<\": [&q {a: 1}]}\n", ""},
 	{"an anchor in the map of an alias", "x: &a {y: &b 1}\nweb: {<<: [*a]}\n", ""},
+	{"a merge list in a key", "? {<<: [&c {a: 1}]} : v\n", ""},
+	{"a merge list in a key, then one in a value", "? {<<: [&c {a: 1}]} : v\nweb: {<<: [&d {b: 2}]}\n", "d"},
+	{"a merge list in a key in a merge list", "web: {<<: [{? {<<: [&c {x: 1}]} : v}]}\n", "c"},
 }
 
 // CheckYAML11Merges refuses an anchor that a merge list defines, and names

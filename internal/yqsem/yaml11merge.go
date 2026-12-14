@@ -252,14 +252,20 @@ func CheckYAML11Merges(n *yaml.Node, limit int) error {
 
 // mergeListAnchor returns the first anchor that a merge list under n
 // defines, in file order: on the list, or on a node in it, keys included.
-// The aliases are not followed. Bash twin: _SPEC_MERGE_ANCHORS (utils/spec.sh),
-// which visits each merge list with `...`.
+// It finds the merge lists in the values only, not in the keys of a
+// mapping, as yq `..` visits the nodes, and it follows no alias. Bash
+// twin: _SPEC_MERGE_ANCHORS (utils/spec.sh), which finds the merge lists
+// with `..` and visits each one with `...`. spec::merge_order reverses only
+// the lists that `..` finds, so the reverse moves no anchor in a key.
 func mergeListAnchor(n *yaml.Node) (string, bool) {
 	if n == nil || n.Kind == yaml.AliasNode {
 		return "", false
 	}
 	for i, c := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 1 && isMergeKey(n.Content[i-1]) && c.Kind == yaml.SequenceNode {
+		if n.Kind == yaml.MappingNode && i%2 == 0 {
+			continue
+		}
+		if n.Kind == yaml.MappingNode && isMergeKey(n.Content[i-1]) && c.Kind == yaml.SequenceNode {
 			if anchor, found := firstAnchor(c); found {
 				return anchor, true
 			}
