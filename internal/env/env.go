@@ -115,23 +115,25 @@ func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 		return nil, ErrHandled
 	}
 
+	// The services block, through an alias or a merge key
+	// (yqsem.LookupYAML11 resolves both); nil for a file without the key.
+	s := yqsem.LookupYAML11(&doc, "services")
 	// Tilt reads the services block as a map: it stops on a list with
 	// entries, and reads an empty list as no services. Stop on such a list
-	// too, also through an alias or a merge key, before any read (bash:
-	// env::merge_read). Before, lo env read no service from it, and the
-	// cache pulled a ref of the global registry for the service that it
-	// was given.
-	if s := yqsem.LookupYAML11(&doc, "services"); s != nil && s.Kind == yaml.SequenceNode && len(s.Content) > 0 {
+	// too, before any read (bash: env::merge_read). Before, lo env read no
+	// service from it, and the cache pulled a ref of the global registry
+	// for the service that it was given.
+	if s != nil && s.Kind == yaml.SequenceNode && len(s.Content) > 0 {
 		ui.ErrorTo(c.ErrOut, "%s", servicesListProblem)
 		return nil, ErrHandled
 	}
 	// Tilt also stops on a services block that is a null or a single value
 	// (a text, a number, a boolean): it iterates the block. lint refuses
-	// both. Stop on such a block too, also through an alias or a merge key
-	// (bash: env::merge_read). Before, lo env read no service from it, and
-	// the cache pulled the queue (--all) or a ref of the global registry. A
-	// file without the key services holds no service, as in Tilt.
-	if s := yqsem.Deref(yqsem.LookupYAML11(&doc, "services")); s != nil && s.Kind == yaml.ScalarNode {
+	// both. Stop on such a block too (bash: env::merge_read). Before, lo
+	// env read no service from it, and the cache pulled the queue (--all)
+	// or a ref of the global registry. A file without the key services
+	// holds no service, as in Tilt.
+	if s != nil && s.Kind == yaml.ScalarNode {
 		ui.ErrorTo(c.ErrOut, "%s", servicesScalarProblem)
 		return nil, ErrHandled
 	}
