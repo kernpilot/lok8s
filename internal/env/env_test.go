@@ -364,7 +364,8 @@ services:
   skip-n: &skip {enabled: n}
   skip-entry-alias: *skip
   skip-bang-empty: {enabled: ! ""}
-  skip-bang-none: {enabled: !}
+  skip-bang-none:
+    enabled: !
   build-yes: {build: yes}
   build-on: {build: On}
   build-bool-tag: {build: !!bool "yes"}
@@ -525,6 +526,25 @@ func TestKustomizationPullFailureIsLoud(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "image::cache --all failed; check upstream credentials and network") {
 		t.Errorf("stderr = %q", errOut.String())
+	}
+}
+
+// yaml.v3 refuses a tag right before the } of a flow map, which yq takes
+// and prints in block form. When the merged text is such text,
+// Kustomization stops with an [error] line and writes no overlay: before,
+// it dropped the parse error, read no services and returned nil.
+func TestKustomizationStopsOnUnreadableServices(t *testing.T) {
+	c, domainDir := kustomizationCtx(t, "services:\n  app: {enabled: !}\n")
+	var errOut bytes.Buffer
+	c.ErrOut = &errOut
+	if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
+		t.Fatalf("err = %v, want ErrHandled", err)
+	}
+	if !strings.Contains(errOut.String(), "cannot read the merged services config (yaml: ") {
+		t.Errorf("stderr = %q, want the [error] line of the parse", errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an overlay was written (stat: %v)", err)
 	}
 }
 

@@ -161,8 +161,18 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	if err != nil {
 		return err
 	}
+	// The bash reads each value of the merged text with yq. The binary
+	// parses the text once with yaml.v3, which refuses some text that yq
+	// takes (a tag right before the } of a flow map: `{enabled: !}`). yq
+	// prints its merge in block form, which yaml.v3 reads, but on a parse
+	// error stop: an empty document would drop every image swap and patch
+	// without a word (a Go-only row of the deviations catalogue in
+	// docs/reference/go-migration.md).
 	var doc yaml.Node
-	_ = yaml.Unmarshal(merged, &doc)
+	if err := yaml.Unmarshal(merged, &doc); err != nil {
+		ui.ErrorTo(c.ErrOut, "cannot read the merged services config (%v). Run 'lo env services' to see the merged text.", err)
+		return ErrHandled
+	}
 	// Tilt reads a scalar with the non-specific tag ! as text (yaml.v2), so
 	// `build: ! true` is no boolean and `enabled: ! 0` is the text 0. yq
 	// keeps the tag in the merged text, and yaml.v3 hides it, so set it
