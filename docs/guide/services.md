@@ -994,8 +994,23 @@ A merge key that reads itself through such an alias is a merge cycle for
 `lo lint`, also a key `"<<"` in quotes. In `services: &s {app: {<<: *s}}`
 the merge key merges the map that holds it. In
 `services: &s {app: &a {x: *s}, web: {<<: *a}}` it merges a map whose
-alias brings it back. `lo lint` then prints the merge cycle error above
-and checks nothing else in `services.yaml`.
+alias brings it back. `lo lint` then prints the error of a merge cycle
+(`the merge keys (<<) in services.yaml form a cycle, ...`) and checks
+nothing else in `services.yaml`.
+
+`lo lint` also stops on a map that has a key twice, before all other
+checks of `services.yaml`. YAML 1.2 does not allow such a map. Two keys
+are the same key when their text is the same: `app` and `app`, and also
+`x` and `'x'`, `1` and `"1"`, or two merge keys `<<`. yq reads only the
+last entry of such a key, so `lo lint` cannot check the entries before
+it. Tilt keeps the last entry too, but it also reads the entries before
+it, and it stops when one of them holds an alias of itself. Write each
+key once, and put two merged maps in one list: `<<: [*a, *b]`. `lo lint`
+counts one error for the first such map in the file:
+
+```
+the map services in services.yaml has the key 'app' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.
+```
 
 ## Unlabeled resources
 

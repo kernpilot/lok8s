@@ -369,6 +369,8 @@ func TestServicesRefusesTheMergeKeys(t *testing.T) {
 	for _, tc := range []struct{ name, file, want string }{
 		{"a merge value that is not a map", "services:\n  app: {<<: [1]}\n",
 			"a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key."},
+		{"a merge value that is not a map, and a second document", "services:\n  app: {<<: [1]}\n---\nx: 1\n",
+			"a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key."},
 		{"a cycle", "k: &k\n  <<: *k\nservices:\n  app: {}\n",
 			"the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
 		{"13 doublings", chain.String() + "\nservices:\n  app: {<<: *a13}\n",
@@ -461,8 +463,122 @@ func TestServicesRefusesAnAliasThatContainsItself(t *testing.T) {
 	}
 }
 
+// A map with two keys of the same text stops lint before the merge keys:
+// yq keeps one entry of the text, so the bash twin would not see the
+// others. The text of a key is its Value (also `1` and "1", `x` and
+// ! x, two merge keys, and no text for two keys that are lists). The
+// problem names the first such map in the order of the file, its path,
+// the key and the line of its second entry. drift prints nothing then. A
+// null `~` and a `null` have other texts, an alias key has the name of
+// the alias, and lint reads the first document only. Bats twin:
+// "lint::services refuses a map with a key twice, and lint::drift skips
+// it" (tests/unit/lint_services_test.bats).
+func TestServicesRefusesAMapWithAKeyTwice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, file, want string }{
+		{"a merge key that reads itself before an equal key", "services: &s {app: {<<: *s}, app: {}}\n", "the map services in services.yaml has the key 'app' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"an alias of its own anchor before an equal key", "metadata: &a {x: *a, x: 1}\n", "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"a service twice", "services:\n  app:\n    build: true\n  web: {}\n  app:\n    build: 5\n", "the map services in services.yaml has the key 'app' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once."},
+		{"two merge keys", "a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}\n", "the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write each key once."},
+		{"a merge key and a key \"<<\" in quotes", "a: &a {k: 1}\nservices:\n  app: {<<: *a, \"<<\": {j: 2}}\n", "the map services.app in services.yaml has the key '<<' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once."},
+		{"a plain key and a quoted key", "metadata: {x: 1, 'x': 2}\n", "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"a number and a text", "metadata: {1: a, \"1\": b}\n", "the map metadata in services.yaml has the key '1' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"the tag ! and no tag", "metadata: {x: 1, ! x: 2}\n", "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"two keys that are lists", "metadata: {? [1] : a, ? [2] : b}\n", "the map metadata in services.yaml has the key '' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"a map in a key", "metadata: {? {a: 1, a: 2} : v}\n", "the map metadata. in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"the top level", "services: {}\nservices: {}\n", "the top-level map in services.yaml has the key 'services' twice (the second one at line 2), so lo lint does not check services.yaml. Write each key once."},
+		{"a map in a list", "services:\n  app:\n    patches: [{a: 1, a: 2}]\n", "the map services.app.patches.0 in services.yaml has the key 'a' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once."},
+		{"a map before the maps in it", "metadata:\n  a:\n    b: {q: 1, q: 2}\n    p: 1\n    p: 2\n", "the map metadata.a in services.yaml has the key 'p' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once."},
+		{"the first map in the file", "metadata:\n  m: {k: 1, k: 2}\n  n: {j: 1, j: 2}\n", "the map metadata.m in services.yaml has the key 'k' twice (the second one at line 2), so lo lint does not check services.yaml. Write each key once."},
+		{"the first second entry", "metadata:\n  m:\n    k: 1\n    j: 2\n    j: 3\n    k: 4\n", "the map metadata.m in services.yaml has the key 'j' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once."},
+		{"a key three times", "metadata:\n  m:\n    k: 1\n    k: 2\n    k: 3\n", "the map metadata.m in services.yaml has the key 'k' twice (the second one at line 4), so lo lint does not check services.yaml. Write each key once."},
+		{"an alias key and a key of its name", "metadata: {n: &k 1, m: {k: 1, *k : 2}}\n", "the map metadata.m in services.yaml has the key 'k' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"a null and a null", "metadata: {~: 1, null: 2}\n", ""},
+		{"an alias key", "metadata: {&k x: 1, *k : 2}\n", ""},
+		{"the second document", "services: {}\n---\nmetadata: {k: 1, k: 2}\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.file)
+			testutil.WriteFile(t, filepath.Join(base, "Tiltfile"), "docker_build('x', '.')\n")
+			ok := l.services()
+			if tc.want == "" {
+				if !ok || errOut.String() != "" {
+					t.Fatalf("services() = %v, stderr:\n%s\nwant ok and no error", ok, errOut.String())
+				}
+				return
+			}
+			if ok {
+				t.Fatal("services() = ok, want the error of the key")
+			}
+			want := "[error]   " + tc.want + "\n[error]   1 services.yaml/lok8s.yaml validation error(s)\n"
+			if got := errOut.String(); got != want {
+				t.Errorf("stderr:\n%s\nwant:\n%s", got, want)
+			}
+			errOut.Reset()
+			l.drift()
+			if got := errOut.String(); got != "" {
+				t.Errorf("drift stderr:\n%s\nwant none", got)
+			}
+		})
+	}
+}
+
+// lint reads the first document of services.yaml (servicesDoc): the
+// second document here holds a service whose fields Tilt refuses, a
+// registry that is a list, a key "<<" in quotes that reads itself, a merge
+// cycle and a merge value that is not a map. The first document has a
+// merge key, so the merge checks run.
+// Bats twin: "lint::services and lint::drift read the first document of
+// services.yaml" (tests/unit/lint_services_test.bats).
+func TestServicesReadsTheFirstDocument(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "defaults: &d {build: true}\nservices:\n  app:\n    <<: *d\n    watch: [a]\n    image: a.example/x:1\n---\nservices: &s {app: {\"<<\": *s}, web: {watch: x, build: 5, image: \"\"}}\nregistry: [x]\nc: &c {<<: *c}\nv: {<<: 5}\n")
+	testutil.WriteFile(t, filepath.Join(base, "Tiltfile"), "docker_build('x', '.')\n")
+	if !l.services() || errOut.String() != "" {
+		t.Fatalf("services() stderr:\n%s\nwant ok and no error", errOut.String())
+	}
+	l.drift()
+	if got := errOut.String(); !strings.Contains(got, "services.yaml declares 1 service(s)") {
+		t.Errorf("drift stderr:\n%s\nwant %q", got, "services.yaml declares 1 service(s)")
+	}
+}
+
+// lint reads each field of services.yaml in the first document: the
+// second document here gives each field a value that flips its check (a
+// boolean, a text that Tilt reads as a boolean, a text in place of a list,
+// a second scalar, a second path). lint prints the same lines with and
+// without it. Bats twin: "lint::services and lint::drift read the fields
+// of the first document only" (tests/unit/lint_services_test.bats).
+func TestServicesReadsTheFieldsOfTheFirstDocument(t *testing.T) {
+	t.Parallel()
+	run := func(text string) (string, string) {
+		l, base, out, errOut := newLinter(t)
+		testutil.WriteFile(t, filepath.Join(base, "services.yaml"), text)
+		testutil.WriteFile(t, filepath.Join(base, "src", "lok8s.yaml"), "kind: App\nbuild:\n  context: .\n")
+		testutil.WriteFile(t, filepath.Join(base, "src", "Tiltfile"), "# redundant\n")
+		l.services()
+		l.drift()
+		return out.String(), errOut.String()
+	}
+	wantOut, wantErr := run("services:\n  app:\n    build: maybe\n    path: ./src\n    dockerfile: [x]\n    watch: x\n")
+	for _, line := range []string{"lok8s.yaml (app): unknown key 'kind'", "4 services.yaml/lok8s.yaml validation error(s)", "app: ./src/Tiltfile is redundant"} {
+		if !strings.Contains(wantErr, line) {
+			t.Fatalf("stderr of the first document alone:\n%s\nwant %q", wantErr, line)
+		}
+	}
+	gotOut, gotErr := run("services:\n  app:\n    build: maybe\n    path: ./src\n    dockerfile: [x]\n    watch: x\n---\nservices:\n  app:\n    build: true\n    path: yes\n    dockerfile: prod\n    watch: y\n")
+	if gotOut != wantOut || gotErr != wantErr {
+		t.Errorf("with a second document:\nstdout %q\nstderr %q\nwant the lines of the first document alone:\nstdout %q\nstderr %q", gotOut, gotErr, wantOut, wantErr)
+	}
+}
+
 // selfContainingAnchors and mergeReadsItself read the first document
 // only, as lint reads the first document of services.yaml (servicesDoc).
+// The first document of merge.yaml holds an alias of its own anchor, so
+// mergeReadsItself walks it.
 // Bats twin: "lint::_alias_walk reads the first document of the file"
 // (tests/unit/lint_services_test.bats).
 func TestTheAliasChecksReadTheFirstDocument(t *testing.T) {
@@ -474,7 +590,7 @@ func TestTheAliasChecksReadTheFirstDocument(t *testing.T) {
 		t.Errorf("selfContainingAnchors = %q, want [z]", got)
 	}
 	merge := filepath.Join(dir, "merge.yaml")
-	testutil.WriteFile(t, merge, "metadata: {}\n---\ns: &s {app: {<<: *s}}\n")
+	testutil.WriteFile(t, merge, "metadata: {z: &z [*z]}\n---\ns: &s {app: {<<: *s}}\n")
 	if mergeReadsItself(servicesDoc(merge)) {
 		t.Error("mergeReadsItself = true for a merge key in the second document, want false")
 	}
