@@ -634,19 +634,22 @@ YAML
 # lo stops, with the anchor in the line, although Tilt reads the file. In
 # the first text, yq could not parse the reversed copy, and the bash wrote
 # an overlay without image swaps. In the second, api would read the other
-# &a. Go twin: TestKustomizationStopsOnAnAnchorInAMergeList (internal/env).
+# &a. The third text names the first of its two anchors. Go twin:
+# TestKustomizationStopsOnAnAnchorInAMergeList (internal/env).
 @test "env::kustomization stops on an anchor that a merge list defines" {
   local -a texts=(
     $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}'
     $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}'
+    $'services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}'
   )
+  local -a anchors=(a a i)
   local i
-  for i in 0 1; do
+  for i in 0 1 2; do
     _images_setup "${texts[i]}"
     rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
     run env::kustomization --no-build
     assert_failure
-    assert_output "[error] cannot read the merged services config: a merge list (<<: [...]) defines the anchor &a, and lo does not read an anchor in a merge list. Define the anchor outside the merge list."
+    assert_output "[error] cannot read the merged services config: a merge list (<<: [...]) defines the anchor &${anchors[i]}, and lo does not read an anchor in a merge list. Define the anchor outside the merge list."
     [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
   done
 }

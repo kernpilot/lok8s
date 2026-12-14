@@ -308,6 +308,7 @@ done
 envm_refused "13 doublings" "${envm_chain}"$'\nservices:\n  app: {<<: *a13}'
 envm_refused "an anchor before its alias in a merge list" $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}'
 envm_refused "two anchors of one name in a merge list" $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}'
+envm_refused "two anchors of other names in a merge list" $'services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}'
 
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the
