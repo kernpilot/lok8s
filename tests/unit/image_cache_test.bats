@@ -58,12 +58,13 @@ teardown() {
 # g1 (parallel 1, where g2 has the text many).
 _cache_merge_fixture() {
   cat <<'YAML'
-x-e: &e {image: ""}
-x-p: &p {image: pin.example/app:1}
-x-r1: &r1 {registry: {endpoint: one.example, branch: b1, tag: t1}}
-x-r2: &r2 {registry: {endpoint: two.example, branch: b2, tag: t2}}
-x-g1: &g1 {endpoint: g1.example, branch: gb1, tag: gt1, parallel: 1}
-x-g2: &g2 {endpoint: g2.example, branch: gb2, tag: gt2, parallel: many}
+metadata:
+  e: &e {image: ""}
+  p: &p {image: pin.example/app:1}
+  r1: &r1 {registry: {endpoint: one.example, branch: b1, tag: t1}}
+  r2: &r2 {registry: {endpoint: two.example, branch: b2, tag: t2}}
+  g1: &g1 {endpoint: g1.example, branch: gb1, tag: gt1, parallel: 1}
+  g2: &g2 {endpoint: g2.example, branch: gb2, tag: gt2, parallel: many}
 registry: {<<: [*g1, *g2]}
 defaults: {build: false}
 services:
@@ -160,6 +161,24 @@ YAML
   done
 }
 
+# A services block that is a null or a single value stops the cache with
+# the line of lo env, for a service and for --all, before any pull, as
+# Tilt stops on it (env::merge_read). Go twin:
+# TestCacheStopsOnANullOrSingleValueServicesBlock.
+@test "image::cache stops on a services block that is null or a single value, in both modes" {
+  mkdir -p "${PATH_CLUSTERS}/test.example/artifacts"
+  printf '%s\t%s\t%s\t%s\n' app q.example/b/app:t b t > "${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  local text mode
+  for text in $'registry: {endpoint: r.example}\nservices:' $'registry: {endpoint: r.example}\nservices: web' $'metadata: {s: &s web}\nregistry: {endpoint: r.example}\nservices: *s'; do
+    printf '%s\n' "${text}" > "${BATS_TEST_TMPDIR}/merged.yaml"
+    for mode in app --all; do
+      run image::cache "${mode}"
+      assert_failure
+      assert_output "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
+    done
+  done
+}
+
 # A merged text that yq cannot parse skips the checks, as in lo env.
 # envsubst can make such a text after the yq merge: `tag: $X` with X='a: b'
 # gives `tag: a: b`. lo runs with set -e, so the first read of the text
@@ -190,16 +209,17 @@ YAML
 # tests/unit/env_test.bats.
 _cache_alias_fixture() {
   cat <<'YAML'
-x-pre: &pre px.local
-x-end: &end r.example
-x-br: &br b1
-x-tag: &tag t1
-x-par: &par 1
-x-pin: &pin pin.example/web:2
-x-none: &none ""
-x-own: &own o.example
-x-map: &map {a: 1}
-x-nul: &nul ~
+metadata:
+  pre: &pre px.local
+  end: &end r.example
+  br: &br b1
+  tag: &tag t1
+  par: &par 3
+  pin: &pin pin.example/web:2
+  none: &none ""
+  own: &own o.example
+  map: &map {a: 1}
+  nul: &nul ~
 registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
 defaults: {build: false}
 services:
@@ -213,7 +233,7 @@ YAML
 # The cache reads an alias at the end of a read path as lo env does, as
 # the value that it names (env::read_text): it pulls the ref that lo env
 # queued for each service, refuses the pin of web, and reads
-# registry.parallel: *par as 1 for --all. yq -r alone prints an alias as
+# registry.parallel: *par as 3 for --all. yq -r alone prints an alias as
 # *name. Go twin: TestCacheReadsAnAliasAsItsValue.
 @test "image::cache reads an alias as the value that it names, as lo env does" {
   local queue="${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
@@ -235,11 +255,56 @@ YAML
   assert_failure
   assert_output --partial "[error] service 'web' has an explicit 'image:' pin"
 
-  run image::cache --all
+  DEBUG=1 run image::cache --all
   assert_success
+  assert_line --partial "image cache: processing 3 entries (parallel=3)"
   assert_line "cache_one api r.example/b1/api:t1 b1 t1 10.0.0.2 0 test.example"
   assert_line "cache_one own o.example/b1/own:b1 b1 b1 10.0.0.2 0 test.example"
   assert_line "cache_one maps r.example/b1/maps:t1 b1 t1 10.0.0.2 0 test.example"
+}
+
+# _cache_text_fixture: the text of cacheTextFixture in
+# internal/image/text_test.go and of _text_fixture in
+# tests/unit/env_test.bats.
+_cache_text_fixture() {
+  cat <<'YAML'
+registry:
+  prefix: False
+  endpoint: |
+    r.example
+  branch: b1
+  tag: t1
+defaults: {build: false}
+services:
+  web: {image: False}
+  api:
+    registry:
+      endpoint: |+
+        e.example
+
+      branch: FALSE
+      tag: !!bool no
+YAML
+}
+
+# The cache reads each text as lo env does (env::read_text): a boolean
+# false gives the default, and $(...) drops the line breaks at the end of
+# a block. So it pulls the ref that lo env queued for web and api. Go
+# twin: TestCacheReadsATextAsLoEnvDoes.
+@test "image::cache reads a false text as missing and drops the line breaks at its end, as lo env does" {
+  local queue="${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  _cache_text_fixture > "${BATS_TEST_TMPDIR}/merged.yaml"
+
+  run env::kustomization --no-build
+  assert_success
+  assert_equal "$(cat "${queue}")" "$(printf '%s\t%s\t%s\t%s\n' web r.example/b1/web:t1 b1 t1 api e.example/b1/api:t1 b1 t1)"
+
+  local svc ref branch tag
+  while IFS=$'\t' read -r svc ref branch tag; do
+    run image::cache "${svc}"
+    assert_success
+    assert_output "cache_one ${svc} ${ref} ${branch} ${tag} 10.0.0.2 0 test.example"
+  done < "${queue}"
 }
 
 # An alias that gives no endpoint stops the cache before any pull, as lo
@@ -252,8 +317,8 @@ YAML
   unset -f envsubst
   unset DOCKER_REGISTRY DOCKER_PROJECT DOCKER_TAG
   local text
-  for text in 'registry: &r {endpoint: *r}\nservices:\n  app: {build: false}' \
-    'x-e: &e ""\nservices:\n  app: {image: *e}'; do
+  for text in 'metadata: {r: &r {a: 1}}\nregistry: {endpoint: *r}\nservices:\n  app: {build: false}' \
+    'metadata: {e: &e ""}\nservices:\n  app: {image: *e}'; do
     printf '%b\n' "${text}" > "${BATS_TEST_TMPDIR}/merged.yaml"
     run image::cache app
     assert_failure

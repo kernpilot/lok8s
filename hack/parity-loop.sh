@@ -81,19 +81,22 @@ check_stdin() {
 # check_stop <rc> <line> <argv...>: like check, and both implementations
 # exit <rc> with <line> as one line of stderr. check alone passes when both
 # implementations drift the same way, so the exit code and the line are
-# pinned too.
+# pinned too. PARITY_CASE, when set, names the case in the label, for
+# cases that run the same argv in other projects (PARITY_DIR_GO and
+# PARITY_DIR_BASH).
 check_stop() {
-  local want_rc="${1}" want_line="${2}" ok=1
+  local want_rc="${1}" want_line="${2}" ok=1 label
   shift 2
+  label="lo $*${PARITY_CASE:+ (${PARITY_CASE})}"
   parity::run_pair "$@"
-  parity::compare "lo $*" || ok=0
+  parity::compare "${label}" || ok=0
   # shellcheck disable=SC2154 # go_rc, bash_rc: set by parity::run_pair (hack/lib/parity.sh)
   if (( go_rc != want_rc || bash_rc != want_rc )) || ! grep -qxF -- "${want_line}" "${WORK}/go.err"; then
-    echo "FAIL: lo $*: rc go=${go_rc} bash=${bash_rc}, want ${want_rc} and the stderr line: ${want_line}"
+    echo "FAIL: ${label}: rc go=${go_rc} bash=${bash_rc}, want ${want_rc} and the stderr line: ${want_line}"
     indent < "${WORK}/go.err"
     ok=0
   fi
-  parity::record "${ok}" "lo $*"
+  parity::record "${ok}" "${label}"
 }
 
 # ── lo env services ──────────────────────────────────────────────────────────
@@ -237,12 +240,13 @@ parity::record "${envb_ok}" "lo env kustomization --no-build (enabled and build 
 # a merge in a merged map counts, an inline merge map counts, and a quoted
 # "<<" is a plain key. Both implementations must write the same overlay and
 # queue and print no warning of yq, and the pin holds each image swap.
-ENVM_SERVICES='x-reg: &reg {endpoint: r.example, branch: main, tag: t1}
-x-def: &def {build: false}
-x-off: &off {enabled: false, image: off.example/app:0}
-x-p1: &p1 {image: one.example/app:1}
-x-p2: &p2 {image: two.example/app:2}
-x-n: &n {<<: *p2, enabled: true}
+ENVM_SERVICES='metadata:
+  reg: &reg {endpoint: r.example, branch: main, tag: t1}
+  def: &def {build: false}
+  off: &off {enabled: false, image: off.example/app:0}
+  p1: &p1 {image: one.example/app:1}
+  p2: &p2 {image: two.example/app:2}
+  n: &n {<<: *p2, enabled: true}
 registry: {<<: *reg}
 defaults: {<<: *def}
 services:
@@ -332,15 +336,16 @@ envm_refused "two anchors of other names in a merge list" $'services:\n  web: {<
 # reads the block (spec::merge_keys, yqsem.MapKeysYAML11): web comes from
 # the merge key, before api, with its image swap and its patch, and no
 # service is named <<.
-ENVS_SERVICES='x-s: &s
-  web:
-    image: w.example/web:1
-    patches:
-      - target: {kind: Deployment, name: web}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
+ENVS_SERVICES='metadata:
+  s: &s
+    web:
+      image: w.example/web:1
+      patches:
+        - target: {kind: Deployment, name: web}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
 services:
   <<: *s
   api: {image: a.example/api:2}'
@@ -368,32 +373,45 @@ if ! grep -qxF "      labelSelector: 'lok8s.dev/name=web'" "${WORK}/envs-go/clus
 fi
 parity::record "${envs_ok}" "lo env kustomization --no-build (the services of a merge key)"
 
-# A services block that is a list with entries: Tilt stops on it, and so
-# do lo env and the cache (with the same file, in the lo image section),
-# with one [error] line and no overlay.
+# env_stop <key> <label> <services.yaml> <line>: lo env kustomization
+# stops in both implementations with exit 1 and the stderr line <line>
+# (check_stop, in the projects ${WORK}/env<key>-go and -bash), and neither
+# writes an overlay. Each case needs a key that no other project of this
+# file uses: mkproj links .bin/argsh with ln -s, which fails on a project
+# that exists, and set -e then ends the harness. A key in use is one
+# FAIL line, and the next cases run.
+env_stop() {
+  local key="${1}" label="${2}" text="${3}" line="${4}" impl ok=1
+  for impl in go bash; do
+    if [[ -e "${WORK}/env${key}-${impl}" ]]; then
+      fail "env kustomization (${label}): the project env${key}-${impl} exists; give the case a key of its own"
+      return 0
+    fi
+  done
+  for impl in go bash; do
+    mkproj "${WORK}/env${key}-${impl}"
+    printf '%s\n' "${text}" > "${WORK}/env${key}-${impl}/services.yaml"
+    printf '# placeholder\n' > "${WORK}/env${key}-${impl}/clusters/alpha.dev/artifacts.yaml"
+  done
+  PARITY_DIR_GO="${WORK}/env${key}-go" PARITY_DIR_BASH="${WORK}/env${key}-bash" PARITY_CASE="${label}" \
+    check_stop 1 "${line}" --domain alpha.dev env kustomization --no-build
+  for impl in go bash; do
+    if [[ -e "${WORK}/env${key}-${impl}/clusters/alpha.dev/artifacts/kustomization.yaml" ]]; then
+      echo "FAIL: env kustomization (${label}): ${impl} wrote an overlay"
+      ok=0
+    fi
+  done
+  parity::record "${ok}" "lo env kustomization --no-build (${label}): no overlay"
+}
+
+# A services block that is a list with entries, a null or a single value:
+# Tilt stops on it, and so do lo env and the cache (with the same files,
+# in the lo image section), with one [error] line and no overlay.
 ENVL_LINE="[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
-for impl in go bash; do
-  mkproj "${WORK}/envl-${impl}"
-  printf 'services:\n  - app\n' > "${WORK}/envl-${impl}/services.yaml"
-  printf '# placeholder\n' > "${WORK}/envl-${impl}/clusters/alpha.dev/artifacts.yaml"
-done
-PARITY_DIR_GO="${WORK}/envl-go" PARITY_DIR_BASH="${WORK}/envl-bash" \
-  parity::run_pair --domain alpha.dev env kustomization --no-build
-envl_ok=1
-parity::compare "env kustomization (a services list)" || envl_ok=0
-# shellcheck disable=SC2154 # go_rc, bash_rc: set by parity::run_pair (hack/lib/parity.sh)
-if (( go_rc != 1 || bash_rc != 1 )) || ! grep -qxF -- "${ENVL_LINE}" "${WORK}/go.err"; then
-  echo "FAIL: env kustomization (a services list): rc go=${go_rc} bash=${bash_rc}, want 1 and the stderr line: ${ENVL_LINE}"
-  indent < "${WORK}/go.err"
-  envl_ok=0
-fi
-for impl in go bash; do
-  if [[ -e "${WORK}/envl-${impl}/clusters/alpha.dev/artifacts/kustomization.yaml" ]]; then
-    echo "FAIL: env kustomization (a services list): ${impl} wrote an overlay"
-    envl_ok=0
-  fi
-done
-parity::record "${envl_ok}" "lo env kustomization --no-build (a services list)"
+ENVN_LINE="[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
+env_stop l "a services list" $'services:\n  - app' "${ENVL_LINE}"
+env_stop n "a null services block" $'registry: {endpoint: r.example}\nservices:' "${ENVN_LINE}"
+env_stop v "a services block that is an alias of a text" $'metadata: {s: &s web}\nservices: *s' "${ENVN_LINE}"
 
 # Aliases (*name) at the end of a read path: _alias_fixture of
 # tests/unit/env_test.bats (aliasFixture in internal/env/alias_test.go).
@@ -401,16 +419,17 @@ parity::record "${envl_ok}" "lo env kustomization --no-build (a services list)"
 # a list in a text field, also an alias of one, and an alias of a null
 # give the default. Both implementations must write the same overlay and
 # queue, and the pin holds each image swap with its name.
-ENVA_SERVICES='x-pre: &pre px.local
-x-end: &end r.example
-x-br: &br b1
-x-tag: &tag t1
-x-par: &par 1
-x-pin: &pin pin.example/web:2
-x-none: &none ""
-x-own: &own o.example
-x-map: &map {a: 1}
-x-nul: &nul ~
+ENVA_SERVICES='metadata:
+  pre: &pre px.local
+  end: &end r.example
+  br: &br b1
+  tag: &tag t1
+  par: &par 3
+  pin: &pin pin.example/web:2
+  none: &none ""
+  own: &own o.example
+  map: &map {a: 1}
+  nul: &nul ~
 registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
 defaults: {build: false}
 services:
@@ -438,6 +457,46 @@ if [[ "${enva_got}" != "${enva_want}" ]]; then
   enva_ok=0
 fi
 parity::record "${enva_ok}" "lo env kustomization --no-build (aliases as Tilt reads them)"
+
+# Texts as both implementations read them (_text_fixture of
+# tests/unit/env_test.bats, textFixture in internal/env/text_test.go): a
+# boolean false (False, FALSE, !!bool no) gives the default, and the line
+# breaks at the end of a block go. Both must write the same overlay and
+# queue, with one queue line per service.
+ENVT_SERVICES='registry:
+  prefix: False
+  endpoint: |
+    r.example
+  branch: b1
+  tag: t1
+defaults: {build: false}
+services:
+  web: {image: False}
+  api:
+    registry:
+      endpoint: |+
+        e.example
+
+      branch: FALSE
+      tag: !!bool no'
+for impl in go bash; do
+  mkproj "${WORK}/envt-${impl}"
+  printf '%s\n' "${ENVT_SERVICES}" > "${WORK}/envt-${impl}/services.yaml"
+  printf '# placeholder\n' > "${WORK}/envt-${impl}/clusters/alpha.dev/artifacts.yaml"
+done
+PARITY_DIR_GO="${WORK}/envt-go" PARITY_DIR_BASH="${WORK}/envt-bash" \
+  parity::run_pair --domain alpha.dev env kustomization --no-build
+envt_ok=1
+parity::compare "env kustomization (texts)" || envt_ok=0
+for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/artifacts/.cache-queue; do
+  parity::state_same "${WORK}/envt-bash/${state}" "${WORK}/envt-go/${state}" "texts: ${state}" || envt_ok=0
+done
+envt_got="$(tr '\t\n' ' |' < "${WORK}/envt-go/clusters/alpha.dev/artifacts/.cache-queue")"
+if [[ "${envt_got}" != 'web r.example/b1/web:t1 b1 t1|api e.example/b1/api:t1 b1 t1|' ]]; then
+  echo "FAIL: env kustomization (texts): the queue is ${envt_got}"
+  envt_ok=0
+fi
+parity::record "${envt_ok}" "lo env kustomization --no-build (texts as the bash reads them)"
 
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the
@@ -636,10 +695,9 @@ YAML
 # A malformed services config has no patches; the run is not failed here
 # (lint and the Tilt extension refuse it). For an entry that is not a map,
 # the image-swap half differs: the bash reads `build` of a non-mapping as ""
-# (a swallowed yq error) and warns, the binary reads "null" and does not. A
-# services block that is a text holds no service in either implementation,
-# so their output is the same. Both stop on a list with entries, as Tilt
-# stops on it.
+# (a swallowed yq error) and warns, the binary reads "null" and does not.
+# Both stop on a services block that is a list with entries or a text, as
+# Tilt stops on it.
 ENVP_ALLOW="^warn: service '[^']*' has build:false" envp_case "service not a mapping" 0 <<'YAML'
 services:
   web: just-a-string
@@ -648,7 +706,7 @@ envp_case "services a list" 1 <<'YAML'
 services:
   - web
 YAML
-envp_case "services a string" 0 <<'YAML'
+envp_case "services a string" 1 <<'YAML'
 services: web
 YAML
 # Tilt reads a services block that is an alias as the map that it names,
@@ -659,15 +717,16 @@ registry:
   endpoint: r.example
 defaults:
   build: false
-x: &s
-  web:
-    patches:
-      - target: {name: web.app, kind: Deployment, group: apps}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
-  api: {}
+metadata:
+  s: &s
+    web:
+      patches:
+        - target: {name: web.app, kind: Deployment, group: apps}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
+    api: {}
 services: *s
 YAML
 envp_alias_ok=1
@@ -1290,7 +1349,7 @@ check - image cache svc --domain alpha.dev              # no endpoint configured
 # reads the pin of the last map. The next two files stop both
 # implementations with the [error] line of lo env, also with --all. Each
 # check pins the exit code and the [error] line (check_stop).
-printf 'x-e: &e {image: ""}\nx-p: &p {image: pin.example/app:1}\nservices:\n  hidden: {<<: [*e, *p]}\n' > "${PROJ}/services.yaml"
+printf 'metadata: {e: &e {image: ""}, p: &p {image: pin.example/app:1}}\nservices:\n  hidden: {<<: [*e, *p]}\n' > "${PROJ}/services.yaml"
 check_stop 1 "[error] service 'hidden' has no registry.endpoint configured (set spec.registries.endpoint or services.hidden.registry.endpoint)" \
   image cache hidden --domain alpha.dev                 # no pin for Tilt: no endpoint configured
 printf 'services:\n  app: {<<: 1}\n' > "${PROJ}/services.yaml"
@@ -1304,20 +1363,24 @@ check_stop 1 '[error] registry.parallel must be a non-negative integer, got: man
   image cache --all --domain alpha.dev                  # parallel of the first map: many
 # Aliases (*name) at the end of a read path: the cache reads the value that
 # each one names, as Tilt and lo env read it. An empty pin through an alias
-# is no pin. A global endpoint that is an alias of the map that holds it
-# gives the default, which is empty here. Both stop on the missing
-# endpoint. registry.parallel: *n reads 1, and the queue is empty.
-printf 'x-e: &e ""\nservices:\n  app: {image: *e}\n' > "${PROJ}/services.yaml"
+# is no pin. A global endpoint that is an alias of a map gives the
+# default, which is empty here. Both stop on the missing endpoint.
+# registry.parallel: *n reads 3, and the queue is empty.
+printf 'metadata: {e: &e ""}\nservices:\n  app: {image: *e}\n' > "${PROJ}/services.yaml"
 check_stop 1 "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)" \
   image cache app --domain alpha.dev                    # an empty pin through an alias
-printf 'registry: &r {endpoint: *r}\nservices:\n  app: {build: false}\n' > "${PROJ}/services.yaml"
+printf 'metadata: {r: &r {a: 1}}\nregistry: {endpoint: *r}\nservices:\n  app: {build: false}\n' > "${PROJ}/services.yaml"
 check_stop 1 "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)" \
   image cache app --domain alpha.dev                    # an endpoint that is an alias of a map
-printf 'x-n: &n 1\nregistry: {parallel: *n}\n' > "${PROJ}/services.yaml"
-check - image cache --all --domain alpha.dev            # parallel: *n reads 1
+printf 'metadata: {n: &n 3}\nregistry: {parallel: *n}\n' > "${PROJ}/services.yaml"
+check - image cache --all --domain alpha.dev            # parallel: *n reads 3
 expect_rc 0 image cache --all --domain alpha.dev
 printf 'registry: {endpoint: r.example}\nservices:\n  - app\n' > "${PROJ}/services.yaml"
 check_stop 1 "${ENVL_LINE}" image cache app --domain alpha.dev  # a services list: Tilt stops on it
+printf 'registry: {endpoint: r.example}\nservices:\n' > "${PROJ}/services.yaml"
+check_stop 1 "${ENVN_LINE}" image cache app --domain alpha.dev  # a null services block: Tilt stops on it
+printf 'metadata: {s: &s web}\nregistry: {endpoint: r.example}\nservices: *s\n' > "${PROJ}/services.yaml"
+check_stop 1 "${ENVN_LINE}" image cache --all --domain alpha.dev  # an alias of a text: Tilt stops on it
 rm -f "${PROJ}/services.yaml"
 # --domain BEFORE the verb (D3): bash main resolves the spec — and with it
 # KIND_EXPERIMENTAL_DOCKER_NETWORK, hence the registry name — from the

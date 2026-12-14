@@ -92,8 +92,9 @@ env::services() {
 # printed. Else it makes a copy with each merge list in the order of
 # yaml.v2 (spec::merge_order), only for the reads. `lo env services` prints
 # the text as the merge wrote it, and Tilt merges that text itself. In that
-# copy, it stops on a services block that is a list with entries, as Tilt
-# stops (an empty list reads as no services). Else it prints the copy. A
+# copy, it stops on a services block that is a list with entries, a null or
+# a single value, as Tilt stops (an empty list and a file without the key
+# services read as no services). Else it prints the copy. A
 # text that yq cannot parse skips the checks and prints as it is. The first
 # read of the caller then fails, and lo stops there with the parse error
 # of yq, because lo runs with set -e. The binary stops on that text with
@@ -116,17 +117,28 @@ env::merge_read() {
       error "cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
       return 1
     fi
+    # The kind of the services block, also through an alias or a merge
+    # key: scalar for a null or a single value. yq gives a missing key the
+    # line 0, and a key of the file a line above 0, so a file without the
+    # key does not stop. The , of yq binds less than its |, so the two
+    # branches need their parentheses.
+    if [[ "$(spec::merge_quiet yq -r '[.services | select(line > 0) | ((select(kind == "alias") | explode(.)), select(kind != "alias")) | kind] | .[0] // ""' <<< "${merged}")" == scalar ]]; then
+      error "cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
+      return 1
+    fi
   fi
   printf '%s\n' "${merged}"
 }
 
 # env::read_text <merged> <path> <default>: the text at the yq path <path>
 # of the merged services text <merged>, as Tilt and the binary read it
-# (yqsem.OrLiteralFalse of yqsem.LookupYAML11). An alias at the end of the
+# (env.ReadText: yqsem.Or of yqsem.LookupYAML11). An alias at the end of the
 # path reads as the value that it names (_SPEC_YAML11_DEREF): yq -r prints
 # the alias itself as *name. A map or a list gives <default>, and so does
 # each value on which the // of yq gives it: a missing key, a null and a
-# boolean false. env::kustomization and image::cache read each text here.
+# boolean false in each spelling (False, FALSE, !!bool no). A caller reads
+# the text in $(...), which drops the line breaks at its end, as the binary
+# does. env::kustomization and image::cache read each text here.
 env::read_text() {
   echo "${1}" | spec::merge_quiet yq -r "(${2} | ${_SPEC_YAML11_DEREF} | select(kind == \"scalar\")) // \"${3}\""
 }

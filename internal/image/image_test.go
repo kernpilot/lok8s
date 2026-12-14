@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kernpilot/lok8s/internal/config"
@@ -26,20 +27,46 @@ type fakeExit struct{ code int }
 func (e *fakeExit) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 func (e *fakeExit) ExitCode() int { return e.code }
 
+// fakeRunner records each command. The lock is for the goroutines of
+// cacheQueue (registry.parallel above 1).
 type fakeRunner struct {
+	mu      sync.Mutex
 	calls   []string
 	handler func(c execx.Cmd) error
 }
 
 func (r *fakeRunner) Run(_ context.Context, c execx.Cmd) error {
+	r.mu.Lock()
 	r.calls = append(r.calls, strings.Join(append([]string{c.Name}, c.Args...), " "))
+	r.mu.Unlock()
 	if r.handler != nil {
 		return r.handler(c)
 	}
 	return nil
 }
 
+// syncBuffer is a bytes.Buffer behind a lock: the goroutines of cacheQueue
+// write to c.Out and c.ErrOut.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
 func (r *fakeRunner) matching(sub string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	var out []string
 	for _, c := range r.calls {
 		if strings.Contains(c, sub) {

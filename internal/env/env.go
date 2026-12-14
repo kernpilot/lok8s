@@ -76,8 +76,9 @@ func (c *Context) Services(ctx context.Context, onlyServices, onlyRegistry bool)
 // alike (bash: `env::services 2>/dev/null`, then env::merge_read). It drops
 // the debug lines and the yq stderr of the merge, as the bash does. For a
 // text that does not parse, for merge keys that yqsem.CheckYAML11Merges
-// refuses, and for a services block that is a list with entries, it prints
-// the [error] line to c.ErrOut and returns ErrHandled.
+// refuses, and for a services block that is a list with entries, a null or
+// a single value, it prints the [error] line to c.ErrOut and returns
+// ErrHandled.
 func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 	merged, err := c.servicesYAML(ctx, false, false, io.Discard)
 	if err != nil {
@@ -114,14 +115,26 @@ func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 		return nil, ErrHandled
 	}
 
+	// The services block, through an alias or a merge key
+	// (yqsem.LookupYAML11 resolves both); nil for a file without the key.
+	s := yqsem.LookupYAML11(&doc, "services")
 	// Tilt reads the services block as a map: it stops on a list with
 	// entries, and reads an empty list as no services. Stop on such a list
-	// too, also through an alias or a merge key, before any read (bash:
-	// env::merge_read). Before, lo env read no service from it, and the
-	// cache pulled a ref of the global registry for the service that it
-	// was given.
-	if s := yqsem.LookupYAML11(&doc, "services"); s != nil && s.Kind == yaml.SequenceNode && len(s.Content) > 0 {
+	// too, before any read (bash: env::merge_read). Before, lo env read no
+	// service from it, and the cache pulled a ref of the global registry
+	// for the service that it was given.
+	if s != nil && s.Kind == yaml.SequenceNode && len(s.Content) > 0 {
 		ui.ErrorTo(c.ErrOut, "%s", servicesListProblem)
+		return nil, ErrHandled
+	}
+	// Tilt also stops on a services block that is a null or a single value
+	// (a text, a number, a boolean): it iterates the block. lint refuses
+	// both. Stop on such a block too (bash: env::merge_read). Before, lo
+	// env read no service from it, and the cache pulled the queue (--all)
+	// or a ref of the global registry. A file without the key services
+	// holds no service, as in Tilt.
+	if s != nil && s.Kind == yaml.ScalarNode {
+		ui.ErrorTo(c.ErrOut, "%s", servicesScalarProblem)
 		return nil, ErrHandled
 	}
 	return &doc, nil
@@ -130,6 +143,10 @@ func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 // servicesListProblem is the [error] text of a services block that is a
 // list with entries (ServicesYAML11; bash: env::merge_read).
 const servicesListProblem = "cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+
+// servicesScalarProblem is the [error] text of a services block that is a
+// null or a single value (ServicesYAML11; bash: env::merge_read).
+const servicesScalarProblem = "cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
 
 // servicesYAML is the capture form of Services. errOut receives yq's stderr
 // and the debug lines (env::kustomization calls it as `env::services
@@ -229,11 +246,11 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	//              when pre-pulling a non-built service into the cache.
 	// branch/tag are the path components of both the remote and the cache ref.
 	reg := imageRegistry{
-		prefix:   yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "prefix"), "lok8s.local"),
+		prefix:   ReadText(yqsem.LookupYAML11(doc, "registry", "prefix"), "lok8s.local", nil),
 		cache:    "lok8s.cache",
-		endpoint: subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "endpoint"), "${DOCKER_REGISTRY}")),
-		branch:   subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "branch"), "${DOCKER_PROJECT}")),
-		tag:      subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "tag"), "${DOCKER_TAG}")),
+		endpoint: ReadText(yqsem.LookupYAML11(doc, "registry", "endpoint"), "${DOCKER_REGISTRY}", subst),
+		branch:   ReadText(yqsem.LookupYAML11(doc, "registry", "branch"), "${DOCKER_PROJECT}", subst),
+		tag:      ReadText(yqsem.LookupYAML11(doc, "registry", "tag"), "${DOCKER_TAG}", subst),
 	}
 
 	// Default for the per-service `build:` field, as the Tiltfile reads it:
@@ -434,7 +451,7 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 		}
 
 		// Pinned image (mutually exclusive with registry per validator).
-		pinned := yqsem.OrLiteralFalse(yqsem.LookupYAML11(svcNode, "image"), "")
+		pinned := ReadText(yqsem.LookupYAML11(svcNode, "image"), "", nil)
 		if pinned != "" {
 			if strings.Contains(pinned, "@sha256:") {
 				// bash: ${pinned%@*} / ${pinned##*@} — split on the LAST @.
@@ -456,9 +473,9 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 		// build:false branch on registry-presence:
 		//   per-service.registry.endpoint > global.registry.endpoint > skip+warn
 		reg := yqsem.LookupYAML11(svcNode, "registry")
-		sEndpoint := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(reg, "endpoint"), g.endpoint))
-		sBranch := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(reg, "branch"), g.branch))
-		sTag := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(reg, "tag"), g.tag))
+		sEndpoint := ReadText(yqsem.LookupYAML11(reg, "endpoint"), g.endpoint, subst)
+		sBranch := ReadText(yqsem.LookupYAML11(reg, "branch"), g.branch, subst)
+		sTag := ReadText(yqsem.LookupYAML11(reg, "tag"), g.tag, subst)
 
 		if sEndpoint == "" {
 			fmt.Fprintf(c.ErrOut, "warn: service '%s' has build:false but no registry.endpoint configured — skipping image swap (define registry.endpoint, set image:, or set build:true)\n", svc)
@@ -482,4 +499,21 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 
 func subst(s string) string {
 	return string(BareEnvsubst([]byte(s)))
+}
+
+// ReadText is a text of the merged services config (a prefix, an endpoint,
+// a branch, a tag or the image of a service) as the bash reads it:
+// $(env::read_text <merged> <path> <default> | envsubst). The value is
+// yqsem.Or(n, def), the // of yq: a missing key, a null, a map or a list,
+// and a boolean false in each spelling (false, False, FALSE, !!bool no)
+// give def. Then subst runs on it, when subst is not nil (the envsubst of
+// the bash). Last, each line break at the end goes, as $(...) removes
+// them: an `endpoint: |` block ends with one, and it would split the
+// queue line of the cache in two.
+func ReadText(n *yaml.Node, def string, subst func(string) string) string {
+	v := yqsem.Or(n, def)
+	if subst != nil {
+		v = subst(v)
+	}
+	return strings.TrimRight(v, "\n")
 }

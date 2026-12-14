@@ -367,15 +367,16 @@ func TestKustomizationReadsAnAliasServicesBlock(t *testing.T) {
   endpoint: r.example
 defaults:
   build: false
-x: &s
-  web:
-    patches:
-      - target: {name: web.app, kind: Deployment, group: apps}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
-  api: {}
+metadata:
+  s: &s
+    web:
+      patches:
+        - target: {name: web.app, kind: Deployment, group: apps}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
+    api: {}
 services: *s
 `)
 	if err := c.Kustomization(t.Context(), true, false); err != nil {

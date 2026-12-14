@@ -924,9 +924,20 @@ it names, as Tilt does: `endpoint: *reg` reads the text that the anchor
 list in a text field (`prefix`, `endpoint`, `branch`, `tag` and the
 `image` of a service) as a missing value.
 
+They also read a boolean false in a text field as a missing value, as
+`yq`'s `//` does: `false`, `False`, `FALSE` and `!!bool no`. A plain `no`
+is text there. A text written as a block (`endpoint: |`) loses the line
+breaks at its end.
+
+Tilt stops on an `image` that is not text, and lint refuses it. So
+`image: False`, and an `image` that holds a null, a map or a list, are
+errors, although `lo env` and `lo image cache` read them as no pin.
+
 Tilt reads the `services` block as a map. It stops when the block is a
-list with entries, and so do `lo env` and `lo image cache`, also with
-`--all`. An empty list holds no service.
+list with entries, a null (`services:` with no value) or a single value
+(a text, a number or a boolean). `lo env` and `lo image cache` stop on
+each of these too, also with `--all`. An empty list holds no service,
+and so does a file without the key `services`.
 
 The Tiltfile skips a service when its entry has the key `enabled` and the
 value is false in Starlark, and `lo env` reads the value the same way.

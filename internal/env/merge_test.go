@@ -12,12 +12,13 @@ import (
 
 // mergeFixture is the text of _merge_fixture in tests/unit/env_test.bats,
 // the bats twins of the tests in this file, which run the real yq.
-const mergeFixture = `x-reg: &reg {endpoint: r.example, branch: main, tag: t1}
-x-def: &def {build: false}
-x-off: &off {enabled: false, image: off.example/app:0}
-x-p1: &p1 {image: one.example/app:1}
-x-p2: &p2 {image: two.example/app:2}
-x-n: &n {<<: *p2, enabled: true}
+const mergeFixture = `metadata:
+  reg: &reg {endpoint: r.example, branch: main, tag: t1}
+  def: &def {build: false}
+  off: &off {enabled: false, image: off.example/app:0}
+  p1: &p1 {image: one.example/app:1}
+  p2: &p2 {image: two.example/app:2}
+  n: &n {<<: *p2, enabled: true}
 registry: {<<: *reg}
 defaults: {<<: *def}
 services:
@@ -131,8 +132,8 @@ func TestKustomizationStopsOnAServicesList(t *testing.T) {
 	const want = "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map.\n"
 	for _, tc := range []struct{ name, src string }{
 		{"a list", "services:\n  - app\n"},
-		{"an alias of a list", "x-l: &l [{app: {}}]\nservices: *l\n"},
-		{"a merge key", "x-b: &b {services: [app]}\n<<: *b\n"},
+		{"an alias of a list", "metadata: {l: &l [{app: {}}]}\nservices: *l\n"},
+		{"a merge key", "metadata: {b: &b {services: [app]}}\n<<: *b\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, domainDir := kustomizationCtx(t, tc.src)
@@ -158,6 +159,59 @@ func TestKustomizationStopsOnAServicesList(t *testing.T) {
 			t.Errorf("no overlay: %v", err)
 		}
 	})
+}
+
+// Tilt also stops on a services block that is a null or a single value (a
+// text, a number, a boolean), also through an alias or a merge key: it
+// iterates the block. Kustomization stops there too, with one [error]
+// line, and writes no overlay. Before, it read no service from the block.
+// A file without the key services and an empty map hold no service, as in
+// Tilt. Bats twin: "env::kustomization stops on a services block that is
+// null or a single value".
+func TestKustomizationStopsOnANullOrSingleValueServicesBlock(t *testing.T) {
+	const want = "[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map.\n"
+	for _, tc := range []struct{ name, src string }{
+		{"a null", "registry: {endpoint: r.example}\nservices:\n"},
+		{"a tilde", "services: ~\n"},
+		{"a text", "services: web\n"},
+		{"an empty text", "services: \"\"\n"},
+		{"a number", "services: 1\n"},
+		{"a boolean", "services: false\n"},
+		{"an alias of a text", "metadata: {s: &s web}\nservices: *s\n"},
+		{"an alias of a null", "metadata: {n: &n ~}\nservices: *n\n"},
+		{"a merge key", "metadata: {b: &b {services: web}}\n<<: *b\n"},
+		{"an inline merge key", "<<: {services: ~}\n"},
+		{"a merge list", "metadata: {b: &b {services: ~}}\n<<: [*b]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, domainDir := kustomizationCtx(t, tc.src)
+			var errOut bytes.Buffer
+			c.ErrOut = &errOut
+			if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want ErrHandled", err)
+			}
+			if errOut.String() != want {
+				t.Errorf("stderr = %q, want %q", errOut.String(), want)
+			}
+			if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("an overlay was written (stat: %v)", err)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, src string }{
+		{"no services key", "registry: {endpoint: r.example}\n"},
+		{"an empty map", "services: {}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, domainDir := kustomizationCtx(t, tc.src)
+			if err := c.Kustomization(t.Context(), true, false); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); err != nil {
+				t.Errorf("no overlay: %v", err)
+			}
+		})
+	}
 }
 
 // An anchor that a merge list defines stops Kustomization, with the anchor
@@ -195,7 +249,8 @@ func TestKustomizationStopsOnAnAnchorInAMergeList(t *testing.T) {
 // before api, and no service is named <<. Bats twin: "env::kustomization
 // reads the services of a merge key in the services block".
 func TestKustomizationReadsTheServicesOfAMergeKey(t *testing.T) {
-	c, domainDir := kustomizationCtx(t, `x-s: &s {web: {image: w.example/web:1}}
+	c, domainDir := kustomizationCtx(t, `metadata:
+  s: &s {web: {image: w.example/web:1}}
 services:
   <<: *s
   api: {image: a.example/api:2}
@@ -225,7 +280,7 @@ services:
 // that the binary changes nothing after the merge. Bats twin (the real
 // yq): "env::services keeps the order of a merge list".
 func TestServicesKeepsTheOrderOfAMergeList(t *testing.T) {
-	const src = "x-p1: &p1 {image: one.example/app:1}\nx-p2: &p2 {image: two.example/app:2}\nservices:\n  list: {<<: [*p1, *p2]}\n"
+	const src = "metadata:\n  p1: &p1 {image: one.example/app:1}\n  p2: &p2 {image: two.example/app:2}\nservices:\n  list: {<<: [*p1, *p2]}\n"
 	c, _, out, _ := testCtx(t)
 	if err := os.WriteFile(filepath.Join(c.Paths.Base, "services.yaml"), []byte(src), 0o644); err != nil {
 		t.Fatal(err)
@@ -243,14 +298,15 @@ func TestServicesKeepsTheOrderOfAMergeList(t *testing.T) {
 // twin: "env::kustomization reads the patches of a service of a merge key in
 // the services block".
 func TestKustomizationReadsThePatchesOfAServiceOfAMergeKey(t *testing.T) {
-	c, domainDir, errOut := patchesCtx(t, `x-s: &s
-  web:
-    patches:
-      - target: {name: web.app, kind: Deployment, group: apps}
-        patch: |
-          - op: add
-            path: /metadata/annotations
-            value: {patched: "yes"}
+	c, domainDir, errOut := patchesCtx(t, `metadata:
+  s: &s
+    web:
+      patches:
+        - target: {name: web.app, kind: Deployment, group: apps}
+          patch: |
+            - op: add
+              path: /metadata/annotations
+              value: {patched: "yes"}
 services:
   <<: *s
 `)
@@ -266,13 +322,14 @@ services:
 // The patches of an entry can come from a merge key. Bats twin:
 // "env::kustomization reads the patches of a merge key".
 func TestKustomizationReadsThePatchesOfAMergeKey(t *testing.T) {
-	c, domainDir, errOut := patchesCtx(t, `x-pw: &pw
-  patches:
-    - target: {name: web.app, kind: Deployment, group: apps}
-      patch: |
-        - op: add
-          path: /metadata/annotations
-          value: {patched: "yes"}
+	c, domainDir, errOut := patchesCtx(t, `metadata:
+  pw: &pw
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
 services:
   web: {<<: *pw}
 `)
