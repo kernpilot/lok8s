@@ -4,6 +4,7 @@ package lint
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -351,8 +352,11 @@ func TestServicesReadsAnAliasPathAsTilt(t *testing.T) {
 // merge keys cost more than 10000 map reads, and an anchor that a merge
 // list defines: services prints one error and checks nothing else in
 // services.yaml, and drift warns about nothing. The line names the first
-// anchor in file order. Bats twin: "lint::services refuses the merge keys
-// that Tilt refuses, and lint::drift skips them"
+// anchor in file order. A merge key that reads itself is a merge cycle:
+// its alias names the map that holds it, or a map with an alias of an
+// anchor around the merge key, also through an alias of an earlier map,
+// and also for a key "<<" in quotes. Bats twin: "lint::services refuses
+// the merge keys that Tilt refuses, and lint::drift skips them"
 // (tests/unit/lint_services_test.bats).
 func TestServicesRefusesTheMergeKeys(t *testing.T) {
 	t.Parallel()
@@ -372,6 +376,11 @@ func TestServicesRefusesTheMergeKeys(t *testing.T) {
 		{"an anchor before its alias in a merge list", "services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}\n", "a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list."},
 		{"two anchors of one name in a merge list", "services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}\n", "a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list."},
 		{"two anchors of other names in a merge list", "services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}\n", "a merge list (<<: [...]) in services.yaml defines the anchor &i, so lo lint does not check services.yaml. Define the anchor outside the merge list."},
+		{"a merge key in its own anchor", "services: &s\n  app: {<<: *s}\n", "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
+		{"a list item in its own anchor", "services: &s\n  app: {<<: [*s]}\n", "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
+		{"a merged map with an alias of an anchor around it", "services: &s\n  app: &a {x: *s}\n  web: {<<: *a}\n", "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
+		{"through an alias of an earlier map", "services: &s\n  v: &v {y: *s}\n  app: &a {z: *v}\n  web: {<<: *a}\n", "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
+		{"a key << in quotes", "services: &s\n  app: {\"<<\": *s}\n", "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -399,9 +408,12 @@ func TestServicesRefusesTheMergeKeys(t *testing.T) {
 // itself"). Each such anchor is one error, in the order of the document,
 // also for an alias in a key and for an anchor on the whole document, and
 // lint goes on with the other checks. An alias after an inner anchor of
-// the same name, and an alias of an earlier anchor, are no error. Bats
-// twin: "lint::services refuses an anchor whose value holds an alias of
-// itself" (tests/unit/lint_services_test.bats).
+// the same name, and an alias of an earlier anchor, are no error, also
+// when the alias is the next node after the anchored node. A merge
+// key that does not read itself does not stop lint: a merge key outside
+// the anchor, a merge key of an earlier map, and an inline merge map.
+// Bats twin: "lint::services refuses an anchor whose value holds an alias
+// of itself" (tests/unit/lint_services_test.bats).
 func TestServicesRefusesAnAliasThatContainsItself(t *testing.T) {
 	t.Parallel()
 	self := func(a string) string {
@@ -422,6 +434,10 @@ func TestServicesRefusesAnAliasThatContainsItself(t *testing.T) {
 		{"with another error", "registry:\n  parallel: &p [*p]\n", []string{self("p"), "registry.parallel must be a non-negative integer in digits, got a list"}},
 		{"an inner anchor of the same name", "metadata: {c: &c {k: &c [1], j: *c}}\n", nil},
 		{"an alias of an earlier anchor", "metadata: {x: &x [1], y: [*x, *x]}\n", nil},
+		{"an alias right after the anchored node", "metadata: {l: [&a [1], *a]}\n", nil},
+		{"a merge key outside the anchor", "metadata: {s: &s {a: &a {x: *s}}, m: {<<: *a}}\n", []string{self("s")}},
+		{"a merge key of an earlier map", "metadata: {m: &m {k: 1}, s: &s {x: *s, w: {<<: *m}}}\n", []string{self("s")}},
+		{"an inline merge map", "metadata: {s: &s {w: {<<: {y: *s}}}}\n", []string{self("s")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -442,6 +458,25 @@ func TestServicesRefusesAnAliasThatContainsItself(t *testing.T) {
 				t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
 			}
 		})
+	}
+}
+
+// selfContainingAnchors and mergeReadsItself read the first document
+// only, as lint reads the first document of services.yaml (servicesDoc).
+// Bats twin: "lint::_alias_walk reads the first document of the file"
+// (tests/unit/lint_services_test.bats).
+func TestTheAliasChecksReadTheFirstDocument(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	two := filepath.Join(dir, "two.yaml")
+	testutil.WriteFile(t, two, "metadata: {z: &z [*z]}\n---\nx: &x [*x]\n")
+	if got := selfContainingAnchors(servicesDoc(two)); !slices.Equal(got, []string{"z"}) {
+		t.Errorf("selfContainingAnchors = %q, want [z]", got)
+	}
+	merge := filepath.Join(dir, "merge.yaml")
+	testutil.WriteFile(t, merge, "metadata: {}\n---\ns: &s {app: {<<: *s}}\n")
+	if mergeReadsItself(servicesDoc(merge)) {
+		t.Error("mergeReadsItself = true for a merge key in the second document, want false")
 	}
 }
 

@@ -839,7 +839,11 @@ YAML
 # services.yaml, and lint::drift warns about nothing. yq would recurse on
 # the cycle until the memory runs out, and the reverse of
 # lint::_merge_copy would move the anchor. The line names the first anchor
-# in file order. Go twin: TestServicesRefusesTheMergeKeys (internal/lint).
+# in file order. A merge key that reads itself is a merge cycle: its alias
+# names the map that holds it, or a map with an alias of an anchor around
+# the merge key, also through an alias of an earlier map, and also for a
+# key "<<" in quotes. Go twin: TestServicesRefusesTheMergeKeys
+# (internal/lint).
 @test "lint::services refuses the merge keys that Tilt refuses, and lint::drift skips them" {
   bats_require_minimum_version 1.5.0
   local chain="a0: &a0 {x: 1}" i row file want
@@ -853,6 +857,11 @@ YAML
     $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}|a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
     $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}|a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
     $'services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}|a merge list (<<: [...]) in services.yaml defines the anchor &i, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
+    $'services: &s\n  app: {<<: *s}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
+    $'services: &s\n  app: {<<: [*s]}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
+    $'services: &s\n  app: &a {x: *s}\n  web: {<<: *a}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
+    $'services: &s\n  v: &v {y: *s}\n  app: &a {z: *v}\n  web: {<<: *a}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
+    $'services: &s\n  app: {"<<": *s}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
   )
   printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
   for row in "${rows[@]}"; do
@@ -873,7 +882,10 @@ YAML
 # itself"). Each such anchor is one error, in the order of the document,
 # also for an alias in a key and for an anchor on the whole document, and
 # lint goes on with the other checks. An alias after an inner anchor of the
-# same name, and an alias of an earlier anchor, are no error. Go twin:
+# same name, and an alias of an earlier anchor, are no error, also when the
+# alias is the next node after the anchored node. A merge key
+# that does not read itself does not stop lint: a merge key outside the
+# anchor, a merge key of an earlier map, and an inline merge map. Go twin:
 # TestServicesRefusesAnAliasThatContainsItself (internal/lint/services_test.go).
 @test "lint::services refuses an anchor whose value holds an alias of itself" {
   bats_require_minimum_version 1.5.0
@@ -890,6 +902,10 @@ YAML
     $'&r\nmetadata: {self: *r}|r'
     'metadata: {c: &c {k: &c [1], j: *c}}|'
     'metadata: {x: &x [1], y: [*x, *x]}|'
+    'metadata: {l: [&a [1], *a]}|'
+    'metadata: {s: &s {a: &a {x: *s}}, m: {<<: *a}}|s'
+    'metadata: {m: &m {k: 1}, s: &s {x: *s, w: {<<: *m}}}|s'
+    'metadata: {s: &s {w: {<<: {y: *s}}}}|s'
   )
   for row in "${rows[@]}"; do
     file="${row%|*}"
@@ -917,13 +933,17 @@ YAML
 [error]   2 services.yaml/lok8s.yaml validation error(s)" ]
 }
 
-# lint::_self_aliases reads the first document only, as the Go twin reads
-# the first document of services.yaml.
-@test "lint::_self_aliases reads the first document of the file" {
+# lint::_alias_walk reads the first document only, as the Go twin reads
+# the first document of services.yaml. Go twin:
+# TestTheAliasChecksReadTheFirstDocument (internal/lint/services_test.go).
+@test "lint::_alias_walk reads the first document of the file" {
   printf 'metadata: {z: &z [*z]}\n---\nx: &x [*x]\n' > "${BATS_TEST_TMPDIR}/two.yaml"
   run lint::_self_aliases "${BATS_TEST_TMPDIR}/two.yaml"
   [ "${status}" -eq 0 ]
   [ "${output}" = "z" ]
+  printf 'metadata: {}\n---\ns: &s {app: {<<: *s}}\n' > "${BATS_TEST_TMPDIR}/merge.yaml"
+  run lint::_alias_walk "${BATS_TEST_TMPDIR}/merge.yaml" merge
+  [ "${status}" -eq 1 ]
 }
 
 # The reads go to a copy of services.yaml with each merge list in reverse

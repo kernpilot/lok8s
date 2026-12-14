@@ -108,7 +108,9 @@ func (l *Linter) services() bool {
 
 	// -- anchors -- an anchor whose value holds an alias of itself: Tilt
 	// stops on the file. Each such anchor is one error, and lint goes on:
-	// yaml.v3 and yq read the file without a loop.
+	// yaml.v3 reads the file without a loop, and servicesMergeProblem
+	// stopped lint on a merge key that reads itself, on which explode(.) of
+	// the yq of the bash twin recurses.
 	for _, a := range selfContainingAnchors(root) {
 		ui.ErrorTo(l.ErrOut, "  services.yaml: "+selfAliasText, a)
 		errs++
@@ -257,7 +259,10 @@ const mergeAnchorText = "a merge list (<<: [...]) in %s defines the anchor &%s, 
 // memory runs out, and a doubling chain costs it minutes. Then an anchor
 // that a merge list defines: the bash twin reverses each merge list in its
 // copy of the file (lint::_merge_copy), and the reverse would move the
-// anchor. Bash twin: lint::_services_merges.
+// anchor. Last, a merge key that reads itself (mergeReadsItself): Tilt
+// stops on the alias that closes the loop, and explode(.) of the yq of the
+// bash twin recurses on it until the memory runs out. This is a merge
+// cycle too. Bash twin: lint::_services_merges.
 func servicesMergeProblem(root *yaml.Node) string {
 	const file = "services.yaml"
 	err := yqsem.CheckYAML11Merges(root, lodriver.MaxMergeReads)
@@ -266,6 +271,9 @@ func servicesMergeProblem(root *yaml.Node) string {
 	}
 	switch {
 	case err == nil:
+		if mergeReadsItself(root) {
+			return fmt.Sprintf(mergeCycleText, file, file)
+		}
 		return ""
 	case errors.Is(err, yqsem.ErrMergeValue):
 		return fmt.Sprintf(mergeValueText, file, file)
@@ -289,9 +297,9 @@ const selfAliasText = "the value of the anchor &%[1]s holds the alias *%[1]s, an
 // of the last anchor of its name before it (the Alias of yaml.v3), so an
 // alias after an inner anchor of the same name names the inner node. The
 // walk includes the keys: yaml.v2 also decodes a key that is an alias of
-// its own map. A merge key (<<) that names an enclosing map is a merge
-// cycle, and servicesMergeProblem stops lint before this check. Bash twin:
-// lint::_self_aliases.
+// its own map. servicesMergeProblem stops lint before this check on a
+// merge key that such an alias brings back to itself (mergeReadsItself).
+// Bash twin: lint::_self_aliases (lint::_alias_walk self).
 func selfContainingAnchors(root *yaml.Node) []string {
 	if root == nil {
 		return nil
@@ -331,6 +339,83 @@ func selfContainingAnchors(root *yaml.Node) []string {
 	}
 	list(root)
 	return names
+}
+
+// mergeReadsItself reports whether a merge key of services.yaml reads
+// itself. Here a merge key is a key << with an alias or a list of aliases
+// as its value, also a key "<<" in quotes: Tilt reads that key as text,
+// but explode(.) of yq, which the bash twin reads the fields with
+// (lint::_kind_field), merges it. A merge key reads itself when the node
+// that its alias names holds the merge key, or holds an alias whose node
+// holds it, through any number of aliases (readsFrom). explode(.) of yq
+// then recurses until the memory runs out. Only an alias in its own
+// anchor closes such a loop, so a document without one
+// (selfContainingAnchors) passes at once. Else each merged node is read
+// once. Bash twin: lint::_alias_walk (merge).
+func mergeReadsItself(root *yaml.Node) bool {
+	if len(selfContainingAnchors(root)) == 0 {
+		return false
+	}
+	merges := map[*yaml.Node][]*yaml.Node{}
+	var merged []*yaml.Node
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Kind == yaml.AliasNode {
+			return
+		}
+		for i := 0; n.Kind == yaml.MappingNode && i+1 < len(n.Content); i += 2 {
+			if k := n.Content[i]; k.Kind != yaml.ScalarNode || k.Value != "<<" {
+				continue
+			}
+			items := []*yaml.Node{n.Content[i+1]}
+			if v := n.Content[i+1]; v.Kind == yaml.SequenceNode {
+				items = v.Content
+			}
+			for _, a := range items {
+				if a.Kind != yaml.AliasNode || a.Alias == nil {
+					continue
+				}
+				if _, ok := merges[a.Alias]; !ok {
+					merged = append(merged, a.Alias)
+				}
+				merges[a.Alias] = append(merges[a.Alias], a)
+			}
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	walk(root)
+	for _, t := range merged {
+		read := readsFrom(t)
+		for _, a := range merges[t] {
+			if read[a] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readsFrom lists the nodes that a read of n reads: n, each node in it,
+// and through each alias the node that the alias names, and so on.
+func readsFrom(n *yaml.Node) map[*yaml.Node]bool {
+	read := map[*yaml.Node]bool{}
+	todo := []*yaml.Node{n}
+	for len(todo) > 0 {
+		c := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if c == nil || read[c] {
+			continue
+		}
+		read[c] = true
+		if c.Kind == yaml.AliasNode {
+			todo = append(todo, c.Alias)
+		} else {
+			todo = append(todo, c.Content...)
+		}
+	}
+	return read
 }
 
 // mergedKeys lists the keys of the map m as Tilt reads services.yaml: its

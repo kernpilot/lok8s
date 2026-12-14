@@ -143,45 +143,134 @@ lint::_service_path() {
 # than _SPEC_KVER_MAX_READS map reads. On a cycle, yq recurses until the
 # memory runs out, and a doubling chain costs it minutes. Then an anchor
 # that a merge list defines (spec::merge_anchor): lint::_merge_copy
-# reverses each merge list, and the reverse would move the anchor. Prints
-# the problem as one [error] line and returns 1. A file with no merge key,
-# or that yq cannot read, passes: no read goes through a merge key there.
-# Go twin: servicesMergeProblem (internal/lint/services.go).
+# reverses each merge list, and the reverse would move the anchor. Last, a
+# merge key that reads itself (lint::_alias_walk merge), also a key "<<"
+# in quotes: Tilt stops on the alias that closes the loop, and explode(.)
+# of yq (lint::_kind_field) recurses on it until the memory runs out. This
+# is a merge cycle too. Prints the problem as one [error] line and returns
+# 1. A file with no merge key skips the checks before the last, and a file
+# that yq cannot read passes: no read goes through a merge key there. Go
+# twin: servicesMergeProblem (internal/lint/services.go).
 lint::_services_merges() {
   local file="${1}" merges text
+  local cycle="  the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
   merges=$(yq ea -r '[... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge")] | length' "${file}" 2>/dev/null)
-  [[ "${merges}" =~ ^[1-9][0-9]*$ ]] || return 0
-  text=$(<"${file}")
-  spec::merge_quiet spec::merge_guard "${text}" \
-    "  a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key." \
-    "  the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle." \
-    "  the merge keys (<<) in services.yaml need more than ${_SPEC_KVER_MAX_READS} map reads, so lo lint does not check services.yaml. Merge fewer maps." || return 1
-  spec::merge_quiet spec::merge_anchor "${text}" \
-    "  a merge list (<<: [...]) in services.yaml defines the anchor &" \
-    ", so lo lint does not check services.yaml. Define the anchor outside the merge list."
+  if [[ "${merges}" =~ ^[1-9][0-9]*$ ]]; then
+    text=$(<"${file}")
+    spec::merge_quiet spec::merge_guard "${text}" \
+      "  a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key." \
+      "${cycle}" \
+      "  the merge keys (<<) in services.yaml need more than ${_SPEC_KVER_MAX_READS} map reads, so lo lint does not check services.yaml. Merge fewer maps." || return 1
+    spec::merge_quiet spec::merge_anchor "${text}" \
+      "  a merge list (<<: [...]) in services.yaml defines the anchor &" \
+      ", so lo lint does not check services.yaml. Define the anchor outside the merge list." || return 1
+  fi
+  if lint::_alias_walk "${file}" merge; then
+    error "${cycle}"
+    return 1
+  fi
+}
+
+# lint::_alias_walk <file> <self|merge>: the aliases of the first document
+# of the file, from one pass of yq. `...` gives the nodes in the order of
+# the document, each key before its value and each node before the nodes
+# in it. So the nodes in a node come right after it, up to the next node
+# at its depth or above: the range of the node. An alias names the node of
+# the last anchor of its name before it, so an inner anchor of the same
+# name takes the later aliases. An alias in the range of the node that it
+# names is in its own anchor. Tilt reads services.yaml with yaml.v2.
+# yaml.v2 decodes the whole file, and an alias decodes the node that it
+# names, so it stops on such an alias: "anchor 'x' value contains itself".
+# The pass includes the keys: yaml.v2 also decodes a key that is an alias
+# of its own map.
+#   self   prints the anchor of each node that holds an alias of itself,
+#          one on each line, each name once, in the order of the document.
+#   merge  returns 0 when a merge key reads itself, else 1. Here a merge
+#          key is a key << with an alias or a list of aliases as its value,
+#          also a key "<<" in quotes: Tilt reads that key as text, but
+#          explode(.) of yq merges it. A merge key reads itself when the
+#          node that its alias names holds the merge key, or holds an alias
+#          whose node holds it, through any number of aliases. explode(.)
+#          of yq then recurses until the memory runs out.
+# Only an alias in its own anchor closes such a loop. Without one, the
+# walk ends after the pass, so the time grows with the size of the file.
+# With one, merge reads the range of each merged node, and the ranges of
+# the nodes that its aliases name, once for each merged node. yq gives a
+# map with equal keys as one key with the last value, so the walk does not
+# see the keys before it. The prefix _ keeps a name @ or * a plain key of
+# the arrays. Go twins: selfContainingAnchors and mergeReadsItself
+# (internal/lint/services.go).
+lint::_alias_walk() {
+  local file="${1}" what="${2}" depth merge anchor alias n=0 i t m
+  local -a deps=() ends=() names=() targets=() merges=() open=() loops=() todo=() seen=() items=()
+  local -A last=() said=()
+  # One line for each node: its depth, true for the alias of a merge key,
+  # &anchor and *alias, each with no name when the node has none.
+  while read -r depth merge anchor alias; do
+    # The nodes on the stack at this depth or below end before this node.
+    while (( ${#open[@]} > 0 && deps[open[-1]] >= depth )); do
+      ends[open[-1]]=$(( n - 1 ))
+      unset 'open[-1]'
+    done
+    deps[n]=${depth}
+    open+=("${n}")
+    anchor="${anchor#&}" alias="${alias#\*}"
+    if [[ -n "${alias}" && -n "${last[_${alias}]+set}" ]]; then
+      targets[n]=${last[_${alias}]}
+      [[ "${merge}" != true ]] || merges[targets[n]]+="${n} "
+    fi
+    if [[ -n "${anchor}" ]]; then
+      names[n]=${anchor}
+      last[_${anchor}]=${n}
+    fi
+    n=$(( n + 1 ))
+  done < <(yq -r 'select(document_index == 0) | ... | [(path | length),
+    ((select(kind == "alias" and is_key == false) | ((parent | kind) == "map" and key == "<<")
+      or ((parent | kind) == "seq" and (parent | is_key) == false and (parent | key) == "<<")) // false),
+    "&" + anchor, "*" + ((select(kind == "alias") | alias) // "")] | join(" ")' "${file}" 2>/dev/null)
+  for i in "${open[@]}"; do
+    ends[i]=$(( n - 1 ))
+  done
+  for i in "${!targets[@]}"; do
+    t=${targets[i]}
+    (( i > ends[t] )) || loops[t]=1
+  done
+  if [[ "${what}" == self ]]; then
+    for t in "${!loops[@]}"; do
+      [[ -z "${said[_${names[t]}]+set}" ]] || continue
+      said[_${names[t]}]=1
+      echo "${names[t]}"
+    done
+    return 0
+  fi
+  (( ${#loops[@]} > 0 )) || return 1
+  # For each merged node: the nodes that a read of it reads, then its
+  # merge keys.
+  for t in "${!merges[@]}"; do
+    seen=() todo=("${t}")
+    while (( ${#todo[@]} > 0 )); do
+      i=${todo[-1]}
+      unset 'todo[-1]'
+      [[ -z "${seen[i]+set}" ]] || continue
+      for (( m = i; m <= ends[i]; m++ )); do
+        [[ -z "${seen[m]+set}" ]] || continue
+        seen[m]=1
+        [[ -z "${targets[m]+set}" ]] || todo+=("${targets[m]}")
+      done
+    done
+    read -ra items <<< "${merges[t]}"
+    for m in "${items[@]}"; do
+      [[ -z "${seen[m]+set}" ]] || return 0
+    done
+  done
+  return 1
 }
 
 # lint::_self_aliases <file>: the anchor of each node of the first document
 # whose value holds an alias of that node, one on each line, each name
-# once, in the order of the document. Tilt reads services.yaml with
-# yaml.v2. yaml.v2 decodes the whole file, and an alias decodes the node
-# that it names, so it stops on such a node: "anchor 'x' value contains
-# itself". An alias names the node of the last anchor of its name before
-# it. So in the nodes of an anchored value (... gives them in the order of
-# the document, each key before its value), the first node after the
-# anchored node that has the same anchor or is an alias of it decides: an
-# alias names the anchored node, and an inner anchor of the same name
-# takes the later aliases. The walk includes the keys: yaml.v2 also
-# decodes a key that is an alias of its own map. The anchor comes from the
-# node, not from $a: yq gives a variable also after an empty select. A
-# merge key (<<) that names an enclosing map is a merge cycle, and
-# lint::_services_merges stops lint before this check. Go twin:
-# selfContainingAnchors (internal/lint/services.go).
+# once, in the order of the document (lint::_alias_walk self).
 lint::_self_aliases() {
-  # shellcheck disable=SC2016 # a yq program: $a is a yq variable, not a shell expansion
-  yq -r '[select(document_index == 0) | ... | select(anchor != "") | anchor as $a
-    | select(([... | select(anchor == $a or (kind == "alias" and alias == $a))] | .[1] | kind) == "alias")
-    | anchor] | unique | .[]' "${1}" 2>/dev/null
+  lint::_alias_walk "${1}" self
 }
 
 # lint::_merge_copy <file> <var>: sets <var> to the file that the reads of
@@ -356,8 +445,9 @@ lint::services() {
   fi
 
   # -- anchors -- an anchor whose value holds an alias of itself: Tilt
-  # stops on the file. Each such anchor is one error, and lint goes on: yq
-  # reads the file without a loop.
+  # stops on the file. Each such anchor is one error, and lint goes on: the
+  # reads below end, as lint::_services_merges stopped lint on a merge key
+  # that reads itself, on which explode(.) of yq recurses.
   local self_alias
   while IFS= read -r self_alias; do
     [[ -n "${self_alias}" ]] || continue
