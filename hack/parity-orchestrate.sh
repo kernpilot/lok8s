@@ -3253,6 +3253,13 @@ ko_spec auditmiss.cloud '  auditLog:' '    policy: missing.yaml'
 ko_spec auditkey.cloud '  auditLog:' '    policy: audit-policy.yaml' '    maxBackups: 3'
 ko_spec auditlim.cloud '  auditLog:' '    policy: audit-policy.yaml' '    maxSize: "100"'
 ko_spec auditmap.cloud '  auditLog: true'
+# boolno.cloud: each field of the export that the manifest takes is a tagged
+# !!bool no. yq's `//` takes it as false and gives the default, on both
+# sides. The Go spec decoded these fields into Go types before, and a tagged
+# !!bool no stopped the load of the spec.
+ko_spec boolno.cloud '  network:' '    podSubnet: !!bool no' '    serviceSubnet: !!bool no' \
+  '    cni: !!bool no' '    kubeProxy: !!bool no' '  controlPlane:' '    replicas: !!bool no' \
+  '  ssh:' '    port: !!bool no' '  addons:' '    enabled: !!bool no'
 
 # ko_check <domain> <argv…>: one case, plus the rendered manifest diffed.
 ko_pre() { rm -rf "${PROJ}/clusters/${KO_DOMAIN}/.kubeone"; }
@@ -3313,6 +3320,11 @@ ko_lacks "go: auditmin.cloud leaves logMaxAge to KubeOne" "${WORK}/kubeone.go.js
 ko_check auditnone.cloud provision --domain auditnone.cloud -f  # no spec.auditLog: no staticAuditLog
 ko_has "go: auditnone.cloud rendered a manifest" "${WORK}/kubeone.go.json" '"encryptionProviders": {'
 ko_lacks "go: auditnone.cloud has no staticAuditLog" "${WORK}/kubeone.go.json" 'staticAuditLog'
+ko_check boolno.cloud provision --domain boolno.cloud -f        # each field a tagged !!bool no: the defaults
+for want in '"podSubnet": "10.244.0.0/16"' '"serviceSubnet": "10.96.0.0/12"' '"canal": {}' '"skipInstallation": false'; do
+  ko_has "go: kubeone.yaml of boolno.cloud has ${want}" "${WORK}/kubeone.go.json" "${want}"
+done
+ko_has "go: boolno.cloud stopped at the inventory step" "${WORK}/go.err" "ssh private key not found"
 ko_check auditkind.cloud provision --domain auditkind.cloud -f  # the policy file is not a Policy
 ko_has "go: auditkind.cloud refused" "${WORK}/go.err" "is not an audit Policy"
 ko_refused auditkind.cloud

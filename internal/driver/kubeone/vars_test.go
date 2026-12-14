@@ -242,6 +242,87 @@ func TestDetectProviderReadsTheLegacyProviderAsYqDashE(t *testing.T) {
 	}
 }
 
+// The fields of ExtractVars are the reads of kubeone::extract_vars. The
+// rows are the output of yq v4.54.3. `yq -r '<path> // "<def>"'` prints the
+// text as written, passes an empty text, and gives the default for a null
+// and for each boolean false, also a tagged `!!bool no`. A bare
+// `yq -r '<path>'` prints null for a missing key and the text otherwise.
+// The spec decoded these fields into Go types before: then a tagged
+// `!!bool no` stopped the load of the whole spec, and a field printed its Go
+// value (`true` for `True`, 31 for `0x1F`).
+func TestExtractVarsReadsTheFieldsAsYq(t *testing.T) {
+	for _, tc := range []struct{ name, meta, spec, env, want string }{
+		{"name True", "True", "", "CLUSTER_NAME", "True"},
+		{"name a tagged no", "!!bool no", "", "CLUSTER_NAME", "no"},
+		{"no version", "test-prod", "", "K8S_VERSION", "null"},
+		{"version a float", "test-prod", "  kubernetes:\n    version: 1.30\n", "K8S_VERSION", "1.30"},
+		{"version a tagged no", "test-prod", "  kubernetes:\n    version: !!bool no\n", "K8S_VERSION", "no"},
+		{"replicas True", "test-prod", "  controlPlane:\n    replicas: True\n", "CP_REPLICAS", "True"},
+		{"replicas a hex int", "test-prod", "  controlPlane:\n    replicas: 0x1F\n", "CP_REPLICAS", "0x1F"},
+		{"replicas 03", "test-prod", "  controlPlane:\n    replicas: 03\n", "CP_REPLICAS", "03"},
+		{"replicas a tagged no", "test-prod", "  controlPlane:\n    replicas: !!bool no\n", "CP_REPLICAS", "1"},
+		{"replicas a tagged yes", "test-prod", "  controlPlane:\n    replicas: !!bool yes\n", "CP_REPLICAS", "yes"},
+		{"replicas FALSE", "test-prod", "  controlPlane:\n    replicas: FALSE\n", "CP_REPLICAS", "1"},
+		{"replicas null", "test-prod", "  controlPlane:\n    replicas: ~\n", "CP_REPLICAS", "1"},
+		{"replicas a quoted false", "test-prod", "  controlPlane:\n    replicas: \"false\"\n", "CP_REPLICAS", "false"},
+		{"cni a tagged no", "test-prod", "  network:\n    cni: !!bool no\n", "CNI_PLUGIN", "canal"},
+		{"cni False", "test-prod", "  network:\n    cni: False\n", "CNI_PLUGIN", "canal"},
+		{"cni empty", "test-prod", "  network:\n    cni: \"\"\n", "CNI_PLUGIN", ""},
+		{"csi a tagged no", "test-prod", "  network:\n    csi: !!bool no\n", "CSI_PLUGIN", "external"},
+		{"podSubnet a tagged no", "test-prod", "  network:\n    podSubnet: !!bool no\n", "POD_SUBNET", "10.244.0.0/16"},
+		{"serviceSubnet empty", "test-prod", "  network:\n    serviceSubnet: \"\"\n", "SERVICE_SUBNET", ""},
+		{"kubeProxy a tagged no", "test-prod", "  network:\n    kubeProxy: !!bool no\n", "KUBE_PROXY_SKIP", "false"},
+		{"domain False", "test-prod", "  cluster:\n    domain: False\n", "LOK8S_SPEC_CLUSTER_DOMAIN", ""},
+		{"domainFilter a tagged no", "test-prod", "  dns:\n    domainFilter: !!bool no\n", "LOK8S_SPEC_DNS_DOMAINFILTER", ""},
+		{"ssh user false", "test-prod", "  ssh:\n    user: false\n", "SSH_USER", "root"},
+		{"ssh port a tagged no", "test-prod", "  ssh:\n    port: !!bool no\n", "SSH_PORT", "22"},
+		{"ssh port a hex int", "test-prod", "  ssh:\n    port: 0x16\n", "SSH_PORT", "0x16"},
+		{"addons enabled True", "test-prod", "  addons:\n    enabled: True\n", "ADDONS_ENABLED", "True"},
+		{"addons enabled a tagged no", "test-prod", "  addons:\n    enabled: !!bool no\n", "ADDONS_ENABLED", "false"},
+		{"addons path False", "test-prod", "  addons:\n    path: False\n", "ADDONS_PATH", "./addons"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearVarEnv(t)
+			d, _, errBuf, _ := testDriver(t, nil)
+			cy := writeSpec(t, d, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: "+tc.meta+
+				"\nspec:\n  provider:\n    name: hetzner\n"+tc.spec)
+			if err := d.ExtractVars(t.Context(), cy); err != nil {
+				t.Fatalf("ExtractVars: %v\nstderr: %s", err, errBuf.String())
+			}
+			if got := os.Getenv(tc.env); got != tc.want {
+				t.Errorf("%s = %q, want %q", tc.env, got, tc.want)
+			}
+		})
+	}
+}
+
+// metadataName is the text of the name for the path of the kubeconfig, and
+// "" when the name is missing or null, or the spec does not load (a map
+// name). The bash reads the name with a bare yq -r: it gives null for a
+// missing name, the null as the file writes it (~), and the YAML of a map.
+// The last three rows hold these older differences.
+func TestMetadataNameIsTheText(t *testing.T) {
+	for _, tc := range []struct{ name, spec, want string }{
+		{"a name", "metadata:\n  name: prod\n", "prod"},
+		{"True", "metadata:\n  name: True\n", "True"},
+		{"a tagged no", "metadata:\n  name: !!bool no\n", "no"},
+		{"a hex int", "metadata:\n  name: 0x1F\n", "0x1F"},
+		{"no name, where yq prints null", "metadata: {}\n", ""},
+		{"a null, where yq prints the null as written", "metadata:\n  name: ~\n", ""},
+		{"a map, which the load refuses", "metadata:\n  name: {a: b}\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cluster.lok8s.yaml")
+			if err := os.WriteFile(path, []byte(tc.spec), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := metadataName(path); got != tc.want {
+				t.Errorf("metadataName = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // The AWS region is
 // `yq --yaml-fix-merge-anchor-to-spec -r '.spec.aws.region // "eu-central-1"'`
 // in the bash config. A scalar spec.aws must not stop the decode of the
@@ -294,5 +375,74 @@ func TestOIDCHTTPSBoundary(t *testing.T) {
 	}
 	if !strings.Contains(errBuf.String(), "spec.oidc.issuer must be an https:// URL, got 'http://id.example.com'") {
 		t.Errorf("stderr = %q", errBuf.String())
+	}
+}
+
+// A scalar field of the spec that holds a map or a list stops the load
+// with an error that names the field. yq -r prints such a field as YAML
+// text, and yqsem.Or would give the default without an error: kubeProxy:
+// [disabled] gave KUBE_PROXY_SKIP=false, a cni map gave canal. The
+// typed fields of the spec refused most of these values at the load.
+func TestExtractVarsRefusesAFieldThatIsNotAScalar(t *testing.T) {
+	for _, tc := range []struct{ name, meta, spec, want string }{
+		{"metadata.name a list", "[disabled]", "", "metadata.name must be a scalar, got a list"},
+		{"metadata.name a map", "{a: b}", "", "metadata.name must be a scalar, got a map"},
+		{"spec.kubernetes.version a list", "test-prod", "  kubernetes:\n    version: [disabled]\n", "spec.kubernetes.version must be a scalar, got a list"},
+		{"spec.kubernetes.version a map", "test-prod", "  kubernetes:\n    version: {a: b}\n", "spec.kubernetes.version must be a scalar, got a map"},
+		{"spec.cluster.domain a list", "test-prod", "  cluster:\n    domain: [disabled]\n", "spec.cluster.domain must be a scalar, got a list"},
+		{"spec.cluster.domain a map", "test-prod", "  cluster:\n    domain: {a: b}\n", "spec.cluster.domain must be a scalar, got a map"},
+		{"spec.dns.domainFilter a list", "test-prod", "  dns:\n    domainFilter: [disabled]\n", "spec.dns.domainFilter must be a scalar, got a list"},
+		{"spec.dns.domainFilter a map", "test-prod", "  dns:\n    domainFilter: {a: b}\n", "spec.dns.domainFilter must be a scalar, got a map"},
+		{"spec.network.podSubnet a list", "test-prod", "  network:\n    podSubnet: [disabled]\n", "spec.network.podSubnet must be a scalar, got a list"},
+		{"spec.network.podSubnet a map", "test-prod", "  network:\n    podSubnet: {a: b}\n", "spec.network.podSubnet must be a scalar, got a map"},
+		{"spec.network.serviceSubnet a list", "test-prod", "  network:\n    serviceSubnet: [disabled]\n", "spec.network.serviceSubnet must be a scalar, got a list"},
+		{"spec.network.serviceSubnet a map", "test-prod", "  network:\n    serviceSubnet: {a: b}\n", "spec.network.serviceSubnet must be a scalar, got a map"},
+		{"spec.network.cni a list", "test-prod", "  network:\n    cni: [disabled]\n", "spec.network.cni must be a scalar, got a list"},
+		{"spec.network.cni a map", "test-prod", "  network:\n    cni: {a: b}\n", "spec.network.cni must be a scalar, got a map"},
+		{"spec.network.csi a list", "test-prod", "  network:\n    csi: [disabled]\n", "spec.network.csi must be a scalar, got a list"},
+		{"spec.network.csi a map", "test-prod", "  network:\n    csi: {a: b}\n", "spec.network.csi must be a scalar, got a map"},
+		{"spec.network.kubeProxy a list", "test-prod", "  network:\n    kubeProxy: [disabled]\n", "spec.network.kubeProxy must be a scalar, got a list"},
+		{"spec.network.kubeProxy a map", "test-prod", "  network:\n    kubeProxy: {a: b}\n", "spec.network.kubeProxy must be a scalar, got a map"},
+		{"spec.controlPlane.replicas a list", "test-prod", "  controlPlane:\n    replicas: [disabled]\n", "spec.controlPlane.replicas must be a scalar, got a list"},
+		{"spec.controlPlane.replicas a map", "test-prod", "  controlPlane:\n    replicas: {a: b}\n", "spec.controlPlane.replicas must be a scalar, got a map"},
+		{"spec.ssh.user a list", "test-prod", "  ssh:\n    user: [disabled]\n", "spec.ssh.user must be a scalar, got a list"},
+		{"spec.ssh.user a map", "test-prod", "  ssh:\n    user: {a: b}\n", "spec.ssh.user must be a scalar, got a map"},
+		{"spec.ssh.port a list", "test-prod", "  ssh:\n    port: [disabled]\n", "spec.ssh.port must be a scalar, got a list"},
+		{"spec.ssh.port a map", "test-prod", "  ssh:\n    port: {a: b}\n", "spec.ssh.port must be a scalar, got a map"},
+		{"spec.addons.enabled a list", "test-prod", "  addons:\n    enabled: [disabled]\n", "spec.addons.enabled must be a scalar, got a list"},
+		{"spec.addons.enabled a map", "test-prod", "  addons:\n    enabled: {a: b}\n", "spec.addons.enabled must be a scalar, got a map"},
+		{"spec.addons.path a list", "test-prod", "  addons:\n    path: [disabled]\n", "spec.addons.path must be a scalar, got a list"},
+		{"spec.addons.path a map", "test-prod", "  addons:\n    path: {a: b}\n", "spec.addons.path must be a scalar, got a map"},
+		{"spec.datacenter a list", "test-prod", "  datacenter: [disabled]\n", "spec.datacenter must be a scalar, got a list"},
+		{"spec.datacenter a map", "test-prod", "  datacenter: {a: b}\n", "spec.datacenter must be a scalar, got a map"},
+		{"kubeProxy an alias of a list", "test-prod", "  workers: &l [disabled]\n  network:\n    kubeProxy: *l\n", "spec.network.kubeProxy must be a scalar, got a list"},
+		{"datacenter an alias of a map", "test-prod", "  workers: &m {a: b}\n  datacenter: *m\n", "spec.datacenter must be a scalar, got a map"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearVarEnv(t)
+			d, _, errBuf, _ := testDriver(t, nil)
+			cy := writeSpec(t, d, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: "+tc.meta+
+				"\nspec:\n  provider:\n    name: hetzner\n"+tc.spec)
+			err := d.ExtractVars(t.Context(), cy)
+			if err == nil || err.Error() != "cluster spec: "+tc.want {
+				t.Fatalf("ExtractVars = %v, want the error %q\nstderr: %s", err, "cluster spec: "+tc.want, errBuf.String())
+			}
+		})
+	}
+}
+
+// A field that is an alias of a scalar passes: yqsem reads the scalar that
+// the alias names, where yq -r prints the alias as *name (an older
+// difference).
+func TestExtractVarsTakesAnAliasOfAScalar(t *testing.T) {
+	clearVarEnv(t)
+	d, _, errBuf, _ := testDriver(t, nil)
+	cy := writeSpec(t, d, "apiVersion: cluster.lok8s.dev/v1beta1\nkind: KubeOne\nmetadata:\n  name: test-prod\n"+
+		"spec:\n  provider:\n    name: hetzner\n  dns:\n    domainFilter: &c cilium\n  network:\n    cni: *c\n")
+	if err := d.ExtractVars(t.Context(), cy); err != nil {
+		t.Fatalf("ExtractVars: %v\nstderr: %s", err, errBuf.String())
+	}
+	if got := os.Getenv("CNI_PLUGIN"); got != "cilium" {
+		t.Errorf("CNI_PLUGIN = %q, want %q", got, "cilium")
 	}
 }
