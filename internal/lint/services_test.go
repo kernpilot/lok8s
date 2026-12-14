@@ -354,17 +354,18 @@ func TestServicesReadsAnAliasPathAsTilt(t *testing.T) {
 // lint::drift skips them" (tests/unit/lint_services_test.bats).
 func TestServicesRefusesTheMergeKeys(t *testing.T) {
 	t.Parallel()
-	chain := "a0: &a0 {x: 1}"
+	var chain strings.Builder
+	chain.WriteString("a0: &a0 {x: 1}")
 	for i := 1; i <= 13; i++ {
 		prev := "*a" + strconv.Itoa(i-1)
-		chain += "\na" + strconv.Itoa(i) + ": &a" + strconv.Itoa(i) + " {<<: [" + prev + ", " + prev + "]}"
+		chain.WriteString("\na" + strconv.Itoa(i) + ": &a" + strconv.Itoa(i) + " {<<: [" + prev + ", " + prev + "]}")
 	}
 	for _, tc := range []struct{ name, file, want string }{
 		{"a merge value that is not a map", "services:\n  app: {<<: [1]}\n",
 			"a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key."},
 		{"a cycle", "k: &k\n  <<: *k\nservices:\n  app: {}\n",
 			"the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."},
-		{"13 doublings", chain + "\nservices:\n  app: {<<: *a13}\n",
+		{"13 doublings", chain.String() + "\nservices:\n  app: {<<: *a13}\n",
 			"the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
