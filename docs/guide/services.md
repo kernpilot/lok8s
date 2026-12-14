@@ -924,6 +924,11 @@ it names, as Tilt does: `endpoint: *reg` reads the text that the anchor
 list in a text field (`prefix`, `endpoint`, `branch`, `tag` and the
 `image` of a service) as a missing value.
 
+They also read a boolean false in a text field as a missing value, as
+`yq`'s `//` does: `false`, `False`, `FALSE` and `!!bool no`. A plain `no`
+is text there. A text written as a block (`endpoint: |`) loses the line
+breaks at its end.
+
 Tilt reads the `services` block as a map. It stops when the block is a
 list with entries, and so do `lo env` and `lo image cache`, also with
 `--all`. An empty list holds no service.

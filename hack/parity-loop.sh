@@ -439,6 +439,46 @@ if [[ "${enva_got}" != "${enva_want}" ]]; then
 fi
 parity::record "${enva_ok}" "lo env kustomization --no-build (aliases as Tilt reads them)"
 
+# Texts as both implementations read them (_text_fixture of
+# tests/unit/env_test.bats, textFixture in internal/env/text_test.go): a
+# boolean false (False, FALSE, !!bool no) gives the default, and the line
+# breaks at the end of a block go. Both must write the same overlay and
+# queue, with one queue line per service.
+ENVT_SERVICES='registry:
+  prefix: False
+  endpoint: |
+    r.example
+  branch: b1
+  tag: t1
+defaults: {build: false}
+services:
+  web: {image: False}
+  api:
+    registry:
+      endpoint: |+
+        e.example
+
+      branch: FALSE
+      tag: !!bool no'
+for impl in go bash; do
+  mkproj "${WORK}/envt-${impl}"
+  printf '%s\n' "${ENVT_SERVICES}" > "${WORK}/envt-${impl}/services.yaml"
+  printf '# placeholder\n' > "${WORK}/envt-${impl}/clusters/alpha.dev/artifacts.yaml"
+done
+PARITY_DIR_GO="${WORK}/envt-go" PARITY_DIR_BASH="${WORK}/envt-bash" \
+  parity::run_pair --domain alpha.dev env kustomization --no-build
+envt_ok=1
+parity::compare "env kustomization (texts)" || envt_ok=0
+for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/artifacts/.cache-queue; do
+  parity::state_same "${WORK}/envt-bash/${state}" "${WORK}/envt-go/${state}" "texts: ${state}" || envt_ok=0
+done
+envt_got="$(tr '\t\n' ' |' < "${WORK}/envt-go/clusters/alpha.dev/artifacts/.cache-queue")"
+if [[ "${envt_got}" != 'web r.example/b1/web:t1 b1 t1|api e.example/b1/api:t1 b1 t1|' ]]; then
+  echo "FAIL: env kustomization (texts): the queue is ${envt_got}"
+  envt_ok=0
+fi
+parity::record "${envt_ok}" "lo env kustomization --no-build (texts as the bash reads them)"
+
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the
 # same domain artifact (ENVP_ART). A passing case writes the same overlay in

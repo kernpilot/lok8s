@@ -295,7 +295,7 @@ func (c *Context) Cache(ctx context.Context, service string, force, all bool) er
 		return ErrHandled
 	}
 
-	pinned := yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "image"), "")
+	pinned := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "image"), "", nil)
 	if pinned != "" {
 		ui.ErrorTo(c.ErrOut, "service '%s' has an explicit 'image:' pin — there is nothing to cache, kind pulls it directly", service)
 		return ErrHandled
@@ -303,13 +303,13 @@ func (c *Context) Cache(ctx context.Context, service string, force, all bool) er
 
 	// Resolve effective registry coordinates for this service, as lo env
 	// reads them for its image swap (yqsem.LookupYAML11).
-	gEndpoint := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "registry", "endpoint"), "${DOCKER_REGISTRY}"))
-	gBranch := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "registry", "branch"), "${DOCKER_PROJECT}"))
-	gTag := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "registry", "tag"), "${DOCKER_TAG}"))
+	gEndpoint := env.ReadText(yqsem.LookupYAML11(merged, "registry", "endpoint"), "${DOCKER_REGISTRY}", subst)
+	gBranch := env.ReadText(yqsem.LookupYAML11(merged, "registry", "branch"), "${DOCKER_PROJECT}", subst)
+	gTag := env.ReadText(yqsem.LookupYAML11(merged, "registry", "tag"), "${DOCKER_TAG}", subst)
 
-	sEndpoint := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "registry", "endpoint"), gEndpoint))
-	sBranch := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "registry", "branch"), gBranch))
-	sTag := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(merged, "services", service, "registry", "tag"), gTag))
+	sEndpoint := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "endpoint"), gEndpoint, subst)
+	sBranch := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "branch"), gBranch, subst)
+	sTag := env.ReadText(yqsem.LookupYAML11(merged, "services", service, "registry", "tag"), gTag, subst)
 
 	if sEndpoint == "" {
 		ui.ErrorTo(c.ErrOut, "service '%s' has no registry.endpoint configured (set spec.registries.endpoint or services.%s.registry.endpoint)", service, service)

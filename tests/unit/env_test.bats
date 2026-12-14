@@ -640,6 +640,55 @@ YAML
     own o.example/b1/own:b1 b1 b1 maps r.example/b1/maps:t1 b1 t1)"
 }
 
+# _text_fixture: the text of textFixture in internal/env/text_test.go and
+# of _cache_text_fixture in tests/unit/image_cache_test.bats. Each text
+# field of web and api holds a boolean false (False, FALSE, !!bool no) or
+# a block that ends with line breaks.
+_text_fixture() {
+  cat <<'YAML'
+registry:
+  prefix: False
+  endpoint: |
+    r.example
+  branch: b1
+  tag: t1
+defaults: {build: false}
+services:
+  web: {image: False}
+  api:
+    registry:
+      endpoint: |+
+        e.example
+
+      branch: FALSE
+      tag: !!bool no
+YAML
+}
+
+# lo env reads each text as the binary reads it (env.ReadText): the // of
+# yq gives the default for a boolean false, and $(...) drops the line
+# breaks at the end of a block. So the prefix is lok8s.local, web has no
+# pin, api takes the branch and the tag of the registry, and each queue
+# line is one line. Go twin: TestKustomizationReadsATextAsTheBashDoes.
+@test "env::kustomization reads a false text as missing and drops the line breaks at its end" {
+  _images_setup "$(_text_fixture)"
+
+  run env::kustomization --no-build
+  assert_success
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  local svc
+  for svc in web api; do
+    assert_output --partial "$(printf '  - name: lok8s.local/%s\n    newName: lok8s.cache/b1/%s\n    newTag: "t1"' "${svc}" "${svc}")"
+  done
+  refute_output --partial "alse"
+  refute_output --partial "ALSE"
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/.cache-queue"
+  assert_output "$(printf '%s\t%s\t%s\t%s\n' web r.example/b1/web:t1 b1 t1 api e.example/b1/api:t1 b1 t1)"
+}
+
 @test "env::kustomization keeps a warning of lo and drops the merge warning of yq" {
   _images_setup "$(cat <<'YAML'
 registry:

@@ -242,6 +242,50 @@ YAML
   assert_line "cache_one maps r.example/b1/maps:t1 b1 t1 10.0.0.2 0 test.example"
 }
 
+# _cache_text_fixture: the text of cacheTextFixture in
+# internal/image/text_test.go and of _text_fixture in
+# tests/unit/env_test.bats.
+_cache_text_fixture() {
+  cat <<'YAML'
+registry:
+  prefix: False
+  endpoint: |
+    r.example
+  branch: b1
+  tag: t1
+defaults: {build: false}
+services:
+  web: {image: False}
+  api:
+    registry:
+      endpoint: |+
+        e.example
+
+      branch: FALSE
+      tag: !!bool no
+YAML
+}
+
+# The cache reads each text as lo env does (env::read_text): a boolean
+# false gives the default, and $(...) drops the line breaks at the end of
+# a block. So it pulls the ref that lo env queued for web and api. Go
+# twin: TestCacheReadsATextAsLoEnvDoes.
+@test "image::cache reads a false text as missing and drops the line breaks at its end, as lo env does" {
+  local queue="${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  _cache_text_fixture > "${BATS_TEST_TMPDIR}/merged.yaml"
+
+  run env::kustomization --no-build
+  assert_success
+  assert_equal "$(cat "${queue}")" "$(printf '%s\t%s\t%s\t%s\n' web r.example/b1/web:t1 b1 t1 api e.example/b1/api:t1 b1 t1)"
+
+  local svc ref branch tag
+  while IFS=$'\t' read -r svc ref branch tag; do
+    run image::cache "${svc}"
+    assert_success
+    assert_output "cache_one ${svc} ${ref} ${branch} ${tag} 10.0.0.2 0 test.example"
+  done < "${queue}"
+}
+
 # An alias that gives no endpoint stops the cache before any pull, as lo
 # env skips the swap. The global endpoint is an alias of the map that
 # holds it, and a map gives the default ${DOCKER_REGISTRY}, which is unset

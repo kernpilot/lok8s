@@ -122,11 +122,13 @@ env::merge_read() {
 
 # env::read_text <merged> <path> <default>: the text at the yq path <path>
 # of the merged services text <merged>, as Tilt and the binary read it
-# (yqsem.OrLiteralFalse of yqsem.LookupYAML11). An alias at the end of the
+# (env.ReadText: yqsem.Or of yqsem.LookupYAML11). An alias at the end of the
 # path reads as the value that it names (_SPEC_YAML11_DEREF): yq -r prints
 # the alias itself as *name. A map or a list gives <default>, and so does
 # each value on which the // of yq gives it: a missing key, a null and a
-# boolean false. env::kustomization and image::cache read each text here.
+# boolean false in each spelling (False, FALSE, !!bool no). A caller reads
+# the text in $(...), which drops the line breaks at its end, as the binary
+# does. env::kustomization and image::cache read each text here.
 env::read_text() {
   echo "${1}" | spec::merge_quiet yq -r "(${2} | ${_SPEC_YAML11_DEREF} | select(kind == \"scalar\")) // \"${3}\""
 }
