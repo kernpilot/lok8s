@@ -122,6 +122,35 @@ func TestKustomizationStopsOnARefusedMerge(t *testing.T) {
 	}
 }
 
+// An anchor that a merge list defines stops Kustomization, with the anchor
+// in the line, although yaml.v2 reads the file: the bash twin reverses each
+// merge list in the text and would move the anchor. In the first file the
+// text does not parse after the reverse, and in the second api reads the
+// other &a. Bats twin: "env::kustomization stops on an anchor that a merge
+// list defines".
+func TestKustomizationStopsOnAnAnchorInAMergeList(t *testing.T) {
+	const want = "[error] cannot read the merged services config: a merge list (<<: [...]) defines the anchor &a, and lo does not read an anchor in a merge list. Define the anchor outside the merge list.\n"
+	for _, tc := range []struct{ name, src string }{
+		{"an anchor before its alias", "services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}\n"},
+		{"two anchors of one name", "services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, domainDir := kustomizationCtx(t, tc.src)
+			var errOut bytes.Buffer
+			c.ErrOut = &errOut
+			if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want ErrHandled", err)
+			}
+			if errOut.String() != want {
+				t.Errorf("stderr = %q, want %q", errOut.String(), want)
+			}
+			if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("an overlay was written (stat: %v)", err)
+			}
+		})
+	}
+}
+
 // `lo env services` prints the merged text as the merge wrote it: the
 // order of yaml.v2 is only for the reads of Kustomization, and Tilt merges
 // that text itself. The fake yq passes the merge through, so this pins

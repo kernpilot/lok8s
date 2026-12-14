@@ -630,6 +630,27 @@ YAML
   done
 }
 
+# An anchor that a merge list defines: env::_merge_order would move it, so
+# lo stops, with the anchor in the line, although Tilt reads the file. In
+# the first text, yq could not parse the reversed copy, and the bash wrote
+# an overlay without image swaps. In the second, api would read the other
+# &a. Go twin: TestKustomizationStopsOnAnAnchorInAMergeList (internal/env).
+@test "env::kustomization stops on an anchor that a merge list defines" {
+  local -a texts=(
+    $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}'
+    $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}'
+  )
+  local i
+  for i in 0 1; do
+    _images_setup "${texts[i]}"
+    rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
+    run env::kustomization --no-build
+    assert_failure
+    assert_output "[error] cannot read the merged services config: a merge list (<<: [...]) defines the anchor &a, and lo does not read an anchor in a merge list. Define the anchor outside the merge list."
+    [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  done
+}
+
 # A merged text that yq cannot parse (envsubst can make one) skips the
 # checks and the reverse of the merge keys: the bash goes on as before and
 # writes the overlay. The binary stops on that text (a Go-only row of the

@@ -354,6 +354,9 @@ func serviceDisabled(svcNode *yaml.Node) bool {
 // yqsem.CheckYAML11Merges refuses. Bash twin: env::_merge_guard.
 func mergeProblem(err error) string {
 	const what = "cannot read the merged services config: "
+	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
+		return fmt.Sprintf("%sa merge list (<<: [...]) defines the anchor &%s, and lo does not read an anchor in a merge list. Define the anchor outside the merge list.", what, anchor.Anchor)
+	}
 	switch {
 	case errors.Is(err, yqsem.ErrMergeValue):
 		return what + "a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key."

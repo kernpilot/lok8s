@@ -937,8 +937,11 @@ wins over a merged key, and a merged key wins over a key before `<<`. In
 a list (`<<: [*a, *b]`), the first map wins. `lo env` stops with an
 error on a merge key that Tilt also refuses: a merge cycle, or a value
 that is not a map, an alias of a map or a list of maps. It also stops
-when the merge keys of one map need more than 10000 map reads. `lo lint`
-does not follow merge keys yet: it reads `<<` as a key of its own.
+when the merge keys of one map need more than 10000 map reads, and when a
+merge list defines an anchor (`<<: [&a {image: x}, *b]`). Tilt reads such
+files, so these two stops are lo's own. Define such an anchor outside the
+merge list. `lo lint` does not follow merge keys yet: it reads `<<` as a
+key of its own.
 
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'

@@ -222,6 +222,97 @@ func TestCheckYAML11MergesStopsFast(t *testing.T) {
 	}
 }
 
+// mergeAnchorCases: the first anchor that a merge list defines, in file
+// order, "" for none. An alias is not followed, and a quoted "<<" is no
+// merge key. The two first cases break the reverse of env::_merge_order:
+// the text does not parse after it, and api reads the other &a.
+var mergeAnchorCases = []struct{ name, src, anchor string }{
+	{"an anchor before its alias", "services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}\n", "a"},
+	{"two anchors of one name", "services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}\n", "a"},
+	{"an anchor on the list", "x: &x {a: 1}\nweb: {<<: &l [*x]}\n", "l"},
+	{"a nested merge list", "web: {<<: [{<<: [&n {a: 1}]}]}\n", "n"},
+	{"a value in a list", "web: {<<: [{image: &i one}]}\n", "i"},
+	{"a key in a list", "web: {<<: [{&k a: 1}]}\n", "k"},
+	{"the first in file order", "web: {<<: [{a: &p 1}, {<<: [&q {b: 2}]}, &r {c: 3}]}\nm: {<<: [&s {d: 4}]}\n", "p"},
+	{"a later list", "web: {<<: [{a: 1}]}\nm: {<<: [&s {d: 4}]}\n", "s"},
+	{"aliases only", "x-a: &a {image: one}\nweb: {<<: [*a, {b: 1}]}\n", ""},
+	{"an anchor on a merge map", "web: {<<: &a {image: one}}\napi: {<<: *a}\n", ""},
+	{"a quoted key", "web: {\"<<\": [&q {a: 1}]}\n", ""},
+	{"an anchor in the map of an alias", "x: &a {y: &b 1}\nweb: {<<: [*a]}\n", ""},
+}
+
+// CheckYAML11Merges refuses an anchor that a merge list defines, and names
+// the first one. Bash twin: env::_merge_guard (_ENV_MERGE_ANCHORS).
+func TestCheckYAML11MergesNamesTheAnchor(t *testing.T) {
+	for _, tc := range mergeAnchorCases {
+		err := CheckYAML11Merges(parseYAML(t, tc.src), 10000)
+		anchor, ok := errors.AsType[*MergeAnchorError](err)
+		switch {
+		case tc.anchor == "" && err != nil:
+			t.Errorf("%s: err = %v, want nil", tc.name, err)
+		case tc.anchor != "" && (!ok || anchor.Anchor != tc.anchor || !errors.Is(err, ErrMergeAnchor)):
+			t.Errorf("%s: err = %v, want the anchor &%s", tc.name, err, tc.anchor)
+		}
+	}
+}
+
+// mergeAnchorsQuery is the yq query of _ENV_MERGE_ANCHORS in libs/env, as
+// bash expands it: \" is a quote, and ${_ENV_MERGE_LISTS} is that query.
+func mergeAnchorsQuery(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), "internal", "assets", "lok8s", "libs", "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if q, ok := strings.CutPrefix(line, `_ENV_MERGE_ANCHORS="`); ok {
+			q = strings.ReplaceAll(strings.TrimSuffix(q, `"`), `\"`, `"`)
+			return strings.ReplaceAll(q, "${_ENV_MERGE_LISTS}", mergeListsQuery(t))
+		}
+	}
+	t.Fatal("no _ENV_MERGE_ANCHORS in libs/env")
+	return ""
+}
+
+// TestCheckYAML11MergesAnchorMatchesYq runs the pinned yq: in each case,
+// the first anchor of _ENV_MERGE_ANCHORS (the bash twin) is the anchor of
+// the MergeAnchorError, and no anchor is no error. It needs .bin/yq; it
+// skips without it, and fails without it under CI=true.
+func TestCheckYAML11MergesAnchorMatchesYq(t *testing.T) {
+	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
+	if _, err := os.Stat(yq); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("the pinned yq is missing under CI: %v", err)
+		}
+		t.Skip("no .bin/yq (b install)")
+	}
+	query := mergeAnchorsQuery(t)
+	dir := t.TempDir()
+	for i, tc := range mergeAnchorCases {
+		src := filepath.Join(dir, fmt.Sprintf("case%d.yaml", i))
+		writeFile(t, src, tc.src)
+		out, err := exec.CommandContext(t.Context(), yq, "-o=json", "-I=0", query, src).Output()
+		if err != nil {
+			t.Fatalf("%s: yq: %v", tc.name, err)
+		}
+		var anchors []string
+		if err := json.Unmarshal(out, &anchors); err != nil {
+			t.Fatalf("%s: %v (%s)", tc.name, err, out)
+		}
+		bash := ""
+		if len(anchors) > 0 {
+			bash = anchors[0]
+		}
+		goAnchor := ""
+		if anchor, ok := errors.AsType[*MergeAnchorError](CheckYAML11Merges(parseYAML(t, tc.src), 10000)); ok {
+			goAnchor = anchor.Anchor
+		}
+		if bash != goAnchor || bash != tc.anchor {
+			t.Errorf("%s: the bash query gives %q (all: %q), CheckYAML11Merges %q, want %q", tc.name, bash, anchors, goAnchor, tc.anchor)
+		}
+	}
+}
+
 // mergeListsQuery is the yq query of _ENV_MERGE_LISTS in libs/env: the
 // merge lists that env::_merge_order reverses before the path reads.
 func mergeListsQuery(t *testing.T) string {

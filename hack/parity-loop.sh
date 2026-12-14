@@ -271,8 +271,9 @@ parity::record "${envm_ok}" "lo env services (the order of a merge list)"
 
 # envm_refused <label> <services.yaml>: both implementations stop with the
 # same [error] line, exit 1 and write no overlay: a merge value that yaml.v2
-# refuses, a merge cycle (Tilt stops on both), and more map reads than the
-# limit of the bash twin.
+# refuses, a merge cycle (Tilt stops on both), more map reads than the
+# limit of the bash twin, and an anchor that a merge list defines (the
+# reverse of the bash twin would move it). The last two stops are lo's own.
 envm_refused() {
   local label="${1}" impl ok=1
   for impl in go bash; do
@@ -305,6 +306,8 @@ for (( envm_i = 1; envm_i <= 13; envm_i++ )); do
   envm_chain+=$'\n'"a${envm_i}: &a${envm_i} {<<: [*a$(( envm_i - 1 )), *a$(( envm_i - 1 ))]}"
 done
 envm_refused "13 doublings" "${envm_chain}"$'\nservices:\n  app: {<<: *a13}'
+envm_refused "an anchor before its alias in a merge list" $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}'
+envm_refused "two anchors of one name in a merge list" $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}'
 
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the

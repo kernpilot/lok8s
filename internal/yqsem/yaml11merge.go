@@ -25,6 +25,20 @@ import (
 // limit of CheckYAML11Merges (MergeReads).
 var ErrMergeReads = errors.New("the merge keys (<<) of a map need too many map reads")
 
+// ErrMergeAnchor is an anchor that a merge list defines (MergeAnchorError).
+var ErrMergeAnchor = errors.New("a merge list (<<: [...]) defines an anchor")
+
+// MergeAnchorError names the first anchor that a merge list defines, in
+// file order (mergeListAnchor). It matches ErrMergeAnchor.
+type MergeAnchorError struct {
+	Anchor string
+}
+
+func (e *MergeAnchorError) Error() string { return ErrMergeAnchor.Error() + ": &" + e.Anchor }
+
+// Unwrap gives ErrMergeAnchor.
+func (e *MergeAnchorError) Unwrap() error { return ErrMergeAnchor }
+
 // MapGetYAML11 reads key from the mapping n in the yaml.v2 order: the last
 // entry that has the key wins, where an entry is a key of n or a merge key.
 // A merge key has the key when one of its maps has it, read with these same
@@ -112,6 +126,12 @@ func LookupYAML11(n *yaml.Node, path ...string) *yaml.Node {
 //     reads (MergeReads). yq reads a merged mapping again for each merge
 //     key that names it, so a doubling chain of 30 mappings costs the bash
 //     twin minutes. yaml.v2 reads such a file until its own alias limit.
+//   - *MergeAnchorError (ErrMergeAnchor): an anchor that a merge list
+//     defines (mergeListAnchor). The bash twin reverses each merge list in
+//     the text (env::_merge_order), so it would move such an anchor: after
+//     an alias of it, yq cannot parse the text, and of two anchors of one
+//     name, an alias after the list names the other one. yaml.v2 reads such
+//     a file. This stop is lo's own, as the read limit is.
 //
 // The mappings with a merge key are checked in file order, each node once
 // and the aliases not followed, as yq visits them with `...`. Bash twin:
@@ -157,7 +177,49 @@ func CheckYAML11Merges(n *yaml.Node, limit int) error {
 			return ErrMergeReads
 		}
 	}
+	if anchor, found := mergeListAnchor(n); found {
+		return &MergeAnchorError{Anchor: anchor}
+	}
 	return nil
+}
+
+// mergeListAnchor returns the first anchor that a merge list under n
+// defines, in file order: on the list, or on a node in it, keys included.
+// The aliases are not followed. Bash twin: _ENV_MERGE_ANCHORS (libs/env),
+// which visits each merge list with `...`.
+func mergeListAnchor(n *yaml.Node) (string, bool) {
+	if n == nil || n.Kind == yaml.AliasNode {
+		return "", false
+	}
+	for i, c := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 1 && isMergeKey(n.Content[i-1]) && c.Kind == yaml.SequenceNode {
+			if anchor, found := firstAnchor(c); found {
+				return anchor, true
+			}
+			continue
+		}
+		if anchor, found := mergeListAnchor(c); found {
+			return anchor, true
+		}
+	}
+	return "", false
+}
+
+// firstAnchor returns the first anchor on n or on a node under it, in file
+// order. The aliases are not followed.
+func firstAnchor(n *yaml.Node) (string, bool) {
+	if n == nil || n.Kind == yaml.AliasNode {
+		return "", false
+	}
+	if n.Anchor != "" {
+		return n.Anchor, true
+	}
+	for _, c := range n.Content {
+		if anchor, found := firstAnchor(c); found {
+			return anchor, true
+		}
+	}
+	return "", false
 }
 
 // yaml11MergeValue reports a merge value that yaml.v2 takes (decode.go,
