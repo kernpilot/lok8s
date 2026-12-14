@@ -162,10 +162,10 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 		return err
 	}
 	// The bash reads each value of the merged text with yq. The binary
-	// parses the text once with yaml.v3, which refuses some text that yq
-	// takes (a tag right before the } of a flow map: `{enabled: !}`). yq
-	// prints its merge in block form, which yaml.v3 reads, but on a parse
-	// error stop: an empty document would drop every image swap and patch
+	// parses the text once with yaml.v3. The text can fail to parse after
+	// envsubst: `tag: $X` with X='a: b' gives `tag: a: b`, which yaml.v3
+	// refuses, and so does yaml.v2, the decoder of Tilt. Stop then, as Tilt
+	// stops: an empty document would drop every image swap and patch
 	// without a word (a Go-only row of the deviations catalogue in
 	// docs/reference/go-migration.md).
 	var doc yaml.Node

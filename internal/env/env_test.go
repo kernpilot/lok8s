@@ -529,19 +529,28 @@ func TestKustomizationPullFailureIsLoud(t *testing.T) {
 	}
 }
 
-// yaml.v3 refuses a tag right before the } of a flow map, which yq takes
-// and prints in block form. When the merged text is such text,
-// Kustomization stops with an [error] line and writes no overlay: before,
-// it dropped the parse error, read no services and returned nil.
+// The merged text goes through envsubst after the yq merge (BareEnvsubst),
+// as in the bash. A variable whose value holds ": " breaks the text there:
+// `tag: $X` with X='a: b' gives `tag: a: b`, which yaml.v3 refuses, and so
+// does yaml.v2, the decoder of Tilt. Kustomization then stops with an
+// [error] line and writes no overlay: before, it dropped the parse error,
+// read no services and returned nil.
 func TestKustomizationStopsOnUnreadableServices(t *testing.T) {
-	c, domainDir := kustomizationCtx(t, "services:\n  app: {enabled: !}\n")
+	t.Setenv("LOK8S_TEST_TAG", "a: b")
+	c, domainDir := kustomizationCtx(t, "registry:\n  tag: $LOK8S_TEST_TAG\nservices:\n  app: {}\n")
 	var errOut bytes.Buffer
 	c.ErrOut = &errOut
 	if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
 		t.Fatalf("err = %v, want ErrHandled", err)
 	}
-	if !strings.Contains(errOut.String(), "cannot read the merged services config (yaml: ") {
-		t.Errorf("stderr = %q, want the [error] line of the parse", errOut.String())
+	for _, want := range []string{
+		"cannot read the merged services config (yaml: line 2: ",
+		"mapping values are not allowed",
+		"Run 'lo env services' to see the merged text.",
+	} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("stderr = %q, want %q", errOut.String(), want)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an overlay was written (stat: %v)", err)
