@@ -13,6 +13,7 @@ package env
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/kernpilot/lok8s/internal/build"
 	"github.com/kernpilot/lok8s/internal/config"
+	lodriver "github.com/kernpilot/lok8s/internal/driver/lo"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/ui"
@@ -179,6 +181,18 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	// from that text, as the bash reads it from yq.
 	yqsem.MarkNonSpecificTags(merged, &doc)
 
+	// The merge keys (<<), as Tilt reads them with yaml.v2. Before any
+	// read, stop on a file that yaml.v2 refuses (a merge cycle, a merge
+	// value that is not a map, an alias of a map or a list of maps), or
+	// whose merge keys cost the bash twin more than lodriver.MaxMergeReads
+	// map reads (yqsem.CheckYAML11Merges; bash: env::_merge_guard). The
+	// reads below follow the merge keys in the order of yaml.v2
+	// (yqsem.LookupYAML11; bash: env::_merge_order).
+	if err := yqsem.CheckYAML11Merges(&doc, lodriver.MaxMergeReads); err != nil {
+		ui.ErrorTo(c.ErrOut, "%s", mergeProblem(err))
+		return ErrHandled
+	}
+
 	// Global registry config. Three distinct concepts:
 	//   prefix   = canonical local image name (lok8s.local — what manifests
 	//              reference, what docker_build produces). Never remote.
@@ -188,11 +202,11 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	//              when pre-pulling a non-built service into the cache.
 	// branch/tag are the path components of both the remote and the cache ref.
 	reg := imageRegistry{
-		prefix:   yqsem.OrLiteralFalse(yqsem.Lookup(&doc, "registry", "prefix"), "lok8s.local"),
+		prefix:   yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "prefix"), "lok8s.local"),
 		cache:    "lok8s.cache",
-		endpoint: subst(yqsem.OrLiteralFalse(yqsem.Lookup(&doc, "registry", "endpoint"), "${DOCKER_REGISTRY}")),
-		branch:   subst(yqsem.OrLiteralFalse(yqsem.Lookup(&doc, "registry", "branch"), "${DOCKER_PROJECT}")),
-		tag:      subst(yqsem.OrLiteralFalse(yqsem.Lookup(&doc, "registry", "tag"), "${DOCKER_TAG}")),
+		endpoint: subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "endpoint"), "${DOCKER_REGISTRY}")),
+		branch:   subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "branch"), "${DOCKER_PROJECT}")),
+		tag:      subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "tag"), "${DOCKER_TAG}")),
 	}
 
 	// Default for the per-service `build:` field, as the Tiltfile reads it:
@@ -201,7 +215,7 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	// Tilt stops on a value that is not such a boolean (lo lint names it),
 	// so here that value counts as missing.
 	reg.defaultBuild = true
-	if v, ok := yqsem.YAML11BoolValue(yqsem.Lookup(&doc, "defaults", "build")); ok {
+	if v, ok := yqsem.YAML11BoolValue(yqsem.LookupYAML11(&doc, "defaults", "build")); ok {
 		reg.defaultBuild = v
 	}
 
@@ -330,16 +344,34 @@ type imageRegistry struct {
 // after the decode of YAML 1.1 (yqsem.YAML11Falsy): false, no, off, a null,
 // 0, 0.0, the empty text, and an empty map or list. The quoted "false" is
 // text, and the service runs, as in Tilt. A missing key enables the
-// service. svcNode is the entry with its alias followed.
+// service. svcNode is the entry with its alias followed; its merge keys
+// count in the order of yaml.v2 (yqsem.LookupYAML11).
 func serviceDisabled(svcNode *yaml.Node) bool {
-	return yqsem.YAML11Falsy(yqsem.MapValue(svcNode, "enabled"))
+	return yqsem.YAML11Falsy(yqsem.LookupYAML11(svcNode, "enabled"))
+}
+
+// mergeProblem is the [error] text of a merged services config that
+// yqsem.CheckYAML11Merges refuses. Bash twin: env::_merge_guard.
+func mergeProblem(err error) string {
+	const what = "cannot read the merged services config: "
+	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
+		return fmt.Sprintf("%sa merge list (<<: [...]) defines the anchor &%s, and lo does not read an anchor in a merge list. Define the anchor outside the merge list.", what, anchor.Anchor)
+	}
+	switch {
+	case errors.Is(err, yqsem.ErrMergeValue):
+		return what + "a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key."
+	case errors.Is(err, yqsem.ErrMergeCycle):
+		return what + "the merge keys (<<) form a cycle. Remove the cycle."
+	default:
+		return fmt.Sprintf("%sthe merge keys (<<) of a map need more than %d map reads. Merge fewer maps.", what, lodriver.MaxMergeReads)
+	}
 }
 
 // generateImages generates the image override lines for kustomization.yaml
 // from the merged services config (bash: env::generate_images). Also writes
 // the cache queue entries as a side effect.
 func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error) {
-	services := yqsem.Lookup(doc, "services")
+	services := yqsem.LookupYAML11(doc, "services")
 	if services == nil || services.Kind != yaml.MappingNode {
 		return "", nil
 	}
@@ -365,12 +397,12 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 		// Resolve effective build (per-service > defaults > true), each
 		// value a boolean of YAML 1.1 as Tilt reads it (see Kustomization).
 		svcBuild := g.defaultBuild
-		if v, ok := yqsem.YAML11BoolValue(yqsem.MapGet(svcNode, "build")); ok {
+		if v, ok := yqsem.YAML11BoolValue(yqsem.LookupYAML11(svcNode, "build")); ok {
 			svcBuild = v
 		}
 
 		// Pinned image (mutually exclusive with registry per validator).
-		pinned := yqsem.OrLiteralFalse(yqsem.MapGet(svcNode, "image"), "")
+		pinned := yqsem.OrLiteralFalse(yqsem.LookupYAML11(svcNode, "image"), "")
 		if pinned != "" {
 			if strings.Contains(pinned, "@sha256:") {
 				// bash: ${pinned%@*} / ${pinned##*@} — split on the LAST @.
@@ -391,10 +423,10 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 
 		// build:false branch on registry-presence:
 		//   per-service.registry.endpoint > global.registry.endpoint > skip+warn
-		reg := yqsem.MapGet(svcNode, "registry")
-		sEndpoint := subst(yqsem.OrLiteralFalse(yqsem.MapGet(reg, "endpoint"), g.endpoint))
-		sBranch := subst(yqsem.OrLiteralFalse(yqsem.MapGet(reg, "branch"), g.branch))
-		sTag := subst(yqsem.OrLiteralFalse(yqsem.MapGet(reg, "tag"), g.tag))
+		reg := yqsem.LookupYAML11(svcNode, "registry")
+		sEndpoint := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(reg, "endpoint"), g.endpoint))
+		sBranch := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(reg, "branch"), g.branch))
+		sTag := subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(reg, "tag"), g.tag))
 
 		if sEndpoint == "" {
 			fmt.Fprintf(c.ErrOut, "warn: service '%s' has build:false but no registry.endpoint configured — skipping image swap (define registry.endpoint, set image:, or set build:true)\n", svc)

@@ -212,6 +212,104 @@ if [[ "${envb_got}" != "${envb_want}" ]]; then
 fi
 parity::record "${envb_ok}" "lo env kustomization --no-build (enabled and build as Tilt reads them)"
 
+# ── lo env kustomization: merge keys as Tilt reads them ──────────────────────
+# _merge_fixture of tests/unit/env_test.bats (mergeFixture in
+# internal/env/merge_test.go). Tilt reads services.yaml with yaml.v2: a key
+# after << wins, a key before << loses, the first map of a merge list wins,
+# a merge in a merged map counts, an inline merge map counts, and a quoted
+# "<<" is a plain key. Both implementations must write the same overlay and
+# queue and print no warning of yq, and the pin holds each image swap.
+ENVM_SERVICES='x-reg: &reg {endpoint: r.example, branch: main, tag: t1}
+x-def: &def {build: false}
+x-off: &off {enabled: false, image: off.example/app:0}
+x-p1: &p1 {image: one.example/app:1}
+x-p2: &p2 {image: two.example/app:2}
+x-n: &n {<<: *p2, enabled: true}
+registry: {<<: *reg}
+defaults: {<<: *def}
+services:
+  after: {<<: *off, enabled: true}
+  before: {enabled: true, <<: *off}
+  list: {<<: [*p1, *p2]}
+  nested: {<<: *n}
+  inline: {<<: {image: in.example/app:3}}
+  inlist: {<<: [{image: il.example/app:4}, *p2]}
+  quoted: {"<<": *p1}
+  bang: {<<: *off, enabled: ! 0}'
+for impl in go bash; do
+  mkproj "${WORK}/envm-${impl}"
+  printf '%s\n' "${ENVM_SERVICES}" > "${WORK}/envm-${impl}/services.yaml"
+  printf '# placeholder\n' > "${WORK}/envm-${impl}/clusters/alpha.dev/artifacts.yaml"
+done
+PARITY_DIR_GO="${WORK}/envm-go" PARITY_DIR_BASH="${WORK}/envm-bash" \
+  parity::run_pair --domain alpha.dev env kustomization --no-build
+envm_ok=1
+parity::compare "env kustomization (merge keys)" || envm_ok=0
+for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/artifacts/.cache-queue; do
+  parity::state_same "${WORK}/envm-bash/${state}" "${WORK}/envm-go/${state}" "merge keys: ${state}" || envm_ok=0
+done
+envm_got="$(awk '/^  - name: lok8s\.local\//{n = substr($3, 13)} /^    newName: /{m = $2} /^    newTag: /{gsub(/"/, "", $2); print n "=" m ":" $2}' \
+  "${WORK}/envm-go/clusters/alpha.dev/artifacts/kustomization.yaml" | LC_ALL=C sort | tr '\n' ' ')"
+envm_want='after=off.example/app:0 bang=off.example/app:0 inline=in.example/app:3 inlist=il.example/app:4 list=one.example/app:1 nested=two.example/app:2 quoted=lok8s.cache/main/quoted:t1 '
+if [[ "${envm_got}" != "${envm_want}" ]]; then
+  echo "FAIL: env kustomization (merge keys): the image swaps are ${envm_got}"
+  envm_ok=0
+fi
+parity::record "${envm_ok}" "lo env kustomization --no-build (merge keys as Tilt reads them)"
+
+# The order of yaml.v2 is only for the reads of lo env kustomization: lo env
+# services prints each merge list in its order, and Tilt merges that text.
+PARITY_DIR_GO="${WORK}/envm-go" PARITY_DIR_BASH="${WORK}/envm-bash" \
+  parity::run_pair --domain alpha.dev env services
+envm_ok=1
+parity::compare "env services (merge keys)" || envm_ok=0
+if ! grep -qxF '    <<: [*p1, *p2]' "${WORK}/go.out"; then
+  echo "FAIL: env services (merge keys): no merge list [*p1, *p2] in the output"
+  envm_ok=0
+fi
+parity::record "${envm_ok}" "lo env services (the order of a merge list)"
+
+# envm_refused <label> <services.yaml>: both implementations stop with the
+# same [error] line, exit 1 and write no overlay: a merge value that yaml.v2
+# refuses, a merge cycle (Tilt stops on both), more map reads than the
+# limit of the bash twin, and an anchor that a merge list defines (the
+# reverse of the bash twin would move it). The last two stops are lo's own.
+envm_refused() {
+  local label="${1}" impl ok=1
+  for impl in go bash; do
+    rm -rf "${WORK}/envr-${impl}"
+    mkproj "${WORK}/envr-${impl}"
+    printf '%s\n' "${2}" > "${WORK}/envr-${impl}/services.yaml"
+    printf '# placeholder\n' > "${WORK}/envr-${impl}/clusters/alpha.dev/artifacts.yaml"
+  done
+  PARITY_DIR_GO="${WORK}/envr-go" PARITY_DIR_BASH="${WORK}/envr-bash" \
+    parity::run_pair --domain alpha.dev env kustomization --no-build
+  parity::compare "env kustomization (merge keys: ${label})" || ok=0
+  # shellcheck disable=SC2154 # go_rc: set by parity::run_pair (hack/lib/parity.sh)
+  if (( go_rc != 1 )) || ! grep -qF '[error] cannot read the merged services config: ' "${WORK}/go.err"; then
+    echo "FAIL: env kustomization (merge keys: ${label}): rc ${go_rc}, no [error] line of the merge keys"
+    ok=0
+  fi
+  for impl in go bash; do
+    if [[ -e "${WORK}/envr-${impl}/clusters/alpha.dev/artifacts/kustomization.yaml" ]]; then
+      echo "FAIL: env kustomization (merge keys: ${label}): ${impl} wrote an overlay"
+      ok=0
+    fi
+  done
+  parity::record "${ok}" "lo env kustomization --no-build (merge keys: ${label})"
+}
+envm_refused "a scalar" $'services:\n  app: {<<: 1}'
+envm_refused "an alias of a list" $'l: &l [{x: 1}]\nservices:\n  app: {<<: *l}'
+envm_refused "a cycle" $'k: &k\n  <<: *k\nservices:\n  app: {}'
+envm_chain="a0: &a0 {x: 1}"
+for (( envm_i = 1; envm_i <= 13; envm_i++ )); do
+  envm_chain+=$'\n'"a${envm_i}: &a${envm_i} {<<: [*a$(( envm_i - 1 )), *a$(( envm_i - 1 ))]}"
+done
+envm_refused "13 doublings" "${envm_chain}"$'\nservices:\n  app: {<<: *a13}'
+envm_refused "an anchor before its alias in a merge list" $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}'
+envm_refused "two anchors of one name in a merge list" $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}'
+envm_refused "two anchors of other names in a merge list" $'services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}'
+
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the
 # same domain artifact (ENVP_ART). A passing case writes the same overlay in
@@ -407,19 +505,54 @@ services:
         patch: x
 YAML
 # A malformed services config has no patches; the run is not failed here
-# (lint and the Tilt extension refuse it). The image-swap half differs on it
-# before this feature: the bash reads `build` of a non-mapping as "" (a
-# swallowed yq error) and warns, the binary reads "null" and does not.
+# (lint and the Tilt extension refuse it). For an entry that is not a map,
+# the image-swap half differs: the bash reads `build` of a non-mapping as ""
+# (a swallowed yq error) and warns, the binary reads "null" and does not. A
+# services block that is a list or a text holds no service in either
+# implementation, so their output is the same.
 ENVP_ALLOW="^warn: service '[^']*' has build:false" envp_case "service not a mapping" 0 <<'YAML'
 services:
   web: just-a-string
 YAML
-ENVP_ALLOW="^warn: service '[^']*' has build:false" envp_case "services a list" 0 <<'YAML'
+envp_case "services a list" 0 <<'YAML'
 services:
   - web
 YAML
-ENVP_ALLOW="^Error: cannot get keys of" envp_case "services a string" 0 <<'YAML'
+envp_case "services a string" 0 <<'YAML'
 services: web
+YAML
+# Tilt reads a services block that is an alias as the map that it names,
+# and a list holds no service. The overlay of the alias block holds the
+# patch of web and the image swaps of web and api (defaults.build false).
+envp_case "a services block that is an alias" 0 <<'YAML'
+registry:
+  endpoint: r.example
+defaults:
+  build: false
+x: &s
+  web:
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+  api: {}
+services: *s
+YAML
+envp_alias_ok=1
+for want in "  - name: lok8s.local/web" "  - name: lok8s.local/api" "      labelSelector: 'lok8s.dev/name=web'"; do
+  grep -qxF -- "${want}" "${WORK}/envp-go/clusters/alpha.dev/artifacts/kustomization.yaml" \
+    || { echo "FAIL: env kustomization patches (the overlay of an alias block): no line ${want}"; envp_alias_ok=0; }
+done
+parity::record "${envp_alias_ok}" "lo env kustomization --no-build (patches: the overlay of an alias block)"
+envp_case "a services list" 0 <<'YAML'
+registry:
+  endpoint: r.example
+defaults:
+  build: false
+services:
+  - web: {}
 YAML
 envp_case "not a list" 1 <<'YAML'
 services:
