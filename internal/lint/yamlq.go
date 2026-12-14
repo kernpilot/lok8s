@@ -65,8 +65,9 @@ func firstDoc(path string) *yaml.Node {
 }
 
 // valueOr renders a scalar the way `yq -r '<expr> // "<def>"'` does: a
-// missing key, a null and a boolean false (false, False or FALSE) give def,
-// and any other scalar gives its value (yqsem.Or). A quoted "false" is a
+// missing key, a null and a boolean false give def (yqsem.IsFalse: false,
+// False, FALSE, a tagged !!bool no), and any other scalar gives its value
+// (yqsem.Or). A quoted "false" is a
 // string, so it gives its value. Thus `apiVersion: false` is a missing field
 // in both implementations. A non-scalar returns the placeholder: callers
 // only test the result for emptiness or equality, and never print it (yq

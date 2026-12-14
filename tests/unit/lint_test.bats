@@ -327,9 +327,10 @@ YAML
 }
 
 # lint::schema and lint::clusterref read each field with yq's `//`, which
-# takes a boolean false (false, False or FALSE) as no value: such a field is
-# missing, and spec.kind: false falls back to kind. A quoted "false" is a
-# value. spec.clusterRef: false is a scalar on the path of
+# takes a boolean false (false, False, FALSE, a tagged !!bool no) as no
+# value: such a field is missing, and spec.kind: false falls back to kind.
+# A quoted "false" is a value. spec.clusterRef: false is a scalar on the
+# path of
 # lint::clusterref, so lint::_merge_guard refuses it, as each scalar there.
 # Go twins: TestSchemaReadsABooleanFalseAsAMissingField and
 # TestClusterRefReadsABooleanFalseAsYqDoes (internal/lint).

@@ -84,6 +84,17 @@ kind: Lo
 metadata:
   name: alpha
 EOF
+# hosting-no.dev: spec.kubehz.hosting is !!bool no. The `//` of yq reads
+# each !!bool that is not y, yes, on or true as no value, so the hosting is
+# the default self, as for alpha.dev.
+mk hosting-no.dev <<'EOF'
+kind: Lo
+metadata:
+  name: hosting-no
+spec:
+  kubehz:
+    hosting: !!bool no
+EOF
 # reg.dev — self-hosted, registered, https api: routing without a token.
 mk reg.dev <<'EOF'
 kind: KubeOne
@@ -422,6 +433,7 @@ PARSEERR='bad file|cannot parse cluster spec'
 check - kubehz status
 check - kh s
 check - kubehz status --domain alpha.dev
+check - kubehz status --domain hosting-no.dev   # !!bool no: the default hosting self
 check - kubehz status --domain nonexist.dev
 check "${PARSEERR}" kubehz status --domain broken.dev
 

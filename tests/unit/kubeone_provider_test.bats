@@ -170,6 +170,7 @@ YAML
     "aws FALSE@@  aws: FALSE\n@@aws"
     "name false@@  provider:\n    name: false\n@@"
     "name false, hcloud an empty map@@  provider:\n    name: false\n  hcloud: {}\n@@hetzner"
+    "name a tagged no@@  provider:\n    name: !!bool no\n@@"
     "a merged name@@  p: &p {name: hetzner}\n  provider:\n    <<: *p\n@@hetzner"
     "a local name, then a merged name@@  p: &p {name: hetzner}\n  provider:\n    name: aws\n    <<: *p\n@@aws"
     "a local hcloud false, then a merged map@@  m: &m {hcloud: {}}\n  hcloud: false\n  <<: *m\n@@"

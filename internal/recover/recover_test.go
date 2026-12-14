@@ -851,6 +851,7 @@ var configShapes = []struct{ name, config, want string }{
 	{"null", "cluster_name: null\n", "none:null"},
 	{"false", "cluster_name: false\n", "none:false"},
 	{"False", "cluster_name: False\n", "none:False"},
+	{"a tagged no", "cluster_name: !!bool no\n", "none:no"},
 	{"json", `{"cluster_name": "a"}`, "shared:a"},
 	{"json with tabs", "{\n\t\"cluster_name\": \"a\"\n}\n", "shared:a"},
 	{"yaml with a leading document marker", "---\ncluster_name: a\n", "shared:a"},
