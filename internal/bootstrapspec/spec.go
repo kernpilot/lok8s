@@ -293,10 +293,17 @@ func (p *Parser) parseName(e *Entry) bool {
 // false'`, so a null or a false in any spelling reads as false). A
 // non-boolean scalar (yes/on/1, …) would silently parse as a non-barrier;
 // reject it.
+//
+// The bash reads the entry as JSON from `yq -o=json`, which prints each
+// !!bool scalar as true or false by the rule of yqsem.IsFalse. So
+// `wait: True` and `wait: !!bool yes` wait, and `wait: !!bool 1` does not.
 func (p *Parser) parseWait(e *Entry) bool {
 	waitStr := "false"
 	if wn := yqsem.MapGet(e.Value, "wait"); yqsem.Present(wn) {
 		waitStr = scalarString(wn)
+		if d := yqsem.Deref(wn); d.Kind == yaml.ScalarNode && d.Tag == "!!bool" {
+			waitStr = "true"
+		}
 	}
 	switch waitStr {
 	case "true":
