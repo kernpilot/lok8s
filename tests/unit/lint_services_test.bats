@@ -788,6 +788,27 @@ YAML
 [warn]   n: ./pa/Tiltfile is redundant ${d} lok8s() reads ./pa/lok8s.yaml directly (remove the per-service Tiltfile)" ] || { echo "stderr: ${stderr}"; return 1; }
 }
 
+# A merge key at the top level and in a block gives keys as Tilt reads
+# them: lint checks the defaults that the top-level merge key gives, the
+# dockerfile that a merge key in defaults gives, and the key that a merge
+# key in registry gives. Go twin: TestServicesReadsTheMergeKeysOfTheBlocks
+# (internal/lint).
+@test "lint::services reads the merge keys of the top level and of the blocks" {
+  bats_require_minimum_version 1.5.0
+  printf '%s\n' '<<: {defaults: {build: "yes", <<: {dockerfile: prod}}}' 'registry:' '  <<: {odd: 1}' 'services: {}' > "${BATS_TEST_TMPDIR}/services.yaml"
+
+  run --separate-stderr lint::services
+  assert_failure
+  local k rest="${stderr}"
+  for k in "unknown key 'registry.odd' " "defaults.dockerfile must be 'service' or 'production', got 'prod'" \
+    "defaults.build must be a bool, got 'yes'" "3 services.yaml/lok8s.yaml validation error(s)"; do
+    [[ "${rest}" == *"[error]   ${k}"* || "${rest}" == *"[error]   services.yaml: ${k}"* ]] \
+      || { printf 'no line %s in the order, stderr:\n%s\n' "${k}" "${stderr}"; return 1; }
+    rest="${rest#*"${k}"}"
+  done
+  [ "$(grep -c '^\[error\]' <<< "${stderr}")" -eq 4 ] || { echo "stderr: ${stderr}"; return 1; }
+}
+
 # An alias path reads as the value that it names, as Tilt reads it: lint
 # checks the lok8s.yaml there, and drift reads its Tiltfile. lint names the
 # alias path itself an error, as yq -r prints it (*p: no text), in both

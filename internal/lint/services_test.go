@@ -275,6 +275,41 @@ func TestServicesReadsTheMergeKeysAsTilt(t *testing.T) {
 	}
 }
 
+// A merge key at the top level and in a block gives keys as Tilt reads
+// them: lint checks the defaults that the top-level merge key gives, the
+// dockerfile that a merge key in defaults gives, and the key that a merge
+// key in registry gives. Bats twin: "lint::services reads the merge keys of
+// the top level and of the blocks" (tests/unit/lint_services_test.bats).
+func TestServicesReadsTheMergeKeysOfTheBlocks(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"), `<<: {defaults: {build: "yes", <<: {dockerfile: prod}}}
+registry:
+  <<: {odd: 1}
+services: {}
+`)
+	if l.services() {
+		t.Fatal("services() = ok, want the errors of the merged blocks")
+	}
+	got := errOut.String()
+	rest := got
+	for _, want := range []string{
+		"[error]   services.yaml: unknown key 'registry.odd' ",
+		"[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'prod'\n",
+		"[error]   services.yaml: defaults.build must be a bool, got 'yes'\n",
+		"[error]   3 services.yaml/lok8s.yaml validation error(s)\n",
+	} {
+		_, after, found := strings.Cut(rest, want)
+		if !found {
+			t.Fatalf("stderr:\n%s\nwant %q in the order", got, want)
+		}
+		rest = after
+	}
+	if n := strings.Count(got, "[error]"); n != 4 {
+		t.Errorf("stderr:\n%s\nwant 4 lines", got)
+	}
+}
+
 // An alias path reads as the value that it names, as Tilt reads it: lint
 // checks the lok8s.yaml there, and drift reads its Tiltfile. lint names the
 // alias path itself an error, as yq -r prints it (*p: no text), in both

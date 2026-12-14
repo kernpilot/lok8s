@@ -450,6 +450,27 @@ func TestMapKeysYAML11(t *testing.T) {
 	}
 }
 
+// MapKeysYAML11 reads each mapping once, so the keys of a doubling chain of
+// 30 mappings (2^31 paths) come fast. The read runs in its own goroutine,
+// so that a read of all the paths fails the test at the deadline and does
+// not hold it until the timeout of go test.
+func TestMapKeysYAML11ReusesReads(t *testing.T) {
+	kubernetes := LookupYAML11(parseYAML(t, doublingChain(30)), "spec", "kubernetes")
+	got := make(chan string, 1)
+	go func() {
+		keys, ok, err := MapKeysYAML11(kubernetes)
+		got <- fmt.Sprintf("%q %v %v", keys, ok, err)
+	}()
+	select {
+	case r := <-got:
+		if want := `["version"] true <nil>`; r != want {
+			t.Errorf("keys, ok, err = %s; want %s", r, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the keys took more than 2s: the shared mappings are read again")
+	}
+}
+
 // MapValueYAML11 keeps an alias as the file writes it, as a yq path read
 // gives it, and MapGetYAML11 resolves it. Both read through a merge key.
 func TestMapValueYAML11KeepsAnAlias(t *testing.T) {

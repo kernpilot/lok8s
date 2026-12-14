@@ -877,6 +877,22 @@ for side in bash go; do
   kver_pin "${side}: fmerge reads the path of the services block merge" "${WORK}/${side}.err" "s1: ./pc/Tiltfile is redundant"
   kver_pin "${side}: fmerge reads the path of the first map of a merge list" "${WORK}/${side}.err" "m: ./pa/Tiltfile is redundant"
 done
+# A merge key at the top level and in a block, in a project of its own:
+# lint checks the defaults that the top-level merge key gives, the
+# dockerfile that a merge key in defaults gives, and the key that a merge
+# key in registry gives.
+FMTOP="${WORK}/fmtop"
+parity::new_project "${FMTOP}"
+mkdir -p "${FMTOP}/clusters/ft2.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: ft2\nspec:\n  bootstrap: []\n' \
+  > "${FMTOP}/clusters/ft2.dev/cluster.lok8s.yaml"
+printf '%s\n' '<<: {defaults: {build: "yes", <<: {dockerfile: prod}}}' 'registry:' '  <<: {odd: 1}' 'services: {}' > "${FMTOP}/services.yaml"
+PARITY_DIR_GO="${FMTOP}" PARITY_DIR_BASH="${FMTOP}" check - lint --domain ft2.dev
+for side in bash go; do
+  kver_pin "${side}: fmtop checks the key of a merge key in registry" "${WORK}/${side}.err" "unknown key 'registry.odd'"
+  kver_pin "${side}: fmtop checks the dockerfile of a merge key in defaults" "${WORK}/${side}.err" "services.yaml: defaults.dockerfile must be 'service' or 'production', got 'prod'"
+  kver_pin "${side}: fmtop counts three errors" "${WORK}/${side}.err" "3 services.yaml/lok8s.yaml validation error(s)"
+done
 # An alias path of a service reads as the value that it names, as Tilt
 # reads it, in a project of its own: lint checks the lok8s.yaml there, and
 # drift reads its Tiltfile. lint names the alias path itself an error.
