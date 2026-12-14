@@ -142,15 +142,38 @@ func TestMapGetYAML11Cycle(t *testing.T) {
 }
 
 // A mapping that many merge keys share is read once, so a doubling chain
-// of 30 mappings (2^31 paths) is read fast.
+// of 30 mappings (2^31 paths) is read fast. The first path finds version,
+// so its read is fast without that too. No mapping has the key missing, so
+// its read goes through each mapping. Each read runs in its own goroutine,
+// so that a read of all the paths fails the test at the deadline and does
+// not hold it until the timeout of go test.
 func TestMapGetYAML11ReusesReads(t *testing.T) {
-	root := parseYAML(t, doublingChain(30))
-	start := time.Now()
-	if got := LookupYAML11(root, "spec", "kubernetes", "version"); got == nil || got.Value != "v1.31.4" {
-		t.Fatalf("version = %v, want v1.31.4", got)
-	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Fatalf("the read took %v: the shared mappings are read again", d)
+	kubernetes := LookupYAML11(parseYAML(t, doublingChain(30)), "spec", "kubernetes")
+	for _, tc := range []struct {
+		key, want string
+		found     bool
+	}{
+		{"version", "v1.31.4", true},
+		{"missing", "", false},
+	} {
+		type read struct {
+			v     *yaml.Node
+			found bool
+			err   error
+		}
+		got := make(chan read, 1)
+		go func() {
+			v, found, err := MapGetYAML11(kubernetes, tc.key)
+			got <- read{v, found, err}
+		}()
+		select {
+		case r := <-got:
+			if r.err != nil || r.found != tc.found || (tc.found && (r.v == nil || r.v.Value != tc.want)) {
+				t.Errorf("%s = %v, %v, %v; want %q, %v, nil", tc.key, r.v, r.found, r.err, tc.want, tc.found)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("the read of %s took more than 2s: the shared mappings are read again", tc.key)
+		}
 	}
 }
 
