@@ -161,6 +161,22 @@ func TestServicesDockerfileText(t *testing.T) {
 				"[error]   services.yaml: services.app.path must be a non-empty string, got ''\n" +
 				"[error]   2 services.yaml/lok8s.yaml validation error(s)\n",
 		},
+		{
+			"an entry that is an alias",
+			"services:\n  a: &e\n    dockerfile: prod\n    path: \"\"\n  b: *e\n",
+			"[error]   services.yaml: services.a.dockerfile must be 'service' or 'production', got 'prod'\n" +
+				"[error]   services.yaml: services.a.path must be a non-empty string, got ''\n" +
+				"[error]   services.yaml: services.b.dockerfile must be 'service' or 'production', got 'prod'\n" +
+				"[error]   services.yaml: services.b.path must be a non-empty string, got ''\n" +
+				"[error]   4 services.yaml/lok8s.yaml validation error(s)\n",
+		},
+		{
+			"defaults that are an alias",
+			"services:\n  a: &d\n    dockerfile: prod\ndefaults: *d\n",
+			"[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'prod'\n" +
+				"[error]   services.yaml: services.a.dockerfile must be 'service' or 'production', got 'prod'\n" +
+				"[error]   2 services.yaml/lok8s.yaml validation error(s)\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -173,5 +189,25 @@ func TestServicesDockerfileText(t *testing.T) {
 				t.Errorf("stderr:\n%q\nwant:\n%q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A merge key (<<) in a service entry gives the entry no dockerfile to
+// check: lint reads the keys of the entry itself, in both trees (the bash
+// follows an alias, not a merge key). The Tiltfile reads through the merge
+// key. Bats twin: "lint::services checks no dockerfile through a merge key"
+// (tests/unit/lint_services_test.bats).
+func TestServicesChecksNoDockerfileThroughAMergeKey(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"),
+		"services:\n  a:\n    watch:\n      - &x {dockerfile: prod}\n  b:\n    <<: *x\n")
+	if l.services() {
+		t.Fatal("services() = ok, want the error of the key <<")
+	}
+	got := errOut.String()
+	if !strings.Contains(got, "unknown key 'services.b.<<'") || strings.Contains(got, "services.b.dockerfile") ||
+		!strings.HasSuffix(got, "[error]   1 services.yaml/lok8s.yaml validation error(s)\n") {
+		t.Errorf("stderr:\n%s\nwant the error of the key << of services.b only", got)
 	}
 }

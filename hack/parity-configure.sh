@@ -682,13 +682,14 @@ for side in bash go; do
 done
 # The dockerfile of a service, in a project of its own: the text service
 # or production passes, and each other value is one error, as for
-# defaults.dockerfile (the Tiltfile refuses it).
+# defaults.dockerfile (the Tiltfile refuses it). The entry f is an alias of
+# the entry b: both trees check it as b.
 FDOCK="${WORK}/fdock"
 parity::new_project "${FDOCK}"
 mkdir -p "${FDOCK}/clusters/fd.dev/secrets"
 printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fd\nspec:\n  bootstrap: []\n' \
   > "${FDOCK}/clusters/fd.dev/cluster.lok8s.yaml"
-printf 'defaults:\n  dockerfile: service\nservices:\n  a:\n    dockerfile: production\n  b:\n    dockerfile: prod\n  c:\n    dockerfile: false\n  d:\n    dockerfile: {x: 1}\n  e:\n    dockerfile:\n' \
+printf 'defaults:\n  dockerfile: service\nservices:\n  a:\n    dockerfile: production\n  b: &b\n    dockerfile: prod\n  c:\n    dockerfile: false\n  d:\n    dockerfile: {x: 1}\n  e:\n    dockerfile:\n  f: *b\n' \
   > "${FDOCK}/services.yaml"
 PARITY_DIR_GO="${FDOCK}" PARITY_DIR_BASH="${FDOCK}" check - lint --domain fd.dev
 for side in bash go; do
@@ -697,7 +698,8 @@ for side in bash go; do
   kver_pin "${side}: fdock refuses the dockerfile false" "${WORK}/${side}.err" "services.yaml: services.c.dockerfile must be 'service' or 'production', got 'false'"
   kver_pin "${side}: fdock refuses a map dockerfile" "${WORK}/${side}.err" "services.yaml: services.d.dockerfile must be 'service' or 'production', got a map"
   kver_pin "${side}: fdock refuses a null dockerfile" "${WORK}/${side}.err" "services.yaml: services.e.dockerfile must be 'service' or 'production', got ''"
-  kver_pin "${side}: fdock counts four errors" "${WORK}/${side}.err" "4 services.yaml/lok8s.yaml validation error(s)"
+  kver_pin "${side}: fdock refuses the dockerfile of an alias entry" "${WORK}/${side}.err" "services.yaml: services.f.dockerfile must be 'service' or 'production', got 'prod'"
+  kver_pin "${side}: fdock counts five errors" "${WORK}/${side}.err" "5 services.yaml/lok8s.yaml validation error(s)"
 done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /

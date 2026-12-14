@@ -635,6 +635,14 @@ YAML
     $'services:\n  app:\n    path: ""\n    dockerfile: prod\n@@'"${df} 'prod'
 [error]   services.yaml: services.app.path must be a non-empty string, got ''
 [error]   2 services.yaml/lok8s.yaml validation error(s)"
+    $'services:\n  a: &e\n    dockerfile: prod\n    path: ""\n  b: *e\n@@'"[error]   services.yaml: services.a.dockerfile must be 'service' or 'production', got 'prod'
+[error]   services.yaml: services.a.path must be a non-empty string, got ''
+[error]   services.yaml: services.b.dockerfile must be 'service' or 'production', got 'prod'
+[error]   services.yaml: services.b.path must be a non-empty string, got ''
+[error]   4 services.yaml/lok8s.yaml validation error(s)"
+    $'services:\n  a: &d\n    dockerfile: prod\ndefaults: *d\n@@'"[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'prod'
+[error]   services.yaml: services.a.dockerfile must be 'service' or 'production', got 'prod'
+[error]   2 services.yaml/lok8s.yaml validation error(s)"
   )
   local row yaml want
   for row in "${rows[@]}"; do
@@ -649,4 +657,19 @@ YAML
         || { printf 'services.yaml:\n%s\nstatus %s, stderr: %s\n' "${yaml}" "${status}" "${stderr}"; return 1; }
     fi
   done
+}
+
+# A merge key (<<) in a service entry gives the entry no dockerfile to
+# check: lint reads the keys of the entry itself, in both trees (the bash
+# follows an alias, not a merge key). The Tiltfile reads through the merge
+# key. Go twin: TestServicesChecksNoDockerfileThroughAMergeKey
+# (internal/lint).
+@test "lint::services checks no dockerfile through a merge key" {
+  printf 'services:\n  a:\n    watch:\n      - &x {dockerfile: prod}\n  b:\n    <<: *x\n' \
+    > "${BATS_TEST_TMPDIR}/services.yaml"
+  run lint::services
+  assert_failure
+  assert_output --partial "unknown key 'services.b.<<'"
+  refute_output --partial "services.b.dockerfile"
+  assert_output --partial "[error]   1 services.yaml/lok8s.yaml validation error(s)"
 }
