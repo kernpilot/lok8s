@@ -92,9 +92,11 @@ env::services() {
 # printed. Else it prints a copy with each merge list in the order of
 # yaml.v2 (spec::merge_order), only for the reads. `lo env services` prints
 # the text as the merge wrote it, and Tilt merges that text itself. A text
-# that yq cannot parse skips both and prints as it is, and the reads go on
-# as before (the binary stops on it: a Go-only row of the deviations
-# catalogue in docs/reference/go-migration.md).
+# that yq cannot parse skips both and prints as it is. The first read of
+# the caller then fails, and lo stops there with the parse error of yq,
+# because lo runs with set -e. The binary stops on that text with its own
+# [error] line (a Go-only row of the deviations catalogue in
+# docs/reference/go-migration.md).
 env::merge_read() {
   local merged="${1}"
   if yq 'true' <<< "${merged}" > /dev/null 2>&1; then

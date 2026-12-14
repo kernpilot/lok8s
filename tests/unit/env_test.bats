@@ -654,17 +654,35 @@ YAML
   done
 }
 
-# A merged text that yq cannot parse (envsubst can make one) skips the
-# checks and the reverse of the merge keys: the bash goes on as before and
-# writes the overlay. The binary stops on that text (a Go-only row of the
-# deviations catalogue in docs/reference/go-migration.md).
-@test "env::kustomization goes on with a merged text that yq cannot parse" {
-  _images_setup "$(printf '%s\n' 'registry:' '  tag: a: b' 'services:' '  app: {}')"
+# A merged text that yq cannot parse skips the checks and the reverse of
+# the merge keys (env::merge_read). envsubst can make such a text after
+# the yq merge: `tag: $X` with X='a: b' gives `tag: a: b`. Then the first
+# read of env::kustomization (registry.prefix) fails, and lo stops there
+# with the parse error of yq and writes no overlay, because lo runs with
+# set -e. bats `run` turns set -e off, so the call runs in a subshell with
+# set -e. The binary stops on that text with its own [error] line (a
+# Go-only row of the deviations catalogue in docs/reference/go-migration.md).
+# Go twin: TestKustomizationStopsOnUnreadableServices.
+@test "env::kustomization stops at its first read of a merged text that yq cannot parse" {
+  _images_setup ""
+  command -v envsubst &>/dev/null || skip "envsubst not available"
+  # The real env::services and envsubst: the yq merge, then envsubst.
+  source "${_PROJECT_ROOT}/.lok8s/libs/env"
+  unset -f envsubst
+  printf '%s\n' 'registry:' '  tag: $LOK8S_TEST_TAG' 'services:' '  app: {}' > "${BATS_TEST_TMPDIR}/services.yaml"
+  export LOK8S_TEST_TAG='a: b'
 
-  run env::kustomization --no-build
-  assert_success
+  local rc
+  set +e
+  ( set -e; env::kustomization --no-build; echo "went on" ) > "${BATS_TEST_TMPDIR}/out" 2>&1
+  rc=$?
+  set -e
+  run cat "${BATS_TEST_TMPDIR}/out"
+  [ "${rc}" -ne 0 ]
+  assert_output --partial "mapping values are not allowed"
+  refute_output --partial "went on"
   refute_output --partial "cannot read the merged services config"
-  [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
 }
 
 # A merge key in the services block adds the services of its map, as Tilt
