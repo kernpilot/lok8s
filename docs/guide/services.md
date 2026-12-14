@@ -885,19 +885,30 @@ services.yaml: services.worker: 'image' and 'registry' are mutually exclusive
 If you see one of these, fix the YAML: the framework won't paper over it
 with silent fallbacks.
 
-`lo lint` checks three fields of `services.yaml` before Tilt reads them:
-`defaults.dockerfile`, and the `dockerfile` and the `path` of a service.
-When you set `defaults.dockerfile` or the `dockerfile` of a service, its
-value must be the text `service` or `production`. When you set the `path`
-of a service, its value must be text that is not empty. Each other value
-is one error that names the value: a null, a boolean, a number, a map, a
-list or an alias (`*name`). Tilt refuses `dockerfile: false`, and it reads
-`path: false` as the directory `False/`.
+`lo lint` checks the types in `services.yaml` before Tilt reads them.
+When you set one of these keys, its value must be:
+
+| Key | Value |
+|---|---|
+| `registry`, `defaults`, `services`, each `services.<name>` and its `registry` | a map |
+| `registry.parallel` | an integer in digits that is not below 0 (`0`, `4`) |
+| `defaults.build` and the `build` of a service | a boolean |
+| `defaults.dockerfile` and the `dockerfile` of a service | the text `service` or `production` |
+| The `path` and the `image` of a service | text that is not empty |
+| The `watch` of a service | a list |
+
+Each other value is one error that names the value: for example a null, a
+boolean, a number, a map, a list or an alias (`*name`). A map or a list
+can also be an alias of one. lint checks no key in a map that has the
+wrong type. Tilt refuses `dockerfile: false`, and it reads `path: false`
+as the directory `False/`.
 
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
 services.yaml: services.api.dockerfile must be 'service' or 'production', got 'prod'
 services.yaml: services.api.path must be a non-empty string, got ''
+services.yaml: services.api.build must be a bool, got 'yes'
+services.yaml: services.worker must be a mapping, got ''
 ```
 
 ## Unlabeled resources

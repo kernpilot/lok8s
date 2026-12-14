@@ -701,6 +701,46 @@ for side in bash go; do
   kver_pin "${side}: fdock refuses the dockerfile of an alias entry" "${WORK}/${side}.err" "services.yaml: services.f.dockerfile must be 'service' or 'production', got 'prod'"
   kver_pin "${side}: fdock counts five errors" "${WORK}/${side}.err" "5 services.yaml/lok8s.yaml validation error(s)"
 done
+# The types that the Tiltfile checks, in a project of its own: a
+# registry.parallel below 0, a defaults.build that is text, an entry that
+# is not a map, a watch, a build and an image of the wrong type, and the
+# registry of an entry that is a list. Service c has each of these right.
+FTYPE="${WORK}/ftype"
+parity::new_project "${FTYPE}"
+mkdir -p "${FTYPE}/clusters/fy.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fy\nspec:\n  bootstrap: []\n' \
+  > "${FTYPE}/clusters/fy.dev/cluster.lok8s.yaml"
+printf 'registry:\n  parallel: -1\ndefaults:\n  build: "yes"\nservices:\n  a: x\n  b:\n    watch: src\n    build: "true"\n    image: ""\n  c:\n    watch: [src]\n    build: false\n    image: nginx:1\n  d:\n    registry: [x]\n' \
+  > "${FTYPE}/services.yaml"
+PARITY_DIR_GO="${FTYPE}" PARITY_DIR_BASH="${FTYPE}" check - lint --domain fy.dev
+for side in bash go; do
+  kver_pin "${side}: ftype passes service c" "${WORK}/${side}.err" "services.c" absent
+  kver_pin "${side}: ftype refuses a parallel below 0" "${WORK}/${side}.err" "services.yaml: registry.parallel must be a non-negative integer in digits, got '-1'"
+  kver_pin "${side}: ftype refuses a text defaults.build" "${WORK}/${side}.err" "services.yaml: defaults.build must be a bool, got 'yes'"
+  kver_pin "${side}: ftype refuses an entry that is not a map" "${WORK}/${side}.err" "services.yaml: services.a must be a mapping, got 'x'"
+  kver_pin "${side}: ftype refuses a text watch" "${WORK}/${side}.err" "services.yaml: services.b.watch must be a list, got 'src'"
+  kver_pin "${side}: ftype refuses a text build" "${WORK}/${side}.err" "services.yaml: services.b.build must be a bool, got 'true'"
+  kver_pin "${side}: ftype refuses an empty image" "${WORK}/${side}.err" "services.yaml: services.b.image must be a non-empty string, got ''"
+  kver_pin "${side}: ftype refuses a registry list of an entry" "${WORK}/${side}.err" "services.yaml: services.d.registry must be a mapping, got a list"
+  kver_pin "${side}: ftype counts seven errors" "${WORK}/${side}.err" "7 services.yaml/lok8s.yaml validation error(s)"
+done
+# The three blocks of services.yaml, each not a map: lint names each one
+# and checks no key in them (no registry.0, no services.0).
+FBLOCK="${WORK}/fblock"
+parity::new_project "${FBLOCK}"
+mkdir -p "${FBLOCK}/clusters/fk.dev/secrets"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fk\nspec:\n  bootstrap: []\n' \
+  > "${FBLOCK}/clusters/fk.dev/cluster.lok8s.yaml"
+printf 'registry: [x]\ndefaults:\nservices: [a]\n' > "${FBLOCK}/services.yaml"
+PARITY_DIR_GO="${FBLOCK}" PARITY_DIR_BASH="${FBLOCK}" check - lint --domain fk.dev
+for side in bash go; do
+  kver_pin "${side}: fblock refuses a registry list" "${WORK}/${side}.err" "services.yaml: registry must be a mapping, got a list"
+  kver_pin "${side}: fblock refuses a null defaults" "${WORK}/${side}.err" "services.yaml: defaults must be a mapping, got ''"
+  kver_pin "${side}: fblock refuses a services list" "${WORK}/${side}.err" "services.yaml: services must be a mapping, got a list"
+  kver_pin "${side}: fblock checks no key of the registry list" "${WORK}/${side}.err" "registry.0" absent
+  kver_pin "${side}: fblock checks no entry of the services list" "${WORK}/${side}.err" "services.0" absent
+  kver_pin "${side}: fblock counts three errors" "${WORK}/${side}.err" "3 services.yaml/lok8s.yaml validation error(s)"
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case
