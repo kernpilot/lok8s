@@ -376,9 +376,18 @@ parity::record "${envs_ok}" "lo env kustomization --no-build (the services of a 
 # env_stop <key> <label> <services.yaml> <line>: lo env kustomization
 # stops in both implementations with exit 1 and the stderr line <line>
 # (check_stop, in the projects ${WORK}/env<key>-go and -bash), and neither
-# writes an overlay.
+# writes an overlay. Each case needs a key that no other project of this
+# file uses: mkproj links .bin/argsh with ln -s, which fails on a project
+# that exists, and set -e then ends the harness. A key in use is one
+# FAIL line, and the next cases run.
 env_stop() {
   local key="${1}" label="${2}" text="${3}" line="${4}" impl ok=1
+  for impl in go bash; do
+    if [[ -e "${WORK}/env${key}-${impl}" ]]; then
+      fail "env kustomization (${label}): the project env${key}-${impl} exists; give the case a key of its own"
+      return 0
+    fi
+  done
   for impl in go bash; do
     mkproj "${WORK}/env${key}-${impl}"
     printf '%s\n' "${text}" > "${WORK}/env${key}-${impl}/services.yaml"
@@ -402,7 +411,7 @@ ENVL_LINE="[error] cannot read the merged services config: the services block is
 ENVN_LINE="[error] cannot read the merged services config: the services block is null or a single value, and Tilt reads it as a map. Write each service as a key of the services map."
 env_stop l "a services list" $'services:\n  - app' "${ENVL_LINE}"
 env_stop n "a null services block" $'registry: {endpoint: r.example}\nservices:' "${ENVN_LINE}"
-env_stop s "a services block that is an alias of a text" $'metadata: {s: &s web}\nservices: *s' "${ENVN_LINE}"
+env_stop v "a services block that is an alias of a text" $'metadata: {s: &s web}\nservices: *s' "${ENVN_LINE}"
 
 # Aliases (*name) at the end of a read path: _alias_fixture of
 # tests/unit/env_test.bats (aliasFixture in internal/env/alias_test.go).
