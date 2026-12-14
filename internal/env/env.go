@@ -69,11 +69,51 @@ func (c *Context) Services(ctx context.Context, onlyServices, onlyRegistry bool)
 	return err
 }
 
-// ServicesRaw returns the merged services env as bytes — the capture form
-// other libs consume (bash: `merged=$(env::services 2>/dev/null)`; callers
-// set ErrOut to io.Discard for the same silencing).
-func (c *Context) ServicesRaw(ctx context.Context) ([]byte, error) {
-	return c.servicesYAML(ctx, false, false, c.ErrOut)
+// ServicesYAML11 reads the merged services config once and parses it, for
+// reads through its merge keys (<<) in the order of yaml.v2, as Tilt reads
+// services.yaml (yqsem.LookupYAML11). Kustomization and the image cache
+// (image.Context.Cache) read it here, so that both read a service entry
+// alike (bash: `env::services 2>/dev/null`, then env::merge_read). It drops
+// the debug lines and the yq stderr of the merge, as the bash does. For a
+// text that does not parse, and for merge keys that
+// yqsem.CheckYAML11Merges refuses, it prints the [error] line to c.ErrOut
+// and returns ErrHandled.
+func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
+	merged, err := c.servicesYAML(ctx, false, false, io.Discard)
+	if err != nil {
+		return nil, err
+	}
+	// The bash reads each value of the merged text with yq. The binary
+	// parses the text once with yaml.v3. The text can fail to parse after
+	// envsubst: `tag: $X` with X='a: b' gives `tag: a: b`, which yaml.v3
+	// refuses, and so does yaml.v2, the decoder of Tilt. Stop then, as Tilt
+	// stops: an empty document would drop every image swap and patch
+	// without a word (a Go-only row of the deviations catalogue in
+	// docs/reference/go-migration.md).
+	var doc yaml.Node
+	if err := yaml.Unmarshal(merged, &doc); err != nil {
+		ui.ErrorTo(c.ErrOut, "cannot read the merged services config (%v). Run 'lo env services' to see the merged text.", err)
+		return nil, ErrHandled
+	}
+	// Tilt reads a scalar with the non-specific tag ! as text (yaml.v2), so
+	// `build: ! true` is no boolean and `enabled: ! 0` is the text 0. yq
+	// keeps the tag in the merged text, and yaml.v3 hides it, so set it
+	// from that text, as the bash reads it from yq.
+	yqsem.MarkNonSpecificTags(merged, &doc)
+
+	// The merge keys (<<), as Tilt reads them with yaml.v2. Before any
+	// read, stop on a file that yaml.v2 refuses (a merge cycle, a merge
+	// value that is not a map, an alias of a map or a list of maps), whose
+	// merge keys cost the bash twin more than lodriver.MaxMergeReads map
+	// reads, or in which a merge list defines an anchor
+	// (yqsem.CheckYAML11Merges; bash: spec::merge_guard and
+	// spec::merge_anchor). The callers read through the merge keys in the
+	// order of yaml.v2 (yqsem.LookupYAML11; bash: spec::merge_order).
+	if err := yqsem.CheckYAML11Merges(&doc, lodriver.MaxMergeReads); err != nil {
+		ui.ErrorTo(c.ErrOut, "%s", mergeProblem(err))
+		return nil, ErrHandled
+	}
+	return &doc, nil
 }
 
 // servicesYAML is the capture form of Services. errOut receives yq's stderr
@@ -158,40 +198,11 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 		}
 	}
 
-	// Read merged services env once (bash: `env::services 2>/dev/null`).
-	merged, err := c.servicesYAML(ctx, false, false, io.Discard)
+	// Read the merged services config once, through its merge keys as
+	// Tilt reads them (ServicesYAML11).
+	doc, err := c.ServicesYAML11(ctx)
 	if err != nil {
 		return err
-	}
-	// The bash reads each value of the merged text with yq. The binary
-	// parses the text once with yaml.v3. The text can fail to parse after
-	// envsubst: `tag: $X` with X='a: b' gives `tag: a: b`, which yaml.v3
-	// refuses, and so does yaml.v2, the decoder of Tilt. Stop then, as Tilt
-	// stops: an empty document would drop every image swap and patch
-	// without a word (a Go-only row of the deviations catalogue in
-	// docs/reference/go-migration.md).
-	var doc yaml.Node
-	if err := yaml.Unmarshal(merged, &doc); err != nil {
-		ui.ErrorTo(c.ErrOut, "cannot read the merged services config (%v). Run 'lo env services' to see the merged text.", err)
-		return ErrHandled
-	}
-	// Tilt reads a scalar with the non-specific tag ! as text (yaml.v2), so
-	// `build: ! true` is no boolean and `enabled: ! 0` is the text 0. yq
-	// keeps the tag in the merged text, and yaml.v3 hides it, so set it
-	// from that text, as the bash reads it from yq.
-	yqsem.MarkNonSpecificTags(merged, &doc)
-
-	// The merge keys (<<), as Tilt reads them with yaml.v2. Before any
-	// read, stop on a file that yaml.v2 refuses (a merge cycle, a merge
-	// value that is not a map, an alias of a map or a list of maps), whose
-	// merge keys cost the bash twin more than lodriver.MaxMergeReads map
-	// reads, or in which a merge list defines an anchor
-	// (yqsem.CheckYAML11Merges; bash: spec::merge_guard and
-	// spec::merge_anchor). The reads below follow the merge keys in the
-	// order of yaml.v2 (yqsem.LookupYAML11; bash: spec::merge_order).
-	if err := yqsem.CheckYAML11Merges(&doc, lodriver.MaxMergeReads); err != nil {
-		ui.ErrorTo(c.ErrOut, "%s", mergeProblem(err))
-		return ErrHandled
 	}
 
 	// Global registry config. Three distinct concepts:
@@ -203,11 +214,11 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	//              when pre-pulling a non-built service into the cache.
 	// branch/tag are the path components of both the remote and the cache ref.
 	reg := imageRegistry{
-		prefix:   yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "prefix"), "lok8s.local"),
+		prefix:   yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "prefix"), "lok8s.local"),
 		cache:    "lok8s.cache",
-		endpoint: subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "endpoint"), "${DOCKER_REGISTRY}")),
-		branch:   subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "branch"), "${DOCKER_PROJECT}")),
-		tag:      subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(&doc, "registry", "tag"), "${DOCKER_TAG}")),
+		endpoint: subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "endpoint"), "${DOCKER_REGISTRY}")),
+		branch:   subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "branch"), "${DOCKER_PROJECT}")),
+		tag:      subst(yqsem.OrLiteralFalse(yqsem.LookupYAML11(doc, "registry", "tag"), "${DOCKER_TAG}")),
 	}
 
 	// Default for the per-service `build:` field, as the Tiltfile reads it:
@@ -216,7 +227,7 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	// Tilt stops on a value that is not such a boolean (lo lint names it),
 	// so here that value counts as missing.
 	reg.defaultBuild = true
-	if v, ok := yqsem.YAML11BoolValue(yqsem.LookupYAML11(&doc, "defaults", "build")); ok {
+	if v, ok := yqsem.YAML11BoolValue(yqsem.LookupYAML11(doc, "defaults", "build")); ok {
 		reg.defaultBuild = v
 	}
 
@@ -232,7 +243,7 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	// services.<name>.patches, checked against the domain artifact before the
 	// cache queue and the overlay are written: a patch that matches none of
 	// its service's objects fails the run and leaves both as they were.
-	patches, err := c.generatePatches(&doc, domainArtifact)
+	patches, err := c.generatePatches(doc, domainArtifact)
 	if err != nil {
 		return err
 	}
@@ -243,7 +254,7 @@ func (c *Context) Kustomization(ctx context.Context, noBuild, pull bool) error {
 	}
 	reg.cacheQueue = cacheQueue
 
-	images, err := c.generateImages(&doc, reg)
+	images, err := c.generateImages(doc, reg)
 	if err != nil {
 		return err
 	}
@@ -353,7 +364,7 @@ func serviceDisabled(svcNode *yaml.Node) bool {
 
 // mergeProblem is the [error] text of a merged services config that
 // yqsem.CheckYAML11Merges refuses. Bash twin: the texts that
-// env::kustomization passes to spec::merge_guard and spec::merge_anchor.
+// env::merge_read passes to spec::merge_guard and spec::merge_anchor.
 func mergeProblem(err error) string {
 	const what = "cannot read the merged services config: "
 	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {

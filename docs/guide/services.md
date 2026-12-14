@@ -940,20 +940,22 @@ services.yaml: services.api.build must be a bool, got 'maybe'
 services.yaml: services.worker must be a mapping, got ''
 ```
 
-`lo env` and `lo lint` read merge keys (`<<: *base`) as Tilt does. A key
+`lo env`, `lo image cache` and `lo lint` read merge keys (`<<: *base`) as
+Tilt does. A key
 after `<<` wins over a merged key, and a merged key wins over a key
 before `<<`. In a list (`<<: [*a, *b]`), the first map wins. A merge key
 in the `services` block adds the services of its map. `lo lint` checks a
 key that only a merge key gives under each entry that merges it, and it
 names no key `<<`.
 
-Both stop on a merge key that Tilt also refuses: a merge cycle, or a
+All three stop on a merge key that Tilt also refuses: a merge cycle, or a
 value that is not a map, an alias of a map or a list of maps. They also
 stop when the merge keys of one map need more than 10000 map reads, and
 when a merge list defines an anchor (`<<: [&a {image: x}, *b]`). Tilt
 reads such files, so the last two stops are lo's own. Define such an
-anchor outside the merge list. `lo env` stops with an error. `lo lint`
-counts one error and checks nothing else in `services.yaml`:
+anchor outside the merge list. `lo env` and `lo image cache` stop with an
+error, also with `--all`. `lo lint` counts one error and checks nothing
+else in `services.yaml`:
 
 ```
 the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.

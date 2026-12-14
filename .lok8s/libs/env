@@ -83,6 +83,33 @@ env::services() {
   } | envsubst
 }
 
+# env::merge_read <text>: the merged services text <text>, for reads
+# through its merge keys (<<) as Tilt reads them with yaml.v2.
+# env::kustomization and image::cache read it here, so that both read a
+# service entry alike. Before any read, it stops on a file that yaml.v2
+# refuses or that costs yq too much (spec::merge_guard), and on an anchor
+# that a merge list defines (spec::merge_anchor), with the [error] line
+# printed. Else it prints a copy with each merge list in the order of
+# yaml.v2 (spec::merge_order), only for the reads. `lo env services` prints
+# the text as the merge wrote it, and Tilt merges that text itself. A text
+# that yq cannot parse skips both and prints as it is, and the reads go on
+# as before (the binary stops on it: a Go-only row of the deviations
+# catalogue in docs/reference/go-migration.md).
+env::merge_read() {
+  local merged="${1}"
+  if yq 'true' <<< "${merged}" > /dev/null 2>&1; then
+    spec::merge_quiet spec::merge_guard "${merged}" \
+      "cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key." \
+      "cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle." \
+      "cannot read the merged services config: the merge keys (<<) of a map need more than ${_SPEC_KVER_MAX_READS} map reads. Merge fewer maps." || return 1
+    spec::merge_quiet spec::merge_anchor "${merged}" \
+      "cannot read the merged services config: a merge list (<<: [...]) defines the anchor &" \
+      ", and lo does not read an anchor in a merge list. Define the anchor outside the merge list." || return 1
+    merged=$(spec::merge_quiet spec::merge_order "${merged}") || return 1
+  fi
+  printf '%s\n' "${merged}"
+}
+
 env::kustomization() {
   debug "Generate kustomization.yaml"
 
@@ -96,29 +123,11 @@ env::kustomization() {
 
   (( no_build )) || build::artifacts
 
-  # Read merged services env once.
+  # Read merged services env once, through its merge keys as Tilt reads
+  # them (env::merge_read).
   local merged
   merged=$(env::services 2>/dev/null)
-
-  # The merge keys (<<), as Tilt reads them with yaml.v2. Before any read,
-  # stop on a file that yaml.v2 refuses or that costs yq too much
-  # (spec::merge_guard), and on an anchor that a merge list defines
-  # (spec::merge_anchor). Then put each merge list in the order of yaml.v2
-  # (spec::merge_order): only this copy, for the reads below. `lo env
-  # services` prints the text as the merge wrote it, and Tilt merges that
-  # text itself. A text that yq cannot parse skips both, and the reads go on
-  # as before (the binary stops on it: a Go-only row of the deviations
-  # catalogue in docs/reference/go-migration.md).
-  if yq 'true' <<< "${merged}" > /dev/null 2>&1; then
-    spec::merge_quiet spec::merge_guard "${merged}" \
-      "cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key." \
-      "cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle." \
-      "cannot read the merged services config: the merge keys (<<) of a map need more than ${_SPEC_KVER_MAX_READS} map reads. Merge fewer maps." || return 1
-    spec::merge_quiet spec::merge_anchor "${merged}" \
-      "cannot read the merged services config: a merge list (<<: [...]) defines the anchor &" \
-      ", and lo does not read an anchor in a merge list. Define the anchor outside the merge list." || return 1
-    merged=$(spec::merge_quiet spec::merge_order "${merged}") || return 1
-  fi
+  merged=$(env::merge_read "${merged}") || return 1
 
   # Global registry config. Three distinct concepts:
   #   prefix   = canonical local image name (lok8s.local — what manifests

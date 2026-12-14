@@ -612,7 +612,7 @@ YAML
     $'k: &k\n  <<: *k\nservices:\n  app: {}'
     "$(_doubling_chain 13)"
   )
-  local -a lines=(
+  local -a want=(
     "[error] cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key."
     "[error] cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key."
     "[error] cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle."
@@ -624,7 +624,7 @@ YAML
     rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
     run env::kustomization --no-build
     assert_failure
-    assert_output --partial "${lines[i]}"
+    assert_output --partial "${want[i]}"
     refute_output --partial "yaml-fix-merge-anchor-to-spec"
     [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
   done
