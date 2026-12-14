@@ -99,6 +99,15 @@ _lint_allowed_hint() {
   echo "${out}"
 }
 
+# lint::_has <file> <yq path> <key>: true when the map at the path has the
+# key. A map that is an alias reads as the map that it names, as the Go
+# reader reads it (yq has on an alias is false). A merge key (<<) adds no
+# key here, as in Go (explode would add the keys of the merge key).
+lint::_has() {
+  local file="${1}" path="${2}" key="${3}"
+  [[ "$(yq -r "${path} | (select(kind == \"alias\") | explode(.)) // . | has(\"${key}\")" "${file}" 2>/dev/null)" == true ]]
+}
+
 # lint::_text_field <file> <yq path> <ERE>: the check of a field of
 # services.yaml that the Tiltfile reads as text. Returns 0 when the field
 # is a string that the ERE matches: the tag !!str, or the non-specific tag
@@ -181,7 +190,7 @@ lint::services() {
     # defaults.dockerfile, when the key is there, must be the text service
     # or production. The Tiltfile refuses each other value, a null and a
     # boolean false too.
-    if [[ "$(yq -r '.defaults | has("dockerfile")' "${svc_file}" 2>/dev/null)" == true ]]; then
+    if lint::_has "${svc_file}" .defaults dockerfile; then
       local df_shown
       if ! df_shown=$(lint::_text_field "${svc_file}" '.defaults.dockerfile' '^(service|production)$'); then
         error "  services.yaml: defaults.dockerfile must be 'service' or 'production', got ${df_shown}"
@@ -228,11 +237,22 @@ lint::services() {
       done
     fi
 
+    # The dockerfile of a service, when the key is there, must be the text
+    # service or production, as defaults.dockerfile. The Tiltfile refuses
+    # each other value, a null and a boolean false too.
+    if lint::_has "${svc_file}" ".services.\"${name}\"" dockerfile; then
+      local sdf_shown
+      if ! sdf_shown=$(lint::_text_field "${svc_file}" ".services.\"${name}\".dockerfile" '^(service|production)$'); then
+        error "  services.yaml: services.${name}.dockerfile must be 'service' or 'production', got ${sdf_shown}"
+        errs=$(( errs + 1 ))
+      fi
+    fi
+
     # The path of a service, when the key is there, must be text that is
     # not empty. The Tiltfile reads each other value as text (false as
     # False, a null as None, "" as the root), but the read below takes a
     # null, a boolean false and "" as ./<name>.
-    if [[ "$(yq -r ".services.\"${name}\" | has(\"path\")" "${svc_file}" 2>/dev/null)" == true ]]; then
+    if lint::_has "${svc_file}" ".services.\"${name}\"" path; then
       local path_shown
       if ! path_shown=$(lint::_text_field "${svc_file}" ".services.\"${name}\".path" '.'); then
         error "  services.yaml: services.${name}.path must be a non-empty string, got ${path_shown}"

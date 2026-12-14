@@ -130,7 +130,7 @@ func (l *Linter) services() bool {
 				errs++
 			}
 		}
-		errs += l.defaultsDockerfile(yqsem.Lookup(root, "defaults"))
+		errs += l.dockerfileText(yqsem.Lookup(root, "defaults"), "defaults.dockerfile")
 	}
 
 	// -- per-service entries --
@@ -173,6 +173,7 @@ func (l *Linter) services() bool {
 			}
 		}
 
+		errs += l.dockerfileText(entry, "services."+name+".dockerfile")
 		errs += l.servicePathText(entry, name)
 
 		// Resolve path: and validate the per-service lok8s.yaml.
@@ -191,20 +192,21 @@ func (l *Linter) services() bool {
 	return false
 }
 
-// defaultsDockerfile checks defaults.dockerfile, when the key is there: it
-// must be the text service or production. The Tiltfile refuses each other
-// value, a null and a boolean false too. It returns the number of errors it
-// printed (0 or 1).
-func (l *Linter) defaultsDockerfile(defaults *yaml.Node) int {
-	if !yqsem.HasKey(defaults, "dockerfile") {
+// dockerfileText checks the dockerfile of m (the defaults or the entry of
+// a service), when the key is there: it must be the text service or
+// production. The Tiltfile refuses each other value, a null and a boolean
+// false too. field is the name of the field in the error. It returns the
+// number of errors it printed (0 or 1).
+func (l *Linter) dockerfileText(m *yaml.Node, field string) int {
+	if !yqsem.HasKey(m, "dockerfile") {
 		return 0
 	}
 	isKind := func(v string) bool { return v == "service" || v == "production" }
-	ok, shown := textField(defaults, "dockerfile", isKind)
+	ok, shown := textField(m, "dockerfile", isKind)
 	if ok {
 		return 0
 	}
-	ui.ErrorTo(l.ErrOut, "  services.yaml: defaults.dockerfile must be 'service' or 'production', got %s", shown)
+	ui.ErrorTo(l.ErrOut, "  services.yaml: %s must be 'service' or 'production', got %s", field, shown)
 	return 1
 }
 
