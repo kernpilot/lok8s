@@ -892,6 +892,27 @@ YAML
 [error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; return 1; }
 }
 
+# lo runs with set -e, and main::lint calls lint::drift outside a test. A
+# lok8s.yaml that yq cannot parse counts as no components, as in the Go
+# twin: lint::drift checks the label of the service name, goes on, and the
+# RETURN trap removes the copy of services.yaml. Before, the failed read
+# ended the shell and left the copy in TMPDIR.
+@test "lint::drift reads a lok8s.yaml that yq cannot parse as no components, and leaves no copy" {
+  local rc
+  mkdir -p "${BATS_TEST_TMPDIR}/tmp" "${BATS_TEST_TMPDIR}/app/deploy"
+  printf 'x-a: &a {path: ./app}\nservices:\n  app:\n    <<: [*a]\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'components: [\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+  printf 'kind: ConfigMap\n' > "${BATS_TEST_TMPDIR}/app/deploy/cm.yaml"
+  set +e
+  ( set -e; TMPDIR="${BATS_TEST_TMPDIR}/tmp" lint::drift; trap -p RETURN ) > "${BATS_TEST_TMPDIR}/out" 2>&1
+  rc=$?
+  set -e
+  [ "${rc}" -eq 0 ] || { echo "rc ${rc}"; cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+  grep -qF "app: no 'lok8s.dev/name: app' label found in ./app/deploy" "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+  ! grep -qF "trap -- " "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+  [ -z "$(ls -A "${BATS_TEST_TMPDIR}/tmp")" ] || { ls -A "${BATS_TEST_TMPDIR}/tmp"; return 1; }
+}
+
 # An entry that is not a map is one error, and lint checks no lok8s.yaml at
 # the path of the entry (./<name>). Go twin:
 # TestServicesChecksNoLok8sYAMLOfAnEntryThatIsNotAMap (internal/lint).

@@ -632,7 +632,11 @@ lint::drift() {
       local lokfile="${sdir}/lok8s.yaml" ncomp
       local -a route_names=("${name}")
       if [[ -f "${lokfile}" ]]; then
-        ncomp=$(yq -r '.components // [] | length' "${lokfile}" 2>/dev/null)
+        # A lok8s.yaml that yq cannot parse counts as no components, as the
+        # Go twin reads it: the label of the service name. lo runs with
+        # set -e, so a failed read here would end lo before the RETURN trap
+        # of lint::_merge_copy removes the copy of services.yaml.
+        ncomp=$(yq -r '.components // [] | length' "${lokfile}" 2>/dev/null) || ncomp=""
         if [[ "${ncomp}" =~ ^[0-9]+$ ]] && (( ncomp > 0 )); then
           mapfile -t route_names < <(yq -r '.components[].name' "${lokfile}" 2>/dev/null)
         fi
