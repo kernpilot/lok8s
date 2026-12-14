@@ -712,7 +712,7 @@ YAML
     $'registry: [a]\n@@'$'[error]   services.yaml: registry must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'defaults:\n@@'$'[error]   services.yaml: defaults must be a mapping, got \'\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services: app\n@@'$'[error]   services.yaml: services must be a mapping, got \'app\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
-    $'services:\n  - app\n@@'$'[error]   services.yaml: services must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
+    $'services:\n  - build: yes\n@@'$'[error]   services.yaml: services must be a mapping, got a list\n[error]   1 services.yaml/lok8s.yaml validation error(s)'
     $'services: {}\n@@'
     $'defaults: &d {}\nservices: *d\n@@'
     $'services:\n  app: x\n@@'$'[error]   services.yaml: services.app must be a mapping, got \'x\'\n[error]   1 services.yaml/lok8s.yaml validation error(s)'

@@ -255,7 +255,7 @@ func TestServicesKinds(t *testing.T) {
 		{"registry list", "registry: [a]\n", []string{"registry must be a mapping, got a list"}},
 		{"defaults null", "defaults:\n", []string{"defaults must be a mapping, got ''"}},
 		{"services text", "services: app\n", []string{"services must be a mapping, got 'app'"}},
-		{"services list", "services:\n  - app\n", []string{"services must be a mapping, got a list"}},
+		{"services list", "services:\n  - build: yes\n", []string{"services must be a mapping, got a list"}},
 		{"services empty map", "services: {}\n", nil},
 		{"services alias of a map", "defaults: &d {}\nservices: *d\n", nil},
 		{"entry text", "services:\n  app: x\n", []string{"services.app must be a mapping, got 'x'"}},

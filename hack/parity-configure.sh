@@ -725,13 +725,14 @@ for side in bash go; do
   kver_pin "${side}: ftype counts seven errors" "${WORK}/${side}.err" "7 services.yaml/lok8s.yaml validation error(s)"
 done
 # The three blocks of services.yaml, each not a map: lint names each one
-# and checks no key in them (no registry.0, no services.0).
+# and checks no key in them (no registry.0, and no services.0.build for
+# the text build of the list item).
 FBLOCK="${WORK}/fblock"
 parity::new_project "${FBLOCK}"
 mkdir -p "${FBLOCK}/clusters/fk.dev/secrets"
 printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fk\nspec:\n  bootstrap: []\n' \
   > "${FBLOCK}/clusters/fk.dev/cluster.lok8s.yaml"
-printf 'registry: [x]\ndefaults:\nservices: [a]\n' > "${FBLOCK}/services.yaml"
+printf 'registry: [x]\ndefaults:\nservices:\n  - build: yes\n' > "${FBLOCK}/services.yaml"
 PARITY_DIR_GO="${FBLOCK}" PARITY_DIR_BASH="${FBLOCK}" check - lint --domain fk.dev
 for side in bash go; do
   kver_pin "${side}: fblock refuses a registry list" "${WORK}/${side}.err" "services.yaml: registry must be a mapping, got a list"
