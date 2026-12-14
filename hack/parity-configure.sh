@@ -767,6 +767,9 @@ mkdir -p "${FBLOCK}/clusters/fk.dev/secrets"
 printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fk\nspec:\n  bootstrap: []\n' \
   > "${FBLOCK}/clusters/fk.dev/cluster.lok8s.yaml"
 printf 'registry: [x]\ndefaults:\nservices:\n  - build: yes\n' > "${FBLOCK}/services.yaml"
+# The list holds no service, so no drift warning names the directory 0.
+mkdir -p "${FBLOCK}/0"
+printf '# redundant\n' > "${FBLOCK}/0/Tiltfile"
 PARITY_DIR_GO="${FBLOCK}" PARITY_DIR_BASH="${FBLOCK}" check - lint --domain fk.dev
 for side in bash go; do
   kver_pin "${side}: fblock refuses a registry list" "${WORK}/${side}.err" "services.yaml: registry must be a mapping, got a list"
@@ -775,6 +778,7 @@ for side in bash go; do
   kver_pin "${side}: fblock checks no key of the registry list" "${WORK}/${side}.err" "registry.0" absent
   kver_pin "${side}: fblock checks no entry of the services list" "${WORK}/${side}.err" "services.0" absent
   kver_pin "${side}: fblock counts three errors" "${WORK}/${side}.err" "3 services.yaml/lok8s.yaml validation error(s)"
+  kver_pin "${side}: fblock names no service of the list in a drift warning" "${WORK}/${side}.err" "./0/Tiltfile" absent
 done
 # The tag ! and the YAML 1.1 booleans as Tilt reads them, and a services
 # block that is an alias, in a project of its own. yaml.v2 reads a scalar
@@ -803,6 +807,38 @@ for side in bash go; do
   kver_pin "${side}: fbang passes a path with the tag !" "${WORK}/${side}.err" "services.d.path" absent
   kver_pin "${side}: fbang passes an image with the tag !" "${WORK}/${side}.err" "services.e" absent
   kver_pin "${side}: fbang counts ten errors" "${WORK}/${side}.err" "10 services.yaml/lok8s.yaml validation error(s)"
+done
+# The drift warnings read the path of a service as Tilt does: yaml.v2
+# reads `path: ! false` as the text false, so the redundant Tiltfile is
+# false/Tiltfile, not the one of the default path ./app.
+FDRIFT="${WORK}/fdrift"
+parity::new_project "${FDRIFT}"
+mkdir -p "${FDRIFT}/clusters/fd.dev/secrets" "${FDRIFT}/false" "${FDRIFT}/app"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fd\nspec:\n  bootstrap: []\n' \
+  > "${FDRIFT}/clusters/fd.dev/cluster.lok8s.yaml"
+printf 'services:\n  app:\n    path: ! false\n' > "${FDRIFT}/services.yaml"
+printf '# redundant\n' > "${FDRIFT}/false/Tiltfile"
+printf '# redundant\n' > "${FDRIFT}/app/Tiltfile"
+PARITY_DIR_GO="${FDRIFT}" PARITY_DIR_BASH="${FDRIFT}" check - lint --domain fd.dev
+for side in bash go; do
+  kver_pin "${side}: fdrift reads the path with the tag !" "${WORK}/${side}.err" "app: false/Tiltfile is redundant"
+  kver_pin "${side}: fdrift does not read the default path" "${WORK}/${side}.err" "./app/Tiltfile" absent
+done
+# The drift warnings read a services block that is an alias as the map
+# that it names, as Tilt does: one service for the root Tiltfile, and the
+# redundant Tiltfile of its entry web.
+FDRIFTA="${WORK}/fdrifta"
+parity::new_project "${FDRIFTA}"
+mkdir -p "${FDRIFTA}/clusters/fa.dev/secrets" "${FDRIFTA}/web"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fa\nspec:\n  bootstrap: []\n' \
+  > "${FDRIFTA}/clusters/fa.dev/cluster.lok8s.yaml"
+printf 'x: &s\n  web: {}\nservices: *s\n' > "${FDRIFTA}/services.yaml"
+printf "docker_build('x', '.')\n" > "${FDRIFTA}/Tiltfile"
+printf '# redundant\n' > "${FDRIFTA}/web/Tiltfile"
+PARITY_DIR_GO="${FDRIFTA}" PARITY_DIR_BASH="${FDRIFTA}" check - lint --domain fa.dev
+for side in bash go; do
+  kver_pin "${side}: fdrifta counts the service of the alias block" "${WORK}/${side}.err" "services.yaml declares 1 service(s)"
+  kver_pin "${side}: fdrifta reads the entry of the alias block" "${WORK}/${side}.err" "web: ./web/Tiltfile is redundant"
 done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /

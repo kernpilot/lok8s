@@ -90,14 +90,7 @@ func (l *Linter) services() bool {
 
 	fmt.Fprintln(l.Out, "Validating: services.yaml")
 	errs := 0
-	root := firstDoc(svcFile)
-	// Tilt reads services.yaml with yaml.v2, which reads a scalar with the
-	// non-specific tag ! as text (`build: ! true` is the text true).
-	// yaml.v3 hides that tag, so set it from the source, as yq keeps it
-	// (bash: lint::_kind_tag).
-	if src, err := os.ReadFile(svcFile); err == nil {
-		yqsem.MarkNonSpecificTags(src, root)
-	}
+	root := servicesDoc(svcFile)
 
 	// -- top-level keys --
 	topKeys, _ := yqsem.MapKeys(root)
@@ -430,6 +423,21 @@ func (l *Linter) lok8sYAML(name, file string) int {
 
 var driftTiltRe = regexp.MustCompile(`(docker_build|k8s_yaml)\(`)
 
+// servicesDoc is the first document of services.yaml (firstDoc), with the
+// mark of the non-specific tag !. Tilt reads services.yaml with yaml.v2,
+// which reads a scalar with that tag as text (`build: ! true` is the text
+// true, and `path: ! false` is the path false). yaml.v3 hides the tag, so
+// set it from the source, as yq keeps it (bash: lint::_kind_tag, and the
+// `//` of the path in lint::drift). services and drift read the file
+// through it, so both read a value with the tag ! the same way.
+func servicesDoc(svcFile string) *yaml.Node {
+	root := firstDoc(svcFile)
+	if src, err := os.ReadFile(svcFile); err == nil {
+		yqsem.MarkNonSpecificTags(src, root)
+	}
+	return root
+}
+
 // drift emits the drift warnings — never hard-fails (bash: lint::drift):
 //
 //	(a) project-root Tiltfile hand-rolls docker_build/k8s_yaml while
@@ -444,7 +452,7 @@ func (l *Linter) drift() {
 	if svcFile == "" {
 		return
 	}
-	root := firstDoc(svcFile)
+	root := servicesDoc(svcFile)
 
 	// Does services.yaml actually declare any services?
 	svcNames, _ := yqsem.MapKeys(yqsem.Lookup(root, "services"))

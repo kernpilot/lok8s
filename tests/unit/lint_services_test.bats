@@ -321,8 +321,7 @@ TILT
   yq() {
     local query="$2"
     case "${query}" in
-      '.services // {} | length') echo "1" ;;
-      '.services // {} | keys | .[]') echo "api" ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
       '.services."api".path // "./api"') echo "./api" ;;
       *) echo "" ;;
     esac
@@ -349,8 +348,7 @@ TILT
   yq() {
     local query="$2"
     case "${query}" in
-      '.services // {} | length') echo "1" ;;
-      '.services // {} | keys | .[]') echo "api" ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
       '.services."api".path // "./api"') echo "./api" ;;
       *) echo "" ;;
     esac
@@ -376,8 +374,7 @@ TILT
   yq() {
     local query="$2"
     case "${query}" in
-      '.services // {} | length') echo "1" ;;
-      '.services // {} | keys | .[]') echo "api" ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
       '.services."api".path // "./api"') echo "./api" ;;
       *) echo "" ;;
     esac
@@ -387,6 +384,59 @@ TILT
   run lint::drift
   assert_success
   assert_output --partial "./api/Tiltfile is redundant"
+}
+
+# yq keeps the tag ! of `path: ! false`, so its `//` reads the path false,
+# as Tilt does (yaml.v2 reads the scalar as text). This test runs the real
+# yq. Go twin: TestDriftReadsATaggedPathAsTilt
+# (internal/lint/services_test.go).
+@test "drift (b): reads a path with the tag ! as Tilt does" {
+  cat > "${BATS_TEST_TMPDIR}/services.yaml" <<'YAML'
+services:
+  app:
+    path: ! false
+YAML
+  mkdir -p "${BATS_TEST_TMPDIR}/false" "${BATS_TEST_TMPDIR}/app"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/false/Tiltfile"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/app/Tiltfile"
+
+  run lint::drift
+  assert_success
+  assert_output --partial "app: false/Tiltfile is redundant"
+  refute_output --partial "./app/Tiltfile"
+}
+
+# A services block that is an alias reads as the map that it names, as
+# Tilt reads it: yq keys fails on an alias. A services block that is a
+# list holds no service (keys of a list gives its indexes). These tests
+# run the real yq. Go twin: TestDriftReadsTheServicesBlockAsTilt
+# (internal/lint/services_test.go).
+@test "drift reads a services block that is an alias" {
+  cat > "${BATS_TEST_TMPDIR}/services.yaml" <<'YAML'
+x: &s
+  web: {}
+services: *s
+YAML
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+  mkdir -p "${BATS_TEST_TMPDIR}/web"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/web/Tiltfile"
+
+  run lint::drift
+  assert_success
+  assert_output --partial "services.yaml declares 1 service(s)"
+  assert_output --partial "web: ./web/Tiltfile is redundant"
+}
+
+@test "drift reads no service of a services list" {
+  printf 'services:\n  - build: yes\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+  mkdir -p "${BATS_TEST_TMPDIR}/0"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/0/Tiltfile"
+
+  run lint::drift
+  assert_success
+  refute_output --partial "declares"
+  refute_output --partial "./0/Tiltfile"
 }
 
 @test "drift (c): deploy manifests missing lok8s.dev/name label warn" {
@@ -408,8 +458,7 @@ YAML
   yq() {
     local query="$2"
     case "${query}" in
-      '.services // {} | length') echo "1" ;;
-      '.services // {} | keys | .[]') echo "api" ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
       '.services."api".path // "./api"') echo "./api" ;;
       *) echo "" ;;
     esac
@@ -442,8 +491,7 @@ YAML
   yq() {
     local query="$2"
     case "${query}" in
-      '.services // {} | length') echo "1" ;;
-      '.services // {} | keys | .[]') echo "api" ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "api" ;;
       '.services."api".path // "./api"') echo "./api" ;;
       *) echo "" ;;
     esac
@@ -475,8 +523,7 @@ YAML
   yq() {
     local query="$2"
     case "${query}" in
-      '.services // {} | length') echo "1" ;;
-      '.services // {} | keys | .[]') echo "kubehz-core" ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "kubehz-core" ;;
       '.services."kubehz-core".path // "./kubehz-core"') echo "./core" ;;
       '.components // [] | length') echo "2" ;;
       '.components[].name') printf 'kubehz-api\nkubehz-operator\n' ;;
@@ -509,8 +556,7 @@ YAML
   yq() {
     local query="$2"
     case "${query}" in
-      '.services // {} | length') echo "1" ;;
-      '.services // {} | keys | .[]') echo "kubehz-core" ;;
+      '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]') echo "kubehz-core" ;;
       '.services."kubehz-core".path // "./kubehz-core"') echo "./core" ;;
       '.components // [] | length') echo "2" ;;
       '.components[].name') printf 'kubehz-api\nkubehz-operator\n' ;;

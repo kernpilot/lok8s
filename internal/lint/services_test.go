@@ -414,6 +414,64 @@ func TestServicesReadsTheKeysOfAnAlias(t *testing.T) {
 	}
 }
 
+// Tilt reads services.yaml with yaml.v2, so `path: ! false` is the path
+// false. drift reads the file through servicesDoc, so it warns of
+// false/Tiltfile and not of the default ./app/Tiltfile. Bats twin:
+// "drift (b): reads a path with the tag ! as Tilt does"
+// (tests/unit/lint_services_test.bats).
+func TestDriftReadsATaggedPathAsTilt(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app:\n    path: ! false\n")
+	testutil.WriteFile(t, filepath.Join(base, "false", "Tiltfile"), "# redundant\n")
+	testutil.WriteFile(t, filepath.Join(base, "app", "Tiltfile"), "# redundant\n")
+	l.drift()
+	got := errOut.String()
+	if !strings.Contains(got, "app: false/Tiltfile is redundant") {
+		t.Errorf("stderr:\n%s\nwant the warning of false/Tiltfile", got)
+	}
+	if strings.Contains(got, "./app/Tiltfile") {
+		t.Errorf("stderr:\n%s\nwant no warning of the default path ./app", got)
+	}
+}
+
+// drift reads the services block as Tilt does: a block that is an alias
+// reads as the map that it names, and a list holds no service. Bats
+// twins: "drift reads a services block that is an alias" and "drift reads
+// no service of a services list" (tests/unit/lint_services_test.bats).
+func TestDriftReadsTheServicesBlockAsTilt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, src, dir string
+		want, not      []string
+	}{
+		{"alias", "x: &s\n  web: {}\nservices: *s\n", "web",
+			[]string{"services.yaml declares 1 service(s)", "web: ./web/Tiltfile is redundant"}, nil},
+		{"list", "services:\n  - build: yes\n", "0",
+			nil, []string{"declares", "./0/Tiltfile"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.src)
+			testutil.WriteFile(t, filepath.Join(base, "Tiltfile"), "docker_build('x', '.')\n")
+			testutil.WriteFile(t, filepath.Join(base, tc.dir, "Tiltfile"), "# redundant\n")
+			l.drift()
+			got := errOut.String()
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("stderr:\n%s\nwant %q", got, w)
+				}
+			}
+			for _, w := range tc.not {
+				if strings.Contains(got, w) {
+					t.Errorf("stderr:\n%s\nwant no %q", got, w)
+				}
+			}
+		})
+	}
+}
+
 // An entry that is not a map is one error, and lint checks no lok8s.yaml at
 // the path of the entry (./<name>). Bats twin: "lint::services checks no
 // lok8s.yaml of an entry that is not a map"
