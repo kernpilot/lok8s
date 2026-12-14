@@ -288,6 +288,35 @@ func TestServicesKinds(t *testing.T) {
 		{"image map", "services:\n  app:\n    image: {a: 1}\n", []string{"services.app.image must be a non-empty string, got a map"}},
 		{"image alias", "services:\n  app:\n    path: &i nginx\n    image: *i\n", []string{"services.app.image must be a non-empty string, got '*i'"}},
 		{
+			"entry alias with a watch, a build and an image of the wrong type",
+			"services:\n  a: &e\n    watch: src\n    build: yes\n    image: \"\"\n  b: *e\n",
+			[]string{
+				"services.a.watch must be a list, got 'src'",
+				"services.a.build must be a bool, got 'yes'",
+				"services.a.image must be a non-empty string, got ''",
+				"services.b.watch must be a list, got 'src'",
+				"services.b.build must be a bool, got 'yes'",
+				"services.b.image must be a non-empty string, got ''",
+			},
+		},
+		{
+			"entry alias with a registry list",
+			"services:\n  a: &e\n    registry: [x]\n  b: *e\n",
+			[]string{
+				"services.a.registry must be a mapping, got a list",
+				"services.b.registry must be a mapping, got a list",
+			},
+		},
+		{
+			"defaults alias with a text build",
+			"services:\n  a: &d\n    build: yes\ndefaults: *d\n",
+			[]string{
+				"defaults.build must be a bool, got 'yes'",
+				"services.a.build must be a bool, got 'yes'",
+			},
+		},
+		{"registry alias with a parallel below 0", "services:\n  a:\n    watch:\n      - &r {parallel: -1}\nregistry: *r\n", []string{"registry.parallel must be a non-negative integer in digits, got '-1'"}},
+		{
 			"the order of the errors",
 			"registry: [x]\ndefaults:\n  build: yes\nservices:\n  b: x\n  a:\n    image: \"\"\n    build: 1\n    watch: w\n    dockerfile: prod\n    path: \"\"\n",
 			[]string{

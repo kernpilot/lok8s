@@ -194,13 +194,14 @@ lint::_kind_field() {
 }
 
 # lint::_kind_check <file> <yq path of a map> <key> <kind> <field> <want>:
-# when the map has the key, checks its value with lint::_kind_field. A
+# when the map has the key (lint::_has: a map that is an alias counts as
+# the map that it names), checks its value with lint::_kind_field. A
 # value of another kind is the error "<field> must be <want>, got <value>".
 # Returns 1 when it printed the error, else 0. Go twin: kindCheck
 # (internal/lint/services.go).
 lint::_kind_check() {
   local file="${1}" map="${2}" key="${3}" kind="${4}" field="${5}" want="${6}" shown
-  [[ "$(yq -r "${map} | has(\"${key}\")" "${file}" 2>/dev/null)" == true ]] || return 0
+  lint::_has "${file}" "${map}" "${key}" || return 0
   shown=$(lint::_kind_field "${file}" "${map%.}.\"${key}\"" "${kind}") && return 0
   error "  services.yaml: ${field} must be ${want}, got ${shown}"
   return 1
@@ -321,9 +322,10 @@ lint::services() {
     fi
 
     # per-service registry: a map, as the Tiltfile checks, then its
-    # sub-keys (only of a map: yq keys gives the indices of a list).
-    if [[ "${has_registry}" == 1 ]] \
-      && ! lint::_kind_check "${svc_file}" ".services.\"${name}\"" registry map "services.${name}.registry" 'a mapping'; then
+    # sub-keys (only of a map: yq keys gives the indices of a list). The
+    # check of the kind reads an entry that is an alias, as Go does; the
+    # keys read above does not.
+    if ! lint::_kind_check "${svc_file}" ".services.\"${name}\"" registry map "services.${name}.registry" 'a mapping'; then
       errs=$(( errs + 1 ))
     elif [[ "${has_registry}" == 1 ]]; then
       local -a sreg_keys=()
