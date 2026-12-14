@@ -364,6 +364,7 @@ services:
   skip-n: &skip {enabled: n}
   skip-entry-alias: *skip
   skip-bang-empty: {enabled: ! ""}
+  skip-bang-none: {enabled: !}
   build-yes: {build: yes}
   build-on: {build: On}
   build-bool-tag: {build: !!bool "yes"}
@@ -401,8 +402,8 @@ func TestKustomizationReadsEnabledAndBuildAsTilt(t *testing.T) {
 		"skip-zero", "skip-zero-float", "skip-zero-hex", "skip-zero-underscore",
 		"skip-zero-dot", "skip-quoted-empty", "skip-list", "skip-map",
 		"skip-int-tag", "skip-alias", "skip-alias-list", "skip-n",
-		"skip-entry-alias", "skip-bang-empty", "build-yes", "build-on",
-		"build-bool-tag", "build-y", "build-alias",
+		"skip-entry-alias", "skip-bang-empty", "skip-bang-none", "build-yes",
+		"build-on", "build-bool-tag", "build-y", "build-alias",
 	} {
 		if strings.Contains(got, "  - name: lok8s.local/"+svc+"\n") {
 			t.Errorf("an image swap of %s:\n%s", svc, got)

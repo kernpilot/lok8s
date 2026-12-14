@@ -158,6 +158,7 @@ func TestYAML11Falsy(t *testing.T) {
 		{"k: ! 0\n", false},
 		{"k: ! false\n", false},
 		{"k: ! \"\"\n", true},
+		{"k: !\n", true},
 		// The gap of the doc comment, as this reader reads it: Tilt reads
 		// the map of a merge key of an empty map as an empty map (false).
 		{"e: &e {}\nk: {<<: *e}\n", false},

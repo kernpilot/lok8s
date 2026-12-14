@@ -181,6 +181,7 @@ services:
   skip-n: &skip {enabled: n}
   skip-entry-alias: *skip
   skip-bang-empty: {enabled: ! ""}
+  skip-bang-none: {enabled: !}
   build-yes: {build: yes}
   build-on: {build: On}
   build-bool-tag: {build: !!bool "yes"}

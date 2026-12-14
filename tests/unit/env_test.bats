@@ -311,6 +311,7 @@ services:
   skip-n: &skip {enabled: n}
   skip-entry-alias: *skip
   skip-bang-empty: {enabled: ! ""}
+  skip-bang-none: {enabled: !}
   build-yes: {build: yes}
   build-on: {build: On}
   build-bool-tag: {build: !!bool "yes"}
@@ -329,7 +330,7 @@ YAML
   for svc in run-absent run-true run-yes run-quoted-false run-str-zero run-one run-text run-list run-map run-alias-map run-bang-zero run-bang-false swap-build-no swap-build-quoted swap-build-maybe swap-build-bang; do
     grep -qxF "  - name: lok8s.local/${svc}" "${out}" || { echo "no image swap of ${svc}"; cat "${out}"; return 1; }
   done
-  for svc in skip-false skip-no skip-off skip-null skip-empty skip-zero skip-zero-float skip-zero-hex skip-zero-underscore skip-zero-dot skip-quoted-empty skip-list skip-map skip-int-tag skip-alias skip-alias-list skip-n skip-entry-alias skip-bang-empty build-yes build-on build-bool-tag build-y build-alias; do
+  for svc in skip-false skip-no skip-off skip-null skip-empty skip-zero skip-zero-float skip-zero-hex skip-zero-underscore skip-zero-dot skip-quoted-empty skip-list skip-map skip-int-tag skip-alias skip-alias-list skip-n skip-entry-alias skip-bang-empty skip-bang-none build-yes build-on build-bool-tag build-y build-alias; do
     ! grep -qxF "  - name: lok8s.local/${svc}" "${out}" || { echo "an image swap of ${svc}"; cat "${out}"; return 1; }
   done
 }
