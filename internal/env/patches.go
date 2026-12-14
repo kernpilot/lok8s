@@ -55,7 +55,7 @@ type artifactObject struct {
 // overlay ("" when no enabled service declares a patch). A failure prints one
 // [error] line and returns ErrHandled.
 func (c *Context) generatePatches(doc *yaml.Node, domainArtifact string) (string, error) {
-	services := yqsem.Lookup(doc, "services")
+	services := yqsem.LookupYAML11(doc, "services")
 	if services == nil || services.Kind != yaml.MappingNode {
 		return "", nil
 	}
@@ -75,7 +75,7 @@ func (c *Context) generatePatches(doc *yaml.Node, domainArtifact string) (string
 			continue
 		}
 
-		list := yqsem.Deref(yqsem.MapGet(svcNode, "patches"))
+		list := yqsem.LookupYAML11(svcNode, "patches")
 		if yqsem.IsNull(list) {
 			continue
 		}

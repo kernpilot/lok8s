@@ -932,6 +932,14 @@ Each other value enables the service. A quoted `"false"` is text that is
 not empty, so the service runs. Tilt reads `! 0` as the text `0`, so that
 service runs too. Without the key `enabled`, the service runs too.
 
+`lo env` reads merge keys (`<<: *base`) as Tilt does. A key after `<<`
+wins over a merged key, and a merged key wins over a key before `<<`. In
+a list (`<<: [*a, *b]`), the first map wins. `lo env` stops with an
+error on a merge key that Tilt also refuses: a merge cycle, or a value
+that is not a map, an alias of a map or a list of maps. It also stops
+when the merge keys of one map need more than 10000 map reads. `lo lint`
+does not follow merge keys yet: it reads `<<` as a key of its own.
+
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
 services.yaml: services.api.dockerfile must be 'service' or 'production', got 'prod'

@@ -527,6 +527,148 @@ YAML
   refute_output --partial "labelSelector"
 }
 
+# Tilt reads services.yaml with yaml.v2: a key after << wins, a key before <<
+# loses, the first map of a merge list wins, a merge in a merged map counts,
+# an inline merge map counts, and a quoted "<<" is a plain key. lo env reads
+# the merge keys of registry, defaults and each entry in that order
+# (env::_merge_order), and prints no warning of yq about them. These tests
+# run the real yq. Go twins: internal/env/merge_test.go.
+_merge_fixture() {
+  cat <<'YAML'
+x-reg: &reg {endpoint: r.example, branch: main, tag: t1}
+x-def: &def {build: false}
+x-off: &off {enabled: false, image: off.example/app:0}
+x-p1: &p1 {image: one.example/app:1}
+x-p2: &p2 {image: two.example/app:2}
+x-n: &n {<<: *p2, enabled: true}
+registry: {<<: *reg}
+defaults: {<<: *def}
+services:
+  after: {<<: *off, enabled: true}
+  before: {enabled: true, <<: *off}
+  list: {<<: [*p1, *p2]}
+  nested: {<<: *n}
+  inline: {<<: {image: in.example/app:3}}
+  inlist: {<<: [{image: il.example/app:4}, *p2]}
+  quoted: {"<<": *p1}
+  bang: {<<: *off, enabled: ! 0}
+YAML
+}
+
+# _doubling_chain <n>: a<n> merges a<n-1> twice, down to a0: 2^(n+1)-1 map
+# reads for yq, which reads a merged map again for each merge key.
+_doubling_chain() {
+  local i
+  echo "a0: &a0 {x: 1}"
+  for (( i = 1; i <= ${1}; i++ )); do
+    echo "a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
+  done
+  echo "services:"
+  echo "  app: {<<: *a${1}}"
+}
+
+@test "env::kustomization reads merge keys as Tilt does" {
+  _images_setup "$(_merge_fixture)"
+
+  run env::kustomization --no-build
+  assert_success
+  refute_output --partial "yaml-fix-merge-anchor-to-spec"
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  local row svc name tag
+  for row in "after off.example/app 0" "list one.example/app 1" "nested two.example/app 2" \
+    "inline in.example/app 3" "inlist il.example/app 4" "quoted lok8s.cache/main/quoted t1" \
+    "bang off.example/app 0"; do
+    read -r svc name tag <<< "${row}"
+    assert_output --partial "$(printf '  - name: lok8s.local/%s\n    newName: %s\n    newTag: "%s"' "${svc}" "${name}" "${tag}")"
+  done
+  refute_output --partial "lok8s.local/before"
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/.cache-queue"
+  assert_output "$(printf 'quoted\tr.example/main/quoted:t1\tmain\tt1')"
+}
+
+@test "env::kustomization keeps a warning of lo and drops the merge warning of yq" {
+  _images_setup "$(cat <<'YAML'
+registry:
+  endpoint: ""
+x-b: &b {build: false}
+services:
+  web: {<<: *b}
+YAML
+)"
+
+  run env::kustomization --no-build
+  assert_success
+  assert_output --partial "warn: service 'web' has build:false but no registry.endpoint configured"
+  refute_output --partial "yaml-fix-merge-anchor-to-spec"
+}
+
+@test "env::kustomization stops on merge keys that Tilt refuses or that cost too many reads" {
+  local -a texts=(
+    $'services:\n  app: {<<: 1}'
+    $'l: &l [{x: 1}]\nservices:\n  app: {<<: *l}'
+    $'k: &k\n  <<: *k\nservices:\n  app: {}'
+    "$(_doubling_chain 13)"
+  )
+  local -a lines=(
+    "[error] cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key."
+    "[error] cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key."
+    "[error] cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle."
+    "[error] cannot read the merged services config: the merge keys (<<) of a map need more than 10000 map reads. Merge fewer maps."
+  )
+  local i
+  for i in 0 1 2 3; do
+    _images_setup "${texts[i]}"
+    rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
+    run env::kustomization --no-build
+    assert_failure
+    assert_output --partial "${lines[i]}"
+    refute_output --partial "yaml-fix-merge-anchor-to-spec"
+    [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  done
+}
+
+# The reverse of the merge lists is only for the reads of env::kustomization:
+# `lo env services` prints the merged text with each list in its order, as
+# Tilt merges it. Go twin: TestServicesKeepsTheOrderOfAMergeList.
+@test "env::services keeps the order of a merge list" {
+  if ! command -v yq &>/dev/null; then
+    skip "yq not available"
+  fi
+  envsubst() { cat; }
+  export -f envsubst
+  printf '%s\n' 'x-p1: &p1 {image: one.example/app:1}' 'x-p2: &p2 {image: two.example/app:2}' \
+    'services:' '  list: {<<: [*p1, *p2]}' > "${BATS_TEST_TMPDIR}/services.yaml"
+
+  run env::services
+  assert_success
+  assert_output "$(printf '%s\n' 'x-p1: &p1' '  image: one.example/app:1' 'x-p2: &p2' \
+    '  image: two.example/app:2' 'services:' '  list:' '    <<: [*p1, *p2]')"
+}
+
+@test "env::kustomization reads the patches of a merge key" {
+  _patches_setup "$(cat <<'YAML'
+x-pw: &pw
+  patches:
+    - target: {name: web.app, kind: Deployment, group: apps}
+      patch: |
+        - op: add
+          path: /metadata/annotations
+          value: {patched: "yes"}
+services:
+  web: {<<: *pw}
+YAML
+)"
+
+  env::kustomization --no-build
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  assert_output --partial "      labelSelector: 'lok8s.dev/name=web'"
+}
+
 @test "env::kustomization fails on a patch that matches none of its service's objects" {
   _patches_setup "$(cat <<'YAML'
 services:
