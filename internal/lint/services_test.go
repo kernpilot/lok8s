@@ -414,6 +414,27 @@ func TestServicesReadsTheKeysOfAnAlias(t *testing.T) {
 	}
 }
 
+// Tilt reads services.yaml with yaml.v2, so `path: ! false` is the path
+// false. drift reads the file through servicesDoc, so it warns of
+// false/Tiltfile and not of the default ./app/Tiltfile. Bats twin:
+// "drift (b): reads a path with the tag ! as Tilt does"
+// (tests/unit/lint_services_test.bats).
+func TestDriftReadsATaggedPathAsTilt(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app:\n    path: ! false\n")
+	testutil.WriteFile(t, filepath.Join(base, "false", "Tiltfile"), "# redundant\n")
+	testutil.WriteFile(t, filepath.Join(base, "app", "Tiltfile"), "# redundant\n")
+	l.drift()
+	got := errOut.String()
+	if !strings.Contains(got, "app: false/Tiltfile is redundant") {
+		t.Errorf("stderr:\n%s\nwant the warning of false/Tiltfile", got)
+	}
+	if strings.Contains(got, "./app/Tiltfile") {
+		t.Errorf("stderr:\n%s\nwant no warning of the default path ./app", got)
+	}
+}
+
 // An entry that is not a map is one error, and lint checks no lok8s.yaml at
 // the path of the entry (./<name>). Bats twin: "lint::services checks no
 // lok8s.yaml of an entry that is not a map"

@@ -775,6 +775,22 @@ for side in bash go; do
   kver_pin "${side}: fbang passes an image with the tag !" "${WORK}/${side}.err" "services.e" absent
   kver_pin "${side}: fbang counts ten errors" "${WORK}/${side}.err" "10 services.yaml/lok8s.yaml validation error(s)"
 done
+# The drift warnings read the path of a service as Tilt does: yaml.v2
+# reads `path: ! false` as the text false, so the redundant Tiltfile is
+# false/Tiltfile, not the one of the default path ./app.
+FDRIFT="${WORK}/fdrift"
+parity::new_project "${FDRIFT}"
+mkdir -p "${FDRIFT}/clusters/fd.dev/secrets" "${FDRIFT}/false" "${FDRIFT}/app"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: fd\nspec:\n  bootstrap: []\n' \
+  > "${FDRIFT}/clusters/fd.dev/cluster.lok8s.yaml"
+printf 'services:\n  app:\n    path: ! false\n' > "${FDRIFT}/services.yaml"
+printf '# redundant\n' > "${FDRIFT}/false/Tiltfile"
+printf '# redundant\n' > "${FDRIFT}/app/Tiltfile"
+PARITY_DIR_GO="${FDRIFT}" PARITY_DIR_BASH="${FDRIFT}" check - lint --domain fd.dev
+for side in bash go; do
+  kver_pin "${side}: fdrift reads the path with the tag !" "${WORK}/${side}.err" "app: false/Tiltfile is redundant"
+  kver_pin "${side}: fdrift does not read the default path" "${WORK}/${side}.err" "./app/Tiltfile" absent
+done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /
 # Linter.dnsSearch): an anchored list with aliased entries, any letter case

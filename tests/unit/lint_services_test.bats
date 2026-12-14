@@ -389,6 +389,26 @@ TILT
   assert_output --partial "./api/Tiltfile is redundant"
 }
 
+# yq keeps the tag ! of `path: ! false`, so its `//` reads the path false,
+# as Tilt does (yaml.v2 reads the scalar as text). This test runs the real
+# yq. Go twin: TestDriftReadsATaggedPathAsTilt
+# (internal/lint/services_test.go).
+@test "drift (b): reads a path with the tag ! as Tilt does" {
+  cat > "${BATS_TEST_TMPDIR}/services.yaml" <<'YAML'
+services:
+  app:
+    path: ! false
+YAML
+  mkdir -p "${BATS_TEST_TMPDIR}/false" "${BATS_TEST_TMPDIR}/app"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/false/Tiltfile"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/app/Tiltfile"
+
+  run lint::drift
+  assert_success
+  assert_output --partial "app: false/Tiltfile is redundant"
+  refute_output --partial "./app/Tiltfile"
+}
+
 @test "drift (c): deploy manifests missing lok8s.dev/name label warn" {
   mkdir -p "${BATS_TEST_TMPDIR}/api/deploy"
   cat > "${BATS_TEST_TMPDIR}/services.yaml" <<'YAML'
