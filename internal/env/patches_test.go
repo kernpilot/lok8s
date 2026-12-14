@@ -392,9 +392,10 @@ services: *s
 	}
 }
 
-// A services block that is a list holds no service, as in Tilt. Bats twin:
-// "env::kustomization reads no service of a services list".
-func TestKustomizationReadsNoServiceOfAList(t *testing.T) {
+// A services block that is a list with entries stops Kustomization before
+// any image swap or patch, as Tilt stops on it (ServicesYAML11). Bats twin:
+// "env::kustomization stops on a services list before any patch".
+func TestKustomizationStopsOnAListBeforeAnyPatch(t *testing.T) {
 	c, domainDir, errOut := patchesCtx(t, `registry:
   endpoint: r.example
 defaults:
@@ -402,11 +403,13 @@ defaults:
 services:
   - web: {}
 `)
-	if err := c.Kustomization(t.Context(), true, false); err != nil {
-		t.Fatalf("%v: %s", err, errOut)
+	if err := c.Kustomization(t.Context(), true, false); !errors.Is(err, ErrHandled) {
+		t.Fatalf("err = %v, want ErrHandled: %s", err, errOut)
 	}
-	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
-	if strings.Contains(string(raw), "lok8s.local/") || strings.Contains(string(raw), "labelSelector") {
-		t.Errorf("an image swap or a patch of a list:\n%s", raw)
+	if want := "[error] " + servicesListProblem + "\n"; !strings.Contains(errOut.String(), want) {
+		t.Errorf("stderr = %q, want %q", errOut.String(), want)
+	}
+	if _, err := os.Stat(filepath.Join(domainDir, "artifacts", "kustomization.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an overlay was written (stat: %v)", err)
 	}
 }

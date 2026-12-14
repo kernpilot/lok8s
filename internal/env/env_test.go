@@ -534,7 +534,9 @@ func TestKustomizationPullFailureIsLoud(t *testing.T) {
 // `tag: $X` with X='a: b' gives `tag: a: b`, which yaml.v3 refuses, and so
 // does yaml.v2, the decoder of Tilt. Kustomization then stops with an
 // [error] line and writes no overlay: before, it dropped the parse error,
-// read no services and returned nil.
+// read no services and returned nil. The bash stops too, at its first yq
+// read, with the parse error of yq. Bats twin: "env::kustomization stops
+// at its first read of a merged text that yq cannot parse".
 func TestKustomizationStopsOnUnreadableServices(t *testing.T) {
 	t.Setenv("LOK8S_TEST_TAG", "a: b")
 	c, domainDir := kustomizationCtx(t, "registry:\n  tag: $LOK8S_TEST_TAG\nservices:\n  app: {}\n")

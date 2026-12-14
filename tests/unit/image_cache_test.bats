@@ -145,20 +145,119 @@ YAML
   done
 }
 
-# A merged text that yq cannot parse (envsubst can make one) skips the
-# checks, as in lo env. lo runs with set -e, so the first read of the text
+# A services block that is a list with entries stops the cache with the
+# line of lo env, for a service and for --all, before any pull, as Tilt
+# stops on it (env::merge_read). Go twin: TestCacheStopsOnAServicesList.
+@test "image::cache stops on a services block that is a list, in both modes" {
+  printf '%s\n' 'registry: {endpoint: r.example}' 'services:' '  - app' > "${BATS_TEST_TMPDIR}/merged.yaml"
+  mkdir -p "${PATH_CLUSTERS}/test.example/artifacts"
+  printf '%s\t%s\t%s\t%s\n' app q.example/b/app:t b t > "${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  local mode
+  for mode in app --all; do
+    run image::cache "${mode}"
+    assert_failure
+    assert_output "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+  done
+}
+
+# A merged text that yq cannot parse skips the checks, as in lo env.
+# envsubst can make such a text after the yq merge: `tag: $X` with X='a: b'
+# gives `tag: a: b`. lo runs with set -e, so the first read of the text
 # (registry.parallel) ends the bash, with the parse error of yq, before any
 # pull. The binary stops on that text with the line of lo env (a Go-only
 # row of the deviations catalogue in docs/reference/go-migration.md).
 @test "image::cache stops at its first read of a merged text that yq cannot parse" {
+  command -v envsubst &>/dev/null || skip "envsubst not available"
+  # The real env::services and envsubst: the yq merge, then envsubst.
+  source "${_PROJECT_ROOT}/.lok8s/libs/env"
+  unset -f envsubst
+  printf '%s\n' 'registry:' '  tag: $LOK8S_TEST_TAG' 'services:' '  app: {}' > "${BATS_TEST_TMPDIR}/services.yaml"
+  export LOK8S_TEST_TAG='a: b'
   local rc mode
-  printf '%s\n' 'registry:' '  tag: a: b' 'services:' '  app: {}' > "${BATS_TEST_TMPDIR}/merged.yaml"
   for mode in app --all; do
     set +e
     ( set -e; image::cache "${mode}"; echo "went on" ) > "${BATS_TEST_TMPDIR}/out" 2>&1
     rc=$?
     set -e
     [ "${rc}" -ne 0 ] || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+    grep -qF 'mapping values are not allowed' "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
     ! grep -qE 'cache_one|went on|cannot read the merged services config' "${BATS_TEST_TMPDIR}/out" || { cat "${BATS_TEST_TMPDIR}/out"; return 1; }
+  done
+}
+
+# _cache_alias_fixture: the text of cacheAliasFixture in
+# internal/image/alias_test.go and of _alias_fixture in
+# tests/unit/env_test.bats.
+_cache_alias_fixture() {
+  cat <<'YAML'
+x-pre: &pre px.local
+x-end: &end r.example
+x-br: &br b1
+x-tag: &tag t1
+x-par: &par 1
+x-pin: &pin pin.example/web:2
+x-none: &none ""
+x-own: &own o.example
+x-map: &map {a: 1}
+x-nul: &nul ~
+registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
+defaults: {build: false}
+services:
+  web: {image: *pin}
+  api: {image: *none}
+  own: {registry: {endpoint: *own, tag: *br}}
+  maps: {registry: {endpoint: *map, branch: *nul, tag: [x]}}
+YAML
+}
+
+# The cache reads an alias at the end of a read path as lo env does, as
+# the value that it names (env::read_text): it pulls the ref that lo env
+# queued for each service, refuses the pin of web, and reads
+# registry.parallel: *par as 1 for --all. yq -r alone prints an alias as
+# *name. Go twin: TestCacheReadsAnAliasAsItsValue.
+@test "image::cache reads an alias as the value that it names, as lo env does" {
+  local queue="${PATH_CLUSTERS}/test.example/artifacts/.cache-queue"
+  _cache_alias_fixture > "${BATS_TEST_TMPDIR}/merged.yaml"
+
+  run env::kustomization --no-build
+  assert_success
+  assert_equal "$(cat "${queue}")" "$(printf '%s\t%s\t%s\t%s\n' api r.example/b1/api:t1 b1 t1 \
+    own o.example/b1/own:b1 b1 b1 maps r.example/b1/maps:t1 b1 t1)"
+
+  local svc ref branch tag
+  while IFS=$'\t' read -r svc ref branch tag; do
+    run image::cache "${svc}"
+    assert_success
+    assert_output "cache_one ${svc} ${ref} ${branch} ${tag} 10.0.0.2 0 test.example"
+  done < "${queue}"
+
+  run image::cache web
+  assert_failure
+  assert_output --partial "[error] service 'web' has an explicit 'image:' pin"
+
+  run image::cache --all
+  assert_success
+  assert_line "cache_one api r.example/b1/api:t1 b1 t1 10.0.0.2 0 test.example"
+  assert_line "cache_one own o.example/b1/own:b1 b1 b1 10.0.0.2 0 test.example"
+  assert_line "cache_one maps r.example/b1/maps:t1 b1 t1 10.0.0.2 0 test.example"
+}
+
+# An alias that gives no endpoint stops the cache before any pull, as lo
+# env skips the swap. The global endpoint is an alias of the map that
+# holds it, and a map gives the default ${DOCKER_REGISTRY}, which is unset
+# here. An empty pin through an alias is no pin, and the registry has no
+# endpoint. Go twin: TestCacheStopsWhenAnAliasGivesNoEndpoint.
+@test "image::cache stops when an alias gives no endpoint" {
+  command -v envsubst &>/dev/null || skip "envsubst not available"
+  unset -f envsubst
+  unset DOCKER_REGISTRY DOCKER_PROJECT DOCKER_TAG
+  local text
+  for text in 'registry: &r {endpoint: *r}\nservices:\n  app: {build: false}' \
+    'x-e: &e ""\nservices:\n  app: {image: *e}'; do
+    printf '%b\n' "${text}" > "${BATS_TEST_TMPDIR}/merged.yaml"
+    run image::cache app
+    assert_failure
+    assert_output --partial "[error] service 'app' has no registry.endpoint configured (set spec.registries.endpoint or services.app.registry.endpoint)"
+    refute_output --partial "cache_one"
   done
 }

@@ -134,15 +134,47 @@ func TestCacheReadsRegistryParallelThroughItsMergeKeys(t *testing.T) {
 	}
 }
 
+// A services block that is a list with entries stops the cache with the
+// line of lo env, for a service and for --all, before any pull, as Tilt
+// stops on it. Before, the cache pulled a ref of the global registry for
+// the service. Bats twin: "image::cache stops on a services block that is
+// a list, in both modes".
+func TestCacheStopsOnAServicesList(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		t.Run("all="+strconv.FormatBool(all), func(t *testing.T) {
+			c, runner, _, errOut := testCtx(t)
+			writeSpec(t, c, loSpec)
+			writeServices(t, c, "registry: {endpoint: r.example}\nservices:\n  - app\n")
+			seedQueue(t, c, "app\tq.example/b/app:t\tb\tt\n")
+			runner.handler = pullHandler
+			service := "app"
+			if all {
+				service = ""
+			}
+			if err := c.Cache(t.Context(), service, false, all); !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want ErrHandled", err)
+			}
+			if want := "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map.\n"; !strings.Contains(errOut.String(), want) {
+				t.Errorf("stderr = %q, want %q", errOut.String(), want)
+			}
+			if got := runner.matching("docker"); len(got) != 0 {
+				t.Errorf("docker must not run: %v", got)
+			}
+		})
+	}
+}
+
 // The merge keys that lo env refuses stop the cache with the same line,
 // for a service and for --all, before any pull. So does a merged text that
-// does not parse (envsubst can make one): the bash stops there too, at its
-// first yq read, with the parse error of yq (a Go-only row of the
-// deviations catalogue in docs/reference/go-migration.md). Bats twins:
+// does not parse. envsubst makes one after the yq merge: `tag: $X` with
+// X='a: b' gives `tag: a: b`. The bash stops there too, at its first yq
+// read, with the parse error of yq (a Go-only row of the deviations
+// catalogue in docs/reference/go-migration.md). Bats twins:
 // "image::cache stops on the merge keys that lo env refuses, in both
 // modes" and "image::cache stops at its first read of a merged text that
 // yq cannot parse".
 func TestCacheStopsOnTheMergeKeysThatLoEnvRefuses(t *testing.T) {
+	t.Setenv("LOK8S_TEST_TAG", "a: b")
 	const parse = "[error] cannot read the merged services config ("
 	for _, tc := range []struct{ name, src, want string }{
 		{"a scalar", "services:\n  app: {<<: 1}\n",
@@ -151,7 +183,7 @@ func TestCacheStopsOnTheMergeKeysThatLoEnvRefuses(t *testing.T) {
 			"[error] cannot read the merged services config: the merge keys (<<) form a cycle. Remove the cycle.\n"},
 		{"an anchor in a merge list", "services:\n  app: {<<: [&a {image: a.example/x:1}, {build: false}]}\n",
 			"[error] cannot read the merged services config: a merge list (<<: [...]) defines the anchor &a, and lo does not read an anchor in a merge list. Define the anchor outside the merge list.\n"},
-		{"a text that does not parse", "registry:\n  tag: a: b\nservices:\n  app: {}\n", parse},
+		{"a text that does not parse", "registry:\n  tag: $LOK8S_TEST_TAG\nservices:\n  app: {}\n", parse},
 	} {
 		for _, all := range []bool{false, true} {
 			name := tc.name + "/app"

@@ -75,9 +75,9 @@ func (c *Context) Services(ctx context.Context, onlyServices, onlyRegistry bool)
 // (image.Context.Cache) read it here, so that both read a service entry
 // alike (bash: `env::services 2>/dev/null`, then env::merge_read). It drops
 // the debug lines and the yq stderr of the merge, as the bash does. For a
-// text that does not parse, and for merge keys that
-// yqsem.CheckYAML11Merges refuses, it prints the [error] line to c.ErrOut
-// and returns ErrHandled.
+// text that does not parse, for merge keys that yqsem.CheckYAML11Merges
+// refuses, and for a services block that is a list with entries, it prints
+// the [error] line to c.ErrOut and returns ErrHandled.
 func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 	merged, err := c.servicesYAML(ctx, false, false, io.Discard)
 	if err != nil {
@@ -113,8 +113,23 @@ func (c *Context) ServicesYAML11(ctx context.Context) (*yaml.Node, error) {
 		ui.ErrorTo(c.ErrOut, "%s", mergeProblem(err))
 		return nil, ErrHandled
 	}
+
+	// Tilt reads the services block as a map: it stops on a list with
+	// entries, and reads an empty list as no services. Stop on such a list
+	// too, also through an alias or a merge key, before any read (bash:
+	// env::merge_read). Before, lo env read no service from it, and the
+	// cache pulled a ref of the global registry for the service that it
+	// was given.
+	if s := yqsem.LookupYAML11(&doc, "services"); s != nil && s.Kind == yaml.SequenceNode && len(s.Content) > 0 {
+		ui.ErrorTo(c.ErrOut, "%s", servicesListProblem)
+		return nil, ErrHandled
+	}
 	return &doc, nil
 }
+
+// servicesListProblem is the [error] text of a services block that is a
+// list with entries (ServicesYAML11; bash: env::merge_read).
+const servicesListProblem = "cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
 
 // servicesYAML is the capture form of Services. errOut receives yq's stderr
 // and the debug lines (env::kustomization calls it as `env::services

@@ -476,10 +476,11 @@ YAML
 }
 
 # Tilt reads a services block that is an alias as the map that it names,
-# and a list holds no service. yq keys fails on an alias, and gives the
-# indexes of a list. These tests run the real yq. Go twins:
-# TestKustomizationReadsAnAliasServicesBlock and
-# TestKustomizationReadsNoServiceOfAList (internal/env/patches_test.go).
+# and it stops on a list with entries (env::merge_read). yq keys fails on
+# an alias, and gives the indexes of a list. These tests run the real yq.
+# Go twins: TestKustomizationReadsAnAliasServicesBlock and
+# TestKustomizationStopsOnAListBeforeAnyPatch
+# (internal/env/patches_test.go).
 @test "env::kustomization reads a services block that is an alias" {
   _patches_setup "$(cat <<'YAML'
 registry:
@@ -508,7 +509,7 @@ YAML
   assert_output --partial "      labelSelector: 'lok8s.dev/name=web'"
 }
 
-@test "env::kustomization reads no service of a services list" {
+@test "env::kustomization stops on a services list before any patch" {
   _patches_setup "$(cat <<'YAML'
 registry:
   endpoint: r.example
@@ -519,12 +520,10 @@ services:
 YAML
 )"
 
-  env::kustomization --no-build
-
-  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
-  assert_success
-  refute_output --partial "lok8s.local/"
-  refute_output --partial "labelSelector"
+  run env::kustomization --no-build
+  assert_failure
+  assert_output "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+  [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
 }
 
 # Tilt reads services.yaml with yaml.v2: a key after << wins, a key before <<
@@ -589,6 +588,58 @@ _doubling_chain() {
   assert_output "$(printf 'quoted\tr.example/main/quoted:t1\tmain\tt1')"
 }
 
+# _alias_fixture: the text of aliasFixture in internal/env/alias_test.go.
+# Each value at the end of a read path is an alias (*name), except the
+# list of the tag of maps.
+_alias_fixture() {
+  cat <<'YAML'
+x-pre: &pre px.local
+x-end: &end r.example
+x-br: &br b1
+x-tag: &tag t1
+x-par: &par 1
+x-pin: &pin pin.example/web:2
+x-none: &none ""
+x-own: &own o.example
+x-map: &map {a: 1}
+x-nul: &nul ~
+registry: {prefix: *pre, endpoint: *end, branch: *br, tag: *tag, parallel: *par}
+defaults: {build: false}
+services:
+  web: {image: *pin}
+  api: {image: *none}
+  own: {registry: {endpoint: *own, tag: *br}}
+  maps: {registry: {endpoint: *map, branch: *nul, tag: [x]}}
+YAML
+}
+
+# An alias at the end of a read path reads as the value that it names, as
+# Tilt reads it (env::read_text): yq -r prints the alias itself as *name.
+# The prefix, the global registry, the pin of web, the empty pin of api
+# (no pin) and the registry of own come from aliases. A map or a list in a
+# text field, also an alias of one, and an alias of a null give the
+# default: maps takes the global registry. Go twin:
+# TestKustomizationReadsAnAliasAsItsValue.
+@test "env::kustomization reads an alias as the value that it names" {
+  _images_setup "$(_alias_fixture)"
+
+  run env::kustomization --no-build
+  assert_success
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  local row svc name tag
+  for row in "web pin.example/web 2" "api lok8s.cache/b1/api t1" "own lok8s.cache/b1/own b1" \
+    "maps lok8s.cache/b1/maps t1"; do
+    read -r svc name tag <<< "${row}"
+    assert_output --partial "$(printf '  - name: px.local/%s\n    newName: %s\n    newTag: "%s"' "${svc}" "${name}" "${tag}")"
+  done
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/.cache-queue"
+  assert_output "$(printf '%s\t%s\t%s\t%s\n' api r.example/b1/api:t1 b1 t1 \
+    own o.example/b1/own:b1 b1 b1 maps r.example/b1/maps:t1 b1 t1)"
+}
+
 @test "env::kustomization keeps a warning of lo and drops the merge warning of yq" {
   _images_setup "$(cat <<'YAML'
 registry:
@@ -630,6 +681,27 @@ YAML
   done
 }
 
+# Tilt reads the services block as a map: it stops on a list with entries,
+# also through an alias or a merge key. lo env stops there too, with one
+# [error] line, and writes no overlay (env::merge_read). An empty list reads
+# as no services, as in Tilt. Go twin: TestKustomizationStopsOnAServicesList.
+@test "env::kustomization stops on a services block that is a list" {
+  local text
+  for text in $'services:\n  - app' $'x-l: &l [{app: {}}]\nservices: *l' $'x-b: &b {services: [app]}\n<<: *b'; do
+    _images_setup "${text}"
+    rm -rf "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts"
+    run env::kustomization --no-build
+    assert_failure
+    assert_output "[error] cannot read the merged services config: the services block is a list, and Tilt reads it as a map. Write each service as a key of the services map."
+    [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  done
+
+  _images_setup 'services: []'
+  run env::kustomization --no-build
+  assert_success
+  [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+}
+
 # An anchor that a merge list defines: spec::merge_order would move it, so
 # lo stops, with the anchor in the line, although Tilt reads the file. In
 # the first text, yq could not parse the reversed copy, and the bash wrote
@@ -654,17 +726,35 @@ YAML
   done
 }
 
-# A merged text that yq cannot parse (envsubst can make one) skips the
-# checks and the reverse of the merge keys: the bash goes on as before and
-# writes the overlay. The binary stops on that text (a Go-only row of the
-# deviations catalogue in docs/reference/go-migration.md).
-@test "env::kustomization goes on with a merged text that yq cannot parse" {
-  _images_setup "$(printf '%s\n' 'registry:' '  tag: a: b' 'services:' '  app: {}')"
+# A merged text that yq cannot parse skips the checks and the reverse of
+# the merge keys (env::merge_read). envsubst can make such a text after
+# the yq merge: `tag: $X` with X='a: b' gives `tag: a: b`. Then the first
+# read of env::kustomization (registry.prefix) fails, and lo stops there
+# with the parse error of yq and writes no overlay, because lo runs with
+# set -e. bats `run` turns set -e off, so the call runs in a subshell with
+# set -e. The binary stops on that text with its own [error] line (a
+# Go-only row of the deviations catalogue in docs/reference/go-migration.md).
+# Go twin: TestKustomizationStopsOnUnreadableServices.
+@test "env::kustomization stops at its first read of a merged text that yq cannot parse" {
+  _images_setup ""
+  command -v envsubst &>/dev/null || skip "envsubst not available"
+  # The real env::services and envsubst: the yq merge, then envsubst.
+  source "${_PROJECT_ROOT}/.lok8s/libs/env"
+  unset -f envsubst
+  printf '%s\n' 'registry:' '  tag: $LOK8S_TEST_TAG' 'services:' '  app: {}' > "${BATS_TEST_TMPDIR}/services.yaml"
+  export LOK8S_TEST_TAG='a: b'
 
-  run env::kustomization --no-build
-  assert_success
+  local rc
+  set +e
+  ( set -e; env::kustomization --no-build; echo "went on" ) > "${BATS_TEST_TMPDIR}/out" 2>&1
+  rc=$?
+  set -e
+  run cat "${BATS_TEST_TMPDIR}/out"
+  [ "${rc}" -ne 0 ]
+  assert_output --partial "mapping values are not allowed"
+  refute_output --partial "went on"
   refute_output --partial "cannot read the merged services config"
-  [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+  [[ ! -e "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
 }
 
 # A merge key in the services block adds the services of its map, as Tilt
