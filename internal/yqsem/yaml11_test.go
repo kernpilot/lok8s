@@ -80,3 +80,95 @@ func TestYAML11BoolValueHasTheTextsOfYAML11Bool(t *testing.T) {
 		}
 	}
 }
+
+// YAML11Falsy reads a value as Tilt reads `enabled`: false in Starlark after
+// the decode of YAML 1.1. The rows are the values of the probe of the bash
+// twin _SPEC_YAML11_FALSY, which reads them the same way on yq v4.54.3 and
+// v4.53.3. The value is the key k; an alias names an anchor of an earlier
+// key.
+func TestYAML11Falsy(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"n", "N", "no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF"} {
+		if !YAML11Falsy(firstValue(t, "k: "+text+"\n")) {
+			t.Errorf("%s is not false", text)
+		}
+	}
+	for _, text := range []string{"y", "Y", "yes", "Yes", "YES", "true", "True", "TRUE", "on", "On", "ON"} {
+		if YAML11Falsy(firstValue(t, "k: "+text+"\n")) {
+			t.Errorf("%s is false", text)
+		}
+	}
+	for _, tc := range []struct {
+		src  string
+		want bool
+	}{
+		// A null of yaml.v2.
+		{"k: ~\n", true},
+		{"k:\n", true},
+		{"k: null\n", true},
+		{"k: NULL\n", true},
+		{"k: !!null \"\"\n", true},
+		// The number 0, plain or with the tag !!int or !!float.
+		{"k: 0\n", true},
+		{"k: 00\n", true},
+		{"k: 0.0\n", true},
+		{"k: 0.\n", true},
+		{"k: 0x0\n", true},
+		{"k: 0o0\n", true},
+		{"k: 0B0\n", true},
+		{"k: 0_0\n", true},
+		{"k: .0_0\n", true},
+		{"k: -0.0e5\n", true},
+		{"k: +.0\n", true},
+		{"k: !!int \"0\"\n", true},
+		{"k: !!float 0\n", true},
+		{"k: !!bool \"no\"\n", true},
+		// The empty text, an empty map or list.
+		{"k: \"\"\n", true},
+		{"k: ''\n", true},
+		{"k: !!str \"\"\n", true},
+		{"k: []\n", true},
+		{"k: {}\n", true},
+		// An alias of a false value.
+		{"a: &a false\nk: *a\n", true},
+		{"a: &a {}\nk: *a\n", true},
+		{"a: &a \"\"\nk: *a\n", true},
+		// True: text that is not empty, a number that is not 0, an entry.
+		{"k: \"false\"\n", false},
+		{"k: \"no\"\n", false},
+		{"k: \"0\"\n", false},
+		{"k: !!str 0\n", false},
+		{"k: !custom 0\n", false},
+		{"k: |\n  x\n", false},
+		{"k: x\n", false},
+		{"k: 1\n", false},
+		{"k: 0.1\n", false},
+		{"k: 0x1\n", false},
+		{"k: 08\n", false},
+		{"k: .nan\n", false},
+		{"k: _0\n", false},
+		{"k: .0_\n", false},
+		{"k: 0x\n", false},
+		{"k: 0e\n", false},
+		{"k: [x]\n", false},
+		{"k: {a: 1}\n", false},
+		{"a: &a {b: 1}\nk: *a\n", false},
+		{"a: &a yes\nk: *a\n", false},
+		// The gaps of the doc comment, as this reader reads them: Tilt
+		// reads the plain `! 0` as the text "0" (true), and the map of a
+		// merge key of an empty map as an empty map (false).
+		{"k: ! 0\n", true},
+		{"e: &e {}\nk: {<<: *e}\n", false},
+	} {
+		docs, err := ParseDocs([]byte(tc.src))
+		if err != nil || len(docs) != 1 {
+			t.Fatalf("ParseDocs(%q) = %d docs, %v", tc.src, len(docs), err)
+		}
+		if got := YAML11Falsy(MapValue(docs[0], "k")); got != tc.want {
+			t.Errorf("%q: YAML11Falsy = %v, want %v", tc.src, got, tc.want)
+		}
+	}
+	if YAML11Falsy(nil) {
+		t.Error("a missing key (nil) is false")
+	}
+}

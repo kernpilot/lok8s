@@ -144,6 +144,44 @@ patches:
 	}
 }
 
+// A service that the Tiltfile skips gets no patches, with enabled read as
+// Tilt reads it (serviceDisabled): `no` and 0 skip the service, so their
+// patches are not checked, and the quoted "false" is text, so the service
+// runs and gets its patch. Bats twin: "env::kustomization emits no patches
+// of a service that Tilt skips".
+func TestKustomizationPatchesReadEnabledAsTilt(t *testing.T) {
+	c, domainDir, errOut := patchesCtx(t, `services:
+  web:
+    enabled: "false"
+    patches:
+      - target: {name: web.app, kind: Deployment, group: apps}
+        patch: |
+          - op: add
+            path: /metadata/annotations
+            value: {patched: "yes"}
+  api:
+    enabled: no
+    patches:
+      - target: {kind: Deployment, name: not-checked}
+        patch: x
+  db:
+    enabled: 0
+    patches:
+      - target: {kind: Deployment, name: not-checked}
+        patch: x
+`)
+	if err := c.Kustomization(t.Context(), true, false); err != nil {
+		t.Fatalf("%v: %s", err, errOut)
+	}
+	raw, _ := os.ReadFile(filepath.Join(domainDir, "artifacts", "kustomization.yaml"))
+	if !strings.Contains(string(raw), "      name: 'web\\.app'\n      labelSelector: 'lok8s.dev/name=web'\n") {
+		t.Errorf("no patch of web:\n%s", raw)
+	}
+	if strings.Contains(string(raw), "not-checked") {
+		t.Errorf("a patch of a service that Tilt skips:\n%s", raw)
+	}
+}
+
 func TestKustomizationPatchErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name, patches, want string

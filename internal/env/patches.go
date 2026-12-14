@@ -71,7 +71,7 @@ func (c *Context) generatePatches(doc *yaml.Node, domainArtifact string) (string
 		svcNode := yqsem.Deref(services.Content[i+1])
 
 		// A disabled service gets no patches, as it gets no image swap.
-		if yqsem.ToString(yqsem.MapGet(svcNode, "enabled")) == "false" {
+		if serviceDisabled(svcNode) {
 			continue
 		}
 

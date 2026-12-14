@@ -135,6 +135,77 @@ for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/
 done
 parity::record "${envk_ok}" "lo env kustomization --no-build (state)"
 
+# ── lo env kustomization: enabled and build as Tilt reads them ──────────────
+# The rows of enabledBuildFixture (internal/env/env_test.go). Tilt reads
+# enabled with the truthiness of Starlark after the decode of YAML 1.1, and
+# build as a boolean of YAML 1.1. The services.yaml goes through the yq
+# merge of `lo env services`, as in Tilt. Both implementations must write
+# the same overlay and queue, and the pin holds the set of the image swaps:
+# the services run-* and swap-*.
+ENVB_SERVICES='registry:
+  endpoint: r.example
+  branch: b
+  tag: t
+defaults:
+  build: Off
+services:
+  run-absent: {}
+  run-true: {enabled: true}
+  run-yes: {enabled: yes}
+  run-quoted-false: {enabled: "false"}
+  run-str-zero: {enabled: !!str 0}
+  run-one: {enabled: 1}
+  run-text: {enabled: x}
+  run-list: {enabled: [x]}
+  run-map: {enabled: &m {a: 1}}
+  run-alias-map: {enabled: *m}
+  skip-false: {enabled: &f false}
+  skip-no: {enabled: no}
+  skip-off: {enabled: Off}
+  skip-null: {enabled: ~}
+  skip-empty:
+    enabled:
+  skip-zero: {enabled: 0}
+  skip-zero-float: {enabled: 0.0}
+  skip-zero-hex: {enabled: 0x0}
+  skip-zero-underscore: {enabled: 0_0}
+  skip-zero-dot: {enabled: .0_0}
+  skip-quoted-empty: {enabled: ""}
+  skip-list: {enabled: &el []}
+  skip-map: {enabled: {}}
+  skip-int-tag: {enabled: !!int "0"}
+  skip-alias: {enabled: *f}
+  skip-alias-list: {enabled: *el}
+  skip-n: &skip {enabled: n}
+  skip-entry-alias: *skip
+  build-yes: {build: yes}
+  build-on: {build: On}
+  build-bool-tag: {build: !!bool "yes"}
+  build-y: {build: &y Y}
+  build-alias: {build: *y}
+  swap-build-no: {build: no}
+  swap-build-quoted: {build: "true"}
+  swap-build-maybe: {build: maybe}'
+for impl in go bash; do
+  mkproj "${WORK}/envb-${impl}"
+  printf '%s\n' "${ENVB_SERVICES}" > "${WORK}/envb-${impl}/services.yaml"
+  printf '# placeholder\n' > "${WORK}/envb-${impl}/clusters/alpha.dev/artifacts.yaml"
+done
+PARITY_DIR_GO="${WORK}/envb-go" PARITY_DIR_BASH="${WORK}/envb-bash" \
+  parity::run_pair --domain alpha.dev env kustomization --no-build
+envb_ok=1
+parity::compare "env kustomization (enabled and build)" || envb_ok=0
+for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/artifacts/.cache-queue; do
+  parity::state_same "${WORK}/envb-bash/${state}" "${WORK}/envb-go/${state}" "enabled and build: ${state}" || envb_ok=0
+done
+envb_got="$(sed -n 's#^  - name: lok8s\.local/##p' "${WORK}/envb-go/clusters/alpha.dev/artifacts/kustomization.yaml" | LC_ALL=C sort | tr '\n' ' ')"
+envb_want='run-absent run-alias-map run-list run-map run-one run-quoted-false run-str-zero run-text run-true run-yes swap-build-maybe swap-build-no swap-build-quoted '
+if [[ "${envb_got}" != "${envb_want}" ]]; then
+  echo "FAIL: env kustomization (enabled and build): the image swaps are ${envb_got}"
+  envb_ok=0
+fi
+parity::record "${envb_ok}" "lo env kustomization --no-build (enabled and build as Tilt reads them)"
+
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the
 # same domain artifact (ENVP_ART). A passing case writes the same overlay in

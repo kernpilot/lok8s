@@ -288,7 +288,7 @@ The rules:
   `lo env kustomization` cannot tell which kinds are cluster-scoped, so a
   stray namespace on such an object would let the patch pass the check and
   do nothing.
-- A service with `enabled: false` gets no patches.
+- A service that Tilt skips (see `enabled` below) gets no patches.
 - The merge replaces lists: a `patches` list in a profile replaces the list
   of the same service in `services.yaml`.
 - The patch text goes through `envsubst`, as every value of the merged
@@ -787,7 +787,7 @@ defaults:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | When `false`, the service is completely skipped (no manifests applied, no build) |
+| `enabled` | bool | `true` | When `false`, the service is completely skipped (no manifests applied, no build). Tilt reads the value as described under the types below. |
 | `build` | bool | `defaults.build` | When `true`, build locally with Tilt + live-update. When `false`, pull from registry. |
 | `path` | string | `./<name>` | Service source directory, relative to repo root |
 | `namespace` | string | unset | Override the k8s namespace for this service's manifests |
@@ -913,6 +913,24 @@ A boolean is not text, so `image: yes` and `path: Off` are errors. Tilt
 reads a value with the tag `!` as text (`! true` is the text `true`). So
 `build: ! true` and `parallel: ! 5` are errors, but `image: ! 1` is the
 text `1`.
+
+`lo env` reads `build` and `defaults.build` as Tilt does, so `build: yes`
+builds the service. It takes a value that is not a boolean as missing,
+but Tilt stops on that value.
+
+The Tiltfile skips a service when its entry has the key `enabled` and the
+value is false in Starlark, and `lo env` reads the value the same way.
+These values are false:
+
+- `false`, `no`, `off`, `n` and the other false texts above;
+- a null: `~`, `null`, or no value;
+- the number 0: `0`, `0.0` or `0x0`;
+- the empty text `""`;
+- an empty list or map: `[]` or `{}`.
+
+Each other value enables the service. A quoted `"false"` is text that is
+not empty, so the service runs. Without the key `enabled`, the service
+runs too.
 
 ```
 services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
