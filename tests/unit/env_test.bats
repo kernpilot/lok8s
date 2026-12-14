@@ -531,7 +531,7 @@ YAML
 # loses, the first map of a merge list wins, a merge in a merged map counts,
 # an inline merge map counts, and a quoted "<<" is a plain key. lo env reads
 # the merge keys of registry, defaults and each entry in that order
-# (env::_merge_order), and prints no warning of yq about them. These tests
+# (spec::merge_order), and prints no warning of yq about them. These tests
 # run the real yq. Go twins: internal/env/merge_test.go.
 _merge_fixture() {
   cat <<'YAML'
@@ -665,6 +665,30 @@ YAML
   assert_success
   refute_output --partial "cannot read the merged services config"
   [[ -f "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml" ]]
+}
+
+# A merge key in the services block adds the services of its map, as Tilt
+# reads the block (spec::merge_keys): web comes from the merge key, before
+# api, and no service is named <<. Go twin:
+# TestKustomizationReadsTheServicesOfAMergeKey.
+@test "env::kustomization reads the services of a merge key in the services block" {
+  _images_setup "$(cat <<'YAML'
+x-s: &s {web: {image: w.example/web:1}}
+services:
+  <<: *s
+  api: {image: a.example/api:2}
+YAML
+)"
+
+  run env::kustomization --no-build
+  assert_success
+  refute_output --partial "yaml-fix-merge-anchor-to-spec"
+
+  run cat "${BATS_TEST_TMPDIR}/clusters/test.example/artifacts/kustomization.yaml"
+  assert_success
+  assert_output --partial "$(printf '%s\n' '  - name: lok8s.local/web' '    newName: w.example/web' '    newTag: "1"' \
+    '  - name: lok8s.local/api' '    newName: a.example/api' '    newTag: "2"')"
+  refute_output --partial "lok8s.local/<<"
 }
 
 # The reverse of the merge lists is only for the reads of env::kustomization:

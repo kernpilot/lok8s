@@ -393,3 +393,109 @@ func TestMapGetYAML11MatchesYq(t *testing.T) {
 		}
 	}
 }
+
+// keysYAML11Doc holds the cases of MapKeysYAML11 under k. The bash twin
+// reads the same file (tests/unit/spec_merge_keys_test.bats).
+const keysYAML11Doc = `x-a: &a {p: 1, q: 2}
+x-b: &b {r: 3, p: 4}
+x-c: &c {<<: [*a, *b], s: 5}
+x-svc: &svc {web: {image: w}, api: {}}
+k:
+  after: {<<: *a, z: 1, p: 9}
+  before: {z: 1, p: 9, <<: *a}
+  nested: {<<: [*c, *b], t: 6}
+  twice: {p: 1, p: 2, q: 3}
+  alias: *svc
+  block: {<<: *svc, db: {}}
+  inline: {<<: {t: 6}}
+  inlist: {<<: [{u: 7}, *a]}
+  quoted: {"<<": 1, z: 2}
+  mixed: {z: 0, <<: [*a, *c], 1: i}
+  empty: {}
+  list: [a, b]
+`
+
+// keysYAML11Cases: the keys of each case, "-" for a value that is not a
+// mapping. A merge list gives its mappings from the last to the first
+// (nested: b before c, and in c b before a), and each key comes once.
+var keysYAML11Cases = []struct{ name, want string }{
+	{"after", "p q z"},
+	{"before", "z p q"},
+	{"nested", "r p q s t"},
+	{"twice", "p q"},
+	{"alias", "web api"},
+	{"block", "web api db"},
+	{"inline", "t"},
+	{"inlist", "p q u"},
+	{"quoted", "<< z"},
+	{"mixed", "z r p q s 1"},
+	{"empty", ""},
+	{"list", "-"},
+}
+
+func TestMapKeysYAML11(t *testing.T) {
+	k := LookupYAML11(parseYAML(t, keysYAML11Doc), "k")
+	for _, tc := range keysYAML11Cases {
+		keys, ok, err := MapKeysYAML11(LookupYAML11(k, tc.name))
+		got := strings.Join(keys, " ")
+		if !ok {
+			got = "-"
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: keys %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	if _, _, err := MapKeysYAML11(LookupYAML11(parseYAML(t, "k: &k\n  a: 1\n  <<: *k\n"), "k")); !errors.Is(err, ErrMergeCycle) {
+		t.Errorf("a cycle: err = %v, want ErrMergeCycle", err)
+	}
+}
+
+// MapValueYAML11 keeps an alias as the file writes it, as a yq path read
+// gives it, and MapGetYAML11 resolves it. Both read through a merge key.
+func TestMapValueYAML11KeepsAnAlias(t *testing.T) {
+	m := LookupYAML11(parseYAML(t, "v: &v 1\nm: {<<: {k: *v}}\n"), "m")
+	raw, found, err := MapValueYAML11(m, "k")
+	if err != nil || !found || raw == nil || raw.Kind != yaml.AliasNode {
+		t.Fatalf("MapValueYAML11 = %v, %v, %v; want the alias", raw, found, err)
+	}
+	v, _, _ := MapGetYAML11(m, "k")
+	if v == nil || v.Kind != yaml.ScalarNode || v.Value != "1" {
+		t.Errorf("MapGetYAML11 = %v; want the scalar 1", v)
+	}
+}
+
+// TestMapKeysYAML11MatchesYq runs the pinned yq: the bash twin lists the
+// keys with `[.[] | key]` on the copy of spec::merge_order, and gives the
+// keys of MapKeysYAML11 in the same order.
+func TestMapKeysYAML11MatchesYq(t *testing.T) {
+	yq := filepath.Join(testutil.RepoRoot(t), ".bin", "yq")
+	if _, err := os.Stat(yq); err != nil {
+		if os.Getenv("CI") == "true" {
+			t.Fatalf("the pinned yq is missing under CI: %v", err)
+		}
+		t.Skip("no .bin/yq (b install)")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "doc.yaml")
+	writeFile(t, src, keysYAML11Doc)
+	reversed, err := exec.CommandContext(t.Context(), yq, mergeListsQuery(t)+" |= reverse", src).Output()
+	if err != nil {
+		t.Fatalf("yq (the merge order): %v", err)
+	}
+	rev := filepath.Join(dir, "reversed.yaml")
+	writeFile(t, rev, string(reversed))
+	k := LookupYAML11(parseYAML(t, keysYAML11Doc), "k")
+	for _, tc := range keysYAML11Cases {
+		if tc.want == "-" {
+			continue
+		}
+		out, err := exec.CommandContext(t.Context(), yq, "-r", ".k."+tc.name+" | [.[] | key] | .[]", rev).Output()
+		if err != nil {
+			t.Fatalf("%s: yq: %v", tc.name, err)
+		}
+		keys, _, _ := MapKeysYAML11(LookupYAML11(k, tc.name))
+		if got, want := strings.Fields(string(out)), keys; strings.Join(got, " ") != strings.Join(want, " ") {
+			t.Errorf("%s: yq lists %q, MapKeysYAML11 %q", tc.name, got, want)
+		}
+	}
+}

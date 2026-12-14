@@ -570,6 +570,21 @@ spec::merge_order() {
   yq "${_SPEC_MERGE_LISTS} |= reverse" <<< "${text}"
 }
 
+# spec::merge_keys <text> <path>: prints the keys of the map at the yq
+# <path> of the text, one on each line, as yaml.v2 decodes the map: its own
+# keys and the keys of the maps that its merge keys name, with their own
+# merge keys, each key once. A merge key is no key, and a quoted "<<" is a
+# key. yq lists them (`[.[] | key]`) through the merge keys: a key at its
+# first place, the keys of a merge key at the place of <<, and a merge list
+# in the order of the text. Run it on the copy of spec::merge_order (a
+# merge list from its last map to its first), after spec::merge_guard: yq
+# recurses on a merge cycle until the memory runs out. A map that is an
+# alias reads as the map that it names. A value that is not a map prints
+# nothing. Go twin: yqsem.MapKeysYAML11.
+spec::merge_keys() {
+  yq -r ". as \$root | ${2} | select((${_SPEC_KVER_NODE} | kind) == \"map\") | [.[] | key] | .[]" <<< "${1}"
+}
+
 # spec::_kver_read <cluster_yaml> — the shared read. Prints nothing for an
 # unset version, or two lines: the value as a problem shows it, and the
 # value. On a problem prints it (no prefix, no indent) and returns 1.

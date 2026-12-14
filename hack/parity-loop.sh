@@ -310,6 +310,32 @@ envm_refused "an anchor before its alias in a merge list" $'services:\n  web: {<
 envm_refused "two anchors of one name in a merge list" $'services:\n  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}\n  api: {<<: *a}'
 envm_refused "two anchors of other names in a merge list" $'services:\n  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}'
 
+# A merge key in the services block adds the services of its map, as Tilt
+# reads the block (spec::merge_keys, yqsem.MapKeysYAML11): web comes from
+# the merge key, before api, and no service is named <<.
+ENVS_SERVICES='x-s: &s {web: {image: w.example/web:1}}
+services:
+  <<: *s
+  api: {image: a.example/api:2}'
+for impl in go bash; do
+  mkproj "${WORK}/envs-${impl}"
+  printf '%s\n' "${ENVS_SERVICES}" > "${WORK}/envs-${impl}/services.yaml"
+  printf '# placeholder\n' > "${WORK}/envs-${impl}/clusters/alpha.dev/artifacts.yaml"
+done
+PARITY_DIR_GO="${WORK}/envs-go" PARITY_DIR_BASH="${WORK}/envs-bash" \
+  parity::run_pair --domain alpha.dev env kustomization --no-build
+envs_ok=1
+parity::compare "env kustomization (the services of a merge key)" || envs_ok=0
+for state in clusters/alpha.dev/artifacts/kustomization.yaml clusters/alpha.dev/artifacts/.cache-queue; do
+  parity::state_same "${WORK}/envs-bash/${state}" "${WORK}/envs-go/${state}" "the services of a merge key: ${state}" || envs_ok=0
+done
+envs_got="$(sed -n 's#^  - name: lok8s\.local/##p' "${WORK}/envs-go/clusters/alpha.dev/artifacts/kustomization.yaml" | tr '\n' ' ')"
+if [[ "${envs_got}" != "web api " ]]; then
+  echo "FAIL: env kustomization (the services of a merge key): the image swaps are ${envs_got}"
+  envs_ok=0
+fi
+parity::record "${envs_ok}" "lo env kustomization --no-build (the services of a merge key)"
+
 # ── lo env kustomization — services.<name>.patches (per-impl clones) ─────────
 # Every case gets fresh clones with the same services.yaml (stdin) and the
 # same domain artifact (ENVP_ART). A passing case writes the same overlay in

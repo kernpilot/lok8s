@@ -225,9 +225,10 @@ env::generate_images() {
 
   local svc_names svc
   # The names of the services, as Tilt reads the block: a block that is an
-  # alias reads as the map that it names (yq keys fails on an alias), and a
-  # block that is not a map holds no service, as the Go side reads it.
-  svc_names=$(echo "${merged}" | yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]')
+  # alias reads as the map that it names, a merge key in the block adds the
+  # services of its maps (spec::merge_keys), and a block that is not a map
+  # holds no service, as the Go side reads it.
+  svc_names=$(spec::merge_keys "${merged}" '.services')
   [[ -z "${svc_names}" ]] && return 0
 
   while IFS= read -r svc; do
@@ -329,9 +330,10 @@ env::generate_patches() {
 
   local svc_names svc
   # The names of the services, as Tilt reads the block: a block that is an
-  # alias reads as the map that it names (yq keys fails on an alias), and a
-  # block that is not a map holds no service, as the Go side reads it.
-  svc_names=$(echo "${merged}" | yq -r '.services | (select(kind == "alias") | explode(.)) // . | select(kind == "map") | keys | .[]')
+  # alias reads as the map that it names, a merge key in the block adds the
+  # services of its maps (spec::merge_keys), and a block that is not a map
+  # holds no service, as the Go side reads it.
+  svc_names=$(spec::merge_keys "${merged}" '.services')
   [[ -z "${svc_names}" ]] && return 0
 
   while IFS= read -r svc; do

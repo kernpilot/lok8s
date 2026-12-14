@@ -384,12 +384,16 @@ func (c *Context) generateImages(doc *yaml.Node, g imageRegistry) (string, error
 	}
 
 	var out strings.Builder
-	for i := 0; i+1 < len(services.Content); i += 2 {
-		svc := services.Content[i].Value
+	// The services as Tilt reads the block: a merge key in it adds the
+	// services of its maps (yqsem.MapKeysYAML11; bash: spec::merge_keys).
+	// Kustomization checked the merge keys before (CheckYAML11Merges), so
+	// the reads find no cycle.
+	names, _, _ := yqsem.MapKeysYAML11(services)
+	for _, svc := range names {
 		if svc == "" {
 			continue
 		}
-		svcNode := yqsem.Deref(services.Content[i+1])
+		svcNode, _, _ := yqsem.MapGetYAML11(services, svc)
 
 		// Skip a service that the Tiltfile skips (serviceDisabled).
 		if serviceDisabled(svcNode) {
