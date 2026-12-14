@@ -78,6 +78,24 @@ check_stdin() {
   parity::finish "lo $* (stdin)"
 }
 
+# check_stop <rc> <line> <argv...>: like check, and both implementations
+# exit <rc> with <line> as one line of stderr. check alone passes when both
+# implementations drift the same way, so the exit code and the line are
+# pinned too.
+check_stop() {
+  local want_rc="${1}" want_line="${2}" ok=1
+  shift 2
+  parity::run_pair "$@"
+  parity::compare "lo $*" || ok=0
+  # shellcheck disable=SC2154 # go_rc, bash_rc: set by parity::run_pair (hack/lib/parity.sh)
+  if (( go_rc != want_rc || bash_rc != want_rc )) || ! grep -qxF -- "${want_line}" "${WORK}/go.err"; then
+    echo "FAIL: lo $*: rc go=${go_rc} bash=${bash_rc}, want ${want_rc} and the stderr line: ${want_line}"
+    indent < "${WORK}/go.err"
+    ok=0
+  fi
+  parity::record "${ok}" "lo $*"
+}
+
 # ── lo env services ──────────────────────────────────────────────────────────
 
 check - env services                       # no services.yaml → {}
@@ -1198,15 +1216,20 @@ check - image cache svc --domain alpha.dev              # no endpoint configured
 # the order of yaml.v2. In the merge list of hidden the first map wins, so
 # hidden has no pin, and the cache stops on the missing endpoint. yq alone
 # reads the pin of the last map. The next two files stop both
-# implementations with the [error] line of lo env, also with --all.
+# implementations with the [error] line of lo env, also with --all. Each
+# check pins the exit code and the [error] line (check_stop).
 printf 'x-e: &e {image: ""}\nx-p: &p {image: pin.example/app:1}\nservices:\n  hidden: {<<: [*e, *p]}\n' > "${PROJ}/services.yaml"
-check - image cache hidden --domain alpha.dev           # no pin for Tilt: no endpoint configured
+check_stop 1 "[error] service 'hidden' has no registry.endpoint configured (set spec.registries.endpoint or services.hidden.registry.endpoint)" \
+  image cache hidden --domain alpha.dev                 # no pin for Tilt: no endpoint configured
 printf 'services:\n  app: {<<: 1}\n' > "${PROJ}/services.yaml"
-check - image cache app --domain alpha.dev              # a merge value that lo env refuses
+check_stop 1 '[error] cannot read the merged services config: a merge key (<<) has a value that is not a map, an alias of a map or a list of maps. Correct the merge key.' \
+  image cache app --domain alpha.dev                    # a merge value that lo env refuses
 printf 'services:\n  app: {<<: [&a {image: a.example/x:1}, {build: false}]}\n' > "${PROJ}/services.yaml"
-check - image cache --all --domain alpha.dev            # an anchor that a merge list defines
+check_stop 1 '[error] cannot read the merged services config: a merge list (<<: [...]) defines the anchor &a, and lo does not read an anchor in a merge list. Define the anchor outside the merge list.' \
+  image cache --all --domain alpha.dev                  # an anchor that a merge list defines
 printf 'registry: {<<: [{parallel: many}, {parallel: 2}]}\n' > "${PROJ}/services.yaml"
-check - image cache --all --domain alpha.dev            # parallel of the first map: many
+check_stop 1 '[error] registry.parallel must be a non-negative integer, got: many' \
+  image cache --all --domain alpha.dev                  # parallel of the first map: many
 rm -f "${PROJ}/services.yaml"
 # --domain BEFORE the verb (D3): bash main resolves the spec — and with it
 # KIND_EXPERIMENTAL_DOCKER_NETWORK, hence the registry name — from the
