@@ -507,7 +507,9 @@ _merge_rows_run() {
 # A hop that is an alias is the node that the YAML parser resolved, also
 # when its anchor is in an earlier entry of a key written twice: yq keeps
 # only the last entry there, so a walk with `...` does not find that anchor,
-# and _SPEC_HOP_NODE reads a copy of the node (explode). The rows with the
+# and _SPEC_HOP_NODE reads a copy of the node (explode). The same holds when
+# the earlier entry holds a later anchor of the same name as an anchor
+# that the walk finds (x): the shape is of the later anchor. The rows with the
 # merge key off the path (y, z) read each hop on its own, the others read
 # all hops in one yq call. Go twins: TestSchemaRefusesAHopThatIsNotAMap and
 # TestClusterRefRefusesAHopThatIsNotAMap (internal/lint).
@@ -524,11 +526,19 @@ _merge_rows_run() {
     cluster "${head}"'a: &s ~\na: 1\nmetadata: {name: s}\nspec: *s\n' '' \
     cluster "${head}${off}"'a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map." \
     cluster "${head}${off}"'a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n' "[error]   spec in FILE is a scalar, ${all} Write spec as a YAML map." \
-    cluster "${head}${off}"'a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n' ''
+    cluster "${head}${off}"'a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n' '' \
+    cluster "${head}"'x: &m [x]\na: &m {name: s}\na: 1\nmetadata: *m\nspec: {kind: Lo}\n' '' \
+    cluster "${head}"'x: &m {name: s}\na: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map." \
+    cluster "${head}${off}"'x: &m [x]\na: &m {name: s}\na: 1\nmetadata: *m\nspec: {kind: Lo}\n' '' \
+    cluster "${head}${off}"'x: &m {name: s}\na: &m [x]\na: 1\nmetadata: *m\nspec: {}\n' "[error]   metadata in FILE is a list, ${all} Write metadata as a YAML map."
   _merge_rows_run lint::clusterref "${PATH_CLUSTERS}/a.dev" \
     deploy "${dep}"'a: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
     deploy "${dep}${off}"'a: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
-    deploy "${dep}${off}"'a: &s {clusterRef: [x]}\na: 1\nspec: *s\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map."
+    deploy "${dep}${off}"'a: &s {clusterRef: [x]}\na: 1\nspec: *s\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}"'x: &r [x]\na: &r {domain: nope.dev}\na: 1\nspec: {clusterRef: *r}\n' "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/" \
+    deploy "${dep}"'x: &r {domain: nope.dev}\na: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map." \
+    deploy "${dep}${off}"'x: &r [x]\na: &r {domain: nope.dev}\na: 1\nspec: {clusterRef: *r}\n' "[error]   clusterRef.domain 'nope.dev' not found in .lok8s/" \
+    deploy "${dep}${off}"'x: &r {domain: nope.dev}\na: &r [x]\na: 1\nspec: {clusterRef: *r}\n' "[error]   spec.clusterRef in FILE is a list, ${ref} Write spec.clusterRef as a YAML map."
 }
 
 # lint::_merge_guard reads the shape of all hops in one yq call when the
@@ -539,7 +549,7 @@ _merge_rows_run() {
 # The merge graph does not hold it, and the guard reads no key of metadata,
 # so its read ends with no error. A later read of metadata.name goes through
 # the cycle and stops at the limits of lint::_yq, as before the guard.
-@test "lint::_merge_guard reads all hops in one yq call when the file has no merge key" {
+@test "lint::_merge_guard reads all hops in one yq call when the merge graph is empty" {
   local f="${PATH_CLUSTERS}/g.dev/cluster.lok8s.yaml" calls_file="${BATS_TEST_TMPDIR}/calls"
   mkdir -p "${PATH_CLUSTERS}/g.dev"
   eval "$(declare -f lint::_yq | sed '1s/^lint::_yq /_lint_yq_counted /')"

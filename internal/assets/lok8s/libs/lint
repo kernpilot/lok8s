@@ -462,16 +462,19 @@ lint::_yq() {
 # rule cannot read a field there, and yq cannot index a list. A hop whose
 # parent is null or missing is skipped: the rule reads nothing there.
 # The read of a hop goes through the merge keys of its parents, but not
-# through the merge keys of the hop itself: _SPEC_HOP_NODE reads no key of
-# the hop. With an empty merge graph, one yq call reads the shape of each
-# hop: no merge key in the graph names a map, so no read can loop.
-# Otherwise each hop has its own read, after the check of the merge keys of
-# its parent. The graph does not hold a merge key in an earlier entry of a
-# key written twice (`...` does not visit that entry), or a merge key whose
-# alias names an anchor there. The guard does not check a read through such
-# a merge key, and the rule did not check it before the guard either: the
-# limits of lint::_yq stop that read. Go twin: mergeProblem (internal/lint),
-# which counts these merge keys too.
+# through the merge keys of the hop itself: _SPEC_HOP_NODE and
+# _SPEC_HOP_SHAPE read no key of the hop. With an empty merge graph, one yq
+# call reads the shape of each hop. Otherwise each hop has its own read,
+# after the check of the merge keys of its parent. The graph does not hold
+# a merge key in an earlier entry of a key written twice (`...` does not
+# visit that entry), or a merge key whose alias names an anchor there. The
+# guard does not count such a merge key, and the rule did not count it
+# before the guard either. A read through a cycle there stops at the
+# limits of lint::_yq. A doubling chain of 14 maps or more there needs
+# more than _SPEC_KVER_MAX_READS map reads. Up to about 25 maps, its read
+# ends in the limits, so lint checks the fields. A longer chain stops at
+# the limits. Go twin: mergeProblem (internal/lint), which counts these
+# merge keys too: it prints the error of the cycle or of the map reads.
 lint::_merge_guard() {
   local spec_file="${1}" fields="${2}" graph node hop parent kind tag id from to name shape
   local reads='' path rest seg
@@ -492,7 +495,7 @@ lint::_merge_guard() {
         rest="${rest#.}"
         path+=" | ${_SPEC_HOP_NODE} | select(kind == \"map\") | .${seg}"
       done
-      reads+="${reads:+, }(${path} | ${_SPEC_HOP_NODE} | \"${hop} \" + kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID})"
+      reads+="${reads:+, }(${path} | ${_SPEC_HOP_SHAPE} | \"${hop} \" + .)"
     done
     lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | (${reads})" || return 1
     while read -r hop kind tag id; do
@@ -503,7 +506,7 @@ lint::_merge_guard() {
     parent="${hop%.*}"
     [[ "${hop}" == . || -n "${maps[${parent:-.}]-}" ]] || continue
     if [[ -n "${graph}" ]]; then
-      lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_HOP_NODE} | kind + \" \" + tag + \" \" + ${_SPEC_KVER_ID}" || return 1
+      lint::_yq node "${spec_file}" "${fields}" -r ". as \$root | ${hop} | ${_SPEC_HOP_SHAPE}" || return 1
     else
       node="${shapes[${hop}]-}"
     fi

@@ -235,6 +235,10 @@ func TestSchemaRefusesAHopThatIsNotAMap(t *testing.T) {
 		{"a list metadata in an earlier entry, a merge key off the path", "cluster", head + off + "a: &m [x]\na: 1\nmetadata: *m\nspec: {}\n", "metadata in %s is a list, " + all + " Write metadata as a YAML map."},
 		{"a text spec in an earlier entry, a merge key off the path", "cluster", head + off + "a: &s x\na: 1\nmetadata: {name: s}\nspec: *s\n", "spec in %s is a scalar, " + all + " Write spec as a YAML map."},
 		{"a map spec in an earlier entry, a merge key off the path", "cluster", head + off + "a: &s {kind: Lo}\na: 1\nmetadata: {name: s}\nspec: *s\n", ""},
+		{"a map metadata in an earlier entry under a reused anchor name", "cluster", head + "x: &m [x]\na: &m {name: s}\na: 1\nmetadata: *m\nspec: {kind: Lo}\n", ""},
+		{"a list metadata in an earlier entry under a reused anchor name", "cluster", head + "x: &m {name: s}\na: &m [x]\na: 1\nmetadata: *m\nspec: {}\n", "metadata in %s is a list, " + all + " Write metadata as a YAML map."},
+		{"a map metadata under a reused anchor name, a merge key off the path", "cluster", head + off + "x: &m [x]\na: &m {name: s}\na: 1\nmetadata: *m\nspec: {kind: Lo}\n", ""},
+		{"a list metadata under a reused anchor name, a merge key off the path", "cluster", head + off + "x: &m {name: s}\na: &m [x]\na: 1\nmetadata: *m\nspec: {}\n", "metadata in %s is a list, " + all + " Write metadata as a YAML map."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -271,6 +275,10 @@ func TestClusterRefRefusesAHopThatIsNotAMap(t *testing.T) {
 		{"a list clusterRef in an earlier entry of a key written twice", "a: &r [x]\na: 1\nspec: {clusterRef: *r}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
 		{"a list clusterRef in an earlier entry, a merge key off the path", off + "a: &r [x]\na: 1\nspec: {clusterRef: *r}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
 		{"a list clusterRef in a spec in an earlier entry, a merge key off the path", off + "a: &s {clusterRef: [x]}\na: 1\nspec: *s\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
+		{"a map clusterRef in an earlier entry under a reused anchor name", "x: &r [x]\na: &r {domain: nope.dev}\na: 1\nspec: {clusterRef: *r}\n", "clusterRef.domain 'nope.dev' not found in .lok8s/"},
+		{"a list clusterRef in an earlier entry under a reused anchor name", "x: &r {domain: nope.dev}\na: &r [x]\na: 1\nspec: {clusterRef: *r}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
+		{"a map clusterRef under a reused anchor name, a merge key off the path", off + "x: &r [x]\na: &r {domain: nope.dev}\na: 1\nspec: {clusterRef: *r}\n", "clusterRef.domain 'nope.dev' not found in .lok8s/"},
+		{"a list clusterRef under a reused anchor name, a merge key off the path", off + "x: &r {domain: nope.dev}\na: &r [x]\na: 1\nspec: {clusterRef: *r}\n", "spec.clusterRef in %s is a list, " + ref + " Write spec.clusterRef as a YAML map."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -338,6 +338,10 @@ _SPEC_KVER_DEREF='((alias) as $a | (line) as $l | (column) as $c | [$root | ... 
 _SPEC_KVER_NODE="((select(kind == \"alias\") | ${_SPEC_KVER_DEREF}), select(kind != \"alias\"))"
 # _SPEC_ALIAS_NODE is the node that an alias names, read through the alias,
 # as the YAML parser resolved it: the Go twins (yaml.v3) read the same node.
+# No file of the tree reads it now: it is the reference text of the copy in
+# utils/dnssearch.sh, and the tests read it (tests/unit/lint_test.bats,
+# tests/unit/lo_dns_search_test.bats). lint::_merge_guard reads its hops with
+# _SPEC_HOP_NODE and _SPEC_HOP_SHAPE.
 # The walk of _SPEC_KVER_DEREF does not visit an earlier entry of a key
 # written twice (yq keeps the last entry), so it does not find an anchor
 # there. utils/dnssearch.sh has the same text (DNSSEARCH_NODE).
@@ -350,7 +354,7 @@ _SPEC_KVER_NODE="((select(kind == \"alias\") | ${_SPEC_KVER_DEREF}), select(kind
 #     costs 2^n map reads. utils/dnssearch.sh then reads a key of the same
 #     map (.network), which has the same cost. lint::_merge_guard counts
 #     the merge keys of a map before a read goes into that map, so it reads
-#     its hops with _SPEC_HOP_NODE.
+#     no key of a hop.
 #   - yq turns a null into a map with no tag when it indexes it, so a node
 #     with no tag is not a target. A scalar target comes from explode(.),
 #     which has nothing to expand there. An alias of a null gives no node:
@@ -369,23 +373,29 @@ _SPEC_KVER_NODE="((select(kind == \"alias\") | ${_SPEC_KVER_DEREF}), select(kind
 _SPEC_ALIAS_LOOKUP='[(.["<<"]? | parent | select(kind == "map" and tag != "")), (.[0]? | parent | select(kind == "seq" and tag != ""))]'
 _SPEC_ALIAS_NODE="(select(kind != \"alias\"), (select(kind == \"alias\") | ((${_SPEC_ALIAS_LOOKUP} | .[]), (select((${_SPEC_ALIAS_LOOKUP} | length) == 0) | explode(.) | select(tag != \"\")))))"
 _SPEC_KVER_ID='((line | tostring) + ":" + (column | tostring))'
-# _SPEC_HOP_NODE is the node at a hop of lint::_merge_guard, with the yq
-# variable $root bound. A node that is not an alias is itself. An alias is
-# the node that the walk of _SPEC_KVER_DEREF finds: the merge graph
-# (_SPEC_KVER_EDGES) names that node by the same line:column. For an alias
-# to an anchor in an earlier entry of a key written twice, which the walk
-# does not visit, explode(.) gives a copy of the node that the alias names,
-# with the line:column of the alias: no line of the merge graph names that
-# copy. When an earlier entry also holds a later anchor of the same name,
-# the walk finds the anchor before it, and yq reads the later one.
-#   - The query reads no key of the node. explode(.) of an alias does not
+# _SPEC_HOP_NODE is the node at a hop of lint::_merge_guard. A node that
+# is not an alias is itself. An alias is a copy of the node that it names
+# (explode(.)), the node that yq reads. _SPEC_HOP_SHAPE is the line
+# "<kind> <tag> <id>" of that node, with the yq variable $root bound. The id
+# of an alias is the line:column of the node that the walk of
+# _SPEC_KVER_DEREF finds: the merge graph (_SPEC_KVER_EDGES) names that
+# node by the same id. For an alias to an anchor in an earlier entry of a
+# key written twice, which the walk does not visit, the id is the
+# line:column of the alias: no line of the merge graph names it. When an
+# earlier entry also holds a later anchor of the same name, the walk finds
+# the anchor before it, and yq reads the later one. Then the kind and the
+# tag are of the node that yq reads, and the id is of the other node: the
+# guard counts the merge keys of that other node.
+#   - The queries read no key of the node. explode(.) of an alias does not
 #     merge the merge keys of the node that it names (yq v4.54.3). So the
 #     guard counts the merge keys of a map before a read goes into it. A
 #     key read, as in _SPEC_ALIAS_NODE, merges them first.
-#   - explode(.) changes the alias node in memory, so the branch of a node
-#     that is not an alias comes first in the union, and explode(.) comes
-#     after the walk.
-_SPEC_HOP_NODE="(select(kind != \"alias\"), (select(kind == \"alias\") | ((${_SPEC_KVER_DEREF}), (select(([${_SPEC_KVER_DEREF}] | length) == 0) | explode(.)))))"
+#   - _SPEC_KVER_DEREF runs only on an alias: on another node it finds the
+#     nodes with no anchor. It runs before explode(.), which changes the
+#     alias node in memory. For the same reason, the branch of a node that
+#     is not an alias comes first in the union.
+_SPEC_HOP_NODE='(select(kind != "alias"), (select(kind == "alias") | explode(.)))'
+_SPEC_HOP_SHAPE="([select(kind == \"alias\") | ${_SPEC_KVER_DEREF} | ${_SPEC_KVER_ID}] as \$ids | ${_SPEC_HOP_NODE} | kind + \" \" + tag + \" \" + ((\$ids | .[0]) // ${_SPEC_KVER_ID}))"
 # The number of merge keys in the file whose value (an alias resolved once)
 # is not a map or a list of maps: yq skips those without an error.
 _SPEC_KVER_MERGES=". as \$root | [... | select(kind == \"map\") | to_entries | .[] | select(.key | tag == \"!!merge\") | .value | ${_SPEC_KVER_NODE} | select(kind != \"map\" and (kind != \"seq\" or ([.[]? | ${_SPEC_KVER_NODE} | select(kind != \"map\")] | length) > 0))] | length"
