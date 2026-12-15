@@ -3,9 +3,9 @@
 # schema validation and Tilt/label drift checks added to libs/lint.
 #
 # These exercise lint::services / lint::lok8s_yaml / lint::drift directly.
-# The tests of lint::lok8s_yaml mock yq. The tests of lint::services and
-# lint::drift run the real yq on scratch files: lint reads services.yaml
-# through its merge keys (<<) with yq expressions that a mock cannot answer.
+# They run the real yq on scratch files: lint reads services.yaml through
+# its merge keys (<<), and checks the keys of each lok8s.yaml first, with yq
+# expressions that a mock cannot answer.
 # grep runs over the tmpdir.
 
 setup() {
@@ -35,15 +35,6 @@ build:
   context: .
 YAML
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' kind build ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::lok8s_yaml "kubehz-core" "${f}"
   assert_failure
   assert_output --partial "lok8s.yaml (kubehz-core): unknown key 'kind' — allowed: build, ports, links, workloads, tilt, components"
@@ -59,15 +50,6 @@ ports:
   - from: 3000
     to: 3000
 YAML
-
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' build ports ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
 
   run lint::lok8s_yaml "api" "${f}"
   assert_success
@@ -86,23 +68,6 @@ components:
       context: ./operator
 YAML
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' components ;;
-      '.components | type') echo '!!seq' ;;
-      '.components | length') echo "2" ;;
-      '.components[0].name // ""') echo "api" ;;
-      '.components[1].name // ""') echo "operator" ;;
-      '.components[0].build // ""') echo "context: ." ;;
-      '.components[1].build // ""') echo "context: ./operator" ;;
-      '.components[0] | keys | .[]') printf '%s\n' name build ;;
-      '.components[1] | keys | .[]') printf '%s\n' name build ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::lok8s_yaml "kubehz-core" "${f}"
   assert_success
   assert_output ""
@@ -119,20 +84,6 @@ components:
       context: .
 YAML
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' build components ;;
-      '.components | type') echo '!!seq' ;;
-      '.components | length') echo "1" ;;
-      '.components[0].name // ""') echo "api" ;;
-      '.components[0].build // ""') echo "context: ." ;;
-      '.components[0] | keys | .[]') printf '%s\n' name build ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::lok8s_yaml "kubehz-core" "${f}"
   assert_failure
   assert_output --partial "'build' and 'components' are mutually exclusive"
@@ -145,15 +96,6 @@ ports:
   - from: 80
     to: 80
 YAML
-
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' ports ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
 
   run lint::lok8s_yaml "foo" "${f}"
   assert_failure
@@ -168,20 +110,6 @@ components:
       context: .
 YAML
 
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' components ;;
-      '.components | type') echo '!!seq' ;;
-      '.components | length') echo "1" ;;
-      '.components[0].name // ""') echo "" ;;
-      '.components[0].build // ""') echo "context: ." ;;
-      '.components[0] | keys | .[]') printf '%s\n' build ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
-
   run lint::lok8s_yaml "kubehz-core" "${f}"
   assert_failure
   assert_output --partial "components[0] is missing required 'name'"
@@ -193,20 +121,6 @@ YAML
 components:
   - name: api
 YAML
-
-  yq() {
-    local query="$2"
-    case "${query}" in
-      'keys | .[]') printf '%s\n' components ;;
-      '.components | type') echo '!!seq' ;;
-      '.components | length') echo "1" ;;
-      '.components[0].name // ""') echo "api" ;;
-      '.components[0].build // ""') echo "" ;;
-      '.components[0] | keys | .[]') printf '%s\n' name ;;
-      *) echo "" ;;
-    esac
-  }
-  export -f yq
 
   run lint::lok8s_yaml "kubehz-core" "${f}"
   assert_failure
@@ -1049,7 +963,11 @@ YAML
 # that file (an unknown key here). A yq path read through the merge key of
 # the second row recurses until the memory runs out. The same file without
 # the alias gets the error of the key, and an alias of an earlier anchor is
-# no error. Go twin: TestLok8sYAMLRefusesAnAliasThatContainsItself
+# no error. A map with a key twice stops the file before this check, also
+# when an anchor of itself comes first: yq keeps one entry of the key, so
+# the walk would not see the others, and a read through the merge key of
+# the eighth row recurses until the memory runs out. Go twin:
+# TestLok8sYAMLRefusesAnAliasThatContainsItself
 # (internal/lint/services_test.go).
 @test "lint::lok8s_yaml refuses an anchor whose value holds an alias of itself, and checks nothing else in the file" {
   bats_require_minimum_version 1.5.0
@@ -1062,6 +980,9 @@ YAML
     $'kind: App\nbuild: &b {watch: [*b]}@@b@@'
     $'kind: App\nbuild: {context: .}@@@@lok8s.yaml (app): unknown key \'kind\' \xe2\x80\x94 allowed: build, ports, links, workloads, tilt, components'
     $'build: &b {context: .}\nlinks: [*b]@@@@'
+    $'build: &b {watch: [*b]}\nbuild: {context: .}@@@@the top-level map in lok8s.yaml (app) has the key \'build\' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'components:\n  - &c {<<: *c, <<: {}, name: x}@@@@the map components.0 in lok8s.yaml (app) has the key \'<<\' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write one merge key with a list that puts the later map first: \'<<: *a\' and \'<<: *b\' become \'<<: [*b, *a]\'.'
+    $'build: &b {watch: [*b]}\nports: [1]\nports: [2]@@@@the top-level map in lok8s.yaml (app) has the key \'ports\' twice (the second one at line 3), so lo lint does not check lok8s.yaml (app). Write each key once.'
   )
   mkdir -p "${BATS_TEST_TMPDIR}/app"
   printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"

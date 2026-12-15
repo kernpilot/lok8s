@@ -1033,6 +1033,14 @@ A key `"<<"` in quotes, or a key `<<` with a tag, is a text key for Tilt,
 not a merge key. A map with such a key and a merge key gets the error
 with "Write each key once."
 
+A per-service `lok8s.yaml` gets the same check first, before the check of
+its anchors. The error names the service, and `lo lint` checks nothing
+else in that file:
+
+```
+the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write each key once.
+```
+
 ## Unlabeled resources
 
 The Tilt extension routes manifests to services using two labels:

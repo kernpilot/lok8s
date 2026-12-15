@@ -150,8 +150,10 @@ lint::_service_path() {
   printf '%s\n' "${spath}"
 }
 
-# lint::_equal_keys <file>: the check of the keys of the maps of the first
-# document of services.yaml. A map that has two keys with the same text is
+# lint::_equal_keys <file> [<label>]: the check of the keys of the maps of
+# the first document of the file. <label> names the file in the line:
+# services.yaml when not given, or "lok8s.yaml (<service>)" from
+# lint::lok8s_yaml. A map that has two keys with the same text is
 # an error: `app` twice, also `x` and 'x', `1` and "1", or two merge keys
 # (<<). lo lint compares the text of the keys only, so `1` and "1" are one
 # key here, although YAML reads two keys. yq
@@ -181,7 +183,7 @@ lint::_service_path() {
 # map) and gives its six values as reads of it: each other map adds no
 # value. Go twin: equalKeyProblem (internal/lint/services.go).
 lint::_equal_keys() {
-  local file="${1}" where fix
+  local file="${1}" label="${2:-services.yaml}" where fix
   local -a found=()
   # shellcheck disable=SC2016 # yq program text: $p, $d and $k are yq variables
   local program='select(document_index == 0) | [... | select(kind == "map")
@@ -197,7 +199,7 @@ lint::_equal_keys() {
   mapfile -d '' -t found < <(yq -0 -r "${program}" "${file}" 2>/dev/null)
   (( ${#found[@]} > 0 )) || return 0
   if (( ${#found[@]} != 6 )); then
-    error "  a map in services.yaml has a key twice (the second one at line ${found[0]}). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once."
+    error "  a map in ${label} has a key twice (the second one at line ${found[0]}). The key or the path of the map holds a NUL character, so lo lint does not check ${label}. Write each key once."
     return 1
   fi
   where="the map ${found[4]}"
@@ -210,7 +212,7 @@ lint::_equal_keys() {
   fi
   fix="Write each key once."
   [[ "${found[3]}" != true ]] || fix="Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
-  error "  ${where} in services.yaml has the key '${found[5]}' twice (the second one at line ${found[0]}), so lo lint does not check services.yaml. ${fix}"
+  error "  ${where} in ${label} has the key '${found[5]}' twice (the second one at line ${found[0]}), so lo lint does not check ${label}. ${fix}"
   return 1
 }
 
@@ -721,6 +723,13 @@ lint::services() {
 lint::lok8s_yaml() {
   local name="${1}" file="${2}"
   local errs=0
+
+  # -- keys twice -- a map with two keys of the same text
+  # (lint::_equal_keys): yq keeps one entry of the text, so the walk of the
+  # anchors and the reads after it would not see the entries before it.
+  # One error, and lint checks nothing else in this file. Go twin: the same
+  # step of lok8sYAML.
+  lint::_equal_keys "${file}" "lok8s.yaml (${name})" || return 1
 
   # -- anchors -- an anchor whose value holds an alias of itself: Tilt
   # stops on the file (read_yaml decodes it with yaml.v2: "anchor 'x' value
