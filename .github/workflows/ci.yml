@@ -72,9 +72,9 @@ jobs:
           # behind a red gate, having passed on 2026-08-01 with this same pinned
           # URL. Pinning removes the API call; the checksum makes the download
           # verifiable, which resolving "latest" never was.
-          B_VERSION=4.18.8
+          B_VERSION=4.19.0
           curl -fsSL "https://github.com/fentas/b/releases/download/v${B_VERSION}/b-linux-amd64.tar.gz" -o /tmp/b.tar.gz
-          echo "297e07f301060480a78380afae066b3c0013c572d704862e2b2f2a4477540aad  /tmp/b.tar.gz" | sha256sum -c -
+          echo "bcfaa04876a1752b7361942296a0b17a0e0743fffa6d0e39fabca84cc3e5e1f7  /tmp/b.tar.gz" | sha256sum -c -
           mkdir -p "${HOME}/.local/bin"
           tar -xzf /tmp/b.tar.gz -C "${HOME}/.local/bin" b
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
@@ -90,8 +90,9 @@ jobs:
             || { echo "::error::bash cannot load the :args builtin from .bin/argsh.so"; exit 1; }
 
       - name: The installed yq is the pinned release
-        # b exits 0 when a binary fails to install, and the bats container
-        # then runs its own yq: check .bin/yq against the pin in .bin/b.yaml.
+        # b v4.18.8 and older exit 0 when a binary fails to install, and the
+        # bats container then runs its own yq: check .bin/yq against the pin
+        # in .bin/b.yaml. The check also catches a yq of another version.
         run: bash hack/check-yq-pin.sh
 
       - name: Vendored argsh runtime is in sync with the lockfile
@@ -285,9 +286,9 @@ jobs:
           # b installs here. With the install after the tests they skipped
           # silently on every CI run; under CI=true they now FAIL when the
           # toolchain is missing (render_inprocess_test.go: requireToolchain).
-          B_VERSION=4.18.8
+          B_VERSION=4.19.0
           curl -fsSL "https://github.com/fentas/b/releases/download/v${B_VERSION}/b-linux-amd64.tar.gz" -o /tmp/b.tar.gz
-          echo "297e07f301060480a78380afae066b3c0013c572d704862e2b2f2a4477540aad  /tmp/b.tar.gz" | sha256sum -c -
+          echo "bcfaa04876a1752b7361942296a0b17a0e0743fffa6d0e39fabca84cc3e5e1f7  /tmp/b.tar.gz" | sha256sum -c -
           mkdir -p "${HOME}/.local/bin"
           tar -xzf /tmp/b.tar.gz -C "${HOME}/.local/bin" b
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
@@ -300,9 +301,10 @@ jobs:
           make -C kustomize build
 
       - name: The installed yq is the pinned release
-        # b exits 0 when a binary fails to install: the Go tests
-        # (TestMergeMatchesPinnedYQ) and the parity harnesses run .bin/yq, so
-        # check it against the pin in .bin/b.yaml.
+        # b v4.18.8 and older exit 0 when a binary fails to install: the Go
+        # tests (TestMergeMatchesPinnedYQ) and the parity harnesses run
+        # .bin/yq, so check it against the pin in .bin/b.yaml. The check also
+        # catches a yq of another version.
         run: bash hack/check-yq-pin.sh
 
       - name: Locale en_US.UTF-8 (the bash twin of the version reader)
@@ -441,9 +443,9 @@ jobs:
           # behind a red gate, having passed on 2026-08-01 with this same pinned
           # URL. Pinning removes the API call; the checksum makes the download
           # verifiable, which resolving "latest" never was.
-          B_VERSION=4.18.8
+          B_VERSION=4.19.0
           curl -fsSL "https://github.com/fentas/b/releases/download/v${B_VERSION}/b-linux-amd64.tar.gz" -o /tmp/b.tar.gz
-          echo "297e07f301060480a78380afae066b3c0013c572d704862e2b2f2a4477540aad  /tmp/b.tar.gz" | sha256sum -c -
+          echo "bcfaa04876a1752b7361942296a0b17a0e0743fffa6d0e39fabca84cc3e5e1f7  /tmp/b.tar.gz" | sha256sum -c -
           mkdir -p "${HOME}/.local/bin"
           tar -xzf /tmp/b.tar.gz -C "${HOME}/.local/bin" b
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
@@ -451,8 +453,9 @@ jobs:
           ./.bin/argsh builtins install   # argsh.so — bats runtime + builtins
 
       - name: The installed yq is the pinned release
-        # b exits 0 when a binary fails to install, and the bats container
-        # then runs its own yq: check .bin/yq against the pin in .bin/b.yaml.
+        # b v4.18.8 and older exit 0 when a binary fails to install, and the
+        # bats container then runs its own yq: check .bin/yq against the pin
+        # in .bin/b.yaml. The check also catches a yq of another version.
         run: bash hack/check-yq-pin.sh
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -565,9 +568,9 @@ jobs:
           # behind a red gate, having passed on 2026-08-01 with this same pinned
           # URL. Pinning removes the API call; the checksum makes the download
           # verifiable, which resolving "latest" never was.
-          B_VERSION=4.18.8
+          B_VERSION=4.19.0
           curl -fsSL "https://github.com/fentas/b/releases/download/v${B_VERSION}/b-linux-amd64.tar.gz" -o /tmp/b.tar.gz
-          echo "297e07f301060480a78380afae066b3c0013c572d704862e2b2f2a4477540aad  /tmp/b.tar.gz" | sha256sum -c -
+          echo "bcfaa04876a1752b7361942296a0b17a0e0743fffa6d0e39fabca84cc3e5e1f7  /tmp/b.tar.gz" | sha256sum -c -
           mkdir -p "${HOME}/.local/bin"
           tar -xzf /tmp/b.tar.gz -C "${HOME}/.local/bin" b
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
@@ -583,8 +586,9 @@ jobs:
           echo "${GITHUB_WORKSPACE}/.bin" >> "${GITHUB_PATH}"
 
       - name: The installed yq is the pinned release
-        # b exits 0 when a binary fails to install: the bash leg of lo up runs
-        # .bin/yq, so check it against the pin in .bin/b.yaml.
+        # b v4.18.8 and older exit 0 when a binary fails to install: the bash
+        # leg of lo up runs .bin/yq, so check it against the pin in
+        # .bin/b.yaml. The check also catches a yq of another version.
         run: bash hack/check-yq-pin.sh
 
       - name: Build the Secret plugin (the bash leg mints the registry cert through it)

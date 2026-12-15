@@ -11,7 +11,14 @@ binaries:
     groups: [core]
   ssh-to-age:
     groups: [core]
+  # kubectl is PINNED to KubectlVersion (internal/toolchain/pins.go), the
+  # kubectl of the b.yaml template and of the operator image. It stays
+  # within one minor of kindest/node v1.36.1, the default node image of the
+  # pinned kind. b v4.19.0 downloads it from dl.k8s.io. Bump it with
+  # KubectlVersion, then mise.toml, and run `b install kubectl` to refresh
+  # its .bin/b.lock row.
   kubectl:
+    version: v1.36.2
     groups: [core]
   jq:
     groups: [core]
@@ -21,9 +28,10 @@ binaries:
   # recorded before the pin, v4.52.5, panics on the expressions of the bash
   # version reader (.lok8s/utils/spec.sh: "index out of range [-1]"). Bump
   # the version, the lock and mise.toml together. `b install` (all, as CI
-  # runs it) and `b install yq@<version>` honour the pin. A bare
-  # `b install yq` does not: b v4.18.8 takes its built-in yq preset, not
-  # this entry, for a named install, so it gets the latest release.
+  # runs it), `b install yq@<version>` and, since b v4.19.0, a bare
+  # `b install yq` honour the pin: a named install applies the entry of
+  # this file. b v4.18.8 took its built-in yq preset for a named install
+  # and got the latest release.
   yq:
     version: v4.54.3
     groups: [core]
@@ -87,9 +95,6 @@ binaries:
     groups: [local]
   tilt:
     groups: [local]
-  github.com/bats-core/bats-core:
-    alias: bats
-    groups: [local, core]
 
   clusterctl:
     groups: [capi]
