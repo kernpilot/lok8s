@@ -778,7 +778,8 @@ existing part only when it has the mark of this cluster:
   reads the server by that id again right before the reimage. A server that
   has another name or no mark at that time is not reimaged.
 
-**Limits.** lok8s checked these rules against hcloud v1.70.2: the flag
+**Limits.** lok8s checked these rules against hcloud v1.70.2, and again
+against v1.72.1, the release that the lok8s `.bin/b.yaml` pins: the flag
 lists of each kind, the switches, and how `--ssh-key=` turns off
 `default-ssh-keys`. Another `hcloud` version can have other flags or
 defaults, and lok8s does not check the version. A check and the change

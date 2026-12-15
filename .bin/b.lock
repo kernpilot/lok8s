@@ -14,15 +14,15 @@
     },
     {
       "name": "clusterctl",
-      "version": "",
-      "sha256": "b20044c66b62e273d6fe101ea82a00dc2329c28e2bca1e9b6274b744474429ba",
+      "version": "v1.15.0",
+      "sha256": "7294fd8af691a586a7b66c300afc8938ff27918ed5e53d95c97e778589b5617c",
       "source": "github.com/kubernetes-sigs/cluster-api",
       "preset": true
     },
     {
       "name": "hcloud",
-      "version": "",
-      "sha256": "a656183ea9b126fec269df753f95120342e52a3069c92597f2a629b8343e39e3",
+      "version": "v1.72.1",
+      "sha256": "f54051d868e624335943256f8589cd8302e79340457dcdadac5306f6cb5ea6a7",
       "source": "github.com/hetznercloud/cli",
       "preset": true
     },
@@ -35,15 +35,15 @@
     },
     {
       "name": "mkcert",
-      "version": "",
+      "version": "v1.4.4",
       "sha256": "6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52",
       "source": "github.com/FiloSottile/mkcert",
       "preset": true
     },
     {
       "name": "kubeone",
-      "version": "",
-      "sha256": "b7383fe1a5b854bfb1d7a8dbf6db17e787af190eb5d0102d50c02009e1f513d2",
+      "version": "v1.15.1",
+      "sha256": "29418f7f1fe6fc73fdcd2ce58248a8cc9b0bd2b7d850bbc479e7849dcd372249",
       "source": "github.com/kubermatic/kubeone",
       "provider": "github"
     },
@@ -63,22 +63,22 @@
     },
     {
       "name": "kind",
-      "version": "",
-      "sha256": "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa",
+      "version": "v0.32.0",
+      "sha256": "50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54",
       "source": "github.com/kubernetes-sigs/kind",
       "preset": true
     },
     {
       "name": "jq",
-      "version": "",
-      "sha256": "020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d",
+      "version": "jq-1.8.2",
+      "sha256": "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
       "source": "github.com/jqlang/jq",
       "preset": true
     },
     {
       "name": "tilt",
-      "version": "",
-      "sha256": "a14ab92eafd10f6fc4e08694ff67e6dfbfc7940e0d39a3f3fd3b5d5f160c5a81",
+      "version": "v0.38.0",
+      "sha256": "848a449b30eff780ae33ecc59f90fb5544ba27dcfd32803a2cab6f4f99d1c251",
       "source": "github.com/windmilleng/tilt",
       "preset": true
     },
@@ -99,14 +99,14 @@
     },
     {
       "name": "sops",
-      "version": "",
-      "sha256": "620a9d7e3352ababeca6908cea24a6e8b14ce89a448ddbd3f94f1ef3398f470a",
+      "version": "v3.13.3",
+      "sha256": "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b",
       "source": "github.com/getsops/sops",
       "preset": true
     },
     {
       "name": "ssh-to-age",
-      "version": "",
+      "version": "v1.3.0",
       "sha256": "0a25d354e8154e79cfeecc5443ccf24136efd9d6c903fd03f61858e19a7020c6",
       "source": "github.com/Mic92/ssh-to-age",
       "preset": true

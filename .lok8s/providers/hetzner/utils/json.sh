@@ -93,6 +93,9 @@ _HETZNER_KEY_RE='^[a-z0-9][a-z0-9-]*(#[A-Za-z0-9._-]*)?$'
 #   load-balancer  internal/cmd/loadbalancer/create.go:25-54
 #   server         internal/cmd/server/create.go:49-97
 #   volume         internal/cmd/volume/create.go:26-45
+# hcloud CLI v1.72.1, the release that the lok8s .bin/b.yaml pins, has the
+# same create flags with the same types at the same lines, and the same
+# flags of the root command (internal/cli/root.go:84 there).
 # Not on any list: the flags of the hcloud command itself. These are the
 # persistent flags of the root command (internal/cli/root.go:81 adds each
 # option of internal/state/config/options.go:84-188 that has a flag: config,

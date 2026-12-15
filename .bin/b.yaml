@@ -7,9 +7,18 @@
 binaries:
   oci://docker: {}
 
+  # PINNED: sops, ssh-to-age and jq here, mkcert, tilt, clusterctl, hcloud
+  # and kubeone below. Each pin is the latest release on 2026-12-15, the
+  # release that CI installed while the entry floated. A floating entry
+  # gave each CI run the release of that day, and .bin/b.lock kept the
+  # rows of older files. To bump one, change its version here and in
+  # mise.toml, then run `b install <key>` to refresh its .bin/b.lock row.
+  # kind and kubectl follow internal/toolchain/pins.go (see below).
   sops:
+    version: v3.13.3
     groups: [core]
   ssh-to-age:
+    version: v1.3.0
     groups: [core]
   # kubectl is PINNED to KubectlVersion (internal/toolchain/pins.go), the
   # kubectl of the b.yaml template and of the operator image. It stays
@@ -20,7 +29,9 @@ binaries:
   kubectl:
     version: v1.36.2
     groups: [core]
+  # jq tags its releases jq-<version>, and b downloads by the tag.
   jq:
+    version: jq-1.8.2
     groups: [core]
   # yq is PINNED: without a version, `b install` resolved the latest
   # release and rewrote the tracked b.lock. The pinned version is the
@@ -89,19 +100,31 @@ binaries:
     file: ../.kustomize/khelm.mgoltzsche.github.com/v2/chartrenderer/ChartRenderer
     groups: [kustomize]
 
+  # kind is PINNED to KindVersion (internal/toolchain/pins.go), the kind
+  # of the b.yaml template and of the operator image, so CI runs the kind
+  # of a project. kind v0.32.0 defaults to kindest/node v1.36.1. The e2e
+  # clusters (tests/e2e/) set their node images (v1.31.4, v1.31.12 and
+  # v1.35.0). Bump it with KindVersion, then mise.toml, and run
+  # `b install kind` to refresh its .bin/b.lock row.
   kind:
+    version: v0.32.0
     groups: [local]
   mkcert:
+    version: v1.4.4
     groups: [local]
   tilt:
+    version: v0.38.0
     groups: [local]
 
   clusterctl:
+    version: v1.15.0
     groups: [capi]
   hcloud:
+    version: v1.72.1
     groups: [capi, kubeone]
 
   github.com/kubermatic/kubeone:
+    version: v1.15.1
     groups: [kubeone]
 
   # shellcheck: the local lint of one shell file before CI, with the

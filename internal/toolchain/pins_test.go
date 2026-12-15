@@ -105,9 +105,9 @@ func TestTemplateCarriesThePins(t *testing.T) {
 }
 
 // TestContributorBYamlCarriesThePins: the contributor .bin/b.yaml installs
-// the pinned kustomize, khelm, yq and kubectl releases. A floating entry let
-// CI install khelm v3.0.0 next to the linked v2.8.0 (2026-10-21), and the
-// chart byte-parity test failed on every PR. The test also reads the
+// the pinned kustomize, khelm, yq, kubectl and kind releases. A floating
+// entry let CI install khelm v3.0.0 next to the linked v2.8.0 (2026-10-21),
+// and the chart byte-parity test failed on every PR. The test also reads the
 // version of the one khelm entry and the one kubectl entry of .bin/b.lock
 // and their releases in mise.toml, and checks that they name KhelmVersion
 // and KubectlVersion (b.lock writes them after a "v"). It does not check
@@ -133,12 +133,14 @@ func TestContributorBYamlCarriesThePins(t *testing.T) {
 			"github.com/mgoltzsche/khelm": "v" + KhelmVersion,
 			"yq":                          YQVersion,
 			"kubectl":                     KubectlVersion,
+			"kind":                        KindVersion,
 		}},
 		Got: testutil.Tree{Name: "the contributor .bin/b.yaml", Files: map[string]string{
 			"kustomize":                   doc.Binaries["kustomize"].Version,
 			"github.com/mgoltzsche/khelm": doc.Binaries["github.com/mgoltzsche/khelm"].Version,
 			"yq":                          doc.Binaries["yq"].Version,
 			"kubectl":                     doc.Binaries["kubectl"].Version,
+			"kind":                        doc.Binaries["kind"].Version,
 		}},
 		Sync: "bump .bin/b.yaml with internal/toolchain/pins.go, then run b install to refresh .bin/b.lock",
 	}.Check(t)
