@@ -669,35 +669,29 @@ func TestLok8sYAMLDocumentEndMarker(t *testing.T) {
 // doubles 13 times. The route names are the lines of yq -r
 // '.components[].name' (componentRouteNames): "null" for a component
 // without a name and for a null component, ~ for a name ~, no line for a
-// scalar component, and no line after a component that is a list. Bats
-// twin:
+// scalar component, and no line after a component that is a list. Each
+// row gives the names of all the label warnings of drift, in their order.
+// Bats twin:
 // "lint::drift reads the components of a lok8s.yaml as Tilt reads them"
 // (tests/unit/lint_services_test.bats).
 func TestDriftReadsTheComponentsAsTilt(t *testing.T) {
 	t.Parallel()
-	const (
-		apiLabel   = "no 'lok8s.dev/name: api' label"
-		appLabel   = "no 'lok8s.dev/name: app' label"
-		webLabel   = "no 'lok8s.dev/name: web' label"
-		nullLabel  = "no 'lok8s.dev/name: null' label"
-		tildeLabel = "no 'lok8s.dev/name: ~' label"
-	)
 	for _, tc := range []struct {
 		name, lok8s string
-		want, not   []string
+		labels      []string
 	}{
-		{"a name from a merge key", "components:\n  - <<: {name: api, build: {context: .}}\n", nil, []string{"silently drop"}},
-		{"a name from the first map of a merge list", "components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]\n", nil, []string{"silently drop"}},
-		{"components from a merge key", "<<: {components: [{name: api, build: {context: .}}]}\n", nil, []string{"silently drop"}},
-		{"the document after a null document", "~\n---\ncomponents:\n  - {name: api, build: {context: .}}\n", nil, []string{"silently drop"}},
-		{"components through an alias", "workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c\n", nil, []string{"silently drop"}},
-		{"two documents", "components:\n  - {name: api, build: {context: .}}\n---\nx: 1\n", []string{appLabel}, []string{apiLabel}},
-		{"a merge chain that doubles 13 times", mergeChain(13) + "components: [{<<: *a13, name: api, build: {context: .}}]\n", []string{appLabel}, []string{apiLabel}},
-		{"a component without a name", "components:\n  - {build: {context: .}}\n", []string{nullLabel}, nil},
-		{"a name ~", "components:\n  - {name: ~, build: {context: .}}\n", []string{tildeLabel}, []string{nullLabel}},
-		{"a null component", "components:\n  - ~\n  - {name: api, build: {context: .}}\n", []string{nullLabel}, nil},
-		{"a scalar component", "components:\n  - x\n  - {name: web, build: {context: .}}\n", []string{webLabel}, []string{nullLabel}},
-		{"a component that is a list", "components:\n  - [a]\n  - {name: web, build: {context: .}}\n", nil, []string{"silently drop"}},
+		{"a name from a merge key", "components:\n  - <<: {name: api, build: {context: .}}\n", nil},
+		{"a name from the first map of a merge list", "components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]\n", nil},
+		{"components from a merge key", "<<: {components: [{name: api, build: {context: .}}]}\n", nil},
+		{"the document after a null document", "~\n---\ncomponents:\n  - {name: api, build: {context: .}}\n", nil},
+		{"components through an alias", "workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c\n", nil},
+		{"two documents", "components:\n  - {name: api, build: {context: .}}\n---\nx: 1\n", []string{"app"}},
+		{"a merge chain that doubles 13 times", mergeChain(13) + "components: [{<<: *a13, name: api, build: {context: .}}]\n", []string{"app"}},
+		{"a component without a name", "components:\n  - {build: {context: .}}\n", []string{"null"}},
+		{"a name ~", "components:\n  - {name: ~, build: {context: .}}\n", []string{"~"}},
+		{"a null component", "components:\n  - ~\n  - {name: api, build: {context: .}}\n", []string{"null"}},
+		{"a scalar component", "components:\n  - x\n  - {name: web, build: {context: .}}\n", []string{"web"}},
+		{"a component that is a list", "components:\n  - [a]\n  - {name: web, build: {context: .}}\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -706,16 +700,17 @@ func TestDriftReadsTheComponentsAsTilt(t *testing.T) {
 			testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), tc.lok8s)
 			testutil.WriteFile(t, filepath.Join(base, "app", "deploy", "d.yaml"), "metadata:\n  labels:\n    lok8s.dev/name: api\n")
 			l.drift()
-			got := errOut.String()
-			for _, w := range tc.want {
-				if !strings.Contains(got, w) {
-					t.Errorf("stderr:\n%s\nwant %q", got, w)
+			var got []string
+			for line := range strings.Lines(errOut.String()) {
+				if !strings.Contains(line, "will silently drop these manifests") {
+					continue
 				}
+				_, rest, _ := strings.Cut(line, "no 'lok8s.dev/name: ")
+				name, _, _ := strings.Cut(rest, "' label found in ")
+				got = append(got, name)
 			}
-			for _, n := range tc.not {
-				if strings.Contains(got, n) {
-					t.Errorf("stderr:\n%s\nwant no %q", got, n)
-				}
+			if !slices.Equal(got, tc.labels) {
+				t.Errorf("stderr:\n%s\nlabel warnings %q, want %q", errOut.String(), got, tc.labels)
 			}
 		})
 	}

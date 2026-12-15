@@ -1140,45 +1140,40 @@ YAML
 # names are the lines of yq -r '.components[].name': "null" for a component
 # without a name and for a null component, ~ for a name ~, no line for a
 # scalar component, and no line after a component that is a list. A row is
-# file@@label@@label: drift warns about the first label and not about the
-# second. A row with no first label gets no warning. Go twin:
-# TestDriftReadsTheComponentsAsTilt
-# (internal/lint/services_test.go).
+# file@@names: the names of all the label warnings of drift, in their
+# order, with a space between two names. Go twin:
+# TestDriftReadsTheComponentsAsTilt (internal/lint/services_test.go).
 @test "lint::drift reads the components of a lok8s.yaml as Tilt reads them" {
-  local row file want not
+  local row file want
+  local -a names=()
   local chain="a0: &a0 {x: 1}" i
   for (( i = 1; i <= 13; i++ )); do
     chain+=$'\n'"a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
   done
   local -a rows=(
-    $'components:\n  - <<: {name: api, build: {context: .}}@@@@'
-    $'components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]@@@@'
-    $'<<: {components: [{name: api, build: {context: .}}]}@@@@'
-    $'~\n---\ncomponents:\n  - {name: api, build: {context: .}}@@@@'
-    $'workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c@@@@'
-    $'components:\n  - {name: api, build: {context: .}}\n---\nx: 1@@app@@api'
-    "${chain}"$'\ncomponents: [{<<: *a13, name: api, build: {context: .}}]@@app@@api'
-    $'components:\n  - {build: {context: .}}@@null@@'
-    $'components:\n  - {name: ~, build: {context: .}}@@~@@null'
-    $'components:\n  - ~\n  - {name: api, build: {context: .}}@@null@@'
-    $'components:\n  - x\n  - {name: web, build: {context: .}}@@web@@null'
-    $'components:\n  - [a]\n  - {name: web, build: {context: .}}@@@@web'
+    $'components:\n  - <<: {name: api, build: {context: .}}@@'
+    $'components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]@@'
+    $'<<: {components: [{name: api, build: {context: .}}]}@@'
+    $'~\n---\ncomponents:\n  - {name: api, build: {context: .}}@@'
+    $'workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c@@'
+    $'components:\n  - {name: api, build: {context: .}}\n---\nx: 1@@app'
+    "${chain}"$'\ncomponents: [{<<: *a13, name: api, build: {context: .}}]@@app'
+    $'components:\n  - {build: {context: .}}@@null'
+    $'components:\n  - {name: ~, build: {context: .}}@@~'
+    $'components:\n  - ~\n  - {name: api, build: {context: .}}@@null'
+    $'components:\n  - x\n  - {name: web, build: {context: .}}@@web'
+    $'components:\n  - [a]\n  - {name: web, build: {context: .}}@@'
   )
   mkdir -p "${BATS_TEST_TMPDIR}/app/deploy"
   printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
   printf 'metadata:\n  labels:\n    lok8s.dev/name: api\n' > "${BATS_TEST_TMPDIR}/app/deploy/d.yaml"
   for row in "${rows[@]}"; do
-    file="${row%%@@*}" row="${row#*@@}"
-    want="${row%%@@*}" not="${row#*@@}"
+    file="${row%%@@*}" want="${row#*@@}"
     printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
     run lint::drift
     assert_success
-    if [[ -n "${want}" ]]; then
-      assert_output --partial "no 'lok8s.dev/name: ${want}' label"
-    else
-      refute_output --partial "silently drop"
-    fi
-    [[ -z "${not}" ]] || refute_output --partial "no 'lok8s.dev/name: ${not}' label"
+    mapfile -t names < <(sed -n "s/.*no 'lok8s\.dev\/name: \(.*\)' label found in .* will silently drop these manifests.*/\1/p" <<< "${output}")
+    [ "${names[*]}" = "${want}" ] || { echo "${file}: label warnings '${names[*]}', want '${want}'"; echo "${output}"; return 1; }
   done
 }
 
