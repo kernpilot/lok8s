@@ -27,8 +27,8 @@ import (
 )
 
 var (
-	// bVersionRE is an assignment of the b version: B_VERSION=4.18.8 in a
-	// run script, or B_VERSION: "4.18.8" in an env block.
+	// bVersionRE is an assignment of the b version: B_VERSION=4.19.0 in a
+	// run script, or B_VERSION: "4.19.0" in an env block.
 	bVersionRE = regexp.MustCompile(`^\s*B_VERSION\s*[=:]\s*"?([^"\s]*)"?\s*$`)
 	// bURLRE is a b release asset URL: the version from B_VERSION or
 	// written in the URL.

@@ -8,8 +8,10 @@
 #   E2E=1 tests/e2e/run.sh ...          # actually spin up clusters
 #                                       # (tests skip otherwise)
 #
-# Runs bats. `b install` puts one under .bin/bin, together with the
-# bats-support and bats-assert the helpers load from .bin/lib.
+# Runs bats: one from PATH or .bin/bin, with the bats-support and
+# bats-assert that the helpers load from .bin/lib. b does not install
+# them: the step "Install bats and its libraries" of
+# .github/workflows/e2e.yml installs the pinned tarballs at these paths.
 
 set -euo pipefail
 
@@ -58,13 +60,15 @@ elif command -v argsh &>/dev/null; then
     echo "note: bats-support/bats-assert are not installed, so this run goes" >&2
     echo "      through 'argsh test'. If argsh has no host bats either it" >&2
     echo "      forwards to its container, which has no docker socket and" >&2
-    echo "      cannot stand a cluster up. Install them with: ./.bin/b install" >&2
+    echo "      cannot stand a cluster up. Install them under .bin/lib, as the" >&2
+    echo "      step 'Install bats and its libraries' of .github/workflows/e2e.yml does." >&2
   fi
   _run_bats() { argsh test "$@"; }
 else
   echo "error: no usable bats runner." >&2
-  echo "       run: ./.bin/b install   (installs bats under .bin/bin and" >&2
-  echo "       bats-support + bats-assert under .bin/lib)" >&2
+  echo "       install bats on PATH or under .bin/bin, and bats-support +" >&2
+  echo "       bats-assert under .bin/lib, as the step 'Install bats and its" >&2
+  echo "       libraries' of .github/workflows/e2e.yml does." >&2
   exit 1
 fi
 

@@ -45,19 +45,19 @@ type Release struct {
 	Assets map[string]string
 }
 
-// BRelease is the pinned b. Verified 2026-11-09: v4.18.8 is the latest
-// release (published 2026-11-09); the sums are from its checksums.txt
-// (https://github.com/fentas/b/releases/download/v4.18.8/checksums.txt,
+// BRelease is the pinned b. Verified 2026-12-15: v4.19.0 is the latest
+// release (published 2026-11-22); the sums are from its checksums.txt
+// (https://github.com/fentas/b/releases/download/v4.19.0/checksums.txt,
 // GPG-signed by the maintainer as checksums.txt.sig) and match the
 // downloaded tarballs. b ships linux, freebsd and windows builds — no
 // darwin — so only the two linux architectures `lo` itself is released
 // for are listed; macOS users install b by hand (see Bootstrap).
 var BRelease = Release{
-	Version: "4.18.8",
+	Version: "4.19.0",
 	BaseURL: "https://github.com/fentas/b/releases/download",
 	Assets: map[string]string{
-		"b-linux-amd64.tar.gz": "297e07f301060480a78380afae066b3c0013c572d704862e2b2f2a4477540aad",
-		"b-linux-arm64.tar.gz": "db041e60a5dcb639ef7e4bf227ef6127477f749ee793740d16aecdd3aef81207",
+		"b-linux-amd64.tar.gz": "bcfaa04876a1752b7361942296a0b17a0e0743fffa6d0e39fabca84cc3e5e1f7",
+		"b-linux-arm64.tar.gz": "fc30046a1ec539f8feaa70d38d2312d933110d4f225fe455e2ea4e4941016289",
 	},
 }
 

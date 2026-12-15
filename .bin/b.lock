@@ -1,9 +1,9 @@
 {
   "version": 1,
   "tool": {
-    "b": "v4.18.8"
+    "b": "v4.19.0"
   },
-  "timestamp": "2026-11-22T07:41:25Z",
+  "timestamp": "2026-12-15T01:23:21Z",
   "binaries": [
     {
       "name": "argsh",
@@ -49,8 +49,8 @@
     },
     {
       "name": "kubectl",
-      "version": "",
-      "sha256": "7c27adc64a84d1c0cc3dcf7bf4b6e916cc00f3f576a2dbac51b318d926032437",
+      "version": "v1.36.2",
+      "sha256": "1e9045ec32bea85da43de85f0065358529ea7c7a152eca78154fba5b58c27d82",
       "source": "",
       "preset": true
     },
@@ -113,8 +113,8 @@
     },
     {
       "name": "b",
-      "version": "v4.18.8",
-      "sha256": "9ac12154b0532204c9f637b8d63c8460924eb489e54caa5f68bf5a985f1bb0a9",
+      "version": "v4.19.0",
+      "sha256": "26a1e3743cc52bd4d7bd503f5271f182f8d45181a14ee9f895aded761a26a83c",
       "source": "github.com/fentas/b",
       "preset": true
     },

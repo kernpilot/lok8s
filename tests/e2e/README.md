@@ -98,8 +98,11 @@ run you meant as unit tests.
 ## Prerequisites
 
 Tests run under bats. `argsh test` brings it, with bats-support and
-bats-assert. `b install` puts the same set under `.bin/bin` and
-`.bin/lib`.
+bats-assert. On the host, `run.sh` uses a `bats` from `PATH` or
+`.bin/bin/bats`, with bats-support and bats-assert under `.bin/lib`.
+`b` does not install them. The step "Install bats and its libraries" of
+`.github/workflows/e2e.yml` installs the pinned release tarballs at these
+paths, and you can do the same steps on your machine.
 
 Per-scenario prerequisites (a scenario skips when one is missing):
 

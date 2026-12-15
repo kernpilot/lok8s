@@ -12,7 +12,7 @@
 
 [tools]
 # ── core (framework + remote deploy) ────────────────────────────
-kubectl    = "1.31.0"
+kubectl    = "1.36.2"
 yq         = "4.54.3"
 jq         = "1.7"
 kustomize  = "5.8.1"

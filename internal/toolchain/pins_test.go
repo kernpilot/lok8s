@@ -87,6 +87,7 @@ func TestTemplateCarriesThePins(t *testing.T) {
 			"github.com/kernpilot/lok8s":  "v0.3.0",
 			"yq":                          YQVersion,
 			"kind":                        KindVersion,
+			"kubectl":                     KubectlVersion,
 		}},
 		Got:    testutil.Tree{Name: "the b.yaml template", Files: PinnedEntries("0.3.0")},
 		Sync:   "bump internal/toolchain/pins.go and template.go together",
@@ -104,12 +105,13 @@ func TestTemplateCarriesThePins(t *testing.T) {
 }
 
 // TestContributorBYamlCarriesThePins: the contributor .bin/b.yaml installs
-// the pinned kustomize and khelm releases. A floating entry let CI install
-// khelm v3.0.0 next to the linked v2.8.0 (2026-10-21), and the chart
-// byte-parity test failed on every PR. The test also reads the version of
-// the one khelm entry of .bin/b.lock and the khelm release of mise.toml,
-// and checks that both name KhelmVersion (b.lock writes it after a "v").
-// It does not check the sha256 of the b.lock entry.
+// the pinned kustomize, khelm, yq and kubectl releases. A floating entry let
+// CI install khelm v3.0.0 next to the linked v2.8.0 (2026-10-21), and the
+// chart byte-parity test failed on every PR. The test also reads the
+// version of the one khelm entry and the one kubectl entry of .bin/b.lock
+// and their releases in mise.toml, and checks that they name KhelmVersion
+// and KubectlVersion (b.lock writes them after a "v"). It does not check
+// the sha256 of a b.lock entry.
 func TestContributorBYamlCarriesThePins(t *testing.T) {
 	t.Parallel()
 	root := testutil.RepoRoot(t)
@@ -130,11 +132,13 @@ func TestContributorBYamlCarriesThePins(t *testing.T) {
 			"kustomize":                   KustomizeCLI,
 			"github.com/mgoltzsche/khelm": "v" + KhelmVersion,
 			"yq":                          YQVersion,
+			"kubectl":                     KubectlVersion,
 		}},
 		Got: testutil.Tree{Name: "the contributor .bin/b.yaml", Files: map[string]string{
 			"kustomize":                   doc.Binaries["kustomize"].Version,
 			"github.com/mgoltzsche/khelm": doc.Binaries["github.com/mgoltzsche/khelm"].Version,
 			"yq":                          doc.Binaries["yq"].Version,
+			"kubectl":                     doc.Binaries["kubectl"].Version,
 		}},
 		Sync: "bump .bin/b.yaml with internal/toolchain/pins.go, then run b install to refresh .bin/b.lock",
 	}.Check(t)
@@ -149,6 +153,19 @@ func TestContributorBYamlCarriesThePins(t *testing.T) {
 			miseKhelm.file: releaseOf(t, root, miseKhelm),
 		}},
 		Sync: "bump mise.toml and .bin/b.yaml with internal/toolchain/pins.go, then run b install to refresh .bin/b.lock",
+	}.Check(t)
+
+	kubectl := strings.TrimPrefix(KubectlVersion, "v")
+	testutil.Drift{
+		Want: testutil.Tree{Name: "pins.go", Files: map[string]string{
+			lockKubectl.file: kubectl,
+			miseKubectl.file: kubectl,
+		}},
+		Got: testutil.Tree{Name: "the kubectl of the contributor toolchain", Files: map[string]string{
+			lockKubectl.file: releaseOf(t, root, lockKubectl),
+			miseKubectl.file: releaseOf(t, root, miseKubectl),
+		}},
+		Sync: "bump mise.toml and .bin/b.yaml with KubectlVersion in internal/toolchain/pins.go, then run b install to refresh .bin/b.lock",
 	}.Check(t)
 }
 
@@ -166,16 +183,21 @@ type pinSource struct {
 
 // The patterns of the line-based sources: group 1 is the version.
 const (
-	miseKhelmPattern = `(?m)^"github:mgoltzsche/khelm"\s*=\s*"([^"]+)"`
-	ciHelmPattern    = `(?m)^\s*HELM_VERSION=([^\s"]+)\s*$`
-	gateHelmPattern  = `Use helm v([0-9][^,\s]*), or use the Go implementation`
+	miseKhelmPattern   = `(?m)^"github:mgoltzsche/khelm"\s*=\s*"([^"]+)"`
+	miseKubectlPattern = `(?m)^kubectl\s*=\s*"([^"]+)"`
+	ciHelmPattern      = `(?m)^\s*HELM_VERSION=([^\s"]+)\s*$`
+	gateHelmPattern    = `Use helm v([0-9][^,\s]*), or use the Go implementation`
 )
 
-// The khelm and helm sources of the pin tests.
+// The khelm, kubectl and helm sources of the pin tests. b writes the
+// kubectl entry of .bin/b.lock with no source (a preset), so its reader
+// finds the entry by name.
 var (
-	lockKhelm = pinSource{file: ".bin/b.lock", prefix: "v", read: lockVersion("github.com/mgoltzsche/khelm")}
-	miseKhelm = pinSource{file: "mise.toml", read: matchPin(miseKhelmPattern)}
-	ciHelm    = pinSource{file: ".github/workflows/ci.yml", read: matchPin(ciHelmPattern)}
+	lockKhelm   = pinSource{file: ".bin/b.lock", prefix: "v", read: lockVersion("source", "github.com/mgoltzsche/khelm")}
+	miseKhelm   = pinSource{file: "mise.toml", read: matchPin(miseKhelmPattern)}
+	lockKubectl = pinSource{file: ".bin/b.lock", prefix: "v", read: lockVersion("name", "kubectl")}
+	miseKubectl = pinSource{file: "mise.toml", read: matchPin(miseKubectlPattern)}
+	ciHelm      = pinSource{file: ".github/workflows/ci.yml", read: matchPin(ciHelmPattern)}
 	// The refusal of the bash chart gate, in the frozen tree and in the
 	// embedded mirror.
 	gateHelm       = gateRefusal(".lok8s/libs/addons")
@@ -235,26 +257,24 @@ func parsePin(v, prefix string) (string, error) {
 }
 
 // lockVersion returns a reader of a .bin/b.lock: the version of its one
-// entry whose source is source.
-func lockVersion(source string) func(raw []byte) (string, error) {
+// entry whose field (source or name) is value.
+func lockVersion(field, value string) func(raw []byte) (string, error) {
 	return func(raw []byte) (string, error) {
 		var lock struct {
-			Binaries []struct {
-				Version string `json:"version"`
-				Source  string `json:"source"`
-			} `json:"binaries"`
+			Binaries []map[string]any `json:"binaries"`
 		}
 		if err := json.Unmarshal(raw, &lock); err != nil {
 			return "", err
 		}
 		var found []string
 		for _, b := range lock.Binaries {
-			if b.Source == source {
-				found = append(found, b.Version)
+			if s, _ := b[field].(string); s == value {
+				v, _ := b["version"].(string)
+				found = append(found, v)
 			}
 		}
 		if len(found) != 1 {
-			return "", fmt.Errorf("%d entries with source %s, want one", len(found), source)
+			return "", fmt.Errorf("%d entries with %s %s, want one", len(found), field, value)
 		}
 		return found[0], nil
 	}
@@ -302,8 +322,8 @@ func TestParsePin(t *testing.T) {
 	}
 }
 
-// TestPinSourcesFailWithoutThePin is the control of the khelm and helm pin
-// tests. Each source gives its pin from the real file. On the same file
+// TestPinSourcesFailWithoutThePin is the control of the khelm, kubectl and
+// helm pin tests. Each source gives its pin from the real file. On the same file
 // without the pin, its reader fails with the message that the pin test
 // prints. Thus a pin test that passes has read each pin.
 func TestPinSourcesFailWithoutThePin(t *testing.T) {
@@ -315,10 +335,14 @@ func TestPinSourcesFailWithoutThePin(t *testing.T) {
 		drop func(t *testing.T, raw []byte) ([]byte, int)
 		want string
 	}{
-		{lockKhelm, KhelmVersion, dropLockSource("github.com/mgoltzsche/khelm"),
+		{lockKhelm, KhelmVersion, dropLockEntries("source", "github.com/mgoltzsche/khelm"),
 			".bin/b.lock: 0 entries with source github.com/mgoltzsche/khelm, want one"},
 		{miseKhelm, KhelmVersion, dropLines(`"github:mgoltzsche/khelm"`),
 			"mise.toml: 0 matches of " + miseKhelmPattern + ", want one"},
+		{lockKubectl, strings.TrimPrefix(KubectlVersion, "v"), dropLockEntries("name", "kubectl"),
+			".bin/b.lock: 0 entries with name kubectl, want one"},
+		{miseKubectl, strings.TrimPrefix(KubectlVersion, "v"), dropLines("kubectl"),
+			"mise.toml: 0 matches of " + miseKubectlPattern + ", want one"},
 		{ciHelm, HelmVersion, dropLines("HELM_VERSION="),
 			".github/workflows/ci.yml: 0 matches of " + ciHelmPattern + ", want one"},
 		{gateHelm, HelmVersion, dropLines("Use helm v"),
@@ -363,9 +387,9 @@ func dropLines(substr string) func(*testing.T, []byte) ([]byte, int) {
 	}
 }
 
-// dropLockSource returns a drop of the .bin/b.lock entries whose source is
-// source, and the number of entries it removed.
-func dropLockSource(source string) func(*testing.T, []byte) ([]byte, int) {
+// dropLockEntries returns a drop of the .bin/b.lock entries whose field
+// (source or name) is value, and the number of entries it removed.
+func dropLockEntries(field, value string) func(*testing.T, []byte) ([]byte, int) {
 	return func(t *testing.T, raw []byte) ([]byte, int) {
 		t.Helper()
 		var lock map[string]any
@@ -378,7 +402,7 @@ func dropLockSource(source string) func(*testing.T, []byte) ([]byte, int) {
 		}
 		kept := []any{}
 		for _, b := range bins {
-			if e, _ := b.(map[string]any); e["source"] != source {
+			if e, _ := b.(map[string]any); e[field] != value {
 				kept = append(kept, b)
 			}
 		}
