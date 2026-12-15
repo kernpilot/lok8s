@@ -1231,8 +1231,12 @@ YAML
   eval "$(declare -f lint::_no_alias_loop | sed '1s/^lint::_no_alias_loop /_test_no_alias_loop /')"
   for fixture in "${fixtures[@]}"; do
     printf '%s\n' "${fixture}" > "${f}"
-    ndocs=$(grep -c -E '^---' "${f}" || true)
-    for (( doc = 0; doc <= ndocs; doc++ )); do
+    # The number of the last document, as yq gives it: the walk and the
+    # check select the documents by that number. A --- at the start, also
+    # two of them, starts no new document; a count of the lines --- does
+    # not see that.
+    ndocs=$(yq -N 'document_index' "${f}" 2>/dev/null | tail -n 1 || true)
+    for (( doc = 0; doc <= ${ndocs:-0}; doc++ )); do
       skip=0
       if _test_no_alias_loop "${f}" "${doc}"; then skip=1; fi
       lint::_no_alias_loop() { _test_no_alias_loop "$@"; }
@@ -1446,8 +1450,8 @@ YAML
     (( ${#fixtures[@]} > 390 ))
     for fixture in "${fixtures[@]}"; do
       printf '%s\n' "${fixture}" > "${f}"
-      ndocs=$(grep -c -E '^---' "${f}" || true)
-      for (( doc = 0; doc <= ndocs; doc++ )); do
+      ndocs=$(yq -N 'document_index' "${f}" 2>/dev/null | tail -n 1 || true)
+      for (( doc = 0; doc <= ${ndocs:-0}; doc++ )); do
         : > "${log}"
         lint::_alias_walk "${f}" merge "${doc}" || true
         [[ -s "${log}" ]] || continue
