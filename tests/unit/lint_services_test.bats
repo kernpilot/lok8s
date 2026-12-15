@@ -1015,21 +1015,22 @@ YAML
 # lint::lok8s_yaml reads a per-service lok8s.yaml as Tilt reads it with
 # read_yaml (lint::_lok8s_read): through the merge keys in the order of
 # yaml.v2 (a merge list from its first map, a later entry over an earlier
-# one, a key << with a tag as a key), through an alias, and the one
-# document that is not null. A merge key that Tilt refuses, a merge list
-# that defines an anchor, a map with a key twice, more than one document
-# that is not null, and a merge chain that doubles 13 times (more map reads
-# than the bound, as in services.yaml) are each one error, and lint checks
-# nothing else in that file. A key twice comes first, in each document of
-# the file: before an alias of an anchor in another document and before the
-# count of the documents. Then each alias name of an anchor in another
-# document is one error, before the count of the documents. An alias of an
-# anchor in its own document after a null document is no problem. A map
-# with the tag !!null is a null document, also for the check of the keys
-# (yq reads it as null). A component without a name is named by its index.
-# The last row: Tilt stops on a document that does not parse, but lint has
-# no check of the YAML syntax, and both twins read the documents before
-# it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
+# one, a key << with a tag as a key), through an alias, and the one document
+# that is not null. A merge key that Tilt refuses, a merge list that defines
+# an anchor, a map with a key twice, more than one document that is not
+# null, and a merge chain that doubles 13 times (more map reads than the
+# bound, as in services.yaml) are each one error, and lint checks nothing
+# else in that file. A key twice comes first, in each document of the file
+# (the first one in the order of the file, also before a NUL character in a
+# key of a later document): before an alias of an anchor in another document
+# and before the count of the documents. Then each alias name of an anchor
+# in another document is one error, before the count of the documents. An
+# alias of an anchor in its own document after a null document is no
+# problem. A map with the tag !!null is a null document, also for the check
+# of the keys (yq reads it as null). A component without a name is named by
+# its index. The last row: Tilt stops on a document that does not parse, but
+# lint has no check of the YAML syntax, and both twins read the documents
+# before it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
 # (internal/lint/services_test.go).
 @test "lint::lok8s_yaml reads the file as Tilt reads it" {
   bats_require_minimum_version 1.5.0
@@ -1078,6 +1079,9 @@ YAML
     $'---\n---\nbuild: &b {context: ., watch: [*b]}@@lok8s.yaml (app): the value of the anchor &b holds the alias *b, and Tilt stops on such a file (anchor \'b\' value contains itself). Remove the alias.'
     $'~\n---\nbuild: &b {watch: [*b]}\nports: [1]\nports: [2]@@the top-level map in lok8s.yaml (app) has the key \'ports\' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'~\n---\n<<: 1\nbuild: {context: .}@@a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key.'
+    $'build: {context: .}\nbuild: {context: x}\n---\nkind: App\nkind: x@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'build: {context: .}\nbuild: {context: x}\n---\nm: {"a\\0b": 1, "a\\0b": 2}@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'build: {context: .}\n---\nm: {"a\\0b": 1, "a\\0b": 2}@@a map in lok8s.yaml (app) has a key twice (the second one at line 3). The key or the path of the map holds a NUL character, so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'!!null {links: 1, links: 2}\n---\nbuild: {context: .}'
     $'build: {context: .}\n---\n{bad: ['
   )

@@ -86,7 +86,8 @@ func (l *Linter) servicesFile() string {
 // service's path: and validates the per-service lok8s.yaml there (bash:
 // lint::services). Each read goes through the merge keys (<<) as Tilt reads
 // services.yaml with yaml.v2 (mergedKeys, mapValue, yqsem.LookupYAML11),
-// after the check of the merge keys (mergeKeyProblem). Returns false if
+// after the checks of the keys (equalKeyProblem) and of the merge keys
+// (mergeKeyProblem). Returns false if
 // any errors were found (true also when no services.yaml).
 func (l *Linter) services() bool {
 	svcFile := l.servicesFile()
@@ -102,7 +103,11 @@ func (l *Linter) services() bool {
 	// with a key twice, a file that yaml.v2 refuses, whose merge keys cost
 	// the bash twin too many map reads, or in which a merge list defines an
 	// anchor, is one error, and lint checks nothing else in services.yaml.
-	if problem := mergeKeyProblem(root, "services.yaml"); problem != "" {
+	problem := equalKeyProblem(root, "services.yaml")
+	if problem == "" {
+		problem = mergeKeyProblem(root, "services.yaml")
+	}
+	if problem != "" {
 		ui.ErrorTo(l.ErrOut, "  %s", problem)
 		ui.ErrorTo(l.ErrOut, "  1 services.yaml/lok8s.yaml validation error(s)")
 		return false
@@ -359,10 +364,10 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 // per-service lok8s.yaml (lok8sRead), before the reads of services, drift
 // and lok8sYAML go through them, and returns the problem line, or "" when
 // the reads can go on. file names the file in the line, as in
-// equalKeyProblem. First a map with a key
-// twice (equalKeyProblem): the bash twin reads one entry of the key with
-// yq, so its checks after this one would not see the others. Then the
-// merge keys (yqsem.CheckYAML11Merges): a merge value that yaml.v2
+// equalKeyProblem. The caller checks the keys first (equalKeyProblem): the
+// bash twin reads one entry of a key that a map has twice with yq, so its
+// checks here would not see the others. First the merge keys
+// (yqsem.CheckYAML11Merges): a merge value that yaml.v2
 // refuses and a merge cycle, which Tilt stops on, and a map whose merge
 // keys cost more than lodriver.MaxMergeReads map reads. On a cycle, yq
 // recurses until the memory runs out, and a doubling chain costs it
@@ -373,9 +378,6 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 // and explode(.) of yq recurses on it until the memory runs out. This is a
 // merge cycle too. Bash twin: lint::_merges.
 func mergeKeyProblem(root *yaml.Node, file string) string {
-	if problem := equalKeyProblem(root, file); problem != "" {
-		return problem
-	}
 	err := yqsem.CheckYAML11Merges(root, lodriver.MaxMergeReads)
 	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
 		return fmt.Sprintf(mergeAnchorText, file, anchor.Anchor, file)
@@ -983,9 +985,9 @@ func (l *Linter) drift() {
 	}
 	root := servicesDoc(svcFile)
 	// The reads below go through the merge keys (<<) as Tilt reads them.
-	// A file whose merge keys services refuses gets no drift warning:
-	// services printed the problem.
-	if mergeKeyProblem(root, "services.yaml") != "" {
+	// A file whose keys or merge keys services refuses gets no drift
+	// warning: services printed the problem.
+	if equalKeyProblem(root, "services.yaml") != "" || mergeKeyProblem(root, "services.yaml") != "" {
 		return
 	}
 

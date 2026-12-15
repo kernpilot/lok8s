@@ -525,15 +525,17 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 // key twice, more than one document that is not null, and a merge chain
 // that doubles 13 times (more map reads than the bound, as in
 // services.yaml) are each one error, and lint checks nothing else in that
-// file. A key twice comes first, in each document of the file: before
-// an alias of an anchor in another document and before the count of the
-// documents. Then each alias name of an anchor in another document is one
-// error, before the count of the documents. An alias of an anchor in its
-// own document after a null document is no problem. A map with the tag
-// !!null is a null document, also for the check of the keys (yq reads it
-// as null). A component without a name is named by its index. The last row:
-// Tilt stops on a document that does not parse, but lint has no check of
-// the YAML syntax, and both twins read the documents before it. Bats twin:
+// file. A key twice comes first, in each document of the file (the first
+// one in the order of the file, also before a NUL character in a key of a
+// later document): before an alias of an anchor in another document and
+// before the count of the documents. Then each alias name of an anchor in
+// another document is one error, before the count of the documents. An
+// alias of an anchor in its own document after a null document is no
+// problem. A map with the tag !!null is a null document, also for the check
+// of the keys (yq reads it as null). A component without a name is named by
+// its index. The last row: Tilt stops on a document that does not parse,
+// but lint has no check of the YAML syntax, and both twins read the
+// documents before it. Bats twin:
 // "lint::lok8s_yaml reads the file as Tilt reads it"
 // (tests/unit/lint_services_test.bats).
 func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
@@ -598,6 +600,10 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 			[]string{"the top-level map in lok8s.yaml (app) has the key 'ports' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"a merge value that is not a map after a null document", "~\n---\n<<: 1\nbuild: {context: .}\n",
 			[]string{"a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key."}},
+		{"a key twice in each of two documents", "build: {context: .}\nbuild: {context: x}\n---\nkind: App\nkind: x\n", []string{twice(2)}},
+		{"a key twice before a NUL character in a key of the next document", "build: {context: .}\nbuild: {context: x}\n---\nm: {\"a\\0b\": 1, \"a\\0b\": 2}\n", []string{twice(2)}},
+		{"a NUL character in a key of the second document", "build: {context: .}\n---\nm: {\"a\\0b\": 1, \"a\\0b\": 2}\n",
+			[]string{"a map in lok8s.yaml (app) has a key twice (the second one at line 3). The key or the path of the map holds a NUL character, so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"a key twice in a document that is a map with the tag !!null", "!!null {links: 1, links: 2}\n---\nbuild: {context: .}\n", nil},
 		{"the documents before one that does not parse", "build: {context: .}\n---\n{bad: [\n", nil},
 	} {
