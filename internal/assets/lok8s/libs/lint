@@ -468,15 +468,24 @@ lint::_merge_cycle() {
 # name, keys included (...). An inner anchor of the same name can make the
 # count too high, and the walk then decides. Only a count of 0 returns 0:
 # a file that yq cannot read gives no count, and gets the walk as before.
-# On a services.yaml of 2000 services, the count costs about 0.05 s and
-# the walk about 0.8 s.
+# The count reads all the nodes in each anchored node, so its cost grows
+# with the number of anchors that hold each node: on a chain of 1000
+# anchors, each in the one before it, the count took about 7 s and the
+# walk about 0.4 s. So yq first counts the anchored nodes of the document,
+# and with more than 8 it gives 1 with no count, and the walk runs. On a
+# services.yaml of 2000 services, the count costs about 0.05 s with one
+# anchor, about 0.9 s with 8 anchors in a chain around all the services,
+# and the walk about 0.8 s.
 lint::_no_alias_loop() {
-  local file="${1}" doc="${2:-0}" text="" count
+  local file="${1}" doc="${2:-0}" text="" count sel
   { text=$(<"${file}"); } 2>/dev/null || return 1
   [[ "${text}" == *'*'* && "${text}" == *'&'* ]] || return 0
-  # shellcheck disable=SC2016 # yq program text: $a is a yq variable
-  count=$(yq ea -r "[select(document_index == ${doc})"' | ... | select(anchor != "") | anchor as $a
-    | select(([... | select(kind == "alias" and alias == $a)] | length) > 0)] | length' "${file}" 2>/dev/null) || return 1
+  sel="select(document_index == ${doc})"
+  # shellcheck disable=SC2016 # yq program text: $n and $a are yq variables
+  count=$(yq ea -r "([${sel}"' | ... | select(anchor != "")] | length) as $n
+    | (['"${sel}"' | select($n <= 8) | ... | select(anchor != "") | anchor as $a
+      | select(([... | select(kind == "alias" and alias == $a)] | length) > 0)] | length)
+    + ([$n | select(. > 8)] | length)' "${file}" 2>/dev/null) || return 1
   [[ "${count}" == 0 ]]
 }
 

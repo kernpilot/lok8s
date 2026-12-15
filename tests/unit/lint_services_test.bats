@@ -1263,12 +1263,20 @@ YAML
 # yq comes first, and only a count that is not 0 runs the pass: a merge key
 # on an alias of a map outside it does not, an alias in its own anchor does
 # (also in a later document), a file that yq cannot read does, and so does
-# an inner anchor of the same name. A row is file@@document@@counts@@passes,
-# the calls of yq for lint::_self_aliases and then lint::_alias_walk merge.
-# self returns 0 also after a skip. Last, a check that fails (status 2) and
-# a check that is missing (127) run the pass on a file whose count is 0.
+# an inner anchor of the same name. With 8 anchored nodes in a chain and no
+# alias in its own anchor, the count is 0, and the pass does not run. With
+# 9, yq gives 1 with no count, and the pass runs. A row is
+# file@@document@@counts@@passes, the calls of yq for lint::_self_aliases
+# and then lint::_alias_walk merge. self returns 0 also after a skip. Last,
+# a check that fails (status 2) and a check that is missing (127) run the
+# pass on a file whose count is 0.
 @test "lint::_alias_walk skips its pass of yq when the document cannot hold an alias in its own anchor" {
   local row file doc want_counts want_passes log="${BATS_TEST_TMPDIR}/yq.log" f="${BATS_TEST_TMPDIR}/walk.yaml"
+  local eight="" i
+  for (( i = 1; i <= 8; i++ )); do
+    eight+="$(printf '%*s' $(( (i - 1) * 2 )) '')k${i}: &a${i}"$'\n'
+  done
+  eight+="$(printf '%*s' 16 '')v: 1"$'\n'"b: *a8"
   local -a rows=(
     $'services: {app: {build: true}}@@0@@0@@0'
     $'services: {app: {host: "*.example.com"}}@@0@@0@@0'
@@ -1279,6 +1287,8 @@ YAML
     $'~\n---\nb: &b {w: [*b]}@@0@@2@@0'
     $'a: &a [*a, {bad: [@@0@@2@@2'
     $'x: &a {b: &a {}, c: *a}@@0@@2@@2'
+    "${eight}@@0@@2@@0"
+    $'n: &a0\n  '"${eight//$'\n'/$'\n  '}@@0@@2@@2"
   )
   yq() { printf '%s\n' "$*" >> "${log}"; command yq "$@"; }
   for row in "${rows[@]}"; do
