@@ -49,8 +49,8 @@
     },
     {
       "name": "kubectl",
-      "version": "v1.37.4",
-      "sha256": "dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8",
+      "version": "v1.36.2",
+      "sha256": "1e9045ec32bea85da43de85f0065358529ea7c7a152eca78154fba5b58c27d82",
       "source": "",
       "preset": true
     },

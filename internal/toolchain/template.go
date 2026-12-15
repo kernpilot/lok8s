@@ -77,7 +77,7 @@ func entries(loVersion, pluginFileDir string) []entry {
 		pluginFileDir = DefaultPluginFileDir
 	}
 	return []entry{
-		{key: "kubectl", group: GroupCore, fields: nil},
+		{key: "kubectl", group: GroupCore, fields: []string{"version: " + KubectlVersion}},
 		{key: "kustomize", group: GroupCore,
 			comment: "The renderer. lo core execs it (lo build, the addon render); lo-full carries the\nsame release in-process and only needs it for LO_RENDER=exec.",
 			fields:  []string{"version: " + KustomizeCLI}},
@@ -202,7 +202,8 @@ func Template(o TemplateOptions) (string, error) {
 	b.WriteString("# lo-full links the same releases). Bump them together and re-render afterwards:\n")
 	b.WriteString("# `lo build` promotes artifacts.yaml only when the bytes change, so a bump that\n")
 	b.WriteString("# moves nothing reports \"render unchanged\". kind is pinned too: its release picks\n")
-	b.WriteString("# the cluster's default Kubernetes. An entry with no version floats (b update).\n")
+	b.WriteString("# the cluster's default Kubernetes, and kubectl stays within one minor of it.\n")
+	b.WriteString("# An entry with no version floats (b update).\n")
 	b.WriteString("#\n")
 	b.WriteString("# Groups are a lok8s convention (b ignores the key): core = what every lo path\n")
 	b.WriteString("# execs; local = the kind + Tilt dev loop; cloud = the provisioning drivers;\n")

@@ -44,7 +44,8 @@ ARGSH_ENV_DEBUG=1 argsh test tests/unit/build_test.bats
 
 The e2e scenarios run on the HOST, not in that container: they drive
 docker and kind. `tests/e2e/run.sh` therefore picks a host bats first
-(`b install` puts one under `.bin/bin`) and falls back to `argsh test`.
+(on `PATH` or under `.bin/bin`) and falls back to `argsh test`. `b` does
+not install bats.
 
 Without `E2E=1`, every e2e scenario skips at setup time.
 

@@ -48,8 +48,9 @@ var clusterTools = []clusterTool{
 //     pins, so the operator and a project run the same kind. Its release
 //     picks the default node image (the cluster's Kubernetes).
 //   - kubectl is toolchain.KubectlVersion. It must stay within one minor of
-//     that Kubernetes. The template's kubectl floats until b installs
-//     kubectl from dl.k8s.io, so today this pin is the image's only.
+//     that Kubernetes. The b.yaml template pins the same release (b
+//     installs kubectl from dl.k8s.io), so the operator and a project run
+//     the same kubectl.
 //   - Each tool has one release URL in the image, the download is in the
 //     final stage, and one install puts it at /usr/local/bin/<tool>, on
 //     PATH. Nothing else names that path, so a later copy cannot replace

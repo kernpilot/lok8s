@@ -64,11 +64,14 @@ const YQVersion = "v4.54.3"
 // v1.36.1 and supports v1.33 to v1.36. kubectl must stay within one minor
 // of that Kubernetes (the kubectl version skew policy).
 //
-// The b.yaml template pins KindVersion. KubectlVersion is the kubectl of the
-// operator image only: the template's kubectl floats (see floatingEntries)
-// until b installs kubectl from dl.k8s.io. A test in internal/assets ties
-// the image's kind and kubectl downloads to these two: bump a pin, the image
-// URL and its sums together.
+// The b.yaml template and the contributor .bin/b.yaml pin both:
+// KindVersion and KubectlVersion. b v4.19.0 downloads kubectl from
+// dl.k8s.io, so b installs a pin of a current release (an older b read a
+// release bucket that stopped at v1.31.0). The operator image installs the
+// same two releases. A test in internal/assets ties the image's kind and
+// kubectl downloads to these two: bump a pin, the image URL and its sums
+// together. The pin tests also read the kubectl of .bin/b.lock and
+// mise.toml.
 //
 // KindDefaultNodeVersion is the tag of the default node image of
 // KindVersion: a Lo cluster without spec.kubernetes.version runs it when
@@ -86,7 +89,6 @@ const (
 // pinned. A test fails on an entry that is neither pinned nor named here, so
 // a new tool cannot float without a reason in this list.
 var floatingEntries = map[string]string{
-	"kubectl":                       "b's kubectl recipe downloads from a release bucket that stopped at v1.31.0, so a pin of a current release cannot install; pin it to KubectlVersion once b reads dl.k8s.io",
 	"tilt":                          "the watcher and UI of the dev loop (local group); it renders no manifest",
 	"mkcert":                        "makes the local CA for `lo trust` (local group); it renders no manifest",
 	"github.com/kubermatic/kubeone": "an opt-in driver (cloud group); lok8s holds no KubeOne release to pin it to",

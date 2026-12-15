@@ -75,6 +75,7 @@ writes the project files only and prints this command as the next step):
 binaries:
   # ── core: what `lo` execs on every path
   kubectl:
+    version: v1.36.2
     groups: [core]
   kustomize:
     version: v5.8.1
@@ -118,11 +119,11 @@ binaries:
   which is the cluster's Kubernetes when `spec.kubernetes.version` is not
   set (kind `v0.32.0`: `kindest/node` `v1.36.1`). The operator image ships
   the same release, and `go test` fails when it does not.
-- **kubectl floats for now.** kubectl must stay within one minor of the
-  cluster's Kubernetes, but b's kubectl recipe downloads from a release
-  bucket that stopped at `v1.31.0`: `b` installs that release today and
-  cannot install a pin of a current one. kubectl gets its pin when b reads
-  `dl.k8s.io`.
+- **kubectl is pinned.** kubectl must stay within one minor of the
+  cluster's Kubernetes: kubectl `v1.36.2` with the default node image
+  `v1.36.1` of the pinned kind. The operator image ships the same release.
+  b v4.19.0 downloads kubectl from `dl.k8s.io`. An older b read a release
+  bucket that stopped at `v1.31.0` and cannot install this pin.
 - **The other entries float**: `b update` installs their latest release.
   `internal/toolchain/pins.go` names each one with the reason, and `go
   test` fails on an entry that is neither pinned nor named there.
@@ -173,15 +174,16 @@ side.
 | `kubeone`, `hcloud` (`cloud`) | opt-in (`--groups …,cloud`) | `kubeone`/`capi` profiles (+ `clusterctl`) | the provisioning drivers exec them |
 | `docker` | no (install Docker yourself) | `oci://docker` | the Lo driver and Tilt |
 | `argsh`, `jq`, `yq` (v4.54.3 or later, the pinned release), `envsubst`, `sops`, `ssh-to-age` | **no**: the binary links or reimplements them (add them by hand when `lok8s.yaml` routes commands to bash; the file's header shows how) | yes | the frozen `.lok8s/lo`, the provider plugins, `lo build` split mode (`yq`/`sops` subprocesses), the bats suites |
-| `bats` | no | yes | contributors running `tests/` |
+| `bats` | no | no: a `bats` on `PATH`, or `argsh test` (its container has bats) | contributors running `tests/` |
 | `lo` itself | no — you installed it (`lo-install.sh`) | the `core` profile declares the release asset | everyone |
 
 **For a consumer** the file above is the whole toolchain; `lo doctor` tells
 you when a pin is missing or off. **For a contributor** everything in the
 right column is needed, because the parity harnesses and the bats suites
 really run the argsh side; `b install` in a clone of the repo gets it.
+`b` does not install bats: see the table.
 
-**Intended end state** (planned; each step is sequenced separately): `argsh`, `jq` and `bats` leave the contributor `core` group
+**Intended end state** (planned; each step is sequenced separately): `argsh` and `jq` leave the contributor `core` group
 once the provider plugins have Go twins and `lo chat` drives the Go
 `lo mcp start` (the shipped `.mcp.json` already does); `sops` and `ssh-to-age` follow once `lo build` split mode
 encrypts through the library; `yq` stays until the renderer-drift rule in
@@ -250,7 +252,7 @@ file sets, and consumers subscribe with
 |---|---|---|
 | `core` | (none) | `.lok8s/**`, `.envrc`, `.gitignore`, `.mcp.json`, skills, and the `core`-tagged binaries |
 | `kustomize` | (none) | `.kustomize/**` plugins and their binaries |
-| `local` | core + kustomize | `Tiltfile`, `services.yaml`, kind/Tilt/mkcert/bats |
+| `local` | core + kustomize | `Tiltfile`, `services.yaml`, kind/Tilt/mkcert |
 | `capi` | local | `clusterctl`, `hcloud` |
 | `kubeone` | local | `kubeone`, `hcloud` |
 
@@ -276,6 +278,11 @@ tools it needs and nothing else.
 
 You rarely touch `profiles` as a consumer. `b env add` copies the resolved
 profile into your local `b.yaml`, and `b update` keeps it in sync.
+
+A project that synced the `core` or `local` profile from lok8s v0.15.2 or
+older has a `github.com/bats-core/bats-core` entry in its `.bin/b.yaml`.
+That entry never installed (its releases have no asset), and b v4.19.0
+stops `b install` on it. Remove the entry by hand.
 
 ## Adding your own tools
 

@@ -40,7 +40,7 @@ var (
 	lintShellcheck  = pinSource{file: "hack/lint-shell.sh", read: matchPin(lintShellcheckPattern)}
 	// The lock row of the entry: b install writes its version after a "v".
 	// The tests do not read the sha256 of the row.
-	lockShellcheck = pinSource{file: ".bin/b.lock", prefix: "v", read: lockVersion(shellcheckEntry)}
+	lockShellcheck = pinSource{file: ".bin/b.lock", prefix: "v", read: lockVersion("source", shellcheckEntry)}
 )
 
 // byamlVersion returns a reader of a .bin/b.yaml: the version of its
@@ -114,7 +114,7 @@ func TestShellcheckSourcesFailWithoutThePin(t *testing.T) {
 			".github/workflows/ci.yml: 0 matches of " + ciShellcheckPattern + ", want one"},
 		{lintShellcheck, dropLines("+ argsh-lint"),
 			"hack/lint-shell.sh: 0 matches of " + lintShellcheckPattern + ", want one"},
-		{lockShellcheck, dropLockSource(shellcheckEntry),
+		{lockShellcheck, dropLockEntries("source", shellcheckEntry),
 			".bin/b.lock: 0 entries with source " + shellcheckEntry + ", want one"},
 	} {
 		t.Run(tc.src.file, func(t *testing.T) {
