@@ -1249,6 +1249,157 @@ YAML
   done
 }
 
+# lint::_merge_cycle finds a merge key that reads itself in one search of
+# the graph of the aliases. The control is the merge step that the walk had
+# before: for each merged node, it reads all the nodes that the node
+# reaches. Both run on the arrays of the same walk, for each document of
+# the files of tests/fixtures/alias-walk/fixtures.txt, of two merge chains
+# that double 13 times, and of 300 files from a generator: maps with
+# anchors, merge keys, merge lists, quoted "<<" keys, and aliases in lists
+# and in maps with an anchor in them. The generator has its own random
+# numbers (a linear congruential generator), so each bash makes the same
+# files. The status of the two must be the same. Both kinds of status
+# must occur, and the step must run for at least 250 documents. The check
+# before the pass (lint::_alias_loop) always says run here: the step runs
+# only after a pass, and the check costs one more call of yq. Go twin:
+# none, mergeReadsItself did not change.
+@test "lint::_merge_cycle gives the status of the read of each merged node" {
+  local f="${BATS_TEST_TMPDIR}/merge.yaml" log="${BATS_TEST_TMPDIR}/merge.log" text="" line fixture chain
+  local i e k doc ndocs nmaps nent merged closed x y v mx my b seed=7 r=0 ran=0 reads=0 new old
+  local -a fixtures=() defs=()
+  # The test runs in a subshell without the DEBUG trap of bats: bats runs
+  # it before each command, also in functions, and the test then takes
+  # about 15 times as long.
+  (
+    trap - DEBUG
+    while IFS= read -r line; do
+      if [[ "${line}" == %% ]]; then
+        fixtures+=("${text}")
+        text=""
+        continue
+      fi
+      text+="${text:+$'\n'}${line}"
+    done < "${BATS_TEST_DIRNAME}/../fixtures/alias-walk/fixtures.txt"
+    [[ -z "${text}" ]] || fixtures+=("${text}")
+    unset 'fixtures[0]'
+    chain="a0: &a0 {x: 1}"
+    for (( i = 1; i <= 13; i++ )); do
+      chain+=$'\n'"a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
+    done
+    fixtures+=("${chain}"$'\nservices:\n  app: {<<: *a13}\nl: &l [*l]' "${chain}"$'\nbuild: {<<: *a13, w: &w [*w]}')
+    # rnd <n>: the next random number r, 0 to n - 1.
+    rnd() {
+      seed=$(( (seed * 1103515245 + 12345) % 2147483648 ))
+      r=$(( (seed >> 16) % ${1} ))
+    }
+    # pick: v for the value of a merge key. One time in ten, an alias of
+    # any anchor. Else an alias of an anchor of a map that is closed, or a
+    # map with no alias when no map is closed: else most files would have a
+    # merge key that reads itself.
+    pick() {
+      rnd 10
+      if (( r == 0 )); then
+        rnd "${#defs[@]}"
+        v="*${defs[r]}"
+      elif (( closed > 0 )); then
+        rnd "${closed}"
+        v="*${defs[r]}"
+      else
+        v="{z: ${r}}"
+      fi
+    }
+    for (( k = 0; k < 300; k++ )); do
+      defs=() text=""
+      rnd 5
+      nmaps=$(( r + 2 ))
+      for (( i = 1; i <= nmaps; i++ )); do
+        closed=${#defs[@]}
+        defs+=("a${i}")
+        text+="k${i}: &a${i}"$'\n'
+        rnd 4
+        nent=$(( r + 1 )) merged=0
+        for (( e = 1; e <= nent; e++ )); do
+          rnd "${#defs[@]}"
+          x=${defs[r]}
+          rnd "${#defs[@]}"
+          y=${defs[r]}
+          pick
+          mx=${v}
+          pick
+          my=${v}
+          rnd 6
+          case "${r}" in
+            0) text+="  s${e}: ${e}"$'\n' ;;
+            1) (( merged )) || text+="  <<: ${mx}"$'\n'
+               merged=1 ;;
+            2) (( merged )) || text+="  <<: [${mx}, ${my}]"$'\n'
+               merged=1 ;;
+            3) text+="  l${e}: [*${x}, {m: *${y}}]"$'\n' ;;
+            4) b="b${i}x${e}"
+               defs+=("${b}")
+               rnd "${#defs[@]}"
+               text+="  n${e}: &${b} {<<: ${mx}, v: [*${defs[r]}]}"$'\n' ;;
+            5) text+="  q${e}: {\"<<\": ${mx}}"$'\n' ;;
+          esac
+        done
+      done
+      fixtures+=("${text%$'\n'}")
+    done
+    _old_merge_cycle() {
+      local t i m tp
+      local -a seen=() todo=() items=()
+      for t in "${!merges[@]}"; do
+        seen=() todo=("${t}") tp=1
+        while (( tp > 0 )); do
+          tp=$(( tp - 1 ))
+          i=${todo[tp]}
+          unset "todo[tp]"
+          [[ -z "${seen[i]+set}" ]] || continue
+          for (( m = i; m <= ends[i]; m++ )); do
+            [[ -z "${seen[m]+set}" ]] || continue
+            seen[m]=1
+            [[ -z "${targets[m]+set}" ]] || { todo[tp]=${targets[m]}; tp=$(( tp + 1 )); }
+          done
+        done
+        read -ra items <<< "${merges[t]}"
+        for m in "${items[@]}"; do
+          [[ -z "${seen[m]+set}" ]] || return 0
+        done
+      done
+      return 1
+    }
+    eval "$(declare -f lint::_merge_cycle | sed '1s/^lint::_merge_cycle /_new_merge_cycle /')"
+    lint::_merge_cycle() {
+      local new=0 old=0
+      _new_merge_cycle || new=$?
+      _old_merge_cycle || old=$?
+      printf '%s %s\n' "${new}" "${old}" >> "${log}"
+      return "${new}"
+    }
+    lint::_alias_loop() { return 0; }
+    (( ${#fixtures[@]} > 390 ))
+    for fixture in "${fixtures[@]}"; do
+      printf '%s\n' "${fixture}" > "${f}"
+      ndocs=$(grep -c -E '^---' "${f}" || true)
+      for (( doc = 0; doc <= ndocs; doc++ )); do
+        : > "${log}"
+        lint::_alias_walk "${f}" merge "${doc}" || true
+        [[ -s "${log}" ]] || continue
+        read -r new old < "${log}"
+        if [[ "${new}" != "${old}" ]]; then
+          echo "document ${doc} of:"; printf '%s\n' "${fixture}"
+          echo "the search returns ${new}, the read of each merged node ${old}"
+          exit 1
+        fi
+        ran=$(( ran + 1 ))
+        [[ "${new}" != 0 ]] || reads=$(( reads + 1 ))
+      done
+    done
+    echo "the step ran ${ran} times, ${reads} with a merge key that reads itself"
+    (( ran >= 250 && reads > 0 && reads < ran ))
+  )
+}
+
 # lint::_alias_walk reads the first document only, as the Go twin reads
 # the first document of services.yaml. Go twin:
 # TestTheAliasChecksReadTheFirstDocument (internal/lint/services_test.go).
