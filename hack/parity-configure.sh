@@ -684,7 +684,7 @@ printf 'components:\n  - name: false\n    build: False\n  - name: "false"\n    b
 PARITY_DIR_GO="${FBOOL}" PARITY_DIR_BASH="${FBOOL}" check - lint --domain fb.dev
 for side in bash go; do
   kver_pin "${side}: fbool reads the component name as missing" "${WORK}/${side}.err" "lok8s.yaml (app): components[0] is missing required 'name'"
-  kver_pin "${side}: fbool reads the component build as missing" "${WORK}/${side}.err" "lok8s.yaml (app): components[[0]] is missing required 'build'"
+  kver_pin "${side}: fbool reads the component build as missing" "${WORK}/${side}.err" "lok8s.yaml (app): components[0] is missing required 'build'"
   kver_pin "${side}: fbool passes the component with a quoted false" "${WORK}/${side}.err" "components[1]" absent
   kver_pin "${side}: fbool refuses defaults.dockerfile false" "${WORK}/${side}.err" "services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'"
   kver_pin "${side}: fbool refuses the path false" "${WORK}/${side}.err" "services.yaml: services.app.path must be a non-empty string, got 'false'"
@@ -1000,6 +1000,30 @@ for side in bash go; do
   kver_pin "${side}: fsl refuses the keys of api" "${WORK}/${side}.err" "[error]   the top-level map in lok8s.yaml (api) has the key 'build' twice (the second one at line 2), so lo lint does not check lok8s.yaml (api). Write each key once."
   kver_pin "${side}: fsl does not walk the anchors of api" "${WORK}/${side}.err" "anchor &b" absent
   kver_pin "${side}: fsl counts three errors" "${WORK}/${side}.err" "[error]   3 services.yaml/lok8s.yaml validation error(s)"
+done
+# A per-service lok8s.yaml as Tilt reads it with read_yaml (flt): the
+# merge keys in the order of yaml.v2, the one document that is not null,
+# and the index of a component without a name. web has two documents that
+# are not null: one error, and no check of its key kind. api has a null
+# document first, and the second key build is at line 4 of the file.
+flt_dir="${WORK}/flt"
+parity::new_project "${flt_dir}"
+mkdir -p "${flt_dir}/clusters/flt.dev/secrets" "${flt_dir}/app" "${flt_dir}/web" "${flt_dir}/api"
+printf 'kind: Lo\napiVersion: lok8s.dev/v1\nmetadata:\n  name: flt\nspec:\n  bootstrap: []\n' \
+  > "${flt_dir}/clusters/flt.dev/cluster.lok8s.yaml"
+printf 'services:\n  app: {}\n  web: {}\n  api: {}\n' > "${flt_dir}/services.yaml"
+printf 'components:\n  - <<: [{name: x}, {name: ""}]\n    build: {context: .}\n  - kind: y\n    build: {context: .}\n' > "${flt_dir}/app/lok8s.yaml"
+printf 'build: {context: .}\n---\nkind: App\n' > "${flt_dir}/web/lok8s.yaml"
+printf '~\n---\nbuild: {context: .}\nbuild: {context: .}\n' > "${flt_dir}/api/lok8s.yaml"
+PARITY_DIR_GO="${flt_dir}" PARITY_DIR_BASH="${flt_dir}" check - lint --domain flt.dev
+for side in bash go; do
+  kver_pin "${side}: flt reads the name of a merge list from its first map" "${WORK}/${side}.err" "components[0]" absent
+  kver_pin "${side}: flt names a component without a name by its index" "${WORK}/${side}.err" "[error]   lok8s.yaml (app): components[1] is missing required 'name'"
+  kver_pin "${side}: flt names the unknown key of that component by its index" "${WORK}/${side}.err" "[error]   lok8s.yaml (app): components[1].kind unknown"
+  kver_pin "${side}: flt refuses two documents" "${WORK}/${side}.err" "[error]   lok8s.yaml (web): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+  kver_pin "${side}: flt checks nothing else in that file" "${WORK}/${side}.err" "unknown key 'kind'" absent
+  kver_pin "${side}: flt reads the document after a null document" "${WORK}/${side}.err" "[error]   the top-level map in lok8s.yaml (api) has the key 'build' twice (the second one at line 4), so lo lint does not check lok8s.yaml (api). Write each key once."
+  kver_pin "${side}: flt counts four errors" "${WORK}/${side}.err" "[error]   4 services.yaml/lok8s.yaml validation error(s)"
 done
 check - --domain iota.dev lint          # global-flag spelling
 # spec.network.dnsSearch through the driver's own check (lint::dns_search /

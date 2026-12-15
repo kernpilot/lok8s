@@ -3,9 +3,9 @@
 # schema validation and Tilt/label drift checks added to libs/lint.
 #
 # These exercise lint::services / lint::lok8s_yaml / lint::drift directly.
-# They run the real yq on scratch files: lint reads services.yaml through
-# its merge keys (<<), and checks the keys of each lok8s.yaml first, with yq
-# expressions that a mock cannot answer.
+# They run the real yq on scratch files: lint reads services.yaml and each
+# lok8s.yaml through their merge keys (<<) with yq expressions that a mock
+# cannot answer.
 # grep runs over the tmpdir.
 
 setup() {
@@ -390,7 +390,7 @@ YAML
   [ "${stderr}" = "[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'
 [error]   services.yaml: services.app.path must be a non-empty string, got 'false'
 [error]   lok8s.yaml (app): components[0] is missing required 'name'
-[error]   lok8s.yaml (app): components[[0]] is missing required 'build'
+[error]   lok8s.yaml (app): components[0] is missing required 'build'
 [error]   4 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; return 1; }
 }
 
@@ -1007,6 +1007,131 @@ YAML
       want+=$'\n'"[error]   ${n} services.yaml/lok8s.yaml validation error(s)"
       [ "${status}" -eq 1 ] && [ "${stderr}" = "${want}" ] || { echo "${file}: status ${status}"; echo "stderr: ${stderr}"; echo "want: ${want}"; return 1; }
     fi
+  done
+}
+
+# lint::lok8s_yaml reads a per-service lok8s.yaml as Tilt reads it with
+# read_yaml (lint::_lok8s_read): through the merge keys in the order of
+# yaml.v2 (a merge list from its first map, a later entry over an earlier
+# one, a key << with a tag as a key), through an alias, and the one
+# document that is not null. A merge key that Tilt refuses, a merge list
+# that defines an anchor, a map with a key twice, more than one document
+# that is not null, and a merge chain that doubles 13 times (more map reads
+# than the bound, as in services.yaml) are each one error, and lint checks
+# nothing else in that file. A component without a name is named by its index.
+# The last row: Tilt stops on a document that does not parse, but lint has
+# no check of the YAML syntax, and both twins read the documents before
+# it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
+# (internal/lint/services_test.go).
+@test "lint::lok8s_yaml reads the file as Tilt reads it" {
+  bats_require_minimum_version 1.5.0
+  local row file rest want n line
+  local chain="a0: &a0 {x: 1}" i
+  for (( i = 1; i <= 13; i++ )); do
+    chain+=$'\n'"a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
+  done
+  local -a lines=()
+  local docs="lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+  local noname="lok8s.yaml (app): components[0] is missing required 'name'"
+  local twice="the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line"
+  local -a rows=(
+    "${chain}"$'\nbuild: {<<: *a13}@@the merge keys (<<) in lok8s.yaml (app) need more than 10000 map reads, so lo lint does not check lok8s.yaml (app). Merge fewer maps.'
+    $'<<: {components: [{name: x}]}\nlinks: []@@lok8s.yaml (app): components[x] is missing required \'build\''
+    $'components:\n  - <<: {name: x, build: {context: .}}'
+    $'components:\n  - <<: [{name: x}, {name: ""}]\n    build: {context: .}'
+    $'components:\n  - <<: [{name: ""}, {name: x}]@@'"${noname}"$'@@lok8s.yaml (app): components[0] is missing required \'build\''
+    $'components:\n  - name: ""\n    <<: {name: x}\n    build: {context: .}'
+    $'components:\n  - <<: {name: x}\n    name: ""\n    build: {context: .}@@'"${noname}"
+    $'build: {context: .}\n! <<: {links: []}@@lok8s.yaml (app): unknown key \'<<\' \xe2\x80\x94 allowed: build, ports, links, workloads, tilt, components'
+    $'workloads: &c [{name: x}]\ncomponents: *c@@lok8s.yaml (app): components[x] is missing required \'build\''
+    $'components:\n  - kind: x\n    build: {context: .}@@'"${noname}"$'@@lok8s.yaml (app): components[0].kind unknown \xe2\x80\x94 allowed: name, build, ports, workloads, links'
+    $'<<: 1\nbuild: {context: .}@@a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key.'
+    $'<<: [&a {build: {context: .}}]@@a merge list (<<: [...]) in lok8s.yaml (app) defines the anchor &a, so lo lint does not check lok8s.yaml (app). Define the anchor outside the merge list.'
+    $'build: {context: .}\nbuild: {context: x}@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'build: {context: .}\n---\nkind: App@@'"${docs}"
+    $'build: &b {watch: [*b]}\n---\nkind: App@@'"${docs}"
+    $'~\n---\nbuild: {context: .}\n---\n# a comment'
+    $'---\n---\nbuild: {context: .}'
+    $'~\n---\nbuild: {context: .}\nbuild: {context: .}@@'"${twice} 4), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'~\n---\nbuild: &b {context: ., watch: [*b]}@@lok8s.yaml (app): the value of the anchor &b holds the alias *b, and Tilt stops on such a file (anchor \'b\' value contains itself). Remove the alias.'
+    $'---\n---\nbuild: &b {context: ., watch: [*b]}@@lok8s.yaml (app): the value of the anchor &b holds the alias *b, and Tilt stops on such a file (anchor \'b\' value contains itself). Remove the alias.'
+    $'~\n---\nbuild: &b {watch: [*b]}\nports: [1]\nports: [2]@@the top-level map in lok8s.yaml (app) has the key \'ports\' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'~\n---\n<<: 1\nbuild: {context: .}@@a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key.'
+    $'build: {context: .}\n---\n{bad: ['
+  )
+  mkdir -p "${BATS_TEST_TMPDIR}/app"
+  printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  for row in "${rows[@]}"; do
+    file="${row%%@@*}" rest=""
+    [[ "${row}" != *@@* ]] || rest="${row#*@@}"
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+    want="" n=0
+    if [[ -n "${rest}" ]]; then
+      mapfile -t lines <<< "${rest//@@/$'\n'}"
+      for line in "${lines[@]}"; do
+        want+="[error]   ${line}"$'\n'
+        n=$(( n + 1 ))
+      done
+    fi
+    run --separate-stderr lint::services
+    if (( n == 0 )); then
+      [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "${file}: status ${status}, stderr: ${stderr}"; return 1; }
+    else
+      want+="[error]   ${n} services.yaml/lok8s.yaml validation error(s)"
+      [ "${status}" -eq 1 ] && [ "${stderr}" = "${want}" ] || { echo "${file}: status ${status}"; echo "stderr: ${stderr}"; echo "want: ${want}"; return 1; }
+    fi
+  done
+}
+
+# lint::drift reads the components of a per-service lok8s.yaml as
+# lint::lok8s_yaml does (lint::_lok8s_read): a name from a merge key, a
+# name from the first map of a merge list (yq reads the last one),
+# components from a merge key and through an alias, and the document after
+# a null document. A file with two documents that are not null counts as
+# no components, so drift checks the label of the service name, and so
+# does a file with a merge chain that doubles 13 times. The route
+# names are the lines of yq -r '.components[].name': "null" for a component
+# without a name and for a null component, ~ for a name ~, no line for a
+# scalar component, and no line after a component that is a list. A row is
+# file@@label@@label: drift warns about the first label and not about the
+# second. A row with no first label gets no warning. Go twin:
+# TestDriftReadsTheComponentsAsTilt
+# (internal/lint/services_test.go).
+@test "lint::drift reads the components of a lok8s.yaml as Tilt reads them" {
+  local row file want not
+  local chain="a0: &a0 {x: 1}" i
+  for (( i = 1; i <= 13; i++ )); do
+    chain+=$'\n'"a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
+  done
+  local -a rows=(
+    $'components:\n  - <<: {name: api, build: {context: .}}@@@@'
+    $'components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]@@@@'
+    $'<<: {components: [{name: api, build: {context: .}}]}@@@@'
+    $'~\n---\ncomponents:\n  - {name: api, build: {context: .}}@@@@'
+    $'workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c@@@@'
+    $'components:\n  - {name: api, build: {context: .}}\n---\nx: 1@@app@@api'
+    "${chain}"$'\ncomponents: [{<<: *a13, name: api, build: {context: .}}]@@app@@api'
+    $'components:\n  - {build: {context: .}}@@null@@'
+    $'components:\n  - {name: ~, build: {context: .}}@@~@@null'
+    $'components:\n  - ~\n  - {name: api, build: {context: .}}@@null@@'
+    $'components:\n  - x\n  - {name: web, build: {context: .}}@@web@@null'
+    $'components:\n  - [a]\n  - {name: web, build: {context: .}}@@@@web'
+  )
+  mkdir -p "${BATS_TEST_TMPDIR}/app/deploy"
+  printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'metadata:\n  labels:\n    lok8s.dev/name: api\n' > "${BATS_TEST_TMPDIR}/app/deploy/d.yaml"
+  for row in "${rows[@]}"; do
+    file="${row%%@@*}" row="${row#*@@}"
+    want="${row%%@@*}" not="${row#*@@}"
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+    run lint::drift
+    assert_success
+    if [[ -n "${want}" ]]; then
+      assert_output --partial "no 'lok8s.dev/name: ${want}' label"
+    else
+      refute_output --partial "silently drop"
+    fi
+    [[ -z "${not}" ]] || refute_output --partial "no 'lok8s.dev/name: ${not}' label"
   done
 }
 

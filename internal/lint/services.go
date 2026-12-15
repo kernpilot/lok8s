@@ -26,6 +26,7 @@ package lint
 // -----------------------------------------------------------------------------
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -85,7 +86,7 @@ func (l *Linter) servicesFile() string {
 // service's path: and validates the per-service lok8s.yaml there (bash:
 // lint::services). Each read goes through the merge keys (<<) as Tilt reads
 // services.yaml with yaml.v2 (mergedKeys, mapValue, yqsem.LookupYAML11),
-// after the check of the merge keys (servicesMergeProblem). Returns false if
+// after the check of the merge keys (mergeKeyProblem). Returns false if
 // any errors were found (true also when no services.yaml).
 func (l *Linter) services() bool {
 	svcFile := l.servicesFile()
@@ -101,7 +102,7 @@ func (l *Linter) services() bool {
 	// with a key twice, a file that yaml.v2 refuses, whose merge keys cost
 	// the bash twin too many map reads, or in which a merge list defines an
 	// anchor, is one error, and lint checks nothing else in services.yaml.
-	if problem := servicesMergeProblem(root); problem != "" {
+	if problem := mergeKeyProblem(root, "services.yaml"); problem != "" {
 		ui.ErrorTo(l.ErrOut, "  %s", problem)
 		ui.ErrorTo(l.ErrOut, "  1 services.yaml/lok8s.yaml validation error(s)")
 		return false
@@ -109,7 +110,7 @@ func (l *Linter) services() bool {
 
 	// -- anchors -- an anchor whose value holds an alias of itself: Tilt
 	// stops on the file. Each such anchor is one error, and lint goes on:
-	// yaml.v3 reads the file without a loop, and servicesMergeProblem
+	// yaml.v3 reads the file without a loop, and mergeKeyProblem
 	// stopped lint on a merge key that reads itself.
 	for _, a := range selfContainingAnchors(root) {
 		ui.ErrorTo(l.ErrOut, "  services.yaml: "+selfAliasText, a)
@@ -243,11 +244,11 @@ func (l *Linter) services() bool {
 }
 
 // mergeValueText is the problem line of a merge value that yaml.v2
-// refuses (servicesMergeProblem).
+// refuses (mergeKeyProblem).
 const mergeValueText = "a merge key (<<) in %s has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check %s. Correct the merge key."
 
 // mergeAnchorText is the problem line of an anchor that a merge list
-// defines (servicesMergeProblem): the file, the anchor, the file.
+// defines (mergeKeyProblem): the file, the anchor, the file.
 const mergeAnchorText = "a merge list (<<: [...]) in %s defines the anchor &%s, so lo lint does not check %s. Define the anchor outside the merge list."
 
 // equalKeyText is the problem line of a map with a key twice
@@ -270,11 +271,10 @@ const equalMergeKeyFix = "Write one merge key with a list that puts the later ma
 // value, so the bash twin names the line only.
 const equalKeyNULText = "a map in %s has a key twice (the second one at line %d). The key or the path of the map holds a NUL character, so lo lint does not check %s. Write each key once."
 
-// equalKeyProblem checks the keys of the maps of a file, and returns the
-// problem line of the first map, in the order of the file, that has two
-// keys with the same text, or "". file names the file in the line:
-// services.yaml, or "lok8s.yaml (<service>)" from lok8sYAML. The text of a key is its Value: the
-// text of a scalar (`x` and 'x' are the same key, and so are `1` and "1",
+// equalKeyProblem checks the keys of the maps of services.yaml, or of a
+// per-service lok8s.yaml (lok8sRead), and returns the problem line of the
+// first map, in the order of the file, that has two keys with the same
+// text, or "". The text of a key is its Value: the text of a scalar (`x` and 'x' are the same key, and so are `1` and "1",
 // and two merge keys <<), the name of an alias, and no text for a map or a
 // list. That is how yq holds a key: it keeps one entry of the text, and
 // `...` and a path read do not see the entries before the last one. lo
@@ -292,7 +292,8 @@ const equalKeyNULText = "a map in %s has a key twice (the second one at line %d)
 // for Tilt, so a pair with such a key gets equalKeyFix. A NUL character in
 // the key or the path gives
 // equalKeyNULText, as the bash twin cannot read such a value from yq.
-// Bash twin: lint::_equal_keys.
+// file names the file in the line: "services.yaml", or "lok8s.yaml
+// (<service>)". Bash twin: lint::_equal_keys.
 func equalKeyProblem(root *yaml.Node, file string) string {
 	var problem string
 	var walk func(n *yaml.Node, path []string, isKey bool) bool
@@ -351,9 +352,11 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 	return problem
 }
 
-// servicesMergeProblem checks the merge keys (<<) of services.yaml before
-// the reads of services and drift go through them, and returns the
-// problem line, or "" when the reads can go on. First a map with a key
+// mergeKeyProblem checks the merge keys (<<) of services.yaml, or of a
+// per-service lok8s.yaml (lok8sRead), before the reads of services, drift
+// and lok8sYAML go through them, and returns the problem line, or "" when
+// the reads can go on. file names the file in the line, as in
+// equalKeyProblem. First a map with a key
 // twice (equalKeyProblem): the bash twin reads one entry of the key with
 // yq, so its checks after this one would not see the others. Then the
 // merge keys (yqsem.CheckYAML11Merges): a merge value that yaml.v2
@@ -366,8 +369,7 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 // itself (mergeReadsItself): Tilt stops on the alias that closes the loop,
 // and explode(.) of yq recurses on it until the memory runs out. This is a
 // merge cycle too. Bash twin: lint::_services_merges.
-func servicesMergeProblem(root *yaml.Node) string {
-	const file = "services.yaml"
+func mergeKeyProblem(root *yaml.Node, file string) string {
 	if problem := equalKeyProblem(root, file); problem != "" {
 		return problem
 	}
@@ -396,7 +398,7 @@ func servicesMergeProblem(root *yaml.Node) string {
 const selfAliasText = "the value of the anchor &%[1]s holds the alias *%[1]s, and Tilt stops on such a file (anchor '%[1]s' value contains itself). Remove the alias."
 
 // selfContainingAnchors lists the anchor of each node of services.yaml, or
-// of a per-service lok8s.yaml (lok8sYAML), whose value holds an alias of
+// of a per-service lok8s.yaml (lok8sRead), whose value holds an alias of
 // that node, each name once, in the order of the document. Tilt reads both
 // files with yaml.v2. yaml.v2 decodes the
 // whole file, and an alias decodes the node that it names, so it stops on
@@ -404,10 +406,11 @@ const selfAliasText = "the value of the anchor &%[1]s holds the alias *%[1]s, an
 // of the last anchor of its name before it (the Alias of yaml.v3), so an
 // alias after an inner anchor of the same name names the inner node. The
 // walk includes the keys: yaml.v2 also decodes a key that is an alias of
-// its own map. In services.yaml, servicesMergeProblem stops lint before
-// this check on a merge key that such an alias brings back to itself
-// (mergeReadsItself). In a lok8s.yaml, only equalKeyProblem runs before
-// this check, and such a merge key gives an anchor of itself here.
+// its own map. In services.yaml, mergeKeyProblem stops lint before this
+// check on a merge key that such an alias brings back to itself
+// (mergeReadsItself). In a lok8s.yaml (lok8sRead), only equalKeyProblem
+// runs before this check, and such a merge key gives an anchor of itself
+// here.
 // Bash twin: lint::_self_aliases (lint::_alias_walk self).
 func selfContainingAnchors(root *yaml.Node) []string {
 	if root == nil {
@@ -686,35 +689,25 @@ func servicePath(root *yaml.Node, name string) string {
 // lok8sYAML validates one lok8s.yaml against the bare schema (bash:
 // lint::lok8s_yaml). `build` is required UNLESS `components` is present (the
 // two are mutually exclusive). When `components` is present, each entry needs
-// `name` + `build`. Returns the number of errors found.
+// `name` + `build`. The reads go through the file as Tilt reads it with
+// read_yaml (yaml.v2): the one document that is not null, the merge keys
+// (<<) in the order of yaml.v2 (lok8sRead, mergedKeys,
+// yqsem.LookupYAML11), and an alias. Returns the number of errors found.
 func (l *Linter) lok8sYAML(name, file string) int {
 	errs := 0
-	root := firstDoc(file)
 
-	// -- keys twice -- a map with two keys of the same text
-	// (equalKeyProblem): the bash twin reads the file with yq, which keeps
-	// one entry of the text, so its walk of the anchors and its reads would
-	// not see the entries before it. One error, and lint checks nothing
-	// else in this file.
-	if problem := equalKeyProblem(root, "lok8s.yaml ("+name+")"); problem != "" {
-		ui.ErrorTo(l.ErrOut, "  %s", problem)
-		return 1
+	// -- the read -- the documents, the keys twice, the anchors and the
+	// merge keys of the file (lok8sRead). A problem there is an error, and
+	// lint checks nothing else in this file.
+	root, problems := lok8sRead(name, file)
+	for _, p := range problems {
+		ui.ErrorTo(l.ErrOut, "  %s", p)
+	}
+	if len(problems) > 0 {
+		return len(problems)
 	}
 
-	// -- anchors -- an anchor whose value holds an alias of itself: Tilt
-	// stops on the file (read_yaml decodes it with yaml.v2). Each such
-	// anchor is one error, and lint checks nothing else in this file: the
-	// bash twin reads it with yq path reads, and such a read through a
-	// merge key that reads its own map recurses until the memory runs out.
-	for _, a := range selfContainingAnchors(root) {
-		ui.ErrorTo(l.ErrOut, "  lok8s.yaml (%s): %s", name, fmt.Sprintf(selfAliasText, a))
-		errs++
-	}
-	if errs > 0 {
-		return errs
-	}
-
-	keys, _ := yqsem.MapKeys(root)
+	keys := mergedKeys(root)
 	for _, k := range keys {
 		if k == "" {
 			continue
@@ -739,7 +732,7 @@ func (l *Linter) lok8sYAML(name, file string) int {
 
 	// Validate each components[] entry: name + build required.
 	if hasComponents {
-		comps := yqsem.Lookup(root, "components")
+		comps := yqsem.LookupYAML11(root, "components")
 		// mikefarah yq emits '!!seq' for lists; the bash tolerates a bare
 		// 'seq' too — moot here, the tag reader always yields the !! form.
 		if normTag(comps) != "!!seq" {
@@ -747,20 +740,20 @@ func (l *Linter) lok8sYAML(name, file string) int {
 			errs++
 		} else {
 			for i, comp := range yqsem.SeqItems(comps) {
-				cname := valueOr(yqsem.Lookup(comp, "name"), "")
+				cname := valueOr(yqsem.LookupYAML11(comp, "name"), "")
 				if cname == "" || cname == "null" {
 					ui.ErrorTo(l.ErrOut, "  lok8s.yaml (%s): components[%d] is missing required 'name'", name, i)
 					errs++
-					cname = fmt.Sprintf("[%d]", i)
+					cname = strconv.Itoa(i)
 				}
 				// build required on each component.
-				cbuild := valueOr(yqsem.Lookup(comp, "build"), "")
+				cbuild := valueOr(yqsem.LookupYAML11(comp, "build"), "")
 				if cbuild == "" || cbuild == "null" {
 					ui.ErrorTo(l.ErrOut, "  lok8s.yaml (%s): components[%s] is missing required 'build'", name, cname)
 					errs++
 				}
 				// component entry keys.
-				ckeys, _ := yqsem.MapKeys(comp)
+				ckeys := mergedKeys(comp)
 				for _, k := range ckeys {
 					if k == "" {
 						continue
@@ -775,6 +768,47 @@ func (l *Linter) lok8sYAML(name, file string) int {
 	}
 
 	return errs
+}
+
+// lok8sRead reads a per-service lok8s.yaml as Tilt reads it with read_yaml
+// (yaml.v2), and returns the document that the reads of lok8sYAML and
+// drift go to: the one document that is not null (lok8sDoc). Before that,
+// the checks that stop the reads, each a problem line:
+//
+//   - more than one document that is not null (lok8sDocsText): Tilt stops
+//     on such a file.
+//   - a map with a key twice (equalKeyProblem): the bash twin reads the
+//     file with yq, which keeps one entry of the key, so its walk of the
+//     anchors and its reads would not see the entries before it.
+//   - an anchor whose value holds an alias of itself (selfAliasText), one
+//     line for each: Tilt stops on such a file (read_yaml decodes it with
+//     yaml.v2). The bash twin reads the file with yq path reads, and such a
+//     read through a merge key that reads its own map recurses until the
+//     memory runs out.
+//   - a merge key that Tilt refuses or that costs too many reads
+//     (mergeKeyProblem), as in services.yaml.
+//
+// With a problem the document is nil. Bash twin: lint::_lok8s_read.
+func lok8sRead(name, file string) (*yaml.Node, []string) {
+	label := "lok8s.yaml (" + name + ")"
+	root, many := lok8sDoc(file)
+	if many {
+		return nil, []string{label + ": " + lok8sDocsText}
+	}
+	if problem := equalKeyProblem(root, label); problem != "" {
+		return nil, []string{problem}
+	}
+	var problems []string
+	for _, a := range selfContainingAnchors(root) {
+		problems = append(problems, label+": "+fmt.Sprintf(selfAliasText, a))
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	if problem := mergeKeyProblem(root, label); problem != "" {
+		return nil, []string{problem}
+	}
+	return root, nil
 }
 
 var driftTiltRe = regexp.MustCompile(`(docker_build|k8s_yaml)\(`)
@@ -792,6 +826,45 @@ func servicesDoc(svcFile string) *yaml.Node {
 		yqsem.MarkNonSpecificTags(src, root)
 	}
 	return root
+}
+
+// lok8sDocsText is the problem line of a per-service lok8s.yaml with more
+// than one YAML document that is not null (lok8sDoc). The text in the
+// parentheses is the error of read_yaml in Tilt.
+const lok8sDocsText = "the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+
+// lok8sDoc reads a per-service lok8s.yaml as Tilt reads it with read_yaml:
+// each document of the file, without the documents that are null (an
+// empty document, a comment only, ~). It returns the one document that is
+// left, or nil for none, with the non-specific tags marked as yq keeps
+// them (yqsem.MarkNonSpecificTags): `! <<` is a key "<<", not a merge key.
+// many is true when more than one document is left: Tilt stops on such a
+// file. The read stops at the first document that does not parse and
+// keeps the documents before it, as yq gives them. yaml.v3 and yq split
+// some files in other documents (`---` twice before the first document is
+// an empty document for yaml.v3 only), but they give the same documents
+// that are not null. Bash twin: the first step of lint::_lok8s_read.
+func lok8sDoc(file string) (root *yaml.Node, many bool) {
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return nil, false
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	for {
+		var doc yaml.Node
+		if dec.Decode(&doc) != nil {
+			return root, false
+		}
+		d := yqsem.Deref(&doc)
+		yqsem.MarkNonSpecificTags(src, d)
+		if d == nil || d.ShortTag() == "!!null" {
+			continue
+		}
+		if root != nil {
+			return nil, true
+		}
+		root = d
+	}
 }
 
 // drift emits the drift warnings — never hard-fails (bash: lint::drift):
@@ -812,7 +885,7 @@ func (l *Linter) drift() {
 	// The reads below go through the merge keys (<<) as Tilt reads them.
 	// A file whose merge keys services refuses gets no drift warning:
 	// services printed the problem.
-	if servicesMergeProblem(root) != "" {
+	if mergeKeyProblem(root, "services.yaml") != "" {
 		return
 	}
 
@@ -854,15 +927,13 @@ func (l *Linter) drift() {
 		routeNames := []string{name}
 		lokfile := sdir + "/lok8s.yaml"
 		if fsutil.IsRegular(lokfile) {
-			comps := yqsem.SeqItems(yqsem.Lookup(firstDoc(lokfile), "components"))
+			// The reads go through the file as Tilt reads it (lok8sRead). A
+			// file with a problem there counts as no components: services
+			// printed the problem.
+			root, _ := lok8sRead(name, lokfile)
+			comps := yqsem.SeqItems(yqsem.LookupYAML11(root, "components"))
 			if len(comps) > 0 {
-				routeNames = routeNames[:0]
-				for _, comp := range comps {
-					// yq -r '.components[].name' prints "null" for a missing
-					// name — that string then drives the (futile) label grep,
-					// exactly like bash.
-					routeNames = append(routeNames, scalarText(yqsem.Lookup(comp, "name")))
-				}
+				routeNames = componentRouteNames(comps)
 			}
 		}
 		for _, rname := range routeNames {
@@ -874,6 +945,45 @@ func (l *Linter) drift() {
 			}
 		}
 	}
+}
+
+// componentRouteNames returns the lines that the bash twin reads with
+// yq -r '.components[].name' from the components comps:
+//
+//   - a scalar name: its text as the file writes it (also ~ and Null);
+//   - a component without a name, and a null component: "null", which then
+//     drives the label grep;
+//   - a component that is another scalar: no line;
+//   - a component that is a list: no line, and no line for each component
+//     after it (yq stops with an error there).
+//
+// A name that is a map or a list gives "", which drift skips. The bash
+// twin greps the YAML text of such a name.
+func componentRouteNames(comps []*yaml.Node) []string {
+	var names []string
+	for _, comp := range comps {
+		comp = yqsem.Deref(comp)
+		switch {
+		case comp == nil:
+			continue
+		case comp.Kind == yaml.SequenceNode:
+			return names
+		case comp.Kind == yaml.ScalarNode:
+			if comp.ShortTag() == "!!null" {
+				names = append(names, "null")
+			}
+			continue
+		}
+		switch n := yqsem.LookupYAML11(comp, "name"); {
+		case n == nil:
+			names = append(names, "null")
+		case n.Kind == yaml.ScalarNode:
+			names = append(names, n.Value)
+		default:
+			names = append(names, "")
+		}
+	}
+	return names
 }
 
 // grepDirMatches mirrors `grep -rqsE <pattern> <dir>`: any line of any

@@ -1033,12 +1033,25 @@ A key `"<<"` in quotes, or a key `<<` with a tag, is a text key for Tilt,
 not a merge key. A map with such a key and a merge key gets the error
 with "Write each key once."
 
-A per-service `lok8s.yaml` gets the same check first, before the check of
-its anchors. The error names the service, and `lo lint` checks nothing
-else in that file:
+`lo lint` reads a per-service `lok8s.yaml` as Tilt reads it. A merge key
+counts as in `services.yaml`: a component can get its `name` and `build`
+from a merge key, and `<<` is not a key of its own. `lo lint` checks a
+`lok8s.yaml` with the checks above, before all other checks of that file:
+first the keys twice, then the anchors, then the merge keys. Such an error
+names the file with its service, and `lo lint` checks nothing else in
+that file:
 
 ```
 the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write each key once.
+```
+
+Tilt skips a YAML document that is null, such as an empty document after
+the last `---`. It stops on a `lok8s.yaml` with more than one other
+document. `lo lint` counts one error for such a file and checks nothing
+else in it:
+
+```
+lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document.
 ```
 
 ## Unlabeled resources

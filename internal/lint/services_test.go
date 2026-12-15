@@ -49,7 +49,7 @@ func TestServicesReadABooleanFalseAsYqDoes(t *testing.T) {
 	want := "[error]   services.yaml: defaults.dockerfile must be 'service' or 'production', got 'false'\n" +
 		"[error]   services.yaml: services.app.path must be a non-empty string, got 'false'\n" +
 		"[error]   lok8s.yaml (app): components[0] is missing required 'name'\n" +
-		"[error]   lok8s.yaml (app): components[[0]] is missing required 'build'\n" +
+		"[error]   lok8s.yaml (app): components[0] is missing required 'build'\n" +
 		"[error]   4 services.yaml/lok8s.yaml validation error(s)\n"
 	if got := errOut.String(); got != want {
 		t.Errorf("stderr:\n%s\nwant:\n%s", got, want)
@@ -512,6 +512,148 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 			}
 			if got := errOut.String(); got != want {
 				t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
+			}
+		})
+	}
+}
+
+// A per-service lok8s.yaml as Tilt reads it with read_yaml (lok8sRead):
+// through the merge keys in the order of yaml.v2 (a merge list from its
+// first map, a later entry over an earlier one, a key << with a tag as a
+// key), through an alias, and the one document that is not null. A merge
+// key that Tilt refuses, a merge list that defines an anchor, a map with a
+// key twice, more than one document that is not null, and a merge chain
+// that doubles 13 times (more map reads than the bound, as in
+// services.yaml) are each one error, and lint checks nothing else in that
+// file. A component without a name is named by its index. The last row:
+// Tilt stops on a document that does not parse, but lint has no check of
+// the YAML syntax, and both twins read the documents before it. Bats twin:
+// "lint::lok8s_yaml reads the file as Tilt reads it"
+// (tests/unit/lint_services_test.bats).
+func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
+	t.Parallel()
+	const (
+		docs   = "lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+		noName = "lok8s.yaml (app): components[0] is missing required 'name'"
+	)
+	for _, tc := range []struct {
+		name, yaml string
+		errs       []string
+	}{
+		{"a merge key gives the top-level keys", "<<: {components: [{name: x}]}\nlinks: []\n", []string{"lok8s.yaml (app): components[x] is missing required 'build'"}},
+		{"a merge chain that doubles 13 times", mergeChain(13) + "build: {<<: *a13}\n", []string{"the merge keys (<<) in lok8s.yaml (app) need more than 10000 map reads, so lo lint does not check lok8s.yaml (app). Merge fewer maps."}},
+		{"a component from a merge key", "components:\n  - <<: {name: x, build: {context: .}}\n", nil},
+		{"a merge list: the first map wins", "components:\n  - <<: [{name: x}, {name: \"\"}]\n    build: {context: .}\n", nil},
+		{"a merge list: the first map wins, also with no name", "components:\n  - <<: [{name: \"\"}, {name: x}]\n",
+			[]string{noName, "lok8s.yaml (app): components[0] is missing required 'build'"}},
+		{"a merge key after a key wins", "components:\n  - name: \"\"\n    <<: {name: x}\n    build: {context: .}\n", nil},
+		{"a key after a merge key wins", "components:\n  - <<: {name: x}\n    name: \"\"\n    build: {context: .}\n", []string{noName}},
+		{"a key << with a tag is a key", "build: {context: .}\n! <<: {links: []}\n",
+			[]string{"lok8s.yaml (app): unknown key '<<' \u2014 allowed: build, ports, links, workloads, tilt, components"}},
+		{"components through an alias", "workloads: &c [{name: x}]\ncomponents: *c\n", []string{"lok8s.yaml (app): components[x] is missing required 'build'"}},
+		{"a component without a name: its index", "components:\n  - kind: x\n    build: {context: .}\n",
+			[]string{noName, "lok8s.yaml (app): components[0].kind unknown \u2014 allowed: name, build, ports, workloads, links"}},
+		{"a merge value that is not a map", "<<: 1\nbuild: {context: .}\n",
+			[]string{"a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key."}},
+		{"a merge list that defines an anchor", "<<: [&a {build: {context: .}}]\n",
+			[]string{"a merge list (<<: [...]) in lok8s.yaml (app) defines the anchor &a, so lo lint does not check lok8s.yaml (app). Define the anchor outside the merge list."}},
+		{"a key twice", "build: {context: .}\nbuild: {context: x}\n",
+			[]string{"the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"two documents", "build: {context: .}\n---\nkind: App\n", []string{docs}},
+		{"two documents before an anchor of itself", "build: &b {watch: [*b]}\n---\nkind: App\n", []string{docs}},
+		{"null documents around the document", "~\n---\nbuild: {context: .}\n---\n# a comment\n", nil},
+		{"two separators before the document", "---\n---\nbuild: {context: .}\n", nil},
+		{"a key twice after a null document", "~\n---\nbuild: {context: .}\nbuild: {context: .}\n",
+			[]string{"the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line 4), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"an anchor of itself after a null document", "~\n---\nbuild: &b {context: ., watch: [*b]}\n",
+			[]string{"lok8s.yaml (app): the value of the anchor &b holds the alias *b, and Tilt stops on such a file (anchor 'b' value contains itself). Remove the alias."}},
+		{"an anchor of itself after two ---", "---\n---\nbuild: &b {context: ., watch: [*b]}\n",
+			[]string{"lok8s.yaml (app): the value of the anchor &b holds the alias *b, and Tilt stops on such a file (anchor 'b' value contains itself). Remove the alias."}},
+		{"a key twice after an anchor of itself after a null document", "~\n---\nbuild: &b {watch: [*b]}\nports: [1]\nports: [2]\n",
+			[]string{"the top-level map in lok8s.yaml (app) has the key 'ports' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a merge value that is not a map after a null document", "~\n---\n<<: 1\nbuild: {context: .}\n",
+			[]string{"a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key."}},
+		{"the documents before one that does not parse", "build: {context: .}\n---\n{bad: [\n", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var wantB strings.Builder
+			for _, e := range tc.errs {
+				wantB.WriteString("[error]   " + e + "\n")
+			}
+			if len(tc.errs) > 0 {
+				wantB.WriteString("[error]   " + strconv.Itoa(len(tc.errs)) + " services.yaml/lok8s.yaml validation error(s)\n")
+			}
+			want := wantB.String()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app: {}\n")
+			testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), tc.yaml)
+			if ok := l.services(); ok != (want == "") {
+				t.Errorf("services() = %v, want %v", ok, want == "")
+			}
+			if got := errOut.String(); got != want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
+			}
+		})
+	}
+}
+
+// drift reads the components of a per-service lok8s.yaml as lint does
+// (lok8sRead): a name from a merge key, a name from the first map of a
+// merge list (yq reads the last one), components from a merge key and
+// through an alias, and the document after a null document. A file with
+// two documents that are not null counts as no components, so drift checks
+// the label of the service name, and so does a file with a merge chain that
+// doubles 13 times. The route names are the lines of yq -r
+// '.components[].name' (componentRouteNames): "null" for a component
+// without a name and for a null component, ~ for a name ~, no line for a
+// scalar component, and no line after a component that is a list. Bats
+// twin:
+// "lint::drift reads the components of a lok8s.yaml as Tilt reads them"
+// (tests/unit/lint_services_test.bats).
+func TestDriftReadsTheComponentsAsTilt(t *testing.T) {
+	t.Parallel()
+	const (
+		apiLabel   = "no 'lok8s.dev/name: api' label"
+		appLabel   = "no 'lok8s.dev/name: app' label"
+		webLabel   = "no 'lok8s.dev/name: web' label"
+		nullLabel  = "no 'lok8s.dev/name: null' label"
+		tildeLabel = "no 'lok8s.dev/name: ~' label"
+	)
+	for _, tc := range []struct {
+		name, lok8s string
+		want, not   []string
+	}{
+		{"a name from a merge key", "components:\n  - <<: {name: api, build: {context: .}}\n", nil, []string{"silently drop"}},
+		{"a name from the first map of a merge list", "components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]\n", nil, []string{"silently drop"}},
+		{"components from a merge key", "<<: {components: [{name: api, build: {context: .}}]}\n", nil, []string{"silently drop"}},
+		{"the document after a null document", "~\n---\ncomponents:\n  - {name: api, build: {context: .}}\n", nil, []string{"silently drop"}},
+		{"components through an alias", "workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c\n", nil, []string{"silently drop"}},
+		{"two documents", "components:\n  - {name: api, build: {context: .}}\n---\nx: 1\n", []string{appLabel}, []string{apiLabel}},
+		{"a merge chain that doubles 13 times", mergeChain(13) + "components: [{<<: *a13, name: api, build: {context: .}}]\n", []string{appLabel}, []string{apiLabel}},
+		{"a component without a name", "components:\n  - {build: {context: .}}\n", []string{nullLabel}, nil},
+		{"a name ~", "components:\n  - {name: ~, build: {context: .}}\n", []string{tildeLabel}, []string{nullLabel}},
+		{"a null component", "components:\n  - ~\n  - {name: api, build: {context: .}}\n", []string{nullLabel}, nil},
+		{"a scalar component", "components:\n  - x\n  - {name: web, build: {context: .}}\n", []string{webLabel}, []string{nullLabel}},
+		{"a component that is a list", "components:\n  - [a]\n  - {name: web, build: {context: .}}\n", nil, []string{"silently drop"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app: {}\n")
+			testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), tc.lok8s)
+			testutil.WriteFile(t, filepath.Join(base, "app", "deploy", "d.yaml"), "metadata:\n  labels:\n    lok8s.dev/name: api\n")
+			l.drift()
+			got := errOut.String()
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("stderr:\n%s\nwant %q", got, w)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(got, n) {
+					t.Errorf("stderr:\n%s\nwant no %q", got, n)
+				}
 			}
 		})
 	}
