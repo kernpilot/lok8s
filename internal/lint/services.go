@@ -86,8 +86,8 @@ func (l *Linter) servicesFile() string {
 // service's path: and validates the per-service lok8s.yaml there (bash:
 // lint::services). Each read goes through the merge keys (<<) as Tilt reads
 // services.yaml with yaml.v2 (mergedKeys, mapValue, yqsem.LookupYAML11),
-// after the checks of the keys (equalKeyProblem) and of the merge keys
-// (mergeKeyProblem). Returns false if
+// after the checks of the keys (equalKeyProblem, complexKeyProblem) and of
+// the merge keys (mergeKeyProblem). Returns false if
 // any errors were found (true also when no services.yaml).
 func (l *Linter) services() bool {
 	svcFile := l.servicesFile()
@@ -99,11 +99,15 @@ func (l *Linter) services() bool {
 	errs := 0
 	root := servicesDoc(svcFile)
 
-	// -- keys twice, merge keys -- before any read through them: a map
-	// with a key twice, a file that yaml.v2 refuses, whose merge keys cost
-	// the bash twin too many map reads, or in which a merge list defines an
-	// anchor, is one error, and lint checks nothing else in services.yaml.
+	// -- keys twice, keys that are maps or lists, merge keys -- before any
+	// read through them: a map with a key twice, a key that is a map or a
+	// list, a file that yaml.v2 refuses, whose merge keys cost the bash twin
+	// too many map reads, or in which a merge list defines an anchor, is one
+	// error, and lint checks nothing else in services.yaml.
 	problem := equalKeyProblem(root, "services.yaml")
+	if problem == "" {
+		problem = complexKeyProblem(root, "services.yaml")
+	}
 	if problem == "" {
 		problem = mergeKeyProblem(root, "services.yaml")
 	}
@@ -362,6 +366,55 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 	}
 	walk(root, nil, false)
 	return problem
+}
+
+// complexKeyText is the problem line of a key that is a map or a list
+// (complexKeyProblem): the file, the line of the key, the file. The text in
+// the parentheses is the error of yaml.v2.
+const complexKeyText = "a key in %s at line %d is a map or a list, and Tilt stops on such a key (invalid map key), so lo lint does not check %s. Write the key as text."
+
+// complexKeyProblem checks the keys of services.yaml, or of a document of a
+// per-service lok8s.yaml (lok8sRead), and returns the problem line of the
+// first key that is a map or a list, in the order of the file, or "". Tilt
+// reads both files with yaml.v2, which stops on such a key: "invalid map
+// key". yaml.v3 and yq read the key. Its Value has no text, so without
+// this check mergedKeys gives "" for it and lint skips it, and the bash twin
+// names it with its YAML text, one "unknown key" line for each line of a
+// block key. The walk
+// is that of equalKeyProblem: each node before the nodes in it, each key
+// before its value, into a key, and no alias followed. A map or a list with
+// the tag !!null is a leaf, as yq reads it as a null scalar, but the root
+// of the document is not. So a key with the tag !!null passes, and so does
+// an alias key: yq gives no map or list for them. The caller checks the
+// keys twice first (equalKeyProblem): two such keys in one map have the
+// same text "". file names the file in the line, as in equalKeyProblem.
+// Bash twin: lint::_complex_keys.
+func complexKeyProblem(root *yaml.Node, file string) string {
+	line := 0
+	var walk func(n *yaml.Node) bool
+	walk = func(n *yaml.Node) bool {
+		if n == nil || (n.ShortTag() == "!!null" && n != root) {
+			return false
+		}
+		if n.Kind != yaml.MappingNode && n.Kind != yaml.SequenceNode {
+			return false
+		}
+		for i, c := range n.Content {
+			isKey := n.Kind == yaml.MappingNode && i%2 == 0
+			if isKey && c.ShortTag() != "!!null" && (c.Kind == yaml.MappingNode || c.Kind == yaml.SequenceNode) {
+				line = c.Line
+				return true
+			}
+			if walk(c) {
+				return true
+			}
+		}
+		return false
+	}
+	if !walk(root) {
+		return ""
+	}
+	return fmt.Sprintf(complexKeyText, file, line, file)
 }
 
 // mergeKeyProblem checks the merge keys (<<) of services.yaml, or of a
@@ -708,10 +761,10 @@ func servicePath(root *yaml.Node, name string) string {
 func (l *Linter) lok8sYAML(name, file string) int {
 	errs := 0
 
-	// -- the read -- the keys twice, the aliases of other documents, the
-	// documents, the anchors and the merge keys of the file, in this order
-	// (lok8sRead). Each problem there is an error, and lint checks nothing
-	// else in this file.
+	// -- the read -- the keys twice, the keys that are maps or lists, the
+	// aliases of other documents, the documents, the anchors and the merge
+	// keys of the file, in this order (lok8sRead). Each problem there is an
+	// error, and lint checks nothing else in this file.
 	root, problems := lok8sRead(name, file)
 	for _, p := range problems {
 		ui.ErrorTo(l.ErrOut, "  %s", p)
@@ -792,6 +845,8 @@ func (l *Linter) lok8sYAML(name, file string) int {
 //     reads the file with yq, which keeps one entry of the key, so its
 //     walks of the aliases and the anchors and its reads would not see the
 //     entries before it.
+//   - a key that is a map or a list in a document (lok8sComplexKeys):
+//     Tilt stops on such a file.
 //   - an alias of an anchor in another document (foreignAliasText), one
 //     line for each alias name: Tilt decodes each document alone, so it
 //     stops on such a file. Also in a document that is null. Tilt decodes
@@ -812,6 +867,9 @@ func lok8sRead(name, file string) (*yaml.Node, []string) {
 	label := "lok8s.yaml (" + name + ")"
 	src, docs := lok8sDocs(file)
 	if problem := lok8sEqualKeys(src, docs, label); problem != "" {
+		return nil, []string{problem}
+	}
+	if problem := lok8sComplexKeys(docs, label); problem != "" {
 		return nil, []string{problem}
 	}
 	var problems []string
@@ -900,6 +958,20 @@ func lok8sEqualKeys(src []byte, docs []*yaml.Node, label string) string {
 	return ""
 }
 
+// lok8sComplexKeys is the problem of the first key that is a map or a list
+// in the documents of a per-service lok8s.yaml (lok8sDocs), in the order of
+// the file, or "" (complexKeyProblem). The caller checks the keys twice
+// first (lok8sEqualKeys). Bash twin: the step "keys that are maps or lists"
+// of lint::_lok8s_read.
+func lok8sComplexKeys(docs []*yaml.Node, label string) string {
+	for _, doc := range docs {
+		if problem := complexKeyProblem(yqsem.Deref(doc), label); problem != "" {
+			return problem
+		}
+	}
+	return ""
+}
+
 // foreignAliases lists the name of each alias of a per-service lok8s.yaml
 // (the documents of lok8sDocs) whose anchor is in another document of the
 // file, each name once, in the order of the file. Tilt splits the file into
@@ -946,9 +1018,14 @@ func foreignAliases(docs []*yaml.Node) []string {
 
 // lok8sDoc reads a per-service lok8s.yaml as Tilt reads it with read_yaml:
 // each document of the file, without the documents that are null (an
-// empty document, a comment only, ~). It returns the one document that is
-// left, or nil for none, with the non-specific tags marked as yq keeps
+// empty document, a comment only, ~, and a map or a list with the tag
+// !!null). It returns the one document that is left. With none left, it
+// returns the first document that is not empty (emptyDoc), as the bash twin
+// reads the document 0 of yq. The non-specific tags are marked as yq keeps
 // them (yqsem.MarkNonSpecificTags): `! <<` is a key "<<", not a merge key.
+// Tilt (yaml.v2) reads a map with the tag !!null as a map, so for a file
+// whose only document is such a map, both twins read its keys, as Tilt
+// does.
 // many is true when more than one document is left: Tilt stops on such a
 // file. The read stops at the first document that does not parse and
 // keeps the documents before it, as yq gives them. yaml.v3 and yq split
@@ -966,13 +1043,20 @@ func lok8sDoc(file string) (root *yaml.Node, many bool) {
 		return nil, false
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(src))
+	var first *yaml.Node
 	for {
 		var doc yaml.Node
 		if dec.Decode(&doc) != nil {
+			if root == nil {
+				return first, false
+			}
 			return root, false
 		}
 		d := yqsem.Deref(&doc)
 		yqsem.MarkNonSpecificTags(src, d)
+		if first == nil && !emptyDoc(d) {
+			first = d
+		}
 		if d == nil || d.ShortTag() == "!!null" {
 			continue
 		}
@@ -981,6 +1065,15 @@ func lok8sDoc(file string) (root *yaml.Node, many bool) {
 		}
 		root = d
 	}
+}
+
+// emptyDoc reports a document that yaml.v3 can give and yq does not give
+// before the first other document: an empty document or a comment only
+// (`---` twice before the first document). yaml.v3 gives it as a null
+// scalar with no text and no tag. A document `!!null` has the tag, and yq
+// gives it as the document 0.
+func emptyDoc(d *yaml.Node) bool {
+	return d == nil || (d.Kind == yaml.ScalarNode && d.Value == "" && d.Style == 0 && d.ShortTag() == "!!null")
 }
 
 // drift emits the drift warnings — never hard-fails (bash: lint::drift):
@@ -1001,7 +1094,8 @@ func (l *Linter) drift() {
 	// The reads below go through the merge keys (<<) as Tilt reads them.
 	// A file whose keys or merge keys services refuses gets no drift
 	// warning: services printed the problem.
-	if equalKeyProblem(root, "services.yaml") != "" || mergeKeyProblem(root, "services.yaml") != "" {
+	if equalKeyProblem(root, "services.yaml") != "" || complexKeyProblem(root, "services.yaml") != "" ||
+		mergeKeyProblem(root, "services.yaml") != "" {
 		return
 	}
 

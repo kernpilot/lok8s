@@ -539,14 +539,28 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 // documents before it. Bats twin:
 // "lint::lok8s_yaml reads the file as Tilt reads it"
 // (tests/unit/lint_services_test.bats).
+//
+// A key that is a map or a list is one error after a key twice, in each
+// document of the file, also in a document that is a map with the tag
+// !!null (complexKeyProblem), and before the count of the documents. When
+// no document is left that is not null, lint reads the first document that
+// is not empty, as the bash twin reads the document 0 of yq: the keys of a
+// map with the tag !!null, each key once, and no key of a null, of a
+// document !!null or of a list.
 func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 	t.Parallel()
 	const (
 		docs   = "lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
 		noName = "lok8s.yaml (app): components[0] is missing required 'name'"
+		foo    = "lok8s.yaml (app): unknown key 'foo' \u2014 allowed: build, ports, links, workloads, tilt, components"
+		// noBuild: the problem of a file with no build and no components.
+		noBuild = "lok8s.yaml (app): 'build' is required (or use 'components')"
 	)
 	twice := func(line int) string {
 		return "the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line " + strconv.Itoa(line) + "), so lo lint does not check lok8s.yaml (app). Write each key once."
+	}
+	complexKey := func(line int) string {
+		return "a key in lok8s.yaml (app) at line " + strconv.Itoa(line) + " is a map or a list, and Tilt stops on such a key (invalid map key), so lo lint does not check lok8s.yaml (app). Write the key as text."
 	}
 	foreign := func(a string) string {
 		return "lok8s.yaml (app): the alias *" + a + " names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor '" + a + "' referenced). Put the anchor in the document of the alias."
@@ -612,6 +626,18 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 			[]string{"the map 0 in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"a key twice in a key of a document that is a map with the tag !!null", "!!null {{a: 1, a: 2}: x}\n---\nbuild: {context: .}\n",
 			[]string{"the map in a key of the top-level map in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key that is a map", "build: {context: .}\n{a: 1}: x\n", []string{complexKey(2)}},
+		{"a key that is a list after a null document", "~\n---\nbuild: {context: .}\n[a]: x\n", []string{complexKey(4)}},
+		{"a key that is a list before the count of the documents", "build: {context: .}\n---\n[a]: x\n", []string{complexKey(3)}},
+		{"a key that is a list in a document that is a map with the tag !!null", "!!null {[a]: x}\n---\nbuild: {context: .}\n", []string{complexKey(1)}},
+		{"a key twice before a key that is a map", "build: {context: .}\nbuild: {context: x}\n{a: 1}: x\n", []string{twice(2)}},
+		{"the only document is a map with the tag !!null", "!!null {build: {context: .}, foo: 1}\n", []string{foo}},
+		{"the only document is a map with the tag !!null after an empty document", "---\n---\n!!null {build: {context: .}, foo: 1}\n", []string{foo}},
+		{"a key twice in the only document, a map with the tag !!null", "!!null {build: {context: .}, foo: 1, foo: 2}\n", []string{foo}},
+		{"a key twice in the only document, a map with the tag !!null, with components", "!!null {components: [{name: x, build: {context: .}}], foo: 1, foo: 2}\n", []string{foo}},
+		{"a null document before a map with the tag !!null", "~\n---\n!!null {build: {context: .}, foo: 1}\n", []string{noBuild}},
+		{"a document !!null before a map with the tag !!null", "!!null\n---\n!!null {build: {context: .}, foo: 1}\n", []string{noBuild}},
+		{"the only document is a list with the tag !!null", "!!null [{build: {context: .}}]\n", []string{noBuild}},
 		{"the documents before one that does not parse", "build: {context: .}\n---\n{bad: [\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -796,6 +822,87 @@ func TestServicesRefusesAMapWithAKeyTwice(t *testing.T) {
 				t.Errorf("drift stderr:\n%s\nwant none", got)
 			}
 		})
+	}
+}
+
+// A key that is a map or a list stops lint after the check of the keys
+// twice and before the merge keys: Tilt reads services.yaml with yaml.v2,
+// which stops on such a key (invalid map key). The problem names the line
+// of the first such key in the order of the file, also of a key in a key or
+// in a list, and drift prints nothing then. A key with the tag !!str is
+// such a key, and so is a key in the root map of a document with the tag
+// !!null. Two such keys in one map are a key twice first. The rows that
+// pass: a key with the tag !!null and an alias key (yq gives no map or list
+// for them), a key in a map with the tag !!null (yq does not walk into it),
+// and a key in the second document. Tilt stops on the first three of these
+// too, a residual that both twins share. Bats twin: "lint::services
+// refuses a key that is a map or a list, and lint::drift skips it"
+// (tests/unit/lint_services_test.bats).
+func TestServicesRefusesAKeyThatIsAMapOrAList(t *testing.T) {
+	t.Parallel()
+	key := func(line int) string {
+		return "a key in services.yaml at line " + strconv.Itoa(line) + " is a map or a list, and Tilt stops on such a key (invalid map key), so lo lint does not check services.yaml. Write the key as text."
+	}
+	for _, tc := range []struct{ name, file, want string }{
+		{"a map at the top level", "{a: 1}: x\nservices:\n  app: {}\n", key(1)},
+		{"a block map", "services:\n  app: {}\n? a: 1\n  b: 2\n: v\n", key(3)},
+		{"a list", "metadata:\n  [a, b]: v\n", key(2)},
+		{"a map in a list", "services:\n  app:\n    patches: [{{a: 1}: v}]\n", key(3)},
+		{"a key before the keys in it", "metadata:\n  ? {x: [1],\n     ? [2] : 3}\n  : v\n", key(2)},
+		{"the first such key in the file", "metadata:\n  m: {[a]: 1}\n  n: {{b: 2}: 1}\n", key(2)},
+		{"a map with the tag !!str", "metadata: {!!str {a: 1}: v}\n", key(1)},
+		{"an empty map", "metadata: {{}: v}\n", key(1)},
+		{"a key of a root with the tag !!null", "--- !!null\nmetadata: {[a]: 1}\nservices:\n  app: {}\n", key(2)},
+		{"two lists in one map", "metadata: {? [1] : a, ? [2] : b}\n", "the map metadata in services.yaml has the key '' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
+		{"a map with the tag !!null", "metadata: {!!null {a: 1}: v}\nservices:\n  app: {}\n", ""},
+		{"an alias of a map", "metadata: {n: &m {k: 1}, *m : x}\nservices:\n  app: {}\n", ""},
+		{"a map in a map with the tag !!null", "metadata: !!null {x: {[a]: 1}}\nservices:\n  app: {}\n", ""},
+		{"a list in the second document", "services: {}\n---\nmetadata: {[a]: 1}\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), tc.file)
+			testutil.WriteFile(t, filepath.Join(base, "Tiltfile"), "docker_build('x', '.')\n")
+			ok := l.services()
+			if tc.want == "" {
+				if !ok || errOut.String() != "" {
+					t.Fatalf("services() = %v, stderr:\n%s\nwant ok and no error", ok, errOut.String())
+				}
+				return
+			}
+			if ok {
+				t.Fatal("services() = ok, want the error of the key")
+			}
+			want := "[error]   " + tc.want + "\n[error]   1 services.yaml/lok8s.yaml validation error(s)\n"
+			if got := errOut.String(); got != want {
+				t.Errorf("stderr:\n%s\nwant:\n%s", got, want)
+			}
+			errOut.Reset()
+			l.drift()
+			if got := errOut.String(); got != "" {
+				t.Errorf("drift stderr:\n%s\nwant none", got)
+			}
+		})
+	}
+}
+
+// A key twice in the root map of a document with the tag !!null: the check
+// of the keys twice does not read the keys of such a root (yq reads it as a
+// list of the keys and the values in it), and lint names each key of it
+// once, as Tilt reads one entry. Bats twin: "lint::services names each key
+// of a root with the tag !!null once" (tests/unit/lint_services_test.bats).
+func TestServicesNamesEachKeyOfANullRootOnce(t *testing.T) {
+	t.Parallel()
+	l, base, _, errOut := newLinter(t)
+	testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "!!null {foo: 1, foo: 2, services: {app: {}}}\n")
+	testutil.WriteFile(t, filepath.Join(base, "Tiltfile"), "docker_build('x', '.')\n")
+	if l.services() {
+		t.Fatal("services() = ok, want the error of the key foo")
+	}
+	want := "[error]   services.yaml: unknown top-level key 'foo' \u2014 allowed: apiVersion, kind, metadata, registry, defaults, services\n[error]   1 services.yaml/lok8s.yaml validation error(s)\n"
+	if got := errOut.String(); got != want {
+		t.Errorf("stderr:\n%s\nwant:\n%s", got, want)
 	}
 }
 

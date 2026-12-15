@@ -927,6 +927,9 @@ done
 # map in a key of the top level (fkk), and a key with a NUL character
 # (fkz, the line only). yq reads one entry of the key, so the checks after
 # it would not see the others.
+# A key that is a map or a list stops lint next, as Tilt (yaml.v2) stops on
+# such a key: a map at the top level (fkx) and a block map (fkb), with the
+# line of the key.
 fmg_case() {  # <name> <services.yaml> <the problem line>
   local dir="${WORK}/fmg-${1}" side
   parity::new_project "${dir}"
@@ -960,6 +963,8 @@ fmg_case fkm $'a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}' "
 fmg_case fkq $'a: &a {k: 1}\nservices:\n  app: {<<: *a, "<<": {j: 2}}' "the map services.app in services.yaml has the key '<<' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once."
 fmg_case fkk $'? {a: 1, a: 2}\n: v\nservices:\n  app: {}' "the map in a key of the top-level map in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."
 fmg_case fkz $'metadata: {"a\\0b": 1, "a\\0b": 2}\nservices:\n  app: {}' "a map in services.yaml has a key twice (the second one at line 1). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once."
+fmg_case fkx $'{a: 1}: x\nservices:\n  app: {}' "a key in services.yaml at line 1 is a map or a list, and Tilt stops on such a key (invalid map key), so lo lint does not check services.yaml. Write the key as text."
+fmg_case fkb $'services:\n  app: {}\n? a: 1\n  b: 2\n: v' "a key in services.yaml at line 3 is a map or a list, and Tilt stops on such a key (invalid map key), so lo lint does not check services.yaml. Write the key as text."
 # An anchor whose value holds an alias of itself, which Tilt refuses: one
 # error for each such anchor, in the order of the document, and lint goes
 # on with the other checks of services.yaml.

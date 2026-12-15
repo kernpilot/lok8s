@@ -858,6 +858,71 @@ YAML
   done
 }
 
+# A key that is a map or a list stops lint after the check of the keys
+# twice and before the merge keys: Tilt reads services.yaml with yaml.v2,
+# which stops on such a key (invalid map key). The error names the line of
+# the first such key in the order of the file, also of a key in a key or in
+# a list, and lint::drift prints nothing then. A key with the tag !!str is
+# such a key, and so is a key in the root map of a document with the tag
+# !!null. Two such keys in one map are a key twice first. The rows that
+# pass: a key with the tag !!null and an alias key (yq gives no map or list
+# for them), a key in a map with the tag !!null (yq does not walk into it),
+# and a key in the second document. Tilt stops on the first three of these
+# too, a residual that both twins share. Go twin:
+# TestServicesRefusesAKeyThatIsAMapOrAList (internal/lint/services_test.go).
+@test "lint::services refuses a key that is a map or a list, and lint::drift skips it" {
+  bats_require_minimum_version 1.5.0
+  local row file want
+  local key="is a map or a list, and Tilt stops on such a key (invalid map key), so lo lint does not check services.yaml. Write the key as text."
+  local -a rows=(
+    $'{a: 1}: x\nservices:\n  app: {}|a key in services.yaml at line 1 '"${key}"
+    $'services:\n  app: {}\n? a: 1\n  b: 2\n: v|a key in services.yaml at line 3 '"${key}"
+    $'metadata:\n  [a, b]: v|a key in services.yaml at line 2 '"${key}"
+    $'services:\n  app:\n    patches: [{{a: 1}: v}]|a key in services.yaml at line 3 '"${key}"
+    $'metadata:\n  ? {x: [1],\n     ? [2] : 3}\n  : v|a key in services.yaml at line 2 '"${key}"
+    $'metadata:\n  m: {[a]: 1}\n  n: {{b: 2}: 1}|a key in services.yaml at line 2 '"${key}"
+    $'metadata: {!!str {a: 1}: v}|a key in services.yaml at line 1 '"${key}"
+    $'metadata: {{}: v}|a key in services.yaml at line 1 '"${key}"
+    $'--- !!null\nmetadata: {[a]: 1}\nservices:\n  app: {}|a key in services.yaml at line 2 '"${key}"
+    $'metadata: {? [1] : a, ? [2] : b}|the map metadata in services.yaml has the key \'\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {!!null {a: 1}: v}\nservices:\n  app: {}|'
+    $'metadata: {n: &m {k: 1}, *m : x}\nservices:\n  app: {}|'
+    $'metadata: !!null {x: {[a]: 1}}\nservices:\n  app: {}|'
+    $'services: {}\n---\nmetadata: {[a]: 1}|'
+  )
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+  for row in "${rows[@]}"; do
+    file="${row%%|*}"
+    want="${row#*|}"
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/services.yaml"
+    run --separate-stderr lint::services
+    if [[ -z "${want}" ]]; then
+      [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "${file}: status ${status}, stderr: ${stderr}"; return 1; }
+      continue
+    fi
+    [ "${status}" -eq 1 ] || { echo "${want}: status ${status}"; return 1; }
+    [ "${stderr}" = "[error]   ${want}
+[error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; echo "want: ${want}"; return 1; }
+    run --separate-stderr lint::drift
+    [ "${status}" -eq 0 ] && [ -z "${output}${stderr}" ] || { echo "drift of ${want}: ${output}${stderr}"; return 1; }
+  done
+}
+
+# A key twice in the root map of a document with the tag !!null: the check
+# of the keys twice does not read the keys of such a root (yq reads it as a
+# list of the keys and the values in it), and lint names each key of it
+# once, as Tilt reads one entry. Go twin:
+# TestServicesNamesEachKeyOfANullRootOnce (internal/lint/services_test.go).
+@test "lint::services names each key of a root with the tag !!null once" {
+  bats_require_minimum_version 1.5.0
+  printf '%s\n' '!!null {foo: 1, foo: 2, services: {app: {}}}' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+  run --separate-stderr lint::services
+  [ "${status}" -eq 1 ]
+  [ "${stderr}" = "[error]   services.yaml: unknown top-level key 'foo' "$'\xe2\x80\x94'" allowed: apiVersion, kind, metadata, registry, defaults, services
+[error]   1 services.yaml/lok8s.yaml validation error(s)" ]
+}
+
 # lint reads the first document of services.yaml, as the Go twin does: the
 # second document here holds a service whose fields Tilt refuses, a
 # registry that is a list, a key "<<" in quotes that reads itself, a merge
@@ -1033,6 +1098,14 @@ YAML
 # lint has no check of the YAML syntax, and both twins read the documents
 # before it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
 # (internal/lint/services_test.go).
+#
+# A key that is a map or a list is one error after a key twice, in each
+# document of the file, also in a document that is a map with the tag
+# !!null (lint::_complex_keys), and before the count of the documents. When
+# no document is left that is not null, lint reads the document 0 of yq,
+# the first document that is not empty: the keys of a map with the tag
+# !!null, each key once, and no key of a null, of a document !!null or of
+# a list.
 @test "lint::lok8s_yaml reads the file as Tilt reads it" {
   bats_require_minimum_version 1.5.0
   local row file rest want n line
@@ -1046,6 +1119,9 @@ YAML
   local twice="the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line"
   local foreign="names an anchor of another YAML document, and Tilt stops on such a file"
   local put="Put the anchor in the document of the alias."
+  local key="is a map or a list, and Tilt stops on such a key (invalid map key), so lo lint does not check lok8s.yaml (app). Write the key as text."
+  local foo="lok8s.yaml (app): unknown key 'foo' "$'\xe2\x80\x94'" allowed: build, ports, links, workloads, tilt, components"
+  local nobuild="lok8s.yaml (app): 'build' is required (or use 'components')"
   local -a rows=(
     "${chain}"$'\nbuild: {<<: *a13}@@the merge keys (<<) in lok8s.yaml (app) need more than 10000 map reads, so lo lint does not check lok8s.yaml (app). Merge fewer maps.'
     $'<<: {components: [{name: x}]}\nlinks: []@@lok8s.yaml (app): components[x] is missing required \'build\''
@@ -1087,6 +1163,18 @@ YAML
     $'!!null {m: {a: 1, a: 2}}\n---\nbuild: {context: .}@@the map m in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'!!null [{a: 1, a: 2}]\n---\nbuild: {context: .}@@the map 0 in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'!!null {{a: 1, a: 2}: x}\n---\nbuild: {context: .}@@the map in a key of the top-level map in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'build: {context: .}\n{a: 1}: x@@a key in lok8s.yaml (app) at line 2 '"${key}"
+    $'~\n---\nbuild: {context: .}\n[a]: x@@a key in lok8s.yaml (app) at line 4 '"${key}"
+    $'build: {context: .}\n---\n[a]: x@@a key in lok8s.yaml (app) at line 3 '"${key}"
+    $'!!null {[a]: x}\n---\nbuild: {context: .}@@a key in lok8s.yaml (app) at line 1 '"${key}"
+    $'build: {context: .}\nbuild: {context: x}\n{a: 1}: x@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'!!null {build: {context: .}, foo: 1}@@'"${foo}"
+    $'---\n---\n!!null {build: {context: .}, foo: 1}@@'"${foo}"
+    $'!!null {build: {context: .}, foo: 1, foo: 2}@@'"${foo}"
+    $'!!null {components: [{name: x, build: {context: .}}], foo: 1, foo: 2}@@'"${foo}"
+    $'~\n---\n!!null {build: {context: .}, foo: 1}@@'"${nobuild}"
+    $'!!null\n---\n!!null {build: {context: .}, foo: 1}@@'"${nobuild}"
+    $'!!null [{build: {context: .}}]@@'"${nobuild}"
     $'build: {context: .}\n---\n{bad: ['
   )
   mkdir -p "${BATS_TEST_TMPDIR}/app"
