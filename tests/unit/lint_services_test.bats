@@ -1319,6 +1319,35 @@ YAML
   [ "$(grep -c -F '[(path | length),' "${log}")" -eq 1 ] || { echo "a check that is missing:"; cat "${log}"; return 1; }
 }
 
+# _old_merge_cycle: the merge step of lint::_alias_walk before
+# lint::_merge_cycle, the control of the two tests below. For each merged
+# node, it reads all the nodes that the node reaches. It reads the arrays
+# ends, targets and merges of its caller, and returns 0 when a merge key
+# reads itself, else 1.
+_old_merge_cycle() {
+  local t i m tp
+  local -a seen=() todo=() items=()
+  for t in "${!merges[@]}"; do
+    seen=() todo=("${t}") tp=1
+    while (( tp > 0 )); do
+      tp=$(( tp - 1 ))
+      i=${todo[tp]}
+      unset "todo[tp]"
+      [[ -z "${seen[i]+set}" ]] || continue
+      for (( m = i; m <= ends[i]; m++ )); do
+        [[ -z "${seen[m]+set}" ]] || continue
+        seen[m]=1
+        [[ -z "${targets[m]+set}" ]] || { todo[tp]=${targets[m]}; tp=$(( tp + 1 )); }
+      done
+    done
+    read -ra items <<< "${merges[t]}"
+    for m in "${items[@]}"; do
+      [[ -z "${seen[m]+set}" ]] || return 0
+    done
+  done
+  return 1
+}
+
 # lint::_merge_cycle finds a merge key that reads itself in one search of
 # the graph of the aliases. The control is the merge step that the walk had
 # before: for each merged node, it reads all the nodes that the node
@@ -1415,29 +1444,6 @@ YAML
       done
       fixtures+=("${text%$'\n'}")
     done
-    _old_merge_cycle() {
-      local t i m tp
-      local -a seen=() todo=() items=()
-      for t in "${!merges[@]}"; do
-        seen=() todo=("${t}") tp=1
-        while (( tp > 0 )); do
-          tp=$(( tp - 1 ))
-          i=${todo[tp]}
-          unset "todo[tp]"
-          [[ -z "${seen[i]+set}" ]] || continue
-          for (( m = i; m <= ends[i]; m++ )); do
-            [[ -z "${seen[m]+set}" ]] || continue
-            seen[m]=1
-            [[ -z "${targets[m]+set}" ]] || { todo[tp]=${targets[m]}; tp=$(( tp + 1 )); }
-          done
-        done
-        read -ra items <<< "${merges[t]}"
-        for m in "${items[@]}"; do
-          [[ -z "${seen[m]+set}" ]] || return 0
-        done
-      done
-      return 1
-    }
     eval "$(declare -f lint::_merge_cycle | sed '1s/^lint::_merge_cycle /_new_merge_cycle /')"
     lint::_merge_cycle() {
       local new=0 old=0
@@ -1467,6 +1473,79 @@ YAML
     done
     echo "the step ran ${ran} times, ${reads} with a merge key that reads itself"
     (( ran >= 250 && reads > 0 && reads < ran ))
+  )
+}
+
+# lint::_merge_cycle against the old merge step (_old_merge_cycle) on
+# random arrays of a walk, with no yq: 1000 trees of 2 to 301 nodes, more
+# than the fixtures give. Each node after the first is 1 to (the depth of
+# the node before it) + 1 deep, and ends holds the last node in each node.
+# A leaf can be an alias of an earlier node that is no alias (in one tree,
+# 1 leaf in 2 to 1 in 5), and half of these aliases are merge aliases. The
+# random numbers come from a linear congruential generator, so each bash
+# makes the same arrays. The status of the two must be the same, both
+# kinds of status must occur, and the search must run for at least 900
+# trees. Go twin: none, mergeReadsItself did not change.
+@test "lint::_merge_cycle gives the status of the old merge step on random arrays" {
+  local seed=11 r=0 k n i t sp pa new old ran=0 reads=0
+  local -a deps=() ends=() targets=() merges=() open=()
+  # The test runs in a subshell without the DEBUG trap of bats (see the
+  # test above).
+  (
+    trap - DEBUG
+    # rnd <n>: the next random number r, 0 to n - 1.
+    rnd() {
+      seed=$(( (seed * 1103515245 + 12345) % 2147483648 ))
+      r=$(( (seed >> 16) % ${1} ))
+    }
+    for (( k = 0; k < 1000; k++ )); do
+      deps=() ends=() targets=() merges=() open=()
+      rnd 300
+      n=$(( r + 2 ))
+      deps[0]=0
+      for (( i = 1; i < n; i++ )); do
+        rnd $(( deps[i - 1] + 1 ))
+        deps[i]=$(( r + 1 ))
+      done
+      sp=0
+      for (( i = 0; i < n; i++ )); do
+        while (( sp > 0 && deps[open[sp - 1]] >= deps[i] )); do
+          ends[open[sp - 1]]=$(( i - 1 ))
+          sp=$(( sp - 1 ))
+        done
+        open[sp]=${i}
+        sp=$(( sp + 1 ))
+      done
+      for (( i = 0; i < sp; i++ )); do
+        ends[open[i]]=$(( n - 1 ))
+      done
+      rnd 4
+      pa=$(( r + 2 ))
+      for (( i = 1; i < n; i++ )); do
+        (( ends[i] == i )) || continue
+        rnd "${pa}"
+        (( r == 0 )) || continue
+        rnd "${i}"
+        t=${r}
+        [[ -z "${targets[t]+set}" ]] || continue
+        targets[i]=${t}
+        rnd 2
+        (( r != 0 )) || merges[t]+="${i} "
+      done
+      (( ${#merges[@]} > 0 )) || continue
+      new=0 old=0
+      lint::_merge_cycle || new=$?
+      _old_merge_cycle || old=$?
+      if [[ "${new}" != "${old}" ]]; then
+        echo "tree ${k}: the search returns ${new}, the old step ${old}"
+        declare -p ends targets merges
+        exit 1
+      fi
+      ran=$(( ran + 1 ))
+      [[ "${new}" != 0 ]] || reads=$(( reads + 1 ))
+    done
+    echo "the search ran ${ran} times, ${reads} with a merge key that reads itself"
+    (( ran >= 900 && reads > 0 && reads < ran ))
   )
 }
 
