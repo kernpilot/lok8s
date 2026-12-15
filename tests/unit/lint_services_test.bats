@@ -1153,6 +1153,102 @@ YAML
   done
 }
 
+# lint::_alias_loop decides whether lint::_alias_walk runs its pass of
+# yq. It must never skip a walk that finds something. For each file of
+# tests/fixtures/alias-walk/fixtures.txt and two merge chains that double
+# 13 times, and for each document of the file, the walk with the check
+# (the default) prints what the walk without it prints (the control: the
+# check always says run). The anchors of self and the status of merge are
+# the same, and a skip of the check gets nothing from the control. Both
+# kinds of file must occur: a skip, and a file that the walk reports. Go
+# twin: none, the binary has no such check.
+@test "lint::_alias_loop never skips a walk that finds something" {
+  local f="${BATS_TEST_TMPDIR}/fixture.yaml" text="" line fixture chain i doc ndocs
+  local on_self off_self on_merge off_merge skip skips=0 found=0
+  local -a fixtures=()
+  while IFS= read -r line; do
+    if [[ "${line}" == %% ]]; then
+      fixtures+=("${text}")
+      text=""
+      continue
+    fi
+    text+="${text:+$'\n'}${line}"
+  done < "${BATS_TEST_DIRNAME}/../fixtures/alias-walk/fixtures.txt"
+  [[ -z "${text}" ]] || fixtures+=("${text}")
+  unset 'fixtures[0]'
+  chain="a0: &a0 {x: 1}"
+  for (( i = 1; i <= 13; i++ )); do
+    chain+=$'\n'"a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
+  done
+  fixtures+=("${chain}"$'\nservices:\n  app: {<<: *a13}' "${chain}"$'\nbuild: {<<: *a13}')
+  (( ${#fixtures[@]} > 90 ))
+  eval "$(declare -f lint::_alias_loop | sed '1s/^lint::_alias_loop /_test_alias_loop /')"
+  for fixture in "${fixtures[@]}"; do
+    printf '%s\n' "${fixture}" > "${f}"
+    ndocs=$(grep -c -E '^---' "${f}" || true)
+    for (( doc = 0; doc <= ndocs; doc++ )); do
+      skip=0
+      _test_alias_loop "${f}" "${doc}" || skip=1
+      lint::_alias_loop() { _test_alias_loop "$@"; }
+      on_self=$(lint::_self_aliases "${f}" "${doc}")
+      on_merge=0
+      lint::_alias_walk "${f}" merge "${doc}" || on_merge=$?
+      lint::_alias_loop() { return 0; }
+      off_self=$(lint::_self_aliases "${f}" "${doc}")
+      off_merge=0
+      lint::_alias_walk "${f}" merge "${doc}" || off_merge=$?
+      if [[ "${on_self}" != "${off_self}" || "${on_merge}" != "${off_merge}" ]] \
+        || { (( skip == 1 )) && [[ -n "${off_self}" || "${off_merge}" != 1 ]]; }; then
+        echo "document ${doc} of:"; printf '%s\n' "${fixture}"
+        echo "skip ${skip}; with the check: self [${on_self}] merge ${on_merge}; without: self [${off_self}] merge ${off_merge}"
+        return 1
+      fi
+      (( skip == 0 )) || skips=$(( skips + 1 ))
+      [[ -z "${off_self}" && "${off_merge}" == 1 ]] || found=$(( found + 1 ))
+    done
+  done
+  echo "skips ${skips}, found ${found}"
+  (( skips > 0 && found > 0 ))
+}
+
+# lint::_alias_walk calls yq for its pass only when lint::_alias_loop says
+# that the document can hold an alias in its own anchor. A file without a
+# * or without a & needs no call of yq at all. Else one count of yq comes
+# first, and only a count that is not 0 runs the pass: a merge key on an
+# alias of a map outside it does not, an alias in its own anchor does (also
+# in a later document), a file that yq cannot read does, and so does an
+# inner anchor of the same name. A row is file@@document@@counts@@passes,
+# the calls of yq for lint::_self_aliases and then lint::_alias_walk merge.
+# self returns 0 also after a skip.
+@test "lint::_alias_walk skips its pass of yq when the document cannot hold an alias in its own anchor" {
+  local row file doc want_counts want_passes log="${BATS_TEST_TMPDIR}/yq.log" f="${BATS_TEST_TMPDIR}/walk.yaml"
+  local -a rows=(
+    $'services: {app: {build: true}}@@0@@0@@0'
+    $'services: {app: {host: "*.example.com"}}@@0@@0@@0'
+    $'a: &a {x: 1}@@0@@0@@0'
+    $'d: &d {build: true}\nservices: {a: {<<: *d}}@@0@@2@@0'
+    $'s: &s {app: {<<: *s}}@@0@@2@@2'
+    $'~\n---\nb: &b {w: [*b]}@@1@@2@@2'
+    $'~\n---\nb: &b {w: [*b]}@@0@@2@@0'
+    $'a: &a [*a, {bad: [@@0@@2@@2'
+    $'x: &a {b: &a {}, c: *a}@@0@@2@@2'
+  )
+  yq() { printf '%s\n' "$*" >> "${log}"; command yq "$@"; }
+  for row in "${rows[@]}"; do
+    file="${row%%@@*}" row="${row#*@@}"
+    doc="${row%%@@*}" row="${row#*@@}"
+    want_counts="${row%%@@*}" want_passes="${row#*@@}"
+    printf '%s\n' "${file}" > "${f}"
+    : > "${log}"
+    run lint::_self_aliases "${f}" "${doc}"
+    [ "${status}" -eq 0 ] || { echo "${file}: self status ${status}"; return 1; }
+    lint::_alias_walk "${f}" merge "${doc}" || true
+    [ "$(grep -c -F 'anchor as $a' "${log}")" -eq "${want_counts}" ] \
+      && [ "$(grep -c -F '[(path | length),' "${log}")" -eq "${want_passes}" ] \
+      || { echo "${file} (document ${doc}):"; cat "${log}"; return 1; }
+  done
+}
+
 # lint::_alias_walk reads the first document only, as the Go twin reads
 # the first document of services.yaml. Go twin:
 # TestTheAliasChecksReadTheFirstDocument (internal/lint/services_test.go).

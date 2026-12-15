@@ -1,0 +1,423 @@
+# The YAML files of the differential test of lint::_alias_loop
+# (tests/unit/lint_services_test.bats, "lint::_alias_loop never skips a
+# walk that finds something"): the services.yaml and lok8s.yaml files of
+# the lint tests in that bats file that hold an alias, an anchor or a merge
+# key, and the probes of the count of yq. A line %% divides two files.
+# This first block is no file. An empty block is the empty file. The test
+# adds the merge chains that double 13 times.
+%%
+registry:
+  endpoint: &b service
+defaults:
+  dockerfile: *b
+%%
+services:
+  app:
+    path: &p service
+    dockerfile: *p
+%%
+services:
+  a: &e
+    dockerfile: prod
+    path: ""
+  b: *e
+%%
+services:
+  a: &d
+    dockerfile: prod
+defaults: *d
+%%
+registry:
+  endpoint: &n 2
+  parallel: *n
+%%
+registry:
+  endpoint: &b true
+defaults:
+  build: *b
+%%
+defaults: &d {}
+services: *d
+%%
+registry:
+  endpoint: &s
+    app:
+      build: maybe
+      watch: src
+services: *s
+%%
+services:
+  base:
+    watch: &w [a]
+  app:
+    watch: *w
+%%
+services:
+  base:
+    registry: &m {tag: v1}
+  app:
+    watch: *m
+%%
+services:
+  app:
+    path: &i nginx
+    image: *i
+%%
+services:
+  a: &e
+    watch: src
+    build: maybe
+    image: ""
+  b: *e
+%%
+services:
+  a: &e
+    registry: [x]
+  b: *e
+%%
+services:
+  a: &d
+    build: "yes"
+defaults: *d
+%%
+services:
+  a:
+    watch:
+      - &r {parallel: -1}
+registry: *r
+%%
+services:
+  app: {<<: [1]}
+%%
+services:
+  app: {<<: [1]}
+---
+x: 1
+%%
+k: &k
+  <<: *k
+services:
+  app: {}
+%%
+services:
+  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}
+  api: {image: api.example/y:2}
+%%
+services:
+  web: {<<: [&a {image: one.example/x:1}, &a {image: two.example/x:2}]}
+  api: {<<: *a}
+%%
+services:
+  web: {<<: [{image: &i one.example/x:1}, &b {build: false}]}
+%%
+services: &s
+  app: {<<: *s}
+%%
+services: &s
+  app: {<<: [*s]}
+%%
+services: &s
+  app: &a {x: *s}
+  web: {<<: *a}
+%%
+services: &s
+  v: &v {y: *s}
+  app: &a {z: *v}
+  web: {<<: *a}
+%%
+services: &s
+  app: {"<<": *s}
+%%
+services: &s {app: {<<: *s}, app: {}}
+%%
+metadata: &a {x: *a, x: 1}
+%%
+a: &a {k: 1}
+b: &b {j: 2}
+services:
+  app: {<<: *a, <<: *b}
+%%
+a: &a {k: 1}
+services:
+  app: {<<: *a, "<<": {j: 2}}
+%%
+a: &a {k: 1}
+services:
+  app: {"<<": {j: 2}, <<: *a}
+%%
+a: &a {k: 1}
+b: &b {j: 2}
+services:
+  app: {<<: *a, ! <<: *b}
+%%
+metadata: {n: &k 1, m: {k: 1, *k : 2}}
+%%
+metadata: {&k x: 1, *k : 2}
+%%
+defaults: &d {build: true}
+services:
+  app:
+    <<: *d
+    watch: [a]
+    image: a.example/x:1
+---
+services: &s {app: {"<<": *s}, web: {watch: x, build: 5, image: ""}}
+registry: [x]
+c: &c {<<: *c}
+v: {<<: 5}
+%%
+services:
+  app:
+    watch: &w [*w]
+%%
+&r
+metadata: {self: *r}
+%%
+build: &b {context: ., watch: [*b]}
+%%
+components:
+  - &c
+    <<: *c
+    name: x
+    build: {context: .}
+%%
+build: &b {context: ., watch: [*b]}
+ports: &p [*p]
+%%
+kind: App
+build: &b {watch: [*b]}
+%%
+build: &b {context: .}
+links: [*b]
+%%
+build: &b {watch: [*b]}
+build: {context: .}
+%%
+components:
+  - &c {<<: *c, <<: {}, name: x}
+%%
+build: &b {watch: [*b]}
+ports: [1]
+ports: [2]
+%%
+<<: {components: [{name: x}]}
+links: []
+%%
+components:
+  - <<: {name: x, build: {context: .}}
+%%
+components:
+  - <<: [{name: x}, {name: ""}]
+    build: {context: .}
+%%
+components:
+  - <<: [{name: ""}, {name: x}]
+%%
+components:
+  - name: ""
+    <<: {name: x}
+    build: {context: .}
+%%
+components:
+  - <<: {name: x}
+    name: ""
+    build: {context: .}
+%%
+build: {context: .}
+! <<: {links: []}
+%%
+workloads: &c [{name: x}]
+components: *c
+%%
+<<: 1
+build: {context: .}
+%%
+<<: [&a {build: {context: .}}]
+%%
+build: &b {watch: [*b]}
+---
+kind: App
+%%
+~
+---
+build: &b {context: ., watch: [*b]}
+%%
+---
+---
+build: &b {context: ., watch: [*b]}
+%%
+~
+---
+build: &b {watch: [*b]}
+ports: [1]
+ports: [2]
+%%
+~
+---
+<<: 1
+build: {context: .}
+%%
+components:
+  - <<: {name: api, build: {context: .}}
+%%
+components:
+  - <<: [{name: api, build: {context: .}}, {name: web}]
+%%
+<<: {components: [{name: api, build: {context: .}}]}
+%%
+workloads: &c [{name: api, build: {context: .}}]
+components: *c
+%%
+services:
+  a:
+    watch:
+      - &x {dockerfile: prod}
+  b:
+    <<: *x
+%%
+services:
+  a: &e
+    watch:
+      - &r {endpoint: x, bad: 1}
+    nope: 1
+    registry: &sr {tag: v1, odd: 2}
+  b: *e
+  c:
+    registry: *sr
+  m: &m
+    <<: *e
+  n: *m
+registry: *r
+%%
+registry:
+  endpoint: &p ./src
+services:
+  a:
+    path: *p
+%%
+registry:
+  parallel: &p [*p]
+%%
+metadata: {z: &z [*z]}
+---
+x: &x [*x]
+%%
+metadata: {z: &z [*z]}
+---
+s: &s {app: {<<: *s}}
+%%
+registry:
+  endpoint: &a {nope: 1}
+services:
+  m:
+    <<: [*a]
+%%
+x-a: &a {path: ./app}
+services:
+  app:
+    <<: [*a]
+%%
+x: &s
+  web: {}
+services: *s
+%%
+a: &a [*a]
+%%
+~
+---
+b: &b {w: [*b]}
+%%
+a: &a {*a : x}
+%%
+s: &s {app: {<<: *s}}
+%%
+d: &d {build: true}
+services: {a: {<<: *d}}
+%%
+x: &a {b: &a {}, c: *a}
+%%
+metadata: {z: 1}
+---
+x: &x [*x]
+%%
+a: &a [*a]
+---
+b: 1
+%%
+{bad: [
+%%
+a: &a [*a, {bad: [
+%%
+? &k [*k]
+: v
+%%
+&r {a: *r}
+%%
+a: 1
+%%
+
+%%
+a: &a {x: 1}
+b: *a
+%%
+a: &a {x: &b [*b]}
+%%
+a: &a [{<<: *a}]
+%%
+~
+---
+~
+---
+q: &q {r: *q}
+%%
+services: {app: {host: "*.example.com"}}
+%%
+a: &a {url: "x?y=1&z=2"}
+%%
+&a ~
+---
+build: *a
+%%
+&n ~
+---
+build: {context: .}
+---
+*n
+%%
+&a ~
+---
+&b ~
+---
+build: *a
+links: *b
+ports: *a
+%%
+build: &a {context: .}
+---
+*a
+%%
+~
+---
+build: &a {context: .}
+workloads: [*a]
+%%
+build: &a {context: .}
+build: {context: x}
+workloads: [*a]
+%%
+components:
+  - build: &a {context: .}
+    build: {context: x}
+    name: x
+workloads: [*a]
+%%
+~
+---
+build: &a {context: .}
+build: {context: x}
+workloads: [*a]
+%%
+&a ~
+---
+build: *a
+build: {context: .}
