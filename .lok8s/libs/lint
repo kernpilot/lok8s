@@ -375,6 +375,37 @@ lint::_self_aliases() {
   lint::_alias_walk "${1}" self "${2:-0}"
 }
 
+# lint::_foreign_aliases <file>: the name of each alias whose anchor is in
+# another document of the file, one on each line, each name once, in the
+# order of the file. yq gives the nodes of each document in its order, each
+# node before the nodes in it, with the index of its document. An alias
+# names the last anchor of its name before it, so an alias with no anchor
+# of its name before it in its own document names an anchor of another
+# document. lint reads each per-service lok8s.yaml with it
+# (lint::_lok8s_read). Go twin: foreignAliases (internal/lint/services.go).
+lint::_foreign_aliases() {
+  local file="${1}" index anchor alias at=""
+  local -A last=() said=()
+  # One line for each node: the index of its document, &anchor and *alias,
+  # each with no name when the node has none. yq writes --- before the
+  # lines of a document after the first: a line whose index is not a
+  # number is no node. The prefix _ keeps a name @ or * a plain key of the
+  # arrays.
+  while read -r index anchor alias; do
+    [[ "${index}" =~ ^[0-9]+$ ]] || continue
+    if [[ "${index}" != "${at}" ]]; then
+      last=()
+      at="${index}"
+    fi
+    anchor="${anchor#&}" alias="${alias#\*}"
+    if [[ -n "${alias}" && -z "${last[_${alias}]+set}" && -z "${said[_${alias}]+set}" ]]; then
+      said[_${alias}]=1
+      echo "${alias}"
+    fi
+    [[ -z "${anchor}" ]] || last[_${anchor}]=1
+  done < <(yq -r '... | [document_index, "&" + anchor, "*" + ((select(kind == "alias") | alias) // "")] | join(" ")' "${file}" 2>/dev/null)
+}
+
 # lint::_merge_copy <file> <var>: sets <var> to the file that the reads of
 # lint::services and lint::drift go to. A yq path read goes through a merge
 # key (<<) in the order of yaml.v2, which Tilt reads services.yaml with,
@@ -725,14 +756,34 @@ lint::services() {
 # lok8s.yaml as Tilt reads it with read_yaml (yaml.v2), and prints the text
 # that the reads of lint::lok8s_yaml and lint::drift go to: the one
 # document that is not null, with each merge list in reverse order. Before
-# that, the checks that stop the reads, in this order: the documents, a map
-# with a key twice, the anchors whose value holds an alias of itself, and
-# the merge keys. Prints each such
+# that, the checks that stop the reads, in this order: an alias of an
+# anchor in another document, the documents, a map with a key twice, the
+# anchors whose value holds an alias of itself, and the merge keys. Prints
+# each such
 # problem as an [error] line, prints no text, and returns the number of
 # problems (0 when the reads can go on). Go twin: lok8sRead
 # (internal/lint/services.go).
 lint::_lok8s_read() {
   local name="${1}" file="${2}" label="lok8s.yaml (${1})" errs=0 doc text
+
+  # -- aliases of other documents -- Tilt splits the file into its
+  # documents and decodes each one alone (read_yaml: NewYAMLReader of
+  # k8s.io/apimachinery, then yaml.v2), so an alias of an anchor in another
+  # document stops it: "unknown anchor 'x' referenced". yq reads the file as
+  # one stream, and the alias gets the node of the other document. Each such
+  # alias name is one error, also in a document that is null, and lint
+  # checks nothing else in this file. Tilt decodes each document before it
+  # counts them, so this check comes first. It also keeps the count below
+  # the same in both twins: a document that is an alias of a null document
+  # (`&n ~` then `*n`) is not null for the select below, and null for
+  # lok8sDoc. Go twin: the same step of lok8sRead (foreignAliases).
+  local foreign
+  while IFS= read -r foreign; do
+    [[ -n "${foreign}" ]] || continue
+    error "  ${label}: the alias *${foreign} names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor '${foreign}' referenced). Put the anchor in the document of the alias."
+    errs=$(( errs + 1 ))
+  done < <(lint::_foreign_aliases "${file}")
+  (( errs == 0 )) || return "${errs}"
 
   # -- documents -- Tilt reads the file with read_yaml: it skips each
   # document that is null (an empty document, a comment only, ~), and it

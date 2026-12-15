@@ -368,7 +368,7 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 // and the reverse would move the anchor. Last, a merge key that reads
 // itself (mergeReadsItself): Tilt stops on the alias that closes the loop,
 // and explode(.) of yq recurses on it until the memory runs out. This is a
-// merge cycle too. Bash twin: lint::_services_merges.
+// merge cycle too. Bash twin: lint::_merges.
 func mergeKeyProblem(root *yaml.Node, file string) string {
 	if problem := equalKeyProblem(root, file); problem != "" {
 		return problem
@@ -775,6 +775,10 @@ func (l *Linter) lok8sYAML(name, file string) int {
 // drift go to: the one document that is not null (lok8sDoc). Before that,
 // the checks that stop the reads, each a problem line:
 //
+//   - an alias of an anchor in another document (foreignAliasText), one
+//     line for each alias name: Tilt decodes each document alone, so it
+//     stops on such a file. Also in a document that is null. Tilt decodes
+//     each document before it counts them, so this check comes first.
 //   - more than one document that is not null (lok8sDocsText): Tilt stops
 //     on such a file.
 //   - a map with a key twice (equalKeyProblem): the bash twin reads the
@@ -791,6 +795,13 @@ func (l *Linter) lok8sYAML(name, file string) int {
 // With a problem the document is nil. Bash twin: lint::_lok8s_read.
 func lok8sRead(name, file string) (*yaml.Node, []string) {
 	label := "lok8s.yaml (" + name + ")"
+	var problems []string
+	for _, a := range foreignAliases(file) {
+		problems = append(problems, label+": "+fmt.Sprintf(foreignAliasText, a))
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
 	root, many := lok8sDoc(file)
 	if many {
 		return nil, []string{label + ": " + lok8sDocsText}
@@ -798,7 +809,6 @@ func lok8sRead(name, file string) (*yaml.Node, []string) {
 	if problem := equalKeyProblem(root, label); problem != "" {
 		return nil, []string{problem}
 	}
-	var problems []string
 	for _, a := range selfContainingAnchors(root) {
 		problems = append(problems, label+": "+fmt.Sprintf(selfAliasText, a))
 	}
@@ -832,6 +842,63 @@ func servicesDoc(svcFile string) *yaml.Node {
 // than one YAML document that is not null (lok8sDoc). The text in the
 // parentheses is the error of read_yaml in Tilt.
 const lok8sDocsText = "the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+
+// foreignAliasText is the problem of an alias of an anchor in another YAML
+// document (foreignAliases), with the alias name as its argument. The text
+// in the parentheses is the error of yaml.v2.
+const foreignAliasText = "the alias *%[1]s names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor '%[1]s' referenced). Put the anchor in the document of the alias."
+
+// foreignAliases lists the name of each alias of a per-service lok8s.yaml
+// whose anchor is in another document of the file, each name once, in the
+// order of the file. Tilt splits the file into its documents and decodes
+// each one alone (read_yaml: NewYAMLReader of k8s.io/apimachinery, then
+// yaml.v2, whose anchors belong to one document), so such an alias stops
+// it: "unknown anchor 'x' referenced". yaml.v3 decodes the documents of
+// one stream with one set of anchors, as yq does, so the alias gets the
+// node of the other document. The walk includes the keys, and it does not
+// go through an alias. The read stops at the first document that does not
+// parse, as in lok8sDoc. Bash twin: lint::_foreign_aliases.
+func foreignAliases(file string) []string {
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	said := map[string]bool{}
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	for {
+		var doc yaml.Node
+		if dec.Decode(&doc) != nil {
+			return names
+		}
+		in := map[*yaml.Node]bool{}
+		var mark func(n *yaml.Node)
+		mark = func(n *yaml.Node) {
+			in[n] = true
+			if n.Kind == yaml.AliasNode {
+				return
+			}
+			for _, c := range n.Content {
+				mark(c)
+			}
+		}
+		mark(&doc)
+		var walk func(n *yaml.Node)
+		walk = func(n *yaml.Node) {
+			if n.Kind == yaml.AliasNode {
+				if !in[n.Alias] && !said[n.Value] {
+					said[n.Value] = true
+					names = append(names, n.Value)
+				}
+				return
+			}
+			for _, c := range n.Content {
+				walk(c)
+			}
+		}
+		walk(&doc)
+	}
+}
 
 // lok8sDoc reads a per-service lok8s.yaml as Tilt reads it with read_yaml:
 // each document of the file, without the documents that are null (an

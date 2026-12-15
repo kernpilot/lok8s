@@ -1054,6 +1054,16 @@ else in it:
 lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document.
 ```
 
+Tilt reads each YAML document of a `lok8s.yaml` alone, so it stops on an
+alias (`*name`) of an anchor in another document, also in a document that
+is null. `lo lint` checks this first, before it counts the documents. It
+counts one error for each such alias name and checks nothing else in that
+file:
+
+```
+lok8s.yaml (app): the alias *a names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor 'a' referenced). Put the anchor in the document of the alias.
+```
+
 ## Unlabeled resources
 
 The Tilt extension routes manifests to services using two labels:
