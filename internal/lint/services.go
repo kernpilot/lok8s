@@ -466,7 +466,10 @@ func selfContainingAnchors(root *yaml.Node) []string {
 // then recurses until the memory runs out. Only an alias in its own
 // anchor closes such a loop, so a document without one
 // (selfContainingAnchors) passes at once. Else each merged node is read
-// once. Bash twin: lint::_alias_walk (merge).
+// once. Bash twin: lint::_alias_walk (merge). Its last step,
+// lint::_merge_cycle, finds such a merge key in one search of the graph
+// of the aliases, with the same result: two bats tests compare it with a
+// read of each merged node, as here.
 func mergeReadsItself(root *yaml.Node) bool {
 	if len(selfContainingAnchors(root)) == 0 {
 		return false
