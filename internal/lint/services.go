@@ -299,20 +299,25 @@ const equalKeyNULText = "a map in %s has a key twice (the second one at line %d)
 // equalKeyNULText, as the bash twin cannot read such a value from yq. A map
 // or a list with the tag !!null is a leaf: yq reads such a node as a null
 // scalar, and `...` does not walk into it, so the bash twin does not check
-// the keys in it. file names the file in the line: "services.yaml", or
-// "lok8s.yaml (<service>)". Bash twin: lint::_equal_keys.
+// the keys in it. The root of the document is not such a leaf: yq reads a
+// root map or list with the tag !!null as a list of the nodes in it (the
+// keys and the values of a map, each with the path that it has in a map
+// with no tag). So the walk checks no key of such a root map, and walks the
+// nodes in such a root as in a root with no tag. file names the file in the
+// line: "services.yaml", or "lok8s.yaml (<service>)". Bash twin:
+// lint::_equal_keys.
 func equalKeyProblem(root *yaml.Node, file string) string {
 	var problem string
 	var walk func(n *yaml.Node, path []string, isKey bool) bool
 	walk = func(n *yaml.Node, path []string, isKey bool) bool {
-		if n == nil || n.ShortTag() == "!!null" {
+		if n == nil || (n.ShortTag() == "!!null" && n != root) {
 			return false
 		}
 		next := func(step string) []string { return append(slices.Clip(path), step) }
 		switch n.Kind {
 		case yaml.MappingNode:
 			seen := map[string]*yaml.Node{}
-			for i := 0; i+1 < len(n.Content); i += 2 {
+			for i := 0; i+1 < len(n.Content) && n.ShortTag() != "!!null"; i += 2 {
 				k := n.Content[i]
 				first, twice := seen[k.Value]
 				if !twice {

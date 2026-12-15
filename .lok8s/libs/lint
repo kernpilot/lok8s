@@ -472,7 +472,8 @@ lint::_merge_cycle() {
 # with the number of anchors that hold each node: on a chain of 1000
 # anchors, each in the one before it, the count took about 7 s and the
 # walk about 0.4 s. So yq first counts the anchored nodes of the document,
-# and with more than 8 it gives 1 with no count, and the walk runs. On a
+# and with more than 8 it makes no count: it gives a number that is not 0
+# (the number of documents of the file), and the walk runs. On a
 # services.yaml of 2000 services, the count costs about 0.05 s with one
 # anchor, about 0.9 s with 8 anchors in a chain around all the services,
 # and the walk about 0.8 s.
@@ -967,7 +968,7 @@ lint::_lok8s_read() {
   lint::_merges "${file}" "${label}" "${doc}" || return 1
   text=$(yq "select(document_index == ${doc})" "${file}" 2>/dev/null)
   if ! text=$(spec::merge_order "${text}" 2>/dev/null); then
-    error "  ${label}: yq cannot read the merge keys (<<) of the file in the order of Tilt, so lo lint does not check ${label}. Run yq '.' on the file to see the error of yq."
+    error "  ${label}: yq cannot reverse the merge lists (<<: [...]) of the file, which lo lint does to read them in the order of Tilt, so lo lint does not check ${label}. Check the merge lists of the file."
     return 1
   fi
   printf '%s\n' "${text}"

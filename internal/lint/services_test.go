@@ -531,8 +531,9 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 // before the count of the documents. Then each alias name of an anchor in
 // another document is one error, before the count of the documents. An
 // alias of an anchor in its own document after a null document is no
-// problem. A map with the tag !!null is a null document, also for the check
-// of the keys (yq reads it as null). A component without a name is named by
+// problem. A map with the tag !!null is a null document, and its own keys
+// are not checked, but the maps in it are: yq reads such a root as a list
+// of the keys and the values in it. A component without a name is named by
 // its index. The last row: Tilt stops on a document that does not parse,
 // but lint has no check of the YAML syntax, and both twins read the
 // documents before it. Bats twin:
@@ -605,6 +606,12 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 		{"a NUL character in a key of the second document", "build: {context: .}\n---\nm: {\"a\\0b\": 1, \"a\\0b\": 2}\n",
 			[]string{"a map in lok8s.yaml (app) has a key twice (the second one at line 3). The key or the path of the map holds a NUL character, so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"a key twice in a document that is a map with the tag !!null", "!!null {links: 1, links: 2}\n---\nbuild: {context: .}\n", nil},
+		{"a key twice in a map in a document that is a map with the tag !!null", "!!null {m: {a: 1, a: 2}}\n---\nbuild: {context: .}\n",
+			[]string{"the map m in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key twice in a map in a document that is a list with the tag !!null", "!!null [{a: 1, a: 2}]\n---\nbuild: {context: .}\n",
+			[]string{"the map 0 in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key twice in a key of a document that is a map with the tag !!null", "!!null {{a: 1, a: 2}: x}\n---\nbuild: {context: .}\n",
+			[]string{"the map in a key of the top-level map in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"the documents before one that does not parse", "build: {context: .}\n---\n{bad: [\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

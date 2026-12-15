@@ -1026,9 +1026,10 @@ YAML
 # and before the count of the documents. Then each alias name of an anchor
 # in another document is one error, before the count of the documents. An
 # alias of an anchor in its own document after a null document is no
-# problem. A map with the tag !!null is a null document, also for the check
-# of the keys (yq reads it as null). A component without a name is named by
-# its index. The last row: Tilt stops on a document that does not parse, but
+# problem. A map with the tag !!null is a null document, and its own keys
+# are not checked, but the maps in it are: yq reads such a root as a list of
+# the keys and the values in it. A component without a name is named by its
+# index. The last row: Tilt stops on a document that does not parse, but
 # lint has no check of the YAML syntax, and both twins read the documents
 # before it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
 # (internal/lint/services_test.go).
@@ -1083,6 +1084,9 @@ YAML
     $'build: {context: .}\nbuild: {context: x}\n---\nm: {"a\\0b": 1, "a\\0b": 2}@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
     $'build: {context: .}\n---\nm: {"a\\0b": 1, "a\\0b": 2}@@a map in lok8s.yaml (app) has a key twice (the second one at line 3). The key or the path of the map holds a NUL character, so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'!!null {links: 1, links: 2}\n---\nbuild: {context: .}'
+    $'!!null {m: {a: 1, a: 2}}\n---\nbuild: {context: .}@@the map m in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'!!null [{a: 1, a: 2}]\n---\nbuild: {context: .}@@the map 0 in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'!!null {{a: 1, a: 2}: x}\n---\nbuild: {context: .}@@the map in a key of the top-level map in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'build: {context: .}\n---\n{bad: ['
   )
   mkdir -p "${BATS_TEST_TMPDIR}/app"
@@ -1145,7 +1149,7 @@ YAML
   [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
   spec::merge_order() { return 1; }
   run --separate-stderr lint::services
-  [ "${status}" -eq 1 ] && [ "${stderr}" = "[error]   lok8s.yaml (app): yq cannot read the merge keys (<<) of the file in the order of Tilt, so lo lint does not check lok8s.yaml (app). Run yq '.' on the file to see the error of yq.
+  [ "${status}" -eq 1 ] && [ "${stderr}" = "[error]   lok8s.yaml (app): yq cannot reverse the merge lists (<<: [...]) of the file, which lo lint does to read them in the order of Tilt, so lo lint does not check lok8s.yaml (app). Check the merge lists of the file.
 [error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
   run lint::drift
   assert_success
@@ -1271,9 +1275,12 @@ YAML
 # alias in its own anchor, the count is 0, and the pass does not run. With
 # 9, yq gives 1 with no count, and the pass runs. A row is
 # file@@document@@counts@@passes, the calls of yq for lint::_self_aliases
-# and then lint::_alias_walk merge. self returns 0 also after a skip. Last,
-# a check that fails (status 2) and a check that is missing (127) run the
-# pass on a file whose count is 0.
+# and then lint::_alias_walk merge. self returns 0 also after a skip. Then
+# the count is not made above the cap: 9 anchors in a chain, the last one
+# with an alias of itself, give 1 from yq (the cap only; a count would add
+# 1 for that anchor), and self finds the anchor. Last, a check that fails
+# (status 2) and a check that is missing (127) run the pass on a file
+# whose count is 0.
 @test "lint::_alias_walk skips its pass of yq when the document cannot hold an alias in its own anchor" {
   local row file doc want_counts want_passes log="${BATS_TEST_TMPDIR}/yq.log" f="${BATS_TEST_TMPDIR}/walk.yaml"
   local eight="" i
@@ -1294,7 +1301,17 @@ YAML
     "${eight}@@0@@2@@0"
     $'n: &a0\n  '"${eight//$'\n'/$'\n  '}@@0@@2@@2"
   )
-  yq() { printf '%s\n' "$*" >> "${log}"; command yq "$@"; }
+  local counts="${BATS_TEST_TMPDIR}/counts.log"
+  # The calls of yq go to the log, and the output of each count also to
+  # counts.log.
+  yq() {
+    printf '%s\n' "$*" >> "${log}"
+    if [[ "$*" == *'anchor as $a'* ]]; then
+      command yq "$@" | tee -a "${counts}"
+      return "${PIPESTATUS[0]}"
+    fi
+    command yq "$@"
+  }
   for row in "${rows[@]}"; do
     file="${row%%@@*}" row="${row#*@@}"
     doc="${row%%@@*}" row="${row#*@@}"
@@ -1308,6 +1325,11 @@ YAML
       && [ "$(grep -c -F '[(path | length),' "${log}")" -eq "${want_passes}" ] \
       || { echo "${file} (document ${doc}):"; cat "${log}"; return 1; }
   done
+  printf '%s\n' $'n: &a0\n  '"${eight//$'\n'/$'\n  '}" | sed 's/v: 1$/v: [*a8]/' > "${f}"
+  : > "${counts}"
+  run lint::_self_aliases "${f}" 0
+  [ "${status}" -eq 0 ] && [ "${output}" = a8 ] && [ "$(cat "${counts}")" = 1 ] \
+    || { echo "9 anchors with a loop: self [${output}], counts [$(cat "${counts}")]"; cat "${f}"; return 1; }
   printf 'd: &d {build: true}\nservices: {a: {<<: *d}}\n' > "${f}"
   lint::_no_alias_loop() { return 2; }
   : > "${log}"
