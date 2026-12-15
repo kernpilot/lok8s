@@ -1199,16 +1199,16 @@ YAML
   done
 }
 
-# lint::_alias_loop decides whether lint::_alias_walk runs its pass of
+# lint::_no_alias_loop decides whether lint::_alias_walk runs its pass of
 # yq. It must never skip a walk that finds something. For each file of
 # tests/fixtures/alias-walk/fixtures.txt and two merge chains that double
 # 13 times, and for each document of the file, the walk with the check
 # (the default) prints what the walk without it prints (the control: the
-# check always says run). The anchors of self and the status of merge are
+# check never says skip). The anchors of self and the status of merge are
 # the same, and a skip of the check gets nothing from the control. Both
 # kinds of file must occur: a skip, and a file that the walk reports. Go
 # twin: none, the binary has no such check.
-@test "lint::_alias_loop never skips a walk that finds something" {
+@test "lint::_no_alias_loop never skips a walk that finds something" {
   local f="${BATS_TEST_TMPDIR}/fixture.yaml" text="" line fixture chain i doc ndocs
   local on_self off_self on_merge off_merge skip skips=0 found=0
   local -a fixtures=()
@@ -1228,18 +1228,18 @@ YAML
   done
   fixtures+=("${chain}"$'\nservices:\n  app: {<<: *a13}' "${chain}"$'\nbuild: {<<: *a13}')
   (( ${#fixtures[@]} > 90 ))
-  eval "$(declare -f lint::_alias_loop | sed '1s/^lint::_alias_loop /_test_alias_loop /')"
+  eval "$(declare -f lint::_no_alias_loop | sed '1s/^lint::_no_alias_loop /_test_no_alias_loop /')"
   for fixture in "${fixtures[@]}"; do
     printf '%s\n' "${fixture}" > "${f}"
     ndocs=$(grep -c -E '^---' "${f}" || true)
     for (( doc = 0; doc <= ndocs; doc++ )); do
       skip=0
-      _test_alias_loop "${f}" "${doc}" || skip=1
-      lint::_alias_loop() { _test_alias_loop "$@"; }
+      if _test_no_alias_loop "${f}" "${doc}"; then skip=1; fi
+      lint::_no_alias_loop() { _test_no_alias_loop "$@"; }
       on_self=$(lint::_self_aliases "${f}" "${doc}")
       on_merge=0
       lint::_alias_walk "${f}" merge "${doc}" || on_merge=$?
-      lint::_alias_loop() { return 0; }
+      lint::_no_alias_loop() { return 1; }
       off_self=$(lint::_self_aliases "${f}" "${doc}")
       off_merge=0
       lint::_alias_walk "${f}" merge "${doc}" || off_merge=$?
@@ -1257,15 +1257,16 @@ YAML
   (( skips > 0 && found > 0 ))
 }
 
-# lint::_alias_walk calls yq for its pass only when lint::_alias_loop says
-# that the document can hold an alias in its own anchor. A file without a
-# * or without a & needs no call of yq at all. Else one count of yq comes
-# first, and only a count that is not 0 runs the pass: a merge key on an
-# alias of a map outside it does not, an alias in its own anchor does (also
-# in a later document), a file that yq cannot read does, and so does an
-# inner anchor of the same name. A row is file@@document@@counts@@passes,
+# lint::_alias_walk skips its pass of yq only when lint::_no_alias_loop
+# returns 0: the document cannot hold an alias in its own anchor. A file
+# without a * or without a & needs no call of yq at all. Else one count of
+# yq comes first, and only a count that is not 0 runs the pass: a merge key
+# on an alias of a map outside it does not, an alias in its own anchor does
+# (also in a later document), a file that yq cannot read does, and so does
+# an inner anchor of the same name. A row is file@@document@@counts@@passes,
 # the calls of yq for lint::_self_aliases and then lint::_alias_walk merge.
-# self returns 0 also after a skip.
+# self returns 0 also after a skip. Last, a check that fails (status 2) and
+# a check that is missing (127) run the pass on a file whose count is 0.
 @test "lint::_alias_walk skips its pass of yq when the document cannot hold an alias in its own anchor" {
   local row file doc want_counts want_passes log="${BATS_TEST_TMPDIR}/yq.log" f="${BATS_TEST_TMPDIR}/walk.yaml"
   local -a rows=(
@@ -1293,6 +1294,15 @@ YAML
       && [ "$(grep -c -F '[(path | length),' "${log}")" -eq "${want_passes}" ] \
       || { echo "${file} (document ${doc}):"; cat "${log}"; return 1; }
   done
+  printf 'd: &d {build: true}\nservices: {a: {<<: *d}}\n' > "${f}"
+  lint::_no_alias_loop() { return 2; }
+  : > "${log}"
+  lint::_alias_walk "${f}" merge 0 || true
+  [ "$(grep -c -F '[(path | length),' "${log}")" -eq 1 ] || { echo "a check that fails:"; cat "${log}"; return 1; }
+  unset -f lint::_no_alias_loop
+  : > "${log}"
+  lint::_alias_walk "${f}" merge 0 2>/dev/null || true
+  [ "$(grep -c -F '[(path | length),' "${log}")" -eq 1 ] || { echo "a check that is missing:"; cat "${log}"; return 1; }
 }
 
 # lint::_merge_cycle finds a merge key that reads itself in one search of
@@ -1306,7 +1316,7 @@ YAML
 # numbers (a linear congruential generator), so each bash makes the same
 # files. The status of the two must be the same. Both kinds of status
 # must occur, and the step must run for at least 250 documents. The check
-# before the pass (lint::_alias_loop) always says run here: the step runs
+# before the pass (lint::_no_alias_loop) never says skip here: the step runs
 # only after a pass, and the check costs one more call of yq. Go twin:
 # none, mergeReadsItself did not change.
 @test "lint::_merge_cycle gives the status of the read of each merged node" {
@@ -1422,7 +1432,7 @@ YAML
       printf '%s %s\n' "${new}" "${old}" >> "${log}"
       return "${new}"
     }
-    lint::_alias_loop() { return 0; }
+    lint::_no_alias_loop() { return 1; }
     (( ${#fixtures[@]} > 390 ))
     for fixture in "${fixtures[@]}"; do
       printf '%s\n' "${fixture}" > "${f}"

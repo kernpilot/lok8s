@@ -1,5 +1,5 @@
-# The YAML files of the differential test of lint::_alias_loop
-# (tests/unit/lint_services_test.bats, "lint::_alias_loop never skips a
+# The YAML files of the differential test of lint::_no_alias_loop
+# (tests/unit/lint_services_test.bats, "lint::_no_alias_loop never skips a
 # walk that finds something"): the services.yaml and lok8s.yaml files of
 # the lint tests in that bats file that hold an alias, an anchor or a merge
 # key, and the probes of the count of yq. A line %% divides two files.
