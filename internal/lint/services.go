@@ -86,7 +86,8 @@ func (l *Linter) servicesFile() string {
 // service's path: and validates the per-service lok8s.yaml there (bash:
 // lint::services). Each read goes through the merge keys (<<) as Tilt reads
 // services.yaml with yaml.v2 (mergedKeys, mapValue, yqsem.LookupYAML11),
-// after the check of the merge keys (mergeKeyProblem). Returns false if
+// after the checks of the keys (equalKeyProblem) and of the merge keys
+// (mergeKeyProblem). Returns false if
 // any errors were found (true also when no services.yaml).
 func (l *Linter) services() bool {
 	svcFile := l.servicesFile()
@@ -102,7 +103,11 @@ func (l *Linter) services() bool {
 	// with a key twice, a file that yaml.v2 refuses, whose merge keys cost
 	// the bash twin too many map reads, or in which a merge list defines an
 	// anchor, is one error, and lint checks nothing else in services.yaml.
-	if problem := mergeKeyProblem(root, "services.yaml"); problem != "" {
+	problem := equalKeyProblem(root, "services.yaml")
+	if problem == "" {
+		problem = mergeKeyProblem(root, "services.yaml")
+	}
+	if problem != "" {
 		ui.ErrorTo(l.ErrOut, "  %s", problem)
 		ui.ErrorTo(l.ErrOut, "  1 services.yaml/lok8s.yaml validation error(s)")
 		return false
@@ -274,38 +279,45 @@ const equalKeyNULText = "a map in %s has a key twice (the second one at line %d)
 // equalKeyProblem checks the keys of the maps of services.yaml, or of a
 // per-service lok8s.yaml (lok8sRead), and returns the problem line of the
 // first map, in the order of the file, that has two keys with the same
-// text, or "". The text of a key is its Value: the text of a scalar (`x` and 'x' are the same key, and so are `1` and "1",
-// and two merge keys <<), the name of an alias, and no text for a map or a
-// list. That is how yq holds a key: it keeps one entry of the text, and
-// `...` and a path read do not see the entries before the last one. lo
-// lint compares the text only, so `1` and "1" are one key here, although
-// YAML reads two keys. The walk visits a
-// map before the maps in it, and each key before its value, as `...` of yq
-// does. It does not follow an alias. The path of the map joins the keys
-// and the list indexes on the way to it with ".", as `path` of yq gives
-// them: a key that is a map or a list adds "". The top level has no path
-// and is "the top-level map". A map with the path "" is a key of the
+// text, or "". The text of a key is its Value: the text of a scalar (`x`
+// and 'x' are the same key, and so are `1` and "1", and two merge keys <<),
+// the name of an alias, and no text for a map or a list. That is how yq
+// holds a key: it keeps one entry of the text, and `...` and a path read do
+// not see the entries before the last one. lo lint compares the text only,
+// so `1` and "1" are one key here, although YAML reads two keys. The walk
+// visits a map before the maps in it, and each key before its value, as
+// `...` of yq does. It does not follow an alias. The path of the map joins
+// the keys and the list indexes on the way to it with ".", as `path` of yq
+// gives them: a key that is a map or a list adds "". The top level has no
+// path and is "the top-level map". A map with the path "" is a key of the
 // top-level map, "the map in a key of the top-level map", or the value of
-// the empty key "" of the top-level map, "the map under the empty key of
-// the top-level map" (yq: is_key). Two plain merge keys (the tag !!merge)
-// get equalMergeKeyFix. A key "<<" in quotes or with a tag is a text key
-// for Tilt, so a pair with such a key gets equalKeyFix. A NUL character in
-// the key or the path gives
-// equalKeyNULText, as the bash twin cannot read such a value from yq.
-// file names the file in the line: "services.yaml", or "lok8s.yaml
-// (<service>)". Bash twin: lint::_equal_keys.
+// the empty key "" of the top-level map,
+// "the map under the empty key of the top-level map" (yq: is_key). Two
+// plain merge keys (the tag !!merge) get equalMergeKeyFix. A key "<<" in
+// quotes or with a tag is a text key for Tilt, so a pair with such a key
+// gets equalKeyFix. A NUL character in the key or the path gives
+// equalKeyNULText, as the bash twin cannot read such a value from yq. A map
+// or a list with the tag !!null is a leaf: yq reads such a node as a null
+// scalar, and `...` does not walk into it, so the bash twin does not check
+// the keys in it. The root of the document is not such a leaf: yq reads a
+// root map or list with the tag !!null as a list of the nodes in it (the
+// keys and the values of a map, each with the path that it has in a map
+// with no tag). So the walk checks no key of such a root map, and walks the
+// nodes in such a root as in a root with no tag. file names the file in the
+// line: "services.yaml", or "lok8s.yaml (<service>)". Bash twin:
+// lint::_equal_keys.
 func equalKeyProblem(root *yaml.Node, file string) string {
 	var problem string
 	var walk func(n *yaml.Node, path []string, isKey bool) bool
 	walk = func(n *yaml.Node, path []string, isKey bool) bool {
-		if n == nil {
+		if n == nil || (n.ShortTag() == "!!null" && n != root) {
 			return false
 		}
 		next := func(step string) []string { return append(slices.Clip(path), step) }
 		switch n.Kind {
 		case yaml.MappingNode:
 			seen := map[string]*yaml.Node{}
-			for i := 0; i+1 < len(n.Content); i += 2 {
+			for i := 0; i+1 < len(n.Content) && n.ShortTag() != "!!null"; i += 2 {
 				k := n.Content[i]
 				first, twice := seen[k.Value]
 				if !twice {
@@ -356,10 +368,10 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 // per-service lok8s.yaml (lok8sRead), before the reads of services, drift
 // and lok8sYAML go through them, and returns the problem line, or "" when
 // the reads can go on. file names the file in the line, as in
-// equalKeyProblem. First a map with a key
-// twice (equalKeyProblem): the bash twin reads one entry of the key with
-// yq, so its checks after this one would not see the others. Then the
-// merge keys (yqsem.CheckYAML11Merges): a merge value that yaml.v2
+// equalKeyProblem. The caller checks the keys first (equalKeyProblem): the
+// bash twin reads one entry of a key that a map has twice with yq, so its
+// checks here would not see the others. First the merge keys
+// (yqsem.CheckYAML11Merges): a merge value that yaml.v2
 // refuses and a merge cycle, which Tilt stops on, and a map whose merge
 // keys cost more than lodriver.MaxMergeReads map reads. On a cycle, yq
 // recurses until the memory runs out, and a doubling chain costs it
@@ -370,9 +382,6 @@ func equalKeyProblem(root *yaml.Node, file string) string {
 // and explode(.) of yq recurses on it until the memory runs out. This is a
 // merge cycle too. Bash twin: lint::_merges.
 func mergeKeyProblem(root *yaml.Node, file string) string {
-	if problem := equalKeyProblem(root, file); problem != "" {
-		return problem
-	}
 	err := yqsem.CheckYAML11Merges(root, lodriver.MaxMergeReads)
 	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
 		return fmt.Sprintf(mergeAnchorText, file, anchor.Anchor, file)
@@ -462,7 +471,10 @@ func selfContainingAnchors(root *yaml.Node) []string {
 // then recurses until the memory runs out. Only an alias in its own
 // anchor closes such a loop, so a document without one
 // (selfContainingAnchors) passes at once. Else each merged node is read
-// once. Bash twin: lint::_alias_walk (merge).
+// once. Bash twin: lint::_alias_walk (merge). Its last step,
+// lint::_merge_cycle, finds such a merge key in one search of the graph
+// of the aliases, with the same result: two bats tests compare it with a
+// read of each merged node, as here.
 func mergeReadsItself(root *yaml.Node) bool {
 	if len(selfContainingAnchors(root)) == 0 {
 		return false
@@ -696,9 +708,10 @@ func servicePath(root *yaml.Node, name string) string {
 func (l *Linter) lok8sYAML(name, file string) int {
 	errs := 0
 
-	// -- the read -- the documents, the keys twice, the anchors and the
-	// merge keys of the file (lok8sRead). A problem there is an error, and
-	// lint checks nothing else in this file.
+	// -- the read -- the keys twice, the aliases of other documents, the
+	// documents, the anchors and the merge keys of the file, in this order
+	// (lok8sRead). Each problem there is an error, and lint checks nothing
+	// else in this file.
 	root, problems := lok8sRead(name, file)
 	for _, p := range problems {
 		ui.ErrorTo(l.ErrOut, "  %s", p)
@@ -889,13 +902,14 @@ func lok8sEqualKeys(src []byte, docs []*yaml.Node, label string) string {
 
 // foreignAliases lists the name of each alias of a per-service lok8s.yaml
 // (the documents of lok8sDocs) whose anchor is in another document of the
-// file, each name once, in the order of the file. Tilt splits the file into its documents and decodes
-// each one alone (read_yaml: NewYAMLReader of k8s.io/apimachinery, then
-// yaml.v2, whose anchors belong to one document), so such an alias stops
-// it: "unknown anchor 'x' referenced". yaml.v3 decodes the documents of
-// one stream with one set of anchors, as yq does, so the alias gets the
-// node of the other document. The walk includes the keys, and it does not
-// go through an alias. Bash twin: lint::_foreign_aliases.
+// file, each name once, in the order of the file. Tilt splits the file into
+// its documents and decodes each one alone (read_yaml: NewYAMLReader of
+// k8s.io/apimachinery, then yaml.v2, whose anchors belong to one document),
+// so such an alias stops it: "unknown anchor 'x' referenced". yaml.v3
+// decodes the documents of one stream with one set of anchors, as yq does,
+// so the alias gets the node of the other document. The walk includes the
+// keys, and it does not go through an alias. Bash twin:
+// lint::_foreign_aliases.
 func foreignAliases(docs []*yaml.Node) []string {
 	var names []string
 	said := map[string]bool{}
@@ -938,9 +952,14 @@ func foreignAliases(docs []*yaml.Node) []string {
 // many is true when more than one document is left: Tilt stops on such a
 // file. The read stops at the first document that does not parse and
 // keeps the documents before it, as yq gives them. yaml.v3 and yq split
-// some files in other documents (`---` twice before the first document is
-// an empty document for yaml.v3 only), but they give the same documents
-// that are not null. Bash twin: the first step of lint::_lok8s_read.
+// some files in other documents: `---` twice before the first document is
+// an empty document for yaml.v3 only, and both give the same documents
+// that are not null. But text after a document end marker (`...`) without
+// `---` is a new document for yq and a parse error for yaml.v3, and Tilt
+// splits at the lines `---` only. So the twins read other documents from
+// such a file (a row of the deviations catalogue in
+// docs/reference/go-migration.md). Bash twin: the documents step of
+// lint::_lok8s_read.
 func lok8sDoc(file string) (root *yaml.Node, many bool) {
 	src, err := os.ReadFile(file)
 	if err != nil {
@@ -980,9 +999,9 @@ func (l *Linter) drift() {
 	}
 	root := servicesDoc(svcFile)
 	// The reads below go through the merge keys (<<) as Tilt reads them.
-	// A file whose merge keys services refuses gets no drift warning:
-	// services printed the problem.
-	if mergeKeyProblem(root, "services.yaml") != "" {
+	// A file whose keys or merge keys services refuses gets no drift
+	// warning: services printed the problem.
+	if equalKeyProblem(root, "services.yaml") != "" || mergeKeyProblem(root, "services.yaml") != "" {
 		return
 	}
 

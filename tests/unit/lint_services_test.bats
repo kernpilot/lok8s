@@ -837,6 +837,8 @@ YAML
     $'metadata: {~: 1, null: 2}|'
     $'metadata: {&k x: 1, *k : 2}|'
     $'services: {}\n---\nmetadata: {k: 1, k: 2}|'
+    $'metadata: {x: !!null {a: 1, a: 2}, y: !!null [{b: 1, b: 2}]}\nservices:\n  app: {}|'
+    $'metadata: !!str {a: 1, a: 2}|the map metadata in services.yaml has the key \'a\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
   )
   printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
   for row in "${rows[@]}"; do
@@ -1013,20 +1015,23 @@ YAML
 # lint::lok8s_yaml reads a per-service lok8s.yaml as Tilt reads it with
 # read_yaml (lint::_lok8s_read): through the merge keys in the order of
 # yaml.v2 (a merge list from its first map, a later entry over an earlier
-# one, a key << with a tag as a key), through an alias, and the one
-# document that is not null. A merge key that Tilt refuses, a merge list
-# that defines an anchor, a map with a key twice, more than one document
-# that is not null, and a merge chain that doubles 13 times (more map reads
-# than the bound, as in services.yaml) are each one error, and lint checks
-# nothing else in that file. A key twice comes first, in each document of
-# the file: before an alias of an anchor in another document and before the
-# count of the documents. Then each alias name of an anchor in another
-# document is one error, before the count of the documents. An alias of an
-# anchor in its own document after a null document is no problem. A
-# component without a name is named by its index.
-# The last row: Tilt stops on a document that does not parse, but lint has
-# no check of the YAML syntax, and both twins read the documents before
-# it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
+# one, a key << with a tag as a key), through an alias, and the one document
+# that is not null. A merge key that Tilt refuses, a merge list that defines
+# an anchor, a map with a key twice, more than one document that is not
+# null, and a merge chain that doubles 13 times (more map reads than the
+# bound, as in services.yaml) are each one error, and lint checks nothing
+# else in that file. A key twice comes first, in each document of the file
+# (the first one in the order of the file, also before a NUL character in a
+# key of a later document): before an alias of an anchor in another document
+# and before the count of the documents. Then each alias name of an anchor
+# in another document is one error, before the count of the documents. An
+# alias of an anchor in its own document after a null document is no
+# problem. A map with the tag !!null is a null document, and its own keys
+# are not checked, but the maps in it are: yq reads such a root as a list of
+# the keys and the values in it. A component without a name is named by its
+# index. The last row: Tilt stops on a document that does not parse, but
+# lint has no check of the YAML syntax, and both twins read the documents
+# before it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
 # (internal/lint/services_test.go).
 @test "lint::lok8s_yaml reads the file as Tilt reads it" {
   bats_require_minimum_version 1.5.0
@@ -1075,6 +1080,13 @@ YAML
     $'---\n---\nbuild: &b {context: ., watch: [*b]}@@lok8s.yaml (app): the value of the anchor &b holds the alias *b, and Tilt stops on such a file (anchor \'b\' value contains itself). Remove the alias.'
     $'~\n---\nbuild: &b {watch: [*b]}\nports: [1]\nports: [2]@@the top-level map in lok8s.yaml (app) has the key \'ports\' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'~\n---\n<<: 1\nbuild: {context: .}@@a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key.'
+    $'build: {context: .}\nbuild: {context: x}\n---\nkind: App\nkind: x@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'build: {context: .}\nbuild: {context: x}\n---\nm: {"a\\0b": 1, "a\\0b": 2}@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'build: {context: .}\n---\nm: {"a\\0b": 1, "a\\0b": 2}@@a map in lok8s.yaml (app) has a key twice (the second one at line 3). The key or the path of the map holds a NUL character, so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'!!null {links: 1, links: 2}\n---\nbuild: {context: .}'
+    $'!!null {m: {a: 1, a: 2}}\n---\nbuild: {context: .}@@the map m in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'!!null [{a: 1, a: 2}]\n---\nbuild: {context: .}@@the map 0 in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'!!null {{a: 1, a: 2}: x}\n---\nbuild: {context: .}@@the map in a key of the top-level map in lok8s.yaml (app) has the key \'a\' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'build: {context: .}\n---\n{bad: ['
   )
   mkdir -p "${BATS_TEST_TMPDIR}/app"
@@ -1101,6 +1113,49 @@ YAML
   done
 }
 
+# A document end marker (`...`) before more text: yq starts a new document
+# there, and yaml.v3 stops with a parse error and keeps the documents before
+# it, so the twins read other documents (a row of the deviations catalogue
+# in docs/reference/go-migration.md). Each twin holds its own reads: here
+# each document of yq. Go twin: TestLok8sYAMLDocumentEndMarker
+# (internal/lint/services_test.go).
+@test "lint::lok8s_yaml and a document end marker" {
+  bats_require_minimum_version 1.5.0
+  local file docs="[error]   lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+  mkdir -p "${BATS_TEST_TMPDIR}/app"
+  printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'build: {context: .}\n...\nkind: App\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+  run --separate-stderr lint::services
+  [ "${status}" -eq 1 ] && [ "${stderr}" = "${docs}"$'\n''[error]   1 services.yaml/lok8s.yaml validation error(s)' ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
+  for file in $'~\n...\nbuild: {context: .}' $'build: {context: .}\n...'; do
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+    run --separate-stderr lint::services
+    [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "${file}: status ${status}, stderr: ${stderr}"; return 1; }
+  done
+}
+
+# A failed spec::merge_order (each merge list in reverse order) stops the
+# read of a lok8s.yaml with one error. Before, the reads got no text, and
+# lint said that the file has no build. lint::drift then reads the file as
+# one with no components and checks the label of the service name. The Go
+# twin reads the document with yaml.v3 and has no such step.
+@test "lint::lok8s_yaml stops when yq cannot put the merge lists in order" {
+  bats_require_minimum_version 1.5.0
+  mkdir -p "${BATS_TEST_TMPDIR}/app/deploy"
+  printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'components:\n  - {name: api, build: {context: .}}\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+  printf 'metadata:\n  labels:\n    lok8s.dev/name: api\n' > "${BATS_TEST_TMPDIR}/app/deploy/d.yaml"
+  run --separate-stderr lint::services
+  [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
+  spec::merge_order() { return 1; }
+  run --separate-stderr lint::services
+  [ "${status}" -eq 1 ] && [ "${stderr}" = "[error]   lok8s.yaml (app): yq cannot reverse the merge lists (<<: [...]) of the file, which lo lint does to read them in the order of Tilt, so lo lint does not check lok8s.yaml (app). Check the merge lists of the file.
+[error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
+  run lint::drift
+  assert_success
+  assert_output --partial "no 'lok8s.dev/name: app' label found in"
+}
+
 # lint::drift reads the components of a per-service lok8s.yaml as
 # lint::lok8s_yaml does (lint::_lok8s_read): a name from a merge key, a
 # name from the first map of a merge list (yq reads the last one),
@@ -1111,58 +1166,53 @@ YAML
 # names are the lines of yq -r '.components[].name': "null" for a component
 # without a name and for a null component, ~ for a name ~, no line for a
 # scalar component, and no line after a component that is a list. A row is
-# file@@label@@label: drift warns about the first label and not about the
-# second. A row with no first label gets no warning. Go twin:
-# TestDriftReadsTheComponentsAsTilt
-# (internal/lint/services_test.go).
+# file@@names: the names of all the label warnings of drift, in their
+# order, with a space between two names. Go twin:
+# TestDriftReadsTheComponentsAsTilt (internal/lint/services_test.go).
 @test "lint::drift reads the components of a lok8s.yaml as Tilt reads them" {
-  local row file want not
+  local row file want
+  local -a names=()
   local chain="a0: &a0 {x: 1}" i
   for (( i = 1; i <= 13; i++ )); do
     chain+=$'\n'"a${i}: &a${i} {<<: [*a$(( i - 1 )), *a$(( i - 1 ))]}"
   done
   local -a rows=(
-    $'components:\n  - <<: {name: api, build: {context: .}}@@@@'
-    $'components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]@@@@'
-    $'<<: {components: [{name: api, build: {context: .}}]}@@@@'
-    $'~\n---\ncomponents:\n  - {name: api, build: {context: .}}@@@@'
-    $'workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c@@@@'
-    $'components:\n  - {name: api, build: {context: .}}\n---\nx: 1@@app@@api'
-    "${chain}"$'\ncomponents: [{<<: *a13, name: api, build: {context: .}}]@@app@@api'
-    $'components:\n  - {build: {context: .}}@@null@@'
-    $'components:\n  - {name: ~, build: {context: .}}@@~@@null'
-    $'components:\n  - ~\n  - {name: api, build: {context: .}}@@null@@'
-    $'components:\n  - x\n  - {name: web, build: {context: .}}@@web@@null'
-    $'components:\n  - [a]\n  - {name: web, build: {context: .}}@@@@web'
+    $'components:\n  - <<: {name: api, build: {context: .}}@@'
+    $'components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]@@'
+    $'<<: {components: [{name: api, build: {context: .}}]}@@'
+    $'~\n---\ncomponents:\n  - {name: api, build: {context: .}}@@'
+    $'workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c@@'
+    $'components:\n  - {name: api, build: {context: .}}\n---\nx: 1@@app'
+    "${chain}"$'\ncomponents: [{<<: *a13, name: api, build: {context: .}}]@@app'
+    $'components:\n  - {build: {context: .}}@@null'
+    $'components:\n  - {name: ~, build: {context: .}}@@~'
+    $'components:\n  - ~\n  - {name: api, build: {context: .}}@@null'
+    $'components:\n  - x\n  - {name: web, build: {context: .}}@@web'
+    $'components:\n  - [a]\n  - {name: web, build: {context: .}}@@'
   )
   mkdir -p "${BATS_TEST_TMPDIR}/app/deploy"
   printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
   printf 'metadata:\n  labels:\n    lok8s.dev/name: api\n' > "${BATS_TEST_TMPDIR}/app/deploy/d.yaml"
   for row in "${rows[@]}"; do
-    file="${row%%@@*}" row="${row#*@@}"
-    want="${row%%@@*}" not="${row#*@@}"
+    file="${row%%@@*}" want="${row#*@@}"
     printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
     run lint::drift
     assert_success
-    if [[ -n "${want}" ]]; then
-      assert_output --partial "no 'lok8s.dev/name: ${want}' label"
-    else
-      refute_output --partial "silently drop"
-    fi
-    [[ -z "${not}" ]] || refute_output --partial "no 'lok8s.dev/name: ${not}' label"
+    mapfile -t names < <(sed -n "s/.*no 'lok8s\.dev\/name: \(.*\)' label found in .* will silently drop these manifests.*/\1/p" <<< "${output}")
+    [ "${names[*]}" = "${want}" ] || { echo "${file}: label warnings '${names[*]}', want '${want}'"; echo "${output}"; return 1; }
   done
 }
 
-# lint::_alias_loop decides whether lint::_alias_walk runs its pass of
+# lint::_no_alias_loop decides whether lint::_alias_walk runs its pass of
 # yq. It must never skip a walk that finds something. For each file of
 # tests/fixtures/alias-walk/fixtures.txt and two merge chains that double
 # 13 times, and for each document of the file, the walk with the check
 # (the default) prints what the walk without it prints (the control: the
-# check always says run). The anchors of self and the status of merge are
+# check never says skip). The anchors of self and the status of merge are
 # the same, and a skip of the check gets nothing from the control. Both
 # kinds of file must occur: a skip, and a file that the walk reports. Go
 # twin: none, the binary has no such check.
-@test "lint::_alias_loop never skips a walk that finds something" {
+@test "lint::_no_alias_loop never skips a walk that finds something" {
   local f="${BATS_TEST_TMPDIR}/fixture.yaml" text="" line fixture chain i doc ndocs
   local on_self off_self on_merge off_merge skip skips=0 found=0
   local -a fixtures=()
@@ -1182,18 +1232,22 @@ YAML
   done
   fixtures+=("${chain}"$'\nservices:\n  app: {<<: *a13}' "${chain}"$'\nbuild: {<<: *a13}')
   (( ${#fixtures[@]} > 90 ))
-  eval "$(declare -f lint::_alias_loop | sed '1s/^lint::_alias_loop /_test_alias_loop /')"
+  eval "$(declare -f lint::_no_alias_loop | sed '1s/^lint::_no_alias_loop /_test_no_alias_loop /')"
   for fixture in "${fixtures[@]}"; do
     printf '%s\n' "${fixture}" > "${f}"
-    ndocs=$(grep -c -E '^---' "${f}" || true)
-    for (( doc = 0; doc <= ndocs; doc++ )); do
+    # The number of the last document, as yq gives it: the walk and the
+    # check select the documents by that number. A --- at the start, also
+    # two of them, starts no new document; a count of the lines --- does
+    # not see that.
+    ndocs=$(yq -N 'document_index' "${f}" 2>/dev/null | tail -n 1 || true)
+    for (( doc = 0; doc <= ${ndocs:-0}; doc++ )); do
       skip=0
-      _test_alias_loop "${f}" "${doc}" || skip=1
-      lint::_alias_loop() { _test_alias_loop "$@"; }
+      if _test_no_alias_loop "${f}" "${doc}"; then skip=1; fi
+      lint::_no_alias_loop() { _test_no_alias_loop "$@"; }
       on_self=$(lint::_self_aliases "${f}" "${doc}")
       on_merge=0
       lint::_alias_walk "${f}" merge "${doc}" || on_merge=$?
-      lint::_alias_loop() { return 0; }
+      lint::_no_alias_loop() { return 1; }
       off_self=$(lint::_self_aliases "${f}" "${doc}")
       off_merge=0
       lint::_alias_walk "${f}" merge "${doc}" || off_merge=$?
@@ -1211,17 +1265,29 @@ YAML
   (( skips > 0 && found > 0 ))
 }
 
-# lint::_alias_walk calls yq for its pass only when lint::_alias_loop says
-# that the document can hold an alias in its own anchor. A file without a
-# * or without a & needs no call of yq at all. Else one count of yq comes
-# first, and only a count that is not 0 runs the pass: a merge key on an
-# alias of a map outside it does not, an alias in its own anchor does (also
-# in a later document), a file that yq cannot read does, and so does an
-# inner anchor of the same name. A row is file@@document@@counts@@passes,
-# the calls of yq for lint::_self_aliases and then lint::_alias_walk merge.
-# self returns 0 also after a skip.
+# lint::_alias_walk skips its pass of yq only when lint::_no_alias_loop
+# returns 0: the document cannot hold an alias in its own anchor. A file
+# without a * or without a & needs no call of yq at all. Else one count of
+# yq comes first, and only a count that is not 0 runs the pass: a merge key
+# on an alias of a map outside it does not, an alias in its own anchor does
+# (also in a later document), a file that yq cannot read does, and so does
+# an inner anchor of the same name. With 8 anchored nodes in a chain and no
+# alias in its own anchor, the count is 0, and the pass does not run. With
+# 9, yq gives 1 with no count, and the pass runs. A row is
+# file@@document@@counts@@passes, the calls of yq for lint::_self_aliases
+# and then lint::_alias_walk merge. self returns 0 also after a skip. Then
+# the count is not made above the cap: 9 anchors in a chain, the last one
+# with an alias of itself, give 1 from yq (the cap only; a count would add
+# 1 for that anchor), and self finds the anchor. Last, a check that fails
+# (status 2) and a check that is missing (127) run the pass on a file
+# whose count is 0.
 @test "lint::_alias_walk skips its pass of yq when the document cannot hold an alias in its own anchor" {
   local row file doc want_counts want_passes log="${BATS_TEST_TMPDIR}/yq.log" f="${BATS_TEST_TMPDIR}/walk.yaml"
+  local eight="" i
+  for (( i = 1; i <= 8; i++ )); do
+    eight+="$(printf '%*s' $(( (i - 1) * 2 )) '')k${i}: &a${i}"$'\n'
+  done
+  eight+="$(printf '%*s' 16 '')v: 1"$'\n'"b: *a8"
   local -a rows=(
     $'services: {app: {build: true}}@@0@@0@@0'
     $'services: {app: {host: "*.example.com"}}@@0@@0@@0'
@@ -1232,8 +1298,20 @@ YAML
     $'~\n---\nb: &b {w: [*b]}@@0@@2@@0'
     $'a: &a [*a, {bad: [@@0@@2@@2'
     $'x: &a {b: &a {}, c: *a}@@0@@2@@2'
+    "${eight}@@0@@2@@0"
+    $'n: &a0\n  '"${eight//$'\n'/$'\n  '}@@0@@2@@2"
   )
-  yq() { printf '%s\n' "$*" >> "${log}"; command yq "$@"; }
+  local counts="${BATS_TEST_TMPDIR}/counts.log"
+  # The calls of yq go to the log, and the output of each count also to
+  # counts.log.
+  yq() {
+    printf '%s\n' "$*" >> "${log}"
+    if [[ "$*" == *'anchor as $a'* ]]; then
+      command yq "$@" | tee -a "${counts}"
+      return "${PIPESTATUS[0]}"
+    fi
+    command yq "$@"
+  }
   for row in "${rows[@]}"; do
     file="${row%%@@*}" row="${row#*@@}"
     doc="${row%%@@*}" row="${row#*@@}"
@@ -1247,6 +1325,49 @@ YAML
       && [ "$(grep -c -F '[(path | length),' "${log}")" -eq "${want_passes}" ] \
       || { echo "${file} (document ${doc}):"; cat "${log}"; return 1; }
   done
+  printf '%s\n' $'n: &a0\n  '"${eight//$'\n'/$'\n  '}" | sed 's/v: 1$/v: [*a8]/' > "${f}"
+  : > "${counts}"
+  run lint::_self_aliases "${f}" 0
+  [ "${status}" -eq 0 ] && [ "${output}" = a8 ] && [ "$(cat "${counts}")" = 1 ] \
+    || { echo "9 anchors with a loop: self [${output}], counts [$(cat "${counts}")]"; cat "${f}"; return 1; }
+  printf 'd: &d {build: true}\nservices: {a: {<<: *d}}\n' > "${f}"
+  lint::_no_alias_loop() { return 2; }
+  : > "${log}"
+  lint::_alias_walk "${f}" merge 0 || true
+  [ "$(grep -c -F '[(path | length),' "${log}")" -eq 1 ] || { echo "a check that fails:"; cat "${log}"; return 1; }
+  unset -f lint::_no_alias_loop
+  : > "${log}"
+  lint::_alias_walk "${f}" merge 0 2>/dev/null || true
+  [ "$(grep -c -F '[(path | length),' "${log}")" -eq 1 ] || { echo "a check that is missing:"; cat "${log}"; return 1; }
+}
+
+# _old_merge_cycle: the merge step of lint::_alias_walk before
+# lint::_merge_cycle, the control of the two tests below. For each merged
+# node, it reads all the nodes that the node reaches. It reads the arrays
+# ends, targets and merges of its caller, and returns 0 when a merge key
+# reads itself, else 1.
+_old_merge_cycle() {
+  local t i m tp
+  local -a seen=() todo=() items=()
+  for t in "${!merges[@]}"; do
+    seen=() todo=("${t}") tp=1
+    while (( tp > 0 )); do
+      tp=$(( tp - 1 ))
+      i=${todo[tp]}
+      unset "todo[tp]"
+      [[ -z "${seen[i]+set}" ]] || continue
+      for (( m = i; m <= ends[i]; m++ )); do
+        [[ -z "${seen[m]+set}" ]] || continue
+        seen[m]=1
+        [[ -z "${targets[m]+set}" ]] || { todo[tp]=${targets[m]}; tp=$(( tp + 1 )); }
+      done
+    done
+    read -ra items <<< "${merges[t]}"
+    for m in "${items[@]}"; do
+      [[ -z "${seen[m]+set}" ]] || return 0
+    done
+  done
+  return 1
 }
 
 # lint::_merge_cycle finds a merge key that reads itself in one search of
@@ -1260,7 +1381,7 @@ YAML
 # numbers (a linear congruential generator), so each bash makes the same
 # files. The status of the two must be the same. Both kinds of status
 # must occur, and the step must run for at least 250 documents. The check
-# before the pass (lint::_alias_loop) always says run here: the step runs
+# before the pass (lint::_no_alias_loop) never says skip here: the step runs
 # only after a pass, and the check costs one more call of yq. Go twin:
 # none, mergeReadsItself did not change.
 @test "lint::_merge_cycle gives the status of the read of each merged node" {
@@ -1345,29 +1466,6 @@ YAML
       done
       fixtures+=("${text%$'\n'}")
     done
-    _old_merge_cycle() {
-      local t i m tp
-      local -a seen=() todo=() items=()
-      for t in "${!merges[@]}"; do
-        seen=() todo=("${t}") tp=1
-        while (( tp > 0 )); do
-          tp=$(( tp - 1 ))
-          i=${todo[tp]}
-          unset "todo[tp]"
-          [[ -z "${seen[i]+set}" ]] || continue
-          for (( m = i; m <= ends[i]; m++ )); do
-            [[ -z "${seen[m]+set}" ]] || continue
-            seen[m]=1
-            [[ -z "${targets[m]+set}" ]] || { todo[tp]=${targets[m]}; tp=$(( tp + 1 )); }
-          done
-        done
-        read -ra items <<< "${merges[t]}"
-        for m in "${items[@]}"; do
-          [[ -z "${seen[m]+set}" ]] || return 0
-        done
-      done
-      return 1
-    }
     eval "$(declare -f lint::_merge_cycle | sed '1s/^lint::_merge_cycle /_new_merge_cycle /')"
     lint::_merge_cycle() {
       local new=0 old=0
@@ -1376,12 +1474,12 @@ YAML
       printf '%s %s\n' "${new}" "${old}" >> "${log}"
       return "${new}"
     }
-    lint::_alias_loop() { return 0; }
+    lint::_no_alias_loop() { return 1; }
     (( ${#fixtures[@]} > 390 ))
     for fixture in "${fixtures[@]}"; do
       printf '%s\n' "${fixture}" > "${f}"
-      ndocs=$(grep -c -E '^---' "${f}" || true)
-      for (( doc = 0; doc <= ndocs; doc++ )); do
+      ndocs=$(yq -N 'document_index' "${f}" 2>/dev/null | tail -n 1 || true)
+      for (( doc = 0; doc <= ${ndocs:-0}; doc++ )); do
         : > "${log}"
         lint::_alias_walk "${f}" merge "${doc}" || true
         [[ -s "${log}" ]] || continue
@@ -1397,6 +1495,79 @@ YAML
     done
     echo "the step ran ${ran} times, ${reads} with a merge key that reads itself"
     (( ran >= 250 && reads > 0 && reads < ran ))
+  )
+}
+
+# lint::_merge_cycle against the old merge step (_old_merge_cycle) on
+# random arrays of a walk, with no yq: 1000 trees of 2 to 301 nodes, more
+# than the fixtures give. Each node after the first is 1 to (the depth of
+# the node before it) + 1 deep, and ends holds the last node in each node.
+# A leaf can be an alias of an earlier node that is no alias (in one tree,
+# 1 leaf in 2 to 1 in 5), and half of these aliases are merge aliases. The
+# random numbers come from a linear congruential generator, so each bash
+# makes the same arrays. The status of the two must be the same, both
+# kinds of status must occur, and the search must run for at least 900
+# trees. Go twin: none, mergeReadsItself did not change.
+@test "lint::_merge_cycle gives the status of the old merge step on random arrays" {
+  local seed=11 r=0 k n i t sp pa new old ran=0 reads=0
+  local -a deps=() ends=() targets=() merges=() open=()
+  # The test runs in a subshell without the DEBUG trap of bats (see the
+  # test above).
+  (
+    trap - DEBUG
+    # rnd <n>: the next random number r, 0 to n - 1.
+    rnd() {
+      seed=$(( (seed * 1103515245 + 12345) % 2147483648 ))
+      r=$(( (seed >> 16) % ${1} ))
+    }
+    for (( k = 0; k < 1000; k++ )); do
+      deps=() ends=() targets=() merges=() open=()
+      rnd 300
+      n=$(( r + 2 ))
+      deps[0]=0
+      for (( i = 1; i < n; i++ )); do
+        rnd $(( deps[i - 1] + 1 ))
+        deps[i]=$(( r + 1 ))
+      done
+      sp=0
+      for (( i = 0; i < n; i++ )); do
+        while (( sp > 0 && deps[open[sp - 1]] >= deps[i] )); do
+          ends[open[sp - 1]]=$(( i - 1 ))
+          sp=$(( sp - 1 ))
+        done
+        open[sp]=${i}
+        sp=$(( sp + 1 ))
+      done
+      for (( i = 0; i < sp; i++ )); do
+        ends[open[i]]=$(( n - 1 ))
+      done
+      rnd 4
+      pa=$(( r + 2 ))
+      for (( i = 1; i < n; i++ )); do
+        (( ends[i] == i )) || continue
+        rnd "${pa}"
+        (( r == 0 )) || continue
+        rnd "${i}"
+        t=${r}
+        [[ -z "${targets[t]+set}" ]] || continue
+        targets[i]=${t}
+        rnd 2
+        (( r != 0 )) || merges[t]+="${i} "
+      done
+      (( ${#merges[@]} > 0 )) || continue
+      new=0 old=0
+      lint::_merge_cycle || new=$?
+      _old_merge_cycle || old=$?
+      if [[ "${new}" != "${old}" ]]; then
+        echo "tree ${k}: the search returns ${new}, the old step ${old}"
+        declare -p ends targets merges
+        exit 1
+      fi
+      ran=$(( ran + 1 ))
+      [[ "${new}" != 0 ]] || reads=$(( reads + 1 ))
+    done
+    echo "the search ran ${ran} times, ${reads} with a merge key that reads itself"
+    (( ran >= 900 && reads > 0 && reads < ran ))
   )
 }
 

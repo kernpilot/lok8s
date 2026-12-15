@@ -525,14 +525,18 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 // key twice, more than one document that is not null, and a merge chain
 // that doubles 13 times (more map reads than the bound, as in
 // services.yaml) are each one error, and lint checks nothing else in that
-// file. A key twice comes first, in each document of the file: before
-// an alias of an anchor in another document and before the count of the
-// documents. Then each alias name of an anchor in another document is one
-// error, before the count of the documents. An alias of an anchor in its
-// own document after a null document is no problem. A component without a
-// name is named by its index. The last row:
-// Tilt stops on a document that does not parse, but lint has no check of
-// the YAML syntax, and both twins read the documents before it. Bats twin:
+// file. A key twice comes first, in each document of the file (the first
+// one in the order of the file, also before a NUL character in a key of a
+// later document): before an alias of an anchor in another document and
+// before the count of the documents. Then each alias name of an anchor in
+// another document is one error, before the count of the documents. An
+// alias of an anchor in its own document after a null document is no
+// problem. A map with the tag !!null is a null document, and its own keys
+// are not checked, but the maps in it are: yq reads such a root as a list
+// of the keys and the values in it. A component without a name is named by
+// its index. The last row: Tilt stops on a document that does not parse,
+// but lint has no check of the YAML syntax, and both twins read the
+// documents before it. Bats twin:
 // "lint::lok8s_yaml reads the file as Tilt reads it"
 // (tests/unit/lint_services_test.bats).
 func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
@@ -597,6 +601,17 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 			[]string{"the top-level map in lok8s.yaml (app) has the key 'ports' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"a merge value that is not a map after a null document", "~\n---\n<<: 1\nbuild: {context: .}\n",
 			[]string{"a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key."}},
+		{"a key twice in each of two documents", "build: {context: .}\nbuild: {context: x}\n---\nkind: App\nkind: x\n", []string{twice(2)}},
+		{"a key twice before a NUL character in a key of the next document", "build: {context: .}\nbuild: {context: x}\n---\nm: {\"a\\0b\": 1, \"a\\0b\": 2}\n", []string{twice(2)}},
+		{"a NUL character in a key of the second document", "build: {context: .}\n---\nm: {\"a\\0b\": 1, \"a\\0b\": 2}\n",
+			[]string{"a map in lok8s.yaml (app) has a key twice (the second one at line 3). The key or the path of the map holds a NUL character, so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key twice in a document that is a map with the tag !!null", "!!null {links: 1, links: 2}\n---\nbuild: {context: .}\n", nil},
+		{"a key twice in a map in a document that is a map with the tag !!null", "!!null {m: {a: 1, a: 2}}\n---\nbuild: {context: .}\n",
+			[]string{"the map m in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key twice in a map in a document that is a list with the tag !!null", "!!null [{a: 1, a: 2}]\n---\nbuild: {context: .}\n",
+			[]string{"the map 0 in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key twice in a key of a document that is a map with the tag !!null", "!!null {{a: 1, a: 2}: x}\n---\nbuild: {context: .}\n",
+			[]string{"the map in a key of the top-level map in lok8s.yaml (app) has the key 'a' twice (the second one at line 1), so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"the documents before one that does not parse", "build: {context: .}\n---\n{bad: [\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -622,6 +637,36 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 	}
 }
 
+// A document end marker (`...`) before more text: yq starts a new
+// document there, and yaml.v3 stops with a parse error and keeps the
+// documents before it, so the twins read other documents (a row of the
+// deviations catalogue in docs/reference/go-migration.md). Each twin holds
+// its own reads: here the document before the marker. Bats twin:
+// "lint::lok8s_yaml and a document end marker"
+// (tests/unit/lint_services_test.bats).
+func TestLok8sYAMLDocumentEndMarker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"a document after the marker", "build: {context: .}\n...\nkind: App\n", ""},
+		{"a null document before the marker", "~\n...\nbuild: {context: .}\n",
+			"[error]   lok8s.yaml (app): 'build' is required (or use 'components')\n[error]   1 services.yaml/lok8s.yaml validation error(s)\n"},
+		{"the marker at the end", "build: {context: .}\n...\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app: {}\n")
+			testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), tc.yaml)
+			if ok := l.services(); ok != (tc.want == "") {
+				t.Errorf("services() = %v, want %v", ok, tc.want == "")
+			}
+			if got := errOut.String(); got != tc.want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", got, tc.want)
+			}
+		})
+	}
+}
+
 // drift reads the components of a per-service lok8s.yaml as lint does
 // (lok8sRead): a name from a merge key, a name from the first map of a
 // merge list (yq reads the last one), components from a merge key and
@@ -631,35 +676,29 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 // doubles 13 times. The route names are the lines of yq -r
 // '.components[].name' (componentRouteNames): "null" for a component
 // without a name and for a null component, ~ for a name ~, no line for a
-// scalar component, and no line after a component that is a list. Bats
-// twin:
+// scalar component, and no line after a component that is a list. Each
+// row gives the names of all the label warnings of drift, in their order.
+// Bats twin:
 // "lint::drift reads the components of a lok8s.yaml as Tilt reads them"
 // (tests/unit/lint_services_test.bats).
 func TestDriftReadsTheComponentsAsTilt(t *testing.T) {
 	t.Parallel()
-	const (
-		apiLabel   = "no 'lok8s.dev/name: api' label"
-		appLabel   = "no 'lok8s.dev/name: app' label"
-		webLabel   = "no 'lok8s.dev/name: web' label"
-		nullLabel  = "no 'lok8s.dev/name: null' label"
-		tildeLabel = "no 'lok8s.dev/name: ~' label"
-	)
 	for _, tc := range []struct {
 		name, lok8s string
-		want, not   []string
+		labels      []string
 	}{
-		{"a name from a merge key", "components:\n  - <<: {name: api, build: {context: .}}\n", nil, []string{"silently drop"}},
-		{"a name from the first map of a merge list", "components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]\n", nil, []string{"silently drop"}},
-		{"components from a merge key", "<<: {components: [{name: api, build: {context: .}}]}\n", nil, []string{"silently drop"}},
-		{"the document after a null document", "~\n---\ncomponents:\n  - {name: api, build: {context: .}}\n", nil, []string{"silently drop"}},
-		{"components through an alias", "workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c\n", nil, []string{"silently drop"}},
-		{"two documents", "components:\n  - {name: api, build: {context: .}}\n---\nx: 1\n", []string{appLabel}, []string{apiLabel}},
-		{"a merge chain that doubles 13 times", mergeChain(13) + "components: [{<<: *a13, name: api, build: {context: .}}]\n", []string{appLabel}, []string{apiLabel}},
-		{"a component without a name", "components:\n  - {build: {context: .}}\n", []string{nullLabel}, nil},
-		{"a name ~", "components:\n  - {name: ~, build: {context: .}}\n", []string{tildeLabel}, []string{nullLabel}},
-		{"a null component", "components:\n  - ~\n  - {name: api, build: {context: .}}\n", []string{nullLabel}, nil},
-		{"a scalar component", "components:\n  - x\n  - {name: web, build: {context: .}}\n", []string{webLabel}, []string{nullLabel}},
-		{"a component that is a list", "components:\n  - [a]\n  - {name: web, build: {context: .}}\n", nil, []string{"silently drop"}},
+		{"a name from a merge key", "components:\n  - <<: {name: api, build: {context: .}}\n", nil},
+		{"a name from the first map of a merge list", "components:\n  - <<: [{name: api, build: {context: .}}, {name: web}]\n", nil},
+		{"components from a merge key", "<<: {components: [{name: api, build: {context: .}}]}\n", nil},
+		{"the document after a null document", "~\n---\ncomponents:\n  - {name: api, build: {context: .}}\n", nil},
+		{"components through an alias", "workloads: &c [{name: api, build: {context: .}}]\ncomponents: *c\n", nil},
+		{"two documents", "components:\n  - {name: api, build: {context: .}}\n---\nx: 1\n", []string{"app"}},
+		{"a merge chain that doubles 13 times", mergeChain(13) + "components: [{<<: *a13, name: api, build: {context: .}}]\n", []string{"app"}},
+		{"a component without a name", "components:\n  - {build: {context: .}}\n", []string{"null"}},
+		{"a name ~", "components:\n  - {name: ~, build: {context: .}}\n", []string{"~"}},
+		{"a null component", "components:\n  - ~\n  - {name: api, build: {context: .}}\n", []string{"null"}},
+		{"a scalar component", "components:\n  - x\n  - {name: web, build: {context: .}}\n", []string{"web"}},
+		{"a component that is a list", "components:\n  - [a]\n  - {name: web, build: {context: .}}\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -668,16 +707,17 @@ func TestDriftReadsTheComponentsAsTilt(t *testing.T) {
 			testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), tc.lok8s)
 			testutil.WriteFile(t, filepath.Join(base, "app", "deploy", "d.yaml"), "metadata:\n  labels:\n    lok8s.dev/name: api\n")
 			l.drift()
-			got := errOut.String()
-			for _, w := range tc.want {
-				if !strings.Contains(got, w) {
-					t.Errorf("stderr:\n%s\nwant %q", got, w)
+			var got []string
+			for line := range strings.Lines(errOut.String()) {
+				if !strings.Contains(line, "will silently drop these manifests") {
+					continue
 				}
+				_, rest, _ := strings.Cut(line, "no 'lok8s.dev/name: ")
+				name, _, _ := strings.Cut(rest, "' label found in ")
+				got = append(got, name)
 			}
-			for _, n := range tc.not {
-				if strings.Contains(got, n) {
-					t.Errorf("stderr:\n%s\nwant no %q", got, n)
-				}
+			if !slices.Equal(got, tc.labels) {
+				t.Errorf("stderr:\n%s\nlabel warnings %q, want %q", errOut.String(), got, tc.labels)
 			}
 		})
 	}
@@ -728,6 +768,8 @@ func TestServicesRefusesAMapWithAKeyTwice(t *testing.T) {
 		{"a null and a null", "metadata: {~: 1, null: 2}\n", ""},
 		{"an alias key", "metadata: {&k x: 1, *k : 2}\n", ""},
 		{"the second document", "services: {}\n---\nmetadata: {k: 1, k: 2}\n", ""},
+		{"a map and a list with the tag !!null", "metadata: {x: !!null {a: 1, a: 2}, y: !!null [{b: 1, b: 2}]}\nservices:\n  app: {}\n", ""},
+		{"a map with the tag !!str", "metadata: !!str {a: 1, a: 2}\n", "the map metadata in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
