@@ -852,6 +852,7 @@ YAML
   done
   local -a rows=(
     $'services:\n  app: {<<: [1]}|a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key.'
+    $'services:\n  app: {<<: [1]}\n---\nx: 1|a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key.'
     $'k: &k\n  <<: *k\nservices:\n  app: {}|the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle.'
     "${chain}"$'\nservices:\n  app: {<<: *a13}|the merge keys (<<) in services.yaml need more than 10000 map reads, so lo lint does not check services.yaml. Merge fewer maps.'
     $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build: false}]}\n  api: {image: api.example/y:2}|a merge list (<<: [...]) in services.yaml defines the anchor &a, so lo lint does not check services.yaml. Define the anchor outside the merge list.'
@@ -875,6 +876,115 @@ YAML
     run --separate-stderr lint::drift
     [ "${status}" -eq 0 ] && [ -z "${output}${stderr}" ] || { echo "drift of ${want}: ${output}${stderr}"; return 1; }
   done
+}
+
+# A map with two keys of the same text stops lint before the merge keys:
+# yq keeps one entry of the text, so the checks after it would not see the
+# others. The text of a key is the text of a scalar (also `1` and "1", `x`
+# and ! x, two merge keys), the name of an alias, and no text for a key
+# that is a list. The error names the first such map in the order of the
+# file, its path, the key and the line of its second entry, and lint::drift
+# prints nothing. The depth of the path and is_key select the name of a
+# map with no path text, two plain merge keys get one merge list, a key
+# "<<" in quotes or with a tag gets "Write each key once.", and a NUL
+# character in the key or the path gives the line only. A null `~` and a
+# `null` have other
+# texts, an alias key
+# has the name of the alias, and lint reads the first document only. Go
+# twin: TestServicesRefusesAMapWithAKeyTwice (internal/lint/services_test.go).
+@test "lint::services refuses a map with a key twice, and lint::drift skips it" {
+  bats_require_minimum_version 1.5.0
+  local row file want
+  local -a rows=(
+    $'services: &s {app: {<<: *s}, app: {}}|the map services in services.yaml has the key \'app\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: &a {x: *a, x: 1}|the map metadata in services.yaml has the key \'x\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'services:\n  app:\n    build: true\n  web: {}\n  app:\n    build: 5|the map services in services.yaml has the key \'app\' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.'
+    $'a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: \'<<: *a\' and \'<<: *b\' become \'<<: [*b, *a]\'.'
+    $'a: &a {k: 1}\nservices:\n  app: {<<: *a, "<<": {j: 2}}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once.'
+    $'a: &a {k: 1}\nservices:\n  app: {"<<": {j: 2}, <<: *a}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once.'
+    $'a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, ! <<: *b}|the map services.app in services.yaml has the key \'<<\' twice (the second one at line 4), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {x: 1, \'x\': 2}|the map metadata in services.yaml has the key \'x\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {1: a, "1": b}|the map metadata in services.yaml has the key \'1\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {x: 1, ! x: 2}|the map metadata in services.yaml has the key \'x\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {? [1] : a, ? [2] : b}|the map metadata in services.yaml has the key \'\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {? {a: 1, a: 2} : v}|the map metadata. in services.yaml has the key \'a\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'? {a: 1, a: 2}\n: v\nservices:\n  app: {}|the map in a key of the top-level map in services.yaml has the key \'a\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'"": {a: 1, a: 2}\nservices:\n  app: {}|the map under the empty key of the top-level map in services.yaml has the key \'a\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {"a\\0b": 1, "a\\0b": 2}\nservices:\n  app: {}|a map in services.yaml has a key twice (the second one at line 1). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once.'
+    $'metadata:\n  "a\\0b":\n    x: 1\n    x: 2\nservices:\n  app: {}|a map in services.yaml has a key twice (the second one at line 4). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {"a\\0b": 1, c: 1, c: 2}\nservices:\n  app: {}|the map metadata in services.yaml has the key \'c\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'services: {}\nservices: {}|the top-level map in services.yaml has the key \'services\' twice (the second one at line 2), so lo lint does not check services.yaml. Write each key once.'
+    $'services:\n  app:\n    patches: [{a: 1, a: 2}]|the map services.app.patches.0 in services.yaml has the key \'a\' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata:\n  a:\n    b: {q: 1, q: 2}\n    p: 1\n    p: 2|the map metadata.a in services.yaml has the key \'p\' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata:\n  m: {k: 1, k: 2}\n  n: {j: 1, j: 2}|the map metadata.m in services.yaml has the key \'k\' twice (the second one at line 2), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata:\n  m:\n    k: 1\n    j: 2\n    j: 3\n    k: 4|the map metadata.m in services.yaml has the key \'j\' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata:\n  m:\n    k: 1\n    k: 2\n    k: 3|the map metadata.m in services.yaml has the key \'k\' twice (the second one at line 4), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {n: &k 1, m: {k: 1, *k : 2}}|the map metadata.m in services.yaml has the key \'k\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
+    $'metadata: {~: 1, null: 2}|'
+    $'metadata: {&k x: 1, *k : 2}|'
+    $'services: {}\n---\nmetadata: {k: 1, k: 2}|'
+  )
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+  for row in "${rows[@]}"; do
+    file="${row%%|*}"
+    want="${row#*|}"
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/services.yaml"
+    run --separate-stderr lint::services
+    if [[ -z "${want}" ]]; then
+      [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "${file}: status ${status}, stderr: ${stderr}"; return 1; }
+      continue
+    fi
+    [ "${status}" -eq 1 ] || { echo "${want}: status ${status}"; return 1; }
+    [ "${stderr}" = "[error]   ${want}
+[error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "stderr: ${stderr}"; echo "want: ${want}"; return 1; }
+    run --separate-stderr lint::drift
+    [ "${status}" -eq 0 ] && [ -z "${output}${stderr}" ] || { echo "drift of ${want}: ${output}${stderr}"; return 1; }
+  done
+}
+
+# lint reads the first document of services.yaml, as the Go twin does: the
+# second document here holds a service whose fields Tilt refuses, a
+# registry that is a list, a key "<<" in quotes that reads itself, a merge
+# cycle and a merge value that is not a map. The first document has a
+# merge key, so the merge checks run.
+# Go twin: TestServicesReadsTheFirstDocument (internal/lint/services_test.go).
+@test "lint::services and lint::drift read the first document of services.yaml" {
+  bats_require_minimum_version 1.5.0
+  printf '%s' $'defaults: &d {build: true}\nservices:\n  app:\n    <<: *d\n    watch: [a]\n    image: a.example/x:1\n---\nservices: &s {app: {"<<": *s}, web: {watch: x, build: 5, image: ""}}\nregistry: [x]\nc: &c {<<: *c}\nv: {<<: 5}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
+  run --separate-stderr lint::services
+  [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
+  run --separate-stderr lint::drift
+  [ "${status}" -eq 0 ]
+  [[ "${stderr}" == *'services.yaml declares 1 service(s)'* ]] || { echo "drift stderr: ${stderr}"; return 1; }
+}
+
+# lint reads each field of services.yaml in the first document: the second
+# document here gives each field a value that flips its check (a boolean, a
+# text that Tilt reads as a boolean, a text in place of a list, a second
+# scalar, a second path). lint prints the same lines with and without it.
+# Go twin: TestServicesReadsTheFieldsOfTheFirstDocument
+# (internal/lint/services_test.go).
+@test "lint::services and lint::drift read the fields of the first document only" {
+  bats_require_minimum_version 1.5.0
+  local want got doc0=$'services:\n  app:\n    build: maybe\n    path: ./src\n    dockerfile: [x]\n    watch: x\n' doc2=$'---\nservices:\n  app:\n    build: true\n    path: yes\n    dockerfile: prod\n    watch: y\n'
+  mkdir -p "${BATS_TEST_TMPDIR}/src"
+  printf 'kind: App\nbuild:\n  context: .\n' > "${BATS_TEST_TMPDIR}/src/lok8s.yaml"
+  printf '# redundant\n' > "${BATS_TEST_TMPDIR}/src/Tiltfile"
+  printf '%s' "${doc0}" > "${BATS_TEST_TMPDIR}/services.yaml"
+  run --separate-stderr lint::services
+  want="${status}|${output}|${stderr}"
+  [[ "${stderr}" == *"[error]   lok8s.yaml (app): unknown key 'kind' "* ]] || { echo "stderr: ${stderr}"; return 1; }
+  [[ "${stderr}" == *"[error]   4 services.yaml/lok8s.yaml validation error(s)" ]] || { echo "stderr: ${stderr}"; return 1; }
+  run --separate-stderr lint::drift
+  want+="|${status}|${output}|${stderr}"
+  [[ "${stderr}" == *"[warn]   app: ./src/Tiltfile is redundant "* ]] || { echo "stderr: ${stderr}"; return 1; }
+  printf '%s' "${doc0}${doc2}" > "${BATS_TEST_TMPDIR}/services.yaml"
+  run --separate-stderr lint::services
+  got="${status}|${output}|${stderr}"
+  run --separate-stderr lint::drift
+  got+="|${status}|${output}|${stderr}"
+  [[ "${got}" == "${want}" ]] || { printf 'with a second document:\n%s\nwant the lines of the first document alone:\n%s\n' "${got}" "${want}"; return 1; }
 }
 
 # An anchor whose value holds an alias of itself: yaml.v2, which Tilt reads
@@ -941,7 +1051,7 @@ YAML
   run lint::_self_aliases "${BATS_TEST_TMPDIR}/two.yaml"
   [ "${status}" -eq 0 ]
   [ "${output}" = "z" ]
-  printf 'metadata: {}\n---\ns: &s {app: {<<: *s}}\n' > "${BATS_TEST_TMPDIR}/merge.yaml"
+  printf 'metadata: {z: &z [*z]}\n---\ns: &s {app: {<<: *s}}\n' > "${BATS_TEST_TMPDIR}/merge.yaml"
   run lint::_alias_walk "${BATS_TEST_TMPDIR}/merge.yaml" merge
   [ "${status}" -eq 1 ]
 }

@@ -918,7 +918,15 @@ done
 # services.yaml, and no drift warning. A merge key that reads itself is a
 # merge cycle: one in its own anchor (fms), one that merges a map with an
 # alias of the anchor around the merge key (fmb), and a key "<<" in quotes
-# (fmq). explode(.) of the yq of the bash twin recurses on each of them.
+# (fmq). explode(.) of yq recurses on each of them. A map with a key twice
+# stops lint first: a merge key that reads itself before an equal key
+# (fke), an alias of its own anchor before an equal key (fka), a service
+# twice (fkt), two merge keys (fkm, with the advice of one merge list), a
+# merge key and a key "<<" in quotes (fkq, a text key for Tilt, so no merge
+# list), a
+# map in a key of the top level (fkk), and a key with a NUL character
+# (fkz, the line only). yq reads one entry of the key, so the checks after
+# it would not see the others.
 fmg_case() {  # <name> <services.yaml> <the problem line>
   local dir="${WORK}/fmg-${1}" side
   parity::new_project "${dir}"
@@ -929,7 +937,7 @@ fmg_case() {  # <name> <services.yaml> <the problem line>
   printf "docker_build('x', '.')\n" > "${dir}/Tiltfile"
   PARITY_DIR_GO="${dir}" PARITY_DIR_BASH="${dir}" check - lint --domain "${1}.dev"
   for side in bash go; do
-    kver_pin "${side}: ${1} refuses the merge keys" "${WORK}/${side}.err" "[error]   ${3}"
+    kver_pin "${side}: ${1} stops on the file" "${WORK}/${side}.err" "[error]   ${3}"
     kver_pin "${side}: ${1} counts one error" "${WORK}/${side}.err" "[error]   1 services.yaml/lok8s.yaml validation error(s)"
     kver_pin "${side}: ${1} gives no drift warning" "${WORK}/${side}.err" "Tiltfile: contains" absent
   done
@@ -945,6 +953,13 @@ fmg_case fma $'services:\n  web: {<<: [&a {image: a.example/x:1}, {<<: *a, build
 fmg_case fms $'services: &s\n  app: {<<: *s}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
 fmg_case fmb $'services: &s\n  app: &a {x: *s}\n  web: {<<: *a}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
 fmg_case fmq $'services: &s\n  app: {"<<": *s}' "the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
+fmg_case fke $'services: &s {app: {<<: *s}, app: {}}' "the map services in services.yaml has the key 'app' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."
+fmg_case fka $'metadata: &a {x: *a, x: 1}\nservices:\n  app: {}' "the map metadata in services.yaml has the key 'x' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."
+fmg_case fkt $'services:\n  app:\n    build: true\n  web: {}\n  app:\n    build: 5' "the map services in services.yaml has the key 'app' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once."
+fmg_case fkm $'a: &a {k: 1}\nb: &b {j: 2}\nservices:\n  app: {<<: *a, <<: *b}' "the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
+fmg_case fkq $'a: &a {k: 1}\nservices:\n  app: {<<: *a, "<<": {j: 2}}' "the map services.app in services.yaml has the key '<<' twice (the second one at line 3), so lo lint does not check services.yaml. Write each key once."
+fmg_case fkk $'? {a: 1, a: 2}\n: v\nservices:\n  app: {}' "the map in a key of the top-level map in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."
+fmg_case fkz $'metadata: {"a\\0b": 1, "a\\0b": 2}\nservices:\n  app: {}' "a map in services.yaml has a key twice (the second one at line 1). The key or the path of the map holds a NUL character, so lo lint does not check services.yaml. Write each key once."
 # An anchor whose value holds an alias of itself, which Tilt refuses: one
 # error for each such anchor, in the order of the document, and lint goes
 # on with the other checks of services.yaml.

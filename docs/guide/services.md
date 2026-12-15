@@ -994,8 +994,36 @@ A merge key that reads itself through such an alias is a merge cycle for
 `lo lint`, also a key `"<<"` in quotes. In `services: &s {app: {<<: *s}}`
 the merge key merges the map that holds it. In
 `services: &s {app: &a {x: *s}, web: {<<: *a}}` it merges a map whose
-alias brings it back. `lo lint` then prints the merge cycle error above
-and checks nothing else in `services.yaml`.
+alias brings it back. `lo lint` then prints the error of a merge cycle
+(`the merge keys (<<) in services.yaml form a cycle, ...`) and checks
+nothing else in `services.yaml`.
+
+`lo lint` also stops on a map that has a key twice, before all other
+checks of `services.yaml`. `lo lint` compares the text of the keys: two
+keys are the same key when their text is the same. That is `app` and
+`app`, and also `x` and `'x'`, `1` and `"1"`, or two merge keys `<<`,
+although YAML reads `1` and `"1"` as two keys. yq reads only the last
+entry of such a key, so `lo lint` cannot check the entries before it.
+Tilt keeps the last entry too, but it also reads the entries before it,
+and it stops when one of them holds an alias of itself. Write each key
+once. `lo lint` counts one error for the first such map in the file:
+
+```
+the map services in services.yaml has the key 'app' twice (the second one at line 5), so lo lint does not check services.yaml. Write each key once.
+```
+
+For two merge keys, write one merge key with a list, and put the later
+map first: `<<: *a` and `<<: *b` become `<<: [*b, *a]`. In Tilt, of two
+merge keys the later one wins, but in a list the first map wins. The
+error gives the same advice:
+
+```
+the map services.app in services.yaml has the key '<<' twice (the second one at line 4), so lo lint does not check services.yaml. Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'.
+```
+
+A key `"<<"` in quotes, or a key `<<` with a tag, is a text key for Tilt,
+not a merge key. A map with such a key and a merge key gets the error
+with "Write each key once."
 
 ## Unlabeled resources
 

@@ -31,6 +31,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -96,10 +97,10 @@ func (l *Linter) services() bool {
 	errs := 0
 	root := servicesDoc(svcFile)
 
-	// -- merge keys -- before any read through them: a file that yaml.v2
-	// refuses, whose merge keys cost the bash twin too many map reads, or
-	// in which a merge list defines an anchor, is one error, and lint
-	// checks nothing else in services.yaml.
+	// -- keys twice, merge keys -- before any read through them: a map
+	// with a key twice, a file that yaml.v2 refuses, whose merge keys cost
+	// the bash twin too many map reads, or in which a merge list defines an
+	// anchor, is one error, and lint checks nothing else in services.yaml.
 	if problem := servicesMergeProblem(root); problem != "" {
 		ui.ErrorTo(l.ErrOut, "  %s", problem)
 		ui.ErrorTo(l.ErrOut, "  1 services.yaml/lok8s.yaml validation error(s)")
@@ -109,8 +110,7 @@ func (l *Linter) services() bool {
 	// -- anchors -- an anchor whose value holds an alias of itself: Tilt
 	// stops on the file. Each such anchor is one error, and lint goes on:
 	// yaml.v3 reads the file without a loop, and servicesMergeProblem
-	// stopped lint on a merge key that reads itself, on which explode(.) of
-	// the yq of the bash twin recurses.
+	// stopped lint on a merge key that reads itself.
 	for _, a := range selfContainingAnchors(root) {
 		ui.ErrorTo(l.ErrOut, "  services.yaml: "+selfAliasText, a)
 		errs++
@@ -250,21 +250,127 @@ const mergeValueText = "a merge key (<<) in %s has a value that is not a map, an
 // defines (servicesMergeProblem): the file, the anchor, the file.
 const mergeAnchorText = "a merge list (<<: [...]) in %s defines the anchor &%s, so lo lint does not check %s. Define the anchor outside the merge list."
 
+// equalKeyText is the problem line of a map with a key twice
+// (equalKeyProblem): the map, the file, the key, the line of its second
+// entry, the file, and the fix (equalKeyFix or equalMergeKeyFix).
+const equalKeyText = "%s in %s has the key '%s' twice (the second one at line %d), so lo lint does not check %s. %s"
+
+// equalKeyFix is the fix of equalKeyText for each key but the merge key.
+const equalKeyFix = "Write each key once."
+
+// equalMergeKeyFix is the fix of equalKeyText for two plain merge keys
+// (<<, the tag !!merge): one merge list with the later map first. In Tilt
+// (yaml.v2), of two merge keys the later one wins, but in a merge list the
+// first map wins.
+const equalMergeKeyFix = "Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."
+
+// equalKeyNULText is the problem line of a map with a key twice when the
+// key or the path of the map holds a NUL character (equalKeyProblem): the
+// file, the line of the second entry, the file. yq -0 cannot give such a
+// value, so the bash twin names the line only.
+const equalKeyNULText = "a map in %s has a key twice (the second one at line %d). The key or the path of the map holds a NUL character, so lo lint does not check %s. Write each key once."
+
+// equalKeyProblem checks the keys of the maps of services.yaml, and returns
+// the problem line of the first map, in the order of the file, that has
+// two keys with the same text, or "". The text of a key is its Value: the
+// text of a scalar (`x` and 'x' are the same key, and so are `1` and "1",
+// and two merge keys <<), the name of an alias, and no text for a map or a
+// list. That is how yq holds a key: it keeps one entry of the text, and
+// `...` and a path read do not see the entries before the last one. lo
+// lint compares the text only, so `1` and "1" are one key here, although
+// YAML reads two keys. The walk visits a
+// map before the maps in it, and each key before its value, as `...` of yq
+// does. It does not follow an alias. The path of the map joins the keys
+// and the list indexes on the way to it with ".", as `path` of yq gives
+// them: a key that is a map or a list adds "". The top level has no path
+// and is "the top-level map". A map with the path "" is a key of the
+// top-level map, "the map in a key of the top-level map", or the value of
+// the empty key "" of the top-level map, "the map under the empty key of
+// the top-level map" (yq: is_key). Two plain merge keys (the tag !!merge)
+// get equalMergeKeyFix. A key "<<" in quotes or with a tag is a text key
+// for Tilt, so a pair with such a key gets equalKeyFix. A NUL character in
+// the key or the path gives
+// equalKeyNULText, as the bash twin cannot read such a value from yq.
+// Bash twin: lint::_equal_keys.
+func equalKeyProblem(root *yaml.Node) string {
+	const file = "services.yaml"
+	var problem string
+	var walk func(n *yaml.Node, path []string, isKey bool) bool
+	walk = func(n *yaml.Node, path []string, isKey bool) bool {
+		if n == nil {
+			return false
+		}
+		next := func(step string) []string { return append(slices.Clip(path), step) }
+		switch n.Kind {
+		case yaml.MappingNode:
+			seen := map[string]*yaml.Node{}
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				k := n.Content[i]
+				first, twice := seen[k.Value]
+				if !twice {
+					seen[k.Value] = k
+					continue
+				}
+				pathText := strings.Join(path, ".")
+				if strings.ContainsRune(pathText, 0) || strings.ContainsRune(k.Value, 0) {
+					problem = fmt.Sprintf(equalKeyNULText, file, k.Line, file)
+					return true
+				}
+				where := "the map " + pathText
+				switch {
+				case len(path) == 0:
+					where = "the top-level map"
+				case pathText == "" && isKey:
+					where = "the map in a key of the top-level map"
+				case pathText == "":
+					where = "the map under the empty key of the top-level map"
+				}
+				fix := equalKeyFix
+				if first.ShortTag() == "!!merge" && k.ShortTag() == "!!merge" {
+					fix = equalMergeKeyFix
+				}
+				problem = fmt.Sprintf(equalKeyText, where, file, k.Value, k.Line, file, fix)
+				return true
+			}
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				p := next(n.Content[i].Value)
+				if walk(n.Content[i], p, true) || walk(n.Content[i+1], p, false) {
+					return true
+				}
+			}
+		case yaml.SequenceNode:
+			for i, c := range n.Content {
+				if walk(c, next(strconv.Itoa(i)), false) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	walk(root, nil, false)
+	return problem
+}
+
 // servicesMergeProblem checks the merge keys (<<) of services.yaml before
-// the reads of services and drift go through them
-// (yqsem.CheckYAML11Merges), and returns the problem line, or "" when the
-// reads can go on: a merge value that yaml.v2 refuses and a merge cycle,
-// which Tilt stops on, and a map whose merge keys cost more than
-// lodriver.MaxMergeReads map reads. On a cycle, yq recurses until the
-// memory runs out, and a doubling chain costs it minutes. Then an anchor
-// that a merge list defines: the bash twin reverses each merge list in its
-// copy of the file (lint::_merge_copy), and the reverse would move the
-// anchor. Last, a merge key that reads itself (mergeReadsItself): Tilt
-// stops on the alias that closes the loop, and explode(.) of the yq of the
-// bash twin recurses on it until the memory runs out. This is a merge
-// cycle too. Bash twin: lint::_services_merges.
+// the reads of services and drift go through them, and returns the
+// problem line, or "" when the reads can go on. First a map with a key
+// twice (equalKeyProblem): the bash twin reads one entry of the key with
+// yq, so its checks after this one would not see the others. Then the
+// merge keys (yqsem.CheckYAML11Merges): a merge value that yaml.v2
+// refuses and a merge cycle, which Tilt stops on, and a map whose merge
+// keys cost more than lodriver.MaxMergeReads map reads. On a cycle, yq
+// recurses until the memory runs out, and a doubling chain costs it
+// minutes. Then an anchor that a merge list defines: the bash twin
+// reverses each merge list in its copy of the file (lint::_merge_copy),
+// and the reverse would move the anchor. Last, a merge key that reads
+// itself (mergeReadsItself): Tilt stops on the alias that closes the loop,
+// and explode(.) of yq recurses on it until the memory runs out. This is a
+// merge cycle too. Bash twin: lint::_services_merges.
 func servicesMergeProblem(root *yaml.Node) string {
 	const file = "services.yaml"
+	if problem := equalKeyProblem(root); problem != "" {
+		return problem
+	}
 	err := yqsem.CheckYAML11Merges(root, lodriver.MaxMergeReads)
 	if anchor, ok := errors.AsType[*yqsem.MergeAnchorError](err); ok {
 		return fmt.Sprintf(mergeAnchorText, file, anchor.Anchor, file)
@@ -344,8 +450,7 @@ func selfContainingAnchors(root *yaml.Node) []string {
 // mergeReadsItself reports whether a merge key of services.yaml reads
 // itself. Here a merge key is a key << with an alias or a list of aliases
 // as its value, also a key "<<" in quotes: Tilt reads that key as text,
-// but explode(.) of yq, which the bash twin reads the fields with
-// (lint::_kind_field), merges it. A merge key reads itself when the node
+// but explode(.) of yq merges it. A merge key reads itself when the node
 // that its alias names holds the merge key, or holds an alias whose node
 // holds it, through any number of aliases (readsFrom). explode(.) of yq
 // then recurses until the memory runs out. Only an alias in its own
@@ -562,9 +667,9 @@ func shownValue(v *yaml.Node) string {
 }
 
 // servicePath resolves a service's path: (bash: lint::_service_path, yq -r
-// '(.services."<n>".path | explode(.)) // "./<n>"' on the file of
-// lint::_merge_copy, with the extra empty/"null" belt-and-braces
-// re-default). The read goes through the merge keys (<<) in the order of
+// '(.services."<n>".path | <the node that an alias names>) // "./<n>"' on
+// the first document of the file of lint::_merge_copy, with the extra
+// empty/"null" belt-and-braces re-default). The read goes through the merge keys (<<) in the order of
 // yaml.v2 (yqsem.LookupYAML11), and an alias path reads as the value that it
 // names, as Tilt reads it.
 func servicePath(root *yaml.Node, name string) string {
