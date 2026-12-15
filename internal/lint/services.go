@@ -104,14 +104,7 @@ func (l *Linter) services() bool {
 	// list, a file that yaml.v2 refuses, whose merge keys cost the bash twin
 	// too many map reads, or in which a merge list defines an anchor, is one
 	// error, and lint checks nothing else in services.yaml.
-	problem := equalKeyProblem(root, "services.yaml")
-	if problem == "" {
-		problem = complexKeyProblem(root, "services.yaml")
-	}
-	if problem == "" {
-		problem = mergeKeyProblem(root, "services.yaml")
-	}
-	if problem != "" {
+	if problem := keyProblem(root, "services.yaml"); problem != "" {
 		ui.ErrorTo(l.ErrOut, "  %s", problem)
 		ui.ErrorTo(l.ErrOut, "  1 services.yaml/lok8s.yaml validation error(s)")
 		return false
@@ -279,6 +272,20 @@ const equalMergeKeyFix = "Write one merge key with a list that puts the later ma
 // file, the line of the second entry, the file. yq -0 cannot give such a
 // value, so the bash twin names the line only.
 const equalKeyNULText = "a map in %s has a key twice (the second one at line %d). The key or the path of the map holds a NUL character, so lo lint does not check %s. Write each key once."
+
+// keyProblem is the first problem of the keys of a services.yaml, in the
+// order that services and drift check them: a key twice (equalKeyProblem),
+// a key that is a map or a list (complexKeyProblem), then the merge keys
+// (mergeKeyProblem). It is "" when the keys read as Tilt reads them.
+func keyProblem(root *yaml.Node, file string) string {
+	if problem := equalKeyProblem(root, file); problem != "" {
+		return problem
+	}
+	if problem := complexKeyProblem(root, file); problem != "" {
+		return problem
+	}
+	return mergeKeyProblem(root, file)
+}
 
 // equalKeyProblem checks the keys of the maps of services.yaml, or of a
 // per-service lok8s.yaml (lok8sRead), and returns the problem line of the
@@ -1094,8 +1101,7 @@ func (l *Linter) drift() {
 	// The reads below go through the merge keys (<<) as Tilt reads them.
 	// A file whose keys or merge keys services refuses gets no drift
 	// warning: services printed the problem.
-	if equalKeyProblem(root, "services.yaml") != "" || complexKeyProblem(root, "services.yaml") != "" ||
-		mergeKeyProblem(root, "services.yaml") != "" {
+	if keyProblem(root, "services.yaml") != "" {
 		return
 	}
 
