@@ -837,6 +837,8 @@ YAML
     $'metadata: {~: 1, null: 2}|'
     $'metadata: {&k x: 1, *k : 2}|'
     $'services: {}\n---\nmetadata: {k: 1, k: 2}|'
+    $'metadata: {x: !!null {a: 1, a: 2}, y: !!null [{b: 1, b: 2}]}\nservices:\n  app: {}|'
+    $'metadata: !!str {a: 1, a: 2}|the map metadata in services.yaml has the key \'a\' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once.'
   )
   printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
   for row in "${rows[@]}"; do
@@ -1022,8 +1024,9 @@ YAML
 # the file: before an alias of an anchor in another document and before the
 # count of the documents. Then each alias name of an anchor in another
 # document is one error, before the count of the documents. An alias of an
-# anchor in its own document after a null document is no problem. A
-# component without a name is named by its index.
+# anchor in its own document after a null document is no problem. A map
+# with the tag !!null is a null document, also for the check of the keys
+# (yq reads it as null). A component without a name is named by its index.
 # The last row: Tilt stops on a document that does not parse, but lint has
 # no check of the YAML syntax, and both twins read the documents before
 # it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
@@ -1075,6 +1078,7 @@ YAML
     $'---\n---\nbuild: &b {context: ., watch: [*b]}@@lok8s.yaml (app): the value of the anchor &b holds the alias *b, and Tilt stops on such a file (anchor \'b\' value contains itself). Remove the alias.'
     $'~\n---\nbuild: &b {watch: [*b]}\nports: [1]\nports: [2]@@the top-level map in lok8s.yaml (app) has the key \'ports\' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once.'
     $'~\n---\n<<: 1\nbuild: {context: .}@@a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key.'
+    $'!!null {links: 1, links: 2}\n---\nbuild: {context: .}'
     $'build: {context: .}\n---\n{bad: ['
   )
   mkdir -p "${BATS_TEST_TMPDIR}/app"

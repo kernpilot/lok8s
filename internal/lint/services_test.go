@@ -529,8 +529,9 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 // an alias of an anchor in another document and before the count of the
 // documents. Then each alias name of an anchor in another document is one
 // error, before the count of the documents. An alias of an anchor in its
-// own document after a null document is no problem. A component without a
-// name is named by its index. The last row:
+// own document after a null document is no problem. A map with the tag
+// !!null is a null document, also for the check of the keys (yq reads it
+// as null). A component without a name is named by its index. The last row:
 // Tilt stops on a document that does not parse, but lint has no check of
 // the YAML syntax, and both twins read the documents before it. Bats twin:
 // "lint::lok8s_yaml reads the file as Tilt reads it"
@@ -597,6 +598,7 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 			[]string{"the top-level map in lok8s.yaml (app) has the key 'ports' twice (the second one at line 5), so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"a merge value that is not a map after a null document", "~\n---\n<<: 1\nbuild: {context: .}\n",
 			[]string{"a merge key (<<) in lok8s.yaml (app) has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check lok8s.yaml (app). Correct the merge key."}},
+		{"a key twice in a document that is a map with the tag !!null", "!!null {links: 1, links: 2}\n---\nbuild: {context: .}\n", nil},
 		{"the documents before one that does not parse", "build: {context: .}\n---\n{bad: [\n", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -728,6 +730,8 @@ func TestServicesRefusesAMapWithAKeyTwice(t *testing.T) {
 		{"a null and a null", "metadata: {~: 1, null: 2}\n", ""},
 		{"an alias key", "metadata: {&k x: 1, *k : 2}\n", ""},
 		{"the second document", "services: {}\n---\nmetadata: {k: 1, k: 2}\n", ""},
+		{"a map and a list with the tag !!null", "metadata: {x: !!null {a: 1, a: 2}, y: !!null [{b: 1, b: 2}]}\nservices:\n  app: {}\n", ""},
+		{"a map with the tag !!str", "metadata: !!str {a: 1, a: 2}\n", "the map metadata in services.yaml has the key 'a' twice (the second one at line 1), so lo lint does not check services.yaml. Write each key once."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

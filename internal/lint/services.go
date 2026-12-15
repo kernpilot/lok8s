@@ -291,14 +291,17 @@ const equalKeyNULText = "a map in %s has a key twice (the second one at line %d)
 // get equalMergeKeyFix. A key "<<" in quotes or with a tag is a text key
 // for Tilt, so a pair with such a key gets equalKeyFix. A NUL character in
 // the key or the path gives
-// equalKeyNULText, as the bash twin cannot read such a value from yq.
+// equalKeyNULText, as the bash twin cannot read such a value from yq. A map
+// or a list with the tag !!null is a leaf: yq reads such a node as a null
+// scalar, and `...` does not walk into it, so the bash twin does not check
+// the keys in it.
 // file names the file in the line: "services.yaml", or "lok8s.yaml
 // (<service>)". Bash twin: lint::_equal_keys.
 func equalKeyProblem(root *yaml.Node, file string) string {
 	var problem string
 	var walk func(n *yaml.Node, path []string, isKey bool) bool
 	walk = func(n *yaml.Node, path []string, isKey bool) bool {
-		if n == nil {
+		if n == nil || n.ShortTag() == "!!null" {
 			return false
 		}
 		next := func(step string) []string { return append(slices.Clip(path), step) }
