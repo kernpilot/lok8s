@@ -373,3 +373,51 @@ q: &q {r: *q}
 services: {app: {host: "*.example.com"}}
 %%
 a: &a {url: "x?y=1&z=2"}
+%%
+&a ~
+---
+build: *a
+%%
+&n ~
+---
+build: {context: .}
+---
+*n
+%%
+&a ~
+---
+&b ~
+---
+build: *a
+links: *b
+ports: *a
+%%
+build: &a {context: .}
+---
+*a
+%%
+~
+---
+build: &a {context: .}
+workloads: [*a]
+%%
+build: &a {context: .}
+build: {context: x}
+workloads: [*a]
+%%
+components:
+  - build: &a {context: .}
+    build: {context: x}
+    name: x
+workloads: [*a]
+%%
+~
+---
+build: &a {context: .}
+build: {context: x}
+workloads: [*a]
+%%
+&a ~
+---
+build: *a
+build: {context: .}
