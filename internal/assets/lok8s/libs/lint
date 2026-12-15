@@ -287,16 +287,15 @@ lint::_merges() {
 # So the walk first asks lint::_alias_loop whether the document can hold
 # such an alias, and skips the pass when it cannot: self then prints
 # nothing, and merge returns 1.
-# With one, merge reads the range of each merged node, and the ranges of
-# the nodes that its aliases name, once for each merged node. yq gives a
-# map with equal keys as one key with the last value, so the walk does not
-# see the keys before it: lint::_equal_keys stops lint on such a map
-# before the walk. The prefix _ keeps a name @ or * a plain key of
-# the arrays. Go twins: selfContainingAnchors and mergeReadsItself
+# With one, merge finds the merge keys that read themselves in one search
+# (lint::_merge_cycle). yq gives a map with equal keys as one key with the
+# last value, so the walk does not see the keys before it:
+# lint::_equal_keys stops lint on such a map before the walk. The prefix _
+# keeps a name @ or * a plain key of the arrays. Go twins: selfContainingAnchors and mergeReadsItself
 # (internal/lint/services.go).
 lint::_alias_walk() {
-  local file="${1}" what="${2}" doc="${3:-0}" depth merge anchor alias n=0 i t m sp=0 tp
-  local -a deps=() ends=() names=() targets=() merges=() open=() loops=() todo=() seen=() items=()
+  local file="${1}" what="${2}" doc="${3:-0}" depth merge anchor alias n=0 i t sp=0
+  local -a deps=() ends=() names=() targets=() merges=() open=() loops=()
   local -A last=() said=()
   if ! lint::_alias_loop "${file}" "${doc}"; then
     [[ "${what}" == self ]] || return 1
@@ -350,24 +349,102 @@ lint::_alias_walk() {
     return 0
   fi
   (( ${#loops[@]} > 0 )) || return 1
-  # For each merged node: the nodes that a read of it reads, then its
-  # merge keys.
+  lint::_merge_cycle
+}
+
+# lint::_merge_cycle: the last step of lint::_alias_walk merge. It reads
+# the arrays of the walk (ends, targets and merges; bash gives a function
+# the locals of its caller), and returns 0 when a merge key reads itself,
+# else 1. A read of a node reads the nodes in its range, and through each
+# alias the node that the alias names, and so on. A merge alias of the
+# node t reads itself when a read of t reaches the alias.
+# Only the aliases that name a node and the nodes that they name change
+# what a read reaches. So the search uses a graph of these nodes only: an
+# edge from each one to each one that it holds with no other one between
+# them, and an edge from each alias to the node that it names. A read of t
+# reaches the alias when a path in the graph goes from t to the alias.
+# The alias has an edge to t, so that is true when the alias and t are in
+# one strongly connected component. One depth-first search (Tarjan) from
+# the merged nodes finds the components, and visits each node and each
+# edge of the graph once. Before, the walk read all the nodes that each
+# merged node reaches, once for each merged node: about 10 s for 200
+# merged nodes that each reach 10000 nodes. The stacks are arrays with a
+# size: no recursion in bash.
+lint::_merge_cycle() {
+  local c=0 csp=0 ssp=0 usp=0 t v w u x m p
+  local -a nodes=() first=() sib=() prev=() up=() num=() low=() next=() took=() on=() comp=() calls=() stack=() items=()
+  for x in "${!targets[@]}"; do
+    nodes[x]=1
+    nodes[targets[x]]=1
+  done
+  # The edges in the nodes. The nodes come in the order of the document,
+  # so the nodes of the graph that hold x are on the stack up, the
+  # closest one last. x is the next node in it: first, then sib, holds
+  # the nodes in a node in their order, and prev the last one so far.
+  for x in "${!nodes[@]}"; do
+    while (( usp > 0 && ends[up[usp - 1]] < x )); do
+      usp=$(( usp - 1 ))
+    done
+    if (( usp > 0 )); then
+      p=${up[usp - 1]}
+      if [[ -n "${prev[p]+set}" ]]; then
+        sib[prev[p]]=${x}
+      else
+        first[p]=${x}
+      fi
+      prev[p]=${x}
+    fi
+    up[usp]=${x}
+    usp=$(( usp + 1 ))
+  done
   for t in "${!merges[@]}"; do
-    seen=() todo=("${t}") tp=1
-    while (( tp > 0 )); do
-      tp=$(( tp - 1 ))
-      i=${todo[tp]}
-      unset "todo[tp]"
-      [[ -z "${seen[i]+set}" ]] || continue
-      for (( m = i; m <= ends[i]; m++ )); do
-        [[ -z "${seen[m]+set}" ]] || continue
-        seen[m]=1
-        [[ -z "${targets[m]+set}" ]] || { todo[tp]=${targets[m]}; tp=$(( tp + 1 )); }
+    [[ -z "${num[t]+set}" ]] || continue
+    num[t]=${c} low[t]=${c} next[t]=${first[t]:--1} on[t]=1
+    stack[ssp]=${t} calls[csp]=${t}
+    c=$(( c + 1 )) ssp=$(( ssp + 1 )) csp=$(( csp + 1 ))
+    while (( csp > 0 )); do
+      v=${calls[csp - 1]}
+      w=-1
+      # The next edge of v: an alias has the edge to the node that it
+      # names, and holds no node.
+      if [[ -n "${targets[v]+set}" && -z "${took[v]+set}" ]]; then
+        w=${targets[v]}
+        took[v]=1
+      elif (( next[v] >= 0 )); then
+        w=${next[v]}
+        next[v]=${sib[w]:--1}
+      fi
+      if (( w >= 0 )); then
+        if [[ -z "${num[w]+set}" ]]; then
+          num[w]=${c} low[w]=${c} next[w]=${first[w]:--1} on[w]=1
+          stack[ssp]=${w} calls[csp]=${w}
+          c=$(( c + 1 )) ssp=$(( ssp + 1 )) csp=$(( csp + 1 ))
+        elif [[ -n "${on[w]+set}" ]] && (( num[w] < low[v] )); then
+          low[v]=${num[w]}
+        fi
+        continue
+      fi
+      # v has no edge left.
+      csp=$(( csp - 1 ))
+      if (( csp > 0 )); then
+        u=${calls[csp - 1]}
+        (( low[v] >= low[u] )) || low[u]=${low[v]}
+      fi
+      (( low[v] == num[v] )) || continue
+      # v is the root of a component: the nodes on the stack down to v.
+      while (( ssp > 0 )); do
+        ssp=$(( ssp - 1 ))
+        x=${stack[ssp]}
+        unset "on[x]"
+        comp[x]=${v}
+        (( x != v )) || break
       done
     done
+  done
+  for t in "${!merges[@]}"; do
     read -ra items <<< "${merges[t]}"
     for m in "${items[@]}"; do
-      [[ -z "${seen[m]+set}" ]] || return 0
+      [[ "${comp[m]-}" != "${comp[t]}" ]] || return 0
     done
   done
   return 1
