@@ -1109,6 +1109,27 @@ YAML
   done
 }
 
+# A document end marker (`...`) before more text: yq starts a new document
+# there, and yaml.v3 stops with a parse error and keeps the documents before
+# it, so the twins read other documents (a row of the deviations catalogue
+# in docs/reference/go-migration.md). Each twin holds its own reads: here
+# each document of yq. Go twin: TestLok8sYAMLDocumentEndMarker
+# (internal/lint/services_test.go).
+@test "lint::lok8s_yaml and a document end marker" {
+  bats_require_minimum_version 1.5.0
+  local file docs="[error]   lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+  mkdir -p "${BATS_TEST_TMPDIR}/app"
+  printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'build: {context: .}\n...\nkind: App\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+  run --separate-stderr lint::services
+  [ "${status}" -eq 1 ] && [ "${stderr}" = "${docs}"$'\n''[error]   1 services.yaml/lok8s.yaml validation error(s)' ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
+  for file in $'~\n...\nbuild: {context: .}' $'build: {context: .}\n...'; do
+    printf '%s\n' "${file}" > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+    run --separate-stderr lint::services
+    [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "${file}: status ${status}, stderr: ${stderr}"; return 1; }
+  done
+}
+
 # lint::drift reads the components of a per-service lok8s.yaml as
 # lint::lok8s_yaml does (lint::_lok8s_read): a name from a merge key, a
 # name from the first map of a merge list (yq reads the last one),

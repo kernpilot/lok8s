@@ -911,7 +911,11 @@ lint::_lok8s_read() {
   # document but found a yaml stream"). Such a file is one error, and lint
   # checks nothing else in it. Else lint reads the document that is not
   # null, or the first one. yq gives the documents before a document that
-  # it cannot parse. Go twin: lok8sDoc.
+  # it cannot parse. yq starts a new document after a document end marker
+  # (`...`), also without `---`. Tilt splits at the lines `---` only, and
+  # yaml.v3 stops there with a parse error, so the twins read other
+  # documents from such a file (a row of the deviations catalogue in
+  # docs/reference/go-migration.md). Go twin: lok8sDoc.
   local -a docs=()
   mapfile -t docs < <(yq -r 'select(tag != "!!null") | document_index' "${file}" 2>/dev/null)
   if (( ${#docs[@]} > 1 )); then

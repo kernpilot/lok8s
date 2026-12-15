@@ -630,6 +630,36 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 	}
 }
 
+// A document end marker (`...`) before more text: yq starts a new
+// document there, and yaml.v3 stops with a parse error and keeps the
+// documents before it, so the twins read other documents (a row of the
+// deviations catalogue in docs/reference/go-migration.md). Each twin holds
+// its own reads: here the document before the marker. Bats twin:
+// "lint::lok8s_yaml and a document end marker"
+// (tests/unit/lint_services_test.bats).
+func TestLok8sYAMLDocumentEndMarker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"a document after the marker", "build: {context: .}\n...\nkind: App\n", ""},
+		{"a null document before the marker", "~\n...\nbuild: {context: .}\n",
+			"[error]   lok8s.yaml (app): 'build' is required (or use 'components')\n[error]   1 services.yaml/lok8s.yaml validation error(s)\n"},
+		{"the marker at the end", "build: {context: .}\n...\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app: {}\n")
+			testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), tc.yaml)
+			if ok := l.services(); ok != (tc.want == "") {
+				t.Errorf("services() = %v, want %v", ok, tc.want == "")
+			}
+			if got := errOut.String(); got != tc.want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", got, tc.want)
+			}
+		})
+	}
+}
+
 // drift reads the components of a per-service lok8s.yaml as lint does
 // (lok8sRead): a name from a merge key, a name from the first map of a
 // merge list (yq reads the last one), components from a merge key and

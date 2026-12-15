@@ -944,9 +944,14 @@ func foreignAliases(docs []*yaml.Node) []string {
 // many is true when more than one document is left: Tilt stops on such a
 // file. The read stops at the first document that does not parse and
 // keeps the documents before it, as yq gives them. yaml.v3 and yq split
-// some files in other documents (`---` twice before the first document is
-// an empty document for yaml.v3 only), but they give the same documents
-// that are not null. Bash twin: the first step of lint::_lok8s_read.
+// some files in other documents: `---` twice before the first document is
+// an empty document for yaml.v3 only, and both give the same documents
+// that are not null. But text after a document end marker (`...`) without
+// `---` is a new document for yq and a parse error for yaml.v3, and Tilt
+// splits at the lines `---` only. So the twins read other documents from
+// such a file (a row of the deviations catalogue in
+// docs/reference/go-migration.md). Bash twin: the documents step of
+// lint::_lok8s_read.
 func lok8sDoc(file string) (root *yaml.Node, many bool) {
 	src, err := os.ReadFile(file)
 	if err != nil {
