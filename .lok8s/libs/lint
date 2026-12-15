@@ -284,6 +284,9 @@ lint::_merges() {
 #          of yq then recurses until the memory runs out.
 # Only an alias in its own anchor closes such a loop. Without one, the
 # walk ends after the pass, so the time grows with the size of the file.
+# So the walk first asks lint::_alias_loop whether the document can hold
+# such an alias, and skips the pass when it cannot: self then prints
+# nothing, and merge returns 1.
 # With one, merge reads the range of each merged node, and the ranges of
 # the nodes that its aliases name, once for each merged node. yq gives a
 # map with equal keys as one key with the last value, so the walk does not
@@ -295,6 +298,10 @@ lint::_alias_walk() {
   local file="${1}" what="${2}" doc="${3:-0}" depth merge anchor alias n=0 i t m sp=0 tp
   local -a deps=() ends=() names=() targets=() merges=() open=() loops=() todo=() seen=() items=()
   local -A last=() said=()
+  if ! lint::_alias_loop "${file}" "${doc}"; then
+    [[ "${what}" == self ]] || return 1
+    return 0
+  fi
   # One line for each node: its depth, true for the alias of a merge key,
   # &anchor and *alias, each with no name when the node has none. Each
   # other document gives an empty line (yq collects [...] also for an empty
@@ -364,6 +371,28 @@ lint::_alias_walk() {
     done
   done
   return 1
+}
+
+# lint::_alias_loop <file> [<doc>]: returns 0 when the document <doc> of
+# the file (0, the first, when not given) can hold an alias in the node
+# that it names, the only thing that lint::_alias_walk finds, else 1. Such
+# an alias needs an anchor of its name on a node that holds the alias. A
+# file without a * or without a & has no alias or no anchor, and an escape
+# cannot make either: 1, with no call of yq. Else one count of yq: the
+# anchored nodes that hold an alias of their own name, keys included
+# (...). An inner anchor of the same name can make the count too high, and
+# the walk then decides. Only a count of 0 returns 1: a file that yq
+# cannot read gives no count, and gets the walk as before. On a
+# services.yaml of 2000 services, the count costs about 0.05 s and the
+# walk about 0.8 s.
+lint::_alias_loop() {
+  local file="${1}" doc="${2:-0}" text="" count
+  { text=$(<"${file}"); } 2>/dev/null || return 1
+  [[ "${text}" == *'*'* && "${text}" == *'&'* ]] || return 1
+  # shellcheck disable=SC2016 # yq program text: $a is a yq variable
+  count=$(yq ea -r "[select(document_index == ${doc})"' | ... | select(anchor != "") | anchor as $a
+    | select(([... | select(kind == "alias" and alias == $a)] | length) > 0)] | length' "${file}" 2>/dev/null) || count=""
+  [[ "${count}" != 0 ]]
 }
 
 # lint::_self_aliases <file> [<doc>]: the anchor of each node of the
