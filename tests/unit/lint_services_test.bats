@@ -1018,11 +1018,12 @@ YAML
 # that defines an anchor, a map with a key twice, more than one document
 # that is not null, and a merge chain that doubles 13 times (more map reads
 # than the bound, as in services.yaml) are each one error, and lint checks
-# nothing else in that file. So is each alias name of an anchor in another
-# document, before the count of the documents; an alias of an anchor in its
-# own document after a null document is no problem. A key twice in the
-# first document of two gives the error of the documents. A component
-# without a name is named by its index.
+# nothing else in that file. A key twice comes first, in each document of
+# the file: before an alias of an anchor in another document and before the
+# count of the documents. Then each alias name of an anchor in another
+# document is one error, before the count of the documents. An alias of an
+# anchor in its own document after a null document is no problem. A
+# component without a name is named by its index.
 # The last row: Tilt stops on a document that does not parse, but lint has
 # no check of the YAML syntax, and both twins read the documents before
 # it. Go twin: TestLok8sYAMLReadsTheFileAsTilt
@@ -1056,7 +1057,12 @@ YAML
     $'build: {context: .}\nbuild: {context: x}@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
     $'build: {context: .}\n---\nkind: App@@'"${docs}"
     $'build: &b {watch: [*b]}\n---\nkind: App@@'"${docs}"
-    $'build: {context: .}\nbuild: {context: x}\n---\nkind: App@@'"${docs}"
+    $'build: {context: .}\nbuild: {context: x}\n---\nkind: App@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'build: {context: .}\n---\nkind: App\nkind: x@@the top-level map in lok8s.yaml (app) has the key \'kind\' twice (the second one at line 4), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'build: &a {context: .}\nbuild: {context: x}\nworkloads: [*a]@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'components:\n  - build: &a {context: .}\n    build: {context: x}\n    name: x\nworkloads: [*a]@@the map components.0 in lok8s.yaml (app) has the key \'build\' twice (the second one at line 3), so lo lint does not check lok8s.yaml (app). Write each key once.'
+    $'~\n---\nbuild: &a {context: .}\nbuild: {context: x}\nworkloads: [*a]@@'"${twice} 4), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'&a ~\n---\nbuild: *a\nbuild: {context: .}@@'"${twice} 4), so lo lint does not check lok8s.yaml (app). Write each key once."
     $'&a ~\n---\nbuild: *a@@lok8s.yaml (app): the alias *a '"${foreign} (unknown anchor 'a' referenced). ${put}"
     $'&n ~\n---\nbuild: {context: .}\n---\n*n@@lok8s.yaml (app): the alias *n '"${foreign} (unknown anchor 'n' referenced). ${put}"
     $'&a ~\n---\n&b ~\n---\nbuild: *a\nlinks: *b\nports: *a@@lok8s.yaml (app): the alias *a '"${foreign} (unknown anchor 'a' referenced). ${put}"'@@lok8s.yaml (app): the alias *b '"${foreign} (unknown anchor 'b' referenced). ${put}"

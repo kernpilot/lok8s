@@ -775,15 +775,17 @@ func (l *Linter) lok8sYAML(name, file string) int {
 // drift go to: the one document that is not null (lok8sDoc). Before that,
 // the checks that stop the reads, each a problem line:
 //
+//   - a map with a key twice in a document (lok8sEqualKeys): the bash twin
+//     reads the file with yq, which keeps one entry of the key, so its
+//     walks of the aliases and the anchors and its reads would not see the
+//     entries before it.
 //   - an alias of an anchor in another document (foreignAliasText), one
 //     line for each alias name: Tilt decodes each document alone, so it
 //     stops on such a file. Also in a document that is null. Tilt decodes
-//     each document before it counts them, so this check comes first.
+//     each document before it counts them, so this check comes before the
+//     count.
 //   - more than one document that is not null (lok8sDocsText): Tilt stops
 //     on such a file.
-//   - a map with a key twice (equalKeyProblem): the bash twin reads the
-//     file with yq, which keeps one entry of the key, so its walk of the
-//     anchors and its reads would not see the entries before it.
 //   - an anchor whose value holds an alias of itself (selfAliasText), one
 //     line for each: Tilt stops on such a file (read_yaml decodes it with
 //     yaml.v2). The bash twin reads the file with yq path reads, and such a
@@ -795,8 +797,12 @@ func (l *Linter) lok8sYAML(name, file string) int {
 // With a problem the document is nil. Bash twin: lint::_lok8s_read.
 func lok8sRead(name, file string) (*yaml.Node, []string) {
 	label := "lok8s.yaml (" + name + ")"
+	src, docs := lok8sDocs(file)
+	if problem := lok8sEqualKeys(src, docs, label); problem != "" {
+		return nil, []string{problem}
+	}
 	var problems []string
-	for _, a := range foreignAliases(file) {
+	for _, a := range foreignAliases(docs) {
 		problems = append(problems, label+": "+fmt.Sprintf(foreignAliasText, a))
 	}
 	if len(problems) > 0 {
@@ -805,9 +811,6 @@ func lok8sRead(name, file string) (*yaml.Node, []string) {
 	root, many := lok8sDoc(file)
 	if many {
 		return nil, []string{label + ": " + lok8sDocsText}
-	}
-	if problem := equalKeyProblem(root, label); problem != "" {
-		return nil, []string{problem}
 	}
 	for _, a := range selfContainingAnchors(root) {
 		problems = append(problems, label+": "+fmt.Sprintf(selfAliasText, a))
@@ -848,29 +851,55 @@ const lok8sDocsText = "the file has more than one YAML document that is not null
 // in the parentheses is the error of yaml.v2.
 const foreignAliasText = "the alias *%[1]s names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor '%[1]s' referenced). Put the anchor in the document of the alias."
 
+// lok8sDocs decodes each document of a per-service lok8s.yaml, in the
+// order of the file, and returns them with the text of the file. The read
+// stops at the first document that does not parse and keeps the documents
+// before it, as in lok8sDoc.
+func lok8sDocs(file string) ([]byte, []*yaml.Node) {
+	src, err := os.ReadFile(file)
+	if err != nil {
+		return nil, nil
+	}
+	var docs []*yaml.Node
+	dec := yaml.NewDecoder(bytes.NewReader(src))
+	for {
+		doc := &yaml.Node{}
+		if dec.Decode(doc) != nil {
+			return src, docs
+		}
+		docs = append(docs, doc)
+	}
+}
+
+// lok8sEqualKeys is the problem of the first map with a key twice in the
+// documents of a per-service lok8s.yaml (lok8sDocs), in the order of the
+// file, or "". It reads each document as lok8sDoc reads it, with the
+// non-specific tags marked (equalKeyProblem). Bash twin: the step "keys
+// twice" of lint::_lok8s_read.
+func lok8sEqualKeys(src []byte, docs []*yaml.Node, label string) string {
+	for _, doc := range docs {
+		d := yqsem.Deref(doc)
+		yqsem.MarkNonSpecificTags(src, d)
+		if problem := equalKeyProblem(d, label); problem != "" {
+			return problem
+		}
+	}
+	return ""
+}
+
 // foreignAliases lists the name of each alias of a per-service lok8s.yaml
-// whose anchor is in another document of the file, each name once, in the
-// order of the file. Tilt splits the file into its documents and decodes
+// (the documents of lok8sDocs) whose anchor is in another document of the
+// file, each name once, in the order of the file. Tilt splits the file into its documents and decodes
 // each one alone (read_yaml: NewYAMLReader of k8s.io/apimachinery, then
 // yaml.v2, whose anchors belong to one document), so such an alias stops
 // it: "unknown anchor 'x' referenced". yaml.v3 decodes the documents of
 // one stream with one set of anchors, as yq does, so the alias gets the
 // node of the other document. The walk includes the keys, and it does not
-// go through an alias. The read stops at the first document that does not
-// parse, as in lok8sDoc. Bash twin: lint::_foreign_aliases.
-func foreignAliases(file string) []string {
-	src, err := os.ReadFile(file)
-	if err != nil {
-		return nil
-	}
+// go through an alias. Bash twin: lint::_foreign_aliases.
+func foreignAliases(docs []*yaml.Node) []string {
 	var names []string
 	said := map[string]bool{}
-	dec := yaml.NewDecoder(bytes.NewReader(src))
-	for {
-		var doc yaml.Node
-		if dec.Decode(&doc) != nil {
-			return names
-		}
+	for _, doc := range docs {
 		in := map[*yaml.Node]bool{}
 		var mark func(n *yaml.Node)
 		mark = func(n *yaml.Node) {
@@ -882,7 +911,7 @@ func foreignAliases(file string) []string {
 				mark(c)
 			}
 		}
-		mark(&doc)
+		mark(doc)
 		var walk func(n *yaml.Node)
 		walk = func(n *yaml.Node) {
 			if n.Kind == yaml.AliasNode {
@@ -896,8 +925,9 @@ func foreignAliases(file string) []string {
 				walk(c)
 			}
 		}
-		walk(&doc)
+		walk(doc)
 	}
+	return names
 }
 
 // lok8sDoc reads a per-service lok8s.yaml as Tilt reads it with read_yaml:

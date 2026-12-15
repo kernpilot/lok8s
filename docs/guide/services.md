@@ -1037,7 +1037,8 @@ with "Write each key once."
 counts as in `services.yaml`: a component can get its `name` and `build`
 from a merge key, and `<<` is not a key of its own. `lo lint` checks a
 `lok8s.yaml` with the checks above, before all other checks of that file:
-first the keys twice, then the anchors, then the merge keys. Such an error
+first the keys twice (in each YAML document), then the anchors, then
+the merge keys. Such an error
 names the file with its service, and `lo lint` checks nothing else in
 that file:
 
@@ -1056,9 +1057,9 @@ lok8s.yaml (app): the file has more than one YAML document that is not null, and
 
 Tilt reads each YAML document of a `lok8s.yaml` alone, so it stops on an
 alias (`*name`) of an anchor in another document, also in a document that
-is null. `lo lint` checks this first, before it counts the documents. It
-counts one error for each such alias name and checks nothing else in that
-file:
+is null. `lo lint` checks this after the keys twice and before it counts
+the documents. It counts one error for each such alias name and checks
+nothing else in that file:
 
 ```
 lok8s.yaml (app): the alias *a names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor 'a' referenced). Put the anchor in the document of the alias.

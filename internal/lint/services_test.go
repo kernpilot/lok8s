@@ -525,10 +525,12 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 // key twice, more than one document that is not null, and a merge chain
 // that doubles 13 times (more map reads than the bound, as in
 // services.yaml) are each one error, and lint checks nothing else in that
-// file. So is each alias name of an anchor in another document, before
-// the count of the documents; an alias of an anchor in its own document
-// after a null document is no problem. A key twice in the first document
-// of two gives the error of the documents. A component without a name is named by its index. The last row:
+// file. A key twice comes first, in each document of the file: before
+// an alias of an anchor in another document and before the count of the
+// documents. Then each alias name of an anchor in another document is one
+// error, before the count of the documents. An alias of an anchor in its
+// own document after a null document is no problem. A component without a
+// name is named by its index. The last row:
 // Tilt stops on a document that does not parse, but lint has no check of
 // the YAML syntax, and both twins read the documents before it. Bats twin:
 // "lint::lok8s_yaml reads the file as Tilt reads it"
@@ -539,6 +541,9 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 		docs   = "lok8s.yaml (app): the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
 		noName = "lok8s.yaml (app): components[0] is missing required 'name'"
 	)
+	twice := func(line int) string {
+		return "the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line " + strconv.Itoa(line) + "), so lo lint does not check lok8s.yaml (app). Write each key once."
+	}
 	foreign := func(a string) string {
 		return "lok8s.yaml (app): the alias *" + a + " names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor '" + a + "' referenced). Put the anchor in the document of the alias."
 	}
@@ -567,7 +572,14 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 			[]string{"the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write each key once."}},
 		{"two documents", "build: {context: .}\n---\nkind: App\n", []string{docs}},
 		{"two documents before an anchor of itself", "build: &b {watch: [*b]}\n---\nkind: App\n", []string{docs}},
-		{"a key twice in the first of two documents", "build: {context: .}\nbuild: {context: x}\n---\nkind: App\n", []string{docs}},
+		{"a key twice in the first of two documents", "build: {context: .}\nbuild: {context: x}\n---\nkind: App\n", []string{twice(2)}},
+		{"a key twice in the second of two documents", "build: {context: .}\n---\nkind: App\nkind: x\n",
+			[]string{"the top-level map in lok8s.yaml (app) has the key 'kind' twice (the second one at line 4), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key twice over the entry of an anchor", "build: &a {context: .}\nbuild: {context: x}\nworkloads: [*a]\n", []string{twice(2)}},
+		{"a key twice over the entry of an anchor in a map", "components:\n  - build: &a {context: .}\n    build: {context: x}\n    name: x\nworkloads: [*a]\n",
+			[]string{"the map components.0 in lok8s.yaml (app) has the key 'build' twice (the second one at line 3), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"a key twice over the entry of an anchor after a null document", "~\n---\nbuild: &a {context: .}\nbuild: {context: x}\nworkloads: [*a]\n", []string{twice(4)}},
+		{"a key twice over the entry of an alias of another document", "&a ~\n---\nbuild: *a\nbuild: {context: .}\n", []string{twice(4)}},
 		{"an alias of an anchor in a null document", "&a ~\n---\nbuild: *a\n", []string{foreign("a")}},
 		{"a document that is an alias of a null document", "&n ~\n---\nbuild: {context: .}\n---\n*n\n", []string{foreign("n")}},
 		{"aliases of anchors in two other documents", "&a ~\n---\n&b ~\n---\nbuild: *a\nlinks: *b\nports: *a\n", []string{foreign("a"), foreign("b")}},

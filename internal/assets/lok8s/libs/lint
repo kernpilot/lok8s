@@ -756,15 +756,27 @@ lint::services() {
 # lok8s.yaml as Tilt reads it with read_yaml (yaml.v2), and prints the text
 # that the reads of lint::lok8s_yaml and lint::drift go to: the one
 # document that is not null, with each merge list in reverse order. Before
-# that, the checks that stop the reads, in this order: an alias of an
-# anchor in another document, the documents, a map with a key twice, the
-# anchors whose value holds an alias of itself, and the merge keys. Prints
-# each such
-# problem as an [error] line, prints no text, and returns the number of
+# that, the checks that stop the reads, in this order: a map with a key
+# twice in a document, an alias of an anchor in another document, the
+# documents, the anchors whose value holds an alias of itself, and the
+# merge keys. Prints each such problem as an [error] line, prints no text, and returns the number of
 # problems (0 when the reads can go on). Go twin: lok8sRead
 # (internal/lint/services.go).
 lint::_lok8s_read() {
   local name="${1}" file="${2}" label="lok8s.yaml (${1})" errs=0 doc text
+
+  # -- keys twice -- a map with two keys of the same text, in each document
+  # of the file (lint::_equal_keys), the first one in the order of the
+  # file: yq keeps one entry of the text, so `...` and the reads after this
+  # step do not see the entries before it. Thus the walk of the aliases
+  # below would miss an anchor or an alias in such an entry. One error, and
+  # lint checks nothing else in this file. Go twin: the same step of
+  # lok8sRead (lok8sEqualKeys).
+  local index
+  while IFS= read -r index; do
+    [[ "${index}" =~ ^[0-9]+$ ]] || continue
+    lint::_equal_keys "${file}" "${label}" "${index}" || return 1
+  done < <(yq -r 'document_index' "${file}" 2>/dev/null)
 
   # -- aliases of other documents -- Tilt splits the file into its
   # documents and decodes each one alone (read_yaml: NewYAMLReader of
@@ -773,8 +785,8 @@ lint::_lok8s_read() {
   # one stream, and the alias gets the node of the other document. Each such
   # alias name is one error, also in a document that is null, and lint
   # checks nothing else in this file. Tilt decodes each document before it
-  # counts them, so this check comes first. It also keeps the count below
-  # the same in both twins: a document that is an alias of a null document
+  # counts them, so this check comes before the count. It also keeps the
+  # count below the same in both twins: a document that is an alias of a null document
   # (`&n ~` then `*n`) is not null for the select below, and null for
   # lok8sDoc. Go twin: the same step of lok8sRead (foreignAliases).
   local foreign
@@ -800,13 +812,6 @@ lint::_lok8s_read() {
   fi
   doc="${docs[0]:-0}"
   [[ "${doc}" =~ ^[0-9]+$ ]] || doc=0
-
-  # -- keys twice -- a map with two keys of the same text
-  # (lint::_equal_keys): yq keeps one entry of the text, so the walk of the
-  # anchors and the reads after it would not see the entries before it.
-  # One error, and lint checks nothing else in this file. Go twin: the same
-  # step of lok8sRead.
-  lint::_equal_keys "${file}" "${label}" "${doc}" || return 1
 
   # -- anchors -- an anchor whose value holds an alias of itself: Tilt
   # stops on the file (read_yaml decodes it with yaml.v2: "anchor 'x' value
