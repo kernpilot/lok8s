@@ -870,6 +870,8 @@ YAML
 # and a key in the second document. Tilt stops on the first three of these
 # too, a residual that both twins share. Go twin:
 # TestServicesRefusesAKeyThatIsAMapOrAList (internal/lint/services_test.go).
+# The check comes before the merge keys: a merge list that Tilt refuses
+# after such a key is not named.
 @test "lint::services refuses a key that is a map or a list, and lint::drift skips it" {
   bats_require_minimum_version 1.5.0
   local row file want
@@ -889,6 +891,7 @@ YAML
     $'metadata: {n: &m {k: 1}, *m : x}\nservices:\n  app: {}|'
     $'metadata: !!null {x: {[a]: 1}}\nservices:\n  app: {}|'
     $'services: {}\n---\nmetadata: {[a]: 1}|'
+    $'a: &a {k: 1}\n{x: 1}: y\nservices:\n  app: {<<: [*a, 5]}|a key in services.yaml at line 2 '"${key}"
   )
   printf "docker_build('x', '.')\n" > "${BATS_TEST_TMPDIR}/Tiltfile"
   for row in "${rows[@]}"; do
@@ -1106,6 +1109,10 @@ YAML
 # the first document that is not empty: the keys of a map with the tag
 # !!null, each key once, and no key of a null, of a document !!null or of
 # a list.
+# An empty document with an anchor is not empty there: yq gives it as the
+# document 0. The key checks do not read a document that is an alias: its
+# anchor is in another document, and lint names that alias. A key that is
+# a map or a list comes before such an alias.
 @test "lint::lok8s_yaml reads the file as Tilt reads it" {
   bats_require_minimum_version 1.5.0
   local row file rest want n line
@@ -1168,12 +1175,17 @@ YAML
     $'build: {context: .}\n---\n[a]: x@@a key in lok8s.yaml (app) at line 3 '"${key}"
     $'!!null {[a]: x}\n---\nbuild: {context: .}@@a key in lok8s.yaml (app) at line 1 '"${key}"
     $'build: {context: .}\nbuild: {context: x}\n{a: 1}: x@@'"${twice} 2), so lo lint does not check lok8s.yaml (app). Write each key once."
+    $'build: {context: .}\nx: &q 1\n---\n{a: 1}: *q@@a key in lok8s.yaml (app) at line 4 '"${key}"
+    $'x: &a !!null {[k]: 1}\nbuild: {context: .}\n---\n*a@@lok8s.yaml (app): the alias *a '"${foreign} (unknown anchor 'a' referenced). ${put}"
+    $'x: !!null {y: &a {k: 1, k: 2}}\nbuild: {context: .}\n---\n*a@@lok8s.yaml (app): the alias *a '"${foreign} (unknown anchor 'a' referenced). ${put}"
     $'!!null {build: {context: .}, foo: 1}@@'"${foo}"
     $'---\n---\n!!null {build: {context: .}, foo: 1}@@'"${foo}"
     $'!!null {build: {context: .}, foo: 1, foo: 2}@@'"${foo}"
     $'!!null {components: [{name: x, build: {context: .}}], foo: 1, foo: 2}@@'"${foo}"
     $'~\n---\n!!null {build: {context: .}, foo: 1}@@'"${nobuild}"
     $'!!null\n---\n!!null {build: {context: .}, foo: 1}@@'"${nobuild}"
+    $'--- &a\n---\n!!null {build: {context: .}}@@'"${nobuild}"
+    $'--- &a\n---\nbuild: {context: .}'
     $'!!null [{build: {context: .}}]@@'"${nobuild}"
     $'build: {context: .}\n---\n{bad: ['
   )

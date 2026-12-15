@@ -547,6 +547,10 @@ func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
 // is not empty, as the bash twin reads the document 0 of yq: the keys of a
 // map with the tag !!null, each key once, and no key of a null, of a
 // document !!null or of a list.
+// An empty document with an anchor is not empty there: yq gives it as the
+// document 0. The key checks do not read a document that is an alias: its
+// anchor is in another document, and lint names that alias. A key that is
+// a map or a list comes before such an alias.
 func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -631,12 +635,17 @@ func TestLok8sYAMLReadsTheFileAsTilt(t *testing.T) {
 		{"a key that is a list before the count of the documents", "build: {context: .}\n---\n[a]: x\n", []string{complexKey(3)}},
 		{"a key that is a list in a document that is a map with the tag !!null", "!!null {[a]: x}\n---\nbuild: {context: .}\n", []string{complexKey(1)}},
 		{"a key twice before a key that is a map", "build: {context: .}\nbuild: {context: x}\n{a: 1}: x\n", []string{twice(2)}},
+		{"a key that is a map before an alias of another document", "build: {context: .}\nx: &q 1\n---\n{a: 1}: *q\n", []string{complexKey(4)}},
+		{"a document that is an alias of a map with a key that is a list", "x: &a !!null {[k]: 1}\nbuild: {context: .}\n---\n*a\n", []string{foreign("a")}},
+		{"a document that is an alias of a map with a key twice", "x: !!null {y: &a {k: 1, k: 2}}\nbuild: {context: .}\n---\n*a\n", []string{foreign("a")}},
 		{"the only document is a map with the tag !!null", "!!null {build: {context: .}, foo: 1}\n", []string{foo}},
 		{"the only document is a map with the tag !!null after an empty document", "---\n---\n!!null {build: {context: .}, foo: 1}\n", []string{foo}},
 		{"a key twice in the only document, a map with the tag !!null", "!!null {build: {context: .}, foo: 1, foo: 2}\n", []string{foo}},
 		{"a key twice in the only document, a map with the tag !!null, with components", "!!null {components: [{name: x, build: {context: .}}], foo: 1, foo: 2}\n", []string{foo}},
 		{"a null document before a map with the tag !!null", "~\n---\n!!null {build: {context: .}, foo: 1}\n", []string{noBuild}},
 		{"a document !!null before a map with the tag !!null", "!!null\n---\n!!null {build: {context: .}, foo: 1}\n", []string{noBuild}},
+		{"an empty document with an anchor before a map with the tag !!null", "--- &a\n---\n!!null {build: {context: .}}\n", []string{noBuild}},
+		{"an empty document with an anchor before the document", "--- &a\n---\nbuild: {context: .}\n", nil},
 		{"the only document is a list with the tag !!null", "!!null [{build: {context: .}}]\n", []string{noBuild}},
 		{"the documents before one that does not parse", "build: {context: .}\n---\n{bad: [\n", nil},
 	} {
@@ -838,6 +847,8 @@ func TestServicesRefusesAMapWithAKeyTwice(t *testing.T) {
 // too, a residual that both twins share. Bats twin: "lint::services
 // refuses a key that is a map or a list, and lint::drift skips it"
 // (tests/unit/lint_services_test.bats).
+// The check comes before the merge keys: a merge list that Tilt refuses
+// after such a key is not named.
 func TestServicesRefusesAKeyThatIsAMapOrAList(t *testing.T) {
 	t.Parallel()
 	key := func(line int) string {
@@ -858,6 +869,7 @@ func TestServicesRefusesAKeyThatIsAMapOrAList(t *testing.T) {
 		{"an alias of a map", "metadata: {n: &m {k: 1}, *m : x}\nservices:\n  app: {}\n", ""},
 		{"a map in a map with the tag !!null", "metadata: !!null {x: {[a]: 1}}\nservices:\n  app: {}\n", ""},
 		{"a list in the second document", "services: {}\n---\nmetadata: {[a]: 1}\n", ""},
+		{"a map before a merge list that Tilt refuses", "a: &a {k: 1}\n{x: 1}: y\nservices:\n  app: {<<: [*a, 5]}\n", key(2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

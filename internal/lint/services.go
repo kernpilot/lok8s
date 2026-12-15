@@ -954,9 +954,11 @@ func lok8sDocs(file string) ([]byte, []*yaml.Node) {
 // file, or "". It reads each document as lok8sDoc reads it, with the
 // non-specific tags marked (equalKeyProblem). Bash twin: the step "keys
 // twice" of lint::_lok8s_read.
+// The root of each document is its docRoot: the check does not follow a
+// root that is an alias into the document of its anchor.
 func lok8sEqualKeys(src []byte, docs []*yaml.Node, label string) string {
 	for _, doc := range docs {
-		d := yqsem.Deref(doc)
+		d := docRoot(doc)
 		yqsem.MarkNonSpecificTags(src, d)
 		if problem := equalKeyProblem(d, label); problem != "" {
 			return problem
@@ -970,13 +972,34 @@ func lok8sEqualKeys(src []byte, docs []*yaml.Node, label string) string {
 // the file, or "" (complexKeyProblem). The caller checks the keys twice
 // first (lok8sEqualKeys). Bash twin: the step "keys that are maps or lists"
 // of lint::_lok8s_read.
+// The root of each document is its docRoot, as in lok8sEqualKeys.
 func lok8sComplexKeys(docs []*yaml.Node, label string) string {
 	for _, doc := range docs {
-		if problem := complexKeyProblem(yqsem.Deref(doc), label); problem != "" {
+		if problem := complexKeyProblem(docRoot(doc), label); problem != "" {
 			return problem
 		}
 	}
 	return ""
+}
+
+// docRoot is the root node of a document of lok8sDocs as `...` of yq walks
+// it: the node in the document node, and nil for a root that is an alias.
+// `...` does not follow an alias, and the anchor of such a root is in
+// another document (foreignAliases names it). yqsem.Deref follows the
+// alias, so a check through it would read the node of the other document,
+// also one that `...` reads as null there (a map with the tag !!null in a
+// map).
+func docRoot(doc *yaml.Node) *yaml.Node {
+	if doc != nil && doc.Kind == yaml.DocumentNode {
+		if len(doc.Content) == 0 {
+			return nil
+		}
+		doc = doc.Content[0]
+	}
+	if doc == nil || doc.Kind == yaml.AliasNode {
+		return nil
+	}
+	return doc
 }
 
 // foreignAliases lists the name of each alias of a per-service lok8s.yaml
@@ -1079,8 +1102,9 @@ func lok8sDoc(file string) (root *yaml.Node, many bool) {
 // (`---` twice before the first document). yaml.v3 gives it as a null
 // scalar with no text and no tag. A document `!!null` has the tag, and yq
 // gives it as the document 0.
+// So does yq for an empty document with an anchor (`--- &a`).
 func emptyDoc(d *yaml.Node) bool {
-	return d == nil || (d.Kind == yaml.ScalarNode && d.Value == "" && d.Style == 0 && d.ShortTag() == "!!null")
+	return d == nil || (d.Kind == yaml.ScalarNode && d.Value == "" && d.Style == 0 && d.ShortTag() == "!!null" && d.Anchor == "")
 }
 
 // drift emits the drift warnings — never hard-fails (bash: lint::drift):
