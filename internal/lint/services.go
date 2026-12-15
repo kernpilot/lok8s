@@ -270,9 +270,10 @@ const equalMergeKeyFix = "Write one merge key with a list that puts the later ma
 // value, so the bash twin names the line only.
 const equalKeyNULText = "a map in %s has a key twice (the second one at line %d). The key or the path of the map holds a NUL character, so lo lint does not check %s. Write each key once."
 
-// equalKeyProblem checks the keys of the maps of services.yaml, and returns
-// the problem line of the first map, in the order of the file, that has
-// two keys with the same text, or "". The text of a key is its Value: the
+// equalKeyProblem checks the keys of the maps of a file, and returns the
+// problem line of the first map, in the order of the file, that has two
+// keys with the same text, or "". file names the file in the line:
+// services.yaml, or "lok8s.yaml (<service>)" from lok8sYAML. The text of a key is its Value: the
 // text of a scalar (`x` and 'x' are the same key, and so are `1` and "1",
 // and two merge keys <<), the name of an alias, and no text for a map or a
 // list. That is how yq holds a key: it keeps one entry of the text, and
@@ -292,8 +293,7 @@ const equalKeyNULText = "a map in %s has a key twice (the second one at line %d)
 // the key or the path gives
 // equalKeyNULText, as the bash twin cannot read such a value from yq.
 // Bash twin: lint::_equal_keys.
-func equalKeyProblem(root *yaml.Node) string {
-	const file = "services.yaml"
+func equalKeyProblem(root *yaml.Node, file string) string {
 	var problem string
 	var walk func(n *yaml.Node, path []string, isKey bool) bool
 	walk = func(n *yaml.Node, path []string, isKey bool) bool {
@@ -368,7 +368,7 @@ func equalKeyProblem(root *yaml.Node) string {
 // merge cycle too. Bash twin: lint::_services_merges.
 func servicesMergeProblem(root *yaml.Node) string {
 	const file = "services.yaml"
-	if problem := equalKeyProblem(root); problem != "" {
+	if problem := equalKeyProblem(root, file); problem != "" {
 		return problem
 	}
 	err := yqsem.CheckYAML11Merges(root, lodriver.MaxMergeReads)
@@ -395,16 +395,19 @@ func servicesMergeProblem(root *yaml.Node) string {
 // text in the parentheses is the error of yaml.v2.
 const selfAliasText = "the value of the anchor &%[1]s holds the alias *%[1]s, and Tilt stops on such a file (anchor '%[1]s' value contains itself). Remove the alias."
 
-// selfContainingAnchors lists the anchor of each node of services.yaml
-// whose value holds an alias of that node, each name once, in the order of
-// the document. Tilt reads services.yaml with yaml.v2. yaml.v2 decodes the
+// selfContainingAnchors lists the anchor of each node of services.yaml, or
+// of a per-service lok8s.yaml (lok8sYAML), whose value holds an alias of
+// that node, each name once, in the order of the document. Tilt reads both
+// files with yaml.v2. yaml.v2 decodes the
 // whole file, and an alias decodes the node that it names, so it stops on
 // such a node: "anchor 'x' value contains itself". An alias names the node
 // of the last anchor of its name before it (the Alias of yaml.v3), so an
 // alias after an inner anchor of the same name names the inner node. The
 // walk includes the keys: yaml.v2 also decodes a key that is an alias of
-// its own map. servicesMergeProblem stops lint before this check on a
-// merge key that such an alias brings back to itself (mergeReadsItself).
+// its own map. In services.yaml, servicesMergeProblem stops lint before
+// this check on a merge key that such an alias brings back to itself
+// (mergeReadsItself). In a lok8s.yaml, only equalKeyProblem runs before
+// this check, and such a merge key gives an anchor of itself here.
 // Bash twin: lint::_self_aliases (lint::_alias_walk self).
 func selfContainingAnchors(root *yaml.Node) []string {
 	if root == nil {
@@ -687,6 +690,29 @@ func servicePath(root *yaml.Node, name string) string {
 func (l *Linter) lok8sYAML(name, file string) int {
 	errs := 0
 	root := firstDoc(file)
+
+	// -- keys twice -- a map with two keys of the same text
+	// (equalKeyProblem): the bash twin reads the file with yq, which keeps
+	// one entry of the text, so its walk of the anchors and its reads would
+	// not see the entries before it. One error, and lint checks nothing
+	// else in this file.
+	if problem := equalKeyProblem(root, "lok8s.yaml ("+name+")"); problem != "" {
+		ui.ErrorTo(l.ErrOut, "  %s", problem)
+		return 1
+	}
+
+	// -- anchors -- an anchor whose value holds an alias of itself: Tilt
+	// stops on the file (read_yaml decodes it with yaml.v2). Each such
+	// anchor is one error, and lint checks nothing else in this file: the
+	// bash twin reads it with yq path reads, and such a read through a
+	// merge key that reads its own map recurses until the memory runs out.
+	for _, a := range selfContainingAnchors(root) {
+		ui.ErrorTo(l.ErrOut, "  lok8s.yaml (%s): %s", name, fmt.Sprintf(selfAliasText, a))
+		errs++
+	}
+	if errs > 0 {
+		return errs
+	}
 
 	keys, _ := yqsem.MapKeys(root)
 	for _, k := range keys {

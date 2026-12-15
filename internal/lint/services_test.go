@@ -463,6 +463,60 @@ func TestServicesRefusesAnAliasThatContainsItself(t *testing.T) {
 	}
 }
 
+// A per-service lok8s.yaml with an anchor whose value holds an alias of
+// itself: Tilt stops on it as on such a services.yaml. Each such anchor is
+// one error, in the order of the document, and lint checks nothing else in
+// that file (an unknown key here). The same file without the alias gets
+// the error of the key, and an alias of an earlier anchor is no error. A
+// map with a key twice stops the file before this check, also when an
+// anchor of itself comes first: yq keeps one entry of the key, so the
+// bash twin would not see the others (the merge key of the eighth row
+// sends its reads into a recursion). Bats twin: "lint::lok8s_yaml refuses
+// an anchor whose value holds an alias of itself, and checks nothing else
+// in the file"
+// (tests/unit/lint_services_test.bats).
+func TestLok8sYAMLRefusesAnAliasThatContainsItself(t *testing.T) {
+	t.Parallel()
+	self := func(a string) string {
+		return "lok8s.yaml (app): the value of the anchor &" + a + " holds the alias *" + a + ", and Tilt stops on such a file (anchor '" + a + "' value contains itself). Remove the alias."
+	}
+	for _, tc := range []struct {
+		name, yaml string
+		errs       []string
+	}{
+		{"a watch list", "build: &b {context: ., watch: [*b]}\n", []string{self("b")}},
+		{"a merge key that reads its own map", "components:\n  - &c\n    <<: *c\n    name: x\n    build: {context: .}\n", []string{self("c")}},
+		{"two anchors", "build: &b {context: ., watch: [*b]}\nports: &p [*p]\n", []string{self("b"), self("p")}},
+		{"no other check of the file", "kind: App\nbuild: &b {watch: [*b]}\n", []string{self("b")}},
+		{"the other checks without the alias", "kind: App\nbuild: {context: .}\n", []string{"lok8s.yaml (app): unknown key 'kind' \u2014 allowed: build, ports, links, workloads, tilt, components"}},
+		{"an alias of an earlier anchor", "build: &b {context: .}\nlinks: [*b]\n", nil},
+		{"a key twice before an anchor of itself", "build: &b {watch: [*b]}\nbuild: {context: .}\n", []string{"the top-level map in lok8s.yaml (app) has the key 'build' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+		{"two merge keys in a map that reads itself", "components:\n  - &c {<<: *c, <<: {}, name: x}\n", []string{"the map components.0 in lok8s.yaml (app) has the key '<<' twice (the second one at line 2), so lo lint does not check lok8s.yaml (app). Write one merge key with a list that puts the later map first: '<<: *a' and '<<: *b' become '<<: [*b, *a]'."}},
+		{"a key twice after an anchor of itself", "build: &b {watch: [*b]}\nports: [1]\nports: [2]\n", []string{"the top-level map in lok8s.yaml (app) has the key 'ports' twice (the second one at line 3), so lo lint does not check lok8s.yaml (app). Write each key once."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var wantB strings.Builder
+			for _, e := range tc.errs {
+				wantB.WriteString("[error]   " + e + "\n")
+			}
+			if len(tc.errs) > 0 {
+				wantB.WriteString("[error]   " + strconv.Itoa(len(tc.errs)) + " services.yaml/lok8s.yaml validation error(s)\n")
+			}
+			want := wantB.String()
+			l, base, _, errOut := newLinter(t)
+			testutil.WriteFile(t, filepath.Join(base, "services.yaml"), "services:\n  app: {}\n")
+			testutil.WriteFile(t, filepath.Join(base, "app", "lok8s.yaml"), tc.yaml)
+			if ok := l.services(); ok != (want == "") {
+				t.Errorf("services() = %v, want %v", ok, want == "")
+			}
+			if got := errOut.String(); got != want {
+				t.Errorf("stderr:\n%q\nwant:\n%q", got, want)
+			}
+		})
+	}
+}
+
 // A map with two keys of the same text stops lint before the merge keys:
 // yq keeps one entry of the text, so the bash twin would not see the
 // others. The text of a key is its Value (also `1` and "1", `x` and
