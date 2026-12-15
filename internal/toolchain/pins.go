@@ -64,15 +64,15 @@ const YQVersion = "v4.54.3"
 // v1.36.1 and supports v1.33 to v1.36. kubectl must stay within one minor
 // of that Kubernetes (the kubectl version skew policy).
 //
-// The b.yaml template pins both, KindVersion and KubectlVersion. The
-// contributor .bin/b.yaml pins KubectlVersion, and its kind entry has no
-// version yet: CI installs the latest kind. b v4.19.0 downloads kubectl from
-// dl.k8s.io, so b installs a pin of a current release (an older b read a
-// release bucket that stopped at v1.31.0). The operator image installs the
-// same two releases. A test in internal/assets ties the image's kind and
-// kubectl downloads to these two: bump a pin, the image URL and its sums
-// together. The pin tests also read the kubectl of .bin/b.lock and
-// mise.toml.
+// The b.yaml template and the contributor .bin/b.yaml pin both:
+// KindVersion and KubectlVersion, so CI runs the kind and the kubectl of a
+// project. TestContributorBYamlCarriesThePins reads the contributor file.
+// b v4.19.0 downloads kubectl from dl.k8s.io, so b installs a pin of a
+// current release (an older b read a release bucket that stopped at
+// v1.31.0). The operator image installs the same two releases. A test in
+// internal/assets ties the image's kind and kubectl downloads to these
+// two: bump a pin, the image URL and its sums together. The pin tests also
+// read the kubectl of .bin/b.lock and mise.toml.
 //
 // KindDefaultNodeVersion is the tag of the default node image of
 // KindVersion: a Lo cluster without spec.kubernetes.version runs it when
