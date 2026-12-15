@@ -21,8 +21,8 @@
     },
     {
       "name": "hcloud",
-      "version": "",
-      "sha256": "a656183ea9b126fec269df753f95120342e52a3069c92597f2a629b8343e39e3",
+      "version": "v1.72.1",
+      "sha256": "f54051d868e624335943256f8589cd8302e79340457dcdadac5306f6cb5ea6a7",
       "source": "github.com/hetznercloud/cli",
       "preset": true
     },
@@ -42,8 +42,8 @@
     },
     {
       "name": "kubeone",
-      "version": "",
-      "sha256": "b7383fe1a5b854bfb1d7a8dbf6db17e787af190eb5d0102d50c02009e1f513d2",
+      "version": "v1.15.1",
+      "sha256": "29418f7f1fe6fc73fdcd2ce58248a8cc9b0bd2b7d850bbc479e7849dcd372249",
       "source": "github.com/kubermatic/kubeone",
       "provider": "github"
     },
@@ -77,8 +77,8 @@
     },
     {
       "name": "tilt",
-      "version": "",
-      "sha256": "a14ab92eafd10f6fc4e08694ff67e6dfbfc7940e0d39a3f3fd3b5d5f160c5a81",
+      "version": "v0.38.0",
+      "sha256": "848a449b30eff780ae33ecc59f90fb5544ba27dcfd32803a2cab6f4f99d1c251",
       "source": "github.com/windmilleng/tilt",
       "preset": true
     },

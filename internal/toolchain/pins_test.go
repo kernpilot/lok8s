@@ -105,9 +105,9 @@ func TestTemplateCarriesThePins(t *testing.T) {
 }
 
 // TestContributorBYamlCarriesThePins: the contributor .bin/b.yaml installs
-// the pinned kustomize, khelm, yq, kubectl and kind releases. A floating entry let
-// CI install khelm v3.0.0 next to the linked v2.8.0 (2026-10-21), and the
-// chart byte-parity test failed on every PR. The test also reads the
+// the pinned kustomize, khelm, yq, kubectl and kind releases. A floating
+// entry let CI install khelm v3.0.0 next to the linked v2.8.0 (2026-10-21),
+// and the chart byte-parity test failed on every PR. The test also reads the
 // version of the one khelm entry and the one kubectl entry of .bin/b.lock
 // and their releases in mise.toml, and checks that they name KhelmVersion
 // and KubectlVersion (b.lock writes them after a "v"). It does not check
