@@ -87,9 +87,6 @@ binaries:
     groups: [local]
   tilt:
     groups: [local]
-  github.com/bats-core/bats-core:
-    alias: bats
-    groups: [local, core]
 
   clusterctl:
     groups: [capi]

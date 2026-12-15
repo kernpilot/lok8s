@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # check-yq-pin.sh — the installed yq is the release that .bin/b.yaml pins.
 #
-# `b install` exits 0 when a binary fails to install. The steps after it then
-# run another yq from PATH (in the bats jobs, the yq of the argsh container),
-# or find no yq. So each CI job that runs .bin/yq (bats unit, Go, bats
-# operator, e2e) checks the binary after the install:
+# `b install` of b v4.18.8 and older exits 0 when a binary fails to install
+# (b v4.19.0 exits 1), and any b can install a yq of another version. The
+# steps after it then run another yq from PATH (in the bats jobs, the yq of
+# the argsh container), or find no yq. So each CI job that runs .bin/yq
+# (bats unit, Go, bats operator, e2e) checks the binary after the install:
 # `<bin>/yq --version` must name the version of the yq entry in <bin>/b.yaml.
 # The pin is read without yq (awk), so a broken yq cannot pass the check.
 #
@@ -41,7 +42,7 @@ pinned=$(awk '
 # cannot install a pin without the v (4.54.3), and this check does not
 # accept one.
 
-[[ -x "${yq}" ]] || fail "${yq} is not installed: b install did not install yq (b exits 0 when a binary fails)"
+[[ -x "${yq}" ]] || fail "${yq} is not installed: b install did not install yq (b v4.18.8 and older exit 0 when a binary fails)"
 out=$("${yq}" --version 2>&1) || fail "${yq} --version failed: ${out}"
 # The whole version token, so that a pre-release (v4.54.3-rc1) is not the
 # release v4.54.3.
