@@ -1130,6 +1130,28 @@ YAML
   done
 }
 
+# A failed spec::merge_order (each merge list in reverse order) stops the
+# read of a lok8s.yaml with one error. Before, the reads got no text, and
+# lint said that the file has no build. lint::drift then reads the file as
+# one with no components and checks the label of the service name. The Go
+# twin reads the document with yaml.v3 and has no such step.
+@test "lint::lok8s_yaml stops when yq cannot put the merge lists in order" {
+  bats_require_minimum_version 1.5.0
+  mkdir -p "${BATS_TEST_TMPDIR}/app/deploy"
+  printf 'services:\n  app: {}\n' > "${BATS_TEST_TMPDIR}/services.yaml"
+  printf 'components:\n  - {name: api, build: {context: .}}\n' > "${BATS_TEST_TMPDIR}/app/lok8s.yaml"
+  printf 'metadata:\n  labels:\n    lok8s.dev/name: api\n' > "${BATS_TEST_TMPDIR}/app/deploy/d.yaml"
+  run --separate-stderr lint::services
+  [ "${status}" -eq 0 ] && [ -z "${stderr}" ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
+  spec::merge_order() { return 1; }
+  run --separate-stderr lint::services
+  [ "${status}" -eq 1 ] && [ "${stderr}" = "[error]   lok8s.yaml (app): yq cannot read the merge keys (<<) of the file in the order of Tilt, so lo lint does not check lok8s.yaml (app). Run yq '.' on the file to see the error of yq.
+[error]   1 services.yaml/lok8s.yaml validation error(s)" ] || { echo "status ${status}, stderr: ${stderr}"; return 1; }
+  run lint::drift
+  assert_success
+  assert_output --partial "no 'lok8s.dev/name: app' label found in"
+}
+
 # lint::drift reads the components of a per-service lok8s.yaml as
 # lint::lok8s_yaml does (lint::_lok8s_read): a name from a merge key, a
 # name from the first map of a merge list (yq reads the last one),

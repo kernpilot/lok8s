@@ -943,14 +943,21 @@ lint::_lok8s_read() {
   # services.yaml, so lint checks them as there (lint::_merges, after the
   # step keys twice above): a problem is one error. The reads go to the
   # text of the document with each merge list in reverse order
-  # (spec::merge_order), as
-  # lint::_merge_copy writes the copy of services.yaml: a yq path read then
-  # goes through the merge keys in the order of yaml.v2. The text is not a
-  # file, so it needs no RETURN trap: the trap of lint::_merge_copy removes
-  # the copy of services.yaml.
+  # (spec::merge_order), as lint::_merge_copy writes the copy of
+  # services.yaml: a yq path read then goes through the merge keys in the
+  # order of yaml.v2. The text is not a file, so it needs no RETURN trap:
+  # the trap of lint::_merge_copy removes the copy of services.yaml. When
+  # spec::merge_order fails, the reads would get no text and lint would say
+  # that the file has no build: such a failure is one error. The status of
+  # the first yq read does not count: yq gives the document and then stops
+  # on a later document that it cannot parse. The Go twin reads the
+  # document with yaml.v3 and has no such step.
   lint::_merges "${file}" "${label}" "${doc}" || return 1
   text=$(yq "select(document_index == ${doc})" "${file}" 2>/dev/null)
-  text=$(spec::merge_order "${text}" 2>/dev/null)
+  if ! text=$(spec::merge_order "${text}" 2>/dev/null); then
+    error "  ${label}: yq cannot read the merge keys (<<) of the file in the order of Tilt, so lo lint does not check ${label}. Run yq '.' on the file to see the error of yq."
+    return 1
+  fi
   printf '%s\n' "${text}"
 }
 
