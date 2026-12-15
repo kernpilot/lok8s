@@ -130,7 +130,7 @@ lint::_has() {
 # checked under the map that merges it. A map that is an alias reads as
 # the map that it names. A value that is not a map has no keys. It reads
 # the first document (_LINT_DOC0), as the Go twin does. Read the file of
-# lint::_merge_copy, after lint::_services_merges. Go twin: mergedKeys
+# lint::_merge_copy, after lint::_merges. Go twin: mergedKeys
 # (internal/lint/services.go).
 lint::_keys() {
   spec::merge_keys "$(<"${1}")" "${_LINT_DOC0} | ${2}" 2>/dev/null
@@ -141,7 +141,7 @@ lint::_keys() {
 # an alias as *name), and a missing, null or false path, and an empty one,
 # is ./<name> (yq //, then the re-default). The read takes the node that
 # the alias names (_LINT_DEREF): one hop, as the Go twin reads it.
-# Read the file of lint::_merge_copy, after lint::_services_merges. Go
+# Read the file of lint::_merge_copy, after lint::_merges. Go
 # twin: servicePath (internal/lint/services.go).
 lint::_service_path() {
   local file="${1}" name="${2}" spath
@@ -150,11 +150,11 @@ lint::_service_path() {
   printf '%s\n' "${spath}"
 }
 
-# lint::_equal_keys <file> [<label>]: the check of the keys of the maps of
-# the first document of the file. <label> names the file in the line:
-# services.yaml when not given, or "lok8s.yaml (<service>)" from
-# lint::lok8s_yaml. A map that has two keys with the same text is
-# an error: `app` twice, also `x` and 'x', `1` and "1", or two merge keys
+# lint::_equal_keys <file> [<label>] [<doc>]: the check of the keys of the
+# maps of the document <doc> of the file (0, the first, when not given).
+# <label> names the file in the line: services.yaml when not given, or
+# "lok8s.yaml (<service>)" from lint::_lok8s_read. A map that has two keys
+# with the same text is an error: `app` twice, also `x` and 'x', `1` and "1", or two merge keys
 # (<<). lo lint compares the text of the keys only, so `1` and "1" are one
 # key here, although YAML reads two keys. yq
 # keeps one entry of the text: `...` and a path read give the last entry,
@@ -183,10 +183,10 @@ lint::_service_path() {
 # map) and gives its six values as reads of it: each other map adds no
 # value. Go twin: equalKeyProblem (internal/lint/services.go).
 lint::_equal_keys() {
-  local file="${1}" label="${2:-services.yaml}" where fix
+  local file="${1}" label="${2:-services.yaml}" doc="${3:-0}" where fix
   local -a found=()
   # shellcheck disable=SC2016 # yq program text: $p, $d and $k are yq variables
-  local program='select(document_index == 0) | [... | select(kind == "map")
+  local program="select(document_index == ${doc})"' | [... | select(kind == "map")
     | ([path[] | tostring] | join(".")) as $p | (path | length) as $d | (is_key | tostring) as $k
     | [keys[] | {"id": ([(select(kind == "scalar") | tostring), (select(kind == "alias") | alias),
         (select(kind == "map" or kind == "seq") | kind | sub("^.*$"; ""))] | .[0]), "line": line,
@@ -216,9 +216,10 @@ lint::_equal_keys() {
   return 1
 }
 
-# lint::_services_merges <file>: the check of the merge keys (<<) of
-# services.yaml before the reads of lint::services and lint::drift go
-# through them. First a map with a key twice (lint::_equal_keys): yq reads
+# lint::_merges <file> [<label>] [<doc>]: the check of the merge keys (<<)
+# of services.yaml, or of a per-service lok8s.yaml (lint::_lok8s_read),
+# before the reads of lint::services, lint::drift and lint::lok8s_yaml go
+# through them. <label> and <doc> are as in lint::_equal_keys. First a map with a key twice (lint::_equal_keys): yq reads
 # one entry of the key, so the checks after it would not see the others.
 # Then the merge keys (spec::merge_guard): a merge value that yaml.v2
 # refuses and a merge cycle, which Tilt stops on, and a map whose merge
@@ -229,38 +230,39 @@ lint::_equal_keys() {
 # the anchor. Last, a merge key that reads itself (lint::_alias_walk
 # merge), also a key "<<" in quotes: Tilt stops on the alias that closes
 # the loop, and explode(.) of yq recurses on it until the memory runs out.
-# This is a merge cycle too. Each check reads the first document of the
-# file (_LINT_DOC0), as the Go twin does. Prints the problem as one
-# [error] line and returns 1. A first document with no merge key skips the
-# merge checks before the last, and a file that yq cannot read passes: no
-# read goes through a merge key there. Go twin: servicesMergeProblem
-# (internal/lint/services.go).
-lint::_services_merges() {
-  local file="${1}" merges text
-  local cycle="  the merge keys (<<) in services.yaml form a cycle, so lo lint does not check services.yaml. Remove the cycle."
-  lint::_equal_keys "${file}" || return 1
+# This is a merge cycle too. Each check reads the document <doc> of the
+# file, as the Go twin does. Prints the problem as one [error] line and
+# returns 1. A document with no merge key skips the merge checks before
+# the last, and a file that yq cannot read passes: no read goes through a
+# merge key there. Go twin: mergeKeyProblem (internal/lint/services.go).
+lint::_merges() {
+  local file="${1}" label="${2:-services.yaml}" doc="${3:-0}" merges text sel
+  sel="select(document_index == ${doc})"
+  local cycle="  the merge keys (<<) in ${label} form a cycle, so lo lint does not check ${label}. Remove the cycle."
+  lint::_equal_keys "${file}" "${label}" "${doc}" || return 1
   # One count for the file (yq ea): yq -r reads each document on its own,
   # and [...] collects also for an empty input, so each other document
   # would print a 0 after the count.
-  merges=$(yq ea -r "[${_LINT_DOC0}"' | ... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge")] | length' "${file}" 2>/dev/null)
+  merges=$(yq ea -r "[${sel}"' | ... | select(kind == "map") | to_entries | .[] | select(.key | tag == "!!merge")] | length' "${file}" 2>/dev/null)
   if [[ "${merges}" =~ ^[1-9][0-9]*$ ]]; then
-    text=$(yq "${_LINT_DOC0}" "${file}" 2>/dev/null)
+    text=$(yq "${sel}" "${file}" 2>/dev/null)
     spec::merge_quiet spec::merge_guard "${text}" \
-      "  a merge key (<<) in services.yaml has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check services.yaml. Correct the merge key." \
+      "  a merge key (<<) in ${label} has a value that is not a map, an alias of a map or a list of maps, so lo lint does not check ${label}. Correct the merge key." \
       "${cycle}" \
-      "  the merge keys (<<) in services.yaml need more than ${_SPEC_KVER_MAX_READS} map reads, so lo lint does not check services.yaml. Merge fewer maps." || return 1
+      "  the merge keys (<<) in ${label} need more than ${_SPEC_KVER_MAX_READS} map reads, so lo lint does not check ${label}. Merge fewer maps." || return 1
     spec::merge_quiet spec::merge_anchor "${text}" \
-      "  a merge list (<<: [...]) in services.yaml defines the anchor &" \
-      ", so lo lint does not check services.yaml. Define the anchor outside the merge list." || return 1
+      "  a merge list (<<: [...]) in ${label} defines the anchor &" \
+      ", so lo lint does not check ${label}. Define the anchor outside the merge list." || return 1
   fi
-  if lint::_alias_walk "${file}" merge; then
+  if lint::_alias_walk "${file}" merge "${doc}"; then
     error "${cycle}"
     return 1
   fi
 }
 
-# lint::_alias_walk <file> <self|merge>: the aliases of the first document
-# of the file, from one pass of yq. `...` gives the nodes in the order of
+# lint::_alias_walk <file> <self|merge> [<doc>]: the aliases of the
+# document <doc> of the file (0, the first, when not given), from one pass
+# of yq. `...` gives the nodes in the order of
 # the document, each key before its value and each node before the nodes
 # in it. So the nodes in a node come right after it, up to the next node
 # at its depth or above: the range of the node. An alias names the node of
@@ -290,12 +292,16 @@ lint::_services_merges() {
 # the arrays. Go twins: selfContainingAnchors and mergeReadsItself
 # (internal/lint/services.go).
 lint::_alias_walk() {
-  local file="${1}" what="${2}" depth merge anchor alias n=0 i t m sp=0 tp
+  local file="${1}" what="${2}" doc="${3:-0}" depth merge anchor alias n=0 i t m sp=0 tp
   local -a deps=() ends=() names=() targets=() merges=() open=() loops=() todo=() seen=() items=()
   local -A last=() said=()
   # One line for each node: its depth, true for the alias of a merge key,
-  # &anchor and *alias, each with no name when the node has none.
+  # &anchor and *alias, each with no name when the node has none. Each
+  # other document gives an empty line (yq collects [...] also for an empty
+  # input), and yq writes --- before the lines of a document after the
+  # first: a line whose depth is not a number is no node.
   while read -r depth merge anchor alias; do
+    [[ "${depth}" =~ ^[0-9]+$ ]] || continue
     # The nodes on the stack at this depth or below end before this node.
     # sp is the size of the stack: bash 5.2 refuses the subscript -1 in
     # deps[open[-1]].
@@ -317,7 +323,7 @@ lint::_alias_walk() {
       last[_${anchor}]=${n}
     fi
     n=$(( n + 1 ))
-  done < <(yq -r 'select(document_index == 0) | ... | [(path | length),
+  done < <(yq -r "select(document_index == ${doc})"' | ... | [(path | length),
     ((select(kind == "alias" and is_key == false) | ((parent | kind) == "map" and key == "<<")
       or ((parent | kind) == "seq" and (parent | is_key) == false and (parent | key) == "<<")) // false),
     "&" + anchor, "*" + ((select(kind == "alias") | alias) // "")] | join(" ")' "${file}" 2>/dev/null)
@@ -360,12 +366,44 @@ lint::_alias_walk() {
   return 1
 }
 
-# lint::_self_aliases <file>: the anchor of each node of the first document
-# whose value holds an alias of that node, one on each line, each name
-# once, in the order of the document (lint::_alias_walk self). lint reads
-# services.yaml and each per-service lok8s.yaml with it.
+# lint::_self_aliases <file> [<doc>]: the anchor of each node of the
+# document <doc> (0, the first, when not given) whose value holds an alias
+# of that node, one on each line, each name once, in the order of the
+# document (lint::_alias_walk self). lint reads services.yaml and each
+# per-service lok8s.yaml with it.
 lint::_self_aliases() {
-  lint::_alias_walk "${1}" self
+  lint::_alias_walk "${1}" self "${2:-0}"
+}
+
+# lint::_foreign_aliases <file>: the name of each alias whose anchor is in
+# another document of the file, one on each line, each name once, in the
+# order of the file. yq gives the nodes of each document in its order, each
+# node before the nodes in it, with the index of its document. An alias
+# names the last anchor of its name before it, so an alias with no anchor
+# of its name before it in its own document names an anchor of another
+# document. lint reads each per-service lok8s.yaml with it
+# (lint::_lok8s_read). Go twin: foreignAliases (internal/lint/services.go).
+lint::_foreign_aliases() {
+  local file="${1}" index anchor alias at=""
+  local -A last=() said=()
+  # One line for each node: the index of its document, &anchor and *alias,
+  # each with no name when the node has none. yq writes --- before the
+  # lines of a document after the first: a line whose index is not a
+  # number is no node. The prefix _ keeps a name @ or * a plain key of the
+  # arrays.
+  while read -r index anchor alias; do
+    [[ "${index}" =~ ^[0-9]+$ ]] || continue
+    if [[ "${index}" != "${at}" ]]; then
+      last=()
+      at="${index}"
+    fi
+    anchor="${anchor#&}" alias="${alias#\*}"
+    if [[ -n "${alias}" && -z "${last[_${alias}]+set}" && -z "${said[_${alias}]+set}" ]]; then
+      said[_${alias}]=1
+      echo "${alias}"
+    fi
+    [[ -z "${anchor}" ]] || last[_${anchor}]=1
+  done < <(yq -r '... | [document_index, "&" + anchor, "*" + ((select(kind == "alias") | alias) // "")] | join(" ")' "${file}" 2>/dev/null)
 }
 
 # lint::_merge_copy <file> <var>: sets <var> to the file that the reads of
@@ -509,7 +547,7 @@ lint::_kind_check() {
 # validates the per-service lok8s.yaml there. Each read goes through the
 # merge keys (<<) as Tilt reads services.yaml with yaml.v2 (lint::_keys,
 # lint::_has, and yq path reads of the file of lint::_merge_copy), after
-# the check of the merge keys (lint::_services_merges).
+# the check of the merge keys (lint::_merges).
 # Usage: lint::services
 # Returns: 1 if any errors found, 0 otherwise (also 0 when no services.yaml).
 lint::services() {
@@ -527,7 +565,7 @@ lint::services() {
   # a key twice, a file that yaml.v2 refuses, whose merge keys cost too many
   # map reads, or in which a merge list defines an anchor, is one error,
   # and lint checks nothing else in services.yaml.
-  if ! lint::_services_merges "${svc_file}"; then
+  if ! lint::_merges "${svc_file}"; then
     error "  1 services.yaml/lok8s.yaml validation error(s)"
     return 1
   fi
@@ -543,7 +581,7 @@ lint::services() {
 
   # -- anchors -- an anchor whose value holds an alias of itself: Tilt
   # stops on the file. Each such anchor is one error, and lint goes on: the
-  # reads below expand no alias (_LINT_DEREF), and lint::_services_merges
+  # reads below expand no alias (_LINT_DEREF), and lint::_merges
   # stopped lint on a merge key that reads itself.
   local self_alias
   while IFS= read -r self_alias; do
@@ -714,39 +752,116 @@ lint::services() {
   fi
 }
 
-# -- single per-service lok8s.yaml --------------------------------------------
-# Validates one lok8s.yaml against the bare schema. `build` is required UNLESS
-# `components` is present (the two are mutually exclusive). When `components`
-# is present, each entry needs `name` + `build`.
-# Usage: lint::lok8s_yaml <service_name> <lok8s.yaml path>
-# Returns: number of errors found
-lint::lok8s_yaml() {
-  local name="${1}" file="${2}"
-  local errs=0
+# lint::_lok8s_read <service_name> <lok8s.yaml path>: reads a per-service
+# lok8s.yaml as Tilt reads it with read_yaml (yaml.v2), and prints the text
+# that the reads of lint::lok8s_yaml and lint::drift go to: the one
+# document that is not null, with each merge list in reverse order. Before
+# that, the checks that stop the reads, in this order: a map with a key
+# twice in a document, an alias of an anchor in another document, the
+# documents, the anchors whose value holds an alias of itself, and the
+# merge keys. Prints each such problem as an [error] line, prints no text, and returns the number of
+# problems (0 when the reads can go on). Go twin: lok8sRead
+# (internal/lint/services.go).
+lint::_lok8s_read() {
+  local name="${1}" file="${2}" label="lok8s.yaml (${1})" errs=0 doc text
 
-  # -- keys twice -- a map with two keys of the same text
-  # (lint::_equal_keys): yq keeps one entry of the text, so the walk of the
-  # anchors and the reads after it would not see the entries before it.
-  # One error, and lint checks nothing else in this file. Go twin: the same
-  # step of lok8sYAML.
-  lint::_equal_keys "${file}" "lok8s.yaml (${name})" || return 1
+  # -- keys twice -- a map with two keys of the same text, in each document
+  # of the file (lint::_equal_keys), the first one in the order of the
+  # file: yq keeps one entry of the text, so `...` and the reads after this
+  # step do not see the entries before it. Thus the walk of the aliases
+  # below would miss an anchor or an alias in such an entry. One error, and
+  # lint checks nothing else in this file. Go twin: the same step of
+  # lok8sRead (lok8sEqualKeys).
+  local index
+  while IFS= read -r index; do
+    [[ "${index}" =~ ^[0-9]+$ ]] || continue
+    lint::_equal_keys "${file}" "${label}" "${index}" || return 1
+  done < <(yq -r 'document_index' "${file}" 2>/dev/null)
+
+  # -- aliases of other documents -- Tilt splits the file into its
+  # documents and decodes each one alone (read_yaml: NewYAMLReader of
+  # k8s.io/apimachinery, then yaml.v2), so an alias of an anchor in another
+  # document stops it: "unknown anchor 'x' referenced". yq reads the file as
+  # one stream, and the alias gets the node of the other document. Each such
+  # alias name is one error, also in a document that is null, and lint
+  # checks nothing else in this file. Tilt decodes each document before it
+  # counts them, so this check comes before the count. It also keeps the
+  # count below the same in both twins: a document that is an alias of a null document
+  # (`&n ~` then `*n`) is not null for the select below, and null for
+  # lok8sDoc. Go twin: the same step of lok8sRead (foreignAliases).
+  local foreign
+  while IFS= read -r foreign; do
+    [[ -n "${foreign}" ]] || continue
+    error "  ${label}: the alias *${foreign} names an anchor of another YAML document, and Tilt stops on such a file (unknown anchor '${foreign}' referenced). Put the anchor in the document of the alias."
+    errs=$(( errs + 1 ))
+  done < <(lint::_foreign_aliases "${file}")
+  (( errs == 0 )) || return "${errs}"
+
+  # -- documents -- Tilt reads the file with read_yaml: it skips each
+  # document that is null (an empty document, a comment only, ~), and it
+  # stops on a file with more than one other document ("expected a yaml
+  # document but found a yaml stream"). Such a file is one error, and lint
+  # checks nothing else in it. Else lint reads the document that is not
+  # null, or the first one. yq gives the documents before a document that
+  # it cannot parse. Go twin: lok8sDoc.
+  local -a docs=()
+  mapfile -t docs < <(yq -r 'select(tag != "!!null") | document_index' "${file}" 2>/dev/null)
+  if (( ${#docs[@]} > 1 )); then
+    error "  ${label}: the file has more than one YAML document that is not null, and Tilt stops on such a file (expected a yaml document but found a yaml stream). Keep one document."
+    return 1
+  fi
+  doc="${docs[0]:-0}"
+  [[ "${doc}" =~ ^[0-9]+$ ]] || doc=0
 
   # -- anchors -- an anchor whose value holds an alias of itself: Tilt
   # stops on the file (read_yaml decodes it with yaml.v2: "anchor 'x' value
   # contains itself"). Each such anchor is one error, and lint checks
   # nothing else in this file: a yq path read through a merge key that
   # reads its own map (`- &c {<<: *c, name: x}`) recurses until the memory
-  # runs out. Go twin: the same step of lok8sYAML.
+  # runs out.
   local self_alias
   while IFS= read -r self_alias; do
     [[ -n "${self_alias}" ]] || continue
     error "  lok8s.yaml (${name}): the value of the anchor &${self_alias} holds the alias *${self_alias}, and Tilt stops on such a file (anchor '${self_alias}' value contains itself). Remove the alias."
     errs=$(( errs + 1 ))
-  done < <(lint::_self_aliases "${file}")
+  done < <(lint::_self_aliases "${file}" "${doc}")
   (( errs == 0 )) || return "${errs}"
 
+  # -- merge keys -- Tilt reads the merge keys (<<) of the file as in
+  # services.yaml, so lint checks them as there (lint::_merges, which runs
+  # the check of the keys twice again): a problem is one error. The reads go to the text of the document with
+  # each merge list in reverse order (spec::merge_order), as
+  # lint::_merge_copy writes the copy of services.yaml: a yq path read then
+  # goes through the merge keys in the order of yaml.v2. The text is not a
+  # file, so it needs no RETURN trap: the trap of lint::_merge_copy removes
+  # the copy of services.yaml.
+  lint::_merges "${file}" "${label}" "${doc}" || return 1
+  text=$(yq "select(document_index == ${doc})" "${file}" 2>/dev/null)
+  text=$(spec::merge_order "${text}" 2>/dev/null)
+  printf '%s\n' "${text}"
+}
+
+# -- single per-service lok8s.yaml --------------------------------------------
+# Validates one lok8s.yaml against the bare schema. `build` is required UNLESS
+# `components` is present (the two are mutually exclusive). When `components`
+# is present, each entry needs `name` + `build`. The reads go through the
+# file as Tilt reads it with read_yaml (yaml.v2): the one document that is
+# not null, the merge keys (<<) in the order of yaml.v2, and an alias.
+# Go twin: lok8sYAML (internal/lint/services.go).
+# Usage: lint::lok8s_yaml <service_name> <lok8s.yaml path>
+# Returns: number of errors found
+lint::lok8s_yaml() {
+  local name="${1}" file="${2}"
+  local errs=0 text
+
+  # -- the read -- the documents, the keys twice, the anchors and the merge
+  # keys of the file (lint::_lok8s_read). A problem there is an error, and
+  # lint checks nothing else in this file. The reads below go to the text
+  # that it prints.
+  text=$(lint::_lok8s_read "${name}" "${file}") || return "$?"
+
   local -a keys=()
-  mapfile -t keys < <(yq -r 'keys | .[]' "${file}" 2>/dev/null)
+  mapfile -t keys < <(spec::merge_keys "${text}" . 2>/dev/null)
   local k
   for k in "${keys[@]}"; do
     [[ -n "${k}" ]] || continue
@@ -772,33 +887,33 @@ lint::lok8s_yaml() {
   # Validate each components[] entry: name + build required.
   if [[ "${has_components}" == 1 ]]; then
     local ctype
-    ctype=$(yq -r '.components | type' "${file}" 2>/dev/null)
+    ctype=$(yq -r ". as \$root | .components | ${_LINT_DEREF} | type" <<< "${text}" 2>/dev/null)
     # mikefarah yq emits '!!seq' for lists; tolerate a bare 'seq' too.
     if [[ "${ctype}" != "!!seq" && "${ctype}" != "seq" ]]; then
       error "  lok8s.yaml (${name}): 'components' must be a list"
       errs=$(( errs + 1 ))
     else
       local count i
-      count=$(yq -r '.components | length' "${file}" 2>/dev/null)
+      count=$(yq -r ". as \$root | .components | ${_LINT_DEREF} | length" <<< "${text}" 2>/dev/null)
       [[ "${count}" =~ ^[0-9]+$ ]] || count=0
       for (( i = 0; i < count; i++ )); do
         local cname
-        cname=$(yq -r ".components[${i}].name // \"\"" "${file}" 2>/dev/null)
+        cname=$(yq -r ".components[${i}].name // \"\"" <<< "${text}" 2>/dev/null)
         if [[ -z "${cname}" || "${cname}" == "null" ]]; then
           error "  lok8s.yaml (${name}): components[${i}] is missing required 'name'"
           errs=$(( errs + 1 ))
-          cname="[${i}]"
+          cname="${i}"
         fi
         # build required on each component.
         local cbuild
-        cbuild=$(yq -r ".components[${i}].build // \"\"" "${file}" 2>/dev/null)
+        cbuild=$(yq -r ".components[${i}].build // \"\"" <<< "${text}" 2>/dev/null)
         if [[ -z "${cbuild}" || "${cbuild}" == "null" ]]; then
           error "  lok8s.yaml (${name}): components[${cname}] is missing required 'build'"
           errs=$(( errs + 1 ))
         fi
         # component entry keys.
         local -a ckeys=()
-        mapfile -t ckeys < <(yq -r ".components[${i}] | keys | .[]" "${file}" 2>/dev/null)
+        mapfile -t ckeys < <(spec::merge_keys "${text}" ".components[${i}]" 2>/dev/null)
         for k in "${ckeys[@]}"; do
           [[ -n "${k}" ]] || continue
           if ! _lint_in_list "${k}" "${_LINT_LOK8S_COMPONENT[@]}"; then
@@ -831,7 +946,7 @@ lint::drift() {
   # The reads below go through the merge keys (<<) as Tilt reads them, as
   # in lint::services. A file whose merge keys lint::services refuses gets
   # no drift warning: lint::services printed the problem.
-  lint::_services_merges "${svc_file}" 2>/dev/null || return 0
+  lint::_merges "${svc_file}" 2>/dev/null || return 0
   local svc_read
   lint::_merge_copy "${svc_file}" svc_read || return 0
 
@@ -870,16 +985,19 @@ lint::drift() {
     # NOT the service name — so check every component's label.
     local ddir="${sdir}/deploy"
     if [[ -d "${ddir}" ]]; then
-      local lokfile="${sdir}/lok8s.yaml" ncomp
+      local lokfile="${sdir}/lok8s.yaml" ncomp lok_text
       local -a route_names=("${name}")
       if [[ -f "${lokfile}" ]]; then
+        # The reads go through the file as Tilt reads it (lint::_lok8s_read).
         # A lok8s.yaml that yq cannot parse counts as no components, as the
-        # Go twin reads it: the label of the service name. lo runs with
-        # set -e, so a failed read here would end lo before the RETURN trap
-        # of lint::_merge_copy removes the copy of services.yaml.
-        ncomp=$(yq -r '.components // [] | length' "${lokfile}" 2>/dev/null) || ncomp=""
+        # Go twin reads it: the label of the service name. So does a file
+        # with a problem of lint::_lok8s_read: lint::services printed it.
+        # lo runs with set -e, so a failed read here would end lo before the
+        # RETURN trap of lint::_merge_copy removes the copy of services.yaml.
+        lok_text=$(lint::_lok8s_read "${name}" "${lokfile}" 2>/dev/null) || lok_text=""
+        ncomp=$(yq -r ". as \$root | (.components | ${_LINT_DEREF}) // [] | length" <<< "${lok_text}" 2>/dev/null) || ncomp=""
         if [[ "${ncomp}" =~ ^[0-9]+$ ]] && (( ncomp > 0 )); then
-          mapfile -t route_names < <(yq -r '.components[].name' "${lokfile}" 2>/dev/null)
+          mapfile -t route_names < <(yq -r '.components[].name' <<< "${lok_text}" 2>/dev/null)
         fi
       fi
       local rname
