@@ -756,7 +756,7 @@ spec::_is_image_tag() {
 # cordon or drain, the controller adds a cordon and a drain init container to
 # the Plan's Job. Both run the kubectl image that the addon pins (kubectl.image
 # in addons/system-upgrade-controller/values.yaml). rancher/kuberlr-kubectl
-# v9.0.6 bundles kubectl 1.35, 1.36 and 1.37, and its binary downloads are off.
+# v9.0.7 bundles kubectl 1.35, 1.36 and 1.37, and its binary downloads are off.
 # kuberlr picks a kubectl within one minor of the API server, so the image
 # serves Kubernetes 1.34 to 1.38. On another minor, kuberlr runs the newest
 # kubectl of the image, outside the kubectl version skew policy. `lo doctor`

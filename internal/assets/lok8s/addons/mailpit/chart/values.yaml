@@ -10,7 +10,7 @@ image:
   # digest here, and appVersion in Chart.yaml. A mirror that you set through
   # image.repository must hold the image with this digest; for another image,
   # set image.tag too.
-  tag: v1.34.0@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+  tag: v1.35.1@sha256:FILL-IN-THE-INDEX-DIGEST
 
 resources:
   requests:
