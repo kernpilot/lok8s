@@ -24,7 +24,9 @@ spec:
     # kuberlr allows one minor version of skew, so the drain runs within
     # the skew policy on 1.34 to 1.38 only. The addon renders for 1.35, so
     # the scenario runs on 1.35: the v1.35.0 image of the release notes of
-    # kind v0.31.0, the kind that .bin/b.lock pins.
+    # kind v0.31.0. The pinned kind is v0.32.0 (KindVersion in
+    # internal/toolchain/pins.go, and .bin/b.lock). Its release notes list
+    # v1.35.5, and they do not guarantee a node image of an older release.
     version: v1.35.0@sha256:452d707d4862f52530247495d180205e029056831160e22870e37e3f6c1ac31f
   cluster:
     domain: 135.lok8s.dev
