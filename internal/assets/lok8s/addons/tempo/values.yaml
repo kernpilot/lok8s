@@ -1,4 +1,4 @@
-# Grafana Tempo (single-binary `tempo` chart, v1.24.1) — pruned, kubehz values.
+# Grafana Tempo (single-binary `tempo` chart, v1.24.1): a pruned set of values.
 #
 # Defaults are kept wherever sane; this file only carries the decisions that
 # differ. Tempo is INTERNAL-ONLY: no chart Ingress, no gateway HTTPRoute. It is
@@ -9,8 +9,8 @@
 #
 # Storage: one PVC on the `ceph-bulk` class (see `persistence` below). The
 # class is pinned so a change of the cluster default does not re-home the
-# volume. One StatefulSet, one PVC, no replication: an accepted single point
-# of failure for the pilot.
+# volume. One StatefulSet, one PVC, no replication: a single point of
+# failure that this addon accepts for a small cluster.
 #
 # ── Grafana datasource (ACTION REQUIRED, handled outside this target) ────────
 # Grafana queries Tempo DIRECTLY via a Tempo datasource — there is no
@@ -40,7 +40,7 @@
 
 tempo:
   # Compactor block retention — how long traces are kept before compaction
-  # drops them. 72h is a sensible pilot window on a 20Gi local PVC.
+  # drops them. 72h fits the 20Gi PVC below; change the two together.
   retention: 72h
 
   # OTLP is the receiver we actually want. Bind on all interfaces so in-cluster
@@ -107,7 +107,8 @@ tempo:
 
 # Persist trace blocks + WAL across pod restarts. Mounts at /var/tempo, which is
 # where storage.trace.local.path / wal.path point. (The metrics-generator keeps
-# its own scratch WAL on an ephemeral /tmp emptyDir — acceptable for the pilot.)
+# its own scratch WAL on an ephemeral /tmp emptyDir. A pod restart loses it,
+# and this addon accepts that.)
 persistence:
   enabled: true
   storageClassName: ceph-bulk
@@ -126,10 +127,10 @@ tempoQuery:
   enabled: false
 
 # ── NetworkPolicy ────────────────────────────────────────────────────────────
-# Left OFF for the pilot (chart default). The reference monitoring stack does
-# not lock Tempo down at L3, and the in.net `kubehz` gateway is already
-# IP-allowlisted. A standard networking.k8s.io/v1 NetworkPolicy can be added
-# later to restrict ingress to the OTLP receiver ports (4317/4318) and the query
-# port (3200) — we deliberately do NOT use Cilium CRDs (the cluster CNI is not
-# Cilium). If/when wanted, set the chart's `networkPolicy.enabled: true` (it
-# emits a standard NetworkPolicy) rather than hand-rolling one.
+# Left OFF (chart default). Tempo has no route through a gateway (see the
+# header), so only clients in the cluster reach it. A standard
+# networking.k8s.io/v1 NetworkPolicy can restrict ingress to the OTLP
+# receiver ports (4317/4318) and the query port (3200). It works with any CNI
+# that enforces NetworkPolicy, so this addon uses no CNI-specific policy CRD.
+# If wanted, set the chart's `networkPolicy.enabled: true` (it emits a
+# standard NetworkPolicy) rather than hand-rolling one.

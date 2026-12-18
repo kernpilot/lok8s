@@ -2,8 +2,8 @@
 # backend), inflated via khelm at kustomize build time.
 #
 # This is the SINGLE-BINARY `tempo` chart (appVersion 2.9.0 at this pin) — NOT
-# `tempo-distributed`. One StatefulSet, local filesystem trace storage on a
-# local-path PVC. Sized for the single-node pilot worker.
+# `tempo-distributed`. One StatefulSet, local filesystem trace storage on one
+# PVC (`persistence` in values.yaml). Sized for a small cluster.
 #
 # The ChartRenderer `metadata.name` is used by khelm as the Helm RELEASE name,
 # so it prefixes every generated resource and is also the Service name. We pin

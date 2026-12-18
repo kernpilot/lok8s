@@ -30,12 +30,12 @@ spec:
   parametersRef:
     group: gateway.envoyproxy.io
     kind: EnvoyProxy
-    name: kubehz-proxy
+    name: hetzner-lb
     namespace: envoy-gateway-system
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
-metadata: { name: kubehz-proxy, namespace: envoy-gateway-system }
+metadata: { name: hetzner-lb, namespace: envoy-gateway-system }
 spec:
   provider:
     type: Kubernetes
@@ -67,12 +67,12 @@ PROXY protocol on **both** sides (mismatch breaks every connection):
 ```yaml
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
-metadata: { name: kubehz-proxy-protocol, namespace: default }
+metadata: { name: proxy-protocol, namespace: default }
 spec:
   targetRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway
-      name: kubehz
+      name: my-gateway     # the name of your Gateway
   proxyProtocol: {}        # v1.7+; supersedes the deprecated enableProxyProtocol
 ```
 
