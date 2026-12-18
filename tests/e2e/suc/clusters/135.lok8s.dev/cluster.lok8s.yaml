@@ -20,7 +20,7 @@ spec:
   runtime: kind
   kubernetes:
     # Not the framework default (v1.31.12). The addon's kubectl image
-    # (rancher/kuberlr-kubectl v9.0.6) bundles kubectl 1.35 to 1.37, and
+    # (rancher/kuberlr-kubectl v9.0.7) bundles kubectl 1.35 to 1.37, and
     # kuberlr allows one minor version of skew, so the drain runs within
     # the skew policy on 1.34 to 1.38 only. The addon renders for 1.35, so
     # the scenario runs on 1.35: the v1.35.0 image of the release notes of

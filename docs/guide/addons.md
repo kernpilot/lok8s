@@ -2257,7 +2257,7 @@ After the opt-out, `lo doctor` reports the binding as
 `values.yaml` pins both images by digest: the controller
 (`rancher/system-upgrade-controller:v0.21.1@sha256:…`) and the kubectl
 image of the cordon and drain containers
-(`rancher/kuberlr-kubectl:v9.0.6@sha256:…`). The container runtime pulls by
+(`rancher/kuberlr-kubectl:v9.0.7@sha256:…`). The container runtime pulls by
 the digest, so a re-pushed tag changes nothing. A mirror that you set
 through `global.cattle.systemDefaultRegistry` must keep the digests. On a
 bump, change the tag and the digest together, then refresh the render

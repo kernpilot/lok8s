@@ -23,6 +23,8 @@ var sucKubectlRanges = map[string][2]int{
 	"v8.2.3": {33, 37},
 	// kubectl 1.35, 1.36 and 1.37 (the same form of the file).
 	"v9.0.6": {34, 38},
+	// kubectl 1.35, 1.36 and 1.37 (the file is the same as at v9.0.6).
+	"v9.0.7": {34, 38},
 }
 
 // The range follows the pin: a tag without a row, or a range that is not
