@@ -337,7 +337,7 @@ var configHints = map[string]string{
 	"gatus":                        "configure monitored endpoints in the gatus target/values",
 	"local-path-provisioner":       "set as default StorageClass; values in addons/local-path-provisioner",
 	"loki":                         "bootstrap AFTER monitoring; pin storageClass/retention inline; add the Grafana Loki datasource in the monitoring values",
-	"mailpit":                      "expose via an HTTPRoute target (dev SMTP capture)",
+	"mailpit":                      "dev SMTP capture; the UI route is opt-in: route.enabled + route.gateway.name inline",
 	"metallb":                      "set the address pool via spec.loadBalancer.pool",
 	"metrics-server":               "usually no config; values in addons/metrics-server",
 	"monitoring":                   "Prometheus/Grafana scrape + OIDC config via the monitoring target values",

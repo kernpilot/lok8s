@@ -2768,7 +2768,11 @@ spec:
 - With no reserved key in the entry, the short form works too:
   `- mailpit: { route: { enabled: true, gateway: { name: my-gateway } } }`.
   With `dependsOn`, `wait` or another reserved key, the route goes under
-  `values:`, as above (see [Inline overrides](#inline-overrides)).
+  `values:`, as above (see [Inline overrides](#inline-overrides)). A
+  `route:` key next to a reserved key is not a value: lok8s ignores it
+  with no error.
+- An entry that sets `route.host` or `route.gateway.name` but not
+  `route.enabled: true` gets no route, with no error.
 - The HTTPRoute `mailpit` lives in `route.namespace` (default `default`),
   and the listener of the Gateway must allow routes from that namespace. A
   ReferenceGrant in the `mailpit` namespace lets the route reach the
@@ -2781,7 +2785,10 @@ Before v0.16.0 the values of the addon turned the route on, with a fixed
 gateway name. If you open the UI at `mailpit.<your domain>`, add the opt-in
 above before the next `lo bootstrap`. The bootstrap does not prune. If you
 do not turn the route on, delete the HTTPRoute `default/mailpit` and the
-ReferenceGrant `mailpit/allow-default-to-mailpit` by hand.
+ReferenceGrant `mailpit/allow-default-to-mailpit` by hand. These are the
+names for the default `route.namespace` (`default`). With another
+namespace `<ns>`, delete the HTTPRoute `<ns>/mailpit` and the
+ReferenceGrant `mailpit/allow-<ns>-to-mailpit`.
 :::
 
 ## Writing a custom addon
@@ -2817,7 +2824,7 @@ generic atom, the target carries only the glue.
 | CloudNativePG | `cnpg-operator` (operator + CRDs) | `cnpg-cluster` (the `Cluster` CR) |
 | Rook-Ceph | `rook-ceph` (operator + CRDs) | `rook-ceph` (CephCluster/pool/StorageClass) |
 | system-upgrade | `system-upgrade-controller` (controller + CRD) | `system-upgrade-controller` (the `Plan`s + trigger) |
-| Mailpit | `mailpit` (ns + deployment + service) | `mailpit` (HTTPRoute + ReferenceGrant) |
+| Mailpit | `mailpit` (ns + deployment + service, and the UI route as opt-in values: see [mailpit](#mailpit)) | none: the route needs the name of your Gateway only |
 
 Bootstrap the addon **before** the target that depends on it: CRDs/controller
 must exist before the CRs. When the per-cluster glue is *chart values* too large
