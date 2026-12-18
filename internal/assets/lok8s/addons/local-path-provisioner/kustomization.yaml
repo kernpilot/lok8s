@@ -5,7 +5,7 @@
 #
 # Vendored manifest is upstream v0.0.39, byte-for-byte:
 #   https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.39/deploy/local-path-storage.yaml
-#   sha256 FILL-IN-THE-SHA256-OF-THE-FILE
+#   sha256 6e588dc255fea9799e13e5d34336fbd84fe1d9a9700acf61c6dd6138cc754103
 # Refresh: re-download that tag, verify the sha, replace local-path-storage.yaml.
 #
 # lok8s.dev labels are metadata-only (includeSelectors: false) so the transformer

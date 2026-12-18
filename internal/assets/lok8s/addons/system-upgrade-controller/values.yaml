@@ -64,4 +64,4 @@ systemUpgradeController:
 kubectl:
   image:
     repository: rancher/kuberlr-kubectl
-    tag: v9.0.7@sha256:FILL-IN-THE-INDEX-DIGEST
+    tag: v9.0.7@sha256:908aaad0ec187dc8a173794c678160286556ea714ddeb5a989f9ee9932a9434a
