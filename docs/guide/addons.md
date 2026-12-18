@@ -911,6 +911,7 @@ gives the pinned chart versions.
 | `redis-operator-chart-rbac` | **Opt-in, not recommended**, after `redis-operator`: binds the chart's broad ClusterRole rules to the operator again (without the aggregation). See [redis-operator](#redis-operator) | raw manifests |
 | `system-upgrade-controller` | Rancher's system-upgrade-controller. It runs [without cluster-admin](#system-upgrade-controller), with both images pinned by digest. The `Plan`s go in a target | `rancher/system-upgrade-controller` 110.0.0 |
 | `system-upgrade-controller-cluster-admin` | **Opt-in, not recommended**, after `system-upgrade-controller`: binds the controller to cluster-admin again. See [system-upgrade-controller](#system-upgrade-controller) | raw manifests |
+| `mailpit` | Mailpit, an SMTP sink with a web UI. The UI route is **opt-in**: turn it on and give the name of your Gateway. See [mailpit](#mailpit) | local chart |
 
 ### Cilium driver-specific behavior
 
@@ -2734,6 +2735,54 @@ longer finds gets deleted. Read these changes before you bump:
 - Chart 1.24.0 gives the webhook container a restricted security context by
   default: no privilege escalation, no capabilities and a read-only root
   filesystem.
+
+### mailpit: the UI route is opt-in {#mailpit}
+
+The `mailpit` addon installs Mailpit in the `mailpit` namespace: an SMTP
+sink on port 1025 and a web UI on port 8025. By default it renders no
+route. lok8s ships no Gateway, so it cannot know the name of yours. Without
+the route, open the UI through a port-forward:
+
+```bash
+kubectl -n mailpit port-forward svc/mailpit 8025:8025
+```
+
+To publish the UI through your Gateway, turn the route on and give the name
+of the Gateway inline:
+
+```yaml
+spec:
+  bootstrap:
+    - mailpit:
+        dependsOn: [networking]   # the entry that makes your Gateway
+        values:
+          route:
+            enabled: true
+            gateway:
+              name: my-gateway    # no default
+              # namespace: default
+              # sectionName: https
+            # host: mail.example.dev   # default: mailpit.<spec.cluster.domain>
+```
+
+- With no reserved key in the entry, the short form works too:
+  `- mailpit: { route: { enabled: true, gateway: { name: my-gateway } } }`.
+  With `dependsOn`, `wait` or another reserved key, the route goes under
+  `values:`, as above (see [Inline overrides](#inline-overrides)).
+- The HTTPRoute `mailpit` lives in `route.namespace` (default `default`),
+  and the listener of the Gateway must allow routes from that namespace. A
+  ReferenceGrant in the `mailpit` namespace lets the route reach the
+  Service.
+- With `route.enabled: true` and no gateway name, the render stops:
+  `route.gateway.name is required when route.enabled`.
+
+::: warning Upgrade note: the route was on by default before v0.16.0
+Before v0.16.0 the values of the addon turned the route on, with a fixed
+gateway name. If you open the UI at `mailpit.<your domain>`, add the opt-in
+above before the next `lo bootstrap`. The bootstrap does not prune. If you
+do not turn the route on, delete the HTTPRoute `default/mailpit` and the
+ReferenceGrant `mailpit/allow-default-to-mailpit` by hand.
+:::
 
 ## Writing a custom addon
 

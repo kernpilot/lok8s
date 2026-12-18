@@ -5,8 +5,10 @@ Gated by route.enabled. Exposing the UI is cluster-specific — it depends on th
 cluster's Gateway name + the public domain — so it ships in the chart as VALUES
 (route.host, route.gateway.*) rather than as hard-coded glue: the default host
 is mailpit.${LOK8S_SPEC_CLUSTER_DOMAIN} (the cluster's spec.cluster.domain,
-resolved by envsubst at bootstrap), and everything is overridable inline, e.g.
-  - mailpit: { route: { host: mail.example.dev, gateway: { name: gw } } }
+resolved by envsubst at bootstrap), and everything is overridable inline. The
+route is off by default and has no default gateway name, so turn it on with
+the name of your Gateway, e.g.
+  - mailpit: { route: { enabled: true, gateway: { name: gw }, host: mail.example.dev } }
 
 The HTTPRoute lives in route.namespace (must satisfy the Gateway's
 allowedRoutes; default `default` to match a from:Same listener) while the

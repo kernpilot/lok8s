@@ -21,7 +21,8 @@ resources:
     memory: 128Mi
 
 # Route OFF by default at the chart level — exposing the UI is opt-in and needs
-# a host + gateway, which the addon values.yaml supplies.
+# a host + gateway. The addon values.yaml supplies the host and keeps the route
+# off; the cluster spec turns it on and names the gateway inline.
 route:
   enabled: false
   host: ""

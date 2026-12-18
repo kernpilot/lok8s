@@ -1,13 +1,16 @@
 # Mailpit addon values — the override surface. Bootstrap stacks these as
 #   base (this file) < values.<driver>.yaml < values.<provider>.yaml < inline
-# (see docs/guide/addons.md), so a consumer flips the route or retargets its
-# host INLINE in the cluster spec's bootstrap list, e.g.:
-#   - mailpit: { route: { host: mail.example.dev } }   # different subdomain
-#   - mailpit: { route: { enabled: false } }            # SMTP sink only, no UI route
+# (see docs/guide/addons.md), so a consumer turns the UI route on, or
+# retargets its host, INLINE in the cluster spec's bootstrap list, e.g.:
+#   - mailpit: { route: { enabled: true, gateway: { name: gw } } }
+#   - mailpit: { route: { enabled: true, gateway: { name: gw }, host: mail.example.dev } }
+# With a reserved key in the entry (dependsOn, wait, ...), put the route
+# under `values:` (docs/guide/addons.md, "Inline overrides").
 route:
-  # Expose the UI by default — if you bootstrap mailpit you usually want to see
-  # the captured mail. Set enabled:false inline for an SMTP-only sink.
-  enabled: true
+  # The UI route is OPT-IN. lok8s ships no Gateway, so it cannot know the
+  # name of yours. Without the route, mailpit is an SMTP sink, and its UI is
+  # reachable through a port-forward to the mailpit Service (port 8025).
+  enabled: false
   # Default host = mailpit.<cluster-domain>. ${LOK8S_SPEC_CLUSTER_DOMAIN} is the
   # cluster's spec.cluster.domain, exported + envsubst-whitelisted by both the lo
   # and kubeone drivers; it is resolved post-render in the bootstrap envsubst
@@ -17,8 +20,8 @@ route:
   # for a from:Same listener).
   namespace: default
   gateway:
-    # The shared Envoy Gateway. `kubehz` is this workspace's gateway name (set in
-    # the networking target); override inline on clusters that name it otherwise.
-    name: kubehz
+    # The name of your Gateway. No default: with route.enabled and no name,
+    # the render stops ("route.gateway.name is required when route.enabled").
+    name: ""
     namespace: default
     sectionName: https
