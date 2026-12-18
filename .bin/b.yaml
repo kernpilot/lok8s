@@ -105,7 +105,9 @@ binaries:
   # of a project. kind v0.32.0 defaults to kindest/node v1.36.1. The e2e
   # clusters (tests/e2e/) set their node images (v1.31.4, v1.31.12 and
   # v1.35.0). Bump it with KindVersion, then mise.toml, and run
-  # `b install kind` to refresh its .bin/b.lock row.
+  # `b install kind` to refresh its .bin/b.lock row. The comment of
+  # tests/e2e/suc/clusters/135.lok8s.dev/cluster.lok8s.yaml names the
+  # pinned kind and the images of its release notes: change it too.
   kind:
     version: v0.32.0
     groups: [local]

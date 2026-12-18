@@ -97,9 +97,11 @@ const (
 // wrangler = rancher/wrangler v3.8.0-rc.3, client-go = k8s.io/client-go
 // v0.37.2, kubectl = k8s.io/kubectl v0.36.2. The kubectl image bundles
 // kubectl 1.35 to 1.37 (since rancher/kuberlr-kubectl v9.0.6). The drain and
-// cordon code of k8s.io/kubectl v0.37.4 (pkg/drain, pkg/cmd/drain) makes the
-// same API requests as v0.36.2: only its output and its server dry run
-// change. SUC v0.21.1 makes the same API requests as v0.20.1:
+// cordon code of k8s.io/kubectl v0.35.12 and v0.37.4 (pkg/drain,
+// pkg/cmd/drain) makes the same API requests as v0.36.2. v0.35.12 differs
+// in a message, a color helper and the context of the DaemonSet get only;
+// v0.37.4 in its output and its server dry run only. SUC v0.21.1 makes the
+// same API requests as v0.20.1:
 // each entry below was checked against the new tags. A cache (informer)
 // makes a list and a watch request. Against an apiserver that serves watch-list
 // (1.35 does) it makes one watch with sendInitialEvents and falls back to

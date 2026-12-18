@@ -6,7 +6,11 @@
 # Vendored manifest is upstream v0.0.39, byte-for-byte:
 #   https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.39/deploy/local-path-storage.yaml
 #   sha256 6e588dc255fea9799e13e5d34336fbd84fe1d9a9700acf61c6dd6138cc754103
-# Refresh: re-download that tag, verify the sha, replace local-path-storage.yaml.
+# Refresh: download local-path-storage.yaml of the new tag from the URL above,
+# write the sha256 of that download here (never the sum of the local file:
+# the test compares the two), replace the vendored file with it, and change
+# the tag in the two lines above. Then run `bash hack/sync-legacy-assets.sh`
+# (the .lok8s twin) and `go test ./internal/addons/ -run TestLocalPathManifestSum`.
 #
 # lok8s.dev labels are metadata-only (includeSelectors: false) so the transformer
 # never touches the provisioner Deployment's immutable selector.
