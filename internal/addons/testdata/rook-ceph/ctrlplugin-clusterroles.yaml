@@ -8,7 +8,7 @@
 # roles as whole objects; TestRookCephFixturesMatchChart re-renders the chart
 # (on CI, or LOK8S_ONLINE_TESTS=1) and fails on any drift from it.
 #
-# chart: ceph-csi-drivers 1.1.0
+# chart: ceph-csi-drivers 1.1.1
 #
 # Produced exactly like nodeplugin-clusterroles.yaml (see its header), taking
 # every *-ctrlplugin-cr ClusterRole instead. Refresh both files together on

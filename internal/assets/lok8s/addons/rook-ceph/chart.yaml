@@ -10,7 +10,15 @@ metadata:
   namespace: rook-ceph
 kubeVersion: "1.35.5"
 repository: https://charts.rook.io/release
-# Rook-Ceph operator v1.21.4 (≥v1.20.5 is the floor Rook's advisory sets for
+# Rook-Ceph operator v1.21.5 fixes GHSA-9955-2rcm-hw79: the host's
+# ceph-volume.log held the cephx key of each new raw-mode OSD, mode 0644. On
+# the upgrade, the prepare, crash collector and ceph-exporter pods remove it.
+# A node that runs none of them keeps an old file: remove it there by hand.
+# It also fixes GHSA-j2pg-5qw9-w5c6: the bucket notification controllers acted
+# on any ObjectBucket that a claim names. Encrypted OSDs on node devices (LVM
+# mode) log inside their container, so they wrote no such file.
+#
+# (≥v1.20.5 is the floor Rook's advisory sets for
 # Ceph CVE-2025-30156 — cephx key-type support). Set the Ceph image in the
 # cluster's CephCluster CR (not here) — the latest Ceph, kept in step with this
 # operator; the advisory pairs this operator with Ceph ≥v20.2.4 / ≥v19.2.6,
@@ -21,6 +29,6 @@ repository: https://charts.rook.io/release
 # fallback fixes #17724/#18006, but GPT stays the belt-and-braces default).
 # See docs/guide/bare-metal.md.
 chart: rook-ceph
-version: v1.21.4
+version: v1.21.5
 valueFiles:
   - values.yaml

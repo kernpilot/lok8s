@@ -905,7 +905,7 @@ gives the pinned chart versions.
 | `cert-manager-webhook-hetzner` | Hetzner DNS-01 ACME solver webhook. **Opt-in**: bootstrap *after* `cert-manager`. Only clusters that issue via Hetzner DNS-01 (e.g. Let's Encrypt on a public plane) need it; kind/dev clusters serving their Gateway from a `cert:` Secret skip it. | `cert-manager-webhook-hetzner` 0.9.1 |
 | `envoy-gateway` | Envoy Gateway controller **+ the upstream Gateway API CRD bundle**. See [upgrading in place](#envoy-gateway-upgrading-in-place) before you bump the pin | `envoyproxy/gateway-helm` v1.10.0 |
 | `external-dns` | ExternalDNS with the Hetzner DNS webhook as a sidecar. It publishes the hostnames of the Gateway API routes. To publish Services too, see [external-dns](#external-dns) | `external-dns/external-dns` 1.24.0 |
-| `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.21.4, `ceph-csi-drivers` 1.1.0 |
+| `rook-ceph` | Rook-Ceph operator + CRDs, and the ceph-csi-operator work orders that yield the RBD `CSIDriver`. The CSI node plugin runs with a [narrowed ClusterRole](#rook-ceph) | `rook-release/rook-ceph` v1.21.5, `ceph-csi-drivers` 1.1.1 |
 | `rook-ceph-csi-kms` | **Opt-in**, after `rook-ceph`: gives the CSI plugins back the API grants of the ceph-csi features that a cluster uses (a KMS type, `mounter: rbd-nbd`, block-volume metrics), one `values.kms` option per feature. No option stops the render; `all` renders the rules of earlier releases. See [rook-ceph](#rook-ceph) | local chart |
 | `redis-operator` | The OT-CONTAINER-KIT Redis operator + CRDs (`Redis`, `RedisReplication`, `RedisSentinel`, `RedisCluster`). It runs with [narrowed RBAC](#redis-operator), and nothing aggregates into the built-in `admin` role. The CRs go in a target | `ot-container-kit/redis-operator` 0.27.0 |
 | `redis-operator-chart-rbac` | **Opt-in, not recommended**, after `redis-operator`: binds the chart's broad ClusterRole rules to the operator again (without the aggregation). See [redis-operator](#redis-operator) | raw manifests |
@@ -1744,8 +1744,9 @@ spec:
 ```
 
 Each option renders only the rules that its feature calls in ceph-csi
-v3.18.1 (the plugin image of ceph-csi-operator v1.1.0), and binds them only
-to the plugin that makes the call. The addon is a local chart:
+v3.18.1, and binds them only to the plugin that makes the call. That is the
+default plugin image of the operator image v1.1.0, which the
+ceph-csi-operator chart 1.1.1 installs. The addon is a local chart:
 `chart/templates/rbac.yaml` names the upstream call site of each rule. Two
 options render the union of their objects.
 

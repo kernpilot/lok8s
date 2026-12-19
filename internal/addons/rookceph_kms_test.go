@@ -8,7 +8,7 @@ package addons
 // kmsCalls is an inventory of those calls. It is written by hand from the
 // source of ceph-csi v3.18.1 (the plugin image of ceph-csi-operator
 // v1.1.0, internal/controller/defaults.go:37: the operator the rook-ceph
-// addon installs) and of Rook v1.21.4, each entry with its file:line. It
+// addon installs) and of Rook v1.21.5, each entry with its file:line. It
 // is not a runtime proof: a call that the inventory misses is missed here
 // too. A bump of the plugin image starts with a new read of the source.
 //
@@ -217,7 +217,7 @@ func kmsNodeOnly(feature, group, resource, verb, ns, name, source string) []kmsC
 	return []kmsCall{{feature, rbacCall{kmsNode, group, resource, verb, ns, name, source}}}
 }
 
-// kmsCalls: ceph-csi v3.18.1 unless the source names Rook (v1.21.4). A
+// kmsCalls: ceph-csi v3.18.1 unless the source names Rook (v1.21.5). A
 // name that the KMS configuration can change is rbacAnyName; a call in the
 // namespace of the PVC is rbacAtAnyNS. The `vault` type makes no call of
 // its own: it authenticates with the plugin's token file

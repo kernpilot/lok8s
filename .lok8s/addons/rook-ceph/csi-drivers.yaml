@@ -9,9 +9,16 @@
 # CSIDriver exists, and every ceph PVC stays Pending. (Root-caused on the kubehz
 # pilot 2026-07-02; verified against ceph-csi-operator v1.0.1.)
 #
-# Version tracks the ceph-csi-operator subchart that rook-ceph @v1.21.4 installs
-# (1.1.0, per the dependencies of its Chart.yaml). Keep drivers and operator in
-# lockstep. Changes 1.0.4 → 1.1.0 that touch our render are all in the plugin
+# Version tracks the ceph-csi-operator subchart that rook-ceph @v1.21.5 installs
+# (1.1.1, per the dependencies of its Chart.yaml). Keep drivers and operator in
+# lockstep. Changes 1.1.0 → 1.1.1 of this chart: templates/driver.yaml writes
+# the encryption ConfigMap as configMapName (it was configMapRef), and the
+# plugin volumes at the right indent. This file sets neither. The values.yaml
+# and the plugin ClusterRoles of the chart are the same. The subchart 1.1.1
+# still deploys the operator image v1.1.0, so the plugin image stays cephcsi
+# v3.18.1 (its default).
+#
+# Changes 1.0.4 → 1.1.0 that touch our render are all in the plugin
 # ClusterRoles (fixtures in internal/addons/testdata/rook-ceph/):
 #   - node plugin: `persistentvolumeclaims` gains `patch` for rbd and cephfs (the
 #     csi-addons sidecar writes a health annotation on the PVC), and the cephfs
@@ -35,7 +42,7 @@ metadata:
 kubeVersion: "1.35.5"
 repository: https://ceph.github.io/ceph-csi-operator
 chart: ceph-csi-drivers
-version: 1.1.0
+version: 1.1.1
 values:
   drivers:
     # rbd only. The CSIDriver is named metadata.name VERBATIM (the operator's
