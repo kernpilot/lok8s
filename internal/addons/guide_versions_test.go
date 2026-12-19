@@ -100,9 +100,11 @@ var docsRestatements = []struct {
 	{"guide/inventory.md", `(?m)^ +cert-manager {v} \(infrastructure\)$`, "cert-manager", "cert-manager", true},
 	{"guide/inventory.md", `"name": "cilium", "chartVersion": "{v}"`, "cilium", "cilium", true},
 	{"guide/inventory.md", `"name": "cert-manager", "chartVersion": "{v}"`, "cert-manager", "cert-manager", true},
-	// The ceph-csi-operator that rook-ceph installs has the version of the
-	// ceph-csi-drivers chart: the addon keeps the two in lockstep.
-	{"guide/addons.md", `the plugin image of ceph-csi-operator {v}\)`, "rook-ceph", "ceph-csi-drivers", false},
+	// The ceph-csi-operator chart that rook-ceph installs has the version of
+	// the ceph-csi-drivers chart: the addon keeps the two in lockstep. Its
+	// operator image can be older (the chart 1.1.1 installs the image
+	// v1.1.0), so the guide names the chart.
+	{"guide/addons.md", `ceph-csi-operator chart {v} installs`, "rook-ceph", "ceph-csi-drivers", false},
 	{"guide/addons.md", `Redis operator\n\(chart {v}, operator `, "redis-operator", "redis-operator", false},
 	{"guide/addons.md", `installs ExternalDNS \(chart {v}\)`, "external-dns", "external-dns", false},
 	{"reference/specs.md", "MetalLB is pinned to Helm chart version `{v}`", "metallb", "metallb", false},
