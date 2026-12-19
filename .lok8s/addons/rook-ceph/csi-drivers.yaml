@@ -6,14 +6,15 @@
 # OperatorConfig, plugin ServiceAccounts, or their RBAC — upstream ships those in
 # a SEPARATE `ceph-csi-drivers` chart that the rook-ceph chart does not pull in.
 # Result without this: the operator sits idle, no rook-ceph.rbd.csi.ceph.com
-# CSIDriver exists, and every ceph PVC stays Pending. (Root-caused on the kubehz
-# pilot 2026-07-02; verified against ceph-csi-operator v1.0.1.)
+# CSIDriver exists, and every ceph PVC stays Pending. (Root-caused on a pilot
+# cluster on 2026-07-02; verified against ceph-csi-operator v1.0.1.)
 #
 # Version tracks the ceph-csi-operator subchart that rook-ceph @v1.21.5 installs
 # (1.1.1, per the dependencies of its Chart.yaml). Keep drivers and operator in
-# lockstep. Changes 1.1.0 → 1.1.1 of this chart: templates/driver.yaml writes
-# the encryption ConfigMap as configMapName (it was configMapRef), and the
-# plugin volumes at the right indent. This file sets neither. The values.yaml
+# lockstep. Changes 1.1.0 → 1.1.1 of this chart: two templates (driver.yaml
+# and operatorConfig.yaml) write the encryption ConfigMap as configMapName,
+# not configMapRef. They also indent the plugin volumes right. This file
+# sets neither. The values.yaml
 # and the plugin ClusterRoles of the chart are the same. The subchart 1.1.1
 # still deploys the operator image v1.1.0, so the plugin image stays cephcsi
 # v3.18.1 (its default).

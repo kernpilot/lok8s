@@ -919,6 +919,7 @@ func TestRookCephFixturesMatchChart(t *testing.T) {
 	// The addon as shipped: no binding of the COSI ServiceAccount, by
 	// subject; the ClusterRole it referred to stays (only the binding goes).
 	shipped := renderCopy(func(string) {})
+	checkCSIOperator(t, root, shipped, readCSIDrivers(t, addon).Version)
 	for _, b := range cosiBindings(shipped) {
 		t.Errorf("the shipped render still binds %s/%s through ClusterRoleBinding/%s (roleRef %s)", rookCephNS, cosiSA, b.Name, roleRefName(b))
 	}
@@ -948,6 +949,89 @@ func TestRookCephFixturesMatchChart(t *testing.T) {
 			}
 		}
 	}
+}
+
+const (
+	// csiOperatorDeployment is the Deployment of the ceph-csi-operator
+	// subchart: its fullname (rook-ceph sets fullnameOverride ceph-csi) and
+	// -controller-manager. The constant csiOperatorImage is the image of its
+	// container manager, without the tag.
+	csiOperatorDeployment = "ceph-csi-controller-manager"
+	csiOperatorImage      = "quay.io/cephcsi/ceph-csi-operator"
+)
+
+// csiOperatorPluginDefaults maps an image tag of the ceph-csi-operator to its
+// default cephcsi plugin image. The operator runs that image when no Driver
+// and no OperatorConfig names one: imageDefaults["plugin"] in
+// internal/controller/defaults.go of that release. A new operator image
+// needs a new read of that file and a new entry here.
+var csiOperatorPluginDefaults = map[string]string{
+	"v1.1.0": "v3.18.1",
+}
+
+// csiGuideRE matches the sentence of the guide that names the plugin image,
+// the operator image and the chart that installs the operator. The sentence
+// is in the rook-ceph-csi-kms section of docs/guide/addons.md.
+var csiGuideRE = regexp.MustCompile(`calls in ceph-csi\s+(v[0-9]+\.[0-9]+\.[0-9]+), and binds them only\s+` +
+	`to the plugin that makes the call\. That is the\s+default plugin image of the operator image ` +
+	`(v[0-9]+\.[0-9]+\.[0-9]+), which the\s+ceph-csi-operator chart ([0-9]+\.[0-9]+\.[0-9]+) installs\.`)
+
+// checkCSIOperator checks the ceph-csi-operator of the shipped render. The
+// subchart has the version of the ceph-csi-drivers pin: the addon keeps the
+// two in lockstep, and the label helm.sh/chart holds the chart version. The
+// guide names the operator image of the render, and the plugin image that
+// this operator image runs by default (csiOperatorPluginDefaults).
+func checkCSIOperator(t *testing.T, root string, shipped map[string]object, driversPin string) {
+	t.Helper()
+	dep, ok := shipped[objKey("Deployment", rookCephNS, csiOperatorDeployment)]
+	if !ok {
+		t.Errorf("the shipped render lacks Deployment %s/%s (the ceph-csi-operator subchart)", rookCephNS, csiOperatorDeployment)
+		return
+	}
+	if got, want := dep.Labels["helm.sh/chart"], "ceph-csi-operator-"+driversPin; got != want {
+		t.Errorf("the ceph-csi-operator subchart renders helm.sh/chart %q, want %q: csi-drivers.yaml pins ceph-csi-drivers %s, and the two move together",
+			got, want, driversPin)
+	}
+	image := containerImage(dep.Doc, "manager")
+	repo, tag, ok := strings.Cut(image, ":")
+	if !ok || repo != csiOperatorImage {
+		t.Errorf("the ceph-csi-operator runs the image %q, want %s:<tag>", image, csiOperatorImage)
+		return
+	}
+	m := csiGuideRE.FindAllStringSubmatch(readDoc(t, root, guideAddons), -1)
+	if len(m) != 1 {
+		t.Errorf("%s/%s: %d matches of the sentence that names the CSI images, want 1: update csiGuideRE", docsDir, guideAddons, len(m))
+		return
+	}
+	plugin, operator := m[0][1], m[0][2]
+	if operator != tag {
+		t.Errorf("%s/%s names the operator image %s, but the chart installs %s", docsDir, guideAddons, operator, tag)
+	}
+	def, ok := csiOperatorPluginDefaults[tag]
+	if !ok {
+		t.Errorf("the ceph-csi-operator image %s is not in csiOperatorPluginDefaults: read imageDefaults in internal/controller/defaults.go of that release", tag)
+		return
+	}
+	if plugin != def {
+		t.Errorf("%s/%s names the plugin image %s, but the operator image %s runs %s by default", docsDir, guideAddons, plugin, tag, def)
+	}
+}
+
+// containerImage returns the image of the container name in the pod
+// template of a Deployment document, or "" when it has no such container.
+func containerImage(doc map[string]any, name string) string {
+	spec, _ := doc["spec"].(map[string]any)
+	tmpl, _ := spec["template"].(map[string]any)
+	pod, _ := tmpl["spec"].(map[string]any)
+	containers, _ := pod["containers"].([]any)
+	for _, c := range containers {
+		m, _ := c.(map[string]any)
+		if n, _ := m["name"].(string); n == name {
+			image, _ := m["image"].(string)
+			return image
+		}
+	}
+	return ""
 }
 
 // TestRookCephFixtureCompareDropsOnlyAddedLabels checks the compare of

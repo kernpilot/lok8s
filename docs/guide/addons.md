@@ -1587,10 +1587,13 @@ narrow the old role by hand with the same patch.
   `CSIDriver`. From then on every RBD publish makes the Secret read of the
   cgroup QoS (above), and the node plugin logs one warning for each publish.
 - The Rook chart renders `ROOK_CREATE_CSI_OPERATOR_RESOURCES` into its
-  operator ConfigMap from a value that its own `values.yaml` does not
-  define. The addon sets `csi.createCsiOperatorResources: true`. A copy of
-  the addon that sets `false` gets no `CephConnection` and no
-  `ClientProfile` from Rook, and a new cluster provisions no ceph volume.
+  operator ConfigMap from the value `csi.createCsiOperatorResources`. The
+  `values.yaml` of v1.21.4 did not define it, so the key rendered empty, and
+  the operator used its default `true`. The chart that the addon pins
+  defines it again, with `true`. The addon sets
+  `csi.createCsiOperatorResources: true`. A copy of the addon that sets
+  `false` gets no `CephConnection` and no `ClientProfile` from Rook, and a
+  new cluster provisions no ceph volume.
 - Rook v1.21 supports Kubernetes v1.32 through v1.37.
 - Rook now requires Ceph msgr2 by default, and msgr2 needs Linux kernel
   5.11 or later. For an older kernel, set
