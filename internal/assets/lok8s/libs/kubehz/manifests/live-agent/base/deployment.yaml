@@ -88,7 +88,7 @@ spec:
           #
           # THE SINGLE SOURCE OF TRUTH for the digest. Nothing else in this
           # kustomization repeats it.
-          image: ghcr.io/kernpilot/kubehz-agent@sha256:ded49bb7cefadcfd07331b71a4a23e89d6a665134a1fd67b85c5b3e1e86bca3d
+          image: ghcr.io/kernpilot/kubehz-agent@sha256:ab5f0b0225fe7b65c6e4ddd7cc488aa5725b4b3ef2cdeba2fb0ac1e417dc3881
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
