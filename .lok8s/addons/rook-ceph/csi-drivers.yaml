@@ -6,8 +6,8 @@
 # OperatorConfig, plugin ServiceAccounts, or their RBAC — upstream ships those in
 # a SEPARATE `ceph-csi-drivers` chart that the rook-ceph chart does not pull in.
 # Result without this: the operator sits idle, no rook-ceph.rbd.csi.ceph.com
-# CSIDriver exists, and every ceph PVC stays Pending. (Root-caused on a pilot
-# cluster on 2026-07-02; verified against ceph-csi-operator v1.0.1.)
+# CSIDriver exists, and every ceph PVC stays Pending. (Root-caused on
+# 2026-07-02; verified against ceph-csi-operator v1.0.1.)
 #
 # Version tracks the ceph-csi-operator subchart that rook-ceph @v1.21.5 installs
 # (1.1.1, per the dependencies of its Chart.yaml). Keep drivers and operator in
