@@ -1187,7 +1187,7 @@ the new image together with the Lease Role and its binding, so the new agent
 can act.
 
 Every one of these is documented at the rule in
-[`rbac-managed.yaml`](https://github.com/kernpilot/kubehz-agent/blob/v0.3.0/deploy/managed/rbac-managed.yaml),
+[`rbac-managed.yaml`](https://github.com/kernpilot/kubehz-agent/blob/v0.3.1/deploy/managed/rbac-managed.yaml),
 and lok8s ships that file byte-identical to the agent's own repo: the
 permissions you grant are the ones the public source documents. That link
 points at the exact release tag lok8s vendored, which is what makes
