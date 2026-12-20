@@ -3,8 +3,8 @@
 # that repo documents and audits, with nothing added on the way through lok8s —
 # these digests are how that claim is checked.
 #
-#   upstream: https://github.com/kernpilot/kubehz-agent/tree/v0.3.0/deploy
-#   commit:   b6e9eeff432ea00b874f88bd9a1fc2ca89aea7fb (tag v0.3.0)
+#   upstream: https://github.com/kernpilot/kubehz-agent/tree/v0.3.1/deploy
+#   commit:   589396eb7be8780100535a5dd4839badac9df11c (tag v0.3.1)
 #
 # Verified by tests/unit/kubehz_live_agent_test.bats on every run, with NO
 # upstream checkout required — that is the point. The older test could only

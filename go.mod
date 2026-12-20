@@ -4,7 +4,7 @@ go 1.26.12
 
 require (
 	charm.land/bubbles/v2 v2.2.2
-	charm.land/bubbletea/v2 v2.3.0
+	charm.land/bubbletea/v2 v2.4.1
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.1
 	filippo.io/age v1.4.0
@@ -13,7 +13,7 @@ require (
 	github.com/getsops/sops/v3 v3.13.3
 	github.com/kernpilot/lok8s/kustomize v0.0.0
 	github.com/mgoltzsche/khelm/v2 v2.9.0
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/njayp/ophis v1.1.4
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
