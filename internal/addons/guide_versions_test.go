@@ -143,6 +143,8 @@ var docsNotPins = []notPin{
 	{"reference/go-migration.md", "(`v0.21.1`, what lo-full links)", "the kustomize API version, not the controller image", false},
 	{"reference/go-migration.md", "`api v0.21.1` + `kyaml v0.21.1`", "the kustomize module versions, not the controller image", false},
 	{guideAddons, "#### Upgrading to v1.10.0 {#envoy-gateway-v1-10-0-hazards}", "the upgrade notes of the envoy-gateway v1.10.0 release", true},
+	// The cert-manager pin has the version of an older Rook chart.
+	{guideAddons, "`values.yaml` of v1.21.4 did not define it", "the values of the Rook chart v1.21.4, not the cert-manager pin", false},
 }
 
 // chartPin is one ChartRenderer document of an addon: the chart (a name, or
