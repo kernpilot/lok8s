@@ -111,7 +111,7 @@ _manifest_unchanged() {
   write_host_keys "${PINS}" cp-0=EC1
   run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
   assert_failure
-  assert_output --partial "kubeone inventory: no pinned host key for worker-0 in ${PINS}."
+  assert_output --partial "[error] kubeone inventory: no pinned host key for worker-0 in ${PINS}."
   assert_output --partial "On a running cluster: lo kubeone host-keys capture --domain test.dev."
   assert_output --partial "lo provision --trust-host-key worker-0=SHA256:<fingerprint> (the fingerprint from the console of the provider)"
   assert_output --partial "For the first provision of a new cluster: lo provision --accept-new-host-keys."
