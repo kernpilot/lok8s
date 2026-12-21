@@ -218,7 +218,7 @@ func writeHostKeysRaw(file string, pins map[string]string) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Chmod(name, 0o644); err != nil {
+	if err := os.Chmod(name, 0o644); err != nil { // #nosec G302 -- a committed file of public host keys, not a secret
 		_ = os.Remove(name)
 		return err
 	}
