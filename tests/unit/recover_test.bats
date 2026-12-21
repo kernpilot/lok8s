@@ -437,6 +437,34 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
   unset bootstrap_allow_unpinned
 }
 
+@test "recover passes --trust-host-key and --accept-new-host-keys to the provision" {
+  _fakes_all
+  _fake_preflight 0
+  provision::dispatch() { printf 'provision %s trust=%s accept=%s\n' "$1" "${LOK8S_TRUST_HOST_KEYS//$'\n'/,}" "${LOK8S_ACCEPT_NEW_HOST_KEYS}" >> "${RECORD}"; }
+  export -f provision::dispatch
+  force=1
+
+  run recover::_run "test.dom" 0 0 0 $'cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk\nworker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE' 1
+  assert_success
+  run cat "${RECORD}"
+  assert_line "provision test.dom trust=cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk,worker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE accept=1"
+}
+
+@test "recover: host key opt-outs of the environment do not reach the provision" {
+  _fakes_all
+  _fake_preflight 0
+  provision::dispatch() { printf 'provision %s trust=%s accept=%s\n' "$1" "${LOK8S_TRUST_HOST_KEYS:-<empty>}" "${LOK8S_ACCEPT_NEW_HOST_KEYS}" >> "${RECORD}"; }
+  export -f provision::dispatch
+  export LOK8S_TRUST_HOST_KEYS="cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk" LOK8S_ACCEPT_NEW_HOST_KEYS=1
+  force=1
+
+  run recover::_run "test.dom" 0 0
+  assert_success
+  run cat "${RECORD}"
+  assert_line "provision test.dom trust=<empty> accept=0"
+  unset LOK8S_TRUST_HOST_KEYS LOK8S_ACCEPT_NEW_HOST_KEYS
+}
+
 # ── main::recover flag wiring ────────────────────────────────────────────────
 
 # main::recover is the thin :args wrapper; the argsh :args builtin is absent when
@@ -490,6 +518,37 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
   # The flag is declared once, with its help text.
   run grep -c "'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk" "${_PROJECT_ROOT}/.lok8s/libs/recover"
   assert_output "1"
+}
+
+@test "main::recover checks --trust-host-key first and maps both host key flags to recover::_run" {
+  :args() {
+    shift  # drop the description
+    while (( $# )); do
+      case "$1" in
+        --trust-host-key)       trust_host_key+=("$2"); shift ;;
+        --accept-new-host-keys) accept_new_host_keys=1 ;;
+        -*)                     : ;;
+        *)                      domain="$1" ;;
+      esac
+      shift
+    done
+  }
+  recover::_run() { echo "run domain=$1 trust=${5//$'\n'/,} accept=$6" >> "${RECORD}"; }
+  export -f :args recover::_run
+
+  run main::recover --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --accept-new-host-keys test.dom
+  assert_success
+  run main::recover test.dom
+  assert_success
+  run main::recover --trust-host-key cp-0=SHA256:short test.dom
+  assert_failure
+  assert_output --partial "[error] --trust-host-key takes <name>=SHA256:<fingerprint>"
+  run main::recover --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --trust-host-key cp-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE test.dom
+  assert_failure
+  assert_output --partial "[error] --trust-host-key names cp-0 twice."
+  run cat "${RECORD}"
+  assert_output "run domain=test.dom trust=cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk accept=1
+run domain=test.dom trust= accept=0"
 }
 
 # ── consent guard ────────────────────────────────────────────────────────────

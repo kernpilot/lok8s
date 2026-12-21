@@ -153,6 +153,19 @@ type ProviderDestroyPlanner interface {
 // the destroy dispatch).
 const DestroyPlanEnv = "LOK8S_DESTROY_PLAN"
 
+// TrustHostKeysEnv and AcceptNewHostKeysEnv carry the two host key
+// opt-outs of `lo provision` and `lo recover` (--trust-host-key, one
+// <name>=SHA256:<fingerprint> per line, and --accept-new-host-keys, "1")
+// to the KubeOne inventory of the bash tree (kubeone::_host_keys_resolve).
+// Only those flags set them, in the environment of the one child that runs
+// the inventory. The binary clears an inherited value at start, and so
+// does the bash entrypoint, so no value in the caller's environment turns
+// the host key check off.
+const (
+	TrustHostKeysEnv     = "LOK8S_TRUST_HOST_KEYS"
+	AcceptNewHostKeysEnv = "LOK8S_ACCEPT_NEW_HOST_KEYS"
+)
+
 // Deps is what the dispatch hands a driver factory. Provider fields are nil
 // or empty until the dispatch loads a provider (bash sources the provider
 // into globals AFTER sourcing the driver; the shared pointer mirrors that —

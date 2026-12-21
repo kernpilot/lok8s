@@ -58,6 +58,7 @@ lo [flags]
 * [lo init](#lo-init)	 - Scaffold service config (lok8s.yaml/services.yaml/Tiltfile)
 * [lo kubeconfig](#lo-kubeconfig)	 - Print a domain kubeconfig (--oidc for kubelogin exec-plugin)
 * [lo kubehz](#lo-kubehz)	 - kubehz platform integration
+* [lo kubeone](#lo-kubeone)	 - KubeOne helpers: the pinned ssh host keys of the hosts
 * [lo kustomize](#lo-kustomize)	 - Manage kustomize plugins (Go)
 * [lo lint](#lo-lint)	 - Validate structure and specs
 * [lo mcp](#lo-mcp)	 - Serve the lo commands as MCP tools (stdio or HTTP)
@@ -2819,6 +2820,136 @@ lo kubehz status [flags]
 
 * [lo kubehz](#lo-kubehz)	 - kubehz platform integration
 
+## lo kubeone
+
+KubeOne helpers: the pinned ssh host keys of the hosts
+
+```
+lo kubeone [flags]
+```
+
+### Examples
+
+```
+  lo kubeone host-keys capture --domain prod.example.com
+  lo kubeone host-keys forget worker-1 --domain prod.example.com
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for kubeone
+```
+
+### SEE ALSO
+
+* [lo](#lo)	 - lok8s - local dev orchestration
+* [lo kubeone host-keys](#lo-kubeone-host-keys)	 - Pin the ssh host keys in clusters/&lt;domain>/host-keys.yaml
+
+## lo kubeone host-keys
+
+Pin the ssh host keys in clusters/&lt;domain>/host-keys.yaml
+
+```
+lo kubeone host-keys [flags]
+```
+
+### Examples
+
+```
+  lo kubeone host-keys capture --domain prod.example.com
+  lo kubeone host-keys forget worker-1 --domain prod.example.com
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for host-keys
+```
+
+### SEE ALSO
+
+* [lo kubeone](#lo-kubeone)	 - KubeOne helpers: the pinned ssh host keys of the hosts
+* [lo kubeone host-keys capture](#lo-kubeone-host-keys-capture)	 - Read and pin the host key of each Node (Kubernetes API)
+* [lo kubeone host-keys forget](#lo-kubeone-host-keys-forget)	 - Remove the pin of a host (the first step after a rebuild)
+
+## lo kubeone host-keys capture
+
+Read and pin the host key of each Node (Kubernetes API)
+
+### Synopsis
+
+Read the ECDSA host key (/etc/ssh/ssh_host_ecdsa_key.pub) of each host of the
+descriptor that is a Ready Node, and pin it in clusters/&lt;domain>/host-keys.yaml.
+
+For each Node, lo creates one short pod in kube-system, bound to the Node by
+nodeName: user nobody, no service account token, a read-only root file
+system, no capability, the image by digest, and one read-only hostPath
+volume (the public key file). The key comes back in the termination message
+of the pod (the pod status, which the kubelet writes), never in its log. lo
+deletes the pods when it ends, also on an error or a signal.
+
+lo prints the SHA256 fingerprint of each host. Compare it with the console of
+the host, then commit host-keys.yaml. lo never replaces a pin: a Node that
+reports another key stops the run, and nothing is written.
+
+```
+lo kubeone host-keys capture [flags]
+```
+
+### Examples
+
+```
+  lo kubeone host-keys capture --domain prod.example.com
+  lo kubeone host-keys capture --domain prod.example.com --node worker-1
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for capture
+      --node stringArray    Capture only this host (a server name of the descriptor that is a Ready Node; repeatable). Without it: each such host, and a warning for each other one
+```
+
+### SEE ALSO
+
+* [lo kubeone host-keys](#lo-kubeone-host-keys)	 - Pin the ssh host keys in clusters/&lt;domain>/host-keys.yaml
+
+## lo kubeone host-keys forget
+
+Remove the pin of a host (the first step after a rebuild)
+
+### Synopsis
+
+Remove the pin of each named host from clusters/&lt;domain>/host-keys.yaml.
+
+A rebuilt host has a new ssh host key, and its pin then stops lo provision and
+KubeOne. Check the host first. Then forget its pin, and pin the new key: with
+lo kubeone host-keys capture --node &lt;name> when the host is a Ready Node, or
+with lo provision --trust-host-key &lt;name>=SHA256:&lt;fingerprint> (the
+fingerprint from the console of the provider) for a host that must join
+first. Commit host-keys.yaml.
+
+```
+lo kubeone host-keys forget <name>... [flags]
+```
+
+### Examples
+
+```
+  lo kubeone host-keys forget worker-1 --domain prod.example.com
+```
+
+### Options
+
+```
+  -h, --help[=true|false]   help for forget
+```
+
+### SEE ALSO
+
+* [lo kubeone host-keys](#lo-kubeone-host-keys)	 - Pin the ssh host keys in clusters/&lt;domain>/host-keys.yaml
+
 ## lo kustomize
 
 Manage kustomize plugins (Go)
@@ -3517,6 +3648,7 @@ lo provision [flags]
 ### Options
 
 ```
+      --accept-new-host-keys[=true|false]        KubeOne: trust the ssh host key of each host with no pin in host-keys.yaml on first use, and record it there (for the first provision of a new cluster)
       --allow-generators[=true|false]            Run the addon's own executable code in a dry run (exec plugins, KRM functions, bash: generators, remote bases) as trusted, with a real run's side effects (default: refused)
       --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before any change (a kind cluster only warns)
   -b, --bootstrap[=true|false]                   Re-apply spec.bootstrap only on an existing cluster (skip the infra reconcile)
@@ -3528,6 +3660,7 @@ lo provision [flags]
       --print-token[=true|false]                 Also print the one-time claim ticket when stdout is not a terminal, or in a CI run (LOK8S_NONINTERACTIVE nonempty, or CI nonempty and not "false"): that output then holds a secret
       --render-dir string                        Write the dry run's manifests (NN-<entry>.yaml) and diffs (NN-<entry>.diff) into this directory
       --skip-client-side-owned[=true|false]      Leave each live object whose fields a client-side writer owns out of the apply (a dry run: out of the diff). Default: apply it, and name the fields that the apply drops
+      --trust-host-key stringArray               KubeOne: trust the ssh host key of a host with no pin in host-keys.yaml when its SHA256 fingerprint is the given one, and record it there: <name>=SHA256:<fingerprint> (repeatable)
       --with-restore[=true|false]                With --only, also apply restore.d first (default: --only skips it and warns when it is non-empty)
 ```
 
@@ -3554,10 +3687,12 @@ lo recover [recover-domain] [flags]
 ### Options
 
 ```
+      --accept-new-host-keys[=true|false]        KubeOne: trust the ssh host key of each host with no pin in host-keys.yaml on first use, and record it there (for the first provision of a new cluster)
       --allow-unpinned-submodules[=true|false]   Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the rebuild (a kind cluster only warns)
       --dry-run[=true|false]                     Preview the rebuild plan (reimages nothing) and stop before provision
   -h, --help[=true|false]                        help for recover
       --skip-rebuild[=true|false]                Skip the bare-metal node rebuild — re-run provision + verify only
+      --trust-host-key stringArray               KubeOne: trust the ssh host key of a host with no pin in host-keys.yaml when its SHA256 fingerprint is the given one, and record it there: <name>=SHA256:<fingerprint> (repeatable)
 ```
 
 ### SEE ALSO

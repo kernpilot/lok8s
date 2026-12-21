@@ -196,6 +196,123 @@ kubectl -n default get secrets
 A line with `"resource":"secrets"`, your user name and `"verb":"list"` shows
 that the audit log works.
 
+## SSH host keys (KubeOne) {#ssh-host-keys}
+
+KubeOne connects to each host over ssh as root. It checks the host key of a
+host only when the manifest gives the key. Without it, KubeOne accepts any
+key. A machine that takes over the address of a host then gets what KubeOne
+sends: the join material and the keys of the cluster CA and the etcd CA.
+
+So lok8s pins the host key of each host. The pins are in
+`clusters/<domain>/host-keys.yaml`:
+
+```yaml
+apiVersion: lok8s.dev/v1alpha1
+kind: HostKeys
+hosts:
+  cp-0: "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB..."
+  worker-0: "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB..."
+```
+
+- Each key of the map is a server name of the descriptor (`server[].name`).
+  The file holds no address, so a host that gets a new address needs no
+  change.
+- Each value is the ECDSA P-256 host key of the host
+  (`/etc/ssh/ssh_host_ecdsa_key.pub`), without the comment. KubeOne asks a
+  host for its ECDSA key first, so a key of another type would fail each
+  session.
+- The keys are public. Commit the file.
+
+`lo provision` writes the pin of each host into the KubeOne manifest
+(`sshHostPublicKey`). KubeOne then refuses a host that shows another key.
+`lo recover`, `lo destroy` and `lo status` read the same manifest.
+
+### A host with no pin stops the run
+
+The check is on for every KubeOne cluster. A host with no pin stops
+`lo provision` (and the provision step of `lo recover`) before the host
+inventory is written, so `kubeone apply` does not run. The message names
+the host and three ways to get a pin:
+
+| Case | Command |
+|---|---|
+| A running cluster: each host is a Ready Node | `lo kubeone host-keys capture --domain <domain>` |
+| A new or rebuilt host that is not in the cluster | `lo provision --trust-host-key <name>=SHA256:<fingerprint>` |
+| The first provision of a new cluster | `lo provision --accept-new-host-keys` |
+
+- `--trust-host-key` reads the key of the host with `ssh-keyscan` and takes
+  it only when its SHA256 fingerprint is the given one. Get the fingerprint
+  from another channel, for example the console of the provider at the
+  first boot. Another key stops the run, and lo writes nothing. You can
+  give the flag more than once.
+- `--accept-new-host-keys` takes the key of each host that has no pin on
+  first use, with no check, and prints a warning for each one. A host that
+  has a pin is still read, and another key stops the run. With a pin for
+  each host, the flag is refused.
+- Neither flag replaces a pin. No environment variable turns the check off.
+- lo writes the new pins into `host-keys.yaml` and prints each fingerprint.
+  Compare it with the console of the host, then commit the file.
+
+An existing KubeOne cluster has no pin file yet. Its next `lo provision`
+stops until you capture the pins.
+
+### Capture the keys of a running cluster
+
+```bash
+lo kubeone host-keys capture --domain prod.example.com
+lo kubeone host-keys capture --domain prod.example.com --node worker-1
+```
+
+lo reads the key of each host of the descriptor that is a Ready Node, through
+the Kubernetes API (no `ssh-keyscan`). For each Node it creates one short pod
+in `kube-system`:
+
+- The pod is bound to the Node by `nodeName`. It runs as user nobody, with no
+  service account token, a read-only root file system, no capability and
+  the image by digest.
+- Its one volume is the public key file of the host, read-only.
+- The key comes back in the termination message of the pod. The kubelet of
+  the Node writes it into the pod status over its own TLS connection to the
+  apiserver. lo does not read the log of the pod.
+- lo deletes the pods when it ends, also on an error or a signal.
+
+The trust anchor is the cluster CA in your kubeconfig. A Pod Security level
+or an admission policy of `kube-system` can refuse a hostPath volume. lo
+then stops with the message of the apiserver.
+
+lo prints the name, the SHA256 fingerprint and `new` or `unchanged` for each
+host. A Node that reports another key than its pin stops the run, and
+nothing is written. A host that is not a Ready Node is skipped with a
+warning, or stops the run when you name it with `--node`.
+
+### After a rebuild of a host
+
+A rebuilt host has a new host key, so its pin stops lo and KubeOne. Check the
+host, then refresh the pin:
+
+1. `lo kubeone host-keys forget <name> --domain <domain>`
+2. Pin the new key: `lo kubeone host-keys capture --node <name>` when the
+   host is a Ready Node again, or
+   `lo provision --trust-host-key <name>=SHA256:<fingerprint>` when it must
+   join first.
+3. Commit `host-keys.yaml`.
+
+### The ssh sessions of lok8s
+
+Before `kubeone apply`, the KubeOne driver removes the stale Node object of
+a reinstalled static worker over ssh. These sessions trust the pins of the
+manifest only: a known_hosts file for the run with
+`StrictHostKeyChecking=yes`, `GlobalKnownHostsFile=/dev/null` and
+`HostKeyAlgorithms=ecdsa-sha2-nistp256`. A host that shows another key stops
+the step, and its Node object stays.
+
+Not covered yet: three sessions of the Hetzner provider still accept any
+key. The installimage step and the rescue check of `lo doctor` reach a host
+in the rescue system, which makes new host keys at each boot. The readiness
+wait of `lo recover` reaches the hosts right after their rebuild, when each
+host has a new key. These sessions send no cluster key; KubeOne, which
+does, checks the pins.
+
 ## Host firewall
 
 The other major hardening layer (a default-deny host firewall) is the

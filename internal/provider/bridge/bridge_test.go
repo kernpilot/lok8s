@@ -339,3 +339,84 @@ func TestDestroyPlanCallsTheOptionalHook(t *testing.T) {
 		t.Fatal("expected the failure to surface")
 	}
 }
+
+// The inventory child always gets both host key names: empty and "0"
+// without the flags, the checked values with them. They come after the
+// inherited environment (os/exec keeps the last entry of a name), so a
+// value in lo's own environment never reaches the check.
+func TestKubeoneAppendInventoryCarriesTheHostKeyOptOuts(t *testing.T) {
+	l, r, _ := testLoader(t)
+	t.Setenv(driver.TrustHostKeysEnv, "cp-0=SHA256:inherited")
+	t.Setenv(driver.AcceptNewHostKeysEnv, "1")
+	deps := &driver.Deps{Paths: l.Paths, Provider: &Provider{l: l, name: "hetzner"}, ProviderName: "hetzner"}
+	if err := l.KubeoneAppendInventory(deps)(t.Context(), "/cfg", "/work/kubeone.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	c := r.calls[len(r.calls)-1]
+	if n := len(c.Env); n < 2 || c.Env[n-2] != driver.TrustHostKeysEnv+"=" || c.Env[n-1] != driver.AcceptNewHostKeysEnv+"=0" {
+		t.Errorf("without the flags the env ends with %q", c.Env)
+	}
+
+	l.TrustHostKeys = []string{"cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk", "worker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE"}
+	l.AcceptNewHostKeys = true
+	if err := l.KubeoneAppendInventory(deps)(t.Context(), "/cfg", "/work/kubeone.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	c = r.calls[len(r.calls)-1]
+	if got := strings.Join(c.Args[2:], " "); got != "lo-kubeone hetzner _append_inventory /cfg /work/kubeone.yaml" {
+		t.Errorf("append argv = %q", got)
+	}
+	if !hasEnv(c, driver.TrustHostKeysEnv+"=cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk\nworker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE") ||
+		!hasEnv(c, driver.AcceptNewHostKeysEnv+"=1") {
+		t.Errorf("with the flags the env is %q", c.Env)
+	}
+	// Only the inventory child gets them: the pre-apply child keeps no
+	// opt-out (it trusts the pins of the manifest only).
+	if err := l.KubeonePrepareApply(deps)(t.Context(), "/work", "/spec.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	c = r.calls[len(r.calls)-1]
+	for _, e := range c.Env {
+		if strings.HasPrefix(e, driver.TrustHostKeysEnv+"=") || strings.HasPrefix(e, driver.AcceptNewHostKeysEnv+"=") {
+			t.Errorf("the pre-apply child got %q", e)
+		}
+	}
+}
+
+func TestKubeoneDeclaredHostsReadsTheBashList(t *testing.T) {
+	l, r, _ := testLoader(t)
+	r.handler = func(c execx.Cmd) error {
+		_, err := io.WriteString(c.Stdout, "[\"cp-0\",\"worker-0\"]\n")
+		return err
+	}
+	names, err := l.KubeoneDeclaredHosts(t.Context(), "/cfg/hetzner.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(names, []string{"cp-0", "worker-0"}) {
+		t.Errorf("names = %q", names)
+	}
+	c := r.calls[0]
+	if got := strings.Join(c.Args[2:], " "); got != "lo-kubeone  kubeone::declared_hosts /cfg/hetzner.json" {
+		t.Errorf("argv = %q", got)
+	}
+	if c.Args[1] != kubeoneScript {
+		t.Error("the child does not run the kubeone script")
+	}
+	for _, e := range c.Env {
+		if strings.HasPrefix(e, "PROVIDER_NAME=") {
+			t.Errorf("the declared-host read loads a provider: %q", e)
+		}
+	}
+	r.handler = func(c execx.Cmd) error {
+		_, err := io.WriteString(c.Stdout, "not json\n")
+		return err
+	}
+	if _, err := l.KubeoneDeclaredHosts(t.Context(), "/cfg/hetzner.json"); err == nil {
+		t.Error("a child that prints no list gave no error")
+	}
+	r.handler = func(execx.Cmd) error { return errors.New("exit status 2") }
+	if _, err := l.KubeoneDeclaredHosts(t.Context(), "/cfg/hetzner.json"); err == nil {
+		t.Error("a failed child gave no error")
+	}
+}

@@ -134,6 +134,14 @@ type Runner struct {
 	// project pins or has changes.
 	AllowUnpinnedSubmodules bool
 
+	// TrustHostKeys and AcceptNewHostKeys are --trust-host-key (checked
+	// <name>=SHA256:<fingerprint> values) and --accept-new-host-keys (bash:
+	// the dynamic-scope LOK8S_TRUST_HOST_KEYS and LOK8S_ACCEPT_NEW_HOST_KEYS
+	// of recover::_run). The provision phase hands them to the KubeOne
+	// inventory, which reads the key of a host with no pin only with them.
+	TrustHostKeys     []string
+	AcceptNewHostKeys bool
+
 	// ResolveSpec overrides provision.ResolveSpec (bats: provision::resolve_spec).
 	ResolveSpec func(domainName string) (*provision.Spec, error)
 	// LoadProvider overrides the provider load (bats: recover::_load_provider):

@@ -118,6 +118,12 @@ func mainFixture(t *testing.T) (proj, log string) {
 // 1). mode is the LO_RENDER value ("" = the build's default).
 func runLo(t *testing.T, proj, log, mode string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
+	return runLoEnv(t, proj, log, mode, nil, args...)
+}
+
+// runLoEnv is runLo with extra environment entries (after the fixed ones).
+func runLoEnv(t *testing.T, proj, log, mode string, extra []string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +144,7 @@ func runLo(t *testing.T, proj, log, mode string, args ...string) (stdout, stderr
 		secret.KeysOnlyEnv + "=1",
 		secret.DisableEnv + "=1",
 	}
+	cmd.Env = append(cmd.Env, extra...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf

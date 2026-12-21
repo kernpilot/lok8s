@@ -49,7 +49,13 @@ resolve → preflight → doctor → consent → rebuild → provision → verif
    touches nothing if any node fails. On failure `lo recover` stops: it will not
    provision on a half-reset cluster.
 6. **provision**: a fresh `lo provision` (KubeOne/CAPI install). The bare-metal
-   path runs the `#wipe-devices` data-disk wipe transparently.
+   path runs the `#wipe-devices` data-disk wipe transparently. On KubeOne,
+   each host needs its pinned ssh host key (see
+   [SSH host keys](./security.md#ssh-host-keys)). A rebuild gives each host a
+   new key, so the old pins stop this phase. After the rebuild, read the new
+   fingerprint of each host on the console of the provider. Then run
+   `lo kubeone host-keys forget <name>` for each rebuilt host, and
+   `lo provision --trust-host-key <name>=SHA256:<fingerprint>`.
 7. **verify**: compare Ready nodes (`kubectl`) to the inventory count
    (`provider::output`), reporting each node's readiness.
 
@@ -71,6 +77,8 @@ lo recover <domain> --force         # skip the confirmation prompt (non-interact
 | `--dry-run` | Run the read-only doctor + the `provider::rebuild` **plan** (reimages nothing), print that `lo provision` would follow, then stop. |
 | `--skip-rebuild` | Skip the node rebuild: run `lo provision` + verify only. Use when the nodes are already in the fresh-install state. |
 | `--allow-unpinned-submodules` | When a submodule is not at its pinned commit or has changes, render it as it is on disk. The preflight and the provision then print warnings, not errors. Default: stop before the rebuild (a kind cluster only warns). |
+| `--trust-host-key <name>=SHA256:<fingerprint>` | KubeOne: in the provision phase, take the ssh host key of a host with no pin when its fingerprint is the given one, and record it in `host-keys.yaml`. Repeatable. Checked before the rebuild. See [SSH host keys](./security.md#ssh-host-keys). |
+| `--accept-new-host-keys` | KubeOne: in the provision phase, take the key of each host with no pin on first use, and record it. |
 | `--force` | Global flag: skip the destructive-consent prompt. |
 
 ## Design: doctor advises, consent lives here, rebuild enforces

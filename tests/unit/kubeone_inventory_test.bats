@@ -17,7 +17,13 @@
 #      kubeone_labels_test.bats; the parse/validity guard by
 #      hetzner_labels_test.bats.
 #
-# Uses the real jq/yq/envsubst from `argsh test`.
+# Each host needs a pinned ssh host key (host-keys.yaml beside the cluster
+# spec): setup pins cp-0 and worker-0 for the manifest under clusters/ and
+# for the work dir WD of the edit cases. kubeone_host_keys_test.bats covers
+# the pins themselves.
+#
+# Uses the real jq/yq/envsubst from `argsh test`; ssh-keygen is a stub
+# (stub_ssh_keygen).
 
 setup() {
   load "../test_helper"
@@ -43,14 +49,21 @@ setup() {
   DESCRIPTOR="${BATS_TEST_TMPDIR}/hetzner.json"
 
   # Seed manifest as kubeone::generate_config would leave it (cloudProvider
-  # set; the builder appends apiEndpoint + hosts to it).
-  MANIFEST="${BATS_TEST_TMPDIR}/kubeone.yaml"
+  # set; the builder appends apiEndpoint + hosts to it), in the work dir of
+  # a domain: the pin file is host-keys.yaml in the domain dir.
+  MANIFEST="${BATS_TEST_TMPDIR}/clusters/test.dev/.kubeone/kubeone.yaml"
+  mkdir -p "${MANIFEST%/*}"
   cat > "${MANIFEST}" <<'YAML'
 apiVersion: kubeone.k8c.io/v1beta2
 kind: KubeOneCluster
 cloudProvider:
   hetzner: {}
 YAML
+  load_host_key_fixtures
+  stub_ssh_keygen
+  write_host_keys "${BATS_TEST_TMPDIR}/clusters/test.dev/host-keys.yaml" cp-0=EC1 worker-0=EC2
+  # The edit cases run on WD/kubeone.yaml (WD=BATS_TEST_TMPDIR/wd).
+  write_host_keys "${BATS_TEST_TMPDIR}/host-keys.yaml" cp-0=EC1 worker-0=EC2
 }
 
 teardown() {

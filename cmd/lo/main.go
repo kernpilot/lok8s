@@ -56,6 +56,13 @@ func run(ctx context.Context, interrupted func() int) int {
 	// caller's environment must not reach a provider through any path,
 	// a command routed to the bash tree included.
 	os.Unsetenv(driver.DestroyPlanEnv)
+	// The host key opt-outs of the KubeOne inventory come only from the
+	// flags of lo provision and lo recover, set in the environment of the
+	// one child that runs the inventory. A value inherited from the
+	// caller's environment must not reach a child, a command routed to the
+	// bash tree included.
+	os.Unsetenv(driver.TrustHostKeysEnv)
+	os.Unsetenv(driver.AcceptNewHostKeysEnv)
 	// The keys-only setting of the Secret plugin is internal to lo: only
 	// `lo build --keys-only` turns it on, for its own render. A value
 	// inherited from the caller's environment must not reach any child

@@ -226,6 +226,32 @@ driver::kubeconfig() {
 # skipped with a warning. Each emitted host carries its node.labels (plumbed
 # by provider::output) as hosts[].labels for KubeOne's labelNodes task.
 
+# kubeone::declared_hosts <config_file>
+# Print the server names that the descriptor declares (server[].name) as a
+# JSON array. The descriptor is read after envsubst, as JSON or YAML. The
+# host inventory anchors to these names, and so do the pins of
+# host-keys.yaml (lo kubeone host-keys reads them through the provider
+# bridge). rc 2: the descriptor is neither JSON nor YAML (the message is
+# printed); rc 1: the name list cannot be read.
+kubeone::declared_hosts() {
+  local config_file="${1}" desc
+  desc="$(envsubst < "${config_file}")"
+  if ! echo "${desc}" | jq empty 2>/dev/null; then
+    # YAML descriptor: convert the ALREADY-envsubst'd text (stdin), never the
+    # raw file — re-reading the file discards ${VAR} expansion and anchors
+    # against unexpanded names. NB the provider's own loads still re-read the
+    # file (pre-existing, tracked as a follow-up issue). A failed/empty
+    # conversion errors HERE — falling through would surface as a misleading
+    # "declares no server[]" refusal.
+    if ! desc="$(yq -o json '.' - <<<"${desc}" 2>/dev/null)" \
+       || [[ -z "${desc}" ]] || ! echo "${desc}" | jq empty 2>/dev/null; then
+      error "kubeone inventory: descriptor ${config_file} is neither valid JSON nor valid YAML (after envsubst) — fix the descriptor before provisioning"
+      return 2
+    fi
+  fi
+  echo "${desc}" | jq -c '[(.server // [])[].name // empty]' 2>/dev/null
+}
+
 _append_inventory() {
   local config_file="${1}" manifest="${2}"
 
@@ -260,23 +286,10 @@ _append_inventory() {
   # machine-controller nodes (2026-07-10 production incident). Anchor BOTH
   # controlPlane.hosts and staticWorkers.hosts to the descriptor's server[]
   # list, matched by name.
-  local desc
-  desc="$(envsubst < "${config_file}")"
-  if ! echo "${desc}" | jq empty 2>/dev/null; then
-    # YAML descriptor: convert the ALREADY-envsubst'd text (stdin), never the
-    # raw file — re-reading the file discards ${VAR} expansion and anchors
-    # against unexpanded names. NB the provider's own loads still re-read the
-    # file (pre-existing, tracked as a follow-up issue). A failed/empty
-    # conversion errors HERE — falling through would surface as a misleading
-    # "declares no server[]" refusal.
-    if ! desc="$(yq -o json '.' - <<<"${desc}" 2>/dev/null)" \
-       || [[ -z "${desc}" ]] || ! echo "${desc}" | jq empty 2>/dev/null; then
-      error "kubeone inventory: descriptor ${config_file} is neither valid JSON nor valid YAML (after envsubst) — fix the descriptor before provisioning"
-      return 1
-    fi
-  fi
-  local declared
-  declared=$(echo "${desc}" | jq -c '[(.server // [])[].name // empty]' 2>/dev/null) || declared=""
+  local declared declared_rc=0
+  declared=$(kubeone::declared_hosts "${config_file}") || declared_rc=$?
+  (( declared_rc != 2 )) || return 1
+  (( declared_rc == 0 )) || declared=""
   if [[ -z "${declared}" || "$(echo "${declared}" | jq 'length')" == "0" ]]; then
     error "kubeone inventory: descriptor ${config_file} declares no server[] — refusing to build a host inventory from label discovery alone"
     return 1
@@ -304,13 +317,22 @@ _append_inventory() {
     return 1
   fi
 
+  # The pinned ssh host key of each host (host-keys.yaml beside the cluster
+  # spec, kubeone::_host_keys_resolve). KubeOne accepts any host key unless
+  # the manifest gives one. A host with no pin stops the run here, before the
+  # inventory is written, so kubeone apply never runs without the check.
+  local host_keys
+  host_keys="$(kubeone::_host_keys_resolve "${manifest}" "$(echo "${output}" | jq -c '.nodes')")" || return 1
+
   # jq render templates (jq strings cannot hold literal newlines — use \n).
   # Per-host kubelet config (reservations, eviction, maxPods, hardening):
   # control planes are small VMs (modest reservations), bare-metal static
   # workers are large boxes
   # (bigger reservations, higher maxPods). readOnlyPort:0 disables the
   # insecure kubelet read-only port.
-  local host_body='    - publicAddress: \"\(.public_ip)\"\n      privateAddress: \"\(.private_ip)\"\n      sshUsername: \"\(.ssh_user)\"\n      sshPort: \(.ssh_port)\n      sshPrivateKeyFile: \"\($key)\"\n      hostname: \"\(.name)\"'
+  # sshHostPublicKey is the base64 of the key blob (field 2 of the .pub
+  # line), which KubeOne compares byte for byte with the key of the host.
+  local host_body='    - publicAddress: \"\(.public_ip)\"\n      privateAddress: \"\(.private_ip)\"\n      sshUsername: \"\(.ssh_user)\"\n      sshPort: \(.ssh_port)\n      sshPrivateKeyFile: \"\($key)\"\n      sshHostPublicKey: \($pins[.name] | @json)\n      hostname: \"\(.name)\"'
   # Node labels block: kubeone's HostConfig.labels (map[string]string) is synced
   # to Node labels by the labelNodes task (pkg/tasks/nodes.go:109) on both `lo up`
   # AND `lo recover` — this is how the tier.kubehz.cloud/* taxonomy from
@@ -324,6 +346,13 @@ _append_inventory() {
   local worker_kubelet='\n      kubelet:\n        systemReserved:\n          cpu: \"500m\"\n          memory: \"1Gi\"\n        kubeReserved:\n          cpu: \"500m\"\n          memory: \"1Gi\"\n        evictionHard:\n          memory.available: \"1Gi\"\n          nodefs.available: \"10%\"\n          imagefs.available: \"15%\"\n        maxPods: 250'
   local cp_tmpl="\"${host_body}${host_labels}${cp_kubelet}\""
   local worker_tmpl="\"${host_body}${host_labels}${worker_kubelet}\""
+  # KubeOne checks the key of a bastion host only with bastionHostPublicKey,
+  # as it checks a node only with sshHostPublicKey. The templates render no
+  # bastion today. A template that renders one must render its key too.
+  if [[ "${cp_tmpl}${worker_tmpl}" == *bastion* && "${cp_tmpl}${worker_tmpl}" != *bastionHostPublicKey* ]]; then
+    error "kubeone inventory: the host template renders a bastion without bastionHostPublicKey, so KubeOne would accept any key of the bastion. No host inventory was written."
+    return 1
+  fi
 
   {
     echo ""
@@ -350,7 +379,7 @@ _append_inventory() {
     echo ""
     echo "controlPlane:"
     echo "  hosts:"
-    echo "${output}" | jq -r --arg key "${ssh_key}" \
+    echo "${output}" | jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
       ".nodes[] | select(.role == \"control-plane\") | ${cp_tmpl}"
 
     local worker_count
@@ -359,7 +388,7 @@ _append_inventory() {
       echo ""
       echo "staticWorkers:"
       echo "  hosts:"
-      echo "${output}" | jq -r --arg key "${ssh_key}" \
+      echo "${output}" | jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
         ".nodes[] | select(.role == \"worker\") | ${worker_tmpl}"
     fi
   } >> "${manifest}"

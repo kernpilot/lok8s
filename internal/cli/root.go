@@ -111,6 +111,11 @@ var goOnlyCommands = []goOnlyCommand{
 		why:   "the consumer toolchain via b (internal/toolchain): install the pins this binary was built against, verify them; the bash tree is installed by the b profile and has no such step",
 		build: newToolchainCommand,
 	},
+	{
+		name:  "kubeone",
+		why:   "the pins of the KubeOne host keys (host-keys.yaml): capture reads each key through the Kubernetes API, forget removes a pin; a new feature, so no bash twin (the bash inventory reads the same file)",
+		build: newKubeoneCommand,
+	},
 }
 
 // NewRoot builds the full lo command tree: the usage-mirrored tree plus the

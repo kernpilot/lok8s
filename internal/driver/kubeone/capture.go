@@ -1,0 +1,488 @@
+package kubeone
+
+// capture.go — `lo kubeone host-keys capture` (Go only): read the ECDSA
+// host key of each node of a running cluster through the Kubernetes API,
+// with no ssh-keyscan. One short pod per Node reads the one public key file
+// of its host and ends; the key comes back in the termination message of
+// the pod (pod status), which the kubelet of that node writes over its own
+// mutual-TLS connection to the apiserver. `kubectl logs` would go from the
+// apiserver to the kubelet, a hop that checks the kubelet certificate only
+// when the apiserver has --kubelet-certificate-authority, so the capture
+// never reads logs. The trust anchor is the cluster CA in the operator's
+// kubeconfig. A compromised node can report a false key, but a
+// compromised node is a full loss already.
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/kernpilot/lok8s/internal/clock"
+	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/ui"
+)
+
+const (
+	// HostKeyImage runs the capture pods: busybox, the stable release of
+	// the Docker library image, pinned by the digest of its index.
+	HostKeyImage = "docker.io/library/busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+	// HostKeyCaptureLabel marks the pods of one capture run (the value is
+	// the run id). The cleanup deletes the pods by this label.
+	HostKeyCaptureLabel = "lok8s.dev/host-key-capture"
+	// hostKeyNamespace holds the capture pods.
+	hostKeyNamespace = "kube-system"
+	// hostKeyWait is the default wait for every pod of a run to end.
+	hostKeyWait = 120 * time.Second
+	// hostKeyPoll is the interval between two reads of a pod.
+	hostKeyPoll = 2 * time.Second
+)
+
+// HostKeyCapture reads the host keys of nodes through the Kubernetes API.
+// Every kubectl call goes through Runner, with --kubeconfig Kubeconfig and
+// the user kuberc off.
+type HostKeyCapture struct {
+	Runner     execx.Runner
+	Kubeconfig string
+	Stderr     io.Writer
+	// Sleep is the poll wait (nil: clock.Sleep).
+	Sleep clock.SleepFunc
+	// Wait bounds the wait for the pods (0: 120s).
+	Wait time.Duration
+	// RunID is the label value of the run's pods ("": a random id).
+	RunID string
+}
+
+// NodeState is one Node of the cluster, from `kubectl get nodes`.
+type NodeState struct {
+	Name  string
+	Ready bool
+}
+
+func (c *HostKeyCapture) kubectl(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
+	return c.Runner.Run(ctx, execx.Cmd{
+		Name:   "kubectl",
+		Args:   append([]string{"--kubeconfig", c.Kubeconfig}, args...),
+		Env:    []string{execx.KubeRCOff},
+		Stdin:  stdin,
+		Stdout: stdout,
+		Stderr: c.stderr(),
+	})
+}
+
+// Nodes lists the Nodes of the cluster with their Ready condition.
+func (c *HostKeyCapture) Nodes(ctx context.Context) ([]NodeState, error) {
+	var out bytes.Buffer
+	if err := c.kubectl(ctx, nil, &out, "get", "nodes", "-o", "json"); err != nil {
+		return nil, fmt.Errorf("cannot list the Nodes of the cluster: %w", err)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Status struct {
+				Conditions []struct {
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil {
+		return nil, fmt.Errorf("cannot read the Node list: %w", err)
+	}
+	nodes := make([]NodeState, 0, len(list.Items))
+	for _, it := range list.Items {
+		n := NodeState{Name: it.Metadata.Name}
+		for _, cond := range it.Status.Conditions {
+			if cond.Type == "Ready" {
+				n.Ready = cond.Status == "True"
+			}
+		}
+		nodes = append(nodes, n)
+	}
+	return nodes, nil
+}
+
+// HostKeyPod is the capture pod of one node: bound to the node by nodeName
+// (its kubelet runs it, no scheduler), no service account token, user and
+// group nobody, a read-only root file system, no capability, no privilege
+// escalation, the RuntimeDefault seccomp profile, the image by digest, and
+// one volume: the one public key file of the host, read-only. The key goes
+// to the termination message (pod status), never to the log.
+func HostKeyPod(node, runID string) map[string]any {
+	f := false
+	t := true
+	return map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata": map[string]any{
+			"generateName": "lo-host-key-",
+			"namespace":    hostKeyNamespace,
+			"labels":       map[string]any{HostKeyCaptureLabel: runID},
+		},
+		"spec": map[string]any{
+			"nodeName":                      node,
+			"restartPolicy":                 "Never",
+			"activeDeadlineSeconds":         int(hostKeyWait / time.Second),
+			"automountServiceAccountToken":  f,
+			"enableServiceLinks":            f,
+			"terminationGracePeriodSeconds": 0,
+			"tolerations":                   []any{map[string]any{"operator": "Exists"}},
+			"securityContext": map[string]any{
+				"runAsNonRoot":   t,
+				"runAsUser":      65534,
+				"runAsGroup":     65534,
+				"seccompProfile": map[string]any{"type": "RuntimeDefault"},
+			},
+			"containers": []any{map[string]any{
+				"name":                     "read",
+				"image":                    HostKeyImage,
+				"imagePullPolicy":          "IfNotPresent",
+				"command":                  []any{"/bin/sh", "-c", "cat /k/key.pub > /dev/termination-log"},
+				"terminationMessagePath":   "/dev/termination-log",
+				"terminationMessagePolicy": "File",
+				"resources": map[string]any{
+					"requests": map[string]any{"cpu": "10m", "memory": "8Mi"},
+					"limits":   map[string]any{"cpu": "100m", "memory": "32Mi"},
+				},
+				"securityContext": map[string]any{
+					"readOnlyRootFilesystem":   t,
+					"allowPrivilegeEscalation": f,
+					"privileged":               f,
+					"capabilities":             map[string]any{"drop": []any{"ALL"}},
+				},
+				"volumeMounts": []any{map[string]any{"name": "key", "mountPath": "/k/key.pub", "readOnly": t}},
+			}},
+			"volumes": []any{map[string]any{
+				"name":     "key",
+				"hostPath": map[string]any{"path": HostKeyPubFile, "type": "File"},
+			}},
+		},
+	}
+}
+
+// podState is the part of a pod's status that the capture reads.
+type podState struct {
+	Status struct {
+		Phase             string `json:"phase"`
+		Reason            string `json:"reason"`
+		ContainerStatuses []struct {
+			State struct {
+				Waiting    *podWaiting    `json:"waiting"`
+				Terminated *podTerminated `json:"terminated"`
+			} `json:"state"`
+		} `json:"containerStatuses"`
+	} `json:"status"`
+}
+
+type podWaiting struct {
+	Reason string `json:"reason"`
+}
+
+type podTerminated struct {
+	ExitCode int    `json:"exitCode"`
+	Reason   string `json:"reason"`
+	Message  string `json:"message"`
+}
+
+// Capture reads the host key of each node. It creates one pod per node,
+// waits for each to end, reads the termination message from the pod
+// status, and checks it (ParseHostKeyLine). It deletes the pods of the run
+// by their label on every return: on success, on an error, and after ctx
+// ends (SIGINT, SIGTERM and a caught SIGHUP cancel it), with a context of
+// its own. The result maps each node to its key.
+func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[string]HostKey, error) {
+	runID := c.RunID
+	if runID == "" {
+		b := make([]byte, 8)
+		if _, err := rand.Read(b); err != nil {
+			return nil, err
+		}
+		runID = hex.EncodeToString(b)
+	}
+	defer c.cleanup(ctx, runID)
+
+	pods := map[string]string{}
+	for _, node := range nodes {
+		manifest, err := json.Marshal(HostKeyPod(node, runID))
+		if err != nil {
+			return nil, err
+		}
+		var out bytes.Buffer
+		if err := c.kubectl(ctx, bytes.NewReader(manifest), &out, "create", "-f", "-", "-o", "name"); err != nil {
+			return nil, fmt.Errorf("cannot create the capture pod for %s (its message is above; an admission policy or a Pod Security level of %s can refuse a hostPath volume): %w", node, hostKeyNamespace, err)
+		}
+		name, ok := strings.CutPrefix(strings.TrimSpace(out.String()), "pod/")
+		if !ok || name == "" || strings.ContainsAny(name, " \t\n/") {
+			return nil, fmt.Errorf("kubectl create printed no pod name for %s", node)
+		}
+		pods[node] = name
+	}
+
+	sleep := c.Sleep
+	if sleep == nil {
+		sleep = clock.Sleep
+	}
+	wait := c.Wait
+	if wait <= 0 {
+		wait = hostKeyWait
+	}
+	tries := int(wait/hostKeyPoll) + 1
+	keys := map[string]HostKey{}
+	for _, node := range nodes {
+		msg, err := c.waitPod(ctx, sleep, tries, wait, node, pods[node])
+		if err != nil {
+			return nil, err
+		}
+		key, err := ParseHostKeyLine(msg)
+		if err != nil {
+			return nil, fmt.Errorf("%s: the capture pod reported no valid %s key (%s): %w", node, HostKeyType, HostKeyPubFile, err)
+		}
+		keys[node] = key
+	}
+	return keys, nil
+}
+
+// waitPod reads the pod until it ends and returns its termination message.
+func (c *HostKeyCapture) waitPod(ctx context.Context, sleep clock.SleepFunc, tries int, wait time.Duration, node, pod string) (string, error) {
+	last := "no status yet"
+	for i := range tries {
+		if i > 0 {
+			if err := sleep(ctx, hostKeyPoll); err != nil {
+				return "", err
+			}
+		}
+		var out bytes.Buffer
+		if err := c.kubectl(ctx, nil, &out, "get", "pod", pod, "-n", hostKeyNamespace, "-o", "json"); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			last = "the read of the pod failed"
+			continue
+		}
+		var st podState
+		if err := json.Unmarshal(out.Bytes(), &st); err != nil {
+			last = "the pod status does not parse"
+			continue
+		}
+		var term *podTerminated
+		if len(st.Status.ContainerStatuses) > 0 {
+			term = st.Status.ContainerStatuses[0].State.Terminated
+			if w := st.Status.ContainerStatuses[0].State.Waiting; w != nil && w.Reason != "" {
+				last = "waiting: " + w.Reason
+			}
+		}
+		switch st.Status.Phase {
+		case "Succeeded":
+			if term == nil {
+				return "", fmt.Errorf("%s: the capture pod %s ended with no termination message", node, pod)
+			}
+			return term.Message, nil
+		case "Failed":
+			reason := st.Status.Reason
+			if term != nil {
+				reason = strings.TrimSpace(fmt.Sprintf("%s exit %d", term.Reason, term.ExitCode))
+			}
+			return "", fmt.Errorf("%s: the capture pod %s failed (%s). A node with no %s cannot run it", node, pod, reason, HostKeyPubFile)
+		}
+		if st.Status.Phase != "" && last == "no status yet" {
+			last = "phase " + st.Status.Phase
+		}
+	}
+	return "", fmt.Errorf("%s: the capture pod %s did not end in %s (%s). A node with no %s cannot start it", node, pod, wait, last, HostKeyPubFile)
+}
+
+// cleanup deletes the pods of the run by their label. It runs with a
+// context of its own, so it also runs after ctx ended.
+func (c *HostKeyCapture) cleanup(ctx context.Context, runID string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	err := c.kubectl(cctx, nil, io.Discard, "delete", "pod", "-n", hostKeyNamespace,
+		"-l", HostKeyCaptureLabel+"="+runID, "--ignore-not-found", "--wait=false")
+	if err != nil {
+		ui.WarnTo(c.stderr(), "cannot delete the capture pods. Delete them by hand: kubectl --kubeconfig %s -n %s delete pod -l %s=%s", c.Kubeconfig, hostKeyNamespace, HostKeyCaptureLabel, runID)
+	}
+}
+
+func (c *HostKeyCapture) stderr() io.Writer {
+	if c.Stderr != nil {
+		return c.Stderr
+	}
+	return os.Stderr
+}
+
+// CaptureRequest is one run of `lo kubeone host-keys capture`.
+type CaptureRequest struct {
+	// File is the pin file (HostKeysPath).
+	File string
+	// Domain names the domain in the messages.
+	Domain string
+	// Declared are the server names of the descriptor
+	// (kubeone::declared_hosts).
+	Declared []string
+	// Only are the --node values: capture these hosts, and stop on one that
+	// is not a Ready Node. Empty: each declared host that is a Ready Node,
+	// with a warning for each other one.
+	Only []string
+}
+
+// ErrCaptureRefused marks a run that wrote nothing; its [error] lines are
+// printed.
+var ErrCaptureRefused = errors.New("host key capture refused")
+
+// Run captures the keys, checks them against the pins of the file, and
+// writes the new pins. A pin is never replaced: a host whose Node reports
+// another key than its pin stops the run, and the run then writes nothing.
+// stdout gets one line per host: the name, the SHA256 fingerprint and
+// "new" or "unchanged", then the file to commit.
+func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureRequest) error {
+	stderr := c.stderr()
+	declared := map[string]bool{}
+	for _, n := range req.Declared {
+		if HostNameRe.MatchString(n) {
+			declared[n] = true
+		}
+	}
+	if len(declared) == 0 {
+		ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares no server (server[].name), so no host can have a pin.", req.Domain)
+		return ErrCaptureRefused
+	}
+	pins, err := ReadHostKeys(req.File)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
+		return ErrCaptureRefused
+	}
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
+		return ErrCaptureRefused
+	}
+	ready := map[string]bool{}
+	for _, n := range nodes {
+		ready[n.Name] = n.Ready
+	}
+
+	var targets []string
+	if len(req.Only) > 0 {
+		seen := map[string]bool{}
+		for _, n := range req.Only {
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if !declared[n] {
+				ui.ErrorTo(stderr, "kubeone host-keys: --node %s is not a server of the descriptor of %s.", ui.Shown(n), req.Domain)
+				return ErrCaptureRefused
+			}
+			if !ready[n] {
+				ui.ErrorTo(stderr, "kubeone host-keys: %s is not a Ready Node of the cluster, so no pod can read its key. For a host that is not in the cluster: lo provision --trust-host-key %s=SHA256:<fingerprint> (the fingerprint from the console of the provider).", n, n)
+				return ErrCaptureRefused
+			}
+			targets = append(targets, n)
+		}
+	} else {
+		for _, n := range req.Declared {
+			if !declared[n] {
+				continue
+			}
+			if !ready[n] {
+				ui.WarnTo(stderr, "kubeone host-keys: skipping %s: not a Ready Node of the cluster. For a host that is not in the cluster: lo provision --trust-host-key %s=SHA256:<fingerprint>.", n, n)
+				continue
+			}
+			targets = append(targets, n)
+		}
+		if len(targets) == 0 {
+			ui.ErrorTo(stderr, "kubeone host-keys: no server of the descriptor of %s is a Ready Node of the cluster. Nothing was written.", req.Domain)
+			return ErrCaptureRefused
+		}
+	}
+
+	keys, err := c.Capture(ctx, targets)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+		return ErrCaptureRefused
+	}
+
+	merged := maps.Clone(pins)
+	refused := false
+	status := map[string]string{}
+	for _, n := range targets {
+		key := keys[n]
+		old, ok := pins[n]
+		switch {
+		case !ok:
+			merged[n] = key.Value
+			status[n] = "new"
+		case old == key.Value:
+			status[n] = "unchanged"
+		default:
+			oldFP := "a key that does not parse"
+			if k, perr := ParseHostKey(old); perr == nil {
+				oldFP = k.Fingerprint
+			}
+			ui.ErrorTo(stderr, "kubeone host-keys: the Node %s reports another key (%s) than its pin in %s (%s). lo does not replace a pin. If the host was rebuilt, check it, then run lo kubeone host-keys forget %s and capture again.", n, key.Fingerprint, req.File, oldFP, n)
+			refused = true
+		}
+	}
+	if refused {
+		ui.ErrorTo(stderr, "kubeone host-keys: nothing was written.")
+		return ErrCaptureRefused
+	}
+	for _, n := range targets {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\n", n, keys[n].Fingerprint, status[n])
+	}
+	if err := WriteHostKeys(req.File, merged); err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v", req.File, err)
+		return ErrCaptureRefused
+	}
+	fmt.Fprintf(stdout, "lo wrote %s. Compare each fingerprint with the console of its host, then commit host-keys.yaml.\n", req.File)
+	return nil
+}
+
+// Forget removes the pins of names from the pin file: the first step of
+// the refresh of a rebuilt host. A name with no pin is a warning.
+func Forget(stdout, stderr io.Writer, file string, names []string) error {
+	if _, err := os.Stat(file); err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %s does not exist.", file)
+		return ErrCaptureRefused
+	}
+	pins, err := ReadHostKeys(file)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
+		return ErrCaptureRefused
+	}
+	removed := 0
+	for _, n := range names {
+		if _, ok := pins[n]; !ok {
+			ui.WarnTo(stderr, "kubeone host-keys: %s has no pin for %s.", file, ui.Shown(n))
+			continue
+		}
+		delete(pins, n)
+		removed++
+		fmt.Fprintf(stdout, "%s\tforgotten\n", n)
+	}
+	if removed == 0 {
+		return nil
+	}
+	// The pins that stay are written back as they are: a pin that does not
+	// parse stays for the inventory to name, and is never dropped here.
+	if err := writeHostKeysRaw(file, pins); err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v", file, err)
+		return ErrCaptureRefused
+	}
+	fmt.Fprintf(stdout, "lo wrote %s. Commit host-keys.yaml.\n", file)
+	return nil
+}

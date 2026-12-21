@@ -238,6 +238,13 @@ var commandExamples = map[string]string{ // #nosec G101 -- example command lines
   lo toolchain install --groups core,local,cloud
   lo toolchain install --dry-run`,
 	"toolchain doctor": `  lo toolchain doctor`,
+	"kubeone": `  lo kubeone host-keys capture --domain prod.example.com
+  lo kubeone host-keys forget worker-1 --domain prod.example.com`,
+	"kubeone host-keys": `  lo kubeone host-keys capture --domain prod.example.com
+  lo kubeone host-keys forget worker-1 --domain prod.example.com`,
+	"kubeone host-keys capture": `  lo kubeone host-keys capture --domain prod.example.com
+  lo kubeone host-keys capture --domain prod.example.com --node worker-1`,
+	"kubeone host-keys forget": `  lo kubeone host-keys forget worker-1 --domain prod.example.com`,
 }
 
 // driverOpExamples are the examples of `lo drivers <name> <op>`, one

@@ -34,8 +34,14 @@ setup() {
   export _SSH_KEY="${BATS_TEST_TMPDIR}/id"
   : > "${_SSH_KEY}"
 
+  # main imports drivers/kubeone/config (import is stubbed here): the pins of
+  # the host keys are read there.
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/main"
+  load_host_key_fixtures
+  stub_ssh_keygen
 }
 
 teardown() { teardown_tmpdir; }
@@ -65,7 +71,9 @@ JSON
 
 _render() {
   _stub_output
-  local manifest="${BATS_TEST_TMPDIR}/kubeone.yaml"
+  local manifest="${BATS_TEST_TMPDIR}/clusters/test.dev/.kubeone/kubeone.yaml"
+  mkdir -p "${manifest%/*}"
+  write_host_keys "${BATS_TEST_TMPDIR}/clusters/test.dev/host-keys.yaml" cp-0=EC1 w-0=EC2 w-1=EC3 w-evil=EC1
   # Minimal base manifest (no cloudProvider.hetzner so the CCM/networkID branch
   # is skipped — we only exercise the host/label rendering).
   cat > "${manifest}" <<'YAML'

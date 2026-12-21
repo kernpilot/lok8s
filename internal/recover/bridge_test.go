@@ -112,3 +112,36 @@ func TestBashBridgeArgv(t *testing.T) {
 		t.Error("failed probe must fail the load")
 	}
 }
+
+// The provision child gets the host key opt-outs of lo recover in its
+// environment, both names in every run: empty and "0" without the flags.
+// No other child gets them.
+func TestBashProvisionCarriesTheHostKeyOptOuts(t *testing.T) {
+	h := newHarness(t)
+	rec := &argvRecorder{probe: "rebuild\ndoctor\n"}
+	h.r.Exec = rec
+	_ = h.r.bashProvision(t.Context(), "test.dom", false)
+	h.r.TrustHostKeys = []string{"cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk", "worker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE"}
+	h.r.AcceptNewHostKeys = true
+	_ = h.r.bashProvision(t.Context(), "test.dom", false)
+	prov, err := h.r.bashProvider(t.Context(), "hetzner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = prov.Rebuild(t.Context(), "/cfg", "/wd")
+	if len(rec.cmds) != 4 {
+		t.Fatalf("%d children, want 4", len(rec.cmds))
+	}
+	tail := func(env []string) string { return strings.Join(env[len(env)-2:], "|") }
+	if got := tail(rec.cmds[0].Env); got != "LOK8S_TRUST_HOST_KEYS=|LOK8S_ACCEPT_NEW_HOST_KEYS=0" {
+		t.Errorf("without the flags: %q", got)
+	}
+	if got := tail(rec.cmds[1].Env); got != "LOK8S_TRUST_HOST_KEYS=cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk\nworker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE|LOK8S_ACCEPT_NEW_HOST_KEYS=1" {
+		t.Errorf("with the flags: %q", got)
+	}
+	for _, c := range rec.cmds[2:] {
+		if strings.Contains(strings.Join(c.Env, "\n"), "LOK8S_TRUST_HOST_KEYS") {
+			t.Errorf("child %q got the host key opt-outs", c.Args[2:])
+		}
+	}
+}

@@ -1,0 +1,458 @@
+#!/usr/bin/env bats
+# kubeone_host_keys_test.bats — the pinned ssh host keys of the KubeOne
+# driver (drivers/kubeone/config, kubeone::_host_keys_*).
+#
+# KubeOne accepts any host key of a node unless the manifest gives one
+# (hosts[].sshHostPublicKey). _append_inventory writes the pin of each host
+# from clusters/<domain>/host-keys.yaml and stops on a host with no pin,
+# before the inventory is written. Two opt-outs (--trust-host-key,
+# --accept-new-host-keys of lo provision and lo recover, in
+# LOK8S_TRUST_HOST_KEYS / LOK8S_ACCEPT_NEW_HOST_KEYS) read a key from a host
+# with no pin and record it. The cleanup session of the driver
+# (kubeone::_clean_reinstalled_workers) checks each host against the pins.
+#
+# ssh, ssh-keyscan and ssh-keygen are stubs (functions) that log their argv:
+# nothing reaches a host. Uses the real jq/yq/envsubst from `argsh test`.
+
+setup() {
+  load "../test_helper"
+  setup_tmpdir
+
+  command -v jq &>/dev/null || skip "jq required"
+  command -v yq &>/dev/null || skip "yq required"
+  command -v envsubst &>/dev/null || skip "envsubst required"
+
+  import() { :; }; export -f import
+  :usage() { :; }; export -f :usage
+  :args() { shift; }; export -f :args
+
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/main"
+  load_host_key_fixtures
+  stub_ssh_keygen
+
+  SSH_KEY="${BATS_TEST_TMPDIR}/id_test"
+  touch "${SSH_KEY}"
+  DOMAIN_DIR="${BATS_TEST_TMPDIR}/clusters/test.dev"
+  PINS="${DOMAIN_DIR}/host-keys.yaml"
+  MANIFEST="${DOMAIN_DIR}/.kubeone/kubeone.yaml"
+  mkdir -p "${MANIFEST%/*}"
+  SEED="${BATS_TEST_TMPDIR}/seed.yaml"
+  # No cloudProvider.hetzner: the networkID and addons edits are skipped.
+  printf 'apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncloudProvider:\n  none: {}\n' > "${SEED}"
+  cp "${SEED}" "${MANIFEST}"
+
+  DESCRIPTOR="${BATS_TEST_TMPDIR}/hetzner.json"
+  cat > "${DESCRIPTOR}" <<'JSON'
+{ "cluster_name": "prod",
+  "server": [ { "name": "cp-0" }, { "name": "worker-0", "#cloud.root": "true" } ] }
+JSON
+  _PO_JSON=$(jq -n --arg key "${SSH_KEY}" \
+    '{api: {endpoint: "198.51.100.1", privateEndpoint: "", port: 6443},
+      access: [{id: "default", type: "ssh", user: "root", port: 22, privateKey: $key, publicKey: ""}],
+      nodes: [
+        {name: "cp-0", role: "control-plane", public_ip: "203.0.113.1", private_ip: "10.0.0.1", ssh_user: "root", ssh_port: 22, labels: {}},
+        {name: "worker-0", role: "worker", public_ip: "203.0.113.2", private_ip: "10.0.0.2", ssh_user: "root", ssh_port: 2222, labels: {}}
+      ],
+      network: {id: "", name: "", cidr: ""}}')
+  provider::output() { echo "${_PO_JSON}"; }
+
+  # ssh-keyscan: the key of each address from SCAN (none: no answer).
+  declare -gA SCAN=()
+  KEYSCAN_LOG="${BATS_TEST_TMPDIR}/keyscan.log"
+  : > "${KEYSCAN_LOG}"
+  ssh-keyscan() {
+    printf '%s\n' "$*" >> "${KEYSCAN_LOG}"
+    local addr="${!#}"
+    [[ -n "${SCAN[${addr}]:-}" ]] || return 1
+    printf '%s ecdsa-sha2-nistp256 %s\n' "${addr}" "${SCAN[${addr}]}"
+  }
+  export KUBEONE_HOST_KEY_SCAN_TRIES=1 KUBEONE_HOST_KEY_SCAN_INTERVAL=0
+  unset LOK8S_TRUST_HOST_KEYS LOK8S_ACCEPT_NEW_HOST_KEYS
+}
+
+teardown() { teardown_tmpdir; }
+
+# _manifest_unchanged: the run wrote no inventory.
+_manifest_unchanged() {
+  cmp -s "${SEED}" "${MANIFEST}" || { echo "the manifest changed:" >&2; cat "${MANIFEST}" >&2; return 1; }
+}
+
+# ── pins in the render ───────────────────────────────────
+
+@test "each host gets sshHostPublicKey = field 2 of its pin, and nothing else changes" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_success
+  run yq -r '.controlPlane.hosts[0].sshHostPublicKey' "${MANIFEST}"
+  assert_output "${EC1}"
+  run yq -r '.staticWorkers.hosts[0].sshHostPublicKey' "${MANIFEST}"
+  assert_output "${EC2}"
+  cp "${MANIFEST}" "${BATS_TEST_TMPDIR}/with.yaml"
+  [ ! -s "${KEYSCAN_LOG}" ] || { echo "a pinned run read a key from a host" >&2; return 1; }
+
+  # The same render with the pin line cut out of the template is the
+  # render without pins: the pin line is the only change.
+  local src cut
+  src="$(declare -f _append_inventory)"
+  cut="${src//'\n      sshHostPublicKey: \($pins[.name] | @json)'/}"
+  [[ "${cut}" != "${src}" ]] || { echo "the pin line is not in the template" >&2; return 1; }
+  eval "${cut}"
+  cp "${SEED}" "${MANIFEST}"
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_success
+  run diff <(grep -v '^      sshHostPublicKey: ' "${BATS_TEST_TMPDIR}/with.yaml") "${MANIFEST}"
+  assert_success
+  run grep -c '^      sshHostPublicKey: "' "${BATS_TEST_TMPDIR}/with.yaml"
+  assert_output "2"
+}
+
+@test "a host with no pin stops the run before the inventory, and the message names the host, the file and the remedies" {
+  write_host_keys "${PINS}" cp-0=EC1
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "kubeone inventory: no pinned host key for worker-0 in ${PINS}."
+  assert_output --partial "On a running cluster: lo kubeone host-keys capture --domain test.dev."
+  assert_output --partial "lo provision --trust-host-key worker-0=SHA256:<fingerprint> (the fingerprint from the console of the provider)"
+  assert_output --partial "For the first provision of a new cluster: lo provision --accept-new-host-keys."
+  _manifest_unchanged
+  [ ! -s "${KEYSCAN_LOG}" ]
+}
+
+@test "no pin file: every host is named, and nothing is written" {
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "no pinned host key for cp-0, worker-0 in ${PINS}."
+  _manifest_unchanged
+  [ ! -e "${PINS}" ]
+}
+
+@test "a pin that is not the ECDSA P-256 key stops the run and names the host" {
+  local value
+  for value in "ssh-ed25519 ${ED25519}" "ecdsa-sha2-nistp384 ${P384}" \
+               "ecdsa-sha2-nistp256 ${EC1} root@cp-0" "${EC1}" "ecdsa-sha2-nistp256 ${ED25519}" \
+               "ecdsa-sha2-nistp256 ${BAD}" "ecdsa-sha2-nistp256 ${EC1:0:100}"; do
+    write_host_keys "${PINS}" worker-0=EC2
+    yq -i ".hosts[\"cp-0\"] = \"${value}\"" "${PINS}"
+    cp "${SEED}" "${MANIFEST}"
+    run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+    assert_failure
+    assert_output --partial "kubeone inventory: the key of cp-0 in ${PINS}"
+    _manifest_unchanged
+  done
+  # The type names the reason.
+  write_host_keys "${PINS}" worker-0=EC2
+  yq -i ".hosts[\"cp-0\"] = \"ssh-ed25519 ${ED25519}\"" "${PINS}"
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_output --partial "has the type ssh-ed25519. KubeOne reads the ECDSA P-256 key of a host first"
+}
+
+@test "a pin of a host that is not in the descriptor is a warning, not a stop" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2 retired-1=EC3
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_success
+  assert_output --partial "[warn] kubeone inventory: ${PINS} pins retired-1, which is not a host of the descriptor (a retired host?)."
+}
+
+@test "a pin file that is not a HostKeys document stops the run" {
+  printf 'apiVersion: v1\nkind: ConfigMap\n' > "${PINS}"
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "kubeone inventory: ${PINS} is not a HostKeys file"
+  _manifest_unchanged
+}
+
+@test "the bash writer makes the bytes of the golden (the Go writer compares with the same file)" {
+  run kubeone::_host_keys_text "$(jq -n --arg a "ecdsa-sha2-nistp256 ${EC2}" --arg b "ecdsa-sha2-nistp256 ${EC1}" '{"worker-0": $a, "cp-0": $b}')"
+  assert_success
+  diff <(printf '%s\n' "${output}") "${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-keys.golden.yaml"
+}
+
+# ── --trust-host-key ─────────────────────────────────────
+
+@test "--trust-host-key: a key with the given fingerprint is recorded and rendered" {
+  write_host_keys "${PINS}" cp-0=EC1
+  SCAN[203.0.113.2]="${EC2}"
+  LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_success
+  assert_output --partial "kubeone inventory: worker-0 ${EC2_FP}"
+  assert_output --partial "lo wrote the host keys above to ${PINS}. Compare each fingerprint with the console of its host, then commit host-keys.yaml."
+  diff "${PINS}" "${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-keys.golden.yaml"
+  run yq -r '.staticWorkers.hosts[0].sshHostPublicKey' "${MANIFEST}"
+  assert_output "${EC2}"
+  # Only the host without a pin was read, on its own port, ECDSA only.
+  run cat "${KEYSCAN_LOG}"
+  assert_output "-T 10 -t ecdsa -p 2222 -- 203.0.113.2"
+}
+
+@test "--trust-host-key: another fingerprint stops the run and writes nothing" {
+  write_host_keys "${PINS}" cp-0=EC1
+  cp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  SCAN[203.0.113.2]="${EC3}"
+  LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "kubeone inventory: worker-0 at 203.0.113.2:2222 shows a host key with the fingerprint ${EC3_FP}, not ${EC2_FP}."
+  assert_output --partial "lo wrote nothing."
+  cmp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  _manifest_unchanged
+}
+
+@test "--trust-host-key never replaces a pin of another key, and reads no host for it" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC3
+  cp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  SCAN[203.0.113.2]="${EC2}"
+  LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "--trust-host-key worker-0=${EC2_FP}: ${PINS} pins another key for worker-0 (${EC3_FP}). lo does not replace a pin."
+  cmp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  [ ! -s "${KEYSCAN_LOG}" ]
+  _manifest_unchanged
+  # The fingerprint of the pin itself is no change: no read, success.
+  LOK8S_TRUST_HOST_KEYS="worker-0=${EC3_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_success
+  [ ! -s "${KEYSCAN_LOG}" ]
+}
+
+@test "--trust-host-key: a name that is not a host, a name twice, a bad value and a host that does not answer stop the run" {
+  write_host_keys "${PINS}" cp-0=EC1
+  LOK8S_TRUST_HOST_KEYS="nope=${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "--trust-host-key names nope, which is not a host of the descriptor."
+  LOK8S_TRUST_HOST_KEYS=$'worker-0='"${EC2_FP}"$'\nworker-0='"${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "--trust-host-key names worker-0 twice."
+  LOK8S_TRUST_HOST_KEYS="worker-0=SHA256:short" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "a --trust-host-key value is not <name>=SHA256:<fingerprint>."
+  LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "cannot read the ECDSA host key of worker-0 at 203.0.113.2:2222 (ssh-keyscan)."
+  _manifest_unchanged
+  run yq -r '.hosts | keys | join(",")' "${PINS}"
+  assert_output "cp-0"
+}
+
+# ── --accept-new-host-keys ───────────────────────────────
+
+@test "--accept-new-host-keys records only the hosts with no pin, with a warning each" {
+  write_host_keys "${PINS}" cp-0=EC1
+  SCAN[203.0.113.1]="${EC1}"
+  SCAN[203.0.113.2]="${EC2}"
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_success
+  assert_output --partial "[warn] kubeone inventory: --accept-new-host-keys trusts the host key of worker-0 on first use, with no check (${EC2_FP})."
+  refute_output --partial "trusts the host key of cp-0"
+  diff "${PINS}" "${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-keys.golden.yaml"
+  # The pinned host was read too, to compare its key.
+  run cat "${KEYSCAN_LOG}"
+  assert_line "-T 10 -t ecdsa -p 22 -- 203.0.113.1"
+  assert_line "-T 10 -t ecdsa -p 2222 -- 203.0.113.2"
+}
+
+@test "--accept-new-host-keys: a pinned host that shows another key stops the run" {
+  write_host_keys "${PINS}" cp-0=EC1
+  cp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  SCAN[203.0.113.1]="${EC3}"
+  SCAN[203.0.113.2]="${EC2}"
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "kubeone inventory: cp-0 at 203.0.113.1:22 shows another host key (${EC3_FP}) than its pin in ${PINS} (${EC1_FP})."
+  cmp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  _manifest_unchanged
+}
+
+@test "--accept-new-host-keys is refused when each host has a pin" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "--accept-new-host-keys: ${PINS} pins a key for each host, so there is no new host key to accept."
+  [ ! -s "${KEYSCAN_LOG}" ]
+  _manifest_unchanged
+}
+
+@test "only the value 1 accepts new keys" {
+  write_host_keys "${PINS}" cp-0=EC1
+  SCAN[203.0.113.2]="${EC2}"
+  local v
+  for v in yes true 0 ""; do
+    LOK8S_ACCEPT_NEW_HOST_KEYS="${v}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+    assert_failure
+    assert_output --partial "no pinned host key for worker-0"
+  done
+}
+
+# ── the known_hosts file of the lok8s sessions ───────────
+
+@test "kubeone::_known_hosts: one line per pinned host, [address]:port off port 22, no pattern from the manifest" {
+  cat > "${MANIFEST}" <<YAML
+controlPlane:
+  hosts:
+    - publicAddress: "203.0.113.1"
+      sshPort: 22
+      sshHostPublicKey: "${EC1}"
+    - publicAddress: "CP-1.Example.Com"
+      sshHostPublicKey: "${EC3}"
+    - publicAddress: "*"
+      sshHostPublicKey: "${EC3}"
+    - publicAddress: "203.0.113.9"
+staticWorkers:
+  hosts:
+    - publicAddress: "203.0.113.2"
+      sshPort: 2222
+      sshHostPublicKey: "${EC2}"
+    - publicAddress: "203.0.113.3,203.0.113.4"
+      sshHostPublicKey: "${EC2}"
+    - publicAddress: "203.0.113.5"
+      sshHostPublicKey: "ssh-ed25519 ${ED25519}"
+YAML
+  run kubeone::_known_hosts "${MANIFEST}"
+  assert_success
+  assert_output "203.0.113.1 ecdsa-sha2-nistp256 ${EC1}
+cp-1.example.com ecdsa-sha2-nistp256 ${EC3}
+[203.0.113.2]:2222 ecdsa-sha2-nistp256 ${EC2}"
+}
+
+# ── kubeone::_clean_reinstalled_workers ──────────────────
+
+_clean_setup() {
+  cat > "${MANIFEST}" <<YAML
+controlPlane:
+  hosts:
+    - publicAddress: "203.0.113.1"
+      sshPort: 22
+      sshPrivateKeyFile: "${SSH_KEY}"
+      sshHostPublicKey: "${EC1}"
+      hostname: "cp-0"
+staticWorkers:
+  hosts:
+    - publicAddress: "203.0.113.2"
+      sshPort: 2222
+      sshPrivateKeyFile: "${SSH_KEY}"
+      sshHostPublicKey: "${EC2}"
+      hostname: "worker-0"
+YAML
+  SSH_LOG="${BATS_TEST_TMPDIR}/ssh.log"
+  KH_LOG="${BATS_TEST_TMPDIR}/known_hosts.log"
+  : > "${SSH_LOG}"
+  : > "${KH_LOG}"
+  TMPD="${BATS_TEST_TMPDIR}/tmpdir"
+  mkdir -p "${TMPD}"
+  # ssh: log the argv and the known_hosts file it got; a host in
+  # SSH_BAD_KEY fails the host key check as ssh does; the worker is
+  # reinstalled and its Node is NotReady.
+  ssh() {
+    printf '%s\n' "$*" >> "${SSH_LOG}"
+    local a kh="" host=""
+    for a in "$@"; do
+      [[ "${a}" != UserKnownHostsFile=* ]] || kh="${a#UserKnownHostsFile=}"
+      [[ "${a}" != root@* ]] || host="${a#root@}"
+    done
+    [[ -z "${kh}" ]] || cat "${kh}" >> "${KH_LOG}"
+    if [[ " ${SSH_BAD_KEY:-} " == *" ${host} "* ]]; then
+      echo "Host key for ${host} has changed and you have requested strict checking." >&2
+      echo "Host key verification failed." >&2
+      return 255
+    fi
+    case "${!#}" in
+      *"get node"*) echo "False" ;;
+    esac
+    return 0
+  }
+}
+
+# Every ssh call of the cleanup checks the host key against the pins.
+_assert_strict_sessions() {
+  local line n=0
+  while IFS= read -r line; do
+    n=$(( n + 1 ))
+    for opt in StrictHostKeyChecking=yes "UserKnownHostsFile=${TMPD}/lok8s-known-hosts." GlobalKnownHostsFile=/dev/null \
+               HostKeyAlgorithms=ecdsa-sha2-nistp256 VerifyHostKeyDNS=no UpdateHostKeys=no ControlMaster=no ControlPath=none \
+               NoHostAuthenticationForLocalhost=no; do
+      [[ "${line}" == *"-o ${opt}"* ]] || { echo "ssh call without ${opt}: ${line}" >&2; return 1; }
+    done
+    [[ "${line}" != *StrictHostKeyChecking=no* && "${line}" != *UserKnownHostsFile=/dev/null* ]] || { echo "unchecked ssh call: ${line}" >&2; return 1; }
+  done < "${SSH_LOG}"
+  (( n > 0 )) || { echo "no ssh call" >&2; return 1; }
+}
+
+@test "_clean_reinstalled_workers: each session uses the pins of the run, and the known_hosts file is gone after it" {
+  _clean_setup
+  TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_success
+  assert_output --partial "kubeone: worker-0 reinstalled (no kubelet) but a stale False-Ready node exists"
+  _assert_strict_sessions
+  run grep -c -- "-p 2222 root@203.0.113.2 test ! -e /etc/kubernetes/kubelet.conf" "${SSH_LOG}"
+  assert_output "1"
+  run grep -c "delete node worker-0" "${SSH_LOG}"
+  assert_output "1"
+  run sort -u "${KH_LOG}"
+  assert_output "203.0.113.1 ecdsa-sha2-nistp256 ${EC1}
+[203.0.113.2]:2222 ecdsa-sha2-nistp256 ${EC2}"
+  run find "${TMPD}" -mindepth 1
+  assert_output ""
+}
+
+@test "_clean_reinstalled_workers: a worker with another key keeps its Node, and the run stops with the refresh step" {
+  _clean_setup
+  SSH_BAD_KEY="203.0.113.2" TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "kubeone: worker-0 (203.0.113.2) does not show its pinned host key in ${PINS}, so its Node object stays."
+  assert_output --partial "run lo provision --trust-host-key worker-0=SHA256:<fingerprint>"
+  _assert_strict_sessions
+  run grep -c "delete node" "${SSH_LOG}"
+  assert_output "0"
+  run find "${TMPD}" -mindepth 1
+  assert_output ""
+}
+
+@test "_clean_reinstalled_workers: a control plane with another key stops before any worker" {
+  _clean_setup
+  SSH_BAD_KEY="203.0.113.1" TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "kubeone: the control plane cp-0 (203.0.113.1) does not show its pinned host key in ${PINS}, so lo removes no stale worker node."
+  run wc -l < "${SSH_LOG}"
+  assert_output "1"
+  run find "${TMPD}" -mindepth 1
+  assert_output ""
+}
+
+@test "_clean_reinstalled_workers: a TMPDIR that ssh would read as config syntax is refused" {
+  _clean_setup
+  mkdir -p "${BATS_TEST_TMPDIR}/odd dir"
+  TMPDIR="${BATS_TEST_TMPDIR}/odd dir" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "has a character that ssh reads as config syntax"
+  [ ! -s "${SSH_LOG}" ]
+  run find "${BATS_TEST_TMPDIR}/odd dir" -mindepth 1
+  assert_output ""
+}
+
+# ── the entrypoints ──────────────────────────────────────
+
+@test "provision::trust_host_keys checks each value and each name once" {
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/libs/provision"
+  run provision::trust_host_keys "cp-0=${EC1_FP}" "worker-0=${EC2_FP}"
+  assert_success
+  assert_output "cp-0=${EC1_FP}
+worker-0=${EC2_FP}"
+  run provision::trust_host_keys
+  assert_success
+  assert_output ""
+  local bad
+  for bad in "cp-0" "cp-0=${EC1_FP#SHA256:}" "cp-0=SHA256:short" "../cp=${EC1_FP}" "cp-0=${EC1_FP} " "-x=${EC1_FP}"; do
+    run provision::trust_host_keys "${bad}"
+    assert_failure
+    assert_output "[error] --trust-host-key takes <name>=SHA256:<fingerprint>: the server name of a host of the descriptor, and the SHA256 fingerprint of its ECDSA host key (SHA256: and 43 base64 characters, as ssh-keygen -l prints it)."
+  done
+  run provision::trust_host_keys "cp-0=${EC1_FP}" "cp-0=${EC2_FP}"
+  assert_failure
+  assert_output "[error] --trust-host-key names cp-0 twice."
+}
+
+@test "the entrypoint unsets both opt-out names before it loads anything" {
+  local unset_line import_line
+  unset_line=$(grep -n '^unset LOK8S_TRUST_HOST_KEYS LOK8S_ACCEPT_NEW_HOST_KEYS$' "${_PROJECT_ROOT}/.lok8s/lo" | cut -d: -f1)
+  import_line=$(grep -n '^import ' "${_PROJECT_ROOT}/.lok8s/lo" | head -1 | cut -d: -f1)
+  [[ -n "${unset_line}" && -n "${import_line}" ]] && (( unset_line < import_line ))
+}

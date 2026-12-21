@@ -1,0 +1,404 @@
+package kubeone
+
+// capture_test.go drives `lo kubeone host-keys capture` against a fake
+// kubectl (execx.Runner): the pod each Node gets, the read of the key from
+// the pod status (never `kubectl logs`), the checks of the termination
+// message, the merge with the pins (a pin is never replaced), the cleanup
+// of the pods on success, on an error and on a cancel, and forget. Nothing
+// reaches a cluster.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kernpilot/lok8s/internal/clock"
+	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/testutil"
+)
+
+// fakeKube answers the kubectl calls of a capture.
+type fakeKube struct {
+	nodes     string                    // the answer of get nodes
+	messages  map[string]string         // node → termination message
+	phases    map[string]string         // node → phase (default Succeeded)
+	waiting   map[string]string         // node → waiting reason
+	createErr map[string]bool           // node → the create fails
+	onGet     func(ctx context.Context) // runs on each get pod
+	calls     []execx.Cmd
+	callErr   []error // ctx.Err() at the time of each call
+	created   []map[string]any
+	podNode   map[string]string // pod name → node
+}
+
+func (f *fakeKube) Run(ctx context.Context, c execx.Cmd) error {
+	f.calls = append(f.calls, c)
+	f.callErr = append(f.callErr, ctx.Err())
+	if f.podNode == nil {
+		f.podNode = map[string]string{}
+	}
+	args := c.Args
+	if len(args) < 3 || args[0] != "--kubeconfig" {
+		return fmt.Errorf("unexpected argv %q", args)
+	}
+	args = args[2:]
+	out := c.Stdout
+	if out == nil {
+		out = io.Discard
+	}
+	switch {
+	case args[0] == "get" && args[1] == "nodes":
+		_, err := io.WriteString(out, f.nodes)
+		return err
+	case args[0] == "create":
+		raw, err := io.ReadAll(c.Stdin)
+		if err != nil {
+			return err
+		}
+		var pod map[string]any
+		if err := json.Unmarshal(raw, &pod); err != nil {
+			return err
+		}
+		f.created = append(f.created, pod)
+		node := pod["spec"].(map[string]any)["nodeName"].(string)
+		if f.createErr[node] {
+			fmt.Fprintln(c.Stderr, `Error from server (Forbidden): pods "lo-host-key-x" is forbidden: violates PodSecurity "baseline:latest": hostPath volumes`)
+			return errors.New("exit status 1")
+		}
+		name := "lo-host-key-" + node
+		f.podNode[name] = node
+		_, err = fmt.Fprintf(out, "pod/%s\n", name)
+		return err
+	case args[0] == "get" && args[1] == "pod":
+		if f.onGet != nil {
+			f.onGet(ctx)
+		}
+		node := f.podNode[args[2]]
+		phase := f.phases[node]
+		if phase == "" {
+			phase = "Succeeded"
+		}
+		st := map[string]any{"phase": phase}
+		cs := map[string]any{}
+		switch {
+		case phase == "Succeeded":
+			cs["state"] = map[string]any{"terminated": map[string]any{"exitCode": 0, "reason": "Completed", "message": f.messages[node]}}
+		case phase == "Failed":
+			cs["state"] = map[string]any{"terminated": map[string]any{"exitCode": 1, "reason": "Error"}}
+		case f.waiting[node] != "":
+			cs["state"] = map[string]any{"waiting": map[string]any{"reason": f.waiting[node]}}
+		}
+		st["containerStatuses"] = []any{cs}
+		b, _ := json.Marshal(map[string]any{"status": st})
+		_, err := out.Write(b)
+		return err
+	case args[0] == "delete":
+		return nil
+	}
+	return fmt.Errorf("unexpected argv %q", c.Args)
+}
+
+// argv lists the calls as "kubectl <args>" without the kubeconfig flag.
+func (f *fakeKube) argv() []string {
+	var lines []string
+	for _, c := range f.calls {
+		lines = append(lines, c.Name+" "+strings.Join(c.Args[2:], " "))
+	}
+	return lines
+}
+
+func nodesJSON(ready map[string]bool) string {
+	var items []any
+	names := make([]string, 0, len(ready))
+	for n := range ready {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		status := "False"
+		if ready[n] {
+			status = "True"
+		}
+		items = append(items, map[string]any{
+			"metadata": map[string]any{"name": n},
+			"status":   map[string]any{"conditions": []any{map[string]any{"type": "Ready", "status": status}}},
+		})
+	}
+	b, _ := json.Marshal(map[string]any{"items": items})
+	return string(b)
+}
+
+func newCapture(f *fakeKube, stderr io.Writer) *HostKeyCapture {
+	return &HostKeyCapture{Runner: f, Kubeconfig: "/kc/prod.yaml", Stderr: stderr, Sleep: clock.NoSleep, Wait: 10 * time.Second, RunID: "run1"}
+}
+
+// Every call runs kubectl with the kubeconfig and the user kuberc off,
+// none reads a log, and the last call deletes the run's pods by label.
+func checkCalls(t *testing.T, f *fakeKube) {
+	t.Helper()
+	for i, c := range f.calls {
+		if c.Name != "kubectl" || c.Args[0] != "--kubeconfig" || c.Args[1] != "/kc/prod.yaml" || !execx.KubeRCIsOff(c.Env) {
+			t.Errorf("call %d: %s %q env %q", i, c.Name, c.Args, c.Env)
+		}
+		if slices.Contains(c.Args, "logs") || slices.Contains(c.Args, "log") {
+			t.Errorf("call %d reads a log: %q", i, c.Args)
+		}
+	}
+	argv := f.argv()
+	if len(argv) == 0 || argv[len(argv)-1] != "kubectl delete pod -n kube-system -l lok8s.dev/host-key-capture=run1 --ignore-not-found --wait=false" {
+		t.Errorf("the last call is not the delete of the run's pods: %q", argv)
+	}
+}
+
+func TestHostKeyPodIsBoundReadOnlyAndUnprivileged(t *testing.T) {
+	got, err := json.Marshal(HostKeyPod("cp-0", "run1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"apiVersion":"v1","kind":"Pod","metadata":{"generateName":"lo-host-key-","labels":{"lok8s.dev/host-key-capture":"run1"},"namespace":"kube-system"},` +
+		`"spec":{"activeDeadlineSeconds":120,"automountServiceAccountToken":false,` +
+		`"containers":[{"command":["/bin/sh","-c","cat /k/key.pub \u003e /dev/termination-log"],` +
+		`"image":"docker.io/library/busybox:1.36.1@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662","imagePullPolicy":"IfNotPresent","name":"read",` +
+		`"resources":{"limits":{"cpu":"100m","memory":"32Mi"},"requests":{"cpu":"10m","memory":"8Mi"}},` +
+		`"securityContext":{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true},` +
+		`"terminationMessagePath":"/dev/termination-log","terminationMessagePolicy":"File",` +
+		`"volumeMounts":[{"mountPath":"/k/key.pub","name":"key","readOnly":true}]}],` +
+		`"enableServiceLinks":false,"nodeName":"cp-0","restartPolicy":"Never",` +
+		`"securityContext":{"runAsGroup":65534,"runAsNonRoot":true,"runAsUser":65534,"seccompProfile":{"type":"RuntimeDefault"}},` +
+		`"terminationGracePeriodSeconds":0,"tolerations":[{"operator":"Exists"}],` +
+		`"volumes":[{"hostPath":{"path":"/etc/ssh/ssh_host_ecdsa_key.pub","type":"File"},"name":"key"}]}}`
+	if string(got) != want {
+		t.Errorf("pod:\n%s\nwant:\n%s", got, want)
+	}
+	if !strings.Contains(HostKeyImage, "@sha256:") {
+		t.Error("the capture image is not pinned by digest")
+	}
+}
+
+func TestCaptureWritesThePinsFromThePodStatus(t *testing.T) {
+	k := fixtureKeys(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, HostKeysFile)
+	f := &fakeKube{
+		// worker-1 is not Ready, mc-abc is a Node that the descriptor does
+		// not declare (a machine-controller worker).
+		nodes: nodesJSON(map[string]bool{"cp-0": true, "worker-0": true, "worker-1": false, "mc-abc": true}),
+		messages: map[string]string{
+			"cp-0":     "ecdsa-sha2-nistp256 " + k["EC1"] + " root@cp-0\n",
+			"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"] + " root@worker-0\n",
+		},
+	}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "prod.example.com", Declared: []string{"cp-0", "worker-0", "worker-1"}})
+	if err != nil {
+		t.Fatalf("Run: %v\n%s", err, stderr.String())
+	}
+	got, _ := os.ReadFile(file)
+	want, _ := os.ReadFile(filepath.Join("testdata", "host-keys.golden.yaml"))
+	if !bytes.Equal(got, want) {
+		t.Errorf("pin file:\n%s", got)
+	}
+	wantOut := "cp-0\t" + k["EC1_FP"] + "\tnew\nworker-0\t" + k["EC2_FP"] + "\tnew\nlo wrote " + file + ". Compare each fingerprint with the console of its host, then commit host-keys.yaml.\n"
+	if stdout.String() != wantOut {
+		t.Errorf("stdout:\n%s\nwant:\n%s", stdout.String(), wantOut)
+	}
+	if !strings.Contains(stderr.String(), "[warn] kubeone host-keys: skipping worker-1: not a Ready Node of the cluster.") {
+		t.Errorf("no warning for the host that is not a Ready Node:\n%s", stderr.String())
+	}
+	var nodes []string
+	for _, p := range f.created {
+		nodes = append(nodes, p["spec"].(map[string]any)["nodeName"].(string))
+	}
+	if !slices.Equal(nodes, []string{"cp-0", "worker-0"}) {
+		t.Errorf("pods for %v, want cp-0 and worker-0 only", nodes)
+	}
+	wantArgv := []string{
+		"kubectl get nodes -o json",
+		"kubectl create -f - -o name",
+		"kubectl create -f - -o name",
+		"kubectl get pod lo-host-key-cp-0 -n kube-system -o json",
+		"kubectl get pod lo-host-key-worker-0 -n kube-system -o json",
+		"kubectl delete pod -n kube-system -l lok8s.dev/host-key-capture=run1 --ignore-not-found --wait=false",
+	}
+	if !slices.Equal(f.argv(), wantArgv) {
+		t.Errorf("calls:\n%s\nwant:\n%s", strings.Join(f.argv(), "\n"), strings.Join(wantArgv, "\n"))
+	}
+	checkCalls(t, f)
+
+	// A second run with the same keys changes nothing and says so.
+	stdout.Reset()
+	f.calls = nil
+	if err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "prod.example.com", Declared: []string{"cp-0", "worker-0"}, Only: []string{"cp-0"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stdout.String(), "cp-0\t"+k["EC1_FP"]+"\tunchanged\n") {
+		t.Errorf("second run: %q", stdout.String())
+	}
+}
+
+func TestCaptureRefusesAMessageThatIsNotOneECDSAKey(t *testing.T) {
+	k := fixtureKeys(t)
+	for name, msg := range map[string]string{
+		"two lines":           "ecdsa-sha2-nistp256 " + k["EC1"] + "\necdsa-sha2-nistp256 " + k["EC2"] + "\n",
+		"an ed25519 key":      "ssh-ed25519 " + k["ED25519"] + " root@cp-0\n",
+		"a key off the curve": "ecdsa-sha2-nistp256 " + k["BAD"] + "\n",
+		"no message":          "",
+		"an error text":       "cat: can't open '/k/key.pub': No such file or directory\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), HostKeysFile)
+			f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": msg}}
+			var stdout, stderr bytes.Buffer
+			err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+			if !errors.Is(err, ErrCaptureRefused) {
+				t.Fatalf("Run = %v, want a refusal", err)
+			}
+			if !strings.Contains(stderr.String(), "cp-0: the capture pod reported no valid ecdsa-sha2-nistp256 key") ||
+				!strings.Contains(stderr.String(), "Nothing was written.") {
+				t.Errorf("stderr:\n%s", stderr.String())
+			}
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Error("a refused capture wrote the pin file")
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("a refused capture printed a fingerprint: %q", stdout.String())
+			}
+			checkCalls(t, f)
+		})
+	}
+}
+
+func TestCaptureNeverReplacesAPin(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	old := HostKeysText(map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC3"]})
+	testutil.WriteFile(t, file, string(old))
+	f := &fakeKube{
+		nodes:    nodesJSON(map[string]bool{"cp-0": true, "worker-0": true}),
+		messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n", "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"] + "\n"},
+	}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0", "worker-0"}})
+	if !errors.Is(err, ErrCaptureRefused) {
+		t.Fatalf("Run = %v, want a refusal", err)
+	}
+	for _, want := range []string{
+		"the Node cp-0 reports another key (" + k["EC1_FP"] + ") than its pin in " + file + " (" + k["EC3_FP"] + "). lo does not replace a pin.",
+		"lo kubeone host-keys forget cp-0",
+		"nothing was written.",
+	} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr misses %q:\n%s", want, stderr.String())
+		}
+	}
+	if got, _ := os.ReadFile(file); !bytes.Equal(got, old) {
+		t.Errorf("the pin file changed:\n%s", got)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+	checkCalls(t, f)
+}
+
+func TestCaptureNodeFlag(t *testing.T) {
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true, "worker-1": false})}
+	var stdout, stderr bytes.Buffer
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0", "worker-1"}, Only: []string{"worker-1"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "worker-1 is not a Ready Node of the cluster") ||
+		!strings.Contains(stderr.String(), "lo provision --trust-host-key worker-1=SHA256:<fingerprint>") {
+		t.Errorf("--node of a host that is not a Ready Node: %v\n%s", err, stderr.String())
+	}
+	stderr.Reset()
+	err = newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}, Only: []string{"mc-abc"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "--node mc-abc is not a server of the descriptor of d.") {
+		t.Errorf("--node of an undeclared host: %v\n%s", err, stderr.String())
+	}
+	if len(f.created) != 0 {
+		t.Errorf("a refused --node created pods: %v", f.created)
+	}
+}
+
+func TestCaptureStopsOnAPodThatDoesNotEnd(t *testing.T) {
+	for name, tc := range map[string]struct {
+		phase, waiting, want string
+	}{
+		"a failed pod":       {"Failed", "", "the capture pod lo-host-key-cp-0 failed (Error exit 1)"},
+		"a pod that hangs":   {"Pending", "ContainerCreating", "did not end in 10s (waiting: ContainerCreating). A node with no /etc/ssh/ssh_host_ecdsa_key.pub cannot start it"},
+		"a refused creation": {"", "", "cannot create the capture pod for cp-0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), phases: map[string]string{"cp-0": tc.phase}, waiting: map[string]string{"cp-0": tc.waiting}}
+			if tc.phase == "" {
+				f.createErr = map[string]bool{"cp-0": true}
+			}
+			var stdout, stderr bytes.Buffer
+			file := filepath.Join(t.TempDir(), HostKeysFile)
+			err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+			if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("Run = %v\n%s\nwant %q", err, stderr.String(), tc.want)
+			}
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Error("the pin file was written")
+			}
+			checkCalls(t, f)
+		})
+	}
+}
+
+// A signal cancels the command context: the wait stops, and the pods are
+// still deleted, with a context that the cancel did not end.
+func TestCaptureDeletesThePodsAfterACancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), phases: map[string]string{"cp-0": "Pending"}}
+	f.onGet = func(context.Context) { cancel() }
+	var stdout, stderr bytes.Buffer
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	err := newCapture(f, &stderr).Run(ctx, &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %v, want context.Canceled", err)
+	}
+	last := len(f.calls) - 1
+	if f.calls[last].Args[2] != "delete" {
+		t.Fatalf("no delete after the cancel: %q", f.argv())
+	}
+	if f.callErr[last] != nil {
+		t.Error("the delete ran with the cancelled context")
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Error("the pin file was written")
+	}
+}
+
+func TestForgetRemovesOnlyTheNamedPin(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	if err := WriteHostKeys(file, map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"], "worker-1": "ecdsa-sha2-nistp256 " + k["EC3"]}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := Forget(&stdout, &stderr, file, []string{"worker-1", "nope"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(file)
+	want, _ := os.ReadFile(filepath.Join("testdata", "host-keys.golden.yaml"))
+	if !bytes.Equal(got, want) {
+		t.Errorf("after forget:\n%s", got)
+	}
+	if !strings.Contains(stderr.String(), "has no pin for nope") || !strings.Contains(stdout.String(), "worker-1\tforgotten\n") {
+		t.Errorf("stdout %q stderr %q", stdout.String(), stderr.String())
+	}
+	if err := Forget(&stdout, &stderr, filepath.Join(t.TempDir(), "none.yaml"), []string{"cp-0"}); !errors.Is(err, ErrCaptureRefused) {
+		t.Errorf("forget on a missing file = %v", err)
+	}
+}

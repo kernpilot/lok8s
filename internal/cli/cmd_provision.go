@@ -174,6 +174,8 @@ func argvAsksDryRun(argv []string) bool {
 func newProvisionCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	var bootstrapOnly bool
 	var mode bootstrapModeFlags
+	var trustHostKeys []string
+	var acceptNewHostKeys bool
 	cmd := &cobra.Command{
 		Use:          "provision",
 		Aliases:      spec.aliases,
@@ -186,6 +188,11 @@ func newProvisionCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 			stderr := cmd.ErrOrStderr()
 			opts, err := mode.options(stderr, bootstrapOnly, cmd.Flags().Changed("only"))
 			if err != nil {
+				return mode.exit(stderr, err)
+			}
+			// The host key opt-outs reach the KubeOne inventory through
+			// the provider bridge (newDispatcher reads the flags).
+			if err := checkTrustHostKeys(stderr, trustHostKeys); err != nil {
 				return mode.exit(stderr, err)
 			}
 			d := ambientMainEnv(cmd, paths)
@@ -206,6 +213,7 @@ func newProvisionCommand(paths *config.Paths, spec commandSpec) *cobra.Command {
 	cmd.Flags().BoolVarP(&bootstrapOnly, "bootstrap", "b", false, "Re-apply spec.bootstrap only on an existing cluster (skip the infra reconcile)")
 	mode.bind(cmd)
 	printTokenFlag(cmd)
+	bindHostKeyFlags(cmd, &trustHostKeys, &acceptNewHostKeys)
 	return mode.parseErrors(cmd)
 }
 

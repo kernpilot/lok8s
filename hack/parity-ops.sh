@@ -288,6 +288,15 @@ check - recover mock.cloud
 check "   " recover mock.cloud
 check no recover mock.cloud --skip-rebuild     # re-provision wording
 check no recover nodoc.cloud                   # "no doctor hook" branch, then the prompt
+# The values of --trust-host-key are checked before any phase: a bad value
+# and a name twice stop the run before the resolve, and the rebuild never
+# runs. A good value with --accept-new-host-keys reaches the consent.
+check - recover mock.cloud --trust-host-key cp-0=SHA256:short
+grep -qF "[error] --trust-host-key takes <name>=SHA256:<fingerprint>" "${WORK}/go.err" || fail "recover: a bad --trust-host-key value is not refused"
+! grep -qF "mock rebuild" "${WORK}/go.out" "${WORK}/go.err" || fail "recover: a bad --trust-host-key value reached the rebuild"
+check - recover mock.cloud --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --trust-host-key cp-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE
+grep -qF "[error] --trust-host-key names cp-0 twice." "${WORK}/go.err" || fail "recover: a name twice is not refused"
+check no recover mock.cloud --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --accept-new-host-keys
 # A cluster_name that another domain also has: refused at resolve, before the
 # doctor, the dry run and the consent. A "yes", --force, --dry-run and
 # LOK8S_NONINTERACTIVE do not skip it. Both implementations could pass the

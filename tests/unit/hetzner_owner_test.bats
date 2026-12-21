@@ -655,7 +655,11 @@ network list -o json -l lok8s.dev/owner=${MARK}"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/main"
   : > "${BATS_TEST_TMPDIR}/id_key"
   yq -i -o json ".sshPrivateKey = \"${BATS_TEST_TMPDIR}/id_key\"" "${DESC}"
-  local manifest="${BATS_TEST_TMPDIR}/kubeone.yaml"
+  local manifest="${BATS_TEST_TMPDIR}/clusters/test.dev/.kubeone/kubeone.yaml"
+  mkdir -p "${manifest%/*}"
+  load_host_key_fixtures
+  stub_ssh_keygen
+  write_host_keys "${BATS_TEST_TMPDIR}/clusters/test.dev/host-keys.yaml" cp-0=EC1
   printf 'apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncloudProvider:\n  hetzner: {}\n' > "${manifest}"
   run _append_inventory "${DESC}" "${manifest}"
   assert_success
@@ -674,7 +678,8 @@ cp-0"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/main"
   : > "${BATS_TEST_TMPDIR}/id_key"
   yq -i -o json ".sshPrivateKey = \"${BATS_TEST_TMPDIR}/id_key\"" "${DESC}"
-  local manifest="${BATS_TEST_TMPDIR}/kubeone.yaml"
+  local manifest="${BATS_TEST_TMPDIR}/clusters/test.dev/.kubeone/kubeone.yaml"
+  mkdir -p "${manifest%/*}"
   printf 'apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncloudProvider:\n  hetzner: {}\n' > "${manifest}"
   hcloud() { echo "hcloud: server error (service_error)" >&2; return 1; }
   run _append_inventory "${DESC}" "${manifest}"

@@ -62,6 +62,8 @@ main::recover() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local force="${force:-0}"
   local skip_rebuild=0 dry_run=0 allow_unpinned_submodules=0
+  local -a trust_host_key=()
+  local accept_new_host_keys=0
   # `lo recover <domain>` — the documented form. A command that reimages a
   # whole fleet should NAME its target rather than inherit whatever .active
   # happens to point at mid-incident; the positional outranks --domain/active
@@ -74,15 +76,22 @@ main::recover() {
     'skip-rebuild|:+'   'Skip the bare-metal node rebuild — re-run provision + verify only'
     'dry-run|:+'        'Preview the rebuild plan (reimages nothing) and stop before provision'
     'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the rebuild (a kind cluster only warns)'
+    'trust-host-key|:'  'KubeOne: trust the ssh host key of a host with no pin in host-keys.yaml when its SHA256 fingerprint is the given one, and record it there: <name>=SHA256:<fingerprint> (repeatable)'
+    'accept-new-host-keys|:+' 'KubeOne: trust the ssh host key of each host with no pin in host-keys.yaml on first use, and record it there (for the first provision of a new cluster)'
     'force|f:^:+'       'Skip the recovery consent prompt (DR automation)'
     "${args[@]:-}"
   )
   :args "Rebuild a cluster from bare metal (disaster recovery)" "${@}"
   domain="$(recover::_pick_domain "${domain}" "${recover_domain[@]:-}")" || return 1
+  # The values of --trust-host-key are checked before any phase: a typo must
+  # not wait for a rebuild.
+  local trusted
+  trusted="$(provision::trust_host_keys "${trust_host_key[@]}")" || return 1
 
   # The orchestration lives in recover::_run (no :args) so it is unit-testable
   # without argsh's flag parser / ~domain validation — the codebase convention.
-  recover::_run "${domain}" "${skip_rebuild}" "${dry_run}" "${allow_unpinned_submodules}"
+  recover::_run "${domain}" "${skip_rebuild}" "${dry_run}" "${allow_unpinned_submodules}" \
+    "${trusted}" "${accept_new_host_keys}"
 }
 
 # recover::_pick_domain <fallback> [positional…]
@@ -101,7 +110,8 @@ recover::_pick_domain() {
   printf '%s' "${1:-${fallback}}"
 }
 
-# recover::_run <domain> <skip_rebuild> <dry_run> [<allow_unpinned_submodules>]
+# recover::_run <domain> <skip_rebuild> <dry_run> [<allow_unpinned_submodules>
+#   [<trust_host_keys> [<accept_new_host_keys>]]]
 # The phase orchestrator. Honors the GLOBAL --force (dynamic-scope ${force})
 # and LOK8S_NONINTERACTIVE for the confirm.
 recover::_run() {
@@ -112,6 +122,12 @@ recover::_run() {
   # the check.
   # shellcheck disable=SC2034
   local bootstrap_allow_unpinned="${4:-0}"
+  # --trust-host-key (checked values, one per line) and
+  # --accept-new-host-keys: the KubeOne inventory of the provision phase
+  # reads them through dynamic scoping (kubeone::_host_keys_resolve). Set in
+  # every run, like the name above.
+  # shellcheck disable=SC2034
+  local LOK8S_TRUST_HOST_KEYS="${5:-}" LOK8S_ACCEPT_NEW_HOST_KEYS="${6:-0}"
 
   # Reset module state for this run.
   declare -ga _RECOVER_TIMINGS=()

@@ -23,6 +23,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/provider/bridge"
 )
 
 // bridgePATH is .bin, then the bash tree, then PATH (cli.shimEnv's PATH).
@@ -208,12 +209,15 @@ func (p *bashProviderImpl) Output(ctx context.Context, configFile string) ([]byt
 // allowUnpinned. Output passes through; stdin is the
 // terminal, or empty when the input is not a terminal; DEBUG /
 // LOK8S_NONINTERACTIVE / the loaded HCLOUD_*/HROBOT_* creds ride the
-// inherited environment.
+// inherited environment. The host key opt-outs (--trust-host-key,
+// --accept-new-host-keys) ride the environment of this child only
+// (bridge.HostKeyEnv): the KubeOne inventory of the dispatch reads them.
 func (r *Runner) bashProvision(ctx context.Context, domainName string, allowUnpinned bool) error {
 	env, err := r.env()
 	if err != nil {
 		return err
 	}
+	env = append(env, bridge.HostKeyEnv(r.TrustHostKeys, r.AcceptNewHostKeys)...)
 	allow := "0"
 	if allowUnpinned {
 		allow = "1"
