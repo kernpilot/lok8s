@@ -163,15 +163,18 @@ fn="${2}"; shift 2
 "${fn}" "${@}"`
 
 // kubeonePrepareApplyScript is the pre-apply trio inside kubeone::apply,
-// with its exact guards: the stale-worker cleanup is fail-ignored (a plain
-// statement under the apply's suppressed errexit), the Robot naming and the
-// addon render abort (`|| return 1`).
+// with its exact guards: each step stops the trio. The stale-worker
+// cleanup runs as in the bash (`|| return 1` there, `|| exit 1` here), so
+// errexit is off inside it in both, and its failure (a host with no pin or
+// with another key) stops the apply before the Robot naming and the addon
+// render. The Robot naming and the addon render stop the trio through
+// errexit here (`|| return 1` in the bash).
 const kubeonePrepareApplyScript = `set -euo pipefail
 source "${PATH_BIN}/argsh"
 import ^utils/provider
 if [[ -n "${1}" ]]; then provider::load "${1}" >/dev/null 2>&1; fi
 source "${PATH_LOK8S}/drivers/kubeone/main"
-kubeone::_clean_reinstalled_workers "${2}" || true
+kubeone::_clean_reinstalled_workers "${2}" || exit 1
 kubeone::_name_robot_workers "${2}/kubeone.yaml"
 kubeone::render_addons "${2}" "${3}"`
 
@@ -476,8 +479,8 @@ func (l *Loader) KubeoneDeclaredHosts(ctx context.Context, configFile string) ([
 }
 
 // KubeonePrepareApply is kubeone.Hooks.PrepareApply: the pre-apply trio
-// (_clean_reinstalled_workers fail-ignored, _name_robot_workers,
-// render_addons) with the bash guards. Works without a provider loaded
+// (_clean_reinstalled_workers, _name_robot_workers, render_addons) with
+// the bash guards: the first step that fails stops it. Works without a provider loaded
 // (the trio reads the manifest + spec, not the cloud).
 func (l *Loader) KubeonePrepareApply(deps *driver.Deps) func(ctx context.Context, workDir, clusterYAML string) error {
 	name := providerNameOf(deps)

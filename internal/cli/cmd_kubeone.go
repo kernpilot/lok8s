@@ -172,7 +172,7 @@ first. Commit host-keys.yaml.`,
 				return err
 			}
 			file := filepath.Join(paths.Clusters, d, kubeone.HostKeysFile)
-			if err := kubeone.Forget(cmd.OutOrStdout(), cmd.ErrOrStderr(), file, args); err != nil {
+			if err := kubeone.Forget(cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr(), file, args); err != nil {
 				return ErrHandled
 			}
 			return nil

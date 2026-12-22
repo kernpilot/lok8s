@@ -302,7 +302,14 @@ in `kube-system`:
 - The key comes back in the termination message of the pod. The kubelet of
   the Node writes it into the pod status over its own TLS connection to the
   apiserver. lo does not read the log of the pod.
-- lo deletes the pods when it ends, also on an error or a signal.
+- lo asks the apiserver to delete the pods when it ends, also on an error
+  or a signal. The delete does not wait for the pods to go, so a pod can
+  stay for a short time. When the request fails, a warning names the
+  command that deletes them.
+
+The capture ends after 120 seconds at most. A pod that has not ended then,
+or a call to the apiserver that does not return, stops the run, and nothing
+is written. Each call of `kubectl` has a request timeout of 30 seconds.
 
 The trust anchor is the cluster CA in your kubeconfig. A Pod Security level
 or an admission policy of `kube-system` can refuse a hostPath volume. lo
@@ -310,7 +317,8 @@ then stops with the message of the apiserver.
 
 lo prints the name, the SHA256 fingerprint and `new` or `unchanged` for each
 host. A Node that reports another key than its pin stops the run, and
-nothing is written. A host that is not a Ready Node is skipped with a
+nothing is written. A descriptor that declares a server name twice stops
+the run before any pod: lo cannot tell which host has which pin. A host that is not a Ready Node is skipped with a
 warning, or stops the run when you name it with `--node`.
 
 ### After a rebuild of a host
@@ -325,14 +333,42 @@ host, then refresh the pin:
    join first.
 3. Commit `host-keys.yaml`.
 
+### Two runs that write the pins
+
+Each writer of `host-keys.yaml` holds a lock from its last read of the file
+to the write: `lo kubeone host-keys capture` and `forget`, and
+`lo provision` and `lo recover` when they record a key. The lock is
+`clusters/<domain>/.host-keys.lock` (flock). So two runs that pin two new
+hosts at the same time keep both pins. A host that another run pinned with
+another key in that time stops the run, and lo writes nothing.
+
+- A run that finds the lock held waits up to 60 seconds, then stops and
+  writes nothing. `LO_HOST_KEYS_LOCK_WAIT` sets the wait in seconds (`0`:
+  no wait).
+- When `lo provision` and `lo recover` record a key, they need the `flock`
+  command: the package util-linux on Linux, `brew install flock` on macOS.
+  Without it, they stop and write nothing.
+- The lock file, and a temp file that a killed write leaves, are not for
+  git. A new project from `lo init` ignores them. In an existing project,
+  add these lines to `.gitignore`:
+
+```
+**/clusters/*/.host-keys.lock
+**/clusters/*/.host-keys.yaml.*
+```
+
 ### The ssh sessions of lok8s
 
 Before `kubeone apply`, the KubeOne driver removes the stale Node object of
-a reinstalled static worker over ssh. These sessions trust the pins of the
-manifest only: a known_hosts file for the run with
+a reinstalled static worker over ssh. These sessions trust the pins of
+`host-keys.yaml` only, as KubeOne does: a known_hosts file for the run with
 `StrictHostKeyChecking=yes`, `GlobalKnownHostsFile=/dev/null` and
-`HostKeyAlgorithms=ecdsa-sha2-nistp256`. A host that shows another key stops
-the step, and its Node object stays.
+`HostKeyAlgorithms=ecdsa-sha2-nistp256`. ssh reads no config file
+(`-F none`), so an `ssh_config` of your account or of the system adds no
+known_hosts source, proxy or forward, and `ForwardAgent=no` keeps your
+agent on your machine. A host with no pin, a host with a bastion, and a
+host that shows another key stop `lo provision` before the Robot servers
+are named and before `kubeone apply`, and the Node object stays.
 
 Not covered yet: three sessions of the Hetzner provider still accept any
 key. The installimage step and the rescue check of `lo doctor` reach a host

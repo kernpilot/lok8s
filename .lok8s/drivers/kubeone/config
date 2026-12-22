@@ -1135,7 +1135,8 @@ kubeone::_copy_dir() {
 # Usage: kubeone::apply <work_dir> [cluster_yaml]
 # cluster_yaml (optional): the cluster's lok8s spec — its inline bootstrap
 # values ride the rendered addons (issue #157); omitted = framework stack only.
-# Expects: kubeone.yaml + output.json in work_dir
+# Expects: kubeone.yaml in work_dir (an output.json stops it,
+# kubeone::_stage_run).
 kubeone::apply() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the Robot credentials (utils/keysonly.sh)
@@ -1149,8 +1150,11 @@ kubeone::apply() {
   # A reinstalled static worker leaves a stale not-Ready node object that
   # trips kubeone's "broken host" preflight (apply aborts). Remove it first —
   # safe: static workers only (never CP/etcd), only a not-Ready node whose
-  # host is confirmed wiped (no kubelet.conf). No-op on a fresh cluster.
-  kubeone::_clean_reinstalled_workers "${work_dir}"
+  # host is confirmed wiped (no kubelet.conf). No-op on a fresh cluster. A
+  # failure (a host with no pin or with another key, a temp file that
+  # cannot be made) stops the apply before the Robot naming and the addon
+  # render.
+  kubeone::_clean_reinstalled_workers "${work_dir}" || return 1
 
   # Break the cni:external deadlock DECLARATIVELY — no background apply, no
   # apiserver polling. KubeOne (with cni.external) deploys ccm-hetzner then
@@ -1383,6 +1387,68 @@ kubeone::_host_keys_write() {
   return 1
 }
 
+# kubeone::_host_keys_add <file> <pins_json>
+# Add the pins of <pins_json> (name to "ecdsa-sha2-nistp256 <base64>") to
+# the pin file under its lock: flock(1) on .host-keys.lock beside the file,
+# the flock(2) lock that the lo binary takes too (Go: lockHostKeys), so two
+# writers of the file exclude each other. Under the lock it reads the file
+# again: a pin that another run wrote after the first read stays, and a
+# host that another run pinned with another key in that time stops the
+# write. LO_HOST_KEYS_LOCK_WAIT sets the wait for the lock in seconds
+# (default 60, 0: no wait). The lock trusts its directory, the domain
+# directory of the project. Without flock(1), lo writes no pin.
+kubeone::_host_keys_add() {
+  local file="${1}" add="${2}" lock flock_bin opened=0 rc=0
+  lock="$(dirname -- "${file}")/.host-keys.lock"
+  flock_bin="$(type -P flock)" || flock_bin=""
+  if [[ -z "${flock_bin}" || ! -x "${flock_bin}" ]]; then
+    error "kubeone inventory: lo locks ${lock} before it writes ${file}, and flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS). lo wrote nothing."
+    return 1
+  fi
+  if [[ -L "${lock}" || ( -e "${lock}" && ! -f "${lock}" ) ]]; then
+    error "kubeone inventory: ${lock} is not a regular file (a link, a directory, a FIFO, a socket or a device). Remove it, then run again. lo wrote nothing."
+    return 1
+  fi
+  # shellcheck disable=SC2094 # the function names <lock> in its messages only; fd 9 is its one open
+  kubeone::_host_keys_add_locked "${file}" "${lock}" "${add}" "${flock_bin}" 9>>"${lock}" || rc=$?
+  if (( ! opened )); then
+    error "kubeone inventory: cannot open the lock file ${lock}. Make sure that your account can write to its directory, then run again. lo wrote nothing."
+    return 1
+  fi
+  return "${rc}"
+}
+
+# kubeone::_host_keys_add_locked <file> <lock> <pins_json> <flock>
+# The part of kubeone::_host_keys_add with the lock file open on fd 9. It
+# sets opened (dynamic scope), takes the lock, merges and writes. The lock
+# ends when fd 9 closes, at the return.
+kubeone::_host_keys_add_locked() {
+  opened=1
+  local file="${1}" lock="${2}" add="${3}" flock_bin="${4}" wait rc=0 now conflict merged
+  wait="${LO_HOST_KEYS_LOCK_WAIT:-60}"
+  [[ "${wait}" =~ ^[0-9]{1,6}$ ]] || wait=60
+  "${flock_bin}" -w "${wait}" -E 99 9 || rc=$?
+  if (( rc == 99 )); then
+    error "kubeone inventory: another lo run holds ${lock}, the lock of ${file}: when it ends, run again. lo wrote nothing."
+    return 1
+  fi
+  if (( rc )); then
+    error "kubeone inventory: cannot lock ${lock} (flock exited with ${rc}). lo wrote nothing."
+    return 1
+  fi
+  now="$(kubeone::_host_keys_read "${file}")" || return 1
+  conflict="$(jq -r --argjson add "${add}" '[to_entries[] | select($add[.key] != null and $add[.key] != .value) | .key] | first // empty' <<<"${now}")" || return 1
+  if [[ -n "${conflict}" ]]; then
+    error "kubeone inventory: another lo run pinned another key for ${conflict} in ${file} after this run read the file. lo does not replace a pin, and wrote nothing. Check the host, then run again."
+    return 1
+  fi
+  merged="$(jq -c --argjson add "${add}" '. + $add' <<<"${now}")" || return 1
+  if ! kubeone::_host_keys_write "${file}" "${merged}"; then
+    error "kubeone inventory: cannot write ${file}. Check the free disk space and the permissions of its directory, then run again."
+    return 1
+  fi
+}
+
 # kubeone::_host_key_scan <address> <port>
 # Read the ECDSA P-256 key that the host shows (ssh-keyscan) and print
 # "ecdsa-sha2-nistp256 <base64>". ssh-keyscan checks nothing: the caller
@@ -1442,6 +1508,10 @@ kubeone::_host_keys_resolve() {
   while IFS=$'\x1f' read -r name a p; do
     if [[ ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
       error "kubeone inventory: a host of the descriptor has a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin in ${file}."
+      return 1
+    fi
+    if [[ -n "${addr[${name}]+set}" ]]; then
+      error "kubeone inventory: the descriptor declares ${name} twice, so lo cannot tell which host has which pin. Give each server its own name."
       return 1
     fi
     [[ "${p}" =~ ^[0-9]{1,5}$ ]] || p=22
@@ -1545,17 +1615,16 @@ kubeone::_host_keys_resolve() {
   done
 
   if (( ${#new[@]} )); then
-    local merged="${pins_json}"
+    local add='{}'
     for name in "${names[@]}"; do
       [[ -n "${new[${name}]+set}" ]] || continue
-      merged="$(jq -c --arg n "${name}" --arg v "${_KUBEONE_HOST_KEY_TYPE} ${new[${name}]}" '.[$n] = $v' <<<"${merged}")" || return 1
+      add="$(jq -c --arg n "${name}" --arg v "${_KUBEONE_HOST_KEY_TYPE} ${new[${name}]}" '.[$n] = $v' <<<"${add}")" || return 1
       pin["${name}"]="${new[${name}]}"
-      printf 'kubeone inventory: %s %s\n' "${name}" "${new_fp[${name}]}" >&2
     done
-    if ! kubeone::_host_keys_write "${file}" "${merged}"; then
-      error "kubeone inventory: cannot write ${file}. Check the free disk space and the permissions of its directory, then run again."
-      return 1
-    fi
+    kubeone::_host_keys_add "${file}" "${add}" || return 1
+    for name in "${names[@]}"; do
+      [[ -z "${new[${name}]+set}" ]] || printf 'kubeone inventory: %s %s\n' "${name}" "${new_fp[${name}]}" >&2
+    done
     printf 'kubeone inventory: lo wrote the host keys above to %s. Compare each fingerprint with the console of its host, then commit host-keys.yaml.\n' "${file}" >&2
   fi
 
@@ -1603,11 +1672,18 @@ kubeone::_pinned_ssh() {
 # (CP/etcd nodes are NEVER touched — that needs deliberate quorum handling),
 # only nodes that exist AND are not Ready, only when the host is confirmed
 # wiped. No-op on a fresh cluster (no reachable CP → nothing to clean).
-# Each ssh call checks the host key against the pins of the manifest
-# (kubeone::_known_hosts, StrictHostKeyChecking=yes). A host that shows
-# another key stops the function: a reinstalled host has a new key, and its
-# Node object stays until its pin is refreshed. The known_hosts file of the
-# run is a temp file that the EXIT trap of the subshell removes.
+# Each ssh call checks the host key against the pins of host-keys.yaml,
+# which kubeone::_render_pins writes into a copy of the manifest, as for
+# each kubeone call (kubeone::_known_hosts, StrictHostKeyChecking=yes). A
+# host with no pin, a host with a bastion and a host that shows another key
+# stop the function: a reinstalled host has a new key, and its Node object
+# stays until its pin is refreshed. ssh reads no config file (-F none), so
+# no ssh_config of the user or the system adds a known_hosts source, a
+# proxy or a forward. The known_hosts file of the run is a temp file that
+# the EXIT trap of the subshell removes. rc 1 stops kubeone::apply before
+# the Robot naming and the addon render; rc 0: the cleanup ran, or there
+# was nothing to clean (no control plane in the manifest, or a control
+# plane that ssh cannot reach: a new cluster).
 # Usage: kubeone::_clean_reinstalled_workers <work_dir>
 kubeone::_clean_reinstalled_workers() {
   local work_dir="${1}"
@@ -1628,6 +1704,13 @@ kubeone::_clean_reinstalled_workers() {
   (
     kh="" errf=""
     trap '[[ -z "${kh}" ]] || rm -f -- "${kh}"; [[ -z "${errf}" ]] || rm -f -- "${errf}"' EXIT
+    local pinned
+    if ! pinned="$(cat -- "${manifest}" && printf .)"; then
+      error "kubeone: cannot read ${manifest}"
+      exit 1
+    fi
+    pinned="${pinned%.}"
+    kubeone::_render_pins pinned "${work_dir}" apply || exit 1
     kh="$(mktemp "${TMPDIR:-/tmp}/lok8s-known-hosts.XXXXXXXXXX")" || exit 1
     errf="$(mktemp "${TMPDIR:-/tmp}/lok8s-ssh-err.XXXXXXXXXX")" || exit 1
     # ssh reads the value of UserKnownHostsFile in its config language: it
@@ -1636,7 +1719,7 @@ kubeone::_clean_reinstalled_workers() {
       error "kubeone: the temp dir ${TMPDIR:-/tmp} has a character that ssh reads as config syntax (%, \$, ~, a quote, a backslash or a space). Set TMPDIR to a plain path."
       exit 1
     fi
-    kubeone::_known_hosts "${manifest}" > "${kh}" || exit 1
+    kubeone::_known_hosts /dev/stdin <<<"${pinned}" > "${kh}" || exit 1
     # The options of the handover (libs/kubehz/handover): only the pins of
     # the run are trusted. GlobalKnownHostsFile=/dev/null: no key of the
     # system files. HostKeyAlgorithms: the host shows its ECDSA key, the type
@@ -1644,7 +1727,11 @@ kubeone::_clean_reinstalled_workers() {
     # UpdateHostKeys=no: the host cannot change the file. ControlMaster=no
     # and ControlPath=none: no shared connection skips the check.
     # NoHostAuthenticationForLocalhost=no: a loopback address is checked too.
+    # -F none: no ssh_config file (a KnownHostsCommand, a ProxyCommand or a
+    # forward of the user or the system). ForwardAgent=no: the agent of the
+    # caller stays on this machine.
     local -a ssh_opts=(
+      -F none -o ForwardAgent=no
       -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=6
       -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${kh}" -o GlobalKnownHostsFile=/dev/null
       -o HostKeyAlgorithms=ecdsa-sha2-nistp256 -o VerifyHostKeyDNS=no -o UpdateHostKeys=no

@@ -40,22 +40,27 @@ const (
 	HostKeyCaptureLabel = "lok8s.dev/host-key-capture"
 	// hostKeyNamespace holds the capture pods.
 	hostKeyNamespace = "kube-system"
-	// hostKeyWait is the default wait for every pod of a run to end.
+	// hostKeyWait is the default bound of a capture: the creation of the
+	// pods and the wait for each of them to end, by the clock.
 	hostKeyWait = 120 * time.Second
+	// hostKeyRequestTimeout bounds each call of kubectl to the apiserver
+	// (--request-timeout).
+	hostKeyRequestTimeout = "30s"
 	// hostKeyPoll is the interval between two reads of a pod.
 	hostKeyPoll = 2 * time.Second
 )
 
 // HostKeyCapture reads the host keys of nodes through the Kubernetes API.
-// Every kubectl call goes through Runner, with --kubeconfig Kubeconfig and
-// the user kuberc off.
+// Every kubectl call goes through Runner, with --kubeconfig Kubeconfig,
+// --request-timeout 30s and the user kuberc off.
 type HostKeyCapture struct {
 	Runner     execx.Runner
 	Kubeconfig string
 	Stderr     io.Writer
 	// Sleep is the poll wait (nil: clock.Sleep).
 	Sleep clock.SleepFunc
-	// Wait bounds the wait for the pods (0: 120s).
+	// Wait bounds the capture by the clock: the creation of the pods and
+	// the wait for them to end (0: 120s).
 	Wait time.Duration
 	// RunID is the label value of the run's pods ("": a random id).
 	RunID string
@@ -70,7 +75,7 @@ type NodeState struct {
 func (c *HostKeyCapture) kubectl(ctx context.Context, stdin io.Reader, stdout io.Writer, args ...string) error {
 	return c.Runner.Run(ctx, execx.Cmd{
 		Name:   "kubectl",
-		Args:   append([]string{"--kubeconfig", c.Kubeconfig}, args...),
+		Args:   append([]string{"--kubeconfig", c.Kubeconfig, "--request-timeout=" + hostKeyRequestTimeout}, args...),
 		Env:    []string{execx.KubeRCOff},
 		Stdin:  stdin,
 		Stdout: stdout,
@@ -197,10 +202,13 @@ type podTerminated struct {
 
 // Capture reads the host key of each node. It creates one pod per node,
 // waits for each to end, reads the termination message from the pod
-// status, and checks it (ParseHostKeyLine). It deletes the pods of the run
-// by their label on every return: on success, on an error, and after ctx
-// ends (SIGINT, SIGTERM and a caught SIGHUP cancel it), with a context of
-// its own. The result maps each node to its key.
+// status, and checks it (ParseHostKeyLine). Wait bounds all of it by the
+// clock, also a call of kubectl that does not return: when the time is
+// up, the capture stops with the pod that has not ended. It asks the
+// apiserver to delete the pods of the run by their label on every return:
+// on success, on an error, and after ctx ends (SIGINT, SIGTERM and a
+// caught SIGHUP cancel it), with a context of its own (cleanup). The
+// result maps each node to its key.
 func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[string]HostKey, error) {
 	runID := c.RunID
 	if runID == "" {
@@ -212,6 +220,13 @@ func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[strin
 	}
 	defer c.cleanup(ctx, runID)
 
+	wait := c.Wait
+	if wait <= 0 {
+		wait = hostKeyWait
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+
 	pods := map[string]string{}
 	for _, node := range nodes {
 		manifest, err := json.Marshal(HostKeyPod(node, runID))
@@ -220,6 +235,9 @@ func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[strin
 		}
 		var out bytes.Buffer
 		if err := c.kubectl(ctx, bytes.NewReader(manifest), &out, "create", "-f", "-", "-o", "name"); err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, fmt.Errorf("%s: the creation of the capture pod did not end in %s", node, wait)
+			}
 			return nil, fmt.Errorf("cannot create the capture pod for %s (its message is above; an admission policy or a Pod Security level of %s can refuse a hostPath volume): %w", node, hostKeyNamespace, err)
 		}
 		name, ok := strings.CutPrefix(strings.TrimSpace(out.String()), "pod/")
@@ -232,10 +250,6 @@ func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[strin
 	sleep := c.Sleep
 	if sleep == nil {
 		sleep = clock.Sleep
-	}
-	wait := c.Wait
-	if wait <= 0 {
-		wait = hostKeyWait
 	}
 	tries := int(wait/hostKeyPoll) + 1
 	keys := map[string]HostKey{}
@@ -254,16 +268,28 @@ func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[strin
 }
 
 // waitPod reads the pod until it ends and returns its termination message.
+// The deadline of ctx (Capture) ends the wait with the error of a pod that
+// did not end; another end of ctx (a cancel) returns ctx.Err().
 func (c *HostKeyCapture) waitPod(ctx context.Context, sleep clock.SleepFunc, tries int, wait time.Duration, node, pod string) (string, error) {
 	last := "no status yet"
+	notEnded := func() error {
+		return fmt.Errorf("%s: the capture pod %s did not end in %s (%s). A node with no %s cannot start it", node, pod, wait, last, HostKeyPubFile)
+	}
 	for i := range tries {
 		if i > 0 {
 			if err := sleep(ctx, hostKeyPoll); err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					return "", notEnded()
+				}
 				return "", err
 			}
 		}
 		var out bytes.Buffer
 		if err := c.kubectl(ctx, nil, &out, "get", "pod", pod, "-n", hostKeyNamespace, "-o", "json"); err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				last = "the read of the pod did not return"
+				return "", notEnded()
+			}
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
@@ -299,11 +325,14 @@ func (c *HostKeyCapture) waitPod(ctx context.Context, sleep clock.SleepFunc, tri
 			last = "phase " + st.Status.Phase
 		}
 	}
-	return "", fmt.Errorf("%s: the capture pod %s did not end in %s (%s). A node with no %s cannot start it", node, pod, wait, last, HostKeyPubFile)
+	return "", notEnded()
 }
 
-// cleanup deletes the pods of the run by their label. It runs with a
-// context of its own, so it also runs after ctx ended.
+// cleanup asks the apiserver to delete the pods of the run by their label.
+// It runs with a context of its own (30 s), so it also runs after ctx
+// ended. The delete does not wait for the pods to go (--wait=false): a
+// pod can stay for a short time after lo ends. When the request fails, a
+// warning names the command that deletes them.
 func (c *HostKeyCapture) cleanup(ctx context.Context, runID string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -349,9 +378,14 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 	stderr := c.stderr()
 	declared := map[string]bool{}
 	for _, n := range req.Declared {
-		if HostNameRe.MatchString(n) {
-			declared[n] = true
+		if !HostNameRe.MatchString(n) {
+			continue
 		}
+		if declared[n] {
+			ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares %s twice (server[].name), so lo cannot tell which host has which pin. Give each server its own name.", req.Domain, n)
+			return ErrCaptureRefused
+		}
+		declared[n] = true
 	}
 	if len(declared) == 0 {
 		ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares no server (server[].name), so no host can have a pin.", req.Domain)
@@ -416,6 +450,21 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		return ErrCaptureRefused
 	}
 
+	// The merge reads the pin file again under its lock: another writer
+	// can have added a pin while the pods ran, and that pin stays.
+	release, err := lockHostKeys(ctx, req.File)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+		return ErrCaptureRefused
+	}
+	defer release()
+	if pins, err = ReadHostKeys(req.File); err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+		return ErrCaptureRefused
+	}
 	merged := maps.Clone(pins)
 	refused := false
 	status := map[string]string{}
@@ -453,12 +502,22 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 }
 
 // Forget removes the pins of names from the pin file: the first step of
-// the refresh of a rebuilt host. A name with no pin is a warning.
-func Forget(stdout, stderr io.Writer, file string, names []string) error {
+// the refresh of a rebuilt host. A name with no pin is a warning. It holds
+// the lock of the pin file from the read to the write (lockHostKeys).
+func Forget(ctx context.Context, stdout, stderr io.Writer, file string, names []string) error {
 	if _, err := os.Stat(file); err != nil {
 		ui.ErrorTo(stderr, "kubeone host-keys: %s does not exist.", file)
 		return ErrCaptureRefused
 	}
+	release, err := lockHostKeys(ctx, file)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+		return ErrCaptureRefused
+	}
+	defer release()
 	pins, err := ReadHostKeys(file)
 	if err != nil {
 		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)

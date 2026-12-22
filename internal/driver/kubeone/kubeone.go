@@ -61,8 +61,8 @@ type Hooks struct {
 	// discovery). Ports with the hetzner provider in a later task.
 	AppendInventory func(ctx context.Context, configFile, manifest string) error
 	// PrepareApply covers the bash pre-apply steps run inside
-	// kubeone::apply: _clean_reinstalled_workers (fail-ignored there),
-	// _name_robot_workers and render_addons (both abort the apply).
+	// kubeone::apply: _clean_reinstalled_workers, _name_robot_workers and
+	// render_addons. Each one that fails stops the apply.
 	PrepareApply func(ctx context.Context, workDir, clusterYAML string) error
 }
 

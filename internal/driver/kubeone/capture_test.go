@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ type fakeKube struct {
 	waiting   map[string]string         // node → waiting reason
 	createErr map[string]bool           // node → the create fails
 	onGet     func(ctx context.Context) // runs on each get pod
+	stall     string                    // "create -f" or "get pod": that call waits for the end of ctx
 	calls     []execx.Cmd
 	callErr   []error // ctx.Err() at the time of each call
 	created   []map[string]any
@@ -47,10 +49,14 @@ func (f *fakeKube) Run(ctx context.Context, c execx.Cmd) error {
 		f.podNode = map[string]string{}
 	}
 	args := c.Args
-	if len(args) < 3 || args[0] != "--kubeconfig" {
+	if len(args) < 4 || args[0] != "--kubeconfig" || args[2] != "--request-timeout=30s" {
 		return fmt.Errorf("unexpected argv %q", args)
 	}
-	args = args[2:]
+	args = args[3:]
+	if f.stall != "" && len(args) > 1 && args[0]+" "+args[1] == f.stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	out := c.Stdout
 	if out == nil {
 		out = io.Discard
@@ -107,11 +113,12 @@ func (f *fakeKube) Run(ctx context.Context, c execx.Cmd) error {
 	return fmt.Errorf("unexpected argv %q", c.Args)
 }
 
-// argv lists the calls as "kubectl <args>" without the kubeconfig flag.
+// argv lists the calls as "kubectl <args>" without the kubeconfig and the
+// request timeout flags.
 func (f *fakeKube) argv() []string {
 	var lines []string
 	for _, c := range f.calls {
-		lines = append(lines, c.Name+" "+strings.Join(c.Args[2:], " "))
+		lines = append(lines, c.Name+" "+strings.Join(c.Args[3:], " "))
 	}
 	return lines
 }
@@ -141,12 +148,14 @@ func newCapture(f *fakeKube, stderr io.Writer) *HostKeyCapture {
 	return &HostKeyCapture{Runner: f, Kubeconfig: "/kc/prod.yaml", Stderr: stderr, Sleep: clock.NoSleep, Wait: 10 * time.Second, RunID: "run1"}
 }
 
-// Every call runs kubectl with the kubeconfig and the user kuberc off,
-// none reads a log, and the last call deletes the run's pods by label.
+// Every call runs kubectl with the kubeconfig, a request timeout of 30 s
+// and the user kuberc off, none reads a log, and the last call deletes the
+// run's pods by label.
 func checkCalls(t *testing.T, f *fakeKube) {
 	t.Helper()
 	for i, c := range f.calls {
-		if c.Name != "kubectl" || c.Args[0] != "--kubeconfig" || c.Args[1] != "/kc/prod.yaml" || !execx.KubeRCIsOff(c.Env) {
+		if c.Name != "kubectl" || len(c.Args) < 3 || c.Args[0] != "--kubeconfig" || c.Args[1] != "/kc/prod.yaml" ||
+			c.Args[2] != "--request-timeout=30s" || !execx.KubeRCIsOff(c.Env) {
 			t.Errorf("call %d: %s %q env %q", i, c.Name, c.Args, c.Env)
 		}
 		if slices.Contains(c.Args, "logs") || slices.Contains(c.Args, "log") {
@@ -369,7 +378,7 @@ func TestCaptureDeletesThePodsAfterACancel(t *testing.T) {
 		t.Fatalf("Run = %v, want context.Canceled", err)
 	}
 	last := len(f.calls) - 1
-	if f.calls[last].Args[2] != "delete" {
+	if f.calls[last].Args[3] != "delete" {
 		t.Fatalf("no delete after the cancel: %q", f.argv())
 	}
 	if f.callErr[last] != nil {
@@ -387,7 +396,7 @@ func TestForgetRemovesOnlyTheNamedPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if err := Forget(&stdout, &stderr, file, []string{"worker-1", "nope"}); err != nil {
+	if err := Forget(t.Context(), &stdout, &stderr, file, []string{"worker-1", "nope"}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(file)
@@ -398,7 +407,170 @@ func TestForgetRemovesOnlyTheNamedPin(t *testing.T) {
 	if !strings.Contains(stderr.String(), "has no pin for nope") || !strings.Contains(stdout.String(), "worker-1\tforgotten\n") {
 		t.Errorf("stdout %q stderr %q", stdout.String(), stderr.String())
 	}
-	if err := Forget(&stdout, &stderr, filepath.Join(t.TempDir(), "none.yaml"), []string{"cp-0"}); !errors.Is(err, ErrCaptureRefused) {
+	if err := Forget(t.Context(), &stdout, &stderr, filepath.Join(t.TempDir(), "none.yaml"), []string{"cp-0"}); !errors.Is(err, ErrCaptureRefused) {
 		t.Errorf("forget on a missing file = %v", err)
+	}
+}
+
+// Wait bounds the capture by the clock, also a call of kubectl that does
+// not return (a stalled create or read): the run stops with the pod that
+// did not end, nothing is written, and the delete of the pods still runs,
+// with a context that the deadline did not end.
+func TestCaptureStopsAtItsDeadline(t *testing.T) {
+	for name, tc := range map[string]struct{ stall, want string }{
+		"a read that does not return":     {"get pod", "cp-0: the capture pod lo-host-key-cp-0 did not end in 300ms (the read of the pod did not return)"},
+		"a creation that does not return": {"create -f", "cp-0: the creation of the capture pod did not end in 300ms"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), stall: tc.stall}
+			var stdout, stderr bytes.Buffer
+			file := filepath.Join(t.TempDir(), HostKeysFile)
+			c := newCapture(f, &stderr)
+			c.Wait = 300 * time.Millisecond
+			start := time.Now()
+			err := c.Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+			if took := time.Since(start); took > 10*time.Second {
+				t.Errorf("the run took %s, want about 300ms", took)
+			}
+			if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("Run = %v\n%s\nwant %q", err, stderr.String(), tc.want)
+			}
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Error("the pin file was written")
+			}
+			checkCalls(t, f)
+			if last := len(f.calls) - 1; f.callErr[last] != nil {
+				t.Error("the delete ran with an ended context")
+			}
+		})
+	}
+}
+
+// A descriptor that declares a server twice is refused before any call.
+func TestCaptureRefusesAServerDeclaredTwice(t *testing.T) {
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true})}
+	var stdout, stderr bytes.Buffer
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0", "worker-0", "cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: the descriptor of d declares cp-0 twice (server[].name), so lo cannot tell which host has which pin.") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("calls: %q", f.argv())
+	}
+}
+
+// The merge reads the pin file again under its lock: a pin that another
+// writer adds while the pods run stays, and a host that another writer
+// pins with another key in that time stops the run.
+func TestCaptureMergesWithThePinsOfTheFileUnderItsLock(t *testing.T) {
+	k := fixtureKeys(t)
+	t.Setenv(hostKeysLockWaitEnv, "0")
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	f := &fakeKube{
+		nodes:    nodesJSON(map[string]bool{"cp-0": true}),
+		messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"},
+	}
+	f.onGet = func(context.Context) {
+		testutil.WriteFile(t, file, string(HostKeysText(map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]})))
+	}
+	var stdout, stderr bytes.Buffer
+	if err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}}); err != nil {
+		t.Fatalf("Run: %v\n%s", err, stderr.String())
+	}
+	got, _ := os.ReadFile(file)
+	want, _ := os.ReadFile(filepath.Join("testdata", "host-keys.golden.yaml"))
+	if !bytes.Equal(got, want) {
+		t.Errorf("the pin of worker-0 that another writer added is lost:\n%s", got)
+	}
+
+	other := string(HostKeysText(map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC3"]}))
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	f.onGet = func(context.Context) { testutil.WriteFile(t, file, other) }
+	stdout.Reset()
+	stderr.Reset()
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "the Node cp-0 reports another key ("+k["EC1_FP"]+") than its pin in "+file+" ("+k["EC3_FP"]+")") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if got, _ := os.ReadFile(file); string(got) != other {
+		t.Errorf("the pin file changed:\n%s", got)
+	}
+}
+
+// holdLock takes the lock of the pin file file as another lo run does
+// (flock(2) on .host-keys.lock) until the test ends.
+func holdLock(t *testing.T, file string) {
+	t.Helper()
+	l, err := os.OpenFile(filepath.Join(filepath.Dir(file), HostKeysLockFile), os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A lock that another run holds past the wait stops capture (after the
+// pods ran) and forget; neither writes.
+func TestCaptureAndForgetStopOnALockThatAnotherRunHolds(t *testing.T) {
+	k := fixtureKeys(t)
+	t.Setenv(hostKeysLockWaitEnv, "0")
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	if err := WriteHostKeys(file, map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(file)
+	holdLock(t, file)
+	lock := filepath.Join(filepath.Dir(file), HostKeysLockFile)
+	wantErr := "kubeone host-keys: another lo run holds " + lock + ", the lock of " + file + ": when it ends, run again. Nothing was written."
+
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), wantErr) {
+		t.Errorf("capture = %v\n%s", err, stderr.String())
+	}
+	checkCalls(t, f)
+	stderr.Reset()
+	err = Forget(t.Context(), &stdout, &stderr, file, []string{"worker-0"})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), wantErr) {
+		t.Errorf("forget = %v\n%s", err, stderr.String())
+	}
+	if got, _ := os.ReadFile(file); !bytes.Equal(got, before) {
+		t.Errorf("the pin file changed:\n%s", got)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+// A lock path that is not a regular file is refused, and the open follows
+// no link.
+func TestLockHostKeysRefusesALockPathThatIsNotARegularFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, HostKeysFile)
+	lock := filepath.Join(dir, HostKeysLockFile)
+	target := filepath.Join(dir, "elsewhere")
+	if err := os.Symlink(target, lock); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockHostKeys(t.Context(), file); err == nil || !strings.Contains(err.Error(), lock+" is not a regular file") {
+		t.Errorf("a link: %v", err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Error("the open followed the link")
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockHostKeys(t.Context(), file); err == nil || !strings.Contains(err.Error(), lock+" is not a regular file") {
+		t.Errorf("a directory: %v", err)
 	}
 }

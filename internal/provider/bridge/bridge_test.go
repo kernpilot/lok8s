@@ -247,10 +247,15 @@ func TestKubeoneSeamsBindTheProviderAtConstruction(t *testing.T) {
 		t.Errorf("prepare argv = %q", got)
 	}
 	script := c.Args[1]
-	for _, want := range []string{`kubeone::_clean_reinstalled_workers "${2}" || true`, `kubeone::_name_robot_workers "${2}/kubeone.yaml"`, `kubeone::render_addons "${2}" "${3}"`} {
+	for _, want := range []string{"set -euo pipefail\n", "\nkubeone::_clean_reinstalled_workers \"${2}\" || exit 1\n", `kubeone::_name_robot_workers "${2}/kubeone.yaml"`, `kubeone::render_addons "${2}" "${3}"`} {
 		if !strings.Contains(script, want) {
 			t.Errorf("prepare script missing %q", want)
 		}
+	}
+	// A failed cleanup stops the trio (errexit): no step of it is
+	// fail-ignored.
+	if strings.Contains(script, "|| true") || strings.Contains(script, "|| :") {
+		t.Errorf("a step of the prepare script is fail-ignored:\n%s", script)
 	}
 }
 

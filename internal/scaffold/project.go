@@ -163,6 +163,9 @@ var gitignoreEntries = []string{
 	".sops.yaml.lock",
 	".sops.yaml.tmp-*",
 	"..sops.yaml.tmp-*",
+	"# lok8s: the lock of the pinned ssh host keys of each domain (each writer of host-keys.yaml takes it) and the temp files of its writes (a killed write leaves one); host-keys.yaml itself is committed",
+	"**/clusters/*/.host-keys.lock",
+	"**/clusters/*/.host-keys.yaml.*",
 }
 
 // ProjectOptions shapes one `lo init project` run.
