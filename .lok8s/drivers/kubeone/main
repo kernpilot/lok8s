@@ -269,13 +269,22 @@ kubeone::declared_hosts() {
 # inventory (in the git-ignored work dir, as kubeone.yaml; it can hold
 # registry credentials). A render that fails leaves no staging file. Go:
 # Driver.buildManifest.
+#
+# The lock guards the build against a second run; it guards no secret (the
+# lock of the pin file stays required). So without the flock command, the
+# run warns and builds without the lock: lo recover on KubeOne runs this
+# tree, also on a Mac without the flock of Homebrew. A run without the
+# lock removes no staging file of another run (that file can belong to a
+# run that builds now), and with the staging file of each run, two runs at
+# the same time each publish a complete manifest: the last one stays.
 kubeone::_build_manifest() {
   local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}"
   local lock="${work_dir}/.manifest.lock" flock_bin opened=0 rc=0
   flock_bin="$(type -P flock)" || flock_bin=""
   if [[ -z "${flock_bin}" || ! -x "${flock_bin}" ]]; then
-    error "kubeone: lo locks ${lock} before it builds ${work_dir}/kubeone.yaml, and flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS). lo changed nothing."
-    return 1
+    warn "kubeone: flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS), so lo builds ${work_dir}/kubeone.yaml without its lock ${lock}: a second lo run of this domain at the same time is not stopped, and lo removes no staging file of an earlier run."
+    kubeone::_build_manifest_run "${cluster_yaml}" "${provider}" "${work_dir}" "${config_file}" 0
+    return
   fi
   if [[ -L "${lock}" || ( -e "${lock}" && ! -f "${lock}" ) ]]; then
     error "kubeone: ${lock} is not a regular file (a link, a directory, a FIFO, a socket or a device). Remove it, then run again. lo changed nothing."
@@ -293,12 +302,23 @@ kubeone::_build_manifest() {
 # kubeone::_build_manifest_locked <cluster_yaml> <provider> <work_dir> <config_file> <lock> <flock>
 # The part of kubeone::_build_manifest with the lock file open on fd 8. It
 # sets opened (dynamic scope), takes the lock, and builds and publishes the
-# manifest. The lock ends when fd 8 closes, at the return.
+# manifest (kubeone::_build_manifest_run). The lock ends when fd 8 closes,
+# at the return.
 kubeone::_build_manifest_locked() {
   opened=1
-  local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}" lock="${5}" flock_bin="${6}" old staging
-  kubeone::_flock_wait "${flock_bin}" 8 "${lock}" "${work_dir}/kubeone.yaml" "kubeone:" "lo changed nothing." || return 1
+  local lock="${5}" flock_bin="${6}"
+  kubeone::_flock_wait "${flock_bin}" 8 "${lock}" "${3}/kubeone.yaml" "kubeone:" "lo changed nothing." || return 1
+  kubeone::_build_manifest_run "${1}" "${2}" "${3}" "${4}" 1
+}
+
+# kubeone::_build_manifest_run <cluster_yaml> <provider> <work_dir> <config_file> <locked>
+# Build the manifest in a staging file of this run and publish it. With
+# <locked> 1 (the run holds the lock of the build), it first removes the
+# staging files of earlier runs.
+kubeone::_build_manifest_run() {
+  local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}" locked="${5}" old staging
   for old in "${work_dir}"/kubeone.staging.*; do
+    (( locked )) || break
     [[ -e "${old}" || -L "${old}" ]] || continue
     if ! rm -f -- "${old}"; then
       error "kubeone: cannot remove ${old}, the staging file of an earlier run. Remove it, then run lo provision again. lo changed nothing."

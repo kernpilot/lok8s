@@ -698,12 +698,54 @@ _build() {
   assert_output ""
 }
 
-@test "the build stops before the render when flock is missing or the lock is not a regular file" {
+# _path_without_flock: a bin dir with a link to each command of PATH but
+# flock, for a run that has no flock command.
+_path_without_flock() {
+  local nobin="${BATS_TEST_TMPDIR}/noflock" dir f
+  mkdir -p "${nobin}"
+  local IFS=:
+  for dir in ${PATH}; do
+    [[ -d "${dir}" ]] || continue
+    for f in "${dir}"/*; do
+      [[ -x "${f}" && ! -d "${f}" && "${f##*/}" != flock && ! -e "${nobin}/${f##*/}" ]] || continue
+      ln -s "${f}" "${nobin}/${f##*/}"
+    done
+  done
+  printf '%s' "${nobin}"
+}
+
+@test "without flock the build warns, builds without the lock and removes no staging file of an earlier run" {
+  _old_inventory
+  local nobin earlier="${MANIFEST%/*}/kubeone.staging.EARLIER1"
+  nobin="$(_path_without_flock)"
+  PATH="${nobin}" run type -P flock
+  assert_failure
+  printf 'the render of an earlier run\n' > "${earlier}"
+  # A run that stops: its staging file and the earlier one stay.
+  PATH="${nobin}" run _build
+  assert_failure
+  assert_output --partial "[warn] kubeone: flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS), so lo builds ${MANIFEST} without its lock ${MANIFEST%/*}/.manifest.lock: a second lo run of this domain at the same time is not stopped, and lo removes no staging file of an earlier run."
+  assert_output --partial "[error] kubeone inventory: no pinned host key for cp-0, worker-0 in ${PINS}."
+  run _staged
+  [ "${#lines[@]}" -eq 2 ]
+  assert_line "${earlier}"
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+  # A run that passes publishes its own staging file; the earlier one stays.
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  PATH="${nobin}" run _build
+  assert_success
+  assert_output --partial "[warn] kubeone: flock is not installed"
+  run yq -r '.controlPlane.hosts[0].sshHostPublicKey' "${MANIFEST}"
+  assert_output "${EC1}"
+  [ ! -e "${MANIFEST%/*}/.manifest.lock" ]
+  run _staged
+  [ "${#lines[@]}" -eq 2 ]
+  assert_line "${earlier}"
+}
+
+@test "a lock path that is not a regular file stops the build before the render" {
   _old_inventory
   kubeone::generate_config() { echo "the render ran" >&2; return 1; }
-  PATH="${BATS_TEST_TMPDIR}/nobin" run _build
-  assert_failure
-  assert_output "[error] kubeone: lo locks ${MANIFEST%/*}/.manifest.lock before it builds ${MANIFEST}, and flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS). lo changed nothing."
   mkdir "${MANIFEST%/*}/.manifest.lock"
   run _build
   assert_failure
