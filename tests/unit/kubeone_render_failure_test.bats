@@ -125,3 +125,73 @@ YAML
   # …and the render actually substituted, rather than leaving the placeholders.
   ! grep -q '\${CLUSTER_NAME}' "${work}/kubeone.yaml"
 }
+
+# _pools_yaml [<extra worker lines>]: a cluster spec with the worker pool
+# pool-a, and the lines under spec.workers that the caller adds.
+_pools_yaml() {
+  local f; f="$(_cluster_yaml)"
+  printf '%s\n' '  workers:' '    pool-a:' '      replicas: 2' '      type: cx22' >> "${f}"
+  [[ -z "${1:-}" ]] || printf '%s\n' "${1}" >> "${f}"
+  printf '%s' "${f}"
+}
+
+@test "the worker pools of the spec reach the manifest" {
+  _load_driver
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  local cy; cy="$(_pools_yaml)"
+  run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
+  assert_success
+  [ "$(yq -r '.dynamicWorkers[0].name' "${BATS_TEST_TMPDIR}/work/kubeone.yaml")" = pool-a ]
+  [ "$(yq -r '.dynamicWorkers[0].replicas' "${BATS_TEST_TMPDIR}/work/kubeone.yaml")" = 2 ]
+}
+
+@test "a yq that fails on the read of the worker pools stops the render: no manifest without its workers" {
+  _load_driver
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  local cy expr real dir="${BATS_TEST_TMPDIR}/failyq" saved_path="${PATH}"
+  cy="$(_pools_yaml)"
+  real="$(command -v yq)"
+  mkdir -p "${dir}"
+  for expr in '.spec.workers // {} | keys | length' '.spec.workers // {} | keys | .[]'; do
+    printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "${a}" == %q ]] && { echo "Error: boom" >&2; exit 1; }; done\nexec %q "$@"\n' "${expr}" "${real}" > "${dir}/yq"
+    chmod +x "${dir}/yq"
+    rm -rf "${BATS_TEST_TMPDIR}/work"
+    PATH="${dir}:${saved_path}"
+    run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
+    PATH="${saved_path}"
+    assert_failure
+    assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
+    [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+  done
+}
+
+@test "an empty worker pool name stops the render, also as the last pool" {
+  _load_driver
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  local cy
+  cy="$(_pools_yaml '    "":
+      replicas: 1
+      type: cx22')"
+  run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
+  assert_failure
+  assert_output --partial "[error] Invalid worker pool name:  (must be alphanumeric with hyphens)"
+  [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+}
+
+@test "a worker pool name with a line end stops the render, also when each part names a pool" {
+  _load_driver
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  local cy
+  # Each line of "pool-a\npool-b" is a valid name of a pool of the spec, so
+  # only the count of the names stops it.
+  cy="$(_pools_yaml '    pool-b:
+      replicas: 1
+      type: cx22
+    "pool-a\npool-b":
+      replicas: 1
+      type: cx22')"
+  run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
+  assert_failure
+  assert_output --partial "[error] spec.workers of ${cy} has 3 worker pools, but lo read 4 pool names"
+  [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+}

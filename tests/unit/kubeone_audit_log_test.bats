@@ -314,6 +314,30 @@ exec "${REAL_YQ}" "$@"'
   assert_output "yqfailed: yq: cannot execute binary file"
 }
 
+@test "a yq that fails on the read of the spec.auditLog fields stops the render" {
+  # The fields read in a process substitution: a yq that failed there gave
+  # no field, so an unknown field passed and the render went on.
+  _fake_yq "${BATS_TEST_TMPDIR}/keysyq" 'for a in "$@"; do [[ "${a}" == ".spec.auditLog | keys | .[]" ]] && { echo "Error: boom" >&2; exit 1; }; done
+exec "${REAL_YQ}" "$@"'
+  local saved_path="${PATH}"
+  PATH="${BATS_TEST_TMPDIR}/keysyq:${PATH}"
+  _refused '  auditLog:
+    policy: audit-policy.yaml
+    maxBackups: 3' \
+    "audit log: cannot read the fields of spec.auditLog in ${CY}"
+  PATH="${saved_path}"
+}
+
+@test "generate_config refuses an empty spec.auditLog field name, also as the last field" {
+  _refused '  auditLog:
+    policy: audit-policy.yaml
+    "": 3' \
+    "audit log: spec.auditLog. in ${CY} is not a known field. Use policy, maxAge, maxBackup or maxSize."
+  _refused '  auditLog:
+    "": 3' \
+    "audit log: spec.auditLog. in ${CY} is not a known field. Use policy, maxAge, maxBackup or maxSize."
+}
+
 @test "kubeone::_audit_policy_verdict gives the same verdicts on a second yq release" {
   # The check uses only small reads that every yq v4 from v4.30 runs. The
   # argsh test image ships its own yq (/usr/local/bin/yq) beside the pinned

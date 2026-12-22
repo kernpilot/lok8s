@@ -266,6 +266,19 @@ func TestRegistryAuthInjectsResolvedCreds(t *testing.T) {
 	}
 }
 
+func TestRegistryAuthUnreadableSpecIsError(t *testing.T) {
+	d, cy, outDir := genDriver(t)
+	errBuf := d.deps.Stderr.(interface{ String() string })
+	t.Setenv("DOMAIN_NAME", "test.lok8s.dev")
+	missing := filepath.Join(filepath.Dir(cy), "missing.lok8s.yaml")
+	if err := d.injectRegistryAuth(filepath.Join(outDir, "kubeone.yaml"), missing); err == nil {
+		t.Fatal("a spec that cannot be read must stop the registry merge, not read as no registries")
+	}
+	if !strings.Contains(errBuf.String(), "registry auth: cannot read spec.registries of "+missing) {
+		t.Errorf("stderr = %q", errBuf.String())
+	}
+}
+
 func TestRegistryAuthAllUnconfiguredIsError(t *testing.T) {
 	d, cy, outDir := genDriver(t)
 	errBuf := d.deps.Stderr.(interface{ String() string })

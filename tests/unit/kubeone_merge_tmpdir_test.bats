@@ -220,6 +220,32 @@ exec "${REAL_YQ}" "$@"'
   _assert_only "${RO}" m.yaml
 }
 
+# _failing_yq <expression>: a yq on PATH that fails on <expression> and
+# runs the real yq for each other call.
+_failing_yq() {
+  local dir="${BATS_TEST_TMPDIR}/failyq" real
+  real="$(command -v yq)"
+  mkdir -p "${dir}"
+  printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "${a}" == %q ]] && { echo "Error: boom" >&2; exit 1; }; done\nexec %q "$@"\n' "${1}" "${real}" > "${dir}/yq"
+  chmod +x "${dir}/yq"
+}
+
+@test "a yq that fails on a read of spec.registries stops the merge: it is not an anonymous pull" {
+  local expr saved_path="${PATH}"
+  for expr in '.spec.registries // {} | length' \
+    '.spec.registries // {} | to_entries | .[] | [.key, (.value.auth.secretRef.name // ""), (.value.auth.secretRef.namespace // "provisioning")] | @tsv'; do
+    _registry_fixture 1
+    printf 'features: {}\n' > "${RW}/m.yaml"
+    _failing_yq "${expr}"
+    PATH="${BATS_TEST_TMPDIR}/failyq:${saved_path}"
+    TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+    PATH="${saved_path}"
+    assert_failure
+    assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+    [ "$(yq -r '.containerRuntime' "${RW}/m.yaml")" = null ]
+  done
+}
+
 # The trace cases run the merge in a child bash that sources the driver,
 # then turns tracing on (utils/keysonly.sh: the two guard lines).
 

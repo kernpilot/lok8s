@@ -324,9 +324,10 @@ func (d *Driver) injectRegistryAuth(manifest, clusterYAML string) error {
 	stderr := d.stderr()
 	spec, err := loadClusterSpec(clusterYAML)
 	if err != nil {
-		// bash: reads are 2>/dev/null-guarded — an unreadable spec reads as
-		// "no registries".
-		return nil
+		// A spec that cannot be read is not "no registries" (bash: the two
+		// checked reads of spec.registries).
+		ui.ErrorTo(stderr, "registry auth: cannot read spec.registries of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: registry auth: %w", err))
 	}
 	entries := registryEntries(&spec.Spec.Registries)
 	if len(entries) == 0 {
