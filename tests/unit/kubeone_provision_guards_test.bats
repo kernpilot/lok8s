@@ -52,6 +52,9 @@ teardown() { teardown_tmpdir; }
 # Load the driver with every collaborator stubbed to SUCCEED. Individual tests
 # then break exactly one of them, so a failure can only come from that step.
 _load_provision() {
+  # The config holds the lock of the build (kubeone::_flock_wait), which the
+  # real kubeone::_build_manifest takes; its other functions are stubs below.
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/main"
 
   # :args normally parses the arg spec; here the domain is passed positionally.
@@ -59,7 +62,9 @@ _load_provision() {
   kubehz::read_config()      { export LOK8S_KUBEHZ_HOSTING="self-hosted"; return 0; }
   kubeone::_audit_log_read() { return 0; }
   provider::provision()      { return 0; }
-  kubeone::generate_config() { return 0; }
+  # The render writes the manifest under the name that it gets (the
+  # staging file of kubeone::_build_manifest).
+  kubeone::generate_config() { printf 'kind: KubeOneCluster\n' > "${3}/${4:-kubeone.yaml}"; }
   _append_inventory()        { return 0; }
   kubeone::apply()           { return 0; }
   kubeone::kubeconfig_path()  { printf '%s' "${BATS_TEST_TMPDIR}/prev-kubeconfig.yaml"; }

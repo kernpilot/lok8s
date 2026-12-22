@@ -780,3 +780,49 @@ _pgrep_f() {
     pgrep -f "${1}" || (( $? == 1 ))
   fi
 }
+
+# ── KubeOne host keys ────────────────────────────────────
+# The fixture keys (internal/driver/kubeone/testdata/host-key-fixtures.env,
+# shared with the Go tests): EC1..EC3 with their *_FP, ED25519, P384, and
+# BAD (EC1 with a point off the curve).
+load_host_key_fixtures() {
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-key-fixtures.env"
+}
+
+# stub_ssh_keygen — the argsh container has no ssh-keygen. This function
+# answers `ssh-keygen -l -E sha256 -f -` as ssh-keygen does for an ECDSA
+# P-256 line on stdin: "256 SHA256:<fp> no comment (ECDSA)", where <fp> is
+# the base64 (no padding) of the SHA256 of the key blob. It refuses the BAD
+# fixture (the real ssh-keygen refuses a point off the curve; the Go tests
+# check that with x/crypto), and any line it cannot decode. Each call is
+# logged in SSH_KEYGEN_LOG when that is set.
+stub_ssh_keygen() {
+  ssh-keygen() {
+    [[ -z "${SSH_KEYGEN_LOG:-}" ]] || printf '%s\n' "$*" >> "${SSH_KEYGEN_LOG}"
+    [[ "$*" == "-l -E sha256 -f -" ]] || return 2
+    local type key rest hex esc="" i
+    read -r type key rest || true
+    [[ "${type}" == ecdsa-sha2-nistp256 && -n "${key}" && -z "${rest}" ]] || return 255
+    [[ "${key}" != "${BAD:-}" ]] || return 255
+    hex="$(printf '%s' "${key}" | base64 -d 2>/dev/null | sha256sum | cut -d' ' -f1)" || return 255
+    [[ "${hex}" =~ ^[0-9a-f]{64}$ ]] || return 255
+    for (( i = 0; i < 64; i += 2 )); do esc+="\\x${hex:i:2}"; done
+    # shellcheck disable=SC2059 # the format is the \x escapes of the hash
+    printf '256 SHA256:%s no comment (ECDSA)\n' "$(printf "${esc}" | base64 | tr -d '=\n')"
+  }
+}
+
+# write_host_keys <file> <name>=<fixture>... — a pin file with the fixture
+# key <fixture> (EC1, EC2, …) as the pin of <name>, written by the bash
+# writer (kubeone::_host_keys_text, so drivers/kubeone/config is sourced).
+write_host_keys() {
+  local file="${1}" pins='{}' arg fixture
+  shift
+  for arg in "$@"; do
+    fixture="${arg#*=}"
+    pins="$(jq -c --arg n "${arg%%=*}" --arg v "ecdsa-sha2-nistp256 ${!fixture}" '.[$n] = $v' <<<"${pins}")"
+  done
+  mkdir -p "$(dirname "${file}")"
+  kubeone::_host_keys_text "${pins}" > "${file}"
+}

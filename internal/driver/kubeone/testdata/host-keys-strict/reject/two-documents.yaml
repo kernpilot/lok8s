@@ -1,0 +1,8 @@
+apiVersion: lok8s.dev/v1alpha1
+kind: HostKeys
+hosts:
+  "cp-0": "ecdsa-sha2-nistp256 AAAA"
+---
+apiVersion: lok8s.dev/v1alpha1
+kind: HostKeys
+hosts: {}

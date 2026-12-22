@@ -102,8 +102,9 @@ func workTree(t *testing.T, root string) map[string]string {
 }
 
 // robotRig is a driver with a provider, a work dir that holds a manifest
-// and a tfjson, the core template (so that a Provision that goes on
-// renders the manifest), and the kubeconfig that a Destroy removes.
+// and a tfjson (output.json, the host list of an older lok8s), the core
+// template (so that a Provision that goes on renders the manifest), and
+// the kubeconfig that a Destroy removes.
 type robotRig struct {
 	d         *Driver
 	runner    *fakeRunner
@@ -268,8 +269,11 @@ func TestRobotCredentialsBothRefusedInOrder(t *testing.T) {
 
 // Valid values pass, both or one alone, and so do unset ones: each entry
 // point runs its steps, and kubeone gets each set value under its aliases.
-// Apply and Provision make one run copy here, so the run-copy count that a
-// refusal must keep at 0 can also be 1.
+// Each entry point makes one run copy here (kubeone reads a copy for apply
+// and reset alike), so the run-copy count that a refusal must keep at 0 is
+// 1; only Apply and Provision run the pre-apply steps. Only Provision
+// removes the tfjson of the rig: Apply, Reset and Destroy refuse it
+// (TestKubeOneCallsRefuseALegacyOutputJSON), so it goes before their call.
 func TestRobotCredentialValidOrUnsetPasses(t *testing.T) {
 	sets := []struct {
 		label string
@@ -291,6 +295,11 @@ func TestRobotCredentialValidOrUnsetPasses(t *testing.T) {
 					want = append(want, alias+"="+robotValid[name], "HETZNER_"+alias+"="+robotValid[name])
 				}
 				r := newRobotRig(t)
+				if ep.name != "Provision" {
+					if err := os.Remove(filepath.Join(r.wd, "output.json")); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := ep.call(t.Context(), r.d, r.wd); err != nil {
 					t.Fatalf("%v\n%s", err, r.errBuf.String())
 				}
@@ -304,8 +313,8 @@ func TestRobotCredentialValidOrUnsetPasses(t *testing.T) {
 					t.Errorf("kubeone env %q, want %q", env, want)
 				}
 				applies := map[bool]int{true: 1, false: 0}[ep.verb == "apply"]
-				if r.prepared != applies || r.runCopies != applies {
-					t.Errorf("pre-apply steps %d, run copies %d, want %d each", r.prepared, r.runCopies, applies)
+				if r.prepared != applies || r.runCopies != 1 {
+					t.Errorf("pre-apply steps %d, run copies %d, want %d and 1", r.prepared, r.runCopies, applies)
 				}
 				wantLog := map[string][]string{"Provision": {"provision:" + r.wd}, "Destroy": {"destroy:" + r.wd}}[ep.name]
 				if !slices.Equal(r.prov.log, wantLog) {

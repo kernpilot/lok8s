@@ -463,6 +463,25 @@ func TestGitignoreSopsLockAndTempFilesIgnoredByGit(t *testing.T) {
 	checkGitIgnores(t, git, repo, ignored, []string{".sops.yaml", "infra/.sops.yaml"})
 }
 
+// git ignores the lock of the pin file of each domain and the temp files
+// of its writes (the names of the Go and the bash writer), and still
+// tracks host-keys.yaml. The list is written here, not read from
+// gitignoreEntries.
+func TestGitignoreHostKeysLockAndTempFilesIgnoredByGit(t *testing.T) {
+	t.Parallel()
+	git := isolatedGit(t)
+	repo := newRepo(t, git)
+	var out bytes.Buffer
+	if err := EnsureGitignore(repo, &out); err != nil {
+		t.Fatal(err)
+	}
+	var ignored []string
+	for _, p := range []string{"clusters/x/.host-keys.lock", "clusters/x/.host-keys.yaml.123456789", "clusters/x/.host-keys.yaml.AbCdEf0123"} {
+		ignored = append(ignored, p, "infra/"+p)
+	}
+	checkGitIgnores(t, git, repo, ignored, []string{"clusters/x/host-keys.yaml", "infra/clusters/x/host-keys.yaml"})
+}
+
 // git reads each line of handCases as its verdict says: before the scaffold
 // runs, git ignores the file of each line that stands for its entry, and
 // not the others. After EnsureGitignore, git ignores every file.

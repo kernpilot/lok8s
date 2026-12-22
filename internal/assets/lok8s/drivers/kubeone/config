@@ -7,7 +7,9 @@
 #
 # Work directory convention: .lok8s/<domain>/.kubeone/
 #   kubeone.yaml   — rendered KubeOneCluster manifest
-#   output.json    — tfjson (from hetzner::generate_tfjson or equivalent)
+#   output.json    the host list of an older lok8s (kubeone --tfjson). It has
+#                    no pinned host key: each kubeone call refuses it, and
+#                    lo provision removes it.
 
 import ^utils/verbose
 import ^utils/domain
@@ -614,25 +616,17 @@ kubeone::_inject_registry_auth() {
 
 # ── Config generation ───────────────────────────────────
 
-# Render kubeone.yaml from core template + cluster spec.
-# Appends dynamicWorkers block for each worker pool defined in spec.workers.
-# Usage: kubeone::generate_config <cluster_yaml> <provider> <output_dir>
-# Writes: <output_dir>/kubeone.yaml
-kubeone::generate_config() {
-  local cluster_yaml="${1}" provider="${2}" output_dir="${3}"
-  local tmpl_dir="${PATH_LOK8S}/drivers/kubeone/cluster"
-  local core_tmpl="${tmpl_dir}/core/kubeone.yaml"
-
-  if [[ ! -f "${core_tmpl}" ]]; then
-    error "KubeOne core template not found: ${core_tmpl}"
-    return 1
-  fi
-
-  mkdir -p "${output_dir}"
-
-  # Ensure variables are exported. Guard the call: extract_vars can return non-zero
-  # (e.g. an invalid spec.network.kubeProxy), and under `set -e` an unguarded call
-  # would abort the process instead of cleanly propagating the error to callers.
+# kubeone::manifest_env <cluster_yaml>
+# Export the variables of the manifest: those of kubeone::extract_vars and
+# CLOUD_PROVIDER. kubeone::generate_config runs it before the render, so the
+# inventory of a provision expands the descriptor with these variables set.
+# The check of lo recover before its rebuild (kubeone::host_keys_preflight)
+# runs it too, so it reads the server names that the inventory will read.
+# Guard the call of extract_vars: it can return non-zero (e.g. an invalid
+# spec.network.kubeProxy), and under `set -e` an unguarded call would abort
+# the process instead of cleanly propagating the error to callers.
+kubeone::manifest_env() {
+  local cluster_yaml="${1}"
   kubeone::extract_vars "${cluster_yaml}" || return
 
   # The provider of the manifest: the cloudProvider key of the core template
@@ -644,6 +638,28 @@ kubeone::generate_config() {
   local cloud_provider
   cloud_provider=$(kubeone::detect_provider "${cluster_yaml}") || return 1
   export CLOUD_PROVIDER="${cloud_provider}"
+}
+
+# Render kubeone.yaml from core template + cluster spec.
+# Appends dynamicWorkers block for each worker pool defined in spec.workers.
+# Usage: kubeone::generate_config <cluster_yaml> <provider> <output_dir> [<name>]
+# Writes: <output_dir>/<name> (default kubeone.yaml). driver::provision
+# writes kubeone.staging.yaml (kubeone::_build_manifest).
+kubeone::generate_config() {
+  local cluster_yaml="${1}" provider="${2}" output_dir="${3}" name="${4:-kubeone.yaml}"
+  local tmpl_dir="${PATH_LOK8S}/drivers/kubeone/cluster"
+  local core_tmpl="${tmpl_dir}/core/kubeone.yaml"
+
+  if [[ ! -f "${core_tmpl}" ]]; then
+    error "KubeOne core template not found: ${core_tmpl}"
+    return 1
+  fi
+
+  mkdir -p "${output_dir}"
+
+  # The variables of the manifest (kubeone::manifest_env). Guarded: the
+  # callers run this function under `||`, so errexit does not stop it.
+  kubeone::manifest_env "${cluster_yaml}" || return
 
   # Render the core template
   local rendered
@@ -754,7 +770,7 @@ kubeone::generate_config() {
   # The previous INT/TERM/HUP traps come back when the render ends.
   saved_traps=$(trap -p INT TERM HUP)
   kubeone::_temp_traps "${work}"
-  kubeone::_render_manifest "${rendered}" "${work}" "${output_dir}" "${cluster_yaml}"
+  kubeone::_render_manifest "${rendered}" "${work}" "${output_dir}" "${cluster_yaml}" "${name}"
   local rc=$?
   trap - INT TERM HUP
   eval "${saved_traps}"
@@ -772,12 +788,12 @@ kubeone::_temp_traps() {
   done
 }
 
-# kubeone::_render_manifest <rendered> <work> <output_dir> <cluster_yaml>: write
-# the render into the temp file <work>, merge spec.oidc, spec.auditLog and
-# spec.registries into it, and rename it to <output_dir>/kubeone.yaml. On any
-# failure <work> is removed and kubeone.yaml stays as it was.
+# kubeone::_render_manifest <rendered> <work> <output_dir> <cluster_yaml> [<name>]:
+# write the render into the temp file <work>, merge spec.oidc, spec.auditLog
+# and spec.registries into it, and rename it to <output_dir>/<name> (default
+# kubeone.yaml). On any failure <work> is removed and <name> stays as it was.
 kubeone::_render_manifest() {
-  local rendered="${1}" work="${2}" output_dir="${3}" cluster_yaml="${4}"
+  local rendered="${1}" work="${2}" output_dir="${3}" cluster_yaml="${4}" name="${5:-kubeone.yaml}"
   echo "${rendered}" > "${work}" || {
     rm -f "${work}"
     error "cannot write the manifest in ${output_dir}. Check the free disk space and the permissions of the directory, then run lo provision again."
@@ -794,12 +810,12 @@ kubeone::_render_manifest() {
   kubeone::_inject_registry_auth "${work}" "${cluster_yaml}" || { rm -f "${work}"; return 1; }
   # A directory named kubeone.yaml would take the file INTO it (mv), where
   # the Go rename fails: refuse it the same way.
-  if [[ -d "${output_dir}/kubeone.yaml" ]] || ! mv -f "${work}" "${output_dir}/kubeone.yaml"; then
+  if [[ -d "${output_dir}/${name}" ]] || ! mv -f "${work}" "${output_dir}/${name}"; then
     rm -f "${work}"
-    error "cannot replace ${output_dir}/kubeone.yaml. Check the permissions of ${output_dir}, then run lo provision again."
+    error "cannot replace ${output_dir}/${name}. Check the permissions of ${output_dir}, then run lo provision again."
     return 1
   fi
-  debug "Generated kubeone.yaml at ${output_dir}/kubeone.yaml"
+  debug "Generated ${name} at ${output_dir}/${name}"
 }
 
 # ── KubeOne CLI operations ──────────────────────────────
@@ -832,6 +848,13 @@ kubeone::_render_manifest() {
 # the audit and node-selector files, the PKI backup <cluster>.tar.gz)
 # against the directory of the manifest: these do not change.
 #
+# Before it writes the copy, it writes the pin of each host into it
+# (kubeone::_render_pins), and a host list of an older lok8s
+# (<work_dir>/output.json) stops the call: kubeone reads no host without
+# its pin. <verb> (apply, reset, status) names the call in a message.
+# With noaddons (reset, status: they apply no addon) it copies no addon
+# and keeps the addons path of the manifest as it is.
+#
 # It runs in the subshell of kubeone::apply that owns the run. It sets
 # _kubeone_run of that subshell to the run directory as soon as the
 # directory exists, and _kubeone_copy to the manifest copy before it writes
@@ -840,7 +863,13 @@ kubeone::_render_manifest() {
 kubeone::_stage_run() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the addons hold Secret values (utils/keysonly.sh)
-  local work_dir="${1}" manifest path src made abs copy content
+  local work_dir="${1}" verb="${2:-apply}" addons="${3:-addons}" manifest path src made abs copy content
+  # A host list of an older lok8s (output.json, the --tfjson file of
+  # kubeone) has no pinned host key, so no kubeone call reads it.
+  if [[ -e "${work_dir}/output.json" || -L "${work_dir}/output.json" ]]; then
+    error "kubeone: ${work_dir}/output.json is a host list from an older lok8s, and its hosts have no pinned host key, so lo runs no kubeone ${verb}. lo provision writes the hosts into kubeone.yaml with their pins and removes output.json."
+    return 1
+  fi
   if ! manifest="$(cat -- "${work_dir}/kubeone.yaml" 2>/dev/null && printf .)"; then
     error "kubeone: cannot read ${work_dir}/kubeone.yaml"
     return 1
@@ -864,6 +893,9 @@ kubeone::_stage_run() {
     return 1
   fi
   path=""
+  # reset and status apply no addon: their copy keeps the addons path of
+  # the manifest as it is, and lo copies no addon for them.
+  [[ "${addons}" == addons ]] || info="${info%% *} "
   case "${info#* }" in
     '' | '!!null') ;;
     '!!str')
@@ -899,6 +931,7 @@ kubeone::_stage_run() {
     fi
     content="${content%.}"
   fi
+  kubeone::_render_pins content "${work_dir}" "${verb}" || return 1
   copy="${_kubeone_run}.yaml"
   if [[ -e "${copy}" || -L "${copy}" ]]; then
     error "kubeone: cannot write the manifest copy ${copy}"
@@ -907,6 +940,112 @@ kubeone::_stage_run() {
   _kubeone_copy="${copy}"
   if ! printf '%s' "${content}" | kubeone::_write_new "${copy}"; then
     error "kubeone: cannot write the manifest copy ${copy}"
+    return 1
+  fi
+}
+
+# The hosts of a manifest for kubeone::_render_pins: for each mapping in
+# controlPlane.hosts and staticWorkers.hosts, the tag and the text of its
+# hostname, of its bastion and of its sshHostPublicKey.
+_KUBEONE_MANIFEST_HOSTS='explode(.) | [((.controlPlane | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")),
+  (.staticWorkers | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")))
+  | {"ht": (.hostname | tag), "h": (.hostname | tostring), "bt": (.bastion | tag), "b": (.bastion | tostring),
+     "kt": (.sshHostPublicKey | tag), "k": (.sshHostPublicKey | tostring)}]'
+# The edit of kubeone::_render_pins: sshHostPublicKey of each host from the
+# map in KUBEONE_PINS (hostname to base64).
+_KUBEONE_MANIFEST_PINS='explode(.) | env(KUBEONE_PINS) as $p
+  | ((.controlPlane | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")),
+     (.staticWorkers | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")))
+  |= (.hostname as $h | .sshHostPublicKey = $p[$h])'
+
+# kubeone::_render_pins <var> <work_dir> <verb>
+# Write the pinned ssh host key of each host into the manifest text in the
+# variable <var>: sshHostPublicKey of each host of controlPlane.hosts and
+# staticWorkers.hosts, from the pin file of the cluster
+# (kubeone::_host_keys_path, the strict reader, each pin checked by
+# kubeone::_host_key_parse). kubeone::_stage_run calls it before each
+# kubeone call (apply, reset, status: <verb> names the call in a message)
+# on the copy that kubeone reads, so kubeone never reads a host without
+# the pin of the file: not in a manifest from before the pins, and not
+# after lo kubeone host-keys forget. A host whose hostname is not a server
+# name, a host with no pin and a host with a bastion stop the call. When
+# each host has its pin already, the text stays as it is. Last, it reads
+# the hosts of the text again: each must have its pin as its
+# sshHostPublicKey, so a read or an edit that failed in part never lets a
+# host through without its pin. Go: renderPins (it sets the key on the
+# nodes that it checks, with no read that can fail on its own).
+kubeone::_render_pins() {
+  local -n _krp_text="${1}"
+  local work_dir="${2}" verb="${3}" file domain facts pins_json="" map='{}' changed=0
+  local ht name bt bastion kt have value parsed blob list rc lines after unpinned
+  local -a missing=()
+  file="$(kubeone::_host_keys_path "${work_dir}/kubeone.yaml")"
+  domain="$(basename -- "$(dirname -- "${file}")")"
+  if ! facts="$(printf '%s' "${_krp_text}" | yq --yaml-fix-merge-anchor-to-spec -o json -I0 "${_KUBEONE_MANIFEST_HOSTS}" - 2>/dev/null)"; then
+    error "kubeone: ${work_dir}/kubeone.yaml does not parse as YAML"
+    return 1
+  fi
+  [[ "${facts}" != '[]' ]] || return 0
+  pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
+  # The fields are split at a unit separator: a tab is IFS white space, so
+  # an empty field would vanish. The host list is a checked step of its
+  # own: a jq that fails in a process substitution ends the loop with no
+  # host and no error, and the text would go to kubeone as it was.
+  if ! lines="$(jq -r '.[] | [.ht, .h, .bt, .b, .kt, .k] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' <<<"${facts}")" \
+     || [[ -z "${lines}" ]]; then
+    error "kubeone: cannot read the hosts of ${work_dir}/kubeone.yaml (jq), so lo runs no kubeone ${verb}."
+    return 1
+  fi
+  while IFS=$'\x1f' read -r ht name bt bastion kt have; do
+    if [[ "${bt}" != '!!null' && -n "${bastion}" ]]; then
+      error "kubeone: ${name} has a bastion host in ${work_dir}/kubeone.yaml. A bastion host is not supported with pinned host keys yet, so lo runs no kubeone ${verb}."
+      return 1
+    fi
+    if [[ "${ht}" != '!!str' || ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
+      error "kubeone: a host of ${work_dir}/kubeone.yaml has no hostname that is a server name, so it cannot have a pin in ${file}, and lo runs no kubeone ${verb}."
+      return 1
+    fi
+    rc=0
+    value="$(kubeone::_host_keys_pin "${pins_json}" "${name}")" || rc=$?
+    (( rc <= 1 )) || return 1
+    if (( rc == 1 )); then
+      missing+=("${name}")
+      continue
+    fi
+    parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
+    blob="${parsed% *}"
+    [[ "${kt}" == '!!str' && "${have}" == "${blob}" ]] || changed=1
+    map="$(jq -c --arg n "${name}" --arg v "${blob}" '.[$n] = $v' <<<"${map}")" || return 1
+  done <<<"${lines}"
+  if (( ${#missing[@]} )); then
+    list="$(printf '%s, ' "${missing[@]}")"
+    error "kubeone: no pinned host key for ${list%, } in ${file}, so lo runs no kubeone ${verb}. On a running cluster: lo kubeone host-keys capture --domain ${domain}. For a host that is not in the cluster: lo provision --trust-host-key ${missing[0]}=SHA256:<fingerprint> (the fingerprint from the console of the provider)."
+    return 1
+  fi
+  if (( changed )); then
+    if ! _krp_text="$(printf '%s' "${_krp_text}" | KUBEONE_PINS="${map}" yq --yaml-fix-merge-anchor-to-spec "${_KUBEONE_MANIFEST_PINS}" - && printf .)"; then
+      error "kubeone: cannot write the pins into the manifest copy of ${work_dir}/kubeone.yaml"
+      return 1
+    fi
+    _krp_text="${_krp_text%.}"
+  fi
+  # The text that kubeone reads, read again: each host has its pin. jq -se
+  # decides on all hosts of the one document (at least one; each with a
+  # name that is text and not empty, and its pin as its key): jq -e alone
+  # decides on the last document of a text with two. The list of names is
+  # for the message only, so a host with no name cannot join to an empty
+  # list.
+  if ! after="$(printf '%s' "${_krp_text}" | yq --yaml-fix-merge-anchor-to-spec -o json -I0 "${_KUBEONE_MANIFEST_HOSTS}" - 2>/dev/null)"; then
+    error "kubeone: cannot read the hosts of the manifest copy of ${work_dir}/kubeone.yaml, so lo runs no kubeone ${verb}."
+    return 1
+  fi
+  if ! jq -se --argjson p "${map}" 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[]; .ht == "!!str" and .h != "" and .kt == "!!str" and .k != "" and .k == $p[.h]))' <<<"${after}" >/dev/null 2>&1; then
+    if [[ "$(jq -s 'length' <<<"${after}" 2>/dev/null)" != 1 ]]; then
+      error "kubeone: the manifest copy of ${work_dir}/kubeone.yaml is not one YAML document, so lo runs no kubeone ${verb}."
+      return 1
+    fi
+    unpinned="$(jq -r --argjson p "${map}" '[.[] | select(.ht != "!!str" or .h == "" or .kt != "!!str" or .k == "" or .k != $p[.h]) | if .ht != "!!str" or .h == "" then "<unnamed>" else .h end] | join(", ")' <<<"${after}" 2>/dev/null)" || unpinned=""
+    error "kubeone: in the manifest copy of ${work_dir}/kubeone.yaml, ${unpinned:-no host} has no pin as its key (sshHostPublicKey), so lo runs no kubeone ${verb}."
     return 1
   fi
 }
@@ -1043,7 +1182,8 @@ kubeone::_copy_dir() {
 # Usage: kubeone::apply <work_dir> [cluster_yaml]
 # cluster_yaml (optional): the cluster's lok8s spec — its inline bootstrap
 # values ride the rendered addons (issue #157); omitted = framework stack only.
-# Expects: kubeone.yaml + output.json in work_dir
+# Expects: kubeone.yaml in work_dir (an output.json stops it,
+# kubeone::_stage_run).
 kubeone::apply() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the Robot credentials (utils/keysonly.sh)
@@ -1054,14 +1194,14 @@ kubeone::apply() {
     return 1
   fi
 
-  local tfjson=0
-  [[ ! -f "${work_dir}/output.json" ]] || tfjson=1
-
   # A reinstalled static worker leaves a stale not-Ready node object that
   # trips kubeone's "broken host" preflight (apply aborts). Remove it first —
   # safe: static workers only (never CP/etcd), only a not-Ready node whose
-  # host is confirmed wiped (no kubelet.conf). No-op on a fresh cluster.
-  kubeone::_clean_reinstalled_workers "${work_dir}"
+  # host is confirmed wiped (no kubelet.conf). No-op on a fresh cluster. A
+  # failure (a host with no pin or with another key, a temp file that
+  # cannot be made) stops the apply before the Robot naming and the addon
+  # render.
+  kubeone::_clean_reinstalled_workers "${work_dir}" || return 1
 
   # Break the cni:external deadlock DECLARATIVELY — no background apply, no
   # apiserver polling. KubeOne (with cni.external) deploys ccm-hetzner then
@@ -1091,19 +1231,584 @@ kubeone::apply() {
   (
     _kubeone_run="" _kubeone_copy=""
     trap '[[ -z "${_kubeone_run}" ]] || rm -rf -- "${_kubeone_run}"; [[ -z "${_kubeone_copy}" ]] || rm -f -- "${_kubeone_copy}"' EXIT
-    kubeone::_stage_run "${work_dir}" || exit 1
+    kubeone::_stage_run "${work_dir}" apply || exit 1
     local -a kubeone_args=(
       apply
       --manifest "${_kubeone_copy##*/}"
       --auto-approve
     )
-    (( ! tfjson )) || kubeone_args+=(--tfjson output.json)
     debug "Running (in ${work_dir}): kubeone ${kubeone_args[*]}"
     cd "${work_dir}" || exit 1
     [[ -z "${HROBOT_USER:+set}" ]]     || export ROBOT_USER="${HROBOT_USER}" HETZNER_ROBOT_USER="${HROBOT_USER}"
     [[ -z "${HROBOT_PASSWORD:+set}" ]] || export ROBOT_PASSWORD="${HROBOT_PASSWORD}" HETZNER_ROBOT_PASSWORD="${HROBOT_PASSWORD}"
     kubeone "${kubeone_args[@]}"
   )
+}
+
+# ── Pinned ssh host keys ────────────────────────────────
+#
+# KubeOne checks the host key of a node only when the manifest gives the key
+# (hosts[].sshHostPublicKey: the base64 of the key blob, which is field 2 of
+# a .pub line). Without it KubeOne accepts any key. lok8s keeps one pin per
+# host in clusters/<domain>/host-keys.yaml. The file is keyed by the server
+# name of the descriptor (the name that the inventory renders) and holds no
+# address:
+#
+#   apiVersion: lok8s.dev/v1alpha1
+#   kind: HostKeys
+#   hosts:
+#     <server name>: "ecdsa-sha2-nistp256 <base64>"
+#
+# Each pin is the ECDSA P-256 host key of the host
+# (/etc/ssh/ssh_host_ecdsa_key.pub). KubeOne sets no host key algorithms, and
+# its ssh client (golang.org/x/crypto/ssh) asks for a host certificate
+# first, then for an ECDSA P-256 key before an Ed25519 key. So a host with an
+# ECDSA P-256 host key and no host certificate shows KubeOne that key, and a
+# pin of another type fails each session. A host with a host certificate
+# shows the certificate, which no pin matches, and a host with Ed25519 host
+# keys only has no key to pin: lo supports neither.
+# lo kubeone host-keys capture (Go) reads the keys through the Kubernetes API.
+
+_KUBEONE_HOST_KEY_TYPE="ecdsa-sha2-nistp256"
+# The base64 of an ECDSA P-256 key blob: the type, the curve name and a
+# 65-byte point that starts with 0x04. 140 characters, the last one '='.
+_KUBEONE_HOST_KEY_B64_RE='^AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB[A-Za-z0-9+/]{86}=$'
+_KUBEONE_HOST_NAME_RE='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
+_KUBEONE_HOST_FP_RE='^SHA256:[A-Za-z0-9+/]{43}$'
+# The form of a pin file, for the message of a file that is not one (Go:
+# hostKeysForm).
+_KUBEONE_HOST_KEYS_FORM='A pin file holds one YAML document: apiVersion: lok8s.dev/v1alpha1, kind: HostKeys, and hosts: a map from double-quoted server names to double-quoted "ecdsa-sha2-nistp256 <base64>" pins, as lo writes it.'
+# The facts of a pin file that kubeone::_host_keys_read checks: the tag of
+# the document, the line of each anchor, alias and merge key, the top keys,
+# apiVersion, kind, hosts, and each entry of hosts with the tag, the quote
+# style and the line of its name and its pin.
+_KUBEONE_HOST_KEYS_FACTS='{
+  "root": tag,
+  "anch": [(.. | select(kind == "alias" or anchor != "") | line),
+           (.. | select(kind == "map") | keys | .[] | select(kind == "alias" or anchor != "" or tag == "!!merge") | line)],
+  "keys": [select(tag == "!!map") | keys | .[] | {"v": ., "t": tag, "l": line}],
+  "api": [select(tag == "!!map") | .apiVersion | {"v": ., "t": tag}],
+  "kind": [select(tag == "!!map") | .kind | {"v": ., "t": tag}],
+  "hosts": [select(tag == "!!map") | .hosts | {"t": tag, "l": line}],
+  "entries": [select(tag == "!!map") | .hosts | select(tag == "!!map") | to_entries | .[]
+    | {"k": .key, "kt": (.key | tag), "ks": (.key | style), "kl": (.key | line),
+       "v": .value, "vt": (.value | tag), "vs": (.value | style), "vl": (.value | line)}]
+}'
+# The rules of a pin file over its facts, in the order of the Go reader
+# (parseHostKeys). The first rule that the file breaks, with its line where
+# it has one, or "" when the file keeps each rule.
+_KUBEONE_HOST_KEYS_RULES='
+def dup: . as $l | [range(1; length) as $i | select(any($l[0:$i][]; (.v | tostring) == ($l[$i].v | tostring))) | $l[$i]] | first;
+def bad_char: type == "string" and (explode | any(. == 34 or . == 92 or . < 32 or . == 127));
+if .root != "!!map" then "the document is not a mapping"
+elif (.anch | length) > 0 then "line \(.anch | min): an anchor, an alias or a merge key"
+elif (.keys | dup) != null then (.keys | dup) as $d | "line \($d.l): the key \($d.v | tostring) appears twice"
+elif ([.keys[] | select(.t != "!!str" or ((.v | tostring) as $v | $v != "apiVersion" and $v != "kind" and $v != "hosts"))] | first) != null then
+  ([.keys[] | select(.t != "!!str" or ((.v | tostring) as $v | $v != "apiVersion" and $v != "kind" and $v != "hosts"))] | first) as $k
+  | "line \($k.l): the key \($k.v | tostring) is not apiVersion, kind or hosts"
+elif .api != [{"v": "lok8s.dev/v1alpha1", "t": "!!str"}] or .kind != [{"v": "HostKeys", "t": "!!str"}] then
+  "the file is not apiVersion: lok8s.dev/v1alpha1 and kind: HostKeys"
+elif (.hosts[0].t != "!!map" and .hosts[0].t != "!!null") then "line \(.hosts[0].l): hosts is not a mapping"
+elif ([.entries[] | {"v": .k, "l": .kl}] | dup) != null then
+  ([.entries[] | {"v": .k, "l": .kl}] | dup) as $d | "line \($d.l): the host \($d.v | tostring) appears twice"
+elif ([.entries[] | select(.kt != "!!str" or .ks != "double" or ((.k | tostring) | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z") | not))] | first) != null then
+  ([.entries[] | select(.kt != "!!str" or .ks != "double" or ((.k | tostring) | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z") | not))] | first) as $e
+  | "line \($e.kl): the host name \($e.k | tostring) is not a double-quoted server name (letters, digits, '"'"'.'"'"', '"'"'_'"'"' and '"'"'-'"'"')"
+elif ([.entries[] | select(.vt != "!!str" or .vs != "double")] | first) != null then
+  ([.entries[] | select(.vt != "!!str" or .vs != "double")] | first) as $e | "line \($e.vl): the pin of \($e.k | tostring) is not a double-quoted string"
+elif ([.entries[] | select(.v | bad_char)] | first) != null then
+  ([.entries[] | select(.v | bad_char)] | first) as $e | "line \($e.vl): the pin of \($e.k | tostring) holds a quote, a backslash or a control character"
+else "" end'
+
+# kubeone::_host_keys_path <manifest>
+# The pin file of the cluster: host-keys.yaml in the domain dir, which is the
+# parent of the work dir of the manifest (<clusters>/<domain>/.kubeone/).
+kubeone::_host_keys_path() {
+  printf '%s/host-keys.yaml\n' "$(dirname -- "$(dirname -- "${1}")")"
+}
+
+# kubeone::_host_key_parse <name> <value> <source>
+# Check one key ("ecdsa-sha2-nistp256 <base64>", no comment) and print
+# "<base64> <fingerprint>". ssh-keygen reads the key: the point must be on
+# the curve, and the type in the blob must be the type of the line. <source>
+# names where the key comes from, for the message.
+kubeone::_host_key_parse() {
+  local name="${1}" value="${2}" source="${3}" b64="" keygen_out="" bits="" fp="" rest=""
+  if [[ "${value}" =~ ^([a-z0-9@.-]+)\ ([A-Za-z0-9+/=]+)$ ]]; then
+    if [[ "${BASH_REMATCH[1]}" != "${_KUBEONE_HOST_KEY_TYPE}" ]]; then
+      error "kubeone inventory: the key of ${name} in ${source} has the type ${BASH_REMATCH[1]}. KubeOne reads the ECDSA P-256 key of a host first, so the key must be its ${_KUBEONE_HOST_KEY_TYPE} key (/etc/ssh/ssh_host_ecdsa_key.pub)."
+      return 1
+    fi
+    b64="${BASH_REMATCH[2]}"
+  fi
+  if [[ ! "${b64}" =~ ${_KUBEONE_HOST_KEY_B64_RE} ]]; then
+    error "kubeone inventory: the key of ${name} in ${source} is not \"${_KUBEONE_HOST_KEY_TYPE} <base64>\": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment."
+    return 1
+  fi
+  keygen_out="$(printf '%s %s\n' "${_KUBEONE_HOST_KEY_TYPE}" "${b64}" | ssh-keygen -l -E sha256 -f - 2>/dev/null)" || keygen_out=""
+  read -r bits fp rest <<<"${keygen_out}"
+  if [[ "${bits}" != 256 || ! "${fp}" =~ ${_KUBEONE_HOST_FP_RE} || "${rest}" != *"(ECDSA)" ]]; then
+    error "kubeone inventory: the key of ${name} in ${source} is not an ECDSA P-256 key that ssh-keygen can read."
+    return 1
+  fi
+  printf '%s %s\n' "${b64}" "${fp}"
+}
+
+# kubeone::_host_keys_read <file>
+# Print the pins of <file> as one JSON object {name: value}, or {} when the
+# file does not exist. The file must have the form that the writers write
+# (kubeone::_host_keys_text; Go: HostKeysText):
+#   - one YAML document, a mapping;
+#   - no anchor, alias or merge key;
+#   - the keys apiVersion, kind and hosts, each once, and no other key;
+#   - apiVersion: lok8s.dev/v1alpha1 and kind: HostKeys;
+#   - hosts a mapping, or null, or no hosts;
+#   - each host once, its name a double-quoted server name, its pin a
+#     double-quoted string with no quote, backslash or control character.
+# The quotes keep a name like 123, true or yes a string in every YAML
+# reader, and the pin rule makes each file that reads a file that writes,
+# so a pin cannot carry a line of its own. A file that breaks a rule stops
+# the run, and the message names the rule and its line. Go: ReadHostKeys,
+# with the same rules in the same order and the same messages
+# (internal/driver/kubeone/testdata/host-keys-strict holds the cases of
+# both).
+kubeone::_host_keys_read() {
+  local file="${1}" docs="" facts="" reason="" json=""
+  if [[ ! -e "${file}" ]]; then
+    echo '{}'
+    return 0
+  fi
+  if ! docs="$(yq ea -o json -I0 '[select(document_index == 1) | line]' "${file}" 2>/dev/null)"; then
+    reason="it does not parse as YAML"
+  elif [[ "${docs}" != '[]' ]]; then
+    reason="line $(jq -r '.[0]' <<<"${docs}"): a second YAML document (the file holds one document)"
+  elif ! facts="$(yq -o json -I0 "${_KUBEONE_HOST_KEYS_FACTS}" "${file}" 2>/dev/null)" ||
+       ! reason="$(jq -r "${_KUBEONE_HOST_KEYS_RULES}" <<<"${facts}" 2>/dev/null)"; then
+    reason="it does not parse as YAML"
+  elif [[ -z "${reason}" ]] && ! json="$(yq -o json -I0 '.hosts // {}' "${file}" 2>/dev/null)"; then
+    reason="it does not parse as YAML"
+  fi
+  if [[ -n "${reason}" ]]; then
+    error "kubeone inventory: ${file} is not a HostKeys file: ${reason}. ${_KUBEONE_HOST_KEYS_FORM}"
+    return 1
+  fi
+  printf '%s\n' "${json}"
+}
+
+# kubeone::_host_keys_text <pins_json>
+# The text of a pin file: the header, then one line per host, sorted by
+# name, the name and the pin each in double quotes. lo kubeone host-keys
+# (Go) writes the same bytes. A name that is not a server name, and a pin
+# with a quote, a backslash or a control character, are refused: the
+# reader would refuse the file.
+kubeone::_host_keys_text() {
+  local bad
+  bad="$(jq -r '[to_entries[] | select((.key | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z") | not)
+      or (.value | type != "string" or (explode | any(. == 34 or . == 92 or . < 32 or . == 127)))) | .key] | first // empty' <<<"${1}")" || bad="the pin list"
+  if [[ -n "${bad}" ]]; then
+    error "kubeone inventory: lo does not write the pin of ${bad}: its name is not a server name, or its pin holds a quote, a backslash or a control character."
+    return 1
+  fi
+  printf '%s\n' \
+    '# host-keys.yaml: the ssh host keys of the hosts of this cluster, by the' \
+    '# server name of the descriptor. Each key is the ECDSA P-256 host key of' \
+    '# the host (/etc/ssh/ssh_host_ecdsa_key.pub). lo provision writes each key' \
+    '# into the KubeOne manifest, and KubeOne then refuses a host that shows' \
+    '# another key. Check the fingerprints, then commit this file.' \
+    'apiVersion: lok8s.dev/v1alpha1' \
+    'kind: HostKeys'
+  if [[ "$(jq 'length' <<<"${1}")" == 0 ]]; then
+    printf 'hosts: {}\n'
+    return 0
+  fi
+  printf 'hosts:\n'
+  jq -r 'to_entries | sort_by(.key)[] | "  \(.key | @json): \(.value | @json)"' <<<"${1}"
+}
+
+# kubeone::_host_keys_write <file> <pins_json>
+# Write the pin file through a temp file beside it and a rename, so a reader
+# sees the old file or the new one.
+kubeone::_host_keys_write() {
+  local file="${1}" tmp
+  tmp="$(mktemp "$(dirname -- "${file}")/.host-keys.yaml.XXXXXXXXXX")" || return 1
+  if kubeone::_host_keys_text "${2}" > "${tmp}" && chmod 0644 "${tmp}" && mv -f -- "${tmp}" "${file}"; then
+    return 0
+  fi
+  rm -f -- "${tmp}"
+  return 1
+}
+
+# kubeone::_host_keys_add <file> <pins_json>
+# Add the pins of <pins_json> (name to "ecdsa-sha2-nistp256 <base64>") to
+# the pin file under its lock: flock(1) on .host-keys.lock beside the file,
+# the flock(2) lock that the lo binary takes too (Go: lockHostKeys), so two
+# writers of the file exclude each other. Under the lock it reads the file
+# again: a pin that another run wrote after the first read stays, and a
+# host that another run pinned with another key in that time stops the
+# write. LO_HOST_KEYS_LOCK_WAIT sets the wait for the lock in seconds
+# (default 60, 0: no wait). The lock trusts its directory, the domain
+# directory of the project. Without flock(1), lo writes no pin.
+kubeone::_host_keys_add() {
+  local file="${1}" add="${2}" lock flock_bin opened=0 rc=0
+  lock="$(dirname -- "${file}")/.host-keys.lock"
+  flock_bin="$(type -P flock)" || flock_bin=""
+  if [[ -z "${flock_bin}" || ! -x "${flock_bin}" ]]; then
+    error "kubeone inventory: lo locks ${lock} before it writes ${file}, and flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS). lo wrote nothing."
+    return 1
+  fi
+  if [[ -L "${lock}" || ( -e "${lock}" && ! -f "${lock}" ) ]]; then
+    error "kubeone inventory: ${lock} is not a regular file (a link, a directory, a FIFO, a socket or a device). Remove it, then run again. lo wrote nothing."
+    return 1
+  fi
+  # shellcheck disable=SC2094 # the function names <lock> in its messages only; fd 9 is its one open
+  kubeone::_host_keys_add_locked "${file}" "${lock}" "${add}" "${flock_bin}" 9>>"${lock}" || rc=$?
+  if (( ! opened )); then
+    error "kubeone inventory: cannot open the lock file ${lock}. Make sure that your account can write to its directory, then run again. lo wrote nothing."
+    return 1
+  fi
+  return "${rc}"
+}
+
+# kubeone::_flock_wait <flock> <fd> <lock> <file> <prefix> <tail>
+# Take the lock of <file> (the lock file <lock>, open on <fd>) with
+# flock(1). LO_HOST_KEYS_LOCK_WAIT sets the wait in seconds (default 60,
+# 0: no wait). A lock that another run holds past the wait, and a flock
+# that fails, print an error that starts with <prefix> and ends with
+# <tail>, and return 1. The lock of the pin file (kubeone::_host_keys_add)
+# and the lock of the build of kubeone.yaml (kubeone::_build_manifest) use
+# it.
+kubeone::_flock_wait() {
+  local flock_bin="${1}" fd="${2}" lock="${3}" file="${4}" prefix="${5}" tail="${6}" wait rc=0
+  wait="${LO_HOST_KEYS_LOCK_WAIT:-60}"
+  [[ "${wait}" =~ ^[0-9]{1,6}$ ]] || wait=60
+  # A zero wait is -n: the flock of Homebrew (discoteq, 0.4.0) refuses -w 0,
+  # and util-linux reads -w 0 as -n.
+  if (( wait == 0 )); then
+    "${flock_bin}" -n -E 99 "${fd}" || rc=$?
+  else
+    "${flock_bin}" -w "${wait}" -E 99 "${fd}" || rc=$?
+  fi
+  if (( rc == 99 )); then
+    error "${prefix} another lo run holds ${lock}, the lock of ${file}: when it ends, run again. ${tail}"
+    return 1
+  fi
+  if (( rc )); then
+    error "${prefix} cannot lock ${lock} (flock exited with ${rc}). ${tail}"
+    return 1
+  fi
+}
+
+# kubeone::_host_keys_add_locked <file> <lock> <pins_json> <flock>
+# The part of kubeone::_host_keys_add with the lock file open on fd 9. It
+# sets opened (dynamic scope), takes the lock, merges and writes. The lock
+# ends when fd 9 closes, at the return.
+kubeone::_host_keys_add_locked() {
+  opened=1
+  local file="${1}" lock="${2}" add="${3}" flock_bin="${4}" now conflict merged
+  kubeone::_flock_wait "${flock_bin}" 9 "${lock}" "${file}" "kubeone inventory:" "lo wrote nothing." || return 1
+  now="$(kubeone::_host_keys_read "${file}")" || return 1
+  conflict="$(jq -r --argjson add "${add}" '[to_entries[] | select($add[.key] != null and $add[.key] != .value) | .key] | first // empty' <<<"${now}")" || return 1
+  if [[ -n "${conflict}" ]]; then
+    error "kubeone inventory: another lo run pinned another key for ${conflict} in ${file} after this run read the file. lo does not replace a pin, and wrote nothing. Check the host, then run again."
+    return 1
+  fi
+  merged="$(jq -c --argjson add "${add}" '. + $add' <<<"${now}")" || return 1
+  if ! kubeone::_host_keys_write "${file}" "${merged}"; then
+    error "kubeone inventory: cannot write ${file}. Check the free disk space and the permissions of its directory, then run again."
+    return 1
+  fi
+}
+
+# kubeone::_host_key_scan <address> <port>
+# Read the ECDSA P-256 key that the host shows (ssh-keyscan) and print
+# "ecdsa-sha2-nistp256 <base64>". ssh-keyscan checks nothing: the caller
+# compares the key with a fingerprint, or records it as trust on first use.
+# A new host can still boot, so a failed read tries again
+# (KUBEONE_HOST_KEY_SCAN_TRIES, default 12, KUBEONE_HOST_KEY_SCAN_INTERVAL
+# seconds, default 10). rc 2: the host showed two different ECDSA keys.
+# rc 3: the host showed no ECDSA key, and one more read shows an Ed25519
+# key (a host with Ed25519 host keys only, which lo cannot pin).
+kubeone::_host_key_scan() {
+  local addr="${1}" port="${2}"
+  local tries="${KUBEONE_HOST_KEY_SCAN_TRIES:-12}" interval="${KUBEONE_HOST_KEY_SCAN_INTERVAL:-10}"
+  [[ "${tries}" =~ ^[1-9][0-9]{0,2}$ ]] || tries=12
+  [[ "${interval}" =~ ^[0-9]{1,3}$ ]] || interval=10
+  local i scan_out host type key rest found
+  for (( i = 1; i <= tries; i++ )); do
+    found=""
+    scan_out="$(ssh-keyscan -T 10 -t ecdsa -p "${port}" -- "${addr}" 2>/dev/null)" || scan_out=""
+    while read -r host type key rest; do
+      [[ "${type}" == "${_KUBEONE_HOST_KEY_TYPE}" && "${key}" =~ ${_KUBEONE_HOST_KEY_B64_RE} ]] || continue
+      [[ -z "${found}" || "${found}" == "${key}" ]] || return 2
+      found="${key}"
+    done <<<"${scan_out}"
+    if [[ -n "${found}" ]]; then
+      printf '%s %s\n' "${_KUBEONE_HOST_KEY_TYPE}" "${found}"
+      return 0
+    fi
+    (( i == tries )) || sleep "${interval}"
+  done
+  scan_out="$(ssh-keyscan -T 10 -t ed25519 -p "${port}" -- "${addr}" 2>/dev/null)" || scan_out=""
+  while read -r host type key rest; do
+    [[ "${type}" != ssh-ed25519 || -z "${key}" ]] || return 3
+  done <<<"${scan_out}"
+  return 1
+}
+
+# kubeone::_host_keys_pin <pins_json> <name>
+# Print the pin of <name>. rc 1: the file has no pin of <name>. A name with
+# an empty pin has a pin (rc 0, an empty line): the callers parse it, and an
+# empty pin does not parse, so it stops them as any pin that does not parse
+# does, never as a host with no pin. rc 2: jq failed.
+kubeone::_host_keys_pin() {
+  local entry
+  entry="$(jq -c --arg n "${2}" 'if has($n) then [.[$n]] else [] end' <<<"${1}")" || return 2
+  [[ "${entry}" != "[]" ]] || return 1
+  jq -r '.[0] | tostring' <<<"${entry}" || return 2
+}
+
+# kubeone::_host_keys_check <file> <domain> <command> <pins_json>
+# The checks of the pins and of the host key opt-outs that need no host,
+# over the host names in the array names of the caller (bash dynamic
+# scope). One function for the inventory of a provision
+# (kubeone::_host_keys_resolve, <command> lo provision) and for the check
+# of lo recover before its rebuild (kubeone::host_keys_preflight, <command>
+# lo recover), so a run that the inventory would refuse for a reason that
+# needs no host stops before the rebuild. It refuses:
+#   - a host name that is not a server name;
+#   - a pin of a host that does not parse, also an empty one (a pin is
+#     there when the file has the name: kubeone::_host_keys_pin);
+#   - a --trust-host-key value that is not <name>=SHA256:<fingerprint>, a
+#     name twice, and a name that is not a host;
+#   - --accept-new-host-keys when each host has a pin;
+#   - a host with no pin, no --trust-host-key and no --accept-new-host-keys;
+#   - a --trust-host-key fingerprint of a pinned host with another key.
+# The check of the key that a host shows stays in the inventory. The
+# function sets the arrays pin, pin_fp and trust and the flag accept of the
+# caller.
+# shellcheck disable=SC2154 # names, pin, pin_fp, trust, accept: locals of the caller
+kubeone::_host_keys_check() {
+  local file="${1}" domain="${2}" cmd="${3}" pins_json="${4}"
+  local -A is_host=()
+  local -a missing=()
+  local name line value parsed list rc
+
+  for name in "${names[@]}"; do
+    if [[ ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
+      error "kubeone inventory: a host of the descriptor has a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin in ${file}."
+      return 1
+    fi
+    is_host["${name}"]=1
+  done
+
+  for name in "${names[@]}"; do
+    rc=0
+    value="$(kubeone::_host_keys_pin "${pins_json}" "${name}")" || rc=$?
+    (( rc != 1 )) || continue
+    (( rc == 0 )) || return 1
+    parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
+    pin["${name}"]="${parsed% *}"
+    pin_fp["${name}"]="${parsed#* }"
+  done
+
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    if [[ ! "${line}" =~ ^([a-zA-Z0-9][a-zA-Z0-9._-]*)=(SHA256:[A-Za-z0-9+/]{43})$ ]]; then
+      error "kubeone inventory: a --trust-host-key value is not <name>=SHA256:<fingerprint>."
+      return 1
+    fi
+    name="${BASH_REMATCH[1]}"
+    if [[ -n "${trust[${name}]+set}" ]]; then
+      error "kubeone inventory: --trust-host-key names ${name} twice."
+      return 1
+    fi
+    if [[ -z "${is_host[${name}]+set}" ]]; then
+      error "kubeone inventory: --trust-host-key names ${name}, which is not a host of the descriptor."
+      return 1
+    fi
+    trust["${name}"]="${BASH_REMATCH[2]}"
+  done <<<"${LOK8S_TRUST_HOST_KEYS:-}"
+
+  accept=0
+  [[ "${LOK8S_ACCEPT_NEW_HOST_KEYS:-}" != 1 ]] || accept=1
+  if (( accept && ${#pin[@]} == ${#names[@]} )); then
+    error "kubeone inventory: --accept-new-host-keys: ${file} pins a key for each host, so there is no new host key to accept. Run ${cmd} without the flag."
+    return 1
+  fi
+
+  for name in "${names[@]}"; do
+    [[ -n "${pin[${name}]+set}" || -n "${trust[${name}]+set}" ]] || (( accept )) || missing+=("${name}")
+  done
+  if (( ${#missing[@]} )); then
+    list="$(printf '%s, ' "${missing[@]}")"
+    error "kubeone inventory: no pinned host key for ${list%, } in ${file}. On a running cluster: lo kubeone host-keys capture --domain ${domain}. For a host that is not in the cluster: ${cmd} --trust-host-key ${missing[0]}=SHA256:<fingerprint> (the fingerprint from the console of the provider). For the first provision of a new cluster: ${cmd} --accept-new-host-keys."
+    return 1
+  fi
+
+  # A fingerprint that names another key than the pin: never a silent replace.
+  for name in "${names[@]}"; do
+    [[ -n "${trust[${name}]+set}" && -n "${pin[${name}]+set}" ]] || continue
+    [[ "${trust[${name}]}" != "${pin_fp[${name}]}" ]] || continue
+    error "kubeone inventory: --trust-host-key ${name}=${trust[${name}]}: ${file} pins another key for ${name} (${pin_fp[${name}]}). lo does not replace a pin. If the host was rebuilt, remove its line from ${file} first."
+    return 1
+  done
+}
+
+# kubeone::_host_keys_resolve <manifest> <nodes_json>
+# Print the pins of the hosts that the inventory renders as {name: base64}.
+# <nodes_json> is the node list of the provider after the descriptor
+# anchoring. A host with no pin stops the run, and the message names the
+# ways to get one. Two flags of lo provision and lo recover read the key of
+# a host that has no pin and record it in the pin file:
+#   --trust-host-key <name>=SHA256:<fp>  (LOK8S_TRUST_HOST_KEYS, one per line)
+#     takes the key only when its fingerprint is the given one.
+#   --accept-new-host-keys  (LOK8S_ACCEPT_NEW_HOST_KEYS=1) takes it on first
+#     use. A pinned host is still read, and another key stops the run.
+# Neither flag replaces a pin. lo sets both names from the flags in each run,
+# and the entrypoints unset them first, so a value in the environment never
+# reaches this check.
+kubeone::_host_keys_resolve() {
+  local manifest="${1}" nodes="${2}"
+  local file domain pins_json
+  file="$(kubeone::_host_keys_path "${manifest}")"
+  domain="$(basename -- "$(dirname -- "${file}")")"
+  pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
+
+  local -A addr=() port=() pin=() pin_fp=() trust=() new=() new_fp=()
+  local -a names=()
+  local name a p parsed key fp accept=0
+
+  # The hosts that the inventory renders. The fields are split at a unit
+  # separator: a tab is IFS white space, so an empty field would vanish.
+  # The list is a checked step of its own: a jq that fails in a process
+  # substitution would end the loop with no host and no error.
+  local node_lines
+  if ! node_lines="$(jq -r '.[] | [.name // "", .public_ip // "", ((.ssh_port // 22) | tostring)] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' <<<"${nodes}")" \
+     || [[ -z "${node_lines}" ]]; then
+    error "kubeone inventory: cannot read the hosts of the run (jq), so lo checks no pin. No host inventory was written."
+    return 1
+  fi
+  while IFS=$'\x1f' read -r name a p; do
+    if [[ ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
+      error "kubeone inventory: a host of the descriptor has a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin in ${file}."
+      return 1
+    fi
+    if [[ -n "${addr[${name}]+set}" ]]; then
+      error "kubeone inventory: the provider output lists ${name} twice (two machines with one server name), so lo cannot tell which host has which pin. Check the machines with that name."
+      return 1
+    fi
+    [[ "${p}" =~ ^[0-9]{1,5}$ ]] || p=22
+    names+=("${name}")
+    addr["${name}"]="${a}"
+    port["${name}"]="${p}"
+  done <<<"${node_lines}"
+
+  # A pin of a host that the descriptor does not declare: a retired host.
+  while IFS= read -r name; do
+    [[ -n "${name}" && -z "${addr[${name}]+set}" ]] || continue
+    warn "kubeone inventory: ${file} pins ${name}, which is not a host of the descriptor (a retired host?). Remove its line when the host is gone."
+  done < <(jq -r 'keys[]' <<<"${pins_json}")
+
+  # The checks that need no host (kubeone::_host_keys_check, also run by
+  # lo recover before its rebuild).
+  kubeone::_host_keys_check "${file}" "${domain}" "lo provision" "${pins_json}" || return 1
+
+  # Read the keys: each host without a pin, and with --accept-new-host-keys
+  # each pinned host too (a changed key stops the run).
+  local rc
+  for name in "${names[@]}"; do
+    if [[ -n "${pin[${name}]+set}" ]]; then
+      (( accept )) || continue
+      [[ -z "${trust[${name}]+set}" ]] || continue
+    fi
+    rc=0
+    key="$(kubeone::_host_key_scan "${addr[${name}]}" "${port[${name}]}")" || rc=$?
+    if (( rc == 2 )); then
+      error "kubeone inventory: ${name} at ${addr[${name}]}:${port[${name}]} showed two different ECDSA host keys. lo wrote nothing."
+      return 1
+    fi
+    if (( rc == 3 )); then
+      error "kubeone inventory: ${name} at ${addr[${name}]}:${port[${name}]} shows an Ed25519 host key and no ECDSA P-256 host key. lo pins the ECDSA P-256 host key only, the key that KubeOne asks a host for. Give the sshd of the host an ECDSA P-256 host key (/etc/ssh/ssh_host_ecdsa_key), then run lo provision again. lo wrote nothing."
+      return 1
+    fi
+    if (( rc )); then
+      error "kubeone inventory: cannot read the ECDSA host key of ${name} at ${addr[${name}]}:${port[${name}]} (ssh-keyscan). Check that the host runs and that its ssh port is open, then run lo provision again. lo wrote nothing."
+      return 1
+    fi
+    parsed="$(kubeone::_host_key_parse "${name}" "${key}" "the ssh-keyscan answer")" || return 1
+    fp="${parsed#* }"
+    if [[ -n "${pin[${name}]+set}" ]]; then
+      [[ "${parsed% *}" == "${pin[${name}]}" ]] && continue
+      error "kubeone inventory: ${name} at ${addr[${name}]}:${port[${name}]} shows another host key (${fp}) than its pin in ${file} (${pin_fp[${name}]}). Check the host before you change the pin. lo wrote nothing."
+      return 1
+    fi
+    if [[ -n "${trust[${name}]+set}" ]]; then
+      if [[ "${fp}" != "${trust[${name}]}" ]]; then
+        error "kubeone inventory: ${name} at ${addr[${name}]}:${port[${name}]} shows a host key with the fingerprint ${fp}, not ${trust[${name}]}. Check the host and the fingerprint in the console of the provider. lo wrote nothing."
+        return 1
+      fi
+    else
+      warn "kubeone inventory: --accept-new-host-keys trusts the host key of ${name} on first use, with no check (${fp})."
+    fi
+    new["${name}"]="${parsed% *}"
+    new_fp["${name}"]="${fp}"
+  done
+
+  if (( ${#new[@]} )); then
+    local add='{}'
+    for name in "${names[@]}"; do
+      [[ -n "${new[${name}]+set}" ]] || continue
+      add="$(jq -c --arg n "${name}" --arg v "${_KUBEONE_HOST_KEY_TYPE} ${new[${name}]}" '.[$n] = $v' <<<"${add}")" || return 1
+      pin["${name}"]="${new[${name}]}"
+    done
+    kubeone::_host_keys_add "${file}" "${add}" || return 1
+    for name in "${names[@]}"; do
+      [[ -z "${new[${name}]+set}" ]] || printf 'kubeone inventory: %s %s\n' "${name}" "${new_fp[${name}]}" >&2
+    done
+    printf 'kubeone inventory: lo wrote the host keys above to %s. Compare each fingerprint with the console of its host, then commit host-keys.yaml.\n' "${file}" >&2
+  fi
+
+  for name in "${names[@]}"; do
+    printf '%s\t%s\n' "${name}" "${pin[${name}]}"
+  done | jq -R -n -c '[inputs | split("\t") | {(.[0]): .[1]}] | add // {}'
+}
+
+# kubeone::_known_hosts <manifest>
+# Print a known_hosts file for the ssh sessions of lok8s to the hosts of
+# <manifest>: one line for each host with a pinned key
+# (hosts[].sshHostPublicKey). The line is "<address> ecdsa-sha2-nistp256
+# <base64>", or "[<address>]:<port> ..." on a port other than 22 (ssh looks up
+# a host on port 22 by its bare address). A host whose address is not a
+# plain host name or IP address gets no line, so a known_hosts pattern (*, ?,
+# !, a comma) never comes from the manifest.
+kubeone::_known_hosts() {
+  local manifest="${1}" a p k
+  while IFS=$'\x1f' read -r a p k; do
+    [[ "${a}" =~ ^[A-Za-z0-9][A-Za-z0-9.:-]*$ && "${p}" =~ ^[0-9]{1,5}$ && "${k}" =~ ${_KUBEONE_HOST_KEY_B64_RE} ]] || continue
+    a="${a,,}"
+    [[ "${p}" == 22 ]] || a="[${a}]:${p}"
+    printf '%s %s %s\n' "${a}" "${_KUBEONE_HOST_KEY_TYPE}" "${k}"
+  done < <(yq -o json '[(.controlPlane.hosts // [])[], (.staticWorkers.hosts // [])[]]' "${manifest}" 2>/dev/null |
+    jq -r '.[] | [.publicAddress // "", ((.sshPort // 22) | tostring), .sshHostPublicKey // ""] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' 2>/dev/null)
+}
+
+# kubeone::_pinned_ssh <host> <port> <command>
+# One ssh call of kubeone::_clean_reinstalled_workers, with its ssh_opts and
+# its errf (dynamic scope). The stdout passes. rc 3: the host did not show
+# its pinned key (or has no pin); otherwise the rc of ssh.
+kubeone::_pinned_ssh() {
+  local rc=0
+  ssh "${ssh_opts[@]}" -p "${2}" "root@${1}" "${3}" 2>"${errf}" || rc=$?
+  if (( rc == 255 )) && grep -q 'Host key verification failed' "${errf}" 2>/dev/null; then
+    return 3
+  fi
+  return "${rc}"
+}
+
+# kubeone::_ssh_err_lines: the first lines of the stderr of the last ssh call
+# (errf, dynamic scope), indented, with no control character.
+kubeone::_ssh_err_lines() {
+  LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' < "${errf}" | head -n 5 | sed 's/^/  /' >&2
 }
 
 # Remove stale not-Ready node objects for static workers whose host has been
@@ -1113,49 +1818,140 @@ kubeone::apply() {
 # (CP/etcd nodes are NEVER touched — that needs deliberate quorum handling),
 # only nodes that exist AND are not Ready, only when the host is confirmed
 # wiped. No-op on a fresh cluster (no reachable CP → nothing to clean).
+# Each ssh call checks the host key against the pins of host-keys.yaml,
+# which kubeone::_render_pins writes into a copy of the manifest, as for
+# each kubeone call (kubeone::_known_hosts, StrictHostKeyChecking=yes). A
+# host with no pin, a host with a bastion and a host that shows another key
+# stop the function: a reinstalled host has a new key, and its Node object
+# stays until its pin is refreshed. ssh reads no config file (-F none), so
+# no ssh_config of the user or the system adds a known_hosts source, a
+# proxy or a forward. The known_hosts file of the run is a temp file that
+# the EXIT trap of the subshell removes. rc 1 stops kubeone::apply before
+# the Robot naming and the addon render. The read and the delete of a Node
+# run with --ignore-not-found, so kubectl exits 0 for a Node that is not
+# there (nothing to clean then), and any other exit that is not 0 stops it
+# too (rc 1, with the message of kubectl). lo does not read the message for
+# a NotFound: a warning of kubectl can hold the word next to an error that
+# counts. rc 0: the cleanup ran, or
+# there was nothing to clean (no control plane in the manifest, or a control
+# plane that ssh cannot reach: a new cluster).
 # Usage: kubeone::_clean_reinstalled_workers <work_dir>
 kubeone::_clean_reinstalled_workers() {
   local work_dir="${1}"
   local manifest="${work_dir}/kubeone.yaml"
   [[ -f "${manifest}" ]] || return 0
 
-  local cp_ip ssh_key
+  local cp_ip cp_name cp_port ssh_key file
   cp_ip=$(yq -r '.controlPlane.hosts[0].publicAddress // ""' "${manifest}" 2>/dev/null)
+  cp_name=$(yq -r '.controlPlane.hosts[0].hostname // ""' "${manifest}" 2>/dev/null)
+  cp_port=$(yq -r '.controlPlane.hosts[0].sshPort // 22' "${manifest}" 2>/dev/null)
+  [[ "${cp_port}" =~ ^[0-9]{1,5}$ ]] || cp_port=22
   ssh_key=$(yq -r '.controlPlane.hosts[0].sshPrivateKeyFile // ""' "${manifest}" 2>/dev/null)
   # shellcheck disable=SC2088 # literal "~/" prefix match — expanded via $HOME on the same line, not meant to tilde-expand
   [[ "${ssh_key}" != "~/"* ]] || ssh_key="${HOME}/${ssh_key:2}"
   [[ -n "${cp_ip}" ]] || return 0
+  file="$(kubeone::_host_keys_path "${manifest}")"
 
-  local -a ssh_opts=(
-    -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-    -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=6
+  (
+    kh="" errf=""
+    trap '[[ -z "${kh}" ]] || rm -f -- "${kh}"; [[ -z "${errf}" ]] || rm -f -- "${errf}"' EXIT
+    local pinned
+    if ! pinned="$(cat -- "${manifest}" && printf .)"; then
+      error "kubeone: cannot read ${manifest}"
+      exit 1
+    fi
+    pinned="${pinned%.}"
+    kubeone::_render_pins pinned "${work_dir}" apply || exit 1
+    kh="$(mktemp "${TMPDIR:-/tmp}/lok8s-known-hosts.XXXXXXXXXX")" || exit 1
+    errf="$(mktemp "${TMPDIR:-/tmp}/lok8s-ssh-err.XXXXXXXXXX")" || exit 1
+    # ssh reads the value of UserKnownHostsFile in its config language: it
+    # expands %, $ and ~ and splits at whitespace and quotes.
+    if [[ "${kh}" == *[[:cntrl:][:space:]%\$~\"\'\\]* ]]; then
+      error "kubeone: the temp dir ${TMPDIR:-/tmp} has a character that ssh reads as config syntax (%, \$, ~, a quote, a backslash or a space). Set TMPDIR to a plain path."
+      exit 1
+    fi
+    kubeone::_known_hosts /dev/stdin <<<"${pinned}" > "${kh}" || exit 1
+    # The options of the handover (libs/kubehz/handover): only the pins of
+    # the run are trusted. GlobalKnownHostsFile=/dev/null: no key of the
+    # system files. HostKeyAlgorithms: the host shows its ECDSA key, the type
+    # of the pin. VerifyHostKeyDNS=no: no key from a DNS SSHFP record.
+    # UpdateHostKeys=no: the host cannot change the file. ControlMaster=no
+    # and ControlPath=none: no shared connection skips the check.
+    # NoHostAuthenticationForLocalhost=no: a loopback address is checked too.
+    # -F none: no ssh_config file (a KnownHostsCommand, a ProxyCommand or a
+    # forward of the user or the system). ForwardAgent=no: the agent of the
+    # caller stays on this machine.
+    local -a ssh_opts=(
+      -F none -o ForwardAgent=no
+      -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=6
+      -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=${kh}" -o GlobalKnownHostsFile=/dev/null
+      -o HostKeyAlgorithms=ecdsa-sha2-nistp256 -o VerifyHostKeyDNS=no -o UpdateHostKeys=no
+      -o ControlMaster=no -o ControlPath=none -o NoHostAuthenticationForLocalhost=no
+    )
+    [[ -z "${ssh_key}" ]] || ssh_opts+=(-i "${ssh_key}")
+
+    # Leader CP reachable + already a cluster? Fresh provision → skip.
+    local rc=0
+    kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" 'test -f /etc/kubernetes/admin.conf' || rc=$?
+    if (( rc == 3 )); then
+      error "kubeone: the control plane ${cp_name} (${cp_ip}) does not show its pinned host key in ${file}, so lo removes no stale worker node. A rebuilt host has a new key: check the host, then refresh its pin."
+      exit 1
+    fi
+    (( rc == 0 )) || exit 0
+    local kctl='kubectl --kubeconfig /etc/kubernetes/admin.conf'
+
+    local n i wname wip wport ready
+    n=$(yq -r '.staticWorkers.hosts | length' "${manifest}" 2>/dev/null || echo 0)
+    for (( i = 0; i < n; i++ )); do
+      wname=$(yq -r ".staticWorkers.hosts[${i}].hostname // \"\"" "${manifest}")
+      wip=$(yq -r ".staticWorkers.hosts[${i}].publicAddress // \"\"" "${manifest}")
+      wport=$(yq -r ".staticWorkers.hosts[${i}].sshPort // 22" "${manifest}")
+      [[ "${wport}" =~ ^[0-9]{1,5}$ ]] || wport=22
+      [[ -n "${wname}" && -n "${wip}" ]] || continue
+      # host freshly reinstalled? (no kubelet config present)
+      rc=0
+      kubeone::_pinned_ssh "${wip}" "${wport}" 'test ! -e /etc/kubernetes/kubelet.conf' || rc=$?
+      if (( rc == 3 )); then
+        error "kubeone: ${wname} (${wip}) does not show its pinned host key in ${file}, so its Node object stays. A reinstalled host has a new key. Check the host, remove the line of ${wname} from ${file}, then run lo provision --trust-host-key ${wname}=SHA256:<fingerprint> (the fingerprint from the console of the provider)."
+        exit 1
+      fi
+      # rc 1: the kubelet config is there (not reinstalled). Another rc
+      # (ssh cannot reach the worker): lo cannot tell, and goes on; kubeone
+      # apply reaches each host too, and names one that it cannot reach.
+      if (( rc != 0 && rc != 1 )); then
+        warn "kubeone: lo could not tell whether ${wname} (${wip}) was reinstalled (ssh exited ${rc}), so a stale Node object of it may stay."
+        continue
+      fi
+      (( rc == 0 )) || continue
+      # stale node object that is NOT Ready? A Node that is not there gives
+      # no output and exit 0 (--ignore-not-found): nothing to clean. Any
+      # other failure of the read stops.
+      rc=0
+      # shellcheck disable=SC2029  # kctl/wname expand CLIENT-side by design — they compose the remote command
+      ready=$(kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" \
+        "${kctl} get node ${wname} --ignore-not-found -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'") || rc=$?
+      if (( rc )); then
+        error "kubeone: cannot read the Node ${wname} on the control plane ${cp_name} (${cp_ip}): ssh or kubectl exited ${rc}, so lo does not know whether its stale Node object must go. Its message:"
+        kubeone::_ssh_err_lines
+        exit 1
+      fi
+      [[ -n "${ready}" && "${ready}" != "True" ]] || continue
+      warn "kubeone: ${wname} reinstalled (no kubelet) but a stale ${ready}-Ready node exists — removing it so apply re-joins cleanly"
+      # The delete is a write: the remote kubectl runs with its user defaults off.
+      # env sets the variable in each login shell of root, also in a csh, which
+      # does not read a VAR=value prefix. A Node that is gone already exits
+      # 0 (--ignore-not-found); any other failure stops: kubeone apply would
+      # stop on the stale Node.
+      rc=0
+      # shellcheck disable=SC2029  # client-side expansion intended (same command composition)
+      kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" "env KUBERC=off ${kctl} delete node ${wname} --ignore-not-found --timeout=20s" >/dev/null || rc=$?
+      if (( rc )); then
+        error "kubeone: cannot delete the stale Node ${wname} on the control plane ${cp_name} (${cp_ip}): ssh or kubectl exited ${rc}. kubeone apply would stop on it. Fix the cause, or delete the Node by hand, then run lo provision again. Its message:"
+        kubeone::_ssh_err_lines
+        exit 1
+      fi
+    done
   )
-  [[ -z "${ssh_key}" ]] || ssh_opts+=(-i "${ssh_key}")
-
-  # Leader CP reachable + already a cluster? Fresh provision → skip.
-  ssh "${ssh_opts[@]}" "root@${cp_ip}" 'test -f /etc/kubernetes/admin.conf' 2>/dev/null || return 0
-  local kctl='kubectl --kubeconfig /etc/kubernetes/admin.conf'
-
-  local n i wname wip ready
-  n=$(yq -r '.staticWorkers.hosts | length' "${manifest}" 2>/dev/null || echo 0)
-  for (( i = 0; i < n; i++ )); do
-    wname=$(yq -r ".staticWorkers.hosts[${i}].hostname // \"\"" "${manifest}")
-    wip=$(yq -r ".staticWorkers.hosts[${i}].publicAddress // \"\"" "${manifest}")
-    [[ -n "${wname}" && -n "${wip}" ]] || continue
-    # host freshly reinstalled? (no kubelet config present)
-    ssh "${ssh_opts[@]}" "root@${wip}" 'test ! -e /etc/kubernetes/kubelet.conf' 2>/dev/null || continue
-    # stale node object that is NOT Ready?
-    # shellcheck disable=SC2029  # kctl/wname expand CLIENT-side by design — they compose the remote command
-    ready=$(ssh "${ssh_opts[@]}" "root@${cp_ip}" \
-      "${kctl} get node ${wname} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'" 2>/dev/null || echo "")
-    [[ -n "${ready}" && "${ready}" != "True" ]] || continue
-    warn "kubeone: ${wname} reinstalled (no kubelet) but a stale ${ready}-Ready node exists — removing it so apply re-joins cleanly"
-    # The delete is a write: the remote kubectl runs with its user defaults off.
-    # env sets the variable in each login shell of root, also in a csh, which
-    # does not read a VAR=value prefix.
-    # shellcheck disable=SC2029  # client-side expansion intended (same command composition)
-    ssh "${ssh_opts[@]}" "root@${cp_ip}" "env KUBERC=off ${kctl} delete node ${wname} --timeout=20s" >/dev/null 2>&1 || true
-  done
 }
 
 # kubeone::_inline_values <var> <domain> <cluster_yaml> <addon>
@@ -1410,23 +2206,27 @@ kubeone::reset() {
     return 1
   fi
 
-  local -a kubeone_args=(
-    reset
-    --manifest "${work_dir}/kubeone.yaml"
-    --auto-approve
+  # kubeone reads a private copy with the pin of each host
+  # (kubeone::_stage_run reset noaddons), which the EXIT trap of the
+  # subshell removes, as in kubeone::apply.
+  (
+    _kubeone_run="" _kubeone_copy=""
+    trap '[[ -z "${_kubeone_run}" ]] || rm -rf -- "${_kubeone_run}"; [[ -z "${_kubeone_copy}" ]] || rm -f -- "${_kubeone_copy}"' EXIT
+    kubeone::_stage_run "${work_dir}" reset noaddons || exit 1
+    local -a kubeone_args=(
+      reset
+      --manifest "${_kubeone_copy}"
+      --auto-approve
+    )
+    debug "Running: kubeone ${kubeone_args[*]}"
+    kubeone "${kubeone_args[@]}"
   )
-
-  if [[ -f "${work_dir}/output.json" ]]; then
-    kubeone_args+=(--tfjson "${work_dir}/output.json")
-  fi
-
-  debug "Running: kubeone ${kubeone_args[*]}"
-  kubeone "${kubeone_args[@]}"
 }
 
 # Parse kubeone status output into a single-word status.
 # Usage: kubeone::status <work_dir>
-# Outputs: Healthy | Degraded | NotFound | Unknown
+# Outputs: Healthy | Degraded | NotFound | Unknown. A manifest that lo
+# cannot pin (kubeone::_stage_run) prints no word: its error, and rc 1.
 kubeone::status() {
   local work_dir="${1}"
 
@@ -1435,34 +2235,30 @@ kubeone::status() {
     return
   fi
 
-  local -a kubeone_args=(
-    status
-    --manifest "${work_dir}/kubeone.yaml"
+  (
+    _kubeone_run="" _kubeone_copy=""
+    trap '[[ -z "${_kubeone_run}" ]] || rm -rf -- "${_kubeone_run}"; [[ -z "${_kubeone_copy}" ]] || rm -f -- "${_kubeone_copy}"' EXIT
+    kubeone::_stage_run "${work_dir}" status noaddons || exit 1
+    local output
+    if output=$(kubeone status --manifest "${_kubeone_copy}" 2>&1); then
+      # Check for known status patterns in kubeone output. Negative patterns
+      # FIRST: "not healthy" contains "healthy", so testing "healthy" first
+      # reported a degraded cluster as Healthy.
+      if echo "${output}" | grep -qi "degraded\|not healthy\|unhealthy"; then
+        echo "Degraded"
+      elif echo "${output}" | grep -qi "healthy"; then
+        echo "Healthy"
+      else
+        echo "Unknown"
+      fi
+    else
+      if echo "${output}" | grep -qi "no such file\|not found\|connection refused"; then
+        echo "NotFound"
+      else
+        echo "Unknown"
+      fi
+    fi
   )
-
-  if [[ -f "${work_dir}/output.json" ]]; then
-    kubeone_args+=(--tfjson "${work_dir}/output.json")
-  fi
-
-  local output
-  if output=$(kubeone "${kubeone_args[@]}" 2>&1); then
-    # Check for known status patterns in kubeone output. Negative patterns
-    # FIRST: "not healthy" contains "healthy", so testing "healthy" first
-    # reported a degraded cluster as Healthy.
-    if echo "${output}" | grep -qi "degraded\|not healthy\|unhealthy"; then
-      echo "Degraded"
-    elif echo "${output}" | grep -qi "healthy"; then
-      echo "Healthy"
-    else
-      echo "Unknown"
-    fi
-  else
-    if echo "${output}" | grep -qi "no such file\|not found\|connection refused"; then
-      echo "NotFound"
-    else
-      echo "Unknown"
-    fi
-  fi
 }
 
 # Get kubeconfig path (written by kubeone apply).

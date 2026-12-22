@@ -134,6 +134,14 @@ type Runner struct {
 	// project pins or has changes.
 	AllowUnpinnedSubmodules bool
 
+	// TrustHostKeys and AcceptNewHostKeys are --trust-host-key (checked
+	// <name>=SHA256:<fingerprint> values) and --accept-new-host-keys (bash:
+	// the dynamic-scope LOK8S_TRUST_HOST_KEYS and LOK8S_ACCEPT_NEW_HOST_KEYS
+	// of recover::_run). The provision phase hands them to the KubeOne
+	// inventory, which reads the key of a host with no pin only with them.
+	TrustHostKeys     []string
+	AcceptNewHostKeys bool
+
 	// ResolveSpec overrides provision.ResolveSpec (bats: provision::resolve_spec).
 	ResolveSpec func(domainName string) (*provision.Spec, error)
 	// LoadProvider overrides the provider load (bats: recover::_load_provider):
@@ -146,6 +154,11 @@ type Runner struct {
 	// Preflight overrides the preflight phase (bats: bootstrap::preflight);
 	// nil → bootstrap.Engine.Preflight with AllowUnpinnedSubmodules.
 	Preflight func(ctx context.Context, domainName, clusterYAML string) error
+	// DriverPreflight overrides the bash half of the check of the driver
+	// and of the host keys (bats: recover::_driver_preflight): it returns
+	// the driver that the bash read gives. nil → recover::driver_preflight
+	// through the bridge (bashDriverPreflight).
+	DriverPreflight func(ctx context.Context, domainName, specFile string) (string, error)
 	// Provision overrides the provision phase (bats: provision::dispatch);
 	// nil → the bash bridge running provision::dispatch under force=1.
 	Provision func(ctx context.Context, domainName string) error
@@ -275,6 +288,19 @@ func (r *Runner) Run(ctx context.Context, domainName string, skipRebuild, dryRun
 			ui.ErrorTo(stderr, "recover: %v", err)
 		}
 		ui.ErrorTo(stderr, "recover: the bootstrap check failed (the entries of spec.bootstrap or the submodules of the project), so recover stops before the rebuild. Nothing was changed.")
+		return ErrHandled
+	}
+
+	// 1c. the check of the driver and, for a KubeOne cluster, of the host
+	//     keys (driverPreflight): the driver that the provision dispatch
+	//     will run, the pins, the --trust-host-key names and the server
+	//     names of the descriptor. FATAL, also in a dry run, for the same
+	//     reason.
+	if err := r.driverPreflight(ctx); err != nil {
+		if !errors.Is(err, ui.ErrHandled) {
+			ui.ErrorTo(stderr, "recover: %v", err)
+		}
+		ui.ErrorTo(stderr, "recover: the check of the driver and of the host keys failed (the driver of the spec, the pins of host-keys.yaml, the --trust-host-key names or the server names of the descriptor), so recover stops before the rebuild. Nothing was changed.")
 		return ErrHandled
 	}
 
@@ -720,6 +746,47 @@ func (r *Runner) preflight(ctx context.Context) error {
 		Options: bootstrap.Options{AllowUnpinnedSubmodules: r.AllowUnpinnedSubmodules},
 	}
 	return e.Preflight(ctx, r.domain, r.spec)
+}
+
+// driverPreflight is the check of the driver before the doctor, the dry
+// run, the consent and the rebuild (bash: recover::_driver_preflight). The
+// provision phase runs the bash dispatch, which reads the driver again with
+// its own reader (yq) and needs a driver file of the bash tree. So recover
+// reads the driver in Go first (SpecDriver: an error, never an empty kind,
+// for a spec without a kind), then runs recover::driver_preflight through
+// bash: the read of the dispatch, the driver file, and for a KubeOne
+// cluster the host key check in the environment of the dispatch
+// (kubeone::host_keys_preflight). The two reads must give one driver. The
+// check fails closed: a driver that either read cannot read, a driver with
+// no driver file, and two different drivers stop recover with an [error]
+// line.
+func (r *Runner) driverPreflight(ctx context.Context) error {
+	kind, err := domain.SpecDriver(r.spec, "")
+	switch {
+	case errors.Is(err, domain.ErrMalformedDriver):
+		ui.ErrorTo(r.errOut(), "recover: the kind of %s is not one bare driver name (or the file holds more than one YAML document), so recover cannot tell whether the cluster has pinned host keys.", r.spec)
+		return ErrHandled
+	case err != nil || kind == "":
+		ui.ErrorTo(r.errOut(), "recover: %s has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys.", r.spec)
+		return ErrHandled
+	}
+	run := r.DriverPreflight
+	if run == nil {
+		run = r.bashDriverPreflight
+	}
+	bashKind, err := run(ctx, r.domain, r.spec)
+	if err != nil {
+		return err
+	}
+	if bashKind != kind {
+		shown := ui.Shown(bashKind)
+		if shown == "" {
+			shown = "no driver"
+		}
+		ui.ErrorTo(r.errOut(), "recover: lo reads the driver of %s as %s, and the bash read of the provision dispatch reads it as %s, so recover cannot tell which driver the provision runs.", r.spec, kind, shown)
+		return ErrHandled
+	}
+	return nil
 }
 
 // ── phase: rebuild ─────────────────────────────────────────

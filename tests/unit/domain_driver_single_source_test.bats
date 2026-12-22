@@ -654,6 +654,7 @@ _allowed_kind_reads() {
 .lok8s/utils/kapply.sh|yq -r 'select(.kind == "Deployment"
 .lok8s/utils/kapply.sh|label=$(printf '%s' "${sel}" | yq 'select(document_index == 0) | .kind + "/" + .metadata.name'
 .lok8s/libs/doctor|select(documentIndex == 0 and .kind == "Project")
+.lok8s/drivers/kubeone/main|doc="$(yq -o json '{"kind": .kind, "apiVersion": .apiVersion
 ALLOW
 }
 # Reasons, in the same order:
@@ -687,6 +688,11 @@ ALLOW
 #                       its log line: a Kubernetes object kind.
 #   libs/doctor       — the kind of lok8s.yaml (a Project document), read to
 #                       find the selected implementation. Not a cluster spec.
+#   drivers/kubeone/main: the kind and the apiVersion of the KubeOne manifest
+#                       that the inventory build wrote (_check_inventory): it
+#                       must be a KubeOneCluster before the pins of its hosts
+#                       are compared. A Kubernetes object kind, not a cluster
+#                       driver.
 
 # Every spelling the sweep is claimed to cover, as a line it must match. This
 # is the gate's real anti-vacuity check: it does not depend on any particular

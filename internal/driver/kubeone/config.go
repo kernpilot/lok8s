@@ -42,6 +42,13 @@ var (
 // spec.auditLog (features.staticAuditLog) and spec.registries (containerd
 // registry auth) into the manifest. Writes <outputDir>/kubeone.yaml.
 func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outputDir string) error {
+	return d.generateConfig(ctx, clusterYAML, provider, outputDir, "kubeone.yaml")
+}
+
+// generateConfig is GenerateConfig with the name of the manifest in
+// outputDir (bash: the fourth argument of kubeone::generate_config):
+// Provision writes kubeone.staging.yaml (buildManifest).
+func (d *Driver) generateConfig(ctx context.Context, clusterYAML, provider, outputDir, name string) error {
 	stderr := d.stderr()
 	// The project's copy wins; else the embedded template (ejected on first
 	// use into .lok8s/drivers/kubeone/cluster/).
@@ -163,7 +170,7 @@ func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outp
 	// so a refused merge never leaves a half-written manifest (an older,
 	// complete one stays). The temp file is 0600, like the bash mktemp:
 	// the registry merge can write credentials into it.
-	manifest := filepath.Join(outputDir, "kubeone.yaml")
+	manifest := filepath.Join(outputDir, name)
 	diskHint := "Check the free disk space and the permissions of the directory, then run lo provision again."
 	tmp, err := os.CreateTemp(outputDir, ".kubeone.yaml.")
 	if err != nil {

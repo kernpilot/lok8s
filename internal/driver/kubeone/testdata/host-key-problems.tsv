@@ -1,0 +1,16 @@
+# The problems of a pin and their message, the same in both implementations:
+# Go ParseHostKey and HostKeyProblem (TestHostKeyProblemsMatchTheTable)
+# and bash kubeone::_host_key_parse (the bats test "the problems of a pin").
+# Columns, tab-separated: the case, the pin, the message after
+# "kubeone inventory: ". @EC1@, @ED25519@, @P384@ and @BAD@ are the
+# fixtures of host-key-fixtures.env; @EC1_CUT@ is the first 100
+# characters of EC1; @NAME@ and @SOURCE@ are the host and the file.
+an ed25519 key	ssh-ed25519 @ED25519@	the key of @NAME@ in @SOURCE@ has the type ssh-ed25519. KubeOne reads the ECDSA P-256 key of a host first, so the key must be its ecdsa-sha2-nistp256 key (/etc/ssh/ssh_host_ecdsa_key.pub).
+a P-384 key	ecdsa-sha2-nistp384 @P384@	the key of @NAME@ in @SOURCE@ has the type ecdsa-sha2-nistp384. KubeOne reads the ECDSA P-256 key of a host first, so the key must be its ecdsa-sha2-nistp256 key (/etc/ssh/ssh_host_ecdsa_key.pub).
+a pin with a comment	ecdsa-sha2-nistp256 @EC1@ root@cp-0	the key of @NAME@ in @SOURCE@ is not "ecdsa-sha2-nistp256 <base64>": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment.
+the blob alone	@EC1@	the key of @NAME@ in @SOURCE@ is not "ecdsa-sha2-nistp256 <base64>": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment.
+an ed25519 blob with the ECDSA type	ecdsa-sha2-nistp256 @ED25519@	the key of @NAME@ in @SOURCE@ is not "ecdsa-sha2-nistp256 <base64>": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment.
+a cut blob	ecdsa-sha2-nistp256 @EC1_CUT@	the key of @NAME@ in @SOURCE@ is not "ecdsa-sha2-nistp256 <base64>": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment.
+a type in capitals	SSH-ED25519 @ED25519@	the key of @NAME@ in @SOURCE@ is not "ecdsa-sha2-nistp256 <base64>": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment.
+two spaces	ecdsa-sha2-nistp256  @EC1@	the key of @NAME@ in @SOURCE@ is not "ecdsa-sha2-nistp256 <base64>": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment.
+a point off the curve	ecdsa-sha2-nistp256 @BAD@	the key of @NAME@ in @SOURCE@ is not an ECDSA P-256 key that ssh-keygen can read.

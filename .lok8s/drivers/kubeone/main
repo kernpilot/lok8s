@@ -68,20 +68,13 @@ driver::provision() {
   # never created.
   provider::provision "${PROVIDER_CONFIG_FILE}" "${work_dir}" || return 1
 
-  # 3. Generate kubeone.yaml
-  local provider_name="${PROVIDER_NAME:-}"
-  # || return: this tree runs under libs/provision's `driver::provision ||
-  # provision_rc=$?`, which disables errexit — without the explicit return, a
-  # failed manifest render falls straight through to the apply below (issue #91).
-  kubeone::generate_config "${cluster_yaml}" "${provider_name}" "${work_dir}" || return 1
-
-  # 4. Append the host inventory to the manifest itself (apiEndpoint,
-  #    controlPlane.hosts, staticWorkers.hosts). Manifest fields are
-  #    versioned and strictly validated by kubeone — unlike the legacy
-  #    tfjson envelope, whose schema drifted under us (KubeOne 1.13
-  #    rejected the old `control_plane.hosts` shape).
-  rm -f "${work_dir}/output.json"
-  _append_inventory "${PROVIDER_CONFIG_FILE}" "${work_dir}/kubeone.yaml" || return 1
+  # 3-4. The manifest with its host inventory (kubeone::_build_manifest):
+  # generated and inventoried in a staging file, then put in place of
+  # kubeone.yaml. || return: this tree runs under libs/provision's
+  # `driver::provision || provision_rc=$?`, which disables errexit; without
+  # the explicit return, a failed manifest render falls straight through to
+  # the apply below (issue #91).
+  kubeone::_build_manifest "${cluster_yaml}" "${PROVIDER_NAME:-}" "${work_dir}" "${PROVIDER_CONFIG_FILE}" || return 1
 
   # 5. Run kubeone apply (spec.oidc was wired into the manifest as
   #    features.openidConnect during generate_config — KubeOne propagates it to
@@ -226,6 +219,227 @@ driver::kubeconfig() {
 # skipped with a warning. Each emitted host carries its node.labels (plumbed
 # by provider::output) as hosts[].labels for KubeOne's labelNodes task.
 
+# kubeone::declared_hosts <config_file>
+# Print the server names that the descriptor declares (server[].name) as a
+# JSON array. The descriptor is read after envsubst, as JSON or YAML. The
+# host inventory anchors to these names, and so do the pins of
+# host-keys.yaml (lo kubeone host-keys reads them through the provider
+# bridge). rc 2: the descriptor is neither JSON nor YAML, its expansion
+# failed, or (with <strict>) a server has no server name (the message is
+# printed); rc 1: the name list cannot be read. With <strict> (the
+# inventory and the check of lo recover: kubeone::_declared_names), each
+# server must have a server name, so the names are each server of the
+# descriptor: a server with no name would get no pin check. The capture
+# (the Go bridge) reads the names with no <strict>.
+kubeone::declared_hosts() {
+  local config_file="${1}" strict="${2:-}" desc
+  # A checked expansion: an envsubst that fails can still print a part of
+  # the descriptor that parses, with fewer servers. The name checks below
+  # use \A and \z: in jq, $ also matches before a last line end.
+  if ! desc="$(envsubst < "${config_file}")"; then
+    error "kubeone inventory: cannot expand the variables of the descriptor ${config_file} (envsubst). Check the file, then run again."
+    return 2
+  fi
+  if ! echo "${desc}" | jq empty 2>/dev/null; then
+    # YAML descriptor: convert the ALREADY-envsubst'd text (stdin), never the
+    # raw file — re-reading the file discards ${VAR} expansion and anchors
+    # against unexpanded names. NB the provider's own loads still re-read the
+    # file (pre-existing, tracked as a follow-up issue). A failed/empty
+    # conversion errors HERE — falling through would surface as a misleading
+    # "declares no server[]" refusal.
+    if ! desc="$(yq -o json '.' - <<<"${desc}" 2>/dev/null)" \
+       || [[ -z "${desc}" ]] || ! echo "${desc}" | jq empty 2>/dev/null; then
+      error "kubeone inventory: descriptor ${config_file} is neither valid JSON nor valid YAML (after envsubst) — fix the descriptor before provisioning"
+      return 2
+    fi
+  fi
+  if [[ -n "${strict}" ]] && ! jq -e '((.server // []) | type) == "array" and all((.server // [])[]; (.name | type) == "string" and (.name | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z")))' <<<"${desc}" >/dev/null 2>&1; then
+    error "kubeone inventory: a server of the descriptor ${config_file} has no name, or a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin."
+    return 2
+  fi
+  echo "${desc}" | jq -c '[(.server // [])[].name // empty]' 2>/dev/null
+}
+
+# kubeone::_build_manifest <cluster_yaml> <provider> <work_dir> <config_file>
+# Generate the manifest (kubeone::generate_config) and append the host
+# inventory to it (_append_inventory: apiEndpoint, controlPlane.hosts,
+# staticWorkers.hosts, each host with its pin), in a staging file of this
+# run beside it: <work_dir>/kubeone.staging.<random> (mktemp, mode 0600).
+# Manifest fields are versioned and strictly validated by kubeone, unlike
+# the legacy tfjson envelope, whose schema drifted under us (KubeOne 1.13
+# rejected the old `control_plane.hosts` shape). Only when both steps pass
+# does the staging file replace kubeone.yaml, and only then does the
+# legacy host list (output.json) go. So a run that stops (a host with no
+# pin: the first provision after the pins came) keeps kubeone.yaml and
+# output.json as they were, with the inventory of the cluster.
+#
+# The run holds the lock of the build, <work_dir>/.manifest.lock (flock(1),
+# the flock(2) lock that the lo binary takes too: Go Driver.buildManifest),
+# from the render to the publish. So two provisions of one domain never
+# build at the same time, and a run publishes only its own staging file.
+# LO_HOST_KEYS_LOCK_WAIT sets the wait for the lock (kubeone::_flock_wait).
+# Under the lock, a run first removes the staging files of earlier runs
+# (each is left by a run that stopped), so only the staging file of the
+# last run that stopped stays: the manifest that lo rendered, without its
+# inventory (in the git-ignored work dir, as kubeone.yaml; it can hold
+# registry credentials). A render that fails leaves no staging file. Go:
+# Driver.buildManifest.
+#
+# The lock guards the build against a second run; it guards no secret (the
+# lock of the pin file stays required). So without the flock command, the
+# run warns and builds without the lock: lo recover on KubeOne runs this
+# tree, also on a Mac without the flock of Homebrew. A run without the
+# lock removes no staging file of another run (that file can belong to a
+# run that builds now), and with the staging file of each run, two runs at
+# the same time each publish a complete manifest: the last one stays.
+kubeone::_build_manifest() {
+  local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}"
+  local lock="${work_dir}/.manifest.lock" flock_bin opened=0 rc=0
+  flock_bin="$(type -P flock)" || flock_bin=""
+  if [[ -z "${flock_bin}" || ! -x "${flock_bin}" ]]; then
+    warn "kubeone: flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS), so lo builds ${work_dir}/kubeone.yaml without its lock ${lock}: a second lo run of this domain at the same time is not stopped. The staging file of this run is ${work_dir}/kubeone.unlocked.<random>, and no run removes it."
+    kubeone::_build_manifest_run "${cluster_yaml}" "${provider}" "${work_dir}" "${config_file}" 0
+    return
+  fi
+  if [[ -L "${lock}" || ( -e "${lock}" && ! -f "${lock}" ) ]]; then
+    error "kubeone: ${lock} is not a regular file (a link, a directory, a FIFO, a socket or a device). Remove it, then run again. lo changed nothing."
+    return 1
+  fi
+  # shellcheck disable=SC2094 # the function names <lock> in its messages only; fd 8 is its one open
+  kubeone::_build_manifest_locked "${cluster_yaml}" "${provider}" "${work_dir}" "${config_file}" "${lock}" "${flock_bin}" 8>>"${lock}" || rc=$?
+  if (( ! opened )); then
+    error "kubeone: cannot open the lock file ${lock}. Make sure that your account can write to ${work_dir}, then run again. lo changed nothing."
+    return 1
+  fi
+  return "${rc}"
+}
+
+# kubeone::_build_manifest_locked <cluster_yaml> <provider> <work_dir> <config_file> <lock> <flock>
+# The part of kubeone::_build_manifest with the lock file open on fd 8. It
+# sets opened (dynamic scope), takes the lock, and builds and publishes the
+# manifest (kubeone::_build_manifest_run). The lock ends when fd 8 closes,
+# at the return.
+kubeone::_build_manifest_locked() {
+  opened=1
+  local lock="${5}" flock_bin="${6}"
+  kubeone::_flock_wait "${flock_bin}" 8 "${lock}" "${3}/kubeone.yaml" "kubeone:" "lo changed nothing." || return 1
+  kubeone::_build_manifest_run "${1}" "${2}" "${3}" "${4}" 1
+}
+
+# kubeone::_build_manifest_run <cluster_yaml> <provider> <work_dir> <config_file> <locked>
+# Build the manifest in a staging file of this run and publish it. With
+# <locked> 1 (the run holds the lock of the build), it first removes the
+# staging files of earlier runs.
+kubeone::_build_manifest_run() {
+  local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}" locked="${5}" old staging
+  # A build without the lock uses the prefix kubeone.unlocked., which no
+  # cleanup removes: the cleanup of a run with the lock removes only
+  # kubeone.staging.* (in both implementations).
+  local prefix=kubeone.staging
+  (( locked )) || prefix=kubeone.unlocked
+  for old in "${work_dir}"/kubeone.staging.*; do
+    (( locked )) || break
+    [[ -e "${old}" || -L "${old}" ]] || continue
+    if ! rm -f -- "${old}"; then
+      error "kubeone: cannot remove ${old}, the staging file of an earlier run. Remove it, then run lo provision again. lo changed nothing."
+      return 1
+    fi
+  done
+  if ! staging="$(mktemp "${work_dir}/${prefix}.XXXXXXXX")"; then
+    error "kubeone: cannot make a staging file in ${work_dir}. Check the free disk space and the permissions of ${work_dir}, then run lo provision again. lo changed nothing."
+    return 1
+  fi
+  if ! kubeone::generate_config "${cluster_yaml}" "${provider}" "${work_dir}" "${staging##*/}"; then
+    rm -f -- "${staging}"
+    return 1
+  fi
+  if ! _append_inventory "${config_file}" "${staging}"; then
+    error "kubeone: lo provision stopped before it changed ${work_dir}/kubeone.yaml: the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is ${staging}."
+    return 1
+  fi
+  # A directory named kubeone.yaml would take the file INTO it (mv), where
+  # the Go rename fails: refuse it the same way.
+  if [[ -d "${work_dir}/kubeone.yaml" ]] || ! mv -f -- "${staging}" "${work_dir}/kubeone.yaml"; then
+    error "cannot replace ${work_dir}/kubeone.yaml. Check the permissions of ${work_dir}, then run lo provision again."
+    return 1
+  fi
+  # The legacy host list goes now; a removal that fails stops the run
+  # before the pre-apply steps (Go: the same message).
+  if ! rm -f -- "${work_dir}/output.json"; then
+    error "kubeone: cannot remove the legacy host list ${work_dir}/output.json, so lo runs no kubeone apply. Remove it, then run lo provision again."
+    return 1
+  fi
+}
+
+# kubeone::_declared_names <config_file>
+# The server names of the descriptor (kubeone::declared_hosts) as one JSON
+# list, for the inventory and for the check of lo recover before its
+# rebuild. It refuses a descriptor whose names cannot be read, a descriptor
+# that declares no server, and a name twice (the provider output can list
+# one machine for a name that the descriptor declares twice).
+kubeone::_declared_names() {
+  local config_file="${1}" declared rc=0 twice
+  declared="$(kubeone::declared_hosts "${config_file}" strict)" || rc=$?
+  (( rc != 2 )) || return 1
+  if (( rc )) || [[ -z "${declared}" ]]; then
+    error "kubeone inventory: cannot read the server names (server[].name) of the descriptor ${config_file}."
+    return 1
+  fi
+  if [[ "$(jq 'length' <<<"${declared}")" == 0 ]]; then
+    error "kubeone inventory: descriptor ${config_file} declares no server[], so lo refuses to build a host inventory from label discovery alone."
+    return 1
+  fi
+  twice="$(jq -r '[group_by(.)[] | select(length > 1) | .[0]] | first // empty' <<<"${declared}")" || return 1
+  if [[ -n "${twice}" ]]; then
+    error "kubeone inventory: the descriptor declares ${twice} twice, so lo cannot tell which host has which pin. Give each server its own name."
+    return 1
+  fi
+  printf '%s\n' "${declared}"
+}
+
+# kubeone::host_keys_preflight <cluster_yaml> <config_file> <pin_file>
+# The checks of the pins and of the host key opt-outs that need no host,
+# for a run that changes the hosts before it provisions them: lo recover
+# runs it before its consent and its rebuild (recover::driver_preflight,
+# in a subshell, with the provider loaded as provision::dispatch loads it),
+# so a run that the inventory would refuse stops before the machines are
+# reset. It reads the server names of the descriptor in the environment of
+# the inventory: kubehz::read_config and kubeone::manifest_env export what
+# driver::provision exports before it expands the descriptor. A spec of a
+# hosted cluster has no inventory and passes. The checks are those of the
+# inventory (kubeone::_declared_names, kubeone::_host_keys_check), with the
+# same messages: each declared host needs a pin that parses, a
+# --trust-host-key or --accept-new-host-keys. The key that a host shows is
+# read only by the inventory. Go: the recover preflight runs this function
+# through bash.
+kubeone::host_keys_preflight() {
+  local cluster_yaml="${1}" config_file="${2}" file="${3}" declared pins_json domain
+  local -a names=()
+  local -A pin=() pin_fp=() trust=()
+  local accept=0
+  kubehz::read_config "${cluster_yaml}" || return 1
+  [[ "${LOK8S_KUBEHZ_HOSTING:-}" != hosted ]] || return 0
+  kubeone::manifest_env "${cluster_yaml}" || return 1
+  declared="$(kubeone::_declared_names "${config_file}")" || return 1
+  # A checked read: a jq that fails in a process substitution gives no
+  # name, and the check would pass with no host. The names are checked in
+  # JSON first (each a server name, so no name is empty or holds a line
+  # end), then the array must have one name for each name of the JSON: a
+  # command substitution drops an empty last line.
+  local name_lines count
+  if ! jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z"))' <<<"${declared}" >/dev/null 2>&1 \
+     || ! count="$(jq 'length' <<<"${declared}")" \
+     || ! name_lines="$(jq -r '.[]' <<<"${declared}")" \
+     || ! mapfile -t names <<<"${name_lines}" \
+     || [[ "${#names[@]}" != "${count}" ]]; then
+    error "kubeone inventory: cannot read the server names of the descriptor ${config_file} (jq)."
+    return 1
+  fi
+  pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
+  domain="$(basename -- "$(dirname -- "${file}")")"
+  kubeone::_host_keys_check "${file}" "${domain}" "lo recover" "${pins_json}"
+}
+
 _append_inventory() {
   local config_file="${1}" manifest="${2}"
 
@@ -260,27 +474,10 @@ _append_inventory() {
   # machine-controller nodes (2026-07-10 production incident). Anchor BOTH
   # controlPlane.hosts and staticWorkers.hosts to the descriptor's server[]
   # list, matched by name.
-  local desc
-  desc="$(envsubst < "${config_file}")"
-  if ! echo "${desc}" | jq empty 2>/dev/null; then
-    # YAML descriptor: convert the ALREADY-envsubst'd text (stdin), never the
-    # raw file — re-reading the file discards ${VAR} expansion and anchors
-    # against unexpanded names. NB the provider's own loads still re-read the
-    # file (pre-existing, tracked as a follow-up issue). A failed/empty
-    # conversion errors HERE — falling through would surface as a misleading
-    # "declares no server[]" refusal.
-    if ! desc="$(yq -o json '.' - <<<"${desc}" 2>/dev/null)" \
-       || [[ -z "${desc}" ]] || ! echo "${desc}" | jq empty 2>/dev/null; then
-      error "kubeone inventory: descriptor ${config_file} is neither valid JSON nor valid YAML (after envsubst) — fix the descriptor before provisioning"
-      return 1
-    fi
-  fi
+  # kubeone::_declared_names: the names, each once (the capture of the pins
+  # refuses a name twice too), and at least one.
   local declared
-  declared=$(echo "${desc}" | jq -c '[(.server // [])[].name // empty]' 2>/dev/null) || declared=""
-  if [[ -z "${declared}" || "$(echo "${declared}" | jq 'length')" == "0" ]]; then
-    error "kubeone inventory: descriptor ${config_file} declares no server[] — refusing to build a host inventory from label discovery alone"
-    return 1
-  fi
+  declared="$(kubeone::_declared_names "${config_file}")" || return 1
   local skipped
   while IFS= read -r skipped; do
     [[ -n "${skipped}" ]] || continue
@@ -304,13 +501,28 @@ _append_inventory() {
     return 1
   fi
 
+  # The pinned ssh host key of each host (host-keys.yaml beside the cluster
+  # spec, kubeone::_host_keys_resolve). KubeOne accepts any host key unless
+  # the manifest gives one. A host with no pin stops the run here, before the
+  # inventory is written, so kubeone apply never runs without the check.
+  # The node list is a checked step of its own: a jq that fails inside the
+  # argument of the call would give the pin check no host at all.
+  local nodes host_keys
+  if ! nodes="$(jq -c '.nodes | if type == "array" and length > 0 then . else error("no nodes") end' <<<"${output}")"; then
+    error "kubeone inventory: cannot read the node list of the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  host_keys="$(kubeone::_host_keys_resolve "${manifest}" "${nodes}")" || return 1
+
   # jq render templates (jq strings cannot hold literal newlines — use \n).
   # Per-host kubelet config (reservations, eviction, maxPods, hardening):
   # control planes are small VMs (modest reservations), bare-metal static
   # workers are large boxes
   # (bigger reservations, higher maxPods). readOnlyPort:0 disables the
   # insecure kubelet read-only port.
-  local host_body='    - publicAddress: \"\(.public_ip)\"\n      privateAddress: \"\(.private_ip)\"\n      sshUsername: \"\(.ssh_user)\"\n      sshPort: \(.ssh_port)\n      sshPrivateKeyFile: \"\($key)\"\n      hostname: \"\(.name)\"'
+  # sshHostPublicKey is the base64 of the key blob (field 2 of the .pub
+  # line), which KubeOne compares byte for byte with the key of the host.
+  local host_body='    - publicAddress: \"\(.public_ip)\"\n      privateAddress: \"\(.private_ip)\"\n      sshUsername: \"\(.ssh_user)\"\n      sshPort: \(.ssh_port)\n      sshPrivateKeyFile: \"\($key)\"\n      sshHostPublicKey: \($pins[.name] | @json)\n      hostname: \"\(.name)\"'
   # Node labels block: kubeone's HostConfig.labels (map[string]string) is synced
   # to Node labels by the labelNodes task (pkg/tasks/nodes.go:109) on both `lo up`
   # AND `lo recover` — this is how the tier.kubehz.cloud/* taxonomy from
@@ -324,54 +536,94 @@ _append_inventory() {
   local worker_kubelet='\n      kubelet:\n        systemReserved:\n          cpu: \"500m\"\n          memory: \"1Gi\"\n        kubeReserved:\n          cpu: \"500m\"\n          memory: \"1Gi\"\n        evictionHard:\n          memory.available: \"1Gi\"\n          nodefs.available: \"10%\"\n          imagefs.available: \"15%\"\n        maxPods: 250'
   local cp_tmpl="\"${host_body}${host_labels}${cp_kubelet}\""
   local worker_tmpl="\"${host_body}${host_labels}${worker_kubelet}\""
+  # KubeOne checks the key of a bastion host only with bastionHostPublicKey,
+  # as it checks a node only with sshHostPublicKey. The templates render no
+  # bastion today. A template that renders one must render its key too.
+  if [[ "${cp_tmpl}${worker_tmpl}" == *bastion* && "${cp_tmpl}${worker_tmpl}" != *bastionHostPublicKey* ]]; then
+    error "kubeone inventory: the host template renders a bastion without bastionHostPublicKey, so KubeOne would accept any key of the bastion. No host inventory was written."
+    return 1
+  fi
 
-  {
+  # Each part of the inventory is rendered on its own, and a part that
+  # fails stops the run: the callers run this function under `if !` or
+  # `||`, so errexit does not stop a failed jq, and an empty host list
+  # would be appended as a list. The parts are appended in one write.
+  local lb_private_ip sans cp_hosts worker_hosts="" worker_count
+  # alternativeNames: the LB private IP (k8sServiceHost), auto-derived by the
+  # provider; plus any space-separated KUBEONE_EXTRA_SANS override; plus
+  # every control-plane private IP. The apiserver serving cert must cover
+  # these or private-net access + CP (re)joins fail with "apiserver cert not
+  # valid for <ip>" (kubeadm rejects the join).
+  if ! lb_private_ip="$(jq -r '.api.privateEndpoint // ""' <<<"${output}")" \
+     || ! sans="$(jq -r '.nodes[] | select(.role == "control-plane") | "    - \"\(.private_ip)\""' <<<"${output}")"; then
+    error "kubeone inventory: cannot render the alternative names of the API endpoint from the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  if ! cp_hosts="$(jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
+       ".nodes[] | select(.role == \"control-plane\") | ${cp_tmpl}" <<<"${output}")" || [[ -z "${cp_hosts}" ]]; then
+    error "kubeone inventory: cannot render the control-plane hosts from the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  if ! worker_count="$(jq '[.nodes[] | select(.role == "worker")] | length' <<<"${output}")" || [[ ! "${worker_count}" =~ ^[0-9]+$ ]]; then
+    error "kubeone inventory: cannot count the worker hosts of the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  if (( worker_count > 0 )); then
+    if ! worker_hosts="$(jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
+         ".nodes[] | select(.role == \"worker\") | ${worker_tmpl}" <<<"${output}")" || [[ -z "${worker_hosts}" ]]; then
+      error "kubeone inventory: cannot render the worker hosts from the provider output (jq). No host inventory was written."
+      return 1
+    fi
+  fi
+  # The block is rendered first and appended with one printf: a redirect
+  # that fails on a { } group does not reach `if !` (bash 5.3 reports it and
+  # goes on), and it does on a simple command.
+  local block san
+  block="$(
     echo ""
     echo "apiEndpoint:"
     echo "  host: \"${api_host}\""
     echo "  port: 6443"
-    # alternativeNames: every control-plane private IP + any space-separated
-    # KUBEONE_EXTRA_SANS (e.g. the LB private IP used as k8sServiceHost). The
-    # apiserver serving cert must cover these or private-net access + CP (re)joins
-    # fail with "apiserver cert not valid for <ip>" (kubeadm rejects the join).
     echo "  alternativeNames:"
-    # The LB private IP (k8sServiceHost) — auto-derived by the provider; plus any
-    # space-separated KUBEONE_EXTRA_SANS override; plus every control-plane
-    # private IP. Without these the apiserver cert misses the in-cluster/private
-    # addresses and CP (re)joins fail "apiserver cert not valid for <ip>".
-    local lb_private_ip; lb_private_ip="$(echo "${output}" | jq -r '.api.privateEndpoint // ""')"
     [[ -z "${lb_private_ip}" ]] || echo "    - \"${lb_private_ip}\""
-    local san
     for san in ${KUBEONE_EXTRA_SANS:-}; do
       [[ "${san}" == "${lb_private_ip}" ]] && continue
       echo "    - \"${san}\""
     done
-    echo "${output}" | jq -r '.nodes[] | select(.role == "control-plane") | "    - \"\(.private_ip)\""'
+    [[ -z "${sans}" ]] || printf '%s\n' "${sans}"
     echo ""
     echo "controlPlane:"
     echo "  hosts:"
-    echo "${output}" | jq -r --arg key "${ssh_key}" \
-      ".nodes[] | select(.role == \"control-plane\") | ${cp_tmpl}"
-
-    local worker_count
-    worker_count=$(echo "${output}" | jq '[.nodes[] | select(.role == "worker")] | length')
+    printf '%s\n' "${cp_hosts}"
     if (( worker_count > 0 )); then
       echo ""
       echo "staticWorkers:"
       echo "  hosts:"
-      echo "${output}" | jq -r --arg key "${ssh_key}" \
-        ".nodes[] | select(.role == \"worker\") | ${worker_tmpl}"
+      printf '%s\n' "${worker_hosts}"
     fi
-  } >> "${manifest}"
+  )"
+  # The render must be there, and not empty: a file that another run
+  # removed would come back with the inventory only.
+  if [[ ! -s "${manifest}" ]]; then
+    error "kubeone inventory: the manifest ${manifest} is missing or empty, so lo appends no host inventory to it. Run lo provision again."
+    return 1
+  fi
+  if ! printf '%s\n' "${block}" >> "${manifest}"; then
+    error "kubeone inventory: cannot append the host inventory to ${manifest}. Check the free disk space and the permissions of ${manifest%/*}, then run lo provision again."
+    return 1
+  fi
 
   # Hetzner CCM needs the private network to resolve node IPs — without
   # it, node initialization fails with "failed to get node address from
   # cloud provider that matches ip: 10.x.x.x" and every node keeps its
   # uninitialized taint (observed on a live KubeOne cluster).
-  local net_id
-  net_id=$(echo "${output}" | jq -r '.network.id // ""')
-  if [[ -n "${net_id}" ]] && \
-     [[ "$(yq -r '.cloudProvider | has("hetzner")' "${manifest}")" == "true" ]]; then
+  local net_id hetzner
+  if ! net_id="$(jq -r '.network.id // ""' <<<"${output}")" \
+     || ! hetzner="$(yq -r '.cloudProvider | has("hetzner")' "${manifest}")"; then
+    error "kubeone inventory: cannot read the network of the provider output (jq) or the cloud provider of ${manifest} (yq). Run lo provision again."
+    return 1
+  fi
+  if [[ -n "${net_id}" && "${hetzner}" == "true" ]]; then
     # net_id is interpolated into the yq assignment below — reject anything outside
     # a safe charset so it can't break yq syntax or inject fields (matches the same
     # guard in drivers/kubeone/config::render_addons).
@@ -402,10 +654,56 @@ _append_inventory() {
   # NOT disable an embedded addon — kubeone skips embedded-named declared addons
   # before the delete check; the same-named subdir is the override. ensure.go.)
   # kubeone::_yq_replace, not `yq -i`, as for the networkID above.
-  if [[ "$(yq -r '.cloudProvider | has("hetzner")' "${manifest}")" == "true" ]]; then
+  if [[ "${hetzner}" == "true" ]]; then
     kubeone::_yq_replace "${manifest}" '.addons.enable = true | .addons.path = "./addons"' \
       || { error "kubeone inventory: cannot write the addons path into ${manifest}. Check the free disk space and the permissions of ${manifest%/*}, then run lo provision again."; return 1; }
   fi
 
+  # The host list of the manifest must be the hosts of this run, by role,
+  # each with its pin, in a KubeOne manifest.
+  kubeone::_check_inventory "${manifest}" "${output}" "${host_keys}" || return 1
+
   debug "kubeone inventory appended to ${manifest} (api=${api_host}, workers=${worker_count}, networkID=${net_id:-none})"
+}
+
+# kubeone::_check_inventory <manifest> <provider_output> <pins_json>
+# The host list of <manifest> must be the hosts of the provider output that
+# the inventory renders: the names of its control-plane nodes in
+# controlPlane.hosts, the names of its worker nodes in staticWorkers.hosts,
+# each once. Each host must have its pin of <pins_json> ({name: base64},
+# kubeone::_host_keys_resolve) as its sshHostPublicKey: KubeOne takes any
+# key of a host whose key is missing or null. And <manifest> must be a
+# KubeOne manifest (kind KubeOneCluster, apiVersion kubeone.k8c.io/...).
+# _append_inventory runs it last, so a manifest whose host list lost or
+# gained a host, or a host its pin (a render that failed in part), is never
+# published (kubeone::_build_manifest, Go Driver.buildManifest).
+kubeone::_check_inventory() {
+  local manifest="${1}" output="${2}" pins="${3}" want got doc unpinned
+  # Two steps, each checked: a pipe would hide a yq that fails.
+  if ! want="$(jq -c '{cp: ([.nodes[] | select(.role == "control-plane") | .name] | sort), w: ([.nodes[] | select(.role == "worker") | .name] | sort)}' <<<"${output}")" \
+     || ! got="$(yq -o json '{"cp": [(.controlPlane.hosts // [])[] | .hostname], "w": [(.staticWorkers.hosts // [])[] | .hostname]}' "${manifest}")" \
+     || ! got="$(jq -c '{cp: (.cp | sort), w: (.w | sort)}' <<<"${got}")"; then
+    error "kubeone inventory: cannot read the host list of ${manifest}. lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if [[ "${got}" != "${want}" ]]; then
+    error "kubeone inventory: the host list of ${manifest} (control planes $(jq -r '.cp | join(", ")' <<<"${got}"); workers $(jq -r '.w | join(", ")' <<<"${got}")) is not the host list of this run (control planes $(jq -r '.cp | join(", ")' <<<"${want}"); workers $(jq -r '.w | join(", ")' <<<"${want}")). lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if ! doc="$(yq -o json '{"kind": .kind, "apiVersion": .apiVersion, "keys": [((.controlPlane.hosts // []) + (.staticWorkers.hosts // []))[] | {"h": .hostname, "k": .sshHostPublicKey}]}' "${manifest}")"; then
+    error "kubeone inventory: cannot read the host list of ${manifest}. lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if ! jq -e '.kind == "KubeOneCluster" and ((.apiVersion // "") | tostring | startswith("kubeone.k8c.io/"))' <<<"${doc}" >/dev/null; then
+    error "kubeone inventory: ${manifest} is not a KubeOne manifest (kind KubeOneCluster, apiVersion kubeone.k8c.io/...). lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if ! unpinned="$(jq -r --argjson pins "${pins}" '[.keys[] | select((.k | type) != "string" or .k == "" or .k != $pins[.h]) | .h] | join(", ")' <<<"${doc}")"; then
+    error "kubeone inventory: cannot compare the keys of the hosts of ${manifest} with their pins. lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if [[ -n "${unpinned}" ]]; then
+    error "kubeone inventory: in ${manifest}, ${unpinned} has no key or another key than its pin (sshHostPublicKey). lo stops before it changes kubeone.yaml."
+    return 1
+  fi
 }

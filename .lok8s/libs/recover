@@ -48,6 +48,7 @@ import ^utils/verbose
 import ^utils/provider
 import ^libs/provision
 import ^libs/bootstrap
+import ^utils/domain
 
 # Module state — set by recover::_resolve, consumed by the recover::_* phases.
 # Assigned as globals (not locals) so every phase sees them.
@@ -62,6 +63,8 @@ main::recover() {
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local force="${force:-0}"
   local skip_rebuild=0 dry_run=0 allow_unpinned_submodules=0
+  local -a trust_host_key=()
+  local accept_new_host_keys=0
   # `lo recover <domain>` — the documented form. A command that reimages a
   # whole fleet should NAME its target rather than inherit whatever .active
   # happens to point at mid-incident; the positional outranks --domain/active
@@ -74,15 +77,22 @@ main::recover() {
     'skip-rebuild|:+'   'Skip the bare-metal node rebuild — re-run provision + verify only'
     'dry-run|:+'        'Preview the rebuild plan (reimages nothing) and stop before provision'
     'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk when one is not at the commit that the project pins or has changes. Default: stop before the rebuild (a kind cluster only warns)'
+    'trust-host-key|:'  'KubeOne: trust the ssh host key of a host with no pin in host-keys.yaml when its SHA256 fingerprint is the given one, and record it there: <name>=SHA256:<fingerprint> (repeatable)'
+    'accept-new-host-keys|:+' 'KubeOne: trust the ssh host key of each host with no pin in host-keys.yaml on first use, and record it there (for the first provision of a new cluster)'
     'force|f:^:+'       'Skip the recovery consent prompt (DR automation)'
     "${args[@]:-}"
   )
   :args "Rebuild a cluster from bare metal (disaster recovery)" "${@}"
   domain="$(recover::_pick_domain "${domain}" "${recover_domain[@]:-}")" || return 1
+  # The values of --trust-host-key are checked before any phase: a typo must
+  # not wait for a rebuild.
+  local trusted
+  trusted="$(provision::trust_host_keys "${trust_host_key[@]}")" || return 1
 
   # The orchestration lives in recover::_run (no :args) so it is unit-testable
   # without argsh's flag parser / ~domain validation — the codebase convention.
-  recover::_run "${domain}" "${skip_rebuild}" "${dry_run}" "${allow_unpinned_submodules}"
+  recover::_run "${domain}" "${skip_rebuild}" "${dry_run}" "${allow_unpinned_submodules}" \
+    "${trusted}" "${accept_new_host_keys}"
 }
 
 # recover::_pick_domain <fallback> [positional…]
@@ -101,7 +111,8 @@ recover::_pick_domain() {
   printf '%s' "${1:-${fallback}}"
 }
 
-# recover::_run <domain> <skip_rebuild> <dry_run> [<allow_unpinned_submodules>]
+# recover::_run <domain> <skip_rebuild> <dry_run> [<allow_unpinned_submodules>
+#   [<trust_host_keys> [<accept_new_host_keys>]]]
 # The phase orchestrator. Honors the GLOBAL --force (dynamic-scope ${force})
 # and LOK8S_NONINTERACTIVE for the confirm.
 recover::_run() {
@@ -112,6 +123,12 @@ recover::_run() {
   # the check.
   # shellcheck disable=SC2034
   local bootstrap_allow_unpinned="${4:-0}"
+  # --trust-host-key (checked values, one per line) and
+  # --accept-new-host-keys: the KubeOne inventory of the provision phase
+  # reads them through dynamic scoping (kubeone::_host_keys_resolve). Set in
+  # every run, like the name above.
+  # shellcheck disable=SC2034
+  local LOK8S_TRUST_HOST_KEYS="${5:-}" LOK8S_ACCEPT_NEW_HOST_KEYS="${6:-0}"
 
   # Reset module state for this run.
   declare -ga _RECOVER_TIMINGS=()
@@ -139,6 +156,16 @@ recover::_run() {
   #     reset the nodes.
   if ! recover::_preflight; then
     error "recover: the bootstrap check failed (the entries of spec.bootstrap or the submodules of the project), so recover stops before the rebuild. Nothing was changed."
+    return 1
+  fi
+
+  # 1c. the check of the driver and, for a KubeOne cluster, of the host
+  #     keys (recover::_driver_preflight): the driver that the provision
+  #     dispatch will run, the pins, the --trust-host-key names and the
+  #     server names of the descriptor. FATAL, also in a dry run, for the
+  #     same reason.
+  if ! recover::_driver_preflight; then
+    error "recover: the check of the driver and of the host keys failed (the driver of the spec, the pins of host-keys.yaml, the --trust-host-key names or the server names of the descriptor), so recover stops before the rebuild. Nothing was changed."
     return 1
   fi
 
@@ -489,6 +516,63 @@ recover::_tty_or_null() {
 # can change in that time. Returns 1 when the run stops.
 recover::_preflight() {
   bootstrap::preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}"
+}
+
+# recover::_driver_preflight: recover::driver_preflight with the domain and
+# the spec of this run (the driver that it prints is not needed here). Its
+# stdin is /dev/null, as in the Go child: a provider read in the check (the
+# variables of the manifest read the provider output) must not take the
+# reply that the consent reads next.
+recover::_driver_preflight() {
+  recover::driver_preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}" >/dev/null </dev/null
+}
+
+# recover::driver_preflight <domain> <spec>
+# The check of the driver before the consent and the rebuild, with the read
+# of the provision dispatch (domain::spec_driver, as provision::read_kind
+# reads it) and its driver file (drivers/<kind>/main of this tree). It
+# prints the driver on stdout: Go recover runs this function through bash
+# and compares the driver with its own read (Runner.driverPreflight). The
+# check fails closed: a driver that cannot be read stops recover (rc 1), and
+# so does a driver with no driver file. domain::spec_driver rc 3 is a read
+# that yq did not finish, for example an older yq: the message names the yq
+# that runs. For a KubeOne cluster, a subshell loads the provider as the
+# dispatch loads it (provision::load_provider) and runs the host key check
+# of the driver (kubeone::host_keys_preflight) with the provider config and
+# the pin file of the domain: the inventory of the provision phase reads the
+# same values only after the rebuild. Another driver has no pins.
+recover::driver_preflight() {
+  local domain="${1}" spec="${2}" kind rc=0 version
+  kind="$(domain::spec_driver "${spec}" 2>/dev/null)" || rc=$?
+  if (( rc == 3 )); then
+    version="$(yq --version 2>/dev/null)" || version=""
+    error "recover: cannot read the driver of ${spec}: yq did not finish the read (${version:-no yq on PATH}). The read needs the yq that lo pins: run lo toolchain install."
+    return 1
+  fi
+  if (( rc == 2 )); then
+    error "recover: the kind of ${spec} is not one bare driver name (or the file holds more than one YAML document), so recover cannot tell whether the cluster has pinned host keys."
+    return 1
+  fi
+  if (( rc )) || [[ -z "${kind}" ]]; then
+    error "recover: ${spec} has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys."
+    return 1
+  fi
+  if [[ ! -f "${PATH_LOK8S}/drivers/${kind}/main" ]]; then
+    error "recover: the kind of ${spec} names the driver ${kind}, and lo has no such driver (${PATH_LOK8S}/drivers/${kind}/main), so the provision after the rebuild would stop."
+    return 1
+  fi
+  printf '%s\n' "${kind}"
+  [[ "${kind}" == kubeone ]] || return 0
+  (
+    # shellcheck source=/dev/null
+    source "${PATH_LOK8S}/drivers/kubeone/main" || exit 1
+    provision::load_provider "${spec}" || exit 1
+    if ! declare -F provider::provision &>/dev/null; then
+      error "KubeOne driver requires spec.provider (no provider loaded)"
+      exit 1
+    fi
+    kubeone::host_keys_preflight "${spec}" "${PROVIDER_CONFIG_FILE}" "${PATH_CLUSTERS}/${domain}/host-keys.yaml"
+  ) >&2
 }
 
 # ── phase: provision ─────────────────────────────────────────────────────────

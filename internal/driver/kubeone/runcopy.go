@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"gopkg.in/yaml.v3"
@@ -55,6 +56,14 @@ const explodeBudget = 1 << 20
 // the audit and node-selector files, the PKI backup <cluster>.tar.gz)
 // against the directory of the manifest: these do not change.
 //
+// Before it writes the copy, it writes the pin of each host into it
+// (renderPins), and a host list of an older lok8s (<workDir>/output.json)
+// stops the call: kubeone reads no host without its pin. verb (apply,
+// reset, status) names the call in a message. Without addons (reset and
+// status: they apply no addon) it copies no addon and keeps the addons
+// path of the manifest as it is. When renderPins changes nothing and
+// there is no addons copy, the copy holds the bytes that lo read.
+//
 // It returns the manifest for kubeone (relative to workDir) and the
 // cleanup that removes the run directory and the manifest copy. On an
 // error, it removes the run directory itself, and a manifest copy that it
@@ -62,9 +71,15 @@ const explodeBudget = 1 << 20
 // manifest copy already (it refuses to write there) stays. A part of a
 // copy that it cannot remove, it names on stderr (reportPartLeft), and so
 // does the cleanup for a run directory or a manifest copy (reportLeft).
-func stageRun(stderr io.Writer, workDir string) (string, func(), error) {
+func stageRun(stderr io.Writer, workDir, verb string, addons bool) (string, func(), error) {
 	noop := func() {}
 	manifest := filepath.Join(workDir, "kubeone.yaml")
+	// A host list of an older lok8s (output.json, the --tfjson file of
+	// kubeone) has no pinned host key, so no kubeone call reads it.
+	if legacy := filepath.Join(workDir, "output.json"); fileOrLinkExists(legacy) {
+		ui.ErrorTo(stderr, "kubeone: %s is a host list from an older lok8s, and its hosts have no pinned host key, so lo runs no kubeone %s. lo provision writes the hosts into kubeone.yaml with their pins and removes output.json.", legacy, verb)
+		return "", noop, ui.Handled(fmt.Errorf("kubeone: %s: a host list with no pins", legacy))
+	}
 	raw, err := os.ReadFile(manifest)
 	if err != nil {
 		ui.ErrorTo(stderr, "kubeone: cannot read %s", manifest)
@@ -88,7 +103,9 @@ func stageRun(stderr io.Writer, workDir string) (string, func(), error) {
 		return "", noop, ui.Handled(fmt.Errorf("kubeone: %s: %d documents", manifest, docs))
 	}
 	path := ""
-	if p := mapValue(mapValue(root, "addons"), "path"); p != nil && (p.Kind != yaml.ScalarNode || p.ShortTag() != "!!null") {
+	// reset and status apply no addon: their copy keeps the addons path of
+	// the manifest as it is, and lo copies no addon for them.
+	if p := mapValue(mapValue(root, "addons"), "path"); addons && p != nil && (p.Kind != yaml.ScalarNode || p.ShortTag() != "!!null") {
 		if p.Kind != yaml.ScalarNode || p.ShortTag() != "!!str" {
 			ui.ErrorTo(stderr, "kubeone: addons.path in %s is not a string", manifest)
 			return "", noop, ui.Handled(fmt.Errorf("kubeone: addons.path in %s: %s", manifest, p.ShortTag()))
@@ -136,6 +153,13 @@ func stageRun(stderr io.Writer, workDir string) (string, func(), error) {
 			return "", noop, err
 		}
 		setKey(ensureMapPath(root, "addons"), "path", strNode(filepath.Join(run, "addons")))
+	}
+	changed, err := renderPins(stderr, root, workDir, verb)
+	if err != nil {
+		cleanup()
+		return "", noop, err
+	}
+	if path != "" || changed {
 		if copyBytes, err = encodeYAML(root); err != nil {
 			cleanup()
 			return "", noop, fmt.Errorf("kubeone: manifest copy: %w", err)
@@ -154,6 +178,89 @@ func stageRun(stderr io.Writer, workDir string) (string, func(), error) {
 	}
 	wrote = true
 	return filepath.Base(run) + ".yaml", cleanup, nil
+}
+
+// fileOrLinkExists reports whether path names a file, a directory or a
+// symbolic link, also one that points nowhere (bash: -e || -L).
+func fileOrLinkExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// renderPins writes the pinned ssh host key of each host of root into it
+// (sshHostPublicKey of each mapping in controlPlane.hosts and
+// staticWorkers.hosts), from the pin file of the cluster
+// (<workDir>/../host-keys.yaml, ReadHostKeys, each pin checked by
+// ParseHostKey). stageRun calls it before each kubeone call (apply,
+// reset, status: verb names the call in a message) on the copy that
+// kubeone reads, so kubeone never reads a host without the pin of the
+// file: not in a manifest from before the pins, and not after lo kubeone
+// host-keys forget. A host with a bastion, a host whose hostname is not a
+// server name, a pin that does not parse and a host with no pin stop the
+// call, checked host by host in this order (bash: kubeone::_render_pins,
+// the same order and the same messages). It reports whether it changed
+// root: when each host has its pin already, it changes nothing.
+func renderPins(stderr io.Writer, root *yaml.Node, workDir, verb string) (bool, error) {
+	manifest := filepath.Join(workDir, "kubeone.yaml")
+	file := filepath.Join(filepath.Dir(workDir), HostKeysFile)
+	domain := filepath.Base(filepath.Dir(workDir))
+	var hosts []*yaml.Node
+	for _, section := range []string{"controlPlane", "staticWorkers"} {
+		seq := mapValue(mapValue(root, section), "hosts")
+		if seq == nil || seq.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, h := range seq.Content {
+			if h.Kind == yaml.MappingNode {
+				hosts = append(hosts, h)
+			}
+		}
+	}
+	if len(hosts) == 0 {
+		return false, nil
+	}
+	pins, err := ReadHostKeys(file)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone inventory: %v", err)
+		return false, ui.Handled(fmt.Errorf("kubeone: %w", err))
+	}
+	changed := false
+	var missing []string
+	for _, h := range hosts {
+		name := "null"
+		hostname := mapValue(h, "hostname")
+		if hostname != nil {
+			name = hostname.Value
+		}
+		if b := mapValue(h, "bastion"); b != nil && b.ShortTag() != "!!null" && (b.Kind != yaml.ScalarNode || b.Value != "") {
+			ui.ErrorTo(stderr, "kubeone: %s has a bastion host in %s. A bastion host is not supported with pinned host keys yet, so lo runs no kubeone %s.", name, manifest, verb)
+			return false, ui.Handled(fmt.Errorf("kubeone: %s: a bastion host", name))
+		}
+		if hostname == nil || hostname.Kind != yaml.ScalarNode || hostname.ShortTag() != "!!str" || !HostNameRe.MatchString(name) {
+			ui.ErrorTo(stderr, "kubeone: a host of %s has no hostname that is a server name, so it cannot have a pin in %s, and lo runs no kubeone %s.", manifest, file, verb)
+			return false, ui.Handled(errors.New("kubeone: a host with no server name"))
+		}
+		value, ok := pins[name]
+		if !ok {
+			missing = append(missing, name)
+			continue
+		}
+		key, err := ParseHostKey(value)
+		if err != nil {
+			ui.ErrorTo(stderr, "kubeone inventory: %s", HostKeyProblem(name, file, err))
+			return false, ui.Handled(fmt.Errorf("kubeone: the key of %s: %w", name, err))
+		}
+		if have := mapValue(h, "sshHostPublicKey"); have != nil && have.Kind == yaml.ScalarNode && have.ShortTag() == "!!str" && have.Value == key.Blob {
+			continue
+		}
+		setKey(h, "sshHostPublicKey", strNode(key.Blob))
+		changed = true
+	}
+	if len(missing) > 0 {
+		ui.ErrorTo(stderr, "kubeone: no pinned host key for %s in %s, so lo runs no kubeone %s. On a running cluster: lo kubeone host-keys capture --domain %s. For a host that is not in the cluster: lo provision --trust-host-key %s=SHA256:<fingerprint> (the fingerprint from the console of the provider).", strings.Join(missing, ", "), file, verb, domain, missing[0])
+		return false, ui.Handled(fmt.Errorf("kubeone: no pinned host key for %s", strings.Join(missing, ", ")))
+	}
+	return changed, nil
 }
 
 // copyCheckedAddons copies the directory src into the new directory dst:

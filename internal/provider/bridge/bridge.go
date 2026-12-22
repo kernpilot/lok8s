@@ -32,6 +32,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,14 @@ type Loader struct {
 	// destroy, validate) lands; nil = the process streams.
 	Stdout io.Writer
 	Stderr io.Writer
+
+	// TrustHostKeys and AcceptNewHostKeys are --trust-host-key (checked
+	// <name>=SHA256:<fingerprint> values) and --accept-new-host-keys of lo
+	// provision. KubeoneAppendInventory hands both to the bash inventory
+	// (driver.TrustHostKeysEnv, driver.AcceptNewHostKeysEnv) in every call,
+	// empty and "0" without the flags.
+	TrustHostKeys     []string
+	AcceptNewHostKeys bool
 
 	treeOnce sync.Once
 	treeDir  string
@@ -154,15 +163,18 @@ fn="${2}"; shift 2
 "${fn}" "${@}"`
 
 // kubeonePrepareApplyScript is the pre-apply trio inside kubeone::apply,
-// with its exact guards: the stale-worker cleanup is fail-ignored (a plain
-// statement under the apply's suppressed errexit), the Robot naming and the
-// addon render abort (`|| return 1`).
+// with its exact guards: each step stops the trio. The stale-worker
+// cleanup runs as in the bash (`|| return 1` there, `|| exit 1` here), so
+// errexit is off inside it in both, and its failure (a host with no pin or
+// with another key) stops the apply before the Robot naming and the addon
+// render. The Robot naming and the addon render stop the trio through
+// errexit here (`|| return 1` in the bash).
 const kubeonePrepareApplyScript = `set -euo pipefail
 source "${PATH_BIN}/argsh"
 import ^utils/provider
 if [[ -n "${1}" ]]; then provider::load "${1}" >/dev/null 2>&1; fi
 source "${PATH_LOK8S}/drivers/kubeone/main"
-kubeone::_clean_reinstalled_workers "${2}" || true
+kubeone::_clean_reinstalled_workers "${2}" || exit 1
 kubeone::_name_robot_workers "${2}/kubeone.yaml"
 kubeone::render_addons "${2}" "${3}"`
 
@@ -393,8 +405,26 @@ func providerNameOf(deps *driver.Deps) string {
 	return deps.ProviderName
 }
 
+// HostKeyEnv is the environment of the host key opt-outs for the bash
+// inventory: both names in every call, so a value that the binary did not
+// set never reaches the check (os/exec keeps the last entry of a name, and
+// Cmd.Env comes after the inherited environment).
+func HostKeyEnv(trust []string, acceptNew bool) []string {
+	accept := "0"
+	if acceptNew {
+		accept = "1"
+	}
+	return []string{
+		driver.TrustHostKeysEnv + "=" + strings.Join(trust, "\n"),
+		driver.AcceptNewHostKeysEnv + "=" + accept,
+	}
+}
+
 // KubeoneAppendInventory is kubeone.Hooks.AppendInventory: the bash
-// _append_inventory <config> <manifest> over the loaded provider.
+// _append_inventory <config> <manifest> over the loaded provider. The
+// inventory reads the pins of host-keys.yaml and stops on a host with no
+// pin; the host key opt-outs of lo provision ride its environment
+// (HostKeyEnv).
 func (l *Loader) KubeoneAppendInventory(deps *driver.Deps) func(ctx context.Context, configFile, manifest string) error {
 	// Deps are complete at driver construction (the dispatch loads the
 	// provider first), so the name is read once here.
@@ -407,6 +437,7 @@ func (l *Loader) KubeoneAppendInventory(deps *driver.Deps) func(ctx context.Cont
 		if err != nil {
 			return err
 		}
+		env = append(env, HostKeyEnv(l.TrustHostKeys, l.AcceptNewHostKeys)...)
 		return l.runner().Run(ctx, execx.Cmd{
 			Name:   "bash",
 			Args:   []string{"-c", kubeoneScript, "lo-kubeone", name, "_append_inventory", configFile, manifest},
@@ -418,9 +449,38 @@ func (l *Loader) KubeoneAppendInventory(deps *driver.Deps) func(ctx context.Cont
 	}
 }
 
+// KubeoneDeclaredHosts is the bash kubeone::declared_hosts <config>: the
+// server names that the descriptor declares (server[].name, read after
+// envsubst), which anchor the host inventory and the pins of
+// host-keys.yaml. It loads no provider. The stderr of the child (the
+// message of a descriptor that does not parse) passes through.
+func (l *Loader) KubeoneDeclaredHosts(ctx context.Context, configFile string) ([]string, error) {
+	env, err := l.env("")
+	if err != nil {
+		return nil, err
+	}
+	var out strings.Builder
+	err = l.runner().Run(ctx, execx.Cmd{
+		Name:   "bash",
+		Args:   []string{"-c", kubeoneScript, "lo-kubeone", "", "kubeone::declared_hosts", configFile},
+		Dir:    l.Paths.Base,
+		Env:    env,
+		Stdout: &out,
+		Stderr: l.errOut(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(out.String()), &names); err != nil {
+		return nil, fmt.Errorf("bridge: kubeone::declared_hosts printed no list of names: %w", err)
+	}
+	return names, nil
+}
+
 // KubeonePrepareApply is kubeone.Hooks.PrepareApply: the pre-apply trio
-// (_clean_reinstalled_workers fail-ignored, _name_robot_workers,
-// render_addons) with the bash guards. Works without a provider loaded
+// (_clean_reinstalled_workers, _name_robot_workers, render_addons) with
+// the bash guards: the first step that fails stops it. Works without a provider loaded
 // (the trio reads the manifest + spec, not the cloud).
 func (l *Loader) KubeonePrepareApply(deps *driver.Deps) func(ctx context.Context, workDir, clusterYAML string) error {
 	name := providerNameOf(deps)

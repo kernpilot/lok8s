@@ -3263,19 +3263,38 @@ ko_spec boolno.cloud '  network:' '    podSubnet: !!bool no' '    serviceSubnet:
 
 # ko_check <domain> <argv…>: one case, plus the rendered manifest diffed.
 ko_pre() { rm -rf "${PROJ}/clusters/${KO_DOMAIN}/.kubeone"; }
+# A run that stops at the inventory step keeps kubeone.yaml as it was and
+# leaves its render in its staging file, kubeone.staging.<random>
+# (kubeone::_build_manifest): the snapshot is that render then, with a line
+# that names the file.
 ko_post() {  # <impl>: the manifest as sorted JSON (or "absent"), then the temp-file count
-  local m="${PROJ}/clusters/${KO_DOMAIN}/.kubeone/kubeone.yaml"
+  local m="${PROJ}/clusters/${KO_DOMAIN}/.kubeone/kubeone.yaml" staged
+  staged="$(find "${PROJ}/clusters/${KO_DOMAIN}/.kubeone" -maxdepth 1 -name 'kubeone.staging.*' 2>/dev/null | head -n 1)"
   if [[ -f "${m}" ]]; then
     "${ROOT}/.bin/yq" -o=json -P 'sort_keys(..)' "${m}" | sed "s|${PROJ}|PROJ|g" > "${WORK}/kubeone.${1}.json"
+  elif [[ -n "${staged}" && -f "${staged}" ]]; then
+    { echo "staged, not published:"; "${ROOT}/.bin/yq" -o=json -P 'sort_keys(..)' "${staged}" | sed "s|${PROJ}|PROJ|g"; } > "${WORK}/kubeone.${1}.json"
   else
     echo absent > "${WORK}/kubeone.${1}.json"
   fi
   printf 'temp files: %s\n' "$(find "${PROJ}/clusters/${KO_DOMAIN}" -name '.kubeone.yaml.*' 2>/dev/null | wc -l)" >> "${WORK}/kubeone.${1}.json"
 }
+# ko_run_pair <pre> <post> <argv…>: parity::run_pair with these hooks, and
+# the random name of the KubeOne staging file normalized. The staging file
+# of a run has a random name (mktemp in bash, os.CreateTemp in Go), and the
+# message of an inventory that stops names it: the two names compare as
+# one. ko_check and hk_check run their pairs through it.
+ko_run_pair() {
+  local pre="${1}" post="${2}"
+  shift 2
+  parity_normalize() { sed -i -E 's/kubeone\.(staging|unlocked)\.[A-Za-z0-9]+/kubeone.\1.RANDOM/g' "$@"; }
+  PARITY_PRE_EACH="${pre}" PARITY_POST_EACH="${post}" parity::run_pair "$@"
+  unset -f parity_normalize
+}
 ko_check() {
   KO_DOMAIN="${1}"; shift
   local ok=1
-  PARITY_PRE_EACH=ko_pre PARITY_POST_EACH=ko_post parity::run_pair "$@"
+  ko_run_pair ko_pre ko_post "$@"
   parity::compare "lo $*" - || ok=0
   parity::state_same "${WORK}/kubeone.bash.json" "${WORK}/kubeone.go.json" "kubeone.yaml of lo $*" || ok=0
   parity::record "${ok}" "lo $*"
@@ -3375,6 +3394,157 @@ for fixture in "${ROOT}"/tests/fixtures/audit-policy/*--*.yaml; do
   fi
 done
 (( ko_n >= 20 )) || fail "only ${ko_n} audit policy fixtures found"
+
+# ── lo provision — the pinned ssh host keys of the KubeOne inventory ────────
+# A mock provider (mockinv) with a real inventory: cp-0 on port 22 and
+# worker-0 on port 2222, both declared in the descriptor. The inventory
+# (_append_inventory: the Go driver runs the same bash function through the
+# provider bridge) writes the pin of each host from host-keys.yaml as
+# sshHostPublicKey, and stops on a host with no pin before it writes the
+# inventory. --trust-host-key and --accept-new-host-keys read a key with
+# ssh-keyscan (a stub that answers the fixture keys and logs its argv) and
+# record it; ssh-keygen is the one on PATH. ssh is a stub that fails like an
+# unreachable host, so the cleanup session before kubeone apply stops at
+# once. A pinned run passes the inventory and stops at the addon render
+# (the mock is not Hetzner), before kubeone. The streams, the manifest and
+# the pin file are diffed across the sides, and the Go side is pinned to
+# the contract.
+# shellcheck source=/dev/null
+source "${ROOT}/internal/driver/kubeone/testdata/host-key-fixtures.env"
+mkdir -p "${PROJ}/.lok8s/providers/mockinv"
+cat > "${PROJ}/.lok8s/providers/mockinv/main" <<'SH'
+#!/usr/bin/env argsh
+# mockinv — parity-harness provider: provision succeeds without touching
+# anything; the output is an inventory of two hosts.
+provider::validate() { return 0; }
+provider::credential_data() { return 0; }
+provider::provision() { return 0; }
+provider::destroy() { echo "mockinv destroy must not run" >&2; return 1; }
+provider::output() {
+  jq -n --arg key "${1%/*}/id_test" \
+    '{api: {endpoint: "198.51.100.1", privateEndpoint: "", port: 6443},
+      access: [{id: "default", type: "ssh", user: "root", port: 22, privateKey: $key, publicKey: ""}],
+      nodes: [
+        {name: "cp-0", role: "control-plane", public_ip: "203.0.113.1", private_ip: "10.0.0.1", ssh_user: "root", ssh_port: 22, labels: {}},
+        {name: "worker-0", role: "worker", public_ip: "203.0.113.2", private_ip: "10.0.0.2", ssh_user: "root", ssh_port: 2222, labels: {}}
+      ],
+      network: {id: "", name: "", cidr: ""}}'
+}
+SH
+mkdir -p "${PROJ}/clusters/hk.cloud"
+printf 'cluster_name: hk\nserver:\n  - name: cp-0\n  - name: worker-0\n' > "${PROJ}/clusters/hk.cloud/provider.yaml"
+printf 'kind: KubeOne\nmetadata:\n  name: hk\nspec:\n  kubernetes:\n    version: "1.31.0"\n  provider:\n    name: mockinv\n    configRef: provider.yaml\n' \
+  > "${PROJ}/clusters/hk.cloud/cluster.lok8s.yaml"
+: > "${PROJ}/clusters/hk.cloud/id_test"
+export PARITY_KEYSCAN_LOG="${WORK}/keyscan.log"
+parity::stub "${PROJ}" ssh-keyscan <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "\${PARITY_KEYSCAN_LOG}"
+case "\${!#}" in
+  203.0.113.1) echo "203.0.113.1 ecdsa-sha2-nistp256 \${PARITY_SCAN_CP:-${EC1}}" ;;
+  203.0.113.2) echo "[203.0.113.2]:2222 ecdsa-sha2-nistp256 \${PARITY_SCAN_WORKER:-${EC2}}" ;;
+  *) exit 1 ;;
+esac
+SH
+parity::stub "${PROJ}" ssh <<'SH'
+#!/usr/bin/env bash
+echo "ssh: connect to host ${!#}: Connection refused" >&2
+exit 255
+SH
+# hk_pins <name>=[<type>:]<fixture>…: the pin file of the next cases (none:
+# no file). The type of a pin is the type of its fixture (ED25519:
+# ssh-ed25519, P384: ecdsa-sha2-nistp384, else ecdsa-sha2-nistp256);
+# <type>: gives a pin another type than its key, a mislabeled pin.
+hk_pins() {
+  HK_PINS="${WORK}/hk-pins.yaml"
+  rm -f "${HK_PINS}"
+  (( $# )) || return 0
+  local arg fx type
+  {
+    printf 'apiVersion: lok8s.dev/v1alpha1\nkind: HostKeys\nhosts:\n'
+    for arg in "$@"; do
+      fx="${arg#*=}"
+      case "${fx}" in
+        *:*) type="${fx%%:*}"; fx="${fx#*:}" ;;
+        ED25519) type=ssh-ed25519 ;;
+        P384) type=ecdsa-sha2-nistp384 ;;
+        *) type=ecdsa-sha2-nistp256 ;;
+      esac
+      printf '  "%s": "%s %s"\n' "${arg%%=*}" "${type}" "${!fx}"
+    done
+  } > "${HK_PINS}"
+}
+hk_pre() {
+  rm -rf "${PROJ}/clusters/hk.cloud/.kubeone" "${PROJ}/clusters/hk.cloud/host-keys.yaml"
+  [[ ! -f "${HK_PINS}" ]] || cp "${HK_PINS}" "${PROJ}/clusters/hk.cloud/host-keys.yaml"
+  : > "${PARITY_KEYSCAN_LOG}"
+}
+hk_post() {  # <impl>: the manifest as sorted JSON, the pin file, the keyscan argv
+  KO_DOMAIN=hk.cloud ko_post "${1}"
+  if [[ -f "${PROJ}/clusters/hk.cloud/host-keys.yaml" ]]; then
+    cp "${PROJ}/clusters/hk.cloud/host-keys.yaml" "${WORK}/pins.${1}"
+  else
+    echo absent > "${WORK}/pins.${1}"
+  fi
+  cp "${PARITY_KEYSCAN_LOG}" "${WORK}/keyscan.${1}"
+}
+# hk_check <argv…>: one case on hk.cloud: the streams, the manifest, the pin
+# file and the keyscan argv of both sides.
+hk_check() {
+  local ok=1
+  ko_run_pair hk_pre hk_post "$@"
+  parity::compare "lo $*" - || ok=0
+  parity::state_same "${WORK}/kubeone.bash.json" "${WORK}/kubeone.go.json" "kubeone.yaml of lo $*" || ok=0
+  parity::state_same "${WORK}/pins.bash" "${WORK}/pins.go" "host-keys.yaml of lo $*" || ok=0
+  parity::state_same "${WORK}/keyscan.bash" "${WORK}/keyscan.go" "ssh-keyscan argv of lo $*" || ok=0
+  parity::record "${ok}" "lo $*"
+}
+hk_pins cp-0=EC1 worker-0=EC2
+hk_check provision --domain hk.cloud -f                            # pinned: the inventory carries both keys
+ko_has "go: hk.cloud renders the pin of cp-0" "${WORK}/kubeone.go.json" "\"sshHostPublicKey\": \"${EC1}\""
+ko_has "go: hk.cloud renders the pin of worker-0" "${WORK}/kubeone.go.json" "\"sshHostPublicKey\": \"${EC2}\""
+ko_has "go: hk.cloud passed the inventory step" "${WORK}/go.err" "[error] render_addons: unsupported cloudProvider (only Hetzner is supported)"
+ko_lacks "go: a pinned run reads no key" "${WORK}/keyscan.go" "203.0.113"
+hk_pins cp-0=EC1
+hk_check provision --domain hk.cloud -f                            # worker-0 has no pin: stop before the inventory
+ko_has "go: hk.cloud names the host without a pin" "${WORK}/go.err" "[error] kubeone inventory: no pinned host key for worker-0 in PROJ/clusters/hk.cloud/host-keys.yaml. On a running cluster: lo kubeone host-keys capture --domain hk.cloud."
+ko_lacks "go: hk.cloud wrote no inventory" "${WORK}/kubeone.go.json" '"controlPlane"'
+ko_lacks "go: hk.cloud stopped before the addon render" "${WORK}/go.err" "render_addons"
+hk_pins
+LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" LOK8S_ACCEPT_NEW_HOST_KEYS=1 \
+  hk_check provision --domain hk.cloud -f                          # the opt-outs from the environment: no effect
+ko_has "go: an inherited opt-out has no effect" "${WORK}/go.err" "no pinned host key for cp-0, worker-0 in PROJ/clusters/hk.cloud/host-keys.yaml"
+ko_lacks "go: an inherited opt-out reads no key" "${WORK}/keyscan.go" "203.0.113"
+hk_pins cp-0=EC1
+hk_check provision --domain hk.cloud -f --trust-host-key "worker-0=${EC2_FP}"     # the fingerprint matches: recorded
+ko_has "go: --trust-host-key records worker-0" "${WORK}/pins.go" "\"worker-0\": \"ecdsa-sha2-nistp256 ${EC2}\""
+ko_has "go: --trust-host-key reads worker-0 on its port" "${WORK}/keyscan.go" "-T 10 -t ecdsa -p 2222 -- 203.0.113.2"
+ko_has "go: --trust-host-key renders the new pin" "${WORK}/kubeone.go.json" "\"sshHostPublicKey\": \"${EC2}\""
+hk_check provision --domain hk.cloud -f --trust-host-key "worker-0=${EC3_FP}"     # another fingerprint: stop, nothing written
+ko_has "go: --trust-host-key refuses another key" "${WORK}/go.err" "shows a host key with the fingerprint ${EC2_FP}, not ${EC3_FP}"
+ko_lacks "go: a refused trust writes no pin" "${WORK}/pins.go" "worker-0"
+hk_check provision --domain hk.cloud -f --accept-new-host-keys                    # trust on first use: worker-0 only
+ko_has "go: --accept-new-host-keys warns" "${WORK}/go.err" "[warn] kubeone inventory: --accept-new-host-keys trusts the host key of worker-0 on first use, with no check (${EC2_FP})."
+ko_has "go: --accept-new-host-keys records worker-0" "${WORK}/pins.go" "\"worker-0\": \"ecdsa-sha2-nistp256 ${EC2}\""
+PARITY_SCAN_CP="${EC3}" hk_check provision --domain hk.cloud -f --accept-new-host-keys   # a pinned host with another key: stop
+ko_has "go: --accept-new-host-keys checks a pinned host" "${WORK}/go.err" "cp-0 at 203.0.113.1:22 shows another host key (${EC3_FP}) than its pin"
+hk_pins cp-0=EC1 worker-0=EC2
+hk_check provision --domain hk.cloud -f --accept-new-host-keys                    # nothing to accept: refused
+ko_has "go: --accept-new-host-keys is refused with every pin" "${WORK}/go.err" "pins a key for each host, so there is no new host key to accept"
+hk_pins cp-0=ED25519 worker-0=EC2
+hk_check provision --domain hk.cloud -f                            # an ssh-ed25519 pin: stop, the type named
+ko_has "go: an ed25519 pin is refused by its type" "${WORK}/go.err" "the key of cp-0 in PROJ/clusters/hk.cloud/host-keys.yaml has the type ssh-ed25519."
+hk_pins cp-0=ecdsa-sha2-nistp256:ED25519 worker-0=EC2
+hk_check provision --domain hk.cloud -f                            # an ed25519 key with the ecdsa type: stop, the form named
+ko_has "go: a mislabeled ed25519 pin is refused" "${WORK}/go.err" "the key of cp-0 in PROJ/clusters/hk.cloud/host-keys.yaml is not \"ecdsa-sha2-nistp256 <base64>\""
+hk_pins cp-0=BAD worker-0=EC2
+hk_check provision --domain hk.cloud -f                            # a point off the curve: ssh-keygen refuses it
+ko_has "go: a key off the curve is refused" "${WORK}/go.err" "the key of cp-0 in PROJ/clusters/hk.cloud/host-keys.yaml is not an ECDSA P-256 key that ssh-keygen can read."
+hk_check provision --domain hk.cloud -f --trust-host-key cp-0=SHA256:short        # a bad value: stop before the dispatch
+ko_has "go: a bad --trust-host-key value is refused" "${WORK}/go.err" "[error] --trust-host-key takes <name>=SHA256:<fingerprint>"
+ko_lacks "go: a bad --trust-host-key value stops before the dispatch" "${WORK}/go.err" "lo provision: domain"
+hk_check provision --domain hk.cloud -f --trust-host-key "cp-0=${EC1_FP}" --trust-host-key "cp-0=${EC2_FP}"   # a name twice
+ko_has "go: a name twice is refused" "${WORK}/go.err" "[error] --trust-host-key names cp-0 twice."
 
 # ── lo provision — the registry network's gateway priority ───────────────────
 # A shared-registries cluster whose project network ("zz-gwnet") sorts after

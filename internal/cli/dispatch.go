@@ -79,6 +79,11 @@ func newDispatcher(cmd *cobra.Command, paths *config.Paths) *provision.Dispatche
 	// without the flag gets false.
 	kc.PrintToken, _ = cmd.Flags().GetBool("print-token")
 	loader := &bridge.Loader{Paths: paths, Runner: runner, Stdout: stdout, Stderr: stderr}
+	// --trust-host-key and --accept-new-host-keys of lo provision
+	// (hostKeyFlags; checked in its RunE before this). A command without
+	// the flags gets none: the KubeOne inventory then trusts only the pins.
+	loader.TrustHostKeys, _ = cmd.Flags().GetStringArray(trustHostKeyFlag)
+	loader.AcceptNewHostKeys, _ = cmd.Flags().GetBool(acceptNewHostKeysFlag)
 
 	hooks := kc.ProvisionHooks()
 	hooks.Preflight, hooks.BootstrapApply = bootstrap.ProvisionHooks(paths, runner, stdout, stderr, bootstrap.Options{})

@@ -75,6 +75,13 @@ installimage base image doesn't ship it.
    - Waits for `cloud-init status --wait` (the node configures itself)
 4. Server is ready for Kubernetes (KubeOne joins it as a worker)
 
+The installed OS makes a new ssh host key. KubeOne joins the server only
+when `host-keys.yaml` pins that key (see
+[SSH host keys](security.md#ssh-host-keys)). For a new server, pass
+`--trust-host-key <name>=SHA256:<fingerprint>` with the fingerprint from the
+Robot KVM console. The rescue system itself makes new keys at each boot, so
+the steps in it (installimage, the reboot wait) do not check its key.
+
 ### Why cloud-init on bare metal {#self-bootstrap}
 
 The Hetzner installimage `*-base` images have **no cloud-init**. So the

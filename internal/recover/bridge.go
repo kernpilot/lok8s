@@ -23,6 +23,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/assets"
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/provider/bridge"
 )
 
 // bridgePATH is .bin, then the bash tree, then PATH (cli.shimEnv's PATH).
@@ -100,6 +101,47 @@ import ^libs/gitops
 force=1
 bootstrap_allow_unpinned="${2}"
 provision::dispatch "${1}"`
+
+// driverPreflightScript is recover::_driver_preflight: the bash
+// recover::driver_preflight <domain> <spec>, with the libs of the provision
+// child (provisionScript) and libs/recover. It prints the driver of the
+// bash read on stdout. `|| exit 1` keeps errexit off inside the function,
+// as in the bash caller.
+const driverPreflightScript = `set -euo pipefail
+source "${PATH_BIN}/argsh"
+import ^libs/provision
+import ^libs/bootstrap
+import ^libs/kubehz/main
+import ^libs/inventory/main
+import ^libs/gitops
+import ^libs/recover
+recover::driver_preflight "${1}" "${2}" || exit 1`
+
+// bashDriverPreflight is the default DriverPreflight: the bash check in a
+// child with the host key opt-outs of this run in its environment
+// (bridge.HostKeyEnv), as the provision phase gets them. Its [error] line
+// is printed; the error is ErrHandled. It returns the driver that the bash
+// read gives: the one line of its stdout.
+func (r *Runner) bashDriverPreflight(ctx context.Context, domainName, specFile string) (string, error) {
+	env, err := r.env()
+	if err != nil {
+		return "", err
+	}
+	env = append(env, bridge.HostKeyEnv(r.TrustHostKeys, r.AcceptNewHostKeys)...)
+	var out strings.Builder
+	err = r.exec().Run(ctx, execx.Cmd{
+		Name:   "bash",
+		Args:   []string{"-c", driverPreflightScript, "lo-recover-driver", domainName, specFile},
+		Dir:    r.Paths.Base,
+		Env:    env,
+		Stdout: &out,
+		Stderr: r.errOut(),
+	})
+	if err != nil {
+		return "", ErrHandled
+	}
+	return strings.TrimSuffix(out.String(), "\n"), nil
+}
 
 // bashProviderImpl is the Provider over the bash plugin.
 type bashProviderImpl struct {
@@ -208,12 +250,15 @@ func (p *bashProviderImpl) Output(ctx context.Context, configFile string) ([]byt
 // allowUnpinned. Output passes through; stdin is the
 // terminal, or empty when the input is not a terminal; DEBUG /
 // LOK8S_NONINTERACTIVE / the loaded HCLOUD_*/HROBOT_* creds ride the
-// inherited environment.
+// inherited environment. The host key opt-outs (--trust-host-key,
+// --accept-new-host-keys) ride the environment of this child only
+// (bridge.HostKeyEnv): the KubeOne inventory of the dispatch reads them.
 func (r *Runner) bashProvision(ctx context.Context, domainName string, allowUnpinned bool) error {
 	env, err := r.env()
 	if err != nil {
 		return err
 	}
+	env = append(env, bridge.HostKeyEnv(r.TrustHostKeys, r.AcceptNewHostKeys)...)
 	allow := "0"
 	if allowUnpinned {
 		allow = "1"

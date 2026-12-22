@@ -39,6 +39,11 @@ setup() {
   export _FAKE_SPEC="${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
   export _FAKE_CFG="${BATS_TEST_TMPDIR}/hetzner.json"
 
+  # The drivers of the bash tree (recover::driver_preflight reads
+  # drivers/<kind>/main of PATH_LOK8S, the tree of the test).
+  mkdir -p "${PATH_LOK8S}"
+  ln -s "${_PROJECT_ROOT}/.lok8s/drivers" "${PATH_LOK8S}/drivers"
+
   # Ensure the confirm defaults to interactive+blocking unless a test opts out.
   unset LOK8S_NONINTERACTIVE
   force=0
@@ -56,7 +61,11 @@ teardown() { teardown_tmpdir; }
 # ── shared fakes ─────────────────────────────────────────────────────────────
 
 # A resolve that yields a cluster domain (the happy path).
+# The spec is a lo cluster with no metadata.name (the names fall back), so
+# the host key check reads its driver and skips; a test writes another
+# spec first when it needs one.
 _fake_resolve_cluster() {
+  [[ -e "${_FAKE_SPEC}" ]] || printf 'kind: Lo\n' > "${_FAKE_SPEC}"
   provision::resolve_spec() {
     echo "resolve" >> "${RECORD}"
     LOK8S_SPEC_KIND="cluster"
@@ -407,6 +416,208 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
   done
 }
 
+@test "recover stops before the doctor and the rebuild when the driver check refuses, also in a dry run" {
+  _fakes_all
+  _fake_preflight 0
+  recover::_driver_preflight() {
+    echo "host-keys" >> "${RECORD}"
+    error "kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
+    return 1
+  }
+  local mode skip dry
+  for mode in "1 0 0" "1 1 0" "0 0 0" "0 0 1"; do
+    read -r force skip dry <<< "${mode}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" "${skip}" "${dry}" <<< "yes"
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
+    assert_output --partial "[error] recover: the check of the driver and of the host keys failed (the driver of the spec, the pins of host-keys.yaml, the --trust-host-key names or the server names of the descriptor), so recover stops before the rebuild. Nothing was changed."
+    refute_output --partial "type yes to continue"
+    refute_output --partial "DRY RUN"
+    run cat "${RECORD}"
+    assert_output "resolve
+preflight test.dom ${_FAKE_SPEC} allow=0
+host-keys"
+  done
+}
+
+# _kubeone_tree: a bash tree for the driver check of a KubeOne cluster:
+# the drivers of this tree and a mock provider (the contract as no-ops), the
+# spec of a KubeOne cluster with that provider and the descriptor of
+# _FAKE_CFG (cp-0, worker-0), and the functions that the environment of the
+# inventory needs (libs/kubehz is a stub). The pins go in
+# ${PATH_CLUSTERS}/test.dom/host-keys.yaml.
+_kubeone_tree() {
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/utils/oidc.sh"
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/utils/provider.sh"
+  kubehz::read_config() { :; }
+  load_host_key_fixtures
+  stub_ssh_keygen
+  local tree="${BATS_TEST_TMPDIR}/tree"
+  mkdir -p "${tree}/providers/mock"
+  ln -s "${_PROJECT_ROOT}/.lok8s/drivers" "${tree}/drivers"
+  printf '%s\n' 'provider::validate() { :; }' 'provider::credential_data() { :; }' 'provider::provision() { :; }' \
+    'provider::destroy() { :; }' 'provider::output() { return 1; }' > "${tree}/providers/mock/main"
+  export PATH_LOK8S="${tree}" PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters"
+  printf 'kind: KubeOne\nmetadata:\n  name: test\nspec:\n  provider:\n    name: mock\n    configRef: hetzner.json\n' > "${_FAKE_SPEC}"
+  printf '{"cluster_name": "test", "server": [{"name": "cp-0"}, {"name": "worker-0"}]}\n' > "${_FAKE_CFG}"
+  PINS="${PATH_CLUSTERS}/test.dom/host-keys.yaml"
+}
+
+@test "recover: the host key check of a KubeOne cluster reads the descriptor and the pin file, and a typo stops it before the rebuild" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v envsubst >/dev/null 2>&1 || skip "envsubst required"
+  _fakes_all
+  _kubeone_tree
+  force=1
+  write_host_keys "${PINS}" cp-0=EC1
+  run recover::_run "test.dom" 0 0 0 "wroker-0=${EC2_FP}" 0
+  assert_failure 1
+  assert_output --partial "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
+  assert_output --partial "so recover stops before the rebuild. Nothing was changed."
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "0"
+  # The name of the descriptor passes, and the rebuild runs.
+  : > "${RECORD}"
+  run recover::_run "test.dom" 0 0 0 "worker-0=${EC2_FP}" 0
+  assert_success
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "1"
+}
+
+@test "recover: a run that the inventory would refuse with no host stops before the rebuild, also in a dry run" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v envsubst >/dev/null 2>&1 || skip "envsubst required"
+  _fakes_all
+  _kubeone_tree
+  force=1
+  local dry
+  for dry in 0 1; do
+    # No pins and no flag.
+    rm -f "${PINS}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 0
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: no pinned host key for cp-0, worker-0 in ${PINS}."
+    assert_output --partial "lo recover --accept-new-host-keys."
+    refute_output --partial "DRY RUN"
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
+    # A pin that does not parse, and no flag for that host.
+    kubeone::_host_keys_text "$(jq -n --arg a "ecdsa-sha2-nistp256 ${BAD}" --arg w "ecdsa-sha2-nistp256 ${EC2}" '{"cp-0": $a, "worker-0": $w}')" > "${PINS}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 0
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
+    # An empty pin and --accept-new-host-keys: the empty pin does not
+    # parse, so the merge after the rebuild would refuse the new key.
+    kubeone::_host_keys_text "$(jq -n --arg w "ecdsa-sha2-nistp256 ${EC2}" '{"cp-0": "", "worker-0": $w}')" > "${PINS}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 1
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not \"ecdsa-sha2-nistp256 <base64>\""
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
+    # Each host pinned, and --accept-new-host-keys.
+    write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 1
+    assert_failure 1
+    assert_output --partial "pins a key for each host, so there is no new host key to accept. Run lo recover without the flag."
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
+  done
+  # Each host pinned, no flag: the check passes.
+  : > "${RECORD}"
+  run recover::_run "test.dom" 0 0 0 "" 0
+  assert_success
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "1"
+}
+
+@test "recover: the check of the host keys reads no stdin, so a piped yes reaches the consent" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v envsubst >/dev/null 2>&1 || skip "envsubst required"
+  _fakes_all
+  _kubeone_tree
+  force=0
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # A provider output that reads its stdin (the check reads the provider
+  # output for the variables of the manifest).
+  printf '%s\n' 'provider::validate() { :; }' 'provider::credential_data() { :; }' 'provider::provision() { :; }' \
+    'provider::destroy() { :; }' 'provider::output() { cat > /dev/null; return 1; }' > "${PATH_LOK8S}/providers/mock/main"
+  run recover::_run "test.dom" 0 0 0 "" 0 <<< "yes"
+  assert_success
+  assert_output --partial "type yes to continue"
+  refute_output --partial "aborted by operator"
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "1"
+}
+
+@test "recover: a driver with no driver file stops before the rebuild, and a lo cluster passes" {
+  _fakes_all
+  force=1
+  printf 'kind: KubeOen\n' > "${_FAKE_SPEC}"
+  run recover::_run "test.dom" 0 0
+  assert_failure 1
+  assert_output --partial "[error] recover: the kind of ${_FAKE_SPEC} names the driver kubeoen, and lo has no such driver (${PATH_LOK8S}/drivers/kubeoen/main), so the provision after the rebuild would stop."
+  assert_output --partial "[error] recover: the check of the driver and of the host keys failed"
+  run cat "${RECORD}"
+  assert_output "resolve"
+  # The driver of the read, on stdout (Go compares it with its own read).
+  printf 'kind: Lo\n' > "${_FAKE_SPEC}"
+  run recover::driver_preflight test.dom "${_FAKE_SPEC}"
+  assert_success
+  assert_output "lo"
+}
+
+@test "recover: the host key check fails closed on a spec whose driver it cannot read, also in a dry run" {
+  printf 'metadata:\n  name: test\n' > "${_FAKE_SPEC}"
+  _fakes_all
+  force=1
+  local dry
+  for dry in 0 1; do
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}"
+    assert_failure 1
+    assert_output --partial "[error] recover: ${_FAKE_SPEC} has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys."
+    assert_output --partial "[error] recover: the check of the driver and of the host keys failed"
+    refute_output --partial "DRY RUN"
+    run cat "${RECORD}"
+    assert_output "resolve"
+  done
+  # A kind that is not a bare name.
+  printf 'kind: [KubeOne]\n' > "${_FAKE_SPEC}"
+  : > "${RECORD}"
+  run recover::_run "test.dom" 0 0
+  assert_failure 1
+  assert_output --partial "[error] recover: the kind of ${_FAKE_SPEC} is not one bare driver name"
+  run cat "${RECORD}"
+  assert_output "resolve"
+}
+
+@test "recover: a yq that cannot finish the read of the driver stops recover, and the message names that yq" {
+  _fakes_all
+  force=1
+  printf 'kind: KubeOne\n' > "${_FAKE_SPEC}"
+  # An older yq: the read of domain::spec_driver uses if/then/else.
+  yq() {
+    if [[ "${1:-}" == --version ]]; then echo "yq (https://github.com/mikefarah/yq/) version v4.40.0"; return 0; fi
+    return 3
+  }
+  run recover::_run "test.dom" 0 0
+  assert_failure 1
+  assert_output --partial "[error] recover: cannot read the driver of ${_FAKE_SPEC}: yq did not finish the read (yq (https://github.com/mikefarah/yq/) version v4.40.0). The read needs the yq that lo pins: run lo toolchain install."
+  run cat "${RECORD}"
+  assert_output "resolve"
+}
+
 @test "recover passes --allow-unpinned-submodules to the preflight and to the provision" {
   _fakes_all
   _fake_preflight 0
@@ -435,6 +646,34 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
   assert_line "preflight test.dom ${_FAKE_SPEC} allow=0"
   assert_line "provision test.dom allow=0"
   unset bootstrap_allow_unpinned
+}
+
+@test "recover passes --trust-host-key and --accept-new-host-keys to the provision" {
+  _fakes_all
+  _fake_preflight 0
+  provision::dispatch() { printf 'provision %s trust=%s accept=%s\n' "$1" "${LOK8S_TRUST_HOST_KEYS//$'\n'/,}" "${LOK8S_ACCEPT_NEW_HOST_KEYS}" >> "${RECORD}"; }
+  export -f provision::dispatch
+  force=1
+
+  run recover::_run "test.dom" 0 0 0 $'cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk\nworker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE' 1
+  assert_success
+  run cat "${RECORD}"
+  assert_line "provision test.dom trust=cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk,worker-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE accept=1"
+}
+
+@test "recover: host key opt-outs of the environment do not reach the provision" {
+  _fakes_all
+  _fake_preflight 0
+  provision::dispatch() { printf 'provision %s trust=%s accept=%s\n' "$1" "${LOK8S_TRUST_HOST_KEYS:-<empty>}" "${LOK8S_ACCEPT_NEW_HOST_KEYS}" >> "${RECORD}"; }
+  export -f provision::dispatch
+  export LOK8S_TRUST_HOST_KEYS="cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk" LOK8S_ACCEPT_NEW_HOST_KEYS=1
+  force=1
+
+  run recover::_run "test.dom" 0 0
+  assert_success
+  run cat "${RECORD}"
+  assert_line "provision test.dom trust=<empty> accept=0"
+  unset LOK8S_TRUST_HOST_KEYS LOK8S_ACCEPT_NEW_HOST_KEYS
 }
 
 # ── main::recover flag wiring ────────────────────────────────────────────────
@@ -490,6 +729,37 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
   # The flag is declared once, with its help text.
   run grep -c "'allow-unpinned-submodules|:+' 'Render the submodules of the project as they are on disk" "${_PROJECT_ROOT}/.lok8s/libs/recover"
   assert_output "1"
+}
+
+@test "main::recover checks --trust-host-key first and maps both host key flags to recover::_run" {
+  :args() {
+    shift  # drop the description
+    while (( $# )); do
+      case "$1" in
+        --trust-host-key)       trust_host_key+=("$2"); shift ;;
+        --accept-new-host-keys) accept_new_host_keys=1 ;;
+        -*)                     : ;;
+        *)                      domain="$1" ;;
+      esac
+      shift
+    done
+  }
+  recover::_run() { echo "run domain=$1 trust=${5//$'\n'/,} accept=$6" >> "${RECORD}"; }
+  export -f :args recover::_run
+
+  run main::recover --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --accept-new-host-keys test.dom
+  assert_success
+  run main::recover test.dom
+  assert_success
+  run main::recover --trust-host-key cp-0=SHA256:short test.dom
+  assert_failure
+  assert_output --partial "[error] --trust-host-key takes <name>=SHA256:<fingerprint>"
+  run main::recover --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --trust-host-key cp-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE test.dom
+  assert_failure
+  assert_output --partial "[error] --trust-host-key names cp-0 twice."
+  run cat "${RECORD}"
+  assert_output "run domain=test.dom trust=cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk accept=1
+run domain=test.dom trust= accept=0"
 }
 
 # ── consent guard ────────────────────────────────────────────────────────────

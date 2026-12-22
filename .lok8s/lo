@@ -20,6 +20,11 @@ export LOK8S_INTERNAL_SECRETS_KEYS_ONLY=0
 # setting, so a value inherited from the caller's environment must not
 # turn the guards off.
 unset _ko_at
+# The two host key opt-outs of the KubeOne inventory come only from the
+# flags --trust-host-key and --accept-new-host-keys of lo provision and lo
+# recover (kubeone::_host_keys_resolve). A value inherited from the caller's
+# environment must not reach the check (Go: run in cmd/lo/main.go).
+unset LOK8S_TRUST_HOST_KEYS LOK8S_ACCEPT_NEW_HOST_KEYS
 
 : "${PATH_BASE:="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"}"
 : "${PATH_BIN:="${PATH_BASE}/.bin"}"

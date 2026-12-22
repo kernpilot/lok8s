@@ -502,20 +502,25 @@ W
 # remote shell runs, so this case reads the command that ssh gets: the
 # remote delete runs as `env KUBERC=off kubectl …` (env sets the variable in
 # each login shell of root, also in a csh, which does not read a VAR=value
-# prefix), and the read before it keeps the kuberc.
+# prefix), and the read before it keeps the kuberc. The cleanup runs only
+# with the pin of each host, so the case writes a pin for each.
 @test "kuberc: the kubeone stale node delete runs the remote kubectl with KUBERC=off" {
   command -v yq &>/dev/null || skip "yq not available"
   import() { :; }
   warn() { :; }
   # shellcheck source=/dev/null
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+  load_host_key_fixtures
+  stub_ssh_keygen
   local work="${BATS_TEST_TMPDIR}/work" log="${BATS_TEST_TMPDIR}/ssh.log"
   mkdir -p "${work}"
   : > "${log}"
+  write_host_keys "${BATS_TEST_TMPDIR}/host-keys.yaml" cp-0=EC1 w1=EC2
   cat > "${work}/kubeone.yaml" <<'YAML'
 controlPlane:
   hosts:
-    - publicAddress: 203.0.113.10
+    - hostname: cp-0
+      publicAddress: 203.0.113.10
 staticWorkers:
   hosts:
     - hostname: w1
@@ -529,7 +534,7 @@ YAML
     esac
   }
   kubeone::_clean_reinstalled_workers "${work}"
-  grep -qx 'env KUBERC=off kubectl --kubeconfig /etc/kubernetes/admin.conf delete node w1 --timeout=20s' "${log}" || { cat "${log}"; return 1; }
+  grep -qx 'env KUBERC=off kubectl --kubeconfig /etc/kubernetes/admin.conf delete node w1 --ignore-not-found --timeout=20s' "${log}" || { cat "${log}"; return 1; }
   grep -q '^kubectl --kubeconfig /etc/kubernetes/admin.conf get node w1 ' "${log}" || { cat "${log}"; return 1; }
 }
 

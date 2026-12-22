@@ -266,6 +266,12 @@ With `--remote`: loads `spec.provider`, provisions the cloud VM, then either set
 | `--bootstrap`, `-b` | Re-apply `spec.bootstrap` only, on an existing cluster (skip the infra reconcile) |
 | `--force`, `-f` | Global flag: skip the real-infrastructure confirmation prompt (cloud drivers) |
 | `--print-token` | Also print the one-time claim ticket of a claim key registration when stdout is not a terminal, or in a CI run (`LOK8S_NONINTERACTIVE` nonempty, or `CI` nonempty and not `false`). That output then holds a secret: anyone who has the ticket can claim the cluster. See [the claim ticket](../guide/kubehz.md#registration) |
+| `--trust-host-key <name>=SHA256:<fingerprint>` | KubeOne: take the ssh host key of a host with no pin in `host-keys.yaml` when its SHA256 fingerprint is the given one, and record it there. Another key stops the run. Repeatable. See [SSH host keys](../guide/security.md#ssh-host-keys) |
+| `--accept-new-host-keys` | KubeOne: take the ssh host key of each host with no pin on first use, with no check, and record it. For the first provision of a new cluster. Refused when each host has a pin |
+
+On KubeOne, each host needs a pinned ssh host key in
+`clusters/<domain>/host-keys.yaml`. A host with no pin stops the run before
+`kubeone apply`. See [SSH host keys](../guide/security.md#ssh-host-keys).
 
 ### lo bootstrap
 
@@ -322,6 +328,13 @@ lo destroy [--domain <domain>] [--confirm-cluster <cluster_name>]
 ```
 
 Calls `driver::destroy` from the appropriate driver contract.
+
+With the `kubeone` driver, the destroy first runs `kubeone reset` on the
+nodes. That call reads the pinned host keys of `host-keys.yaml` (see
+[SSH host keys](../guide/security.md#ssh-host-keys)). Without pins, destroy
+skips the node reset and deletes the infrastructure: the error names each
+host without a pin and the capture command, and a warning says that the
+destroy goes on.
 
 With `--remote`, a provider that deletes by a cluster name (the hetzner
 provider deletes each resource in the token's project that carries
@@ -409,11 +422,35 @@ Name the target: the positional `<domain>` is the documented form and outranks `
 | `--dry-run` | Run doctor + the `provider::rebuild` plan under `CLOUD_DRY_RUN` (reimages nothing), then stop before provision. |
 | `--skip-rebuild` | Skip the node rebuild: run `lo provision` + verify only. |
 | `--allow-unpinned-submodules` | Warn, do not stop, when a submodule is not at its pinned commit or has changes. The check runs before the rebuild (the preflight) and in the provision. Default: stop before the rebuild (a kind cluster only warns). |
+| `--trust-host-key <name>=SHA256:<fingerprint>` | KubeOne: in the provision phase, as for `lo provision`. Repeatable. The values are checked before the rebuild. |
+| `--accept-new-host-keys` | KubeOne: in the provision phase, as for `lo provision`. |
 | `--force`, `-f` | Global flag: skip the destructive-consent prompt (also honored via `LOK8S_NONINTERACTIVE=1`). |
 
 The destructive-consent prompt is **the** guard and lives in the command;
 `provider::doctor` only advises, and `provider::rebuild` enforces via its own
 atomic preflight. `--dry-run` is genuinely safe (it reimages nothing).
+
+### lo kubeone host-keys
+
+Pin the ssh host keys of the hosts of a KubeOne cluster in
+`clusters/<domain>/host-keys.yaml`. Go only. See
+[SSH host keys](../guide/security.md#ssh-host-keys).
+
+```bash
+lo kubeone host-keys capture --domain <domain>                # each host that is a Ready Node
+lo kubeone host-keys capture --domain <domain> --node <name>  # one host
+lo kubeone host-keys forget <name> --domain <domain>          # remove a pin (after a rebuild)
+```
+
+`capture` reads the ECDSA host key of each host through the Kubernetes API:
+one short read-only pod per Node in `kube-system`, and the key from the pod
+status. It prints the name, the SHA256 fingerprint and `new` or `unchanged`
+of each host, and writes the new pins. It never replaces a pin: a Node that
+reports another key stops the run, and nothing is written.
+
+| Flag | Description |
+|------|-------------|
+| `--node <name>` | `capture`: only this host (a server name of the descriptor that is a Ready Node). Repeatable. A host that is not a Ready Node stops the run. Without it, such a host is skipped with a warning |
 
 ### lo init
 
