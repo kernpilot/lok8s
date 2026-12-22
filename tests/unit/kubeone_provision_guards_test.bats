@@ -59,7 +59,9 @@ _load_provision() {
   kubehz::read_config()      { export LOK8S_KUBEHZ_HOSTING="self-hosted"; return 0; }
   kubeone::_audit_log_read() { return 0; }
   provider::provision()      { return 0; }
-  kubeone::generate_config() { return 0; }
+  # The render writes the manifest under the name that it gets (the
+  # staging file of kubeone::_build_manifest).
+  kubeone::generate_config() { printf 'kind: KubeOneCluster\n' > "${3}/${4:-kubeone.yaml}"; }
   _append_inventory()        { return 0; }
   kubeone::apply()           { return 0; }
   kubeone::kubeconfig_path()  { printf '%s' "${BATS_TEST_TMPDIR}/prev-kubeconfig.yaml"; }

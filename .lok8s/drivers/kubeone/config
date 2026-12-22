@@ -618,10 +618,11 @@ kubeone::_inject_registry_auth() {
 
 # Render kubeone.yaml from core template + cluster spec.
 # Appends dynamicWorkers block for each worker pool defined in spec.workers.
-# Usage: kubeone::generate_config <cluster_yaml> <provider> <output_dir>
-# Writes: <output_dir>/kubeone.yaml
+# Usage: kubeone::generate_config <cluster_yaml> <provider> <output_dir> [<name>]
+# Writes: <output_dir>/<name> (default kubeone.yaml). driver::provision
+# writes kubeone.staging.yaml (kubeone::_build_manifest).
 kubeone::generate_config() {
-  local cluster_yaml="${1}" provider="${2}" output_dir="${3}"
+  local cluster_yaml="${1}" provider="${2}" output_dir="${3}" name="${4:-kubeone.yaml}"
   local tmpl_dir="${PATH_LOK8S}/drivers/kubeone/cluster"
   local core_tmpl="${tmpl_dir}/core/kubeone.yaml"
 
@@ -756,7 +757,7 @@ kubeone::generate_config() {
   # The previous INT/TERM/HUP traps come back when the render ends.
   saved_traps=$(trap -p INT TERM HUP)
   kubeone::_temp_traps "${work}"
-  kubeone::_render_manifest "${rendered}" "${work}" "${output_dir}" "${cluster_yaml}"
+  kubeone::_render_manifest "${rendered}" "${work}" "${output_dir}" "${cluster_yaml}" "${name}"
   local rc=$?
   trap - INT TERM HUP
   eval "${saved_traps}"
@@ -774,12 +775,12 @@ kubeone::_temp_traps() {
   done
 }
 
-# kubeone::_render_manifest <rendered> <work> <output_dir> <cluster_yaml>: write
-# the render into the temp file <work>, merge spec.oidc, spec.auditLog and
-# spec.registries into it, and rename it to <output_dir>/kubeone.yaml. On any
-# failure <work> is removed and kubeone.yaml stays as it was.
+# kubeone::_render_manifest <rendered> <work> <output_dir> <cluster_yaml> [<name>]:
+# write the render into the temp file <work>, merge spec.oidc, spec.auditLog
+# and spec.registries into it, and rename it to <output_dir>/<name> (default
+# kubeone.yaml). On any failure <work> is removed and <name> stays as it was.
 kubeone::_render_manifest() {
-  local rendered="${1}" work="${2}" output_dir="${3}" cluster_yaml="${4}"
+  local rendered="${1}" work="${2}" output_dir="${3}" cluster_yaml="${4}" name="${5:-kubeone.yaml}"
   echo "${rendered}" > "${work}" || {
     rm -f "${work}"
     error "cannot write the manifest in ${output_dir}. Check the free disk space and the permissions of the directory, then run lo provision again."
@@ -796,12 +797,12 @@ kubeone::_render_manifest() {
   kubeone::_inject_registry_auth "${work}" "${cluster_yaml}" || { rm -f "${work}"; return 1; }
   # A directory named kubeone.yaml would take the file INTO it (mv), where
   # the Go rename fails: refuse it the same way.
-  if [[ -d "${output_dir}/kubeone.yaml" ]] || ! mv -f "${work}" "${output_dir}/kubeone.yaml"; then
+  if [[ -d "${output_dir}/${name}" ]] || ! mv -f "${work}" "${output_dir}/${name}"; then
     rm -f "${work}"
-    error "cannot replace ${output_dir}/kubeone.yaml. Check the permissions of ${output_dir}, then run lo provision again."
+    error "cannot replace ${output_dir}/${name}. Check the permissions of ${output_dir}, then run lo provision again."
     return 1
   fi
-  debug "Generated kubeone.yaml at ${output_dir}/kubeone.yaml"
+  debug "Generated ${name} at ${output_dir}/${name}"
 }
 
 # ── KubeOne CLI operations ──────────────────────────────

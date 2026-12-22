@@ -155,19 +155,10 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 		return err
 	}
 
-	// 3. Generate kubeone.yaml.
-	if err := d.GenerateConfig(ctx, cy, d.deps.ProviderName, workDir); err != nil {
+	// 3-4. The manifest with its host inventory (buildManifest): generated
+	// and inventoried in a staging file, then put in place of kubeone.yaml.
+	if err := d.buildManifest(ctx, cy, workDir); err != nil {
 		return err
-	}
-
-	// 4. Append the host inventory to the manifest itself (manifest fields
-	// are versioned + strictly validated by kubeone — unlike the legacy
-	// tfjson envelope, whose schema drifted under us).
-	_ = os.Remove(filepath.Join(workDir, "output.json"))
-	if d.Hooks.AppendInventory != nil {
-		if err := d.Hooks.AppendInventory(ctx, d.deps.ProviderConfigFile, filepath.Join(workDir, "kubeone.yaml")); err != nil {
-			return err
-		}
 	}
 
 	// 5. Run kubeone apply. Guarded — and this is the one that actually
@@ -201,6 +192,46 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 	// chmod even when the file pre-existed with looser bits (bash: cp then
 	// chmod 600).
 	return os.Chmod(dst, 0o600)
+}
+
+// stagingManifest is the file in the work dir that buildManifest generates
+// and inventories before it replaces kubeone.yaml.
+const stagingManifest = "kubeone.staging.yaml"
+
+// buildManifest generates the manifest (generateConfig) and appends the
+// host inventory to it (Hooks.AppendInventory: apiEndpoint,
+// controlPlane.hosts, staticWorkers.hosts, each host with its pin), in a
+// staging file beside it, <workDir>/kubeone.staging.yaml (bash:
+// kubeone::_build_manifest). Manifest fields are versioned and strictly
+// validated by kubeone, unlike the legacy tfjson envelope, whose schema
+// drifted under us. Only when both steps pass does the staging file
+// replace kubeone.yaml, and only then does the legacy host list
+// (output.json) go. So a run that stops (a host with no pin: the first
+// provision after the pins came) keeps kubeone.yaml and output.json as
+// they were, with the inventory of the cluster. The staging file of such a
+// run stays: the manifest that lo rendered, without its inventory (mode
+// 0600 and in the git-ignored work dir, as kubeone.yaml; it can hold
+// registry credentials). The next run renders over it. A render that fails
+// leaves no staging file (generateConfig renames its temp file only at its
+// end).
+func (d *Driver) buildManifest(ctx context.Context, clusterYAML, workDir string) error {
+	staging := filepath.Join(workDir, stagingManifest)
+	manifest := filepath.Join(workDir, "kubeone.yaml")
+	if err := d.generateConfig(ctx, clusterYAML, d.deps.ProviderName, workDir, stagingManifest); err != nil {
+		return err
+	}
+	if d.Hooks.AppendInventory != nil {
+		if err := d.Hooks.AppendInventory(ctx, d.deps.ProviderConfigFile, staging); err != nil {
+			ui.ErrorTo(d.stderr(), "kubeone: lo provision stopped before it changed %s: the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is %s.", manifest, staging)
+			return ui.Handled(fmt.Errorf("kubeone: inventory: %w", err))
+		}
+	}
+	if fi, err := os.Stat(manifest); (err == nil && fi.IsDir()) || os.Rename(staging, manifest) != nil {
+		ui.ErrorTo(d.stderr(), "cannot replace %s. Check the permissions of %s, then run lo provision again.", manifest, workDir)
+		return ui.Handled(fmt.Errorf("kubeone: cannot replace %s", manifest))
+	}
+	_ = os.Remove(filepath.Join(workDir, "output.json"))
+	return nil
 }
 
 // Export is driver::export: the spec-derived env consumed by spec.bootstrap

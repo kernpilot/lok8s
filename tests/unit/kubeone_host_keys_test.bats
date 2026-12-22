@@ -556,6 +556,74 @@ cp-1.example.com ecdsa-sha2-nistp256 ${EC3}
 [203.0.113.2]:2222 ecdsa-sha2-nistp256 ${EC2}"
 }
 
+# ── the manifest is staged until the pin check passed ───
+# kubeone::_build_manifest generates the manifest and its inventory in
+# kubeone.staging.yaml, and replaces kubeone.yaml (and removes the legacy
+# output.json) only when both passed. generate_config is a stub that
+# writes the seed under the name that it gets.
+
+# _old_inventory: kubeone.yaml of a cluster with a complete inventory
+# (hosts, no pins) and the legacy host list of an older lok8s.
+_old_inventory() {
+  cat > "${MANIFEST}" <<'YAML'
+apiVersion: kubeone.k8c.io/v1beta2
+kind: KubeOneCluster
+controlPlane:
+  hosts:
+    - publicAddress: "203.0.113.1"
+      hostname: "cp-0"
+staticWorkers:
+  hosts:
+    - publicAddress: "203.0.113.2"
+      hostname: "worker-0"
+YAML
+  printf '{"hosts": "legacy"}\n' > "${MANIFEST%/*}/output.json"
+  cp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+  kubeone::generate_config() { cp -- "${SEED}" "${3}/${4:-kubeone.yaml}"; }
+}
+
+@test "the first provision after the pins: a host with no pin keeps kubeone.yaml and output.json, and the staging file holds the render" {
+  _old_inventory
+  run kubeone::_build_manifest "${BATS_TEST_TMPDIR}/cluster.yaml" "" "${MANIFEST%/*}" "${DESCRIPTOR}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: no pinned host key for cp-0, worker-0 in ${PINS}."
+  assert_output --partial "[error] kubeone: lo provision stopped before it changed ${MANIFEST}: the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is ${MANIFEST%/*}/kubeone.staging.yaml."
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+  [ "$(cat "${MANIFEST%/*}/output.json")" = '{"hosts": "legacy"}' ]
+  cmp "${MANIFEST%/*}/kubeone.staging.yaml" "${SEED}"
+}
+
+@test "after a capture, the provision replaces kubeone.yaml with the pinned inventory and removes output.json" {
+  _old_inventory
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  run kubeone::_build_manifest "${BATS_TEST_TMPDIR}/cluster.yaml" "" "${MANIFEST%/*}" "${DESCRIPTOR}"
+  assert_success
+  run yq -r '.controlPlane.hosts[0].sshHostPublicKey' "${MANIFEST}"
+  assert_output "${EC1}"
+  [ ! -e "${MANIFEST%/*}/output.json" ]
+  [ ! -e "${MANIFEST%/*}/kubeone.staging.yaml" ]
+}
+
+@test "a render that fails keeps kubeone.yaml and output.json, and leaves no staging file" {
+  _old_inventory
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  kubeone::generate_config() { return 1; }
+  run kubeone::_build_manifest "${BATS_TEST_TMPDIR}/cluster.yaml" "" "${MANIFEST%/*}" "${DESCRIPTOR}"
+  assert_failure
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+  [ -e "${MANIFEST%/*}/output.json" ]
+  [ ! -e "${MANIFEST%/*}/kubeone.staging.yaml" ]
+}
+
+@test "driver::provision builds the manifest through the staging file" {
+  # The provision calls kubeone::_build_manifest, not generate_config and
+  # _append_inventory on kubeone.yaml.
+  local body
+  body="$(declare -f driver::provision)"
+  [[ "${body}" == *'kubeone::_build_manifest "${cluster_yaml}" "${PROVIDER_NAME:-}" "${work_dir}" "${PROVIDER_CONFIG_FILE}"'* ]]
+  [[ "${body}" != *'_append_inventory'* && "${body}" != *'kubeone::generate_config'* && "${body}" != *'output.json'* ]]
+}
+
 # ── the host key check before a rebuild ──────────────────
 # kubeone::host_keys_preflight: lo recover runs it before its consent and
 # its rebuild, so a typo stops the run before the machines are reset.

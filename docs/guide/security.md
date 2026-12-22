@@ -288,7 +288,11 @@ the host and three ways to get a pin:
   Compare it with the console of the host, then commit the file.
 
 An existing KubeOne cluster has no pin file yet. Its next `lo provision`
-stops until you capture the pins.
+stops until you capture the pins. The stop changes neither `kubeone.yaml`
+nor a legacy `output.json` in `.kubeone/`: the hosts of the cluster stay
+there. The manifest that the run rendered, without its inventory, is in
+`.kubeone/kubeone.staging.yaml`. lo puts it in place of `kubeone.yaml`, and
+removes `output.json`, only in a run that passes the pin check.
 
 ### Capture the keys of a running cluster
 

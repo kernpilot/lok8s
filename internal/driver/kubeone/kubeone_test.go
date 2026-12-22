@@ -23,7 +23,9 @@ import (
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/execx"
+	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"github.com/kernpilot/lok8s/internal/ui"
 )
 
 const testSpecYAML = `apiVersion: cluster.lok8s.dev/v1beta1
@@ -688,10 +690,21 @@ func TestProvisionFullFlow(t *testing.T) {
 	inventoried := false
 	d.Hooks.AppendInventory = func(ctx context.Context, configFile, manifest string) error {
 		inventoried = true
-		if manifest != filepath.Join(wd, "kubeone.yaml") {
+		// The inventory goes into the staging file, and the legacy host
+		// list stays until the staging file is in place.
+		if manifest != filepath.Join(wd, stagingManifest) {
 			t.Errorf("inventory manifest = %s", manifest)
 		}
-		return nil
+		if !fsutil.FileExists(filepath.Join(wd, "output.json")) {
+			t.Error("output.json is gone before the inventory passed")
+		}
+		f, err := os.OpenFile(manifest, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		_, err = f.WriteString("# the inventory\n")
+		return err
 	}
 	runner.handler = func(c execx.Cmd) error {
 		// kubeone apply writes <name>-kubeconfig into its CWD.
@@ -712,6 +725,15 @@ func TestProvisionFullFlow(t *testing.T) {
 	if args := strings.Join(runner.calls[0].Args, " "); strings.Contains(args, "--tfjson") {
 		t.Errorf("stale output.json must be removed before apply: %s", args)
 	}
+	// The staging file with its inventory is kubeone.yaml now.
+	if b, _ := os.ReadFile(filepath.Join(wd, "kubeone.yaml")); !strings.HasSuffix(string(b), "# the inventory\n") {
+		t.Errorf("kubeone.yaml is not the inventoried staging file:\n%s", b)
+	}
+	for _, gone := range []string{"output.json", stagingManifest} {
+		if fsutil.FileExists(filepath.Join(wd, gone)) {
+			t.Errorf("%s is left after the provision", gone)
+		}
+	}
 	// Kubeconfig copied to the standard location with mode 600.
 	dst := filepath.Join(p.Base, ".kubeconfig", "test-prod.yaml")
 	info, err := os.Stat(dst)
@@ -720,6 +742,53 @@ func TestProvisionFullFlow(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("kubeconfig mode = %o, want 600", info.Mode().Perm())
+	}
+}
+
+// The first provision after the pins came, on a cluster with a complete
+// inventory: the inventory stops (a host with no pin). kubeone.yaml and the
+// legacy host list stay as they were, so status and reset can read the
+// hosts after a capture; the staging file holds the render of the run,
+// without its inventory. A render that cannot write the staging file (a
+// directory at its path) keeps them too.
+func TestProvisionKeepsTheManifestAndTheHostListWhenTheInventoryStops(t *testing.T) {
+	const old = "apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncontrolPlane:\n  hosts:\n    - publicAddress: \"203.0.113.1\"\n      hostname: \"cp-0\"\n"
+	for name, breakRender := range map[string]bool{"the inventory stops": false, "the render fails": true} {
+		t.Run(name, func(t *testing.T) {
+			clearVarEnv(t)
+			d, runner, errBuf, p := testDriver(t, &fakeProvider{})
+			testutil.WriteFile(t, filepath.Join(p.Lok8s, "drivers", "kubeone", "cluster", "core", "kubeone.yaml"), realCoreTemplate(t))
+			wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
+			if breakRender {
+				if err := os.MkdirAll(filepath.Join(wd, stagingManifest), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testutil.WriteFile(t, filepath.Join(wd, "kubeone.yaml"), old)
+			testutil.WriteFile(t, filepath.Join(wd, "output.json"), "{\"hosts\": []}")
+			d.Hooks.AppendInventory = func(ctx context.Context, configFile, manifest string) error {
+				ui.ErrorTo(errBuf, "kubeone inventory: no pinned host key for cp-0")
+				return ui.Handled(errors.New("no pin"))
+			}
+			if err := d.Provision(t.Context(), "test.lok8s.dev"); err == nil {
+				t.Fatal("Provision passed")
+			}
+			if b, _ := os.ReadFile(filepath.Join(wd, "kubeone.yaml")); string(b) != old {
+				t.Errorf("kubeone.yaml changed:\n%s", b)
+			}
+			if b, _ := os.ReadFile(filepath.Join(wd, "output.json")); string(b) != "{\"hosts\": []}" {
+				t.Errorf("output.json changed or is gone: %q", b)
+			}
+			if staged := fsutil.FileExists(filepath.Join(wd, stagingManifest)); staged == breakRender {
+				t.Errorf("the staging file is there: %v, want %v (the render of the run when the inventory stops)", staged, !breakRender)
+			}
+			if len(runner.calls) != 0 {
+				t.Errorf("kubeone ran: %v", runner.calls)
+			}
+			if !breakRender && !strings.Contains(errBuf.String(), "kubeone: lo provision stopped before it changed "+filepath.Join(wd, "kubeone.yaml")+": the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is "+filepath.Join(wd, stagingManifest)+".") {
+				t.Errorf("stderr = %q", errBuf.String())
+			}
+		})
 	}
 }
 

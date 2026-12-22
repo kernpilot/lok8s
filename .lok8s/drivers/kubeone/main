@@ -68,20 +68,13 @@ driver::provision() {
   # never created.
   provider::provision "${PROVIDER_CONFIG_FILE}" "${work_dir}" || return 1
 
-  # 3. Generate kubeone.yaml
-  local provider_name="${PROVIDER_NAME:-}"
-  # || return: this tree runs under libs/provision's `driver::provision ||
-  # provision_rc=$?`, which disables errexit — without the explicit return, a
-  # failed manifest render falls straight through to the apply below (issue #91).
-  kubeone::generate_config "${cluster_yaml}" "${provider_name}" "${work_dir}" || return 1
-
-  # 4. Append the host inventory to the manifest itself (apiEndpoint,
-  #    controlPlane.hosts, staticWorkers.hosts). Manifest fields are
-  #    versioned and strictly validated by kubeone — unlike the legacy
-  #    tfjson envelope, whose schema drifted under us (KubeOne 1.13
-  #    rejected the old `control_plane.hosts` shape).
-  rm -f "${work_dir}/output.json"
-  _append_inventory "${PROVIDER_CONFIG_FILE}" "${work_dir}/kubeone.yaml" || return 1
+  # 3-4. The manifest with its host inventory (kubeone::_build_manifest):
+  # generated and inventoried in a staging file, then put in place of
+  # kubeone.yaml. || return: this tree runs under libs/provision's
+  # `driver::provision || provision_rc=$?`, which disables errexit; without
+  # the explicit return, a failed manifest render falls straight through to
+  # the apply below (issue #91).
+  kubeone::_build_manifest "${cluster_yaml}" "${PROVIDER_NAME:-}" "${work_dir}" "${PROVIDER_CONFIG_FILE}" || return 1
 
   # 5. Run kubeone apply (spec.oidc was wired into the manifest as
   #    features.openidConnect during generate_config — KubeOne propagates it to
@@ -250,6 +243,40 @@ kubeone::declared_hosts() {
     fi
   fi
   echo "${desc}" | jq -c '[(.server // [])[].name // empty]' 2>/dev/null
+}
+
+# kubeone::_build_manifest <cluster_yaml> <provider> <work_dir> <config_file>
+# Generate the manifest (kubeone::generate_config) and append the host
+# inventory to it (_append_inventory: apiEndpoint, controlPlane.hosts,
+# staticWorkers.hosts, each host with its pin), in a staging file beside it:
+# <work_dir>/kubeone.staging.yaml. Manifest fields are versioned and strictly
+# validated by kubeone, unlike the legacy tfjson envelope, whose schema
+# drifted under us (KubeOne 1.13 rejected the old `control_plane.hosts`
+# shape). Only when both steps pass does the staging file replace
+# kubeone.yaml, and only then does the legacy host list (output.json) go.
+# So a run that stops (a host with no pin: the first provision after the
+# pins came) keeps kubeone.yaml and output.json as they were, with the
+# inventory of the cluster. The staging file of such a run stays: the
+# manifest that lo rendered, without its inventory (mode 0600 and in the
+# git-ignored work dir, as kubeone.yaml; it can hold registry credentials).
+# The next run renders over it. A render that fails leaves no staging file
+# (kubeone::generate_config renames its temp file only at its end). Go:
+# Driver.buildManifest.
+kubeone::_build_manifest() {
+  local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}"
+  local staging="${work_dir}/kubeone.staging.yaml"
+  kubeone::generate_config "${cluster_yaml}" "${provider}" "${work_dir}" kubeone.staging.yaml || return 1
+  if ! _append_inventory "${config_file}" "${staging}"; then
+    error "kubeone: lo provision stopped before it changed ${work_dir}/kubeone.yaml: the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is ${staging}."
+    return 1
+  fi
+  # A directory named kubeone.yaml would take the file INTO it (mv), where
+  # the Go rename fails: refuse it the same way.
+  if [[ -d "${work_dir}/kubeone.yaml" ]] || ! mv -f -- "${staging}" "${work_dir}/kubeone.yaml"; then
+    error "cannot replace ${work_dir}/kubeone.yaml. Check the permissions of ${work_dir}, then run lo provision again."
+    return 1
+  fi
+  rm -f -- "${work_dir}/output.json"
 }
 
 # kubeone::host_keys_preflight <config_file> <pin_file>
