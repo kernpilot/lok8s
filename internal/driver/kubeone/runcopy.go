@@ -247,7 +247,7 @@ func renderPins(stderr io.Writer, root *yaml.Node, workDir, verb string) (bool, 
 		}
 		key, err := ParseHostKey(value)
 		if err != nil {
-			ui.ErrorTo(stderr, "kubeone inventory: the key of %s in %s: %v", name, file, err)
+			ui.ErrorTo(stderr, "kubeone inventory: %s", HostKeyProblem(name, file, err))
 			return false, ui.Handled(fmt.Errorf("kubeone: the key of %s: %w", name, err))
 		}
 		if have := mapValue(h, "sshHostPublicKey"); have != nil && have.Kind == yaml.ScalarNode && have.ShortTag() == "!!str" && have.Value == key.Blob {

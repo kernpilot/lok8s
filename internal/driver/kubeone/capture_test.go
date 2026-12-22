@@ -626,23 +626,92 @@ func TestCaptureRefusesAPodOnAnotherNode(t *testing.T) {
 	checkCalls(t, f)
 }
 
-// The fingerprints go to stdout after the write: a write that fails (here
-// a retired pin of the file that does not parse) prints none.
+// failRename makes the rename of the pin file fail until the test ends.
+func failRename(t *testing.T) {
+	t.Helper()
+	old := renameFile
+	renameFile = func(string, string) error { return errors.New("rename refused") }
+	t.Cleanup(func() { renameFile = old })
+}
+
+// The fingerprints go to stdout after the write: a write that fails prints
+// none, and the pin file stays as it was.
 func TestCapturePrintsNothingWhenTheWriteFails(t *testing.T) {
 	k := fixtureKeys(t)
 	file := filepath.Join(t.TempDir(), HostKeysFile)
-	old := string(HostKeysText(map[string]string{"retired-1": "ecdsa-sha2-nistp256 " + k["BAD"]}))
+	old := string(HostKeysText(map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}))
 	testutil.WriteFile(t, file, old)
+	failRename(t)
 	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
 	var stdout, stderr bytes.Buffer
 	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
-	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: cannot write "+file+": the key of retired-1") {
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: cannot write "+file+": rename refused. Nothing was written.") {
 		t.Errorf("Run = %v\n%s", err, stderr.String())
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want nothing", stdout.String())
 	}
 	if got, _ := os.ReadFile(file); string(got) != old {
+		t.Errorf("the pin file changed:\n%s", got)
+	}
+}
+
+// One rule for the pins that a run did not add, in both implementations: a
+// retired pin that does not parse stays as it is, and the new pin is
+// written (bash: kubeone::_host_keys_add keeps it too).
+func TestCaptureKeepsARetiredPinAsItIs(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	retired := "ecdsa-sha2-nistp256 " + k["BAD"]
+	testutil.WriteFile(t, file, string(HostKeysText(map[string]string{"retired-1": retired})))
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+	var stdout, stderr bytes.Buffer
+	if err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}}); err != nil {
+		t.Fatalf("Run = %v\n%s", err, stderr.String())
+	}
+	pins, err := ReadHostKeys(file)
+	if err != nil || pins["retired-1"] != retired || pins["cp-0"] != "ecdsa-sha2-nistp256 "+k["EC1"] {
+		t.Errorf("pins = %v (%v)", pins, err)
+	}
+}
+
+// A target whose pin does not parse gets the message of the bash twin
+// (HostKeyProblem), and the run writes nothing.
+func TestCaptureNamesAPinThatDoesNotParse(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	old := string(HostKeysText(map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["BAD"]}))
+	testutil.WriteFile(t, file, old)
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: the key of cp-0 in "+file+" is not an ECDSA P-256 key that ssh-keygen can read. lo does not replace a pin.") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if got, _ := os.ReadFile(file); string(got) != old {
+		t.Errorf("the pin file changed:\n%s", got)
+	}
+}
+
+// forget prints the names after the write: a write that fails prints none,
+// and the pin stays.
+func TestForgetPrintsNothingWhenTheWriteFails(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	if err := WriteHostKeys(file, map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(file)
+	failRename(t)
+	var stdout, stderr bytes.Buffer
+	err := Forget(t.Context(), &stdout, &stderr, file, []string{"worker-0"})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: cannot write "+file+": rename refused") {
+		t.Errorf("Forget = %v\n%s", err, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want nothing", stdout.String())
+	}
+	if got, _ := os.ReadFile(file); string(got) != string(before) {
 		t.Errorf("the pin file changed:\n%s", got)
 	}
 }

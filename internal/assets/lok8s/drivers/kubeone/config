@@ -1793,6 +1793,13 @@ kubeone::_clean_reinstalled_workers() {
         error "kubeone: ${wname} (${wip}) does not show its pinned host key in ${file}, so its Node object stays. A reinstalled host has a new key. Check the host, remove the line of ${wname} from ${file}, then run lo provision --trust-host-key ${wname}=SHA256:<fingerprint> (the fingerprint from the console of the provider)."
         exit 1
       fi
+      # rc 1: the kubelet config is there (not reinstalled). Another rc
+      # (ssh cannot reach the worker): lo cannot tell, and goes on; kubeone
+      # apply reaches each host too, and names one that it cannot reach.
+      if (( rc != 0 && rc != 1 )); then
+        warn "kubeone: lo could not tell whether ${wname} (${wip}) was reinstalled (ssh exited ${rc}), so a stale Node object of it may stay."
+        continue
+      fi
       (( rc == 0 )) || continue
       # stale node object that is NOT Ready? A Node that is not there
       # (NotFound) is nothing to clean; any other failure of the read stops.

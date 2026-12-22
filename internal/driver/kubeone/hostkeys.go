@@ -79,31 +79,68 @@ type HostKey struct {
 	Fingerprint string
 }
 
+// The three problems of a pin, in the order of the checks of the bash
+// twin (kubeone::_host_key_parse): a pin of another type (keyTypeError),
+// a pin that is not "ecdsa-sha2-nistp256 <base64>" (errKeyForm), and key
+// material that does not read as an ECDSA P-256 key (errKeyMaterial).
+// HostKeyProblem gives the message of each one, the text of the bash twin.
+var (
+	errKeyForm     = errors.New(`not "` + HostKeyType + ` <base64>"`)
+	errKeyMaterial = errors.New("not an ECDSA P-256 key that ssh-keygen can read")
+	// keyFieldsRe is the form of a pin of any type: a type and base64,
+	// one space between (bash: the same regex).
+	keyFieldsRe = regexp.MustCompile(`^([a-z0-9@.-]+) ([A-Za-z0-9+/=]+)$`)
+)
+
+// keyTypeError is a pin of another type than HostKeyType.
+type keyTypeError struct{ typ string }
+
+func (e *keyTypeError) Error() string { return "the type is " + e.typ }
+
+// HostKeyProblem is the message of a pin that ParseHostKey refused (err),
+// of the host name in source (bash: the three messages of
+// kubeone::_host_key_parse, after "kubeone inventory: ").
+func HostKeyProblem(name, source string, err error) string {
+	var te *keyTypeError
+	switch {
+	case errors.As(err, &te):
+		return fmt.Sprintf("the key of %s in %s has the type %s. KubeOne reads the ECDSA P-256 key of a host first, so the key must be its %s key (%s).", name, source, te.typ, HostKeyType, HostKeyPubFile)
+	case errors.Is(err, errKeyForm):
+		return fmt.Sprintf("the key of %s in %s is not \"%s <base64>\": the first two fields of %s, without the comment.", name, source, HostKeyType, HostKeyPubFile)
+	default:
+		return fmt.Sprintf("the key of %s in %s is not an ECDSA P-256 key that ssh-keygen can read.", name, source)
+	}
+}
+
 // ParseHostKey checks one pin: exactly "ecdsa-sha2-nistp256 <base64>" (no
 // comment), a key that parses, a blob whose own type is that type, and the
 // canonical encoding of the key (the bytes that KubeOne compares with the
-// key of the host).
+// key of the host). The error is one of the three problems of a pin
+// (HostKeyProblem gives its message): a type and base64 of another type is
+// keyTypeError; any other value that is not the form, and base64 that is
+// not the one of an ECDSA P-256 key blob, is errKeyForm; a blob that does
+// not read as that key is errKeyMaterial.
 func ParseHostKey(value string) (HostKey, error) {
-	typ, b64, ok := strings.Cut(value, " ")
-	if !ok || strings.ContainsAny(b64, " \t\r\n") {
-		return HostKey{}, fmt.Errorf("not %q: the first two fields of %s, without the comment", HostKeyType+" <base64>", HostKeyPubFile)
-	}
-	if typ != HostKeyType {
-		return HostKey{}, fmt.Errorf("the type is %q: the key must be the %s key of the host (%s)", typ, HostKeyType, HostKeyPubFile)
+	b64 := ""
+	if m := keyFieldsRe.FindStringSubmatch(value); m != nil {
+		if m[1] != HostKeyType {
+			return HostKey{}, &keyTypeError{typ: m[1]}
+		}
+		b64 = m[2]
 	}
 	if !hostKeyB64Re.MatchString(b64) {
-		return HostKey{}, fmt.Errorf("not the base64 of an ECDSA P-256 key")
+		return HostKey{}, errKeyForm
 	}
 	blob, err := base64.StdEncoding.Strict().DecodeString(b64)
 	if err != nil {
-		return HostKey{}, fmt.Errorf("not the base64 of an ECDSA P-256 key: %w", err)
+		return HostKey{}, fmt.Errorf("%w: %w", errKeyMaterial, err)
 	}
 	pk, err := ssh.ParsePublicKey(blob)
 	if err != nil {
-		return HostKey{}, fmt.Errorf("not a key that parses: %w", err)
+		return HostKey{}, fmt.Errorf("%w: %w", errKeyMaterial, err)
 	}
 	if pk.Type() != HostKeyType || !bytes.Equal(pk.Marshal(), blob) {
-		return HostKey{}, fmt.Errorf("not an ECDSA P-256 key in its canonical encoding")
+		return HostKey{}, fmt.Errorf("%w: not its canonical encoding", errKeyMaterial)
 	}
 	return HostKey{Value: HostKeyType + " " + b64, Blob: b64, Fingerprint: ssh.FingerprintSHA256(pk)}, nil
 }
@@ -325,6 +362,10 @@ func WriteHostKeys(file string, pins map[string]string) error {
 // writeHostKeysRaw is WriteHostKeys without the key check: forget keeps a
 // pin that does not parse as it is, for the inventory to name. A value
 // must still fit in a double-quoted YAML string as it is.
+// renameFile is the rename of the pin file (a seam: a test makes the write
+// fail).
+var renameFile = os.Rename
+
 func writeHostKeysRaw(file string, pins map[string]string) error {
 	for n, v := range pins {
 		if !HostNameRe.MatchString(n) {
@@ -349,7 +390,7 @@ func writeHostKeysRaw(file string, pins map[string]string) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Rename(name, file); err != nil {
+	if err := renameFile(name, file); err != nil {
 		_ = os.Remove(name)
 		return err
 	}

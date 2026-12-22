@@ -151,6 +151,28 @@ _manifest_unchanged() {
   assert_output --partial "has the type ssh-ed25519. KubeOne reads the ECDSA P-256 key of a host first"
 }
 
+@test "the problems of a pin: the messages of the table that the Go test reads too" {
+  local label value msg n=0
+  while IFS=$'\t' read -r label value msg; do
+    [[ -n "${label}" && "${label}" != \#* ]] || continue
+    n=$(( n + 1 ))
+    value="${value//@EC1_CUT@/${EC1:0:100}}"
+    value="${value//@EC1@/${EC1}}"
+    value="${value//@ED25519@/${ED25519}}"
+    value="${value//@P384@/${P384}}"
+    value="${value//@BAD@/${BAD}}"
+    msg="${msg//@NAME@/cp-0}"
+    msg="${msg//@SOURCE@/${PINS}}"
+    run kubeone::_host_key_parse cp-0 "${value}" "${PINS}"
+    [[ "${status}" -ne 0 && "${output}" == "[error] kubeone inventory: ${msg}" ]] || {
+      echo "${label}: rc ${status}, output: ${output}" >&2
+      echo "want: [error] kubeone inventory: ${msg}" >&2
+      return 1
+    }
+  done < "${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-key-problems.tsv"
+  (( n >= 9 ))
+}
+
 @test "a pin of a host that is not in the descriptor is a warning, not a stop" {
   write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2 retired-1=EC3
   run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
@@ -703,6 +725,16 @@ worker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
   _manifest_unchanged
 }
 
+@test "a retired pin that does not parse stays as it is when the run records a new pin (one rule with the Go capture)" {
+  jq -n --arg a "ecdsa-sha2-nistp256 ${EC1}" --arg r "ecdsa-sha2-nistp256 ${BAD}" '{"cp-0": $a, "retired-1": $r}' > "${BATS_TEST_TMPDIR}/pins.json"
+  kubeone::_host_keys_text "$(cat "${BATS_TEST_TMPDIR}/pins.json")" > "${PINS}"
+  SCAN[203.0.113.2]="${EC2}"
+  LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_success
+  run kubeone::_host_keys_read "${PINS}"
+  assert_output "$(jq -c -n --arg a "ecdsa-sha2-nistp256 ${EC1}" --arg r "ecdsa-sha2-nistp256 ${BAD}" --arg w "ecdsa-sha2-nistp256 ${EC2}" '{"cp-0": $a, "retired-1": $r, "worker-0": $w}')"
+}
+
 @test "the lock wait: 0 is flock -n (Homebrew's flock refuses -w 0), a positive wait is -w" {
   write_host_keys "${PINS}" cp-0=EC1
   SCAN[203.0.113.2]="${EC2}"
@@ -836,8 +868,14 @@ YAML
       echo "Host key verification failed." >&2
       return 255
     fi
-    # SSH_GET and SSH_DELETE: notfound or fail makes that kubectl call fail.
+    # SSH_GET and SSH_DELETE: notfound or fail makes that kubectl call fail;
+    # SSH_PROBE=unreachable: the worker probe cannot connect.
     case "${!#}" in
+      *"kubelet.conf"*)
+        if [[ "${SSH_PROBE:-}" == unreachable ]]; then
+          echo "ssh: connect to host ${host} port 2222: Connection refused" >&2
+          return 255
+        fi ;;
       *"get node"*)
         case "${SSH_GET:-}" in
           notfound) echo 'Error from server (NotFound): nodes "worker-0" not found' >&2; return 1 ;;
@@ -959,6 +997,15 @@ _assert_strict_sessions() {
   assert_success
   run grep -c "delete node worker-0" "${SSH_LOG}"
   assert_output "1"
+}
+
+@test "_clean_reinstalled_workers: a worker that ssh cannot reach gets a warning, and the cleanup goes on" {
+  _clean_setup
+  SSH_PROBE=unreachable TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_success
+  assert_output --partial "[warn] kubeone: lo could not tell whether worker-0 (203.0.113.2) was reinstalled (ssh exited 255), so a stale Node object of it may stay."
+  run grep -c -E "get node|delete node" "${SSH_LOG}"
+  assert_output "0"
 }
 
 @test "_clean_reinstalled_workers: a read of the Node or a delete that fails stops it with the message of kubectl" {

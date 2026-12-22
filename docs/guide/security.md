@@ -328,6 +328,19 @@ The trust anchor is the cluster CA in your kubeconfig. A Pod Security level
 or an admission policy of `kube-system` can refuse a hostPath volume. lo
 then stops with the message of the apiserver.
 
+What a capture proves: the key comes from the kubelet of the Node. The
+kubelet writes the status of the pod with its own client certificate. The
+Node authorizer and the NodeRestriction admission plugin let a kubelet write
+the status of the pods of its own Node only (a kubeadm cluster, as KubeOne
+makes, runs both). lo also refuses a pod that runs on another Node than its
+own, and it reads the container `read` only. So a Node cannot report a key
+for another Node. But a compromised Node can report a false key for itself,
+and a capture is no proof that a machine is the one that you rent. A
+compromised control plane node is a full loss of the cluster already. For a
+worker, compare each printed fingerprint with one from another channel (the
+console of the provider at the first boot, for example) before you commit
+`host-keys.yaml`.
+
 lo prints the name, the SHA256 fingerprint and `new` or `unchanged` for each
 host. A Node that reports another key than its pin stops the run, and
 nothing is written. A descriptor that declares a server name twice stops

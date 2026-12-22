@@ -527,11 +527,13 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		case old == key.Value:
 			status[n] = "unchanged"
 		default:
-			oldFP := "a key that does not parse"
-			if k, perr := ParseHostKey(old); perr == nil {
-				oldFP = k.Fingerprint
+			k, perr := ParseHostKey(old)
+			if perr != nil {
+				ui.ErrorTo(stderr, "kubeone host-keys: %s lo does not replace a pin. Check the host, then run lo kubeone host-keys forget %s and capture again.", HostKeyProblem(n, req.File, perr), n)
+				refused = true
+				continue
 			}
-			ui.ErrorTo(stderr, "kubeone host-keys: the Node %s reports another key (%s) than its pin in %s (%s). lo does not replace a pin. If the host was rebuilt, check it, then run lo kubeone host-keys forget %s and capture again.", n, key.Fingerprint, req.File, oldFP, n)
+			ui.ErrorTo(stderr, "kubeone host-keys: the Node %s reports another key (%s) than its pin in %s (%s). lo does not replace a pin. If the host was rebuilt, check it, then run lo kubeone host-keys forget %s and capture again.", n, key.Fingerprint, req.File, k.Fingerprint, n)
 			refused = true
 		}
 	}
@@ -539,7 +541,11 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		ui.ErrorTo(stderr, "kubeone host-keys: nothing was written.")
 		return ErrCaptureRefused
 	}
-	if err := WriteHostKeys(req.File, merged); err != nil {
+	// One rule for the pins that this run did not add, in both
+	// implementations: they stay as they are (writeHostKeysRaw; bash:
+	// kubeone::_host_keys_add). A retired pin that does not parse does not
+	// stop the write; the pins of this run parse (ParseHostKeyLine).
+	if err := writeHostKeysRaw(req.File, merged); err != nil {
 		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v. Nothing was written.", req.File, err)
 		return ErrCaptureRefused
 	}
@@ -574,24 +580,28 @@ func Forget(ctx context.Context, stdout, stderr io.Writer, file string, names []
 		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
 		return ErrCaptureRefused
 	}
-	removed := 0
+	var removed []string
 	for _, n := range names {
 		if _, ok := pins[n]; !ok {
 			ui.WarnTo(stderr, "kubeone host-keys: %s has no pin for %s.", file, ui.Shown(n))
 			continue
 		}
 		delete(pins, n)
-		removed++
-		fmt.Fprintf(stdout, "%s\tforgotten\n", n)
+		removed = append(removed, n)
 	}
-	if removed == 0 {
+	if len(removed) == 0 {
 		return nil
 	}
 	// The pins that stay are written back as they are: a pin that does not
 	// parse stays for the inventory to name, and is never dropped here.
 	if err := writeHostKeysRaw(file, pins); err != nil {
-		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v", file, err)
+		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v. Nothing was written.", file, err)
 		return ErrCaptureRefused
+	}
+	// The names go out after the write, so a line of stdout is a pin that
+	// is gone from the file.
+	for _, n := range removed {
+		fmt.Fprintf(stdout, "%s\tforgotten\n", n)
 	}
 	fmt.Fprintf(stdout, "lo wrote %s. Commit host-keys.yaml.\n", file)
 	return nil

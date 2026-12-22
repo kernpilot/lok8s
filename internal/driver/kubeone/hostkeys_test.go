@@ -356,3 +356,37 @@ func TestHostKeyRegexesMatchTheBashTree(t *testing.T) {
 		t.Errorf("_KUBEONE_HOST_KEYS_FORM in bash is not hostKeysForm in Go: %q", m)
 	}
 }
+
+// The problems of a pin give the messages of the bash twin
+// (kubeone::_host_key_parse): both tests read testdata/host-key-problems.tsv.
+func TestHostKeyProblemsMatchTheTable(t *testing.T) {
+	k := fixtureKeys(t)
+	raw, err := os.ReadFile(filepath.Join("testdata", "host-key-problems.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill := strings.NewReplacer("@EC1_CUT@", k["EC1"][:100], "@EC1@", k["EC1"], "@ED25519@", k["ED25519"], "@P384@", k["P384"], "@BAD@", k["BAD"],
+		"@NAME@", "cp-0", "@SOURCE@", "/p/host-keys.yaml")
+	n := 0
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		cols := strings.Split(line, "\t")
+		if len(cols) != 3 {
+			t.Fatalf("line %q: %d columns, want 3", line, len(cols))
+		}
+		n++
+		_, err := ParseHostKey(fill.Replace(cols[1]))
+		if err == nil {
+			t.Errorf("%s: ParseHostKey accepted the pin", cols[0])
+			continue
+		}
+		if got, want := HostKeyProblem("cp-0", "/p/host-keys.yaml", err), fill.Replace(cols[2]); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", cols[0], got, want)
+		}
+	}
+	if n < 9 {
+		t.Errorf("the table holds %d cases, want 9 or more", n)
+	}
+}
