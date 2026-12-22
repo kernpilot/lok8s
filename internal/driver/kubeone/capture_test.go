@@ -35,6 +35,7 @@ type fakeKube struct {
 	waiting   map[string]string         // node → waiting reason
 	createErr map[string]bool           // node → the create fails
 	onGet     func(ctx context.Context) // runs on each get pod
+	onDelete  func()                    // runs on the delete of the pods (the cleanup)
 	stall     string                    // "create -f" or "get pod": that call waits for the end of ctx
 	sidecar   string                    // a container status before the one of "read", with this message
 	onNode    string                    // spec.nodeName of each pod (default: the node of the pod)
@@ -118,6 +119,9 @@ func (f *fakeKube) Run(ctx context.Context, c execx.Cmd) error {
 		_, err := out.Write(b)
 		return err
 	case args[0] == "delete":
+		if f.onDelete != nil {
+			f.onDelete()
+		}
 		return nil
 	}
 	return fmt.Errorf("unexpected argv %q", c.Args)
@@ -768,6 +772,54 @@ func TestCaptureLockWaitEndsAtTheDeadline(t *testing.T) {
 // A forget during the capture is not undone: a pin that was there when
 // the run started and is gone at the merge stops the run, and the file
 // stays as the forget left it.
+// The run writes only within Wait: a deadline that ends during the delete
+// of the pods (the cleanup has 30 s of its own) stops the run before the
+// lock of a pin file that no other run holds, and so does a signal in the
+// cleanup. A signal after the merge stops it before the write.
+func TestCaptureWritesNothingAfterItsDeadlineOrASignal(t *testing.T) {
+	k := fixtureKeys(t)
+	t.Setenv(hostKeysLockWaitEnv, "0")
+	slowCleanup := func(c *HostKeyCapture, f *fakeKube, _ context.CancelFunc) {
+		c.Wait = 300 * time.Millisecond
+		f.onDelete = func() { time.Sleep(600 * time.Millisecond) }
+	}
+	signalInCleanup := func(_ *HostKeyCapture, f *fakeKube, cancel context.CancelFunc) { f.onDelete = cancel }
+	signalAfterMerge := func(c *HostKeyCapture, _ *fakeKube, cancel context.CancelFunc) { c.beforeWrite = cancel }
+	const late = "[error] kubeone host-keys: the capture did not end within 300ms (the delete of the pods or the wait for the lock took the rest). Nothing was written.\n"
+	for _, tc := range []struct {
+		name    string
+		setup   func(*HostKeyCapture, *fakeKube, context.CancelFunc)
+		wantErr error
+		want    string
+	}{
+		{"the deadline ends in the cleanup", slowCleanup, ErrCaptureRefused, late},
+		{"a signal in the cleanup", signalInCleanup, context.Canceled, ""},
+		{"a signal after the merge", signalAfterMerge, context.Canceled, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), HostKeysFile)
+			old := string(HostKeysText(map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}))
+			testutil.WriteFile(t, file, old)
+			f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+			var stdout, stderr bytes.Buffer
+			c := newCapture(f, &stderr)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			tc.setup(c, f, cancel)
+			err := c.Run(ctx, &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+			if !errors.Is(err, tc.wantErr) || stderr.String() != tc.want {
+				t.Errorf("Run = %v, want %v\nstderr:\n%s", err, tc.wantErr, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want nothing", stdout.String())
+			}
+			if got, _ := os.ReadFile(file); string(got) != old {
+				t.Errorf("the pin file changed:\n%s", got)
+			}
+		})
+	}
+}
+
 func TestCaptureDoesNotUndoAForget(t *testing.T) {
 	k := fixtureKeys(t)
 	t.Setenv(hostKeysLockWaitEnv, "0")

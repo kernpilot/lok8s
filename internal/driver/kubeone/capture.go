@@ -69,10 +69,15 @@ type HostKeyCapture struct {
 	// Wait bounds the capture by the clock (0: 120s): in Run, the read of
 	// the Node list, the creation of the pods, the wait for them to end and
 	// the wait for the lock of the pin file. The delete of the pods has 30 s
-	// of its own after that (cleanup).
+	// of its own after that (cleanup), and a run whose Wait ended in the
+	// cleanup writes nothing.
 	Wait time.Duration
 	// RunID is the label value of the run's pods ("": a random id).
 	RunID string
+
+	// beforeWrite runs after the merge, before the last check of the
+	// deadline and the write (a test seam: nil in lo).
+	beforeWrite func()
 }
 
 // NodeState is one Node of the cluster, from `kubectl get nodes`.
@@ -399,7 +404,9 @@ var ErrCaptureRefused = errors.New("host key capture refused")
 // A pin that was there when the run started and is gone when it merges
 // (another run of lo kubeone host-keys forget) stops it too: the run does
 // not undo the forget. Wait bounds the run by the clock from its start: the
-// read of the Node list, the pods, and the wait for the lock.
+// read of the Node list, the pods, and the wait for the lock. The run
+// writes only within Wait: it checks the deadline (and a signal) before it
+// takes the lock, after it took the lock and right before the write.
 // stdout gets one line per host: the name, the SHA256 fingerprint and
 // "new" or "unchanged", then the file to commit.
 func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureRequest) error {
@@ -490,6 +497,25 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		return ErrCaptureRefused
 	}
 
+	// ended is the check of the deadline from here to the write. The
+	// cleanup of the pods (in Capture) has 30 s of its own, so the deadline
+	// can end after the pods returned, and the lock of a file that no other
+	// run holds does not wait: without the checks, a run could write after
+	// its deadline or after a signal.
+	ended := func() error {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if ctx.Err() != nil {
+			ui.ErrorTo(stderr, "kubeone host-keys: the capture did not end within %s (the delete of the pods or the wait for the lock took the rest). Nothing was written.", wait)
+			return ErrCaptureRefused
+		}
+		return nil
+	}
+	if err := ended(); err != nil {
+		return err
+	}
+
 	// The merge reads the pin file again under its lock: another writer
 	// can have added a pin while the pods ran, and that pin stays.
 	release, err := lockHostKeys(ctx, req.File)
@@ -505,6 +531,9 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		return ErrCaptureRefused
 	}
 	defer release()
+	if err := ended(); err != nil {
+		return err
+	}
 	first := pins
 	if pins, err = ReadHostKeys(req.File); err != nil {
 		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
@@ -540,6 +569,12 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 	if refused {
 		ui.ErrorTo(stderr, "kubeone host-keys: nothing was written.")
 		return ErrCaptureRefused
+	}
+	if c.beforeWrite != nil {
+		c.beforeWrite()
+	}
+	if err := ended(); err != nil {
+		return err
 	}
 	// One rule for the pins that this run did not add, in both
 	// implementations: they stay as they are (writeHostKeysRaw; bash:
