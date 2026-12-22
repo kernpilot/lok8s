@@ -969,11 +969,15 @@ _KUBEONE_MANIFEST_PINS='explode(.) | env(KUBEONE_PINS) as $p
 # the pin of the file: not in a manifest from before the pins, and not
 # after lo kubeone host-keys forget. A host whose hostname is not a server
 # name, a host with no pin and a host with a bastion stop the call. When
-# each host has its pin already, the text stays as it is. Go: renderPins.
+# each host has its pin already, the text stays as it is. Last, it reads
+# the hosts of the text again: each must have its pin as its
+# sshHostPublicKey, so a read or an edit that failed in part never lets a
+# host through without its pin. Go: renderPins (it sets the key on the
+# nodes that it checks, with no read that can fail on its own).
 kubeone::_render_pins() {
   local -n _krp_text="${1}"
   local work_dir="${2}" verb="${3}" file domain facts pins_json="" map='{}' changed=0
-  local ht name bt bastion kt have value parsed blob list rc
+  local ht name bt bastion kt have value parsed blob list rc lines after unpinned
   local -a missing=()
   file="$(kubeone::_host_keys_path "${work_dir}/kubeone.yaml")"
   domain="$(basename -- "$(dirname -- "${file}")")"
@@ -984,7 +988,14 @@ kubeone::_render_pins() {
   [[ "${facts}" != '[]' ]] || return 0
   pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
   # The fields are split at a unit separator: a tab is IFS white space, so
-  # an empty field would vanish.
+  # an empty field would vanish. The host list is a checked step of its
+  # own: a jq that fails in a process substitution ends the loop with no
+  # host and no error, and the text would go to kubeone as it was.
+  if ! lines="$(jq -r '.[] | [.ht, .h, .bt, .b, .kt, .k] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' <<<"${facts}")" \
+     || [[ -z "${lines}" ]]; then
+    error "kubeone: cannot read the hosts of ${work_dir}/kubeone.yaml (jq), so lo runs no kubeone ${verb}."
+    return 1
+  fi
   while IFS=$'\x1f' read -r ht name bt bastion kt have; do
     if [[ "${bt}" != '!!null' && -n "${bastion}" ]]; then
       error "kubeone: ${name} has a bastion host in ${work_dir}/kubeone.yaml. A bastion host is not supported with pinned host keys yet, so lo runs no kubeone ${verb}."
@@ -1005,18 +1016,29 @@ kubeone::_render_pins() {
     blob="${parsed% *}"
     [[ "${kt}" == '!!str' && "${have}" == "${blob}" ]] || changed=1
     map="$(jq -c --arg n "${name}" --arg v "${blob}" '.[$n] = $v' <<<"${map}")" || return 1
-  done < <(jq -r '.[] | [.ht, .h, .bt, .b, .kt, .k] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' <<<"${facts}")
+  done <<<"${lines}"
   if (( ${#missing[@]} )); then
     list="$(printf '%s, ' "${missing[@]}")"
     error "kubeone: no pinned host key for ${list%, } in ${file}, so lo runs no kubeone ${verb}. On a running cluster: lo kubeone host-keys capture --domain ${domain}. For a host that is not in the cluster: lo provision --trust-host-key ${missing[0]}=SHA256:<fingerprint> (the fingerprint from the console of the provider)."
     return 1
   fi
-  (( changed )) || return 0
-  if ! _krp_text="$(printf '%s' "${_krp_text}" | KUBEONE_PINS="${map}" yq --yaml-fix-merge-anchor-to-spec "${_KUBEONE_MANIFEST_PINS}" - && printf .)"; then
-    error "kubeone: cannot write the pins into the manifest copy of ${work_dir}/kubeone.yaml"
+  if (( changed )); then
+    if ! _krp_text="$(printf '%s' "${_krp_text}" | KUBEONE_PINS="${map}" yq --yaml-fix-merge-anchor-to-spec "${_KUBEONE_MANIFEST_PINS}" - && printf .)"; then
+      error "kubeone: cannot write the pins into the manifest copy of ${work_dir}/kubeone.yaml"
+      return 1
+    fi
+    _krp_text="${_krp_text%.}"
+  fi
+  # The text that kubeone reads, read again: each host has its pin.
+  if ! after="$(printf '%s' "${_krp_text}" | yq --yaml-fix-merge-anchor-to-spec -o json -I0 "${_KUBEONE_MANIFEST_HOSTS}" - 2>/dev/null)" \
+     || ! unpinned="$(jq -r --argjson p "${map}" '[.[] | select(.kt != "!!str" or .k == "" or .k != $p[.h]) | .h] | join(", ")' <<<"${after}")"; then
+    error "kubeone: cannot read the hosts of the manifest copy of ${work_dir}/kubeone.yaml, so lo runs no kubeone ${verb}."
     return 1
   fi
-  _krp_text="${_krp_text%.}"
+  if [[ "${after}" == '[]' || -n "${unpinned}" ]]; then
+    error "kubeone: in the manifest copy of ${work_dir}/kubeone.yaml, ${unpinned:-no host} has no pin as its key (sshHostPublicKey), so lo runs no kubeone ${verb}."
+    return 1
+  fi
 }
 
 # kubeone::_clean_path <path>: <path> in its shortest form, as Go's

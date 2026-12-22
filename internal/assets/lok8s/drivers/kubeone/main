@@ -406,7 +406,14 @@ kubeone::host_keys_preflight() {
   [[ "${LOK8S_KUBEHZ_HOSTING:-}" != hosted ]] || return 0
   kubeone::manifest_env "${cluster_yaml}" || return 1
   declared="$(kubeone::_declared_names "${config_file}")" || return 1
-  mapfile -t names < <(jq -r '.[]' <<<"${declared}")
+  # A checked read: a jq that fails in a process substitution gives no
+  # name, and the check would pass with no host.
+  local name_lines
+  if ! name_lines="$(jq -r '.[]' <<<"${declared}")" || [[ -z "${name_lines}" ]]; then
+    error "kubeone inventory: cannot read the server names of the descriptor ${config_file} (jq)."
+    return 1
+  fi
+  mapfile -t names <<<"${name_lines}"
   pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
   domain="$(basename -- "$(dirname -- "${file}")")"
   kubeone::_host_keys_check "${file}" "${domain}" "lo recover" "${pins_json}"

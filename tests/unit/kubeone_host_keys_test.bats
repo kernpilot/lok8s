@@ -339,6 +339,40 @@ _run_left() { find "${MANIFEST%/*}" -maxdepth 1 -name '.kubeone-run-*' | wc -l; 
   [ "$(_run_left)" = 0 ]
 }
 
+@test "the render of the pins stops when its read of the hosts or its edit fails: kubeone never gets a host without its pin" {
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # A jq that fails on the read of the host list of the render.
+  jq() {
+    [[ "$*" != *"[.ht, .h, .bt, .b, .kt, .k]"* ]] || return 5
+    command jq "$@"
+  }
+  run _stage_apply "${MANIFEST%/*}"
+  assert_failure
+  assert_output "[error] kubeone: cannot read the hosts of ${MANIFEST} (jq), so lo runs no kubeone apply."
+  run kubeone::reset "${MANIFEST%/*}"
+  assert_failure
+  [ ! -s "${KUBEONE_LOG}" ]
+  [ "$(_run_left)" = 0 ]
+  unset -f jq
+  # A yq whose edit of the pins passes and changes nothing: the read after
+  # the render finds the hosts without their pins.
+  yq() {
+    if [[ "$*" == *"env(KUBEONE_PINS)"* ]]; then
+      cat
+      return 0
+    fi
+    command yq "$@"
+  }
+  run _stage_apply "${MANIFEST%/*}"
+  assert_failure
+  assert_output "[error] kubeone: in the manifest copy of ${MANIFEST}, cp-0, worker-0 has no pin as its key (sshHostPublicKey), so lo runs no kubeone apply."
+  run kubeone::status "${MANIFEST%/*}"
+  assert_failure
+  [ ! -s "${KUBEONE_LOG}" ]
+  [ "$(_run_left)" = 0 ]
+}
+
 @test "reset and status: a host with no pin in host-keys.yaml stops the call, and kubeone does not run" {
   # worker-0 has a stale pin in kubeone.yaml (as after lo kubeone host-keys
   # forget): it does not count.
@@ -1181,6 +1215,21 @@ controlPlane:
   assert_failure
   assert_output --partial "[error] kubeone inventory: --trust-host-key names cp-0, which is not a host of the descriptor."
   _manifest_unchanged
+}
+
+@test "host_keys_preflight: a read of the server names that fails stops the check" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  jq() {
+    [[ "$*" != "-r .[]" ]] || return 5
+    command jq "$@"
+  }
+  _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: cannot read the server names of the descriptor ${DESCRIPTOR} (jq)."
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: cannot read the server names of the descriptor ${DESCRIPTOR} (jq)."
 }
 
 @test "host_keys_preflight: a hosted cluster has no inventory and passes" {
