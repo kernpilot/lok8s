@@ -114,12 +114,16 @@ persistence:
   storageClassName: ceph-bulk
   size: 20Gi
 
-# Scrape Tempo's own /metrics via a Prometheus Operator ServiceMonitor. The
-# monitoring stack scrapes ALL ServiceMonitors cluster-wide
+# The chart's own ServiceMonitor is off: servicemonitor.yaml of this addon
+# scrapes Tempo's /metrics. The chart's ServiceMonitor
+# (templates/servicemonitor.yaml) has the endpoint `jaeger-metrics` in every
+# case, and the Service has that port only with tempoQuery.enabled, so with
+# tempoQuery off its second endpoint finds no target. The monitoring stack
+# scrapes ALL ServiceMonitors cluster-wide
 # (serviceMonitorSelectorNilUsesHelmValues: false in the monitoring target), so
-# no `release` label is needed for selection — enabling it is sufficient.
+# the addon's ServiceMonitor needs no `release` label.
 serviceMonitor:
-  enabled: true
+  enabled: false
 
 # Grafana talks to Tempo directly through the Tempo datasource (see header
 # note), so the legacy tempo-query / Jaeger UI sidecar is not deployed.

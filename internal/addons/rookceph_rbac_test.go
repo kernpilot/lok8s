@@ -1115,6 +1115,12 @@ func TestRookCephFixtureCompareDropsOnlyAddedLabels(t *testing.T) {
 // stripPatches removes the `patches:` key from a kustomization.yaml.
 func stripPatches(t *testing.T, path string) {
 	t.Helper()
+	stripKey(t, path, "patches")
+}
+
+// stripKey removes a top-level key of a YAML file in place.
+func stripKey(t *testing.T, path, key string) {
+	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -1125,7 +1131,7 @@ func stripPatches(t *testing.T, path string) {
 	}
 	doc := root.Content[0]
 	for i := 0; i+1 < len(doc.Content); i += 2 {
-		if doc.Content[i].Value == "patches" {
+		if doc.Content[i].Value == key {
 			doc.Content = append(doc.Content[:i], doc.Content[i+2:]...)
 			break
 		}

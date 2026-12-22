@@ -1,25 +1,26 @@
 package addons
 
-// tempo_servicemonitor_test.go: the gate for the ServiceMonitor patch of the
-// tempo addon. The ServiceMonitor of the chart (templates/servicemonitor.yaml)
-// has two endpoints in every case: `tempo-prom-metrics` and
-// `jaeger-metrics`. The Service has the port `jaeger-metrics` only with
-// tempoQuery.enabled (templates/_ports.tpl), and values.yaml turns
-// tempoQuery off. Prometheus then finds no target for the second endpoint:
-// its scrape pool stays empty, and no target is down, so no alert shows it.
-// The addon removes the endpoint with a JSON patch: a `test` op holds the
-// port of the second endpoint, and a `remove` op drops it.
+// tempo_servicemonitor_test.go: the gate for the ServiceMonitor of the tempo
+// addon. The chart's own ServiceMonitor (templates/servicemonitor.yaml) has
+// two endpoints in every case: `tempo-prom-metrics` and `jaeger-metrics`.
+// The Service has the port `jaeger-metrics` only with tempoQuery.enabled
+// (templates/_ports.tpl). With tempoQuery off, Prometheus finds no target for
+// the second endpoint: its scrape pool stays empty, and no target is down, so
+// no alert shows it. The addon turns the chart's monitor off (values.yaml)
+// and ships its own (servicemonitor.yaml) with the one endpoint whose port
+// the Service has in every case.
 //
-// TestTempoServiceMonitor is offline. It renders the addon's patches over a
-// committed fixture of the chart's Service and ServiceMonitor through
-// internal/render and checks (a) that each endpoint of the patched
-// ServiceMonitor names a port of the Service, (b) that the check flags the
-// unpatched fixture, and (c) that the render fails on the `test` op when
-// the chart orders the endpoints in another way.
-// TestTempoFixtureMatchesChart renders the chart itself (khelm, online),
-// compares the port names of the Service and the endpoints of the
-// ServiceMonitor with the fixture, and checks the addon as shipped. It runs
-// on CI, and with LOK8S_ONLINE_TESTS=1.
+// TestTempoServiceMonitor is offline. It reads the addon's files and a
+// committed fixture of the chart's Service and ServiceMonitor, and checks
+// (a) that the port check flags the chart's monitor with tempoQuery off,
+// (b) that the addon's monitor selects the Service and names only its ports,
+// with tempoQuery off and on and with another release name, and (c) that the
+// values and the kustomization turn the chart's monitor off and add the
+// addon's. TestTempoFixtureMatchesChart renders the chart itself (khelm,
+// online): the Service and the chart's monitor must match the fixture, and
+// the addon as shipped must render exactly one ServiceMonitor that passes
+// the check. It runs on CI (workflow CI, job go-tests, a required check),
+// and with LOK8S_ONLINE_TESTS=1.
 
 import (
 	"context"
@@ -41,23 +42,22 @@ const (
 	tempoAddon   = "internal/assets/lok8s/addons/tempo"
 	tempoFixture = "testdata/tempo/chart-render.yaml"
 	// tempoName is the fullname of release tempo: the name of the chart's
-	// Service and ServiceMonitor.
+	// Service and ServiceMonitor, and of the addon's ServiceMonitor.
 	tempoName = "tempo"
 	// tempoNS is the namespace of the ChartRenderer and of the
 	// kustomization's namespace transformer.
 	tempoNS = "monitoring"
-	// tempoTestFailed is the error text of a failed `test` op on the port of
-	// the second endpoint (gopkg.in/evanphx/json-patch.v4, the JSON patch
-	// library of the kustomize API).
-	tempoTestFailed = "testing value /spec/endpoints/1/port failed: test failed"
 )
 
 var (
-	// tempoChartEndpoints are the endpoint ports of the chart's
-	// ServiceMonitor, in their order. The patch's `test` op holds the second.
+	// tempoChartEndpoints are the endpoint ports of the chart's own
+	// ServiceMonitor, in their order.
 	tempoChartEndpoints = []string{"tempo-prom-metrics", "jaeger-metrics"}
-	// tempoEndpoints are the endpoint ports of the patched ServiceMonitor.
+	// tempoEndpoints are the endpoint ports of the addon's ServiceMonitor.
 	tempoEndpoints = []string{"tempo-prom-metrics"}
+	// tempoSelectorLabels are the labels of the chart's Service that the
+	// test compares with the render (tempo.selectorLabels, _helpers.tpl).
+	tempoSelectorLabels = []string{"app.kubernetes.io/name", "app.kubernetes.io/instance"}
 )
 
 // endpointPorts returns the port names of a ServiceMonitor's endpoints, in
@@ -88,69 +88,116 @@ func servicePorts(o object) []string {
 	return out
 }
 
-// tempoMonitorProblems checks that the render holds the Service and the
-// ServiceMonitor of the chart, and that each endpoint of the ServiceMonitor
-// names a port of the Service. An endpoint without such a port finds no
-// target.
-func tempoMonitorProblems(objs map[string]object) []string {
-	svc, ok := objs[objKey("Service", tempoNS, tempoName)]
-	if !ok {
-		return []string{fmt.Sprintf("no Service %s/%s in the render", tempoNS, tempoName)}
-	}
-	sm, ok := objs[objKey("ServiceMonitor", tempoNS, tempoName)]
-	if !ok {
-		return []string{fmt.Sprintf("no ServiceMonitor %s/%s in the render", tempoNS, tempoName)}
+// portProblems checks that a ServiceMonitor has endpoints and that each
+// endpoint names a port of the Service: an endpoint without such a port
+// finds no target.
+func portProblems(sm, svc object) []string {
+	eps := endpointPorts(sm)
+	if len(eps) == 0 {
+		return []string{fmt.Sprintf("ServiceMonitor %s has no endpoint", sm.Name)}
 	}
 	have := servicePorts(svc)
-	eps := endpointPorts(sm)
 	var problems []string
-	if len(eps) == 0 {
-		problems = append(problems, fmt.Sprintf("ServiceMonitor %s has no endpoint", tempoName))
-	}
 	for _, p := range eps {
 		if !slices.Contains(have, p) {
-			problems = append(problems, fmt.Sprintf("ServiceMonitor %s: the endpoint port %q is not a port of the Service %s (its ports: %v): the endpoint finds no target", tempoName, p, tempoName, have))
+			problems = append(problems, fmt.Sprintf("ServiceMonitor %s: the endpoint port %q is not a port of the Service %s (its ports: %v): the endpoint finds no target", sm.Name, p, svc.Name, have))
 		}
 	}
 	return problems
 }
 
-// checkTempoPatch asserts that the kustomization has one patch: a JSON
-// patch on every ServiceMonitor (the target has the kind only, so that a
-// fullnameOverride cannot skip it) that tests the port of the second
-// endpoint and then removes that endpoint.
-func checkTempoPatch(t *testing.T, entries []patchEntry) {
-	t.Helper()
-	if len(entries) != 1 {
-		t.Fatalf("kustomization.yaml has %d patches, want the one JSON patch of the ServiceMonitor", len(entries))
+// monitorProblems checks the addon's ServiceMonitor against the Services it
+// can see. It must have no namespaceSelector, so that it selects the
+// Services of its own namespace (a monitor with no namespace is the addon's
+// file before the kustomization gives it tempoNS), and a selector of
+// matchLabels only. It must select at least one of the Services, and it must
+// pass portProblems for each Service that it selects.
+func monitorProblems(sm object, services []object) []string {
+	where := fmt.Sprintf("ServiceMonitor %s", sm.Name)
+	var problems []string
+	if _, ok := valueAt(sm.Doc, "spec", "namespaceSelector"); ok {
+		problems = append(problems, where+": has a namespaceSelector, want none (the Services of its own namespace)")
 	}
-	e := entries[0]
-	if e.Target.Kind != "ServiceMonitor" || e.Target.Name != "" {
-		t.Errorf("patch target kind %q name %q, want the kind ServiceMonitor and no name", e.Target.Kind, e.Target.Name)
+	sel, _ := valueAt(sm.Doc, "spec", "selector")
+	selMap, _ := sel.(map[string]any)
+	labels, _ := selMap["matchLabels"].(map[string]any)
+	if len(selMap) != 1 || len(labels) == 0 {
+		return append(problems, where+": the selector must be a non-empty matchLabels and nothing else")
 	}
-	var ops []struct {
-		Op    string `yaml:"op"`
-		Path  string `yaml:"path"`
-		Value any    `yaml:"value"`
+	ns := sm.Namespace
+	if ns == "" {
+		ns = tempoNS
 	}
-	if err := yaml.Unmarshal([]byte(e.Patch), &ops); err != nil {
-		t.Fatalf("the patch is not a JSON patch: %v\n%s", err, e.Patch)
-	}
-	want := []struct {
-		op, path string
-		value    any
-	}{
-		{"test", "/spec/endpoints/1/port", tempoChartEndpoints[1]},
-		{"remove", "/spec/endpoints/1", nil},
-	}
-	if len(ops) != len(want) {
-		t.Fatalf("the patch has %d ops, want a test and a remove of /spec/endpoints/1:\n%s", len(ops), e.Patch)
-	}
-	for i, w := range want {
-		if ops[i].Op != w.op || ops[i].Path != w.path || !reflect.DeepEqual(ops[i].Value, w.value) {
-			t.Errorf("patch op %d: %s %s %v, want %s %s %v", i, ops[i].Op, ops[i].Path, ops[i].Value, w.op, w.path, w.value)
+	var selected []object
+	for _, svc := range services {
+		if svc.Namespace != ns {
+			continue
+		}
+		match := true
+		for k, v := range labels {
+			if svc.Labels[k] != v {
+				match = false
+				break
+			}
+		}
+		if match {
+			selected = append(selected, svc)
 		}
 	}
+	if len(selected) == 0 {
+		return append(problems, fmt.Sprintf("%s: selects no Service in %s (its matchLabels: %v)", where, ns, labels))
+	}
+	for _, svc := range selected {
+		problems = append(problems, portProblems(sm, svc)...)
+	}
+	return problems
+}
+
+// withPort returns a copy of a Service with one more port, for the case of
+// tempoQuery on (the chart adds `jaeger-metrics`).
+func withPort(t *testing.T, svc object, name string, port int) object {
+	t.Helper()
+	doc := map[string]any{}
+	for k, v := range svc.Doc {
+		doc[k] = v
+	}
+	spec, _ := svc.Doc["spec"].(map[string]any)
+	newSpec := map[string]any{}
+	for k, v := range spec {
+		newSpec[k] = v
+	}
+	ports, _ := spec["ports"].([]any)
+	newSpec["ports"] = append(slices.Clone(ports), map[string]any{"name": name, "port": port, "protocol": "TCP", "targetPort": port})
+	doc["spec"] = newSpec
+	out := svc
+	out.Doc = doc
+	return out
+}
+
+// withLabel returns a copy of a Service with one label changed.
+func withLabel(svc object, key, value string) object {
+	labels := map[string]string{}
+	for k, v := range svc.Labels {
+		labels[k] = v
+	}
+	labels[key] = value
+	out := svc
+	out.Labels = labels
+	return out
+}
+
+// kustomizationKeys returns the top-level keys of the addon's kustomization.
+func kustomizationKeys(t *testing.T, addon string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(addon, "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var k map[string]any
+	if err := yaml.Unmarshal(raw, &k); err != nil {
+		t.Fatal(err)
+	}
+	return k
 }
 
 func TestTempoServiceMonitor(t *testing.T) {
@@ -160,25 +207,27 @@ func TestTempoServiceMonitor(t *testing.T) {
 	if pin, fix := chartPinVersion(t, addon, "tempo"), fixtureChartVersion(t, tempoFixture, "tempo"); pin != fix {
 		t.Fatalf("chart.yaml pins tempo %s but %s was written for %s: refresh it (see its header)", pin, tempoFixture, fix)
 	}
-	fixtureRaw, err := os.ReadFile(tempoFixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture := decodeObjects(t, fixtureRaw)
+	fixture := readObjects(t, tempoFixture)
 	svcKey, smKey := objKey("Service", tempoNS, tempoName), objKey("ServiceMonitor", tempoNS, tempoName)
 	if got, want := sortedKeys(fixture), []string{svcKey, smKey}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("%s holds %v, want %v", tempoFixture, got, want)
 	}
-	// The fixture holds the endpoints that the `test` op holds, and the check
-	// flags them: a check that passes on the chart's endpoints proves nothing.
-	if got := endpointPorts(fixture[smKey]); !reflect.DeepEqual(got, tempoChartEndpoints) {
-		t.Fatalf("%s: ServiceMonitor/%s has the endpoints %v, want %v (tempoChartEndpoints)", tempoFixture, tempoName, got, tempoChartEndpoints)
+	svc, chartSM := fixture[svcKey], fixture[smKey]
+	svcOn := withPort(t, svc, "jaeger-metrics", 16687)
+
+	// The chart's monitor has the endpoint without a port, and the check
+	// flags it: a check that passes on the chart's monitor proves nothing.
+	if got := endpointPorts(chartSM); !reflect.DeepEqual(got, tempoChartEndpoints) {
+		t.Fatalf("%s: the chart's ServiceMonitor has the endpoints %v, want %v (tempoChartEndpoints)", tempoFixture, got, tempoChartEndpoints)
 	}
-	if len(tempoMonitorProblems(fixture)) == 0 {
-		t.Fatalf("tempoMonitorProblems does not flag the chart's ServiceMonitor in %s", tempoFixture)
+	if len(portProblems(chartSM, svc)) == 0 {
+		t.Fatalf("portProblems does not flag the chart's ServiceMonitor with tempoQuery off (%s)", tempoFixture)
+	}
+	if p := portProblems(chartSM, svcOn); len(p) != 0 {
+		t.Fatalf("portProblems flags the chart's ServiceMonitor with tempoQuery on: %v", p)
 	}
 
-	t.Run("values.yaml turns tempoQuery off", func(t *testing.T) {
+	t.Run("values.yaml turns the chart's monitor and tempoQuery off", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join(addon, "values.yaml"))
 		if err != nil {
 			t.Fatal(err)
@@ -187,52 +236,62 @@ func TestTempoServiceMonitor(t *testing.T) {
 		if err := yaml.Unmarshal(raw, &values); err != nil {
 			t.Fatal(err)
 		}
-		// The patch removes the endpoint because the Service has no such
-		// port. With tempoQuery on, the Service has the port, and the patch
-		// would remove an endpoint with a target.
+		if got, _ := valueAt(values, "serviceMonitor", "enabled"); got != false {
+			t.Errorf("values.yaml sets serviceMonitor.enabled %v, want false: the chart's monitor scrapes a port that the Service does not have", got)
+		}
 		if got, _ := valueAt(values, "tempoQuery", "enabled"); got != false {
-			t.Errorf("values.yaml sets tempoQuery.enabled %v, want false: the patch removes the endpoint jaeger-metrics", got)
+			t.Errorf("values.yaml sets tempoQuery.enabled %v, want false (the comment of servicemonitor.yaml says what to add with it on)", got)
 		}
 	})
 
-	patches, entries := patchesNode(t, addon)
-	t.Run("the patch tests the second endpoint and removes it", func(t *testing.T) {
-		checkTempoPatch(t, entries)
-	})
-
-	requireRenderToolchain(t, root, "the tempo ServiceMonitor render gate")
-
-	t.Run("the patched render keeps the endpoint that has a port", func(t *testing.T) {
-		rendered := renderPatched(t, root, [][]byte{fixtureRaw}, patches)
-		errorAll(t, tempoMonitorProblems(rendered))
-		if got := endpointPorts(rendered[smKey]); !reflect.DeepEqual(got, tempoEndpoints) {
-			t.Errorf("the patched ServiceMonitor has the endpoints %v, want %v", got, tempoEndpoints)
+	t.Run("the kustomization adds the addon's monitor and patches nothing", func(t *testing.T) {
+		k := kustomizationKeys(t, addon)
+		res, _ := k["resources"].([]any)
+		if !slices.Contains(res, any("servicemonitor.yaml")) {
+			t.Errorf("kustomization.yaml resources %v: want servicemonitor.yaml", res)
 		}
-		if got, want := servicePorts(rendered[svcKey]), servicePorts(fixture[svcKey]); !reflect.DeepEqual(got, want) {
-			t.Errorf("the patch changes the ports of the Service: %v, want %v", got, want)
+		if _, ok := k["patches"]; ok {
+			t.Errorf("kustomization.yaml has patches: the addon replaces the chart's monitor, it does not patch it")
 		}
 	})
 
-	t.Run("the render fails on the test op when the chart orders the endpoints in another way", func(t *testing.T) {
-		swapped := strings.Replace(string(fixtureRaw),
-			"    - port: tempo-prom-metrics\n    - port: jaeger-metrics\n",
-			"    - port: jaeger-metrics\n    - port: tempo-prom-metrics\n", 1)
-		if swapped == string(fixtureRaw) {
-			t.Fatalf("%s has no endpoint list to swap", tempoFixture)
+	monitors := readObjects(t, filepath.Join(addon, "servicemonitor.yaml"))
+	sm, ok := monitors[objKey("ServiceMonitor", "", tempoName)]
+	if !ok || len(monitors) != 1 {
+		t.Fatalf("servicemonitor.yaml holds %v, want only ServiceMonitor %s", sortedKeys(monitors), tempoName)
+	}
+
+	t.Run("the addon's monitor scrapes only the ports of the Service", func(t *testing.T) {
+		if got := endpointPorts(sm); !reflect.DeepEqual(got, tempoEndpoints) {
+			t.Errorf("the addon's ServiceMonitor has the endpoints %v, want %v", got, tempoEndpoints)
 		}
-		if _, err := renderPatchedErr(t, root, [][]byte{[]byte(swapped)}, patches); err == nil {
-			t.Errorf("the render succeeds: the patch must fail on its test op")
-		} else if !strings.Contains(err.Error(), tempoTestFailed) {
-			t.Errorf("the render fails, but not on the test op (want %q):\n%v", tempoTestFailed, err)
+		for _, c := range []struct {
+			name string
+			svc  object
+		}{
+			{"tempoQuery off", svc},
+			{"tempoQuery on", svcOn},
+			{"another release name", withLabel(svc, "app.kubernetes.io/instance", "traces")},
+		} {
+			if p := monitorProblems(sm, []object{c.svc}); len(p) != 0 {
+				t.Errorf("%s: %v", c.name, p)
+			}
+		}
+	})
+
+	t.Run("the check flags a monitor that selects no Service", func(t *testing.T) {
+		if p := monitorProblems(sm, []object{withLabel(svc, "app.kubernetes.io/name", "other")}); len(p) == 0 {
+			t.Errorf("monitorProblems passes a monitor whose selector matches no Service")
 		}
 	})
 }
 
 // TestTempoFixtureMatchesChart renders the pinned chart through the addon's
-// own generator (khelm, so it downloads the chart): the Service and the
-// ServiceMonitor of the addon without its patch must have the port names and
-// the endpoints of the fixture, and the addon as shipped must scrape only
-// ports that the Service has.
+// own generator (khelm, so it downloads the chart). The addon as shipped
+// must render exactly one ServiceMonitor, the addon's, and it must pass the
+// check against the rendered Services. The chart's own monitor (rendered with
+// serviceMonitor.enabled true and without the addon's file) and the Service
+// must match the fixture, so that the reason in the fixture stays true.
 func TestTempoFixtureMatchesChart(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("CI") == "" && os.Getenv(onlineTestsEnv) == "" {
@@ -268,25 +327,67 @@ func TestTempoFixtureMatchesChart(t *testing.T) {
 		}
 		return decodeObjects(t, out)
 	}
+	servicesOf := func(objs map[string]object) []object {
+		var out []object
+		for _, k := range sortedKeys(objs) {
+			if objs[k].Kind == "Service" {
+				out = append(out, objs[k])
+			}
+		}
+		return out
+	}
 
-	// The fixture recipe: the addon without its patch.
-	chart := renderDir(func(dir string) { stripPatches(t, filepath.Join(dir, "kustomization.yaml")) })
-	for _, k := range []string{svcKey, smKey} {
-		if _, ok := chart[k]; !ok {
-			t.Fatalf("no %s in the chart render: have %v", k, sortedKeys(chart))
+	// The addon as shipped: one ServiceMonitor, the addon's.
+	shipped := renderDir(func(string) {})
+	var monitors []string
+	for _, k := range sortedKeys(shipped) {
+		if shipped[k].Kind == "ServiceMonitor" {
+			monitors = append(monitors, k)
 		}
 	}
-	if got, want := servicePorts(chart[svcKey]), servicePorts(fixture[svcKey]); !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(monitors, []string{smKey}) {
+		t.Fatalf("the shipped render has the ServiceMonitors %v, want only %s", monitors, smKey)
+	}
+	if got := endpointPorts(shipped[smKey]); !reflect.DeepEqual(got, tempoEndpoints) {
+		t.Errorf("the shipped ServiceMonitor has the endpoints %v, want %v (the addon's, not the chart's)", got, tempoEndpoints)
+	}
+	errorAll(t, monitorProblems(shipped[smKey], servicesOf(shipped)))
+
+	// The Service as the fixture holds it: the port names and the selector
+	// labels.
+	svc, ok := shipped[svcKey]
+	if !ok {
+		t.Fatalf("no %s in the render: have %v", svcKey, sortedKeys(shipped))
+	}
+	if got, want := servicePorts(svc), servicePorts(fixture[svcKey]); !reflect.DeepEqual(got, want) {
 		t.Errorf("the chart's Service has the ports %v, %s has %v (refresh it)", got, tempoFixture, want)
+	}
+	for _, l := range tempoSelectorLabels {
+		if got, want := svc.Labels[l], fixture[svcKey].Labels[l]; got != want {
+			t.Errorf("the chart's Service has the label %s=%q, %s has %q (refresh it)", l, got, tempoFixture, want)
+		}
+	}
+
+	// The chart's own monitor, as the fixture holds it.
+	chart := renderDir(func(dir string) {
+		p := filepath.Join(dir, "values.yaml")
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		on := strings.Replace(string(raw), "serviceMonitor:\n  enabled: false\n", "serviceMonitor:\n  enabled: true\n", 1)
+		if on == string(raw) {
+			t.Fatal("values.yaml has no `serviceMonitor:\\n  enabled: false` to turn on")
+		}
+		if err := os.WriteFile(p, []byte(on), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stripKey(t, filepath.Join(dir, "kustomization.yaml"), "resources")
+	})
+	if _, ok := chart[smKey]; !ok {
+		t.Fatalf("no %s in the render with the chart's monitor: have %v", smKey, sortedKeys(chart))
 	}
 	if got, want := endpointPorts(chart[smKey]), endpointPorts(fixture[smKey]); !reflect.DeepEqual(got, want) {
 		t.Errorf("the chart's ServiceMonitor has the endpoints %v, %s has %v (refresh it)", got, tempoFixture, want)
-	}
-
-	// The addon as shipped.
-	shipped := renderDir(func(string) {})
-	errorAll(t, tempoMonitorProblems(shipped))
-	if got := endpointPorts(shipped[smKey]); !reflect.DeepEqual(got, tempoEndpoints) {
-		t.Errorf("the shipped ServiceMonitor has the endpoints %v, want %v", got, tempoEndpoints)
 	}
 }

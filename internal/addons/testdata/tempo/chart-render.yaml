@@ -1,27 +1,33 @@
 # Fixture for internal/addons/tempo_servicemonitor_test.go: the Service and
-# the ServiceMonitor of the tempo chart as the addon renders them BEFORE the
-# addon's patch. Only the fields that the test reads are here: the name, the
-# namespace, the port names and numbers of the Service, and the endpoints of
-# the ServiceMonitor. This file is written by hand from the chart templates
-# service.yaml, _ports.tpl and servicemonitor.yaml, for release tempo in
-# namespace monitoring with the addon's values: tempoQuery off, the chart's
-# jaeger receivers and the addon's otlp receivers. TestTempoFixtureMatchesChart
+# the ServiceMonitor of the tempo chart, as the chart renders them with the
+# addon's values and serviceMonitor.enabled true (the chart's own monitor,
+# which the addon turns off). Only the fields that the test reads are here:
+# the name, the namespace, the two selector labels and the port names and
+# numbers of the Service, and the endpoints of the ServiceMonitor (its
+# selector and namespaceSelector are not here). This file is
+# written by hand from the chart templates service.yaml, _ports.tpl,
+# _helpers.tpl and servicemonitor.yaml, for release tempo in namespace
+# monitoring with the addon's values: tempoQuery off, the chart's jaeger
+# receivers and the addon's otlp receivers. TestTempoFixtureMatchesChart
 # re-renders the chart (on CI, or LOK8S_ONLINE_TESTS=1) and fails when the
-# port names of the Service or the endpoints of the ServiceMonitor differ
-# from this file.
+# Service or the chart's ServiceMonitor differ from this file in these fields.
 #
 # chart: tempo 1.24.1
 #
-# Refresh it on every chart bump: copy the addon directory, delete `patches:`
-# from its kustomization.yaml, render it (`KHELM_TRUST_ANY_REPO=true kustomize
-# build --enable-alpha-plugins --enable-exec <copy>`, with
-# KUSTOMIZE_PLUGIN_HOME at .kustomize), and copy the ports of the Service tempo
-# and the endpoints of the ServiceMonitor tempo here.
+# Refresh it on every chart bump: copy the addon directory, set
+# serviceMonitor.enabled true in its values.yaml, delete `resources:` from its
+# kustomization.yaml, render it (`KHELM_TRUST_ANY_REPO=true kustomize build
+# --enable-alpha-plugins --enable-exec <copy>`, with KUSTOMIZE_PLUGIN_HOME at
+# .kustomize), and copy the ports and the two labels of the Service tempo and
+# the endpoints of the ServiceMonitor tempo here.
 apiVersion: v1
 kind: Service
 metadata:
   name: tempo
   namespace: monitoring
+  labels:
+    app.kubernetes.io/name: tempo
+    app.kubernetes.io/instance: tempo
 spec:
   type: ClusterIP
   ports:
@@ -79,13 +85,6 @@ metadata:
   name: tempo
   namespace: monitoring
 spec:
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: tempo
-      app.kubernetes.io/instance: tempo
-  namespaceSelector:
-    matchNames:
-      - "monitoring"
   endpoints:
     - port: tempo-prom-metrics
     - port: jaeger-metrics

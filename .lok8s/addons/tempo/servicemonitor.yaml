@@ -1,0 +1,25 @@
+# The ServiceMonitor of the tempo addon. It scrapes the port
+# `tempo-prom-metrics`, which the chart's Service has in every case
+# (templates/_ports.tpl).
+#
+# The chart's own ServiceMonitor is off (values.yaml). It has a second
+# endpoint, `jaeger-metrics`, in every case, but the Service has that port only
+# with tempoQuery.enabled. With tempoQuery off, as values.yaml sets it, that
+# endpoint finds no target: its scrape pool stays empty, and no target is down,
+# so no alert shows it. With tempoQuery on, this ServiceMonitor does not scrape
+# the Tempo Query metrics: add an endpoint `jaeger-metrics` here.
+#
+# The selector names the chart's name label only, so a fullnameOverride or
+# another release name does not break it. A nameOverride changes that label:
+# then set the selector to the same name. With no namespaceSelector, it selects
+# the Services of its own namespace: the namespace of the kustomization.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tempo
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tempo
+  endpoints:
+    - port: tempo-prom-metrics
