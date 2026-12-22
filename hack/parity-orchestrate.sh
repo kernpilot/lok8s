@@ -3264,13 +3264,15 @@ ko_spec boolno.cloud '  network:' '    podSubnet: !!bool no' '    serviceSubnet:
 # ko_check <domain> <argv…>: one case, plus the rendered manifest diffed.
 ko_pre() { rm -rf "${PROJ}/clusters/${KO_DOMAIN}/.kubeone"; }
 # A run that stops at the inventory step keeps kubeone.yaml as it was and
-# leaves its render in kubeone.staging.yaml (kubeone::_build_manifest): the
-# snapshot is that render then, with a line that names the file.
+# leaves its render in its staging file, kubeone.staging.<random>
+# (kubeone::_build_manifest): the snapshot is that render then, with a line
+# that names the file.
 ko_post() {  # <impl>: the manifest as sorted JSON (or "absent"), then the temp-file count
-  local m="${PROJ}/clusters/${KO_DOMAIN}/.kubeone/kubeone.yaml" staged="${PROJ}/clusters/${KO_DOMAIN}/.kubeone/kubeone.staging.yaml"
+  local m="${PROJ}/clusters/${KO_DOMAIN}/.kubeone/kubeone.yaml" staged
+  staged="$(find "${PROJ}/clusters/${KO_DOMAIN}/.kubeone" -maxdepth 1 -name 'kubeone.staging.*' 2>/dev/null | head -n 1)"
   if [[ -f "${m}" ]]; then
     "${ROOT}/.bin/yq" -o=json -P 'sort_keys(..)' "${m}" | sed "s|${PROJ}|PROJ|g" > "${WORK}/kubeone.${1}.json"
-  elif [[ -f "${staged}" ]]; then
+  elif [[ -n "${staged}" && -f "${staged}" ]]; then
     { echo "staged, not published:"; "${ROOT}/.bin/yq" -o=json -P 'sort_keys(..)' "${staged}" | sed "s|${PROJ}|PROJ|g"; } > "${WORK}/kubeone.${1}.json"
   else
     echo absent > "${WORK}/kubeone.${1}.json"

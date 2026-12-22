@@ -54,16 +54,23 @@ func hostKeysLockWait() time.Duration {
 }
 
 // lockHostKeys takes the lock of the pin file file (an exclusive flock(2)
-// on .host-keys.lock beside it) and returns its release. A lock path that
-// is not a regular file (a link, a directory, a FIFO, a socket or a
+// on .host-keys.lock beside it) and returns its release (lockFile).
+func lockHostKeys(ctx context.Context, file string) (func(), error) {
+	return lockFile(ctx, filepath.Join(filepath.Dir(file), HostKeysLockFile), file)
+}
+
+// lockFile takes the lock path of the file guarded (an exclusive flock(2)
+// on path) and returns its release: the lock of the pin file
+// (lockHostKeys) and the lock of the build of kubeone.yaml
+// (Driver.buildManifest). The wait is LO_HOST_KEYS_LOCK_WAIT for both. A
+// lock path that is not a regular file (a link, a directory, a FIFO, a socket or a
 // device) is refused before the open; the open never follows a link,
 // never waits on a FIFO and never truncates, and the opened file must be a
 // regular file. A lock that another run holds past the wait, an open or a
 // lock that fails, and a ctx that ends during the wait are errors; the
 // error of an ended ctx is ctx.Err(). The lock trusts its directory, the
 // domain directory of the project.
-func lockHostKeys(ctx context.Context, file string) (func(), error) {
-	path := filepath.Join(filepath.Dir(file), HostKeysLockFile)
+func lockFile(ctx context.Context, path, guarded string) (func(), error) {
 	notRegular := fmt.Errorf("%s is not a regular file (a link, a directory, a FIFO, a socket or a device). Remove it, then run again", path)
 	if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
 		return nil, notRegular
@@ -96,7 +103,7 @@ func lockHostKeys(ctx context.Context, file string) (func(), error) {
 		}
 		if !time.Now().Before(deadline) {
 			_ = f.Close()
-			return nil, fmt.Errorf("another lo run holds %s, the lock of %s: when it ends, run again", path, file)
+			return nil, fmt.Errorf("another lo run holds %s, the lock of %s: when it ends, run again", path, guarded)
 		}
 		if err := hostKeysLockSleep(ctx, 200*time.Millisecond); err != nil {
 			_ = f.Close()

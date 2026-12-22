@@ -248,24 +248,71 @@ kubeone::declared_hosts() {
 # kubeone::_build_manifest <cluster_yaml> <provider> <work_dir> <config_file>
 # Generate the manifest (kubeone::generate_config) and append the host
 # inventory to it (_append_inventory: apiEndpoint, controlPlane.hosts,
-# staticWorkers.hosts, each host with its pin), in a staging file beside it:
-# <work_dir>/kubeone.staging.yaml. Manifest fields are versioned and strictly
-# validated by kubeone, unlike the legacy tfjson envelope, whose schema
-# drifted under us (KubeOne 1.13 rejected the old `control_plane.hosts`
-# shape). Only when both steps pass does the staging file replace
-# kubeone.yaml, and only then does the legacy host list (output.json) go.
-# So a run that stops (a host with no pin: the first provision after the
-# pins came) keeps kubeone.yaml and output.json as they were, with the
-# inventory of the cluster. The staging file of such a run stays: the
-# manifest that lo rendered, without its inventory (mode 0600 and in the
-# git-ignored work dir, as kubeone.yaml; it can hold registry credentials).
-# The next run renders over it. A render that fails leaves no staging file
-# (kubeone::generate_config renames its temp file only at its end). Go:
+# staticWorkers.hosts, each host with its pin), in a staging file of this
+# run beside it: <work_dir>/kubeone.staging.<random> (mktemp, mode 0600).
+# Manifest fields are versioned and strictly validated by kubeone, unlike
+# the legacy tfjson envelope, whose schema drifted under us (KubeOne 1.13
+# rejected the old `control_plane.hosts` shape). Only when both steps pass
+# does the staging file replace kubeone.yaml, and only then does the
+# legacy host list (output.json) go. So a run that stops (a host with no
+# pin: the first provision after the pins came) keeps kubeone.yaml and
+# output.json as they were, with the inventory of the cluster.
+#
+# The run holds the lock of the build, <work_dir>/.manifest.lock (flock(1),
+# the flock(2) lock that the lo binary takes too: Go Driver.buildManifest),
+# from the render to the publish. So two provisions of one domain never
+# build at the same time, and a run publishes only its own staging file.
+# LO_HOST_KEYS_LOCK_WAIT sets the wait for the lock (kubeone::_flock_wait).
+# Under the lock, a run first removes the staging files of earlier runs
+# (each is left by a run that stopped), so only the staging file of the
+# last run that stopped stays: the manifest that lo rendered, without its
+# inventory (in the git-ignored work dir, as kubeone.yaml; it can hold
+# registry credentials). A render that fails leaves no staging file. Go:
 # Driver.buildManifest.
 kubeone::_build_manifest() {
   local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}"
-  local staging="${work_dir}/kubeone.staging.yaml"
-  kubeone::generate_config "${cluster_yaml}" "${provider}" "${work_dir}" kubeone.staging.yaml || return 1
+  local lock="${work_dir}/.manifest.lock" flock_bin opened=0 rc=0
+  flock_bin="$(type -P flock)" || flock_bin=""
+  if [[ -z "${flock_bin}" || ! -x "${flock_bin}" ]]; then
+    error "kubeone: lo locks ${lock} before it builds ${work_dir}/kubeone.yaml, and flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS). lo changed nothing."
+    return 1
+  fi
+  if [[ -L "${lock}" || ( -e "${lock}" && ! -f "${lock}" ) ]]; then
+    error "kubeone: ${lock} is not a regular file (a link, a directory, a FIFO, a socket or a device). Remove it, then run again. lo changed nothing."
+    return 1
+  fi
+  # shellcheck disable=SC2094 # the function names <lock> in its messages only; fd 8 is its one open
+  kubeone::_build_manifest_locked "${cluster_yaml}" "${provider}" "${work_dir}" "${config_file}" "${lock}" "${flock_bin}" 8>>"${lock}" || rc=$?
+  if (( ! opened )); then
+    error "kubeone: cannot open the lock file ${lock}. Make sure that your account can write to ${work_dir}, then run again. lo changed nothing."
+    return 1
+  fi
+  return "${rc}"
+}
+
+# kubeone::_build_manifest_locked <cluster_yaml> <provider> <work_dir> <config_file> <lock> <flock>
+# The part of kubeone::_build_manifest with the lock file open on fd 8. It
+# sets opened (dynamic scope), takes the lock, and builds and publishes the
+# manifest. The lock ends when fd 8 closes, at the return.
+kubeone::_build_manifest_locked() {
+  opened=1
+  local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}" lock="${5}" flock_bin="${6}" old staging
+  kubeone::_flock_wait "${flock_bin}" 8 "${lock}" "${work_dir}/kubeone.yaml" "kubeone:" "lo changed nothing." || return 1
+  for old in "${work_dir}"/kubeone.staging.*; do
+    [[ -e "${old}" || -L "${old}" ]] || continue
+    if ! rm -f -- "${old}"; then
+      error "kubeone: cannot remove ${old}, the staging file of an earlier run. Remove it, then run lo provision again. lo changed nothing."
+      return 1
+    fi
+  done
+  if ! staging="$(mktemp "${work_dir}/kubeone.staging.XXXXXXXX")"; then
+    error "kubeone: cannot make a staging file in ${work_dir}. Check the free disk space and the permissions of ${work_dir}, then run lo provision again. lo changed nothing."
+    return 1
+  fi
+  if ! kubeone::generate_config "${cluster_yaml}" "${provider}" "${work_dir}" "${staging##*/}"; then
+    rm -f -- "${staging}"
+    return 1
+  fi
   if ! _append_inventory "${config_file}" "${staging}"; then
     error "kubeone: lo provision stopped before it changed ${work_dir}/kubeone.yaml: the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is ${staging}."
     return 1

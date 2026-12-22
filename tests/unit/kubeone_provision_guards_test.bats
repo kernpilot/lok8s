@@ -52,6 +52,9 @@ teardown() { teardown_tmpdir; }
 # Load the driver with every collaborator stubbed to SUCCEED. Individual tests
 # then break exactly one of them, so a failure can only come from that step.
 _load_provision() {
+  # The config holds the lock of the build (kubeone::_flock_wait), which the
+  # real kubeone::_build_manifest takes; its other functions are stubs below.
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
   source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/main"
 
   # :args normally parses the arg spec; here the domain is passed positionally.

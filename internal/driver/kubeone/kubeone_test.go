@@ -15,7 +15,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -690,9 +692,9 @@ func TestProvisionFullFlow(t *testing.T) {
 	inventoried := false
 	d.Hooks.AppendInventory = func(ctx context.Context, configFile, manifest string) error {
 		inventoried = true
-		// The inventory goes into the staging file, and the legacy host
-		// list stays until the staging file is in place.
-		if manifest != filepath.Join(wd, stagingManifest) {
+		// The inventory goes into the staging file of the run, and the
+		// legacy host list stays until the staging file is in place.
+		if filepath.Dir(manifest) != wd || !strings.HasPrefix(filepath.Base(manifest), stagingPrefix) {
 			t.Errorf("inventory manifest = %s", manifest)
 		}
 		if !fsutil.FileExists(filepath.Join(wd, "output.json")) {
@@ -729,10 +731,11 @@ func TestProvisionFullFlow(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(wd, "kubeone.yaml")); !strings.HasSuffix(string(b), "# the inventory\n") {
 		t.Errorf("kubeone.yaml is not the inventoried staging file:\n%s", b)
 	}
-	for _, gone := range []string{"output.json", stagingManifest} {
-		if fsutil.FileExists(filepath.Join(wd, gone)) {
-			t.Errorf("%s is left after the provision", gone)
-		}
+	if fsutil.FileExists(filepath.Join(wd, "output.json")) {
+		t.Error("output.json is left after the provision")
+	}
+	if staged := stagedFiles(t, wd); len(staged) != 0 {
+		t.Errorf("staging files are left after the provision: %q", staged)
 	}
 	// Kubeconfig copied to the standard location with mode 600.
 	dst := filepath.Join(p.Base, ".kubeconfig", "test-prod.yaml")
@@ -745,12 +748,28 @@ func TestProvisionFullFlow(t *testing.T) {
 	}
 }
 
+// stagedFiles lists the staging files in the work dir wd.
+func stagedFiles(t *testing.T, wd string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), stagingPrefix) {
+			out = append(out, filepath.Join(wd, e.Name()))
+		}
+	}
+	return out
+}
+
 // The first provision after the pins came, on a cluster with a complete
 // inventory: the inventory stops (a host with no pin). kubeone.yaml and the
 // legacy host list stay as they were, so status and reset can read the
-// hosts after a capture; the staging file holds the render of the run,
-// without its inventory. A render that cannot write the staging file (a
-// directory at its path) keeps them too.
+// hosts after a capture; the staging file of the run (mode 0600) holds its
+// render, without its inventory. A render that fails (no core template)
+// keeps them too, and leaves no staging file.
 func TestProvisionKeepsTheManifestAndTheHostListWhenTheInventoryStops(t *testing.T) {
 	const old = "apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncontrolPlane:\n  hosts:\n    - publicAddress: \"203.0.113.1\"\n      hostname: \"cp-0\"\n"
 	for name, breakRender := range map[string]bool{"the inventory stops": false, "the render fails": true} {
@@ -760,7 +779,7 @@ func TestProvisionKeepsTheManifestAndTheHostListWhenTheInventoryStops(t *testing
 			testutil.WriteFile(t, filepath.Join(p.Lok8s, "drivers", "kubeone", "cluster", "core", "kubeone.yaml"), realCoreTemplate(t))
 			wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
 			if breakRender {
-				if err := os.MkdirAll(filepath.Join(wd, stagingManifest), 0o755); err != nil {
+				if err := os.Remove(filepath.Join(p.Lok8s, "drivers", "kubeone", "cluster", "core", "kubeone.yaml")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -779,16 +798,129 @@ func TestProvisionKeepsTheManifestAndTheHostListWhenTheInventoryStops(t *testing
 			if b, _ := os.ReadFile(filepath.Join(wd, "output.json")); string(b) != "{\"hosts\": []}" {
 				t.Errorf("output.json changed or is gone: %q", b)
 			}
-			if staged := fsutil.FileExists(filepath.Join(wd, stagingManifest)); staged == breakRender {
-				t.Errorf("the staging file is there: %v, want %v (the render of the run when the inventory stops)", staged, !breakRender)
+			staged := stagedFiles(t, wd)
+			if breakRender {
+				if len(staged) != 0 {
+					t.Errorf("a render that fails left staging files: %q", staged)
+				}
+			} else {
+				if len(staged) != 1 {
+					t.Fatalf("staging files %q, want the one of the run", staged)
+				}
+				if fi, err := os.Stat(staged[0]); err != nil || fi.Mode().Perm() != 0o600 {
+					t.Errorf("the staging file: %v, %v (want mode 0600)", fi, err)
+				}
+				if !strings.Contains(errBuf.String(), "kubeone: lo provision stopped before it changed "+filepath.Join(wd, "kubeone.yaml")+": the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is "+staged[0]+".") {
+					t.Errorf("stderr = %q", errBuf.String())
+				}
 			}
 			if len(runner.calls) != 0 {
 				t.Errorf("kubeone ran: %v", runner.calls)
 			}
-			if !breakRender && !strings.Contains(errBuf.String(), "kubeone: lo provision stopped before it changed "+filepath.Join(wd, "kubeone.yaml")+": the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is "+filepath.Join(wd, stagingManifest)+".") {
-				t.Errorf("stderr = %q", errBuf.String())
-			}
 		})
+	}
+}
+
+// Runs that stop one after the other keep only the staging file of the
+// last run (each run removes the staging files of earlier runs under the
+// lock of the build), and a render that fails after them leaves none.
+func TestBuildManifestKeepsOnlyTheStagingFileOfTheLastRun(t *testing.T) {
+	clearVarEnv(t)
+	d, _, _, p := testDriver(t, &fakeProvider{})
+	core := filepath.Join(p.Lok8s, "drivers", "kubeone", "cluster", "core", "kubeone.yaml")
+	testutil.WriteFile(t, core, realCoreTemplate(t))
+	wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
+	spec := filepath.Join(p.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml")
+	testutil.WriteFile(t, filepath.Join(wd, "kubeone.yaml"), "old\n")
+	d.Hooks.AppendInventory = func(ctx context.Context, configFile, manifest string) error {
+		return ui.Handled(errors.New("no pin"))
+	}
+	var seen []string
+	for range 2 {
+		if err := d.buildManifest(t.Context(), spec, wd); err == nil {
+			t.Fatal("buildManifest passed")
+		}
+		staged := stagedFiles(t, wd)
+		if len(staged) != 1 || slices.Contains(seen, staged[0]) {
+			t.Fatalf("staging files %q after the runs %q", staged, seen)
+		}
+		seen = append(seen, staged[0])
+	}
+	if err := os.Remove(core); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.buildManifest(t.Context(), spec, wd); err == nil {
+		t.Fatal("buildManifest passed without a core template")
+	}
+	if staged := stagedFiles(t, wd); len(staged) != 0 {
+		t.Errorf("staging files after a render that fails: %q", staged)
+	}
+	if b, _ := os.ReadFile(filepath.Join(wd, "kubeone.yaml")); string(b) != "old\n" {
+		t.Errorf("kubeone.yaml changed: %q", b)
+	}
+}
+
+// Two builds of one domain: the second, started while the first holds the
+// lock of the build (here from its inventory step, with no wait), stops and
+// changes nothing, and the first publishes its own staging file. A build
+// that finds the lock held stops before the render.
+func TestASecondBuildStopsWhileTheFirstHoldsTheLock(t *testing.T) {
+	clearVarEnv(t)
+	t.Setenv(hostKeysLockWaitEnv, "0")
+	d, _, errBuf, p := testDriver(t, &fakeProvider{})
+	testutil.WriteFile(t, filepath.Join(p.Lok8s, "drivers", "kubeone", "cluster", "core", "kubeone.yaml"), realCoreTemplate(t))
+	wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
+	spec := filepath.Join(p.Clusters, "test.lok8s.dev", "cluster.lok8s.yaml")
+	if err := os.MkdirAll(wd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var second error
+	d.Hooks.AppendInventory = func(ctx context.Context, configFile, manifest string) error {
+		before := stagedFiles(t, wd)
+		second = d.buildManifest(ctx, spec, wd)
+		if after := stagedFiles(t, wd); !slices.Equal(before, after) {
+			t.Errorf("the second build changed the staging files: %q, then %q", before, after)
+		}
+		f, err := os.OpenFile(manifest, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = f.WriteString("# the inventory of the first build\n")
+		return err
+	}
+	if err := d.buildManifest(t.Context(), spec, wd); err != nil {
+		t.Fatalf("the first build: %v\n%s", err, errBuf.String())
+	}
+	lock := filepath.Join(wd, ManifestLockFile)
+	want := "[error] kubeone: another lo run holds " + lock + ", the lock of " + filepath.Join(wd, "kubeone.yaml") + ": when it ends, run again. lo changed nothing.\n"
+	if second == nil || errBuf.String() != want {
+		t.Errorf("the second build: %v\n%s", second, errBuf.String())
+	}
+	if b, _ := os.ReadFile(filepath.Join(wd, "kubeone.yaml")); !strings.HasSuffix(string(b), "# the inventory of the first build\n") {
+		t.Errorf("kubeone.yaml is not the staging file of the first build:\n%s", b)
+	}
+	if staged := stagedFiles(t, wd); len(staged) != 0 {
+		t.Errorf("staging files are left: %q", staged)
+	}
+
+	// A lock that another run holds stops a build before the render.
+	errBuf.Reset()
+	l, err := os.OpenFile(lock, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	rendered := false
+	d.Hooks.AppendInventory = func(ctx context.Context, configFile, manifest string) error { rendered = true; return nil }
+	if err := d.buildManifest(t.Context(), spec, wd); err == nil || rendered || errBuf.String() != want {
+		t.Errorf("a held lock: %v, rendered %v\n%s", err, rendered, errBuf.String())
+	}
+	if staged := stagedFiles(t, wd); len(staged) != 0 {
+		t.Errorf("a held lock left staging files: %q", staged)
 	}
 }
 

@@ -194,30 +194,67 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 	return os.Chmod(dst, 0o600)
 }
 
-// stagingManifest is the file in the work dir that buildManifest generates
-// and inventories before it replaces kubeone.yaml.
-const stagingManifest = "kubeone.staging.yaml"
+const (
+	// stagingPrefix starts the name of the staging file of a build, in the
+	// work dir: kubeone.staging.<random> (os.CreateTemp; bash: mktemp).
+	stagingPrefix = "kubeone.staging."
+	// ManifestLockFile is the lock of the build of kubeone.yaml, in the
+	// work dir (bash: kubeone::_build_manifest takes the same flock).
+	ManifestLockFile = ".manifest.lock"
+)
 
 // buildManifest generates the manifest (generateConfig) and appends the
 // host inventory to it (Hooks.AppendInventory: apiEndpoint,
 // controlPlane.hosts, staticWorkers.hosts, each host with its pin), in a
-// staging file beside it, <workDir>/kubeone.staging.yaml (bash:
-// kubeone::_build_manifest). Manifest fields are versioned and strictly
-// validated by kubeone, unlike the legacy tfjson envelope, whose schema
-// drifted under us. Only when both steps pass does the staging file
-// replace kubeone.yaml, and only then does the legacy host list
-// (output.json) go. So a run that stops (a host with no pin: the first
-// provision after the pins came) keeps kubeone.yaml and output.json as
-// they were, with the inventory of the cluster. The staging file of such a
-// run stays: the manifest that lo rendered, without its inventory (mode
-// 0600 and in the git-ignored work dir, as kubeone.yaml; it can hold
-// registry credentials). The next run renders over it. A render that fails
-// leaves no staging file (generateConfig renames its temp file only at its
-// end).
+// staging file of this run beside it, <workDir>/kubeone.staging.<random>
+// (mode 0600; bash: kubeone::_build_manifest). Manifest fields are
+// versioned and strictly validated by kubeone, unlike the legacy tfjson
+// envelope, whose schema drifted under us. Only when both steps pass does
+// the staging file replace kubeone.yaml, and only then does the legacy
+// host list (output.json) go. So a run that stops (a host with no pin: the
+// first provision after the pins came) keeps kubeone.yaml and output.json
+// as they were, with the inventory of the cluster.
+//
+// The run holds the lock of the build (ManifestLockFile, lockFile) from the
+// render to the publish, so two provisions of one domain never build at
+// the same time, and a run publishes only its own staging file. Under the
+// lock, a run first removes the staging files of earlier runs (each is
+// left by a run that stopped), so only the staging file of the last run
+// that stopped stays: the manifest that lo rendered, without its inventory
+// (in the git-ignored work dir, as kubeone.yaml; it can hold registry
+// credentials). A render that fails leaves no staging file.
 func (d *Driver) buildManifest(ctx context.Context, clusterYAML, workDir string) error {
-	staging := filepath.Join(workDir, stagingManifest)
 	manifest := filepath.Join(workDir, "kubeone.yaml")
-	if err := d.generateConfig(ctx, clusterYAML, d.deps.ProviderName, workDir, stagingManifest); err != nil {
+	release, err := lockFile(ctx, filepath.Join(workDir, ManifestLockFile), manifest)
+	if err != nil {
+		ui.ErrorTo(d.stderr(), "kubeone: %v. lo changed nothing.", err)
+		return ui.Handled(fmt.Errorf("kubeone: the lock of %s: %w", manifest, err))
+	}
+	defer release()
+	entries, err := os.ReadDir(workDir)
+	if err != nil {
+		ui.ErrorTo(d.stderr(), "kubeone: cannot read %s: %v. lo changed nothing.", workDir, err)
+		return ui.Handled(fmt.Errorf("kubeone: cannot read %s: %w", workDir, err))
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), stagingPrefix) {
+			continue
+		}
+		old := filepath.Join(workDir, e.Name())
+		if err := os.Remove(old); err != nil {
+			ui.ErrorTo(d.stderr(), "kubeone: cannot remove %s, the staging file of an earlier run. Remove it, then run lo provision again. lo changed nothing.", old)
+			return ui.Handled(fmt.Errorf("kubeone: cannot remove %s: %w", old, err))
+		}
+	}
+	f, err := os.CreateTemp(workDir, stagingPrefix+"*")
+	if err != nil {
+		ui.ErrorTo(d.stderr(), "kubeone: cannot make a staging file in %s. Check the free disk space and the permissions of %s, then run lo provision again. lo changed nothing.", workDir, workDir)
+		return ui.Handled(fmt.Errorf("kubeone: cannot make a staging file: %w", err))
+	}
+	staging := f.Name()
+	_ = f.Close()
+	if err := d.generateConfig(ctx, clusterYAML, d.deps.ProviderName, workDir, filepath.Base(staging)); err != nil {
+		_ = os.Remove(staging)
 		return err
 	}
 	if d.Hooks.AppendInventory != nil {

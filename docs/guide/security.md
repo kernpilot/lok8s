@@ -290,9 +290,17 @@ the host and three ways to get a pin:
 An existing KubeOne cluster has no pin file yet. Its next `lo provision`
 stops until you capture the pins. The stop changes neither `kubeone.yaml`
 nor a legacy `output.json` in `.kubeone/`: the hosts of the cluster stay
-there. The manifest that the run rendered, without its inventory, is in
-`.kubeone/kubeone.staging.yaml`. lo puts it in place of `kubeone.yaml`, and
-removes `output.json`, only in a run that passes the pin check.
+there. The manifest that the run rendered, without its inventory, is in the
+staging file of the run, `.kubeone/kubeone.staging.<random>`. lo puts it in
+place of `kubeone.yaml`, and removes `output.json`, only in a run that
+passes the pin check. The next run removes it.
+
+A run holds the lock `.kubeone/.manifest.lock` (flock) from the render of
+the manifest to its publish, so two provisions of one domain do not build at
+the same time. A run that finds the lock held waits as for the lock of the
+pins (`LO_HOST_KEYS_LOCK_WAIT`), then stops and changes nothing. The bash
+tree takes this lock with the `flock` command, so `lo recover` on KubeOne
+(its provision phase runs the bash tree) needs it too.
 
 ### Capture the keys of a running cluster
 

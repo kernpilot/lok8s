@@ -579,10 +579,11 @@ cp-1.example.com ecdsa-sha2-nistp256 ${EC3}
 }
 
 # ── the manifest is staged until the pin check passed ───
-# kubeone::_build_manifest generates the manifest and its inventory in
-# kubeone.staging.yaml, and replaces kubeone.yaml (and removes the legacy
-# output.json) only when both passed. generate_config is a stub that
-# writes the seed under the name that it gets.
+# kubeone::_build_manifest generates the manifest and its inventory in a
+# staging file of the run (kubeone.staging.<random>), under the lock of the
+# build (.kubeone/.manifest.lock), and replaces kubeone.yaml (and removes
+# the legacy output.json) only when both passed. generate_config is a stub
+# that writes the seed under the name that it gets.
 
 # _old_inventory: kubeone.yaml of a cluster with a complete inventory
 # (hosts, no pins) and the legacy host list of an older lok8s.
@@ -604,37 +605,110 @@ YAML
   kubeone::generate_config() { cp -- "${SEED}" "${3}/${4:-kubeone.yaml}"; }
 }
 
-@test "the first provision after the pins: a host with no pin keeps kubeone.yaml and output.json, and the staging file holds the render" {
+# _staged: the staging files in the work dir, one per line.
+_staged() {
+  find "${MANIFEST%/*}" -maxdepth 1 -name 'kubeone.staging.*' | sort
+}
+
+# _build: one build of the test cluster.
+_build() {
+  kubeone::_build_manifest "${BATS_TEST_TMPDIR}/cluster.yaml" "" "${MANIFEST%/*}" "${DESCRIPTOR}"
+}
+
+@test "the first provision after the pins: a host with no pin keeps kubeone.yaml and output.json, and the staging file of the run holds the render" {
   _old_inventory
-  run kubeone::_build_manifest "${BATS_TEST_TMPDIR}/cluster.yaml" "" "${MANIFEST%/*}" "${DESCRIPTOR}"
+  run _build
   assert_failure
   assert_output --partial "[error] kubeone inventory: no pinned host key for cp-0, worker-0 in ${PINS}."
-  assert_output --partial "[error] kubeone: lo provision stopped before it changed ${MANIFEST}: the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is ${MANIFEST%/*}/kubeone.staging.yaml."
+  local staged
+  staged="$(_staged)"
+  [[ "${staged}" =~ /kubeone\.staging\.[A-Za-z0-9]{8}$ ]] || { echo "staging files: ${staged}" >&2; return 1; }
+  assert_output --partial "[error] kubeone: lo provision stopped before it changed ${MANIFEST}: the manifest and the host list of the cluster stay as they were. The manifest of this run, without its inventory, is ${staged}."
   cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
   [ "$(cat "${MANIFEST%/*}/output.json")" = '{"hosts": "legacy"}' ]
-  cmp "${MANIFEST%/*}/kubeone.staging.yaml" "${SEED}"
+  cmp "${staged}" "${SEED}"
+  [ "$(stat -c %a "${staged}")" = 600 ]
 }
 
 @test "after a capture, the provision replaces kubeone.yaml with the pinned inventory and removes output.json" {
   _old_inventory
   write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
-  run kubeone::_build_manifest "${BATS_TEST_TMPDIR}/cluster.yaml" "" "${MANIFEST%/*}" "${DESCRIPTOR}"
+  run _build
   assert_success
   run yq -r '.controlPlane.hosts[0].sshHostPublicKey' "${MANIFEST}"
   assert_output "${EC1}"
   [ ! -e "${MANIFEST%/*}/output.json" ]
-  [ ! -e "${MANIFEST%/*}/kubeone.staging.yaml" ]
+  run _staged
+  assert_output ""
 }
 
 @test "a render that fails keeps kubeone.yaml and output.json, and leaves no staging file" {
   _old_inventory
   write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
   kubeone::generate_config() { return 1; }
-  run kubeone::_build_manifest "${BATS_TEST_TMPDIR}/cluster.yaml" "" "${MANIFEST%/*}" "${DESCRIPTOR}"
+  run _build
   assert_failure
   cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
   [ -e "${MANIFEST%/*}/output.json" ]
-  [ ! -e "${MANIFEST%/*}/kubeone.staging.yaml" ]
+  run _staged
+  assert_output ""
+}
+
+@test "runs that stop one after the other keep only the staging file of the last run" {
+  _old_inventory
+  local first second
+  run _build
+  assert_failure
+  first="$(_staged)"
+  run _build
+  assert_failure
+  second="$(_staged)"
+  [[ -n "${second}" && "${second}" != *$'\n'* && "${second}" != "${first}" ]] || { echo "first: ${first}, then: ${second}" >&2; return 1; }
+  assert_output --partial "The manifest of this run, without its inventory, is ${second}."
+  # A render that fails after them removes the last one too: no staging file
+  # is older than the last run.
+  kubeone::generate_config() { return 1; }
+  run _build
+  assert_failure
+  run _staged
+  assert_output ""
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+}
+
+@test "a second build while one holds the lock of the build stops, and the first publishes only its own staging file" {
+  _old_inventory
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  local log="${BATS_TEST_TMPDIR}/second.log"
+  # The first build runs the second from its inventory step, with no wait.
+  eval "_first_inventory() $(declare -f _append_inventory | tail -n +2)"
+  _append_inventory() {
+    local mine
+    mine="$(_staged)"
+    LO_HOST_KEYS_LOCK_WAIT=0 _build > "${log}" 2>&1 && echo "the second build passed" >> "${log}"
+    [[ "$(_staged)" == "${mine}" ]] || echo "the second build changed the staging files: $(_staged)" >> "${log}"
+    _first_inventory "$@"
+  }
+  run _build
+  assert_success
+  run cat "${log}"
+  assert_output "[error] kubeone: another lo run holds ${MANIFEST%/*}/.manifest.lock, the lock of ${MANIFEST}: when it ends, run again. lo changed nothing."
+  run yq -r '.controlPlane.hosts[0].sshHostPublicKey' "${MANIFEST}"
+  assert_output "${EC1}"
+  run _staged
+  assert_output ""
+}
+
+@test "the build stops before the render when flock is missing or the lock is not a regular file" {
+  _old_inventory
+  kubeone::generate_config() { echo "the render ran" >&2; return 1; }
+  PATH="${BATS_TEST_TMPDIR}/nobin" run _build
+  assert_failure
+  assert_output "[error] kubeone: lo locks ${MANIFEST%/*}/.manifest.lock before it builds ${MANIFEST}, and flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS). lo changed nothing."
+  mkdir "${MANIFEST%/*}/.manifest.lock"
+  run _build
+  assert_failure
+  assert_output "[error] kubeone: ${MANIFEST%/*}/.manifest.lock is not a regular file (a link, a directory, a FIFO, a socket or a device). Remove it, then run again. lo changed nothing."
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
 }
 
 @test "driver::provision builds the manifest through the staging file" {
