@@ -182,21 +182,40 @@ func fixtureKey(t *testing.T, name string) string {
 	return ""
 }
 
+// kubectlWords splits the argv of a kubectl call of the capture: the
+// kubeconfig, and the words after the global flags (--kubeconfig <file>,
+// --request-timeout=<d>), so a fake reads the verb wherever the flags end.
+func kubectlWords(args []string) (kubeconfig string, words []string) {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--kubeconfig" && i+1 < len(args):
+			kubeconfig = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--request-timeout="):
+		default:
+			return kubeconfig, args[i:]
+		}
+	}
+	return kubeconfig, nil
+}
+
 func TestKubeoneHostKeysCaptureEndToEnd(t *testing.T) {
 	r, base := kubeoneProject(t)
 	ec1 := fixtureKey(t, "EC1")
 	r.handler = func(c execx.Cmd) error {
-		if c.Name != "kubectl" || c.Args[1] != filepath.Join(base, ".kubeconfig", "beta.yaml") {
+		kc, words := kubectlWords(c.Args)
+		if c.Name != "kubectl" || kc != filepath.Join(base, ".kubeconfig", "beta.yaml") || len(words) == 0 {
 			return fmt.Errorf("unexpected %s %q", c.Name, c.Args)
 		}
-		switch c.Args[2] {
+		switch words[0] {
 		case "get":
-			if c.Args[3] == "nodes" {
+			if len(words) > 1 && words[1] == "nodes" {
 				_, err := io.WriteString(c.Stdout, `{"items":[{"metadata":{"name":"beta-cp"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}`)
 				return err
 			}
-			b, _ := json.Marshal(map[string]any{"status": map[string]any{"phase": "Succeeded", "containerStatuses": []any{
-				map[string]any{"state": map[string]any{"terminated": map[string]any{"message": "ecdsa-sha2-nistp256 " + ec1 + " root@beta-cp\n"}}}}}})
+			read := map[string]any{"name": "read", "state": map[string]any{"terminated": map[string]any{"message": "ecdsa-sha2-nistp256 " + ec1 + " root@beta-cp\n"}}}
+			status := map[string]any{"phase": "Succeeded", "containerStatuses": []any{read}}
+			b, _ := json.Marshal(map[string]any{"spec": map[string]any{"nodeName": "beta-cp"}, "status": status})
 			_, err := c.Stdout.Write(b)
 			return err
 		case "create":
@@ -219,7 +238,7 @@ func TestKubeoneHostKeysCaptureEndToEnd(t *testing.T) {
 	if err != nil || pins["beta-cp"] != "ecdsa-sha2-nistp256 "+ec1 || len(pins) != 1 {
 		t.Errorf("pins = %v, %v", pins, err)
 	}
-	if !r.has("kubectl --kubeconfig " + filepath.Join(base, ".kubeconfig", "beta.yaml") + " delete pod -n kube-system -l lok8s.dev/host-key-capture=") {
+	if !r.has("kubectl --kubeconfig " + filepath.Join(base, ".kubeconfig", "beta.yaml") + " --request-timeout=30s delete pod -n kube-system -l lok8s.dev/host-key-capture=") {
 		t.Errorf("no delete of the pods: %q", r.calls)
 	}
 
