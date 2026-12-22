@@ -460,6 +460,149 @@ type CaptureRequest struct {
 // printed.
 var ErrCaptureRefused = errors.New("host key capture refused")
 
+// captureDeclared is the set of the server names of the descriptor of a
+// capture (req.Declared): a name twice, and a descriptor with no server
+// name, stop the capture. A name that is not a server name is left out.
+func captureDeclared(stderr io.Writer, req CaptureRequest) (map[string]bool, error) {
+	declared := map[string]bool{}
+	for _, n := range req.Declared {
+		if !HostNameRe.MatchString(n) {
+			continue
+		}
+		if declared[n] {
+			ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares %s twice (server[].name), so lo cannot tell which host has which pin. Give each server its own name.", req.Domain, n)
+			return nil, ErrCaptureRefused
+		}
+		declared[n] = true
+	}
+	if len(declared) == 0 {
+		ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares no server (server[].name), so no host can have a pin.", req.Domain)
+		return nil, ErrCaptureRefused
+	}
+	return declared, nil
+}
+
+// captureTargets is the hosts that a capture reads, from the declared
+// names and the Node list: with req.Only, each named host (it must be a
+// declared server and a Ready Node); else each declared server that is a
+// Ready Node (the others get a warning), at least one.
+func captureTargets(stderr io.Writer, req CaptureRequest, declared map[string]bool, nodes []NodeState) ([]string, error) {
+	ready := map[string]bool{}
+	for _, n := range nodes {
+		ready[n.Name] = n.Ready
+	}
+	var targets []string
+	if len(req.Only) > 0 {
+		seen := map[string]bool{}
+		for _, n := range req.Only {
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if !declared[n] {
+				ui.ErrorTo(stderr, "kubeone host-keys: --node %s is not a server of the descriptor of %s.", ui.Shown(n), req.Domain)
+				return nil, ErrCaptureRefused
+			}
+			if !ready[n] {
+				ui.ErrorTo(stderr, "kubeone host-keys: %s is not a Ready Node of the cluster, so no pod can read its key. For a host that is not in the cluster: lo provision --trust-host-key %s=SHA256:<fingerprint> (the fingerprint from the console of the provider).", n, n)
+				return nil, ErrCaptureRefused
+			}
+			targets = append(targets, n)
+		}
+		return targets, nil
+	}
+	for _, n := range req.Declared {
+		if !declared[n] {
+			continue
+		}
+		if !ready[n] {
+			ui.WarnTo(stderr, "kubeone host-keys: skipping %s: not a Ready Node of the cluster. For a host that is not in the cluster: lo provision --trust-host-key %s=SHA256:<fingerprint>.", n, n)
+			continue
+		}
+		targets = append(targets, n)
+	}
+	if len(targets) == 0 {
+		ui.ErrorTo(stderr, "kubeone host-keys: no server of the descriptor of %s is a Ready Node of the cluster. Nothing was written.", req.Domain)
+		return nil, ErrCaptureRefused
+	}
+	return targets, nil
+}
+
+// captureLock takes the lock of the pin file file for the merge of a
+// capture (lockHostKeys), within the deadline of ctx: a signal (parent)
+// returns its error, a wait that the deadline ends and a lock that fails
+// stop the capture with a line.
+func captureLock(ctx, parent context.Context, stderr io.Writer, file string, wait time.Duration) (func(), error) {
+	release, err := lockHostKeys(ctx, file)
+	if err == nil {
+		return release, nil
+	}
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		ui.ErrorTo(stderr, "kubeone host-keys: the wait for the lock of %s did not end within the %s of the capture. Nothing was written.", file, wait)
+		return nil, ErrCaptureRefused
+	}
+	ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+	return nil, ErrCaptureRefused
+}
+
+// mergeCapture reads the pin file file again (the caller holds its lock)
+// and merges the keys of the targets into it: a new pin for a target with
+// none, unless another run removed its pin (first, the read at the start)
+// or wrote the file (state) while the capture ran; a target whose pin is
+// its key stays unchanged; a target with another pin, or a pin that does
+// not parse, stops the capture. It returns the pins to write and the
+// status of each target ("new" or "unchanged").
+func mergeCapture(stderr io.Writer, file string, targets []string, keys map[string]HostKey, first map[string]string, state *pinFileState) (map[string]string, map[string]string, error) {
+	pins, err := ReadHostKeys(file)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+		return nil, nil, ErrCaptureRefused
+	}
+	written, err := state.written(file)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+		return nil, nil, ErrCaptureRefused
+	}
+	merged := maps.Clone(pins)
+	refused := false
+	status := map[string]string{}
+	for _, n := range targets {
+		key := keys[n]
+		old, ok := pins[n]
+		_, hadPin := first[n]
+		switch {
+		case !ok && hadPin:
+			ui.ErrorTo(stderr, "kubeone host-keys: another run removed the pin of %s from %s while this capture ran (lo kubeone host-keys forget). lo does not pin it again from this run: check the host, then capture again.", n, file)
+			refused = true
+		case !ok && written:
+			ui.ErrorTo(stderr, "kubeone host-keys: another run wrote %s while this capture ran, so lo does not pin %s from this run: a pin that another run added and a forget removed in that time would come back. Capture again.", file, n)
+			refused = true
+		case !ok:
+			merged[n] = key.Value
+			status[n] = "new"
+		case old == key.Value:
+			status[n] = "unchanged"
+		default:
+			k, perr := ParseHostKey(old)
+			if perr != nil {
+				ui.ErrorTo(stderr, "kubeone host-keys: %s lo does not replace a pin. Check the host, then run lo kubeone host-keys forget %s and capture again.", HostKeyProblem(n, file, perr), n)
+				refused = true
+				continue
+			}
+			ui.ErrorTo(stderr, "kubeone host-keys: the Node %s reports another key (%s) than its pin in %s (%s). lo does not replace a pin. If the host was rebuilt, check it, then run lo kubeone host-keys forget %s and capture again.", n, key.Fingerprint, file, k.Fingerprint, n)
+			refused = true
+		}
+	}
+	if refused {
+		ui.ErrorTo(stderr, "kubeone host-keys: nothing was written.")
+		return nil, nil, ErrCaptureRefused
+	}
+	return merged, status, nil
+}
+
 // Run captures the keys, checks them against the pins of the file, and
 // writes the new pins. A pin is never replaced: a host whose Node reports
 // another key than its pin stops the run, and the run then writes nothing.
@@ -482,20 +625,9 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 	wait := c.wait()
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	declared := map[string]bool{}
-	for _, n := range req.Declared {
-		if !HostNameRe.MatchString(n) {
-			continue
-		}
-		if declared[n] {
-			ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares %s twice (server[].name), so lo cannot tell which host has which pin. Give each server its own name.", req.Domain, n)
-			return ErrCaptureRefused
-		}
-		declared[n] = true
-	}
-	if len(declared) == 0 {
-		ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares no server (server[].name), so no host can have a pin.", req.Domain)
-		return ErrCaptureRefused
+	declared, err := captureDeclared(stderr, req)
+	if err != nil {
+		return err
 	}
 	// The state of the file first, then its pins: a write between the two
 	// makes the merge refuse, never accept, a new pin.
@@ -522,44 +654,9 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
 		return ErrCaptureRefused
 	}
-	ready := map[string]bool{}
-	for _, n := range nodes {
-		ready[n.Name] = n.Ready
-	}
-
-	var targets []string
-	if len(req.Only) > 0 {
-		seen := map[string]bool{}
-		for _, n := range req.Only {
-			if seen[n] {
-				continue
-			}
-			seen[n] = true
-			if !declared[n] {
-				ui.ErrorTo(stderr, "kubeone host-keys: --node %s is not a server of the descriptor of %s.", ui.Shown(n), req.Domain)
-				return ErrCaptureRefused
-			}
-			if !ready[n] {
-				ui.ErrorTo(stderr, "kubeone host-keys: %s is not a Ready Node of the cluster, so no pod can read its key. For a host that is not in the cluster: lo provision --trust-host-key %s=SHA256:<fingerprint> (the fingerprint from the console of the provider).", n, n)
-				return ErrCaptureRefused
-			}
-			targets = append(targets, n)
-		}
-	} else {
-		for _, n := range req.Declared {
-			if !declared[n] {
-				continue
-			}
-			if !ready[n] {
-				ui.WarnTo(stderr, "kubeone host-keys: skipping %s: not a Ready Node of the cluster. For a host that is not in the cluster: lo provision --trust-host-key %s=SHA256:<fingerprint>.", n, n)
-				continue
-			}
-			targets = append(targets, n)
-		}
-		if len(targets) == 0 {
-			ui.ErrorTo(stderr, "kubeone host-keys: no server of the descriptor of %s is a Ready Node of the cluster. Nothing was written.", req.Domain)
-			return ErrCaptureRefused
-		}
+	targets, err := captureTargets(stderr, req, declared, nodes)
+	if err != nil {
+		return err
 	}
 
 	keys, err := c.Capture(ctx, targets)
@@ -592,65 +689,17 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 
 	// The merge reads the pin file again under its lock: another writer
 	// can have added a pin while the pods ran, and that pin stays.
-	release, err := lockHostKeys(ctx, req.File)
+	release, err := captureLock(ctx, parent, stderr, req.File, wait)
 	if err != nil {
-		if parent.Err() != nil {
-			return parent.Err()
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			ui.ErrorTo(stderr, "kubeone host-keys: the wait for the lock of %s did not end within the %s of the capture. Nothing was written.", req.File, wait)
-			return ErrCaptureRefused
-		}
-		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
-		return ErrCaptureRefused
+		return err
 	}
 	defer release()
 	if err := ended(); err != nil {
 		return err
 	}
-	first := pins
-	if pins, err = ReadHostKeys(req.File); err != nil {
-		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
-		return ErrCaptureRefused
-	}
-	written, err := state.written(req.File)
+	merged, status, err := mergeCapture(stderr, req.File, targets, keys, pins, state)
 	if err != nil {
-		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
-		return ErrCaptureRefused
-	}
-	merged := maps.Clone(pins)
-	refused := false
-	status := map[string]string{}
-	for _, n := range targets {
-		key := keys[n]
-		old, ok := pins[n]
-		_, hadPin := first[n]
-		switch {
-		case !ok && hadPin:
-			ui.ErrorTo(stderr, "kubeone host-keys: another run removed the pin of %s from %s while this capture ran (lo kubeone host-keys forget). lo does not pin it again from this run: check the host, then capture again.", n, req.File)
-			refused = true
-		case !ok && written:
-			ui.ErrorTo(stderr, "kubeone host-keys: another run wrote %s while this capture ran, so lo does not pin %s from this run: a pin that another run added and a forget removed in that time would come back. Capture again.", req.File, n)
-			refused = true
-		case !ok:
-			merged[n] = key.Value
-			status[n] = "new"
-		case old == key.Value:
-			status[n] = "unchanged"
-		default:
-			k, perr := ParseHostKey(old)
-			if perr != nil {
-				ui.ErrorTo(stderr, "kubeone host-keys: %s lo does not replace a pin. Check the host, then run lo kubeone host-keys forget %s and capture again.", HostKeyProblem(n, req.File, perr), n)
-				refused = true
-				continue
-			}
-			ui.ErrorTo(stderr, "kubeone host-keys: the Node %s reports another key (%s) than its pin in %s (%s). lo does not replace a pin. If the host was rebuilt, check it, then run lo kubeone host-keys forget %s and capture again.", n, key.Fingerprint, req.File, k.Fingerprint, n)
-			refused = true
-		}
-	}
-	if refused {
-		ui.ErrorTo(stderr, "kubeone host-keys: nothing was written.")
-		return ErrCaptureRefused
+		return err
 	}
 	if c.beforeWrite != nil {
 		c.beforeWrite()

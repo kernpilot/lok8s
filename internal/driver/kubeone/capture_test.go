@@ -871,7 +871,7 @@ func TestAWriteThatEndsBeforeItsRenameChangesNothing(t *testing.T) {
 			c := newCapture(f, &stderr)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			want := error(context.Canceled)
+			want := context.Canceled
 			if name == "a signal" {
 				hook(t, cancel)
 			} else {
