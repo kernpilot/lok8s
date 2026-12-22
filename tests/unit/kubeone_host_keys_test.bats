@@ -1198,7 +1198,9 @@ YAML
       echo "Host key verification failed." >&2
       return 255
     fi
-    # SSH_GET and SSH_DELETE: notfound or fail makes that kubectl call fail;
+    # SSH_GET and SSH_DELETE: notfound is a Node that is not there (kubectl
+    # exits 0 with --ignore-not-found, else 1 with NotFound), fail is an
+    # error, and mixed is a warning that holds NotFound before an error;
     # SSH_PROBE=unreachable: the worker probe cannot connect.
     case "${!#}" in
       *"kubelet.conf"*)
@@ -1208,14 +1210,24 @@ YAML
         fi ;;
       *"get node"*)
         case "${SSH_GET:-}" in
-          notfound) echo 'Error from server (NotFound): nodes "worker-0" not found' >&2; return 1 ;;
+          notfound)
+            [[ "${!#}" == *" --ignore-not-found "* ]] && return 0
+            echo 'Error from server (NotFound): nodes "worker-0" not found' >&2; return 1 ;;
           fail) echo 'error: You must be logged in to the server (Unauthorized)' >&2; return 1 ;;
+          mixed)
+            echo 'E1222 memcache.go:265] couldn'"'"'t get resource list for metrics.k8s.io/v1beta1: the server could not find the requested resource (NotFound)' >&2
+            echo 'error: You must be logged in to the server (Unauthorized)' >&2; return 1 ;;
         esac
         echo "False" ;;
       *"delete node"*)
         case "${SSH_DELETE:-}" in
-          notfound) echo 'Error from server (NotFound): nodes "worker-0" not found' >&2; return 1 ;;
+          notfound)
+            [[ "${!#}" == *" --ignore-not-found "* ]] && return 0
+            echo 'Error from server (NotFound): nodes "worker-0" not found' >&2; return 1 ;;
           fail) echo 'Error from server (Forbidden): nodes "worker-0" is forbidden' >&2; return 1 ;;
+          mixed)
+            echo 'Warning: the server could not find the requested resource (NotFound) in its discovery' >&2
+            echo 'Error from server (Forbidden): nodes "worker-0" is forbidden' >&2; return 1 ;;
         esac ;;
     esac
     return 0
@@ -1316,17 +1328,34 @@ _assert_strict_sessions() {
   assert_output "clean"
 }
 
-@test "_clean_reinstalled_workers: a Node that is not there (NotFound) is nothing to clean, on the read and on the delete" {
+@test "_clean_reinstalled_workers: a Node that is not there is nothing to clean: the read and the delete run with --ignore-not-found" {
   _clean_setup
   SSH_GET=notfound TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
   assert_success
+  assert_output ""
+  run grep -c " get node worker-0 --ignore-not-found -o jsonpath=" "${SSH_LOG}"
+  assert_output "1"
   run grep -c "delete node" "${SSH_LOG}"
   assert_output "0"
   : > "${SSH_LOG}"
   SSH_DELETE=notfound TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
   assert_success
-  run grep -c "delete node worker-0" "${SSH_LOG}"
+  run grep -c " delete node worker-0 --ignore-not-found --timeout=20s" "${SSH_LOG}"
   assert_output "1"
+}
+
+@test "_clean_reinstalled_workers: a NotFound in a warning next to an error does not hide the error" {
+  _clean_setup
+  SSH_GET=mixed TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "[error] kubeone: cannot read the Node worker-0 on the control plane cp-0 (203.0.113.1): ssh or kubectl exited 1"
+  assert_output --partial "  error: You must be logged in to the server (Unauthorized)"
+  run grep -c "delete node" "${SSH_LOG}"
+  assert_output "0"
+  SSH_DELETE=mixed TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "[error] kubeone: cannot delete the stale Node worker-0 on the control plane cp-0 (203.0.113.1): ssh or kubectl exited 1. kubeone apply would stop on it."
+  assert_output --partial "  Error from server (Forbidden): nodes \"worker-0\" is forbidden"
 }
 
 @test "_clean_reinstalled_workers: a worker that ssh cannot reach gets a warning, and the cleanup goes on" {
@@ -1360,14 +1389,24 @@ _assert_strict_sessions() {
   kubeone::_name_robot_workers() { echo name >> "${STEPS}"; }
   kubeone::render_addons() { echo render >> "${STEPS}"; }
   kubeone() { echo kubeone >> "${STEPS}"; }
-  local knob
+  local knob diag deletes
   for knob in SSH_GET SSH_DELETE; do
     : > "${STEPS}"
+    : > "${SSH_LOG}"
+    case "${knob}" in
+      SSH_GET) diag="[error] kubeone: cannot read the Node worker-0 on the control plane cp-0 (203.0.113.1): ssh or kubectl exited 1" deletes=0 ;;
+      SSH_DELETE) diag="[error] kubeone: cannot delete the stale Node worker-0 on the control plane cp-0 (203.0.113.1): ssh or kubectl exited 1" deletes=1 ;;
+    esac
     export "${knob}=fail"
     TMPDIR="${TMPD}" run kubeone::apply "${MANIFEST%/*}"
     unset "${knob}"
     assert_failure
+    assert_output --partial "${diag}"
     [ ! -s "${STEPS}" ] || { echo "a step ran after the failed cleanup:" >&2; cat "${STEPS}" >&2; return 1; }
+    run grep -c " get node worker-0 --ignore-not-found " "${SSH_LOG}"
+    assert_output "1"
+    run grep -c " delete node worker-0 --ignore-not-found " "${SSH_LOG}"
+    assert_output "${deletes}"
   done
 }
 

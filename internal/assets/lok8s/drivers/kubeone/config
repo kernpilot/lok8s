@@ -1771,9 +1771,12 @@ kubeone::_ssh_err_lines() {
 # no ssh_config of the user or the system adds a known_hosts source, a
 # proxy or a forward. The known_hosts file of the run is a temp file that
 # the EXIT trap of the subshell removes. rc 1 stops kubeone::apply before
-# the Robot naming and the addon render. A read of a Node or a delete that
-# fails stops it too (rc 1, with the message of kubectl), except a Node that
-# is not there (NotFound): nothing to clean then. rc 0: the cleanup ran, or
+# the Robot naming and the addon render. The read and the delete of a Node
+# run with --ignore-not-found, so kubectl exits 0 for a Node that is not
+# there (nothing to clean then), and any other exit that is not 0 stops it
+# too (rc 1, with the message of kubectl). lo does not read the message for
+# a NotFound: a warning of kubectl can hold the word next to an error that
+# counts. rc 0: the cleanup ran, or
 # there was nothing to clean (no control plane in the manifest, or a control
 # plane that ssh cannot reach: a new cluster).
 # Usage: kubeone::_clean_reinstalled_workers <work_dir>
@@ -1864,29 +1867,29 @@ kubeone::_clean_reinstalled_workers() {
         continue
       fi
       (( rc == 0 )) || continue
-      # stale node object that is NOT Ready? A Node that is not there
-      # (NotFound) is nothing to clean; any other failure of the read stops.
+      # stale node object that is NOT Ready? A Node that is not there gives
+      # no output and exit 0 (--ignore-not-found): nothing to clean. Any
+      # other failure of the read stops.
       rc=0
       # shellcheck disable=SC2029  # kctl/wname expand CLIENT-side by design — they compose the remote command
       ready=$(kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" \
-        "${kctl} get node ${wname} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'") || rc=$?
-      if (( rc )) && ! grep -q 'NotFound' "${errf}" 2>/dev/null; then
+        "${kctl} get node ${wname} --ignore-not-found -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'") || rc=$?
+      if (( rc )); then
         error "kubeone: cannot read the Node ${wname} on the control plane ${cp_name} (${cp_ip}): ssh or kubectl exited ${rc}, so lo does not know whether its stale Node object must go. Its message:"
         kubeone::_ssh_err_lines
         exit 1
       fi
-      (( rc == 0 )) || continue
       [[ -n "${ready}" && "${ready}" != "True" ]] || continue
       warn "kubeone: ${wname} reinstalled (no kubelet) but a stale ${ready}-Ready node exists — removing it so apply re-joins cleanly"
       # The delete is a write: the remote kubectl runs with its user defaults off.
       # env sets the variable in each login shell of root, also in a csh, which
-      # does not read a VAR=value prefix. A Node that is gone already
-      # (NotFound) is fine; any other failure stops: kubeone apply would stop
-      # on the stale Node.
+      # does not read a VAR=value prefix. A Node that is gone already exits
+      # 0 (--ignore-not-found); any other failure stops: kubeone apply would
+      # stop on the stale Node.
       rc=0
       # shellcheck disable=SC2029  # client-side expansion intended (same command composition)
-      kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" "env KUBERC=off ${kctl} delete node ${wname} --timeout=20s" >/dev/null || rc=$?
-      if (( rc )) && ! grep -q 'NotFound' "${errf}" 2>/dev/null; then
+      kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" "env KUBERC=off ${kctl} delete node ${wname} --ignore-not-found --timeout=20s" >/dev/null || rc=$?
+      if (( rc )); then
         error "kubeone: cannot delete the stale Node ${wname} on the control plane ${cp_name} (${cp_ip}): ssh or kubectl exited ${rc}. kubeone apply would stop on it. Fix the cause, or delete the Node by hand, then run lo provision again. Its message:"
         kubeone::_ssh_err_lines
         exit 1
