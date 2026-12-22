@@ -1156,6 +1156,33 @@ controlPlane:
   assert_output "[error] kubeone inventory: --trust-host-key names cp-0, which is not a host of the descriptor."
 }
 
+@test "names that the inventory expands otherwise than the check of lo recover stop the inventory before any key or write" {
+  _preflight_env
+  # shellcheck disable=SC2016 # the descriptor holds ${SSH_USER} as text
+  printf '{ "cluster_name": "x", "server": [ { "name": "${SSH_USER}-0" }, { "name": "${SSH_USER}-w" } ] }\n' > "${DESCRIPTOR}"
+  write_host_keys "${PINS}" cp-0=EC1 cp-w=EC2
+  # The check before the rebuild: the provider output gives the ssh user
+  # cp (kubeone::extract_vars reads it), so the names are cp-0 and cp-w.
+  _PO_JSON="$(jq -c '.access[0].user = "cp"' <<<"${_PO_JSON}")"
+  PROVIDER_CONFIG_FILE="${DESCRIPTOR}" _preflight
+  assert_success
+  # The inventory after the rebuild: the provider output changed (user
+  # prod, so prod-0 and prod-w), with no pin for those names.
+  _PO_JSON="$(jq -c '.access[0].user = "prod" | .nodes[0].name = "prod-0" | .nodes[1].name = "prod-w"' <<<"${_PO_JSON}")"
+  SCAN[203.0.113.1]="${EC1}"
+  SCAN[203.0.113.2]="${EC2}"
+  SSH_USER=prod run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: no pinned host key for prod-0, prod-w in ${PINS}."
+  [ ! -s "${KEYSCAN_LOG}" ]
+  _manifest_unchanged
+  # A --trust-host-key name of the check is no host of the inventory.
+  SSH_USER=prod LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: --trust-host-key names cp-0, which is not a host of the descriptor."
+  _manifest_unchanged
+}
+
 @test "host_keys_preflight: a hosted cluster has no inventory and passes" {
   _preflight_env
   rm -f "${PINS}"

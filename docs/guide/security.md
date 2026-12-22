@@ -287,6 +287,18 @@ the host and three ways to get a pin:
 - lo writes the new pins into `host-keys.yaml` and prints each fingerprint.
   Compare it with the console of the host, then commit the file.
 
+`lo recover` runs the checks that need no host before its rebuild, and the
+inventory runs them again after it. Each reads the server names of the
+descriptor with the variables of that time, and a variable can come from
+the provider output (`SSH_USER`, for example). When the provider output
+changes during a recover, the inventory can read other names than the check
+before the rebuild. The inventory then stops before `kubeone` runs: a name
+with no pin stops it, and so does a `--trust-host-key` name that is no
+longer a server. With `--accept-new-host-keys`, the inventory takes the key
+of each new name on first use, as the flag says. In each case, no host goes
+to KubeOne without a pin. Get the pins of those hosts, then run
+`lo provision`.
+
 An existing KubeOne cluster has no pin file yet. Its next `lo provision`
 stops until you capture the pins. The stop changes neither `kubeone.yaml`
 nor a legacy `output.json` in `.kubeone/`: the hosts of the cluster stay
