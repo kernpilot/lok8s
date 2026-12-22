@@ -105,8 +105,16 @@ spec::read_keys() {
 # spec::pool_list <array-var> <cluster_yaml>: the pool names of
 # spec.workers, unvalidated, into the array <array-var>, read by
 # spec::read_keys: for a driver that must not lose, add or split a pool when
-# a read fails or ends early. rc 1 with no message.
+# a read fails or ends early. spec.workers must be a mapping (missing, null
+# or false: no pool): yq reads a list as the pools 0, 1, …, and an alias as
+# no mapping at all (its keys fail). rc 1 with no message; the array is
+# then empty. Go twin: yqsem.ReadMapKeys.
 spec::pool_list() {
+  local _spl_kind
+  local -n _spl_out="${1}"
+  _spl_out=()
+  _spl_kind="$(yq -r '.spec.workers // {} | kind' "${2}")" || return 1
+  [[ "${_spl_kind}" == map ]] || return 1
   spec::read_keys "${1}" "${2}" '.spec.workers // {}'
 }
 

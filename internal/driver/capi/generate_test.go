@@ -260,6 +260,43 @@ func TestGenerateFailsOnBadPoolNameWithoutPartialStream(t *testing.T) {
 	}
 }
 
+// The pool names are read as the bash reads them (spec::pool_list): a
+// spec.workers that the bash cannot read whole stops the render.
+func TestGenerateRefusesUnreadableWorkers(t *testing.T) {
+	raw, err := os.ReadFile(hetznerFixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const old = "  workers:\n    general:"
+	for name, edit := range map[string][2]string{
+		"an alias":            {"w: &w {general: {type: cax11}}\n", "  workers: *w\n  unused:\n    general:"},
+		"a list":              {"", "  workers: [general]\n  unused:\n    general:"},
+		"a text":              {"", "  workers: general\n  unused:\n    general:"},
+		"one name text twice": {"", "  workers:\n    1: {type: cax11}\n    \"1\": {type: cax11}\n    general:"},
+		"a NUL in a name":     {"", "  workers:\n    \"pool-b\\0\": {type: cax11}\n    general:"},
+		"an alias as a name":  {"k: &k pool-b\n", "  workers:\n    *k : {type: cax11}\n    general:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, _, stderr := testDriver(t)
+			bad := strings.Replace(string(raw), old, edit[1], 1)
+			if bad == string(raw) {
+				t.Fatal("fixture edit did not apply")
+			}
+			spec := writeSpec(t, d, "test.dev", edit[0]+bad)
+			out, err := d.Generate(spec, "hetzner")
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if strings.Contains(out, "kind: MachineDeployment") {
+				t.Fatal("a stream escaped the refused read")
+			}
+			if !strings.Contains(stderr.String(), "cannot read the worker pools (spec.workers) of "+spec) {
+				t.Errorf("stderr = %q", stderr.String())
+			}
+		})
+	}
+}
+
 // ── Placement groups ──────────────────────────────────────
 
 func TestGeneratePlacementGroups(t *testing.T) {

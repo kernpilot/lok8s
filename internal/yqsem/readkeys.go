@@ -15,6 +15,33 @@ var ctrlRe = regexp.MustCompile(`[[:cntrl:]]`)
 // `test("[[:cntrl:]]")` does.
 func HasControl(s string) bool { return ctrlRe.MatchString(s) }
 
+// ReadMapKeys is the read of spec::pool_list (utils/spec.sh) on a value v
+// such as spec.workers: `v // {}` must be a mapping, and its keys are read
+// by ReadKeys. A missing (nil or zero), null or false v has no key: nil
+// keys and a nil mapping. An alias is an error (yq's keys and kind do not
+// follow one; a yaml.Node field keeps the alias node), and so is a v that
+// is not a mapping (yq reads a list as the keys 0, 1, …). It returns the
+// keys and the mapping, whose Content holds the value of key i at 2*i+1.
+func ReadMapKeys(v *yaml.Node) ([]string, *yaml.Node, error) {
+	if v == nil || v.Kind == 0 {
+		return nil, nil, nil
+	}
+	if v.Kind == yaml.AliasNode {
+		return nil, nil, errors.New("an alias")
+	}
+	if IsNull(v) || IsFalse(v) {
+		return nil, nil, nil
+	}
+	if v.Kind != yaml.MappingNode {
+		return nil, nil, errors.New("not a mapping")
+	}
+	keys, err := ReadKeys(v)
+	if err != nil {
+		return nil, nil, err
+	}
+	return keys, v, nil
+}
+
 // ReadKeys is the bash spec::read_keys (utils/spec.sh) on the mapping n:
 // its keys in document order, each the text of a scalar key as written (a
 // number or a bool too). A key that is not a scalar (an alias, a list, a

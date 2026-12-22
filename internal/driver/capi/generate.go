@@ -197,7 +197,12 @@ func (d *Driver) Generate(clusterYAML, provider string) (string, error) {
 	// template per pool, names iterated in document order (the bash
 	// while-read over spec::pool_names — never word-split, so a
 	// whitespace-bearing pool name reaches the validator whole).
-	for _, pool := range spec.poolNames() {
+	pools, err := spec.poolNames()
+	if err != nil {
+		ui.ErrorTo(stderr, "cannot read the worker pools (spec.workers) of %s", clusterYAML)
+		return "", ui.Handled(fmt.Errorf("capi: spec.workers: %w", err))
+	}
+	for _, pool := range pools {
 		if pool == "" {
 			continue
 		}

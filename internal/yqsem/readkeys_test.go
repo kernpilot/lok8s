@@ -7,6 +7,45 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestReadMapKeys(t *testing.T) {
+	var root yaml.Node
+	doc := "a: &a {x: 1}\nn: &n ~\nnull: ~\nfalse: false\nmap: {b: 1, c: 2}\nlist: [b]\ntext: abc\nalias: *a\nalias-to-null: *n\n"
+	if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
+		t.Fatal(err)
+	}
+	top := Deref(&root)
+	for _, tc := range []struct {
+		key   string
+		want  []string
+		fails bool
+	}{
+		{key: "missing"},
+		{key: "null"},
+		{key: "false"},
+		{key: "map", want: []string{"b", "c"}},
+		{key: "list", fails: true},
+		{key: "text", fails: true},
+		{key: "alias", fails: true},
+		{key: "alias-to-null", fails: true},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			keys, m, err := ReadMapKeys(MapValue(top, tc.key))
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("keys %q: want an error", keys)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(keys, tc.want) {
+				t.Fatalf("got %q, %v; want %q", keys, err, tc.want)
+			}
+			if (m == nil) != (tc.want == nil) {
+				t.Fatalf("mapping %v for keys %q", m, keys)
+			}
+		})
+	}
+}
+
 func TestReadKeys(t *testing.T) {
 	for _, tc := range []struct {
 		name, doc string

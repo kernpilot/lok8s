@@ -754,3 +754,99 @@ KKP_TRACE_ENTRIES=(
     awk '/^[A-Za-z_:.-]+[(][)] [{]$/ { fn = $1; sub(/[(][)]$/, "", fn); getline l; if (l ~ /_ko_traps="/) print FILENAME " " fn }' drivers/kkp/api drivers/kkp/main | sort)"
   assert_equal "${guarded}" "$(printf '%s\n' "${KKP_TRACE_ENTRIES[@]}" | sort)"
 }
+
+# ── _create_worker_pools ──────────────────────────────────
+# The pool step of a provision with the KKP API stubbed: the component gate
+# and each create log a line in pools.log; the cluster has no pool yet.
+_pools_setup() {
+  source "${_PROJECT_ROOT}/.lok8s/utils/spec.sh"
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kkp/main"
+  POOLS_LOG="${BATS_TEST_TMPDIR}/pools.log"
+  : > "${POOLS_LOG}"
+  kkp::wait_components() { printf 'wait\n' >> "${POOLS_LOG}"; }
+  kkp::list_machinedeployments() { printf '[]\n'; }
+  _build_machinedeployment_json() { printf '%s' "${1}"; }
+  kkp::create_machinedeployment() { printf 'create %s\n' "${3}" >> "${POOLS_LOG}"; }
+  POOLS_SPEC="${BATS_TEST_TMPDIR}/pools.lok8s.yaml"
+  cp "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml" "${POOLS_SPEC}"
+}
+
+@test "_create_worker_pools creates each pool of the spec" {
+  command -v yq &>/dev/null || skip "yq required"
+  _pools_setup
+  yq -i '.spec.workers = {"pool-a": {"replicas": 1, "flavor": "cpx31"}, "pool-b": {"replicas": 2, "flavor": "cpx31"}}' "${POOLS_SPEC}"
+  run _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
+  assert_success
+  run cat "${POOLS_LOG}"
+  assert_output "wait
+create pool-a
+create pool-b"
+}
+
+@test "_create_worker_pools stops when a read of the worker pools fails, ends early or repeats a name, before the gate and any create" {
+  command -v yq &>/dev/null || skip "yq required"
+  _pools_setup
+  local case dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  # pool-a and pool-ab: a list cut after its first name, or that gives it
+  # twice, still names a pool of the spec each time.
+  yq -i '.spec.workers = {"pool-a": {"replicas": 1, "flavor": "cpx31"}, "pool-ab": {"replicas": 1, "flavor": "cpx31"}}' "${POOLS_SPEC}"
+  for case in 'kind:fail' 'kind:empty' 'kind:word' 'keys | length:fail' 'keys | length:empty' 'keys | length:word' \
+    'keys | length:octal' 'keys | .[]:fail' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+    yq_stub "${dir}" ".spec.workers // {} | ${case%:*}" "${case##*:}"
+    PATH="${dir}:${saved_path}"
+    run _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
+    PATH="${saved_path}"
+    assert_failure
+    assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${POOLS_SPEC}"
+    [ ! -s "${POOLS_LOG}" ] || { echo "the gate or a create ran after ${case}" >&2; return 1; }
+  done
+}
+
+@test "_create_worker_pools skips an empty pool name, also as the last pool, as the Go driver does" {
+  command -v yq &>/dev/null || skip "yq required"
+  _pools_setup
+  yq -i '.spec.workers = {"pool-a": {"replicas": 1, "flavor": "cpx31"}, "": {"replicas": 1, "flavor": "cpx31"}}' "${POOLS_SPEC}"
+  run _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
+  assert_success
+  run cat "${POOLS_LOG}"
+  assert_output "wait
+create pool-a"
+}
+
+@test "_create_worker_pools stops on a spec.workers it cannot read whole, before any create" {
+  command -v yq &>/dev/null || skip "yq required"
+  _pools_setup
+  local case
+  for case in 'add:    "pool-1\\npool-b": {flavor: cpx31}\n    pool-b: {flavor: cpx31}' 'add:    "pool-b\\0": {flavor: cpx31}' \
+    'add:    1: {flavor: cpx31}\n    "1": {flavor: cpx31}' 'set:[pool-1]' 'set:pool-1' 'alias:'; do
+    _workers_case "${BATS_TEST_TMPDIR}/kkp-cluster.lok8s.yaml" "${POOLS_SPEC}" "${case}"
+    run _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
+    assert_failure
+    assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${POOLS_SPEC}"
+    [ ! -s "${POOLS_LOG}" ] || { echo "a create ran for ${case}" >&2; return 1; }
+  done
+}
+
+@test "_create_worker_pools skips a pool that exists in a long list when no temp file can be written" {
+  # The match against the existing pools ran grep on a here-string. A list
+  # this long needs a temp file; when it cannot get one, grep does not run
+  # and the pool was created again. The stubs print to stdout: the file
+  # size limit stops each write to a file.
+  command -v yq &>/dev/null || skip "yq required"
+  command -v jq &>/dev/null || skip "jq required"
+  _pools_setup
+  yq -i '.spec.workers = {"pool-a": {"replicas": 1, "flavor": "cpx31"}}' "${POOLS_SPEC}"
+  kkp::wait_components() { printf 'wait\n'; }
+  kkp::create_machinedeployment() { printf 'create %s\n' "${3}"; }
+  kkp::list_machinedeployments() {
+    local i
+    {
+      printf '['
+      for (( i = 1; i <= 5000; i++ )); do printf '{"name":"existing-pool-%s"},' "${i}"; done
+      printf '{"name":"pool-a"}]\n'
+    }
+  }
+  run no_temp_files _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
+  assert_success
+  assert_output "wait"
+}

@@ -130,11 +130,20 @@ capi::generate() {
       template::envsubst "${allowed_vars}" < "${tpl}"
     done
     # One MachineDeployment + KubeadmConfigTemplate + worker machine template per pool.
-    # while-read, not `for … in $(yq …)`: word-splitting would break a
-    # whitespace-bearing pool name into fragments BEFORE validation — each
-    # fragment could pass the regex and generate manifests for pools that
-    # don't exist. read consumes each name exactly as yq emits it.
-    while IFS= read -r pool; do
+    # The names are read by spec::pool_list: a read that fails, ends early
+    # or gives a name twice would leave out or repeat a pool (the stream
+    # went on as a control plane with no workers), and a name with a
+    # control character could split into two names that each pass the
+    # check. An empty name is skipped, as the Go driver skips it. The names
+    # one by one from the array, not `for … in $(yq …)`: word-splitting
+    # would break a whitespace-bearing pool name into fragments BEFORE
+    # validation.
+    local -a pools=()
+    if ! spec::pool_list pools "${cluster_yaml}"; then
+      error "cannot read the worker pools (spec.workers) of ${cluster_yaml}"
+      exit 1
+    fi
+    for pool in "${pools[@]}"; do
       [[ -n "${pool}" ]] || continue
       spec::validate_pool_name "${pool}" || exit 1
       POOL_NAME="${pool}"
@@ -155,7 +164,7 @@ capi::generate() {
         # a control plane and no workers, or fails to apply at all.
         template::envsubst "${allowed_vars}" < "${tpl}"
       done
-    done < <(spec::pool_names "${cluster_yaml}")
+    done
   ) || return 1
   [[ -n "${rendered}" ]] || {
     error "the CAPI manifest stream rendered EMPTY from ${tmpl_dir} — refusing to continue"

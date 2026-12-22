@@ -297,3 +297,19 @@ _bracket_read_re='spec\.workers\.?\['
     assert_output ""
   done
 }
+
+@test "spec::pool_list reads a missing, null or false spec.workers as no pool, and refuses a list, a text and an alias" {
+  local -a pools=(stale)
+  local doc
+  for doc in 'spec: {}' 'spec: {workers: ~}' 'spec: {workers: false}' 'spec: {workers: {}}'; do
+    printf '%s\n' "${doc}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    [ "${#pools[@]}" = 0 ]
+  done
+  for doc in 'spec: {workers: [a, b]}' 'spec: {workers: a}' 'w: &w {a: 1}|spec: {workers: *w}'; do
+    printf '%s\n' "${doc//|/$'\n'}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    assert_failure
+    assert_output ""
+  done
+}

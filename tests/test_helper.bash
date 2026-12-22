@@ -519,6 +519,25 @@ kubectl_path_file_calls() {
   grep -E $'\t(.* )?(-f|--filename|--patch-file|-k|--kustomize)( |=|$)' "${KUBECTL_PATH_LOG}" || true
 }
 
+# _workers_case <spec> <out> <case>: a copy of the cluster spec <spec> at
+# <out> whose spec.workers (a block mapping after a line "  workers:")
+# gets one edit, written as YAML text (yq would merge 1 and "1", and would
+# put an anchor after its alias):
+#   add:<lines>  the lines right after "  workers:" (awk -v: \n is a line
+#                end of the file, \\n a backslash and an n in it);
+#   set:<value>  spec.workers: <value>, the old pools under spec.unused;
+#   alias:       spec.workers: *w, with w: &w {aliased: ...} at the top and
+#                the old pools under spec.unused.
+_workers_case() {
+  local spec="${1}" out="${2}" case="${3}"
+  case "${case}" in
+    add:*) awk -v add="${case#add:}" '{print} /^  workers:$/ {print add}' "${spec}" > "${out}" ;;
+    set:*) sed "s/^  workers:$/  workers: ${case#set:}\\n  unused:/" "${spec}" > "${out}" ;;
+    alias:) { printf 'w: &w {aliased: {type: cax11, flavor: cpx31}}\n'; sed 's/^  workers:$/  workers: *w\n  unused:/' "${spec}"; } > "${out}" ;;
+    *) echo "_workers_case: ${case}" >&2; return 1 ;;
+  esac
+}
+
 # no_temp_files <command…>: run <command…> with a file size limit of 0
 # (and SIGXFSZ ignored): a here-string too large for a pipe then cannot get
 # its temp file, and bash skips the command that reads it. A read-only

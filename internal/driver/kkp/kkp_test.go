@@ -476,6 +476,58 @@ func TestProvisionSkipsExistingPool(t *testing.T) {
 	}
 }
 
+func TestCreateWorkerPoolsRefusesASpecThatDoesNotLoad(t *testing.T) {
+	d, runner, stderr := testDriver(t)
+	missing := filepath.Join(t.TempDir(), "missing.lok8s.yaml")
+	if err := d.createWorkerPools(t.Context(), "proj-1", "c1", missing, loadSpec(missing), "hetzner"); err == nil {
+		t.Fatal("a spec that does not load must stop the pool step, not read as no worker pools")
+	}
+	if !strings.Contains(stderr.String(), "cannot read the worker pools (spec.workers) of "+missing) {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("the pool step called %d commands before it refused", len(runner.calls))
+	}
+}
+
+// The pool names are read as the bash reads them (spec::pool_list), before
+// the component gate and the first create.
+func TestCreateWorkerPoolsRefusesUnreadableWorkers(t *testing.T) {
+	for name, workers := range map[string]string{
+		"an alias":            "pools: &pools {pool-a: {flavor: cpx31}}\n" + kkpPoolSpec + "  workers: *pools\n",
+		"a list":              kkpPoolSpec + "  workers: [pool-a]\n",
+		"a text":              kkpPoolSpec + "  workers: pool-a\n",
+		"one name text twice": kkpPoolSpec + "  workers:\n    1: {flavor: cpx31}\n    \"1\": {flavor: cpx31}\n",
+		"a NUL in a name":     kkpPoolSpec + "  workers:\n    \"pool-b\\0\": {flavor: cpx31}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, runner, stderr := testDriver(t)
+			cy := writeSpec(t, d, "test.dev", workers)
+			if err := d.createWorkerPools(t.Context(), "proj-1", "c1", cy, loadSpec(cy), "hetzner"); err == nil {
+				t.Fatal("a spec.workers that the bash cannot read whole must stop the pool step")
+			}
+			if !strings.Contains(stderr.String(), "cannot read the worker pools (spec.workers) of "+cy) {
+				t.Fatalf("stderr = %q", stderr.String())
+			}
+			if len(runner.calls) != 0 {
+				t.Fatalf("the pool step called %d commands before it refused", len(runner.calls))
+			}
+		})
+	}
+}
+
+// kkpPoolSpec is a KKP spec up to its spec.workers.
+const kkpPoolSpec = `kind: Kkp
+metadata: {name: pools}
+spec:
+  kubernetes: {version: v1.29.2}
+  kkp:
+    apiUrl: "https://kkp.test.example.com"
+    projectId: "proj-1"
+    datacenter: "hetzner-fsn1"
+  provider: {name: hetzner}
+`
+
 func TestProvisionPoolWithoutFlavorFails(t *testing.T) {
 	provisionEnv(t)
 	d, runner, stderr := testDriver(t)

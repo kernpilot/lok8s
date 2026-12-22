@@ -174,7 +174,7 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 	}
 
 	// 6. Create machine deployments (worker pools).
-	if err := d.createWorkerPools(ctx, projectID, clusterID, spec, provider); err != nil {
+	if err := d.createWorkerPools(ctx, projectID, clusterID, cy, spec, provider); err != nil {
 		return err
 	}
 
@@ -407,10 +407,22 @@ func buildCloudSpec(provider, preset string, stderr io.Writer) (*jsonObj, error)
 
 // createWorkerPools ports _create_worker_pools: machine deployments from
 // spec.workers.
-func (d *Driver) createWorkerPools(ctx context.Context, projectID, clusterID string, spec specDoc, provider string) error {
+func (d *Driver) createWorkerPools(ctx context.Context, projectID, clusterID, clusterYAML string, spec specDoc, provider string) error {
 	stderr := d.stderr()
 
-	if spec.poolCount() == 0 {
+	// The names are read before the first create, as the bash reads them
+	// (spec::pool_list). A spec that does not load is not "no worker
+	// pools": the bash read of the keys fails.
+	pools, err := spec.poolNames()
+	if !spec.OK() || err != nil {
+		ui.ErrorTo(stderr, "cannot read the worker pools (spec.workers) of %s", clusterYAML)
+		if err == nil {
+			err = spec.Err
+		}
+		return ui.Handled(fmt.Errorf("kkp: cannot read spec.workers of %s: %w", clusterYAML, err))
+	}
+
+	if len(pools) == 0 {
 		ui.DebugTo(stderr, "No worker pools defined in spec")
 		return nil
 	}
@@ -440,7 +452,7 @@ func (d *Driver) createWorkerPools(ctx context.Context, projectID, clusterID str
 	// Names iterated whole, in document order (the bash while-read — never
 	// `for … in $(yq …)`, whose word-splitting broke a whitespace-bearing
 	// pool name into fragments BEFORE validation).
-	for _, pool := range spec.poolNames() {
+	for _, pool := range pools {
 		if pool == "" {
 			continue
 		}

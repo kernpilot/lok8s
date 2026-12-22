@@ -513,6 +513,58 @@ _capi_template_placeholders() {
   refute_output --partial "kind: Cluster"
 }
 
+# _capi_pools <yq expression>: a copy of the hetzner spec with its
+# spec.workers set by the expression. Prints the path.
+_capi_pools() {
+  local spec="${BATS_TEST_TMPDIR}/pools.lok8s.yaml"
+  cp "${BATS_TEST_TMPDIR}/hetzner-cluster.lok8s.yaml" "${spec}"
+  yq -i "${1}" "${spec}"
+  printf '%s' "${spec}"
+}
+
+@test "capi::generate stops when a read of the worker pools fails, ends early or repeats a name: no stream without its workers" {
+  command -v yq &>/dev/null || skip "yq required"
+  command -v envsubst >/dev/null || skip "envsubst not available"
+  local spec case dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  # general and general-b: a list cut after its first name, or that gives it
+  # twice, still names a pool of the spec each time.
+  spec="$(_capi_pools '.spec.workers = {"general": {"replicas": 1, "type": "cax11"}, "general-b": {"replicas": 1, "type": "cax11"}}')"
+  for case in 'kind:fail' 'kind:empty' 'kind:word' 'keys | length:fail' 'keys | length:empty' 'keys | length:word' \
+    'keys | length:octal' 'keys | .[]:fail' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+    yq_stub "${dir}" ".spec.workers // {} | ${case%:*}" "${case##*:}"
+    PATH="${dir}:${saved_path}"
+    run capi::generate "${spec}" "hetzner"
+    PATH="${saved_path}"
+    assert_failure
+    assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${spec}"
+    refute_output --partial "kind: MachineDeployment"
+  done
+}
+
+@test "capi::generate skips an empty pool name, also as the last pool, as the Go driver does" {
+  command -v yq &>/dev/null || skip "yq required"
+  command -v envsubst >/dev/null || skip "envsubst not available"
+  local spec
+  spec="$(_capi_pools '.spec.workers = {"general": {"replicas": 1, "type": "cax11"}, "": {"replicas": 1, "type": "cax11"}}')"
+  run capi::generate "${spec}" "hetzner"
+  assert_success
+  [ "$(grep -c '^kind: MachineDeployment' <<<"${output}")" = 1 ]
+}
+
+@test "capi::generate stops on a spec.workers it cannot read whole: a line end, a NUL, one name text twice, a list, a text, an alias" {
+  command -v yq &>/dev/null || skip "yq required"
+  command -v envsubst >/dev/null || skip "envsubst not available"
+  local spec="${BATS_TEST_TMPDIR}/pools.lok8s.yaml" case
+  for case in 'add:    "general\\npool-b": {type: cax11}\n    pool-b: {type: cax11}' 'add:    "pool-b\\0": {type: cax11}' \
+    'add:    1: {type: cax11}\n    "1": {type: cax11}' 'set:[general]' 'set:general' 'alias:'; do
+    _workers_case "${BATS_TEST_TMPDIR}/hetzner-cluster.lok8s.yaml" "${spec}" "${case}"
+    run capi::generate "${spec}" "hetzner"
+    assert_failure
+    assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${spec}"
+    refute_output --partial "kind: MachineDeployment"
+  done
+}
+
 # MGMT_CANARY stands for a value of the manifest that kubectl quotes on its
 # stdout, MGMT_ERR_CANARY for one on its stderr. Both are made up.
 MGMT_CANARY=zq7MgmtCanary6pLn

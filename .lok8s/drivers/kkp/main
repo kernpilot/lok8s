@@ -337,10 +337,19 @@ _build_cloud_spec() {
 _create_worker_pools() {
   local project_id="${1}" cluster_id="${2}" cluster_yaml="${3}" provider="${4}"
 
-  local pool_count
-  pool_count=$(spec::pool_count "${cluster_yaml}")
+  # The names are read by spec::pool_list before the first create: a read
+  # that fails, ends early or gives a name twice would leave out or repeat
+  # a pool (an empty count read as "no pools", and the provision ended with
+  # no worker), and a name with a control character could split into two
+  # names that each pass the check. An empty name is skipped, as the Go
+  # driver skips it.
+  local -a pools=()
+  if ! spec::pool_list pools "${cluster_yaml}"; then
+    error "cannot read the worker pools (spec.workers) of ${cluster_yaml}"
+    return 1
+  fi
 
-  if (( pool_count == 0 )); then
+  if (( ${#pools[@]} == 0 )); then
     debug "No worker pools defined in spec"
     return 0
   fi
@@ -360,11 +369,14 @@ _create_worker_pools() {
   # fragment can pass the name rule on its own. (The other two drivers already
   # read it this way; this one did not.)
   local pool
-  while IFS= read -r pool; do
+  for pool in "${pools[@]}"; do
     [[ -n "${pool}" ]] || continue
     spec::validate_pool_name "${pool}" || return 1
 
-    if grep -qx "${pool}" <<< "${existing_pools}"; then
+    # A match in bash, not grep on a here-string: a long list needs a temp
+    # file, and when it cannot get one grep does not run and the pool is
+    # created again.
+    if [[ $'\n'"${existing_pools}"$'\n' == *$'\n'"${pool}"$'\n'* ]]; then
       debug "Worker pool ${pool} already exists — skipping create"
       continue
     fi
@@ -395,7 +407,7 @@ _create_worker_pools() {
       error "Failed to create machine deployment: ${pool}"
       return 1
     }
-  done < <(spec::pool_names "${cluster_yaml}")
+  done
 }
 
 # Build machine deployment JSON for a worker pool.
