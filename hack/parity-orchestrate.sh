@@ -3442,7 +3442,7 @@ hk_pins() {
     printf 'apiVersion: lok8s.dev/v1alpha1\nkind: HostKeys\nhosts:\n'
     for arg in "$@"; do
       fx="${arg#*=}"
-      printf '  %s: "ecdsa-sha2-nistp256 %s"\n' "${arg%%=*}" "${!fx}"
+      printf '  "%s": "ecdsa-sha2-nistp256 %s"\n' "${arg%%=*}" "${!fx}"
     done
   } > "${HK_PINS}"
 }

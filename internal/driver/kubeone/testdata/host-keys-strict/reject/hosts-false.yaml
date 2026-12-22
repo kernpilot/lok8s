@@ -1,0 +1,3 @@
+apiVersion: lok8s.dev/v1alpha1
+kind: HostKeys
+hosts: false

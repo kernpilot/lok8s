@@ -9,13 +9,15 @@ package kubeone
 // manifest and stops on a host with no pin. `lo kubeone host-keys` (Go
 // only) writes the file. Both writers make the same bytes
 // (testdata/host-keys.golden.yaml, and tests/unit/kubeone_host_keys_test.bats
-// for the bash writer).
+// for the bash writer), and both readers take only that form, with the same
+// rules and messages (testdata/host-keys-strict holds the cases of both).
 
 import (
 	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +41,10 @@ const (
 	hostKeysAPIVersion = "lok8s.dev/v1alpha1"
 	hostKeysKind       = "HostKeys"
 )
+
+// hostKeysForm ends the message of a file that is not a pin file (bash:
+// _KUBEONE_HOST_KEYS_FORM).
+const hostKeysForm = `A pin file holds one YAML document: apiVersion: lok8s.dev/v1alpha1, kind: HostKeys, and hosts: a map from double-quoted server names to double-quoted "ecdsa-sha2-nistp256 <base64>" pins, as lo writes it.`
 
 // hostKeysHeader is the comment at the top of the pin file (bash:
 // kubeone::_host_keys_text).
@@ -122,7 +128,20 @@ func HostKeysPath(clustersDir, domain string) string {
 }
 
 // ReadHostKeys reads the pins of file (name → value). A missing file is no
-// pin. A file that is not a HostKeys document is an error; each value is
+// pin. The file must have the form that the writers write (HostKeysText;
+// bash: kubeone::_host_keys_text):
+//   - one YAML document, a mapping;
+//   - no anchor, alias or merge key;
+//   - the keys apiVersion, kind and hosts, each once, and no other key;
+//   - apiVersion: lok8s.dev/v1alpha1 and kind: HostKeys;
+//   - hosts a mapping, or null, or no hosts;
+//   - each host once, its name a double-quoted server name, its pin a
+//     double-quoted string with no quote, backslash or control character.
+//
+// The quotes keep a name like 123, true or yes a string in every YAML
+// reader, and the pin rule makes each file that reads a file that writes,
+// so a pin cannot carry a line of its own. A file that breaks a rule is an
+// error that names the rule and its line (parseHostKeys). Each pin is
 // checked by the caller (ParseHostKey), as the bash inventory checks only
 // the hosts that it renders.
 func ReadHostKeys(file string) (map[string]string, error) {
@@ -133,36 +152,140 @@ func ReadHostKeys(file string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	notHostKeys := fmt.Errorf("%s is not a HostKeys file (apiVersion: %s, kind: %s, hosts: a map from server names to %q)", file, hostKeysAPIVersion, hostKeysKind, HostKeyType+" <base64>")
-	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil || doc == nil {
-		return nil, notHostKeys
-	}
-	if doc["apiVersion"] != hostKeysAPIVersion || doc["kind"] != hostKeysKind {
-		return nil, notHostKeys
-	}
-	pins := map[string]string{}
-	hosts, ok := doc["hosts"]
-	if !ok || hosts == nil {
-		return pins, nil
-	}
-	m, ok := hosts.(map[string]any)
-	if !ok {
-		return nil, notHostKeys
-	}
-	for name, v := range m {
-		s, ok := v.(string)
-		if !ok || !HostNameRe.MatchString(name) {
-			return nil, notHostKeys
-		}
-		pins[name] = s
+	pins, reason := parseHostKeys(raw)
+	if reason != "" {
+		return nil, fmt.Errorf("%s is not a HostKeys file: %s. %s", file, reason, hostKeysForm)
 	}
 	return pins, nil
 }
 
+// parseHostKeys checks raw against the rules of ReadHostKeys, in the order
+// of the bash reader (_KUBEONE_HOST_KEYS_RULES), and returns the pins, or
+// the first rule that raw breaks, with its line where it has one. The
+// messages are the bash messages (testdata/host-keys-strict).
+func parseHostKeys(raw []byte) (map[string]string, string) {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, "the document is not a mapping"
+		}
+		return nil, "it does not parse as YAML"
+	}
+	var next yaml.Node
+	if err := dec.Decode(&next); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return nil, "it does not parse as YAML"
+		}
+		line := next.Line
+		if len(next.Content) > 0 {
+			line = next.Content[0].Line
+		}
+		return nil, fmt.Sprintf("line %d: a second YAML document (the file holds one document)", line)
+	}
+	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode || doc.Content[0].Tag != "!!map" {
+		return nil, "the document is not a mapping"
+	}
+	root := doc.Content[0]
+	if line := anchorLine(root, 0); line > 0 {
+		return nil, fmt.Sprintf("line %d: an anchor, an alias or a merge key", line)
+	}
+	if k := duplicateKey(root); k != nil {
+		return nil, fmt.Sprintf("line %d: the key %s appears twice", k.Line, k.Value)
+	}
+	values := map[string]*yaml.Node{}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		k := root.Content[i]
+		if k.Kind != yaml.ScalarNode || k.Tag != "!!str" || (k.Value != "apiVersion" && k.Value != "kind" && k.Value != "hosts") {
+			return nil, fmt.Sprintf("line %d: the key %s is not apiVersion, kind or hosts", k.Line, k.Value)
+		}
+		values[k.Value] = root.Content[i+1]
+	}
+	if !strScalar(values["apiVersion"], hostKeysAPIVersion) || !strScalar(values["kind"], hostKeysKind) {
+		return nil, "the file is not apiVersion: " + hostKeysAPIVersion + " and kind: " + hostKeysKind
+	}
+	pins := map[string]string{}
+	hosts := values["hosts"]
+	if hosts == nil || (hosts.Kind == yaml.ScalarNode && hosts.Tag == "!!null") {
+		return pins, ""
+	}
+	if hosts.Kind != yaml.MappingNode || hosts.Tag != "!!map" {
+		return nil, fmt.Sprintf("line %d: hosts is not a mapping", hosts.Line)
+	}
+	if k := duplicateKey(hosts); k != nil {
+		return nil, fmt.Sprintf("line %d: the host %s appears twice", k.Line, k.Value)
+	}
+	for i := 0; i+1 < len(hosts.Content); i += 2 {
+		if k := hosts.Content[i]; !doubleQuoted(k) || !HostNameRe.MatchString(k.Value) {
+			return nil, fmt.Sprintf("line %d: the host name %s is not a double-quoted server name (letters, digits, '.', '_' and '-')", k.Line, k.Value)
+		}
+	}
+	for i := 0; i+1 < len(hosts.Content); i += 2 {
+		if k, v := hosts.Content[i], hosts.Content[i+1]; !doubleQuoted(v) {
+			return nil, fmt.Sprintf("line %d: the pin of %s is not a double-quoted string", v.Line, k.Value)
+		}
+	}
+	for i := 0; i+1 < len(hosts.Content); i += 2 {
+		k, v := hosts.Content[i], hosts.Content[i+1]
+		if strings.ContainsFunc(v.Value, badPinRune) {
+			return nil, fmt.Sprintf("line %d: the pin of %s holds a quote, a backslash or a control character", v.Line, k.Value)
+		}
+		pins[k.Value] = v.Value
+	}
+	return pins, ""
+}
+
+// anchorLine is the first line, in n and its children, of an anchor, an
+// alias or a merge key (a key of the tag !!merge), or line when line is
+// not 0 and comes first. 0: none (bash: the smallest line of the anch
+// fact).
+func anchorLine(n *yaml.Node, line int) int {
+	if n.Kind == yaml.AliasNode || n.Anchor != "" || n.Tag == "!!merge" {
+		if line == 0 || n.Line < line {
+			line = n.Line
+		}
+	}
+	for _, c := range n.Content {
+		line = anchorLine(c, line)
+	}
+	return line
+}
+
+// duplicateKey is the first key of the mapping m whose value an earlier key
+// of m has, or nil (bash: dup).
+func duplicateKey(m *yaml.Node) *yaml.Node {
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i]
+		if seen[k.Value] {
+			return k
+		}
+		seen[k.Value] = true
+	}
+	return nil
+}
+
+// strScalar reports whether n is the string want, of the tag !!str.
+func strScalar(n *yaml.Node, want string) bool {
+	return n != nil && n.Kind == yaml.ScalarNode && n.Tag == "!!str" && n.Value == want
+}
+
+// doubleQuoted reports whether n is a string in double quotes, with no tag
+// of its own (yq: style "double").
+func doubleQuoted(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Tag == "!!str" && n.Style == yaml.DoubleQuotedStyle
+}
+
+// badPinRune is a rune that a pin must not hold: a quote, a backslash or a
+// control character (bash: bad_char).
+func badPinRune(r rune) bool {
+	return r == '"' || r == '\\' || r < 0x20 || r == 0x7f
+}
+
 // HostKeysText is the content of a pin file: the header, then one line per
-// host, sorted by name (bash: kubeone::_host_keys_text, the same bytes).
-// Each name and value must be checked before (HostNameRe, ParseHostKey).
+// host, sorted by name, the name and the pin each in double quotes (bash:
+// kubeone::_host_keys_text, the same bytes). Each name and value must be
+// checked before (HostNameRe, ParseHostKey, or writeHostKeysRaw).
 func HostKeysText(pins map[string]string) []byte {
 	var b strings.Builder
 	b.WriteString(hostKeysHeader)
@@ -178,7 +301,7 @@ func HostKeysText(pins map[string]string) []byte {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		fmt.Fprintf(&b, "  %s: \"%s\"\n", n, pins[n])
+		fmt.Fprintf(&b, "  \"%s\": \"%s\"\n", n, pins[n])
 	}
 	return []byte(b.String())
 }
@@ -203,7 +326,7 @@ func writeHostKeysRaw(file string, pins map[string]string) error {
 		if !HostNameRe.MatchString(n) {
 			return fmt.Errorf("host name %q is not a server name", n)
 		}
-		if strings.ContainsFunc(v, func(r rune) bool { return r == '"' || r == '\\' || r < 0x20 || r == 0x7f }) {
+		if strings.ContainsFunc(v, badPinRune) {
 			return fmt.Errorf("the pin of %s holds a quote, a backslash or a control character", n)
 		}
 	}

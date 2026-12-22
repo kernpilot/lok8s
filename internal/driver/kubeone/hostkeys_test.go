@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -160,6 +161,89 @@ func TestReadHostKeys(t *testing.T) {
 	}
 }
 
+// The strict form of the pin file: each file of
+// testdata/host-keys-strict/reject is refused with the rule and the line of
+// its .reason file, and each file of accept reads as its .json file.
+// tests/unit/kubeone_host_keys_test.bats runs the bash reader over the same
+// files, so the two readers take the same files with the same messages.
+func TestReadHostKeysStrictForm(t *testing.T) {
+	dir := filepath.Join("testdata", "host-keys-strict")
+	rejects, err := filepath.Glob(filepath.Join(dir, "reject", "*.yaml"))
+	if err != nil || len(rejects) == 0 {
+		t.Fatalf("no reject case: %v", err)
+	}
+	for _, f := range rejects {
+		reason, err := os.ReadFile(strings.TrimSuffix(f, ".yaml") + ".reason")
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ": " + strings.TrimSuffix(string(reason), "\n") + ". " + hostKeysForm
+		if _, err := ReadHostKeys(f); err == nil {
+			t.Errorf("%s: read, want the end %q", filepath.Base(f), want)
+		} else if !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%s: %v\nwant the end %q", filepath.Base(f), err, want)
+		}
+	}
+	accepts, err := filepath.Glob(filepath.Join(dir, "accept", "*.yaml"))
+	if err != nil || len(accepts) == 0 {
+		t.Fatalf("no accept case: %v", err)
+	}
+	for _, f := range accepts {
+		raw, err := os.ReadFile(strings.TrimSuffix(f, ".yaml") + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want map[string]string
+		if err := json.Unmarshal(raw, &want); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadHostKeys(f)
+		if err != nil {
+			t.Errorf("%s: %v", filepath.Base(f), err)
+		} else if !maps.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", filepath.Base(f), got, want)
+		}
+	}
+}
+
+// Both writers quote each name, so a server name that YAML reads as a
+// number, a boolean or null without the quotes stays a string, and the
+// reader gets back what the writer wrote. A pin with a quote is never
+// written, so a retired pin cannot carry a line of its own.
+func TestHostKeysWriteThenReadKeepsEachNameAString(t *testing.T) {
+	k := fixtureKeys(t)
+	pins := map[string]string{}
+	for _, n := range []string{"123", "1e3", "true", "yes", "on", "null", "cp-0"} {
+		pins[n] = "ecdsa-sha2-nistp256 " + k["EC1"]
+	}
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	if err := WriteHostKeys(file, pins); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadHostKeys(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got, pins) {
+		t.Errorf("read back %v, want %v", got, pins)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "\n  \"123\": \"ecdsa-sha2-nistp256 ") {
+		t.Errorf("the name 123 is not in double quotes:\n%s", raw)
+	}
+	for _, bad := range []string{"x\"\n  \"cp-0\": \"y", "x\\y", "x\ty"} {
+		if err := writeHostKeysRaw(file, map[string]string{"retired-1": bad}); err == nil {
+			t.Errorf("writeHostKeysRaw wrote the pin %q", bad)
+		}
+	}
+	if raw2, _ := os.ReadFile(file); !bytes.Equal(raw2, raw) {
+		t.Error("a refused write changed the file")
+	}
+}
+
 func TestWriteHostKeysRenamesAndRefusesABadPin(t *testing.T) {
 	k := fixtureKeys(t)
 	dir := t.TempDir()
@@ -265,5 +349,10 @@ func TestHostKeyRegexesMatchTheBashTree(t *testing.T) {
 		if string(m[1]) != want {
 			t.Errorf("%s = %q in bash, %q in Go", name, m[1], want)
 		}
+	}
+	// The form text holds double quotes, so it is in single quotes.
+	m := regexp.MustCompile(`(?m)^_KUBEONE_HOST_KEYS_FORM='([^']+)'$`).FindSubmatch(raw)
+	if m == nil || string(m[1]) != hostKeysForm {
+		t.Errorf("_KUBEONE_HOST_KEYS_FORM in bash is not hostKeysForm in Go: %q", m)
 	}
 }

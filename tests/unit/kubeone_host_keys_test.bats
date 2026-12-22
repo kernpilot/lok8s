@@ -73,6 +73,12 @@ JSON
 
 teardown() { teardown_tmpdir; }
 
+# _pins_with <name> <value>: the pin file with worker-0 = EC2 and the pin
+# <value> of <name> as it is, written by the bash writer.
+_pins_with() {
+  kubeone::_host_keys_text "$(jq -n --arg n "${1}" --arg v "${2}" --arg w "ecdsa-sha2-nistp256 ${EC2}" '{"worker-0": $w} + {($n): $v}')" > "${PINS}"
+}
+
 # _manifest_unchanged: the run wrote no inventory.
 _manifest_unchanged() {
   cmp -s "${SEED}" "${MANIFEST}" || { echo "the manifest changed:" >&2; cat "${MANIFEST}" >&2; return 1; }
@@ -132,8 +138,7 @@ _manifest_unchanged() {
   for value in "ssh-ed25519 ${ED25519}" "ecdsa-sha2-nistp384 ${P384}" \
                "ecdsa-sha2-nistp256 ${EC1} root@cp-0" "${EC1}" "ecdsa-sha2-nistp256 ${ED25519}" \
                "ecdsa-sha2-nistp256 ${BAD}" "ecdsa-sha2-nistp256 ${EC1:0:100}"; do
-    write_host_keys "${PINS}" worker-0=EC2
-    yq -i ".hosts[\"cp-0\"] = \"${value}\"" "${PINS}"
+    _pins_with cp-0 "${value}"
     cp "${SEED}" "${MANIFEST}"
     run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
     assert_failure
@@ -141,8 +146,7 @@ _manifest_unchanged() {
     _manifest_unchanged
   done
   # The type names the reason.
-  write_host_keys "${PINS}" worker-0=EC2
-  yq -i ".hosts[\"cp-0\"] = \"ssh-ed25519 ${ED25519}\"" "${PINS}"
+  _pins_with cp-0 "ssh-ed25519 ${ED25519}"
   run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
   assert_output --partial "has the type ssh-ed25519. KubeOne reads the ECDSA P-256 key of a host first"
 }
@@ -160,6 +164,75 @@ _manifest_unchanged() {
   assert_failure
   assert_output --partial "kubeone inventory: ${PINS} is not a HostKeys file"
   _manifest_unchanged
+}
+
+# ── the strict form of the pin file ─────────────────────
+# internal/driver/kubeone/testdata/host-keys-strict holds the cases of both
+# readers (Go: TestReadHostKeysStrictForm): each file of reject/ is refused
+# with the rule and the line of its .reason file, each file of accept/ reads
+# as its .json file.
+
+@test "the strict form: each refused case of the shared fixtures names its rule and its line" {
+  local dir="${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-keys-strict/reject" f reason n=0
+  for f in "${dir}"/*.yaml; do
+    reason="$(cat "${f%.yaml}.reason")"
+    run kubeone::_host_keys_read "${f}"
+    [[ "${status}" == 1 ]] || { echo "${f##*/}: rc ${status}: ${output}" >&2; return 1; }
+    [[ "${output}" == *"kubeone inventory: ${f} is not a HostKeys file: ${reason}. ${_KUBEONE_HOST_KEYS_FORM}"* ]] \
+      || { echo "${f##*/}: ${output}" >&2; return 1; }
+    n=$((n + 1))
+  done
+  (( n >= 27 )) || { echo "only ${n} cases" >&2; return 1; }
+}
+
+@test "the strict form: each accepted case of the shared fixtures reads as its JSON" {
+  local dir="${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-keys-strict/accept" f n=0
+  for f in "${dir}"/*.yaml; do
+    run kubeone::_host_keys_read "${f}"
+    [[ "${status}" == 0 ]] || { echo "${f##*/}: rc ${status}: ${output}" >&2; return 1; }
+    [[ "$(jq -cS . <<<"${output}")" == "$(cat "${f%.yaml}.json")" ]] || { echo "${f##*/}: ${output}" >&2; return 1; }
+    n=$((n + 1))
+  done
+  (( n >= 5 )) || { echo "only ${n} cases" >&2; return 1; }
+}
+
+@test "the bash writer quotes each name: 123, 1e3, true, yes, on and null read back as strings" {
+  local pins
+  pins="$(jq -n --arg v "ecdsa-sha2-nistp256 ${EC1}" '{"123": $v, "1e3": $v, "true": $v, "yes": $v, "on": $v, "null": $v, "cp-0": $v}')"
+  kubeone::_host_keys_text "${pins}" > "${PINS}"
+  run grep -c -E '^  "(123|1e3|true|yes|on|null|cp-0)": "ecdsa-sha2-nistp256 ' "${PINS}"
+  assert_output "7"
+  run kubeone::_host_keys_read "${PINS}"
+  assert_success
+  [[ "$(jq -cS . <<<"${output}")" == "$(jq -cS . <<<"${pins}")" ]]
+}
+
+@test "the bash writer refuses a pin with a quote, a backslash or a control character" {
+  local bad
+  for bad in $'x"\n  "cp-0": "y' 'x\y' $'x\ty'; do
+    run kubeone::_host_keys_text "$(jq -n --arg v "${bad}" '{"retired-1": $v}')"
+    assert_failure
+    assert_output --partial "kubeone inventory: lo does not write the pin of retired-1"
+  done
+}
+
+@test "a retired pin that holds a line of its own stops the run, and the pin file stays as it was" {
+  # The escaped line end in the pin of retired-1 would be a second line for
+  # cp-0 if a writer copied it. The reader refuses the file before any
+  # merge, also with --accept-new-host-keys.
+  {
+    printf 'apiVersion: lok8s.dev/v1alpha1\nkind: HostKeys\nhosts:\n'
+    printf '  "cp-0": "ecdsa-sha2-nistp256 %s"\n' "${EC1}"
+    printf '  "retired-1": "x\\n  \\"cp-0\\": \\"ecdsa-sha2-nistp256 %s"\n' "${EC3}"
+  } > "${PINS}"
+  cp "${PINS}" "${BATS_TEST_TMPDIR}/before.yaml"
+  SCAN[203.0.113.2]="${EC2}"
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "kubeone inventory: ${PINS} is not a HostKeys file: line 5: the pin of retired-1 holds a quote, a backslash or a control character."
+  cmp "${PINS}" "${BATS_TEST_TMPDIR}/before.yaml"
+  _manifest_unchanged
+  [ ! -s "${KEYSCAN_LOG}" ]
 }
 
 @test "the bash writer makes the bytes of the golden (the Go writer compares with the same file)" {

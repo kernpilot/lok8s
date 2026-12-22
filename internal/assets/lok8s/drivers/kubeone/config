@@ -1132,6 +1132,50 @@ _KUBEONE_HOST_KEY_TYPE="ecdsa-sha2-nistp256"
 _KUBEONE_HOST_KEY_B64_RE='^AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB[A-Za-z0-9+/]{86}=$'
 _KUBEONE_HOST_NAME_RE='^[a-zA-Z0-9][a-zA-Z0-9._-]*$'
 _KUBEONE_HOST_FP_RE='^SHA256:[A-Za-z0-9+/]{43}$'
+# The form of a pin file, for the message of a file that is not one (Go:
+# hostKeysForm).
+_KUBEONE_HOST_KEYS_FORM='A pin file holds one YAML document: apiVersion: lok8s.dev/v1alpha1, kind: HostKeys, and hosts: a map from double-quoted server names to double-quoted "ecdsa-sha2-nistp256 <base64>" pins, as lo writes it.'
+# The facts of a pin file that kubeone::_host_keys_read checks: the tag of
+# the document, the line of each anchor, alias and merge key, the top keys,
+# apiVersion, kind, hosts, and each entry of hosts with the tag, the quote
+# style and the line of its name and its pin.
+_KUBEONE_HOST_KEYS_FACTS='{
+  "root": tag,
+  "anch": [(.. | select(kind == "alias" or anchor != "") | line),
+           (.. | select(kind == "map") | keys | .[] | select(kind == "alias" or anchor != "" or tag == "!!merge") | line)],
+  "keys": [select(tag == "!!map") | keys | .[] | {"v": ., "t": tag, "l": line}],
+  "api": [select(tag == "!!map") | .apiVersion | {"v": ., "t": tag}],
+  "kind": [select(tag == "!!map") | .kind | {"v": ., "t": tag}],
+  "hosts": [select(tag == "!!map") | .hosts | {"t": tag, "l": line}],
+  "entries": [select(tag == "!!map") | .hosts | select(tag == "!!map") | to_entries | .[]
+    | {"k": .key, "kt": (.key | tag), "ks": (.key | style), "kl": (.key | line),
+       "v": .value, "vt": (.value | tag), "vs": (.value | style), "vl": (.value | line)}]
+}'
+# The rules of a pin file over its facts, in the order of the Go reader
+# (parseHostKeys). The first rule that the file breaks, with its line where
+# it has one, or "" when the file keeps each rule.
+_KUBEONE_HOST_KEYS_RULES='
+def dup: . as $l | [range(1; length) as $i | select(any($l[0:$i][]; (.v | tostring) == ($l[$i].v | tostring))) | $l[$i]] | first;
+def bad_char: type == "string" and (explode | any(. == 34 or . == 92 or . < 32 or . == 127));
+if .root != "!!map" then "the document is not a mapping"
+elif (.anch | length) > 0 then "line \(.anch | min): an anchor, an alias or a merge key"
+elif (.keys | dup) != null then (.keys | dup) as $d | "line \($d.l): the key \($d.v | tostring) appears twice"
+elif ([.keys[] | select(.t != "!!str" or ((.v | tostring) as $v | $v != "apiVersion" and $v != "kind" and $v != "hosts"))] | first) != null then
+  ([.keys[] | select(.t != "!!str" or ((.v | tostring) as $v | $v != "apiVersion" and $v != "kind" and $v != "hosts"))] | first) as $k
+  | "line \($k.l): the key \($k.v | tostring) is not apiVersion, kind or hosts"
+elif .api != [{"v": "lok8s.dev/v1alpha1", "t": "!!str"}] or .kind != [{"v": "HostKeys", "t": "!!str"}] then
+  "the file is not apiVersion: lok8s.dev/v1alpha1 and kind: HostKeys"
+elif (.hosts[0].t != "!!map" and .hosts[0].t != "!!null") then "line \(.hosts[0].l): hosts is not a mapping"
+elif ([.entries[] | {"v": .k, "l": .kl}] | dup) != null then
+  ([.entries[] | {"v": .k, "l": .kl}] | dup) as $d | "line \($d.l): the host \($d.v | tostring) appears twice"
+elif ([.entries[] | select(.kt != "!!str" or .ks != "double" or ((.k | tostring) | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z") | not))] | first) != null then
+  ([.entries[] | select(.kt != "!!str" or .ks != "double" or ((.k | tostring) | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z") | not))] | first) as $e
+  | "line \($e.kl): the host name \($e.k | tostring) is not a double-quoted server name (letters, digits, '"'"'.'"'"', '"'"'_'"'"' and '"'"'-'"'"')"
+elif ([.entries[] | select(.vt != "!!str" or .vs != "double")] | first) != null then
+  ([.entries[] | select(.vt != "!!str" or .vs != "double")] | first) as $e | "line \($e.vl): the pin of \($e.k | tostring) is not a double-quoted string"
+elif ([.entries[] | select(.v | bad_char)] | first) != null then
+  ([.entries[] | select(.v | bad_char)] | first) as $e | "line \($e.vl): the pin of \($e.k | tostring) holds a quote, a backslash or a control character"
+else "" end'
 
 # kubeone::_host_keys_path <manifest>
 # The pin file of the cluster: host-keys.yaml in the domain dir, which is the
@@ -1169,18 +1213,40 @@ kubeone::_host_key_parse() {
 
 # kubeone::_host_keys_read <file>
 # Print the pins of <file> as one JSON object {name: value}, or {} when the
-# file does not exist. A file that is not a HostKeys document stops the run.
+# file does not exist. The file must have the form that the writers write
+# (kubeone::_host_keys_text; Go: HostKeysText):
+#   - one YAML document, a mapping;
+#   - no anchor, alias or merge key;
+#   - the keys apiVersion, kind and hosts, each once, and no other key;
+#   - apiVersion: lok8s.dev/v1alpha1 and kind: HostKeys;
+#   - hosts a mapping, or null, or no hosts;
+#   - each host once, its name a double-quoted server name, its pin a
+#     double-quoted string with no quote, backslash or control character.
+# The quotes keep a name like 123, true or yes a string in every YAML
+# reader, and the pin rule makes each file that reads a file that writes,
+# so a pin cannot carry a line of its own. A file that breaks a rule stops
+# the run, and the message names the rule and its line. Go: ReadHostKeys,
+# with the same rules in the same order and the same messages
+# (internal/driver/kubeone/testdata/host-keys-strict holds the cases of
+# both).
 kubeone::_host_keys_read() {
-  local file="${1}" json=""
+  local file="${1}" docs="" facts="" reason="" json=""
   if [[ ! -e "${file}" ]]; then
     echo '{}'
     return 0
   fi
-  if ! json="$(yq -o json '.' "${file}" 2>/dev/null)" ||
-     ! json="$(jq -ce 'select(type == "object" and .apiVersion == "lok8s.dev/v1alpha1" and .kind == "HostKeys"
-         and ((.hosts // {}) | type == "object" and all(.[]; type == "string")
-           and (keys | all(test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z"))))) | .hosts // {}' <<<"${json}" 2>/dev/null)"; then
-    error "kubeone inventory: ${file} is not a HostKeys file (apiVersion: lok8s.dev/v1alpha1, kind: HostKeys, hosts: a map from server names to \"${_KUBEONE_HOST_KEY_TYPE} <base64>\")."
+  if ! docs="$(yq ea -o json -I0 '[select(document_index == 1) | line]' "${file}" 2>/dev/null)"; then
+    reason="it does not parse as YAML"
+  elif [[ "${docs}" != '[]' ]]; then
+    reason="line $(jq -r '.[0]' <<<"${docs}"): a second YAML document (the file holds one document)"
+  elif ! facts="$(yq -o json -I0 "${_KUBEONE_HOST_KEYS_FACTS}" "${file}" 2>/dev/null)" ||
+       ! reason="$(jq -r "${_KUBEONE_HOST_KEYS_RULES}" <<<"${facts}" 2>/dev/null)"; then
+    reason="it does not parse as YAML"
+  elif [[ -z "${reason}" ]] && ! json="$(yq -o json -I0 '.hosts // {}' "${file}" 2>/dev/null)"; then
+    reason="it does not parse as YAML"
+  fi
+  if [[ -n "${reason}" ]]; then
+    error "kubeone inventory: ${file} is not a HostKeys file: ${reason}. ${_KUBEONE_HOST_KEYS_FORM}"
     return 1
   fi
   printf '%s\n' "${json}"
@@ -1188,8 +1254,18 @@ kubeone::_host_keys_read() {
 
 # kubeone::_host_keys_text <pins_json>
 # The text of a pin file: the header, then one line per host, sorted by
-# name. lo kubeone host-keys (Go) writes the same bytes.
+# name, the name and the pin each in double quotes. lo kubeone host-keys
+# (Go) writes the same bytes. A name that is not a server name, and a pin
+# with a quote, a backslash or a control character, are refused: the
+# reader would refuse the file.
 kubeone::_host_keys_text() {
+  local bad
+  bad="$(jq -r '[to_entries[] | select((.key | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z") | not)
+      or (.value | type != "string" or (explode | any(. == 34 or . == 92 or . < 32 or . == 127)))) | .key] | first // empty' <<<"${1}")" || bad="the pin list"
+  if [[ -n "${bad}" ]]; then
+    error "kubeone inventory: lo does not write the pin of ${bad}: its name is not a server name, or its pin holds a quote, a backslash or a control character."
+    return 1
+  fi
   printf '%s\n' \
     '# host-keys.yaml: the ssh host keys of the hosts of this cluster, by the' \
     '# server name of the descriptor. Each key is the ECDSA P-256 host key of' \
@@ -1203,7 +1279,7 @@ kubeone::_host_keys_text() {
     return 0
   fi
   printf 'hosts:\n'
-  jq -r 'to_entries | sort_by(.key)[] | "  \(.key): \"\(.value)\""' <<<"${1}"
+  jq -r 'to_entries | sort_by(.key)[] | "  \(.key | @json): \(.value | @json)"' <<<"${1}"
 }
 
 # kubeone::_host_keys_write <file> <pins_json>

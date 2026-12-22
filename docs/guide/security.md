@@ -210,8 +210,8 @@ So lok8s pins the host key of each host. The pins are in
 apiVersion: lok8s.dev/v1alpha1
 kind: HostKeys
 hosts:
-  cp-0: "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB..."
-  worker-0: "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB..."
+  "cp-0": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB..."
+  "worker-0": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBB..."
 ```
 
 - Each key of the map is a server name of the descriptor (`server[].name`).
@@ -222,6 +222,15 @@ hosts:
   host for its ECDSA key first, so a key of another type would fail each
   session.
 - The keys are public. Commit the file.
+- lo reads the file only in the form that it writes:
+  - one YAML document, with `apiVersion`, `kind` and `hosts`, each once;
+  - each server name and each key in double quotes, so that a name like
+    `123`, `true` or `yes` stays a name;
+  - no anchor, alias or merge key, and no quote, backslash or control
+    character in a key.
+
+  A file in another form stops the run. The message names the rule and
+  its line, so a hand edit is easy to fix.
 
 `lo provision` writes the pin of each host into the KubeOne manifest
 (`sshHostPublicKey`). KubeOne then refuses a host that shows another key.

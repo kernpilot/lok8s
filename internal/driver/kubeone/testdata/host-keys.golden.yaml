@@ -6,5 +6,5 @@
 apiVersion: lok8s.dev/v1alpha1
 kind: HostKeys
 hosts:
-  cp-0: "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDl6GqVDEXYWARYwJ22zOepRnbeOfV23zowe4M8pYf1/zlZOyghhw6M/shjqNiGjWfQlIhFJXCrjZWKRVakTrK4="
-  worker-0: "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCNmF7ReGrE/3y2aQMj5u2PcBtmzvOQjO7MissUtv+kt/BEvcZEWeXK1Sn+dCRl6ss9v53uvXXvNQzcDXClvzh8="
+  "cp-0": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDl6GqVDEXYWARYwJ22zOepRnbeOfV23zowe4M8pYf1/zlZOyghhw6M/shjqNiGjWfQlIhFJXCrjZWKRVakTrK4="
+  "worker-0": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCNmF7ReGrE/3y2aQMj5u2PcBtmzvOQjO7MissUtv+kt/BEvcZEWeXK1Sn+dCRl6ss9v53uvXXvNQzcDXClvzh8="
