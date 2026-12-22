@@ -329,6 +329,13 @@ lo destroy [--domain <domain>] [--confirm-cluster <cluster_name>]
 
 Calls `driver::destroy` from the appropriate driver contract.
 
+With the `kubeone` driver, the destroy first runs `kubeone reset` on the
+nodes. That call reads the pinned host keys of `host-keys.yaml` (see
+[SSH host keys](../guide/security.md#ssh-host-keys)). Without pins, destroy
+skips the node reset and deletes the infrastructure: the error names each
+host without a pin and the capture command, and a warning says that the
+destroy goes on.
+
 With `--remote`, a provider that deletes by a cluster name (the hetzner
 provider deletes each resource in the token's project that carries
 `lok8s.dev/cluster=<cluster_name>` and the owner mark of the cluster, see

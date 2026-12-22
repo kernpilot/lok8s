@@ -251,9 +251,9 @@ KubeOne does not run:
   hosts have no pins. `lo provision` writes the hosts into the manifest
   with their pins and removes the file.
 
-`lo destroy` goes on with the destroy of the infrastructure after a
-`kubeone reset` that stops, as after any failed reset: lo does not connect
-to the hosts without their pins.
+Without pins, `lo destroy` skips the node reset and deletes the
+infrastructure, as after any failed reset: lo does not connect to the hosts
+without their pins.
 
 ### A host with no pin stops the run
 
