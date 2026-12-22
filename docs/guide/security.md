@@ -376,9 +376,16 @@ host, then refresh the pin:
 Each writer of `host-keys.yaml` holds a lock from its last read of the file
 to the write: `lo kubeone host-keys capture` and `forget`, and
 `lo provision` and `lo recover` when they record a key. The lock is
-`clusters/<domain>/.host-keys.lock` (flock). So two runs that pin two new
-hosts at the same time keep both pins. A host that another run pinned with
-another key in that time stops the run, and lo writes nothing.
+`clusters/<domain>/.host-keys.lock` (flock). So `lo provision` and
+`lo recover` keep a pin that another run wrote while they ran. A host that
+another run pinned with another key in that time stops the run, and lo
+writes nothing.
+
+A capture is stricter. When another run wrote `host-keys.yaml` while the
+pods of the capture ran, the capture adds no pin, and you capture again.
+The reason: a pin that another run added and a forget removed in that time
+leaves the same bytes in the file, and a merge would bring the pin back.
+lo sees the write because each writer replaces the file.
 
 - A run that finds the lock held waits up to 60 seconds, then stops and
   writes nothing. `LO_HOST_KEYS_LOCK_WAIT` sets the wait in seconds (`0`:

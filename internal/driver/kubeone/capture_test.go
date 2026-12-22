@@ -474,9 +474,12 @@ func TestCaptureRefusesAServerDeclaredTwice(t *testing.T) {
 	}
 }
 
-// The merge reads the pin file again under its lock: a pin that another
-// writer adds while the pods run stays, and a host that another writer
-// pins with another key in that time stops the run.
+// The merge reads the pin file again under its lock. When another writer
+// wrote the file while the pods ran, the run adds no pin (it could bring
+// back a pin that another run added and a forget removed), and the file
+// keeps what the other writer wrote. A target whose pin is its key stays
+// unchanged, and the pin that another writer added stays. A host that
+// another writer pins with another key in that time stops the run.
 func TestCaptureMergesWithThePinsOfTheFileUnderItsLock(t *testing.T) {
 	k := fixtureKeys(t)
 	t.Setenv(hostKeysLockWaitEnv, "0")
@@ -485,17 +488,34 @@ func TestCaptureMergesWithThePinsOfTheFileUnderItsLock(t *testing.T) {
 		nodes:    nodesJSON(map[string]bool{"cp-0": true}),
 		messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"},
 	}
-	f.onGet = func(context.Context) {
-		testutil.WriteFile(t, file, string(HostKeysText(map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]})))
-	}
+	worker := string(HostKeysText(map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}))
+	f.onGet = func(context.Context) { testutil.WriteFile(t, file, worker) }
 	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: another run wrote "+file+" while this capture ran, so lo does not pin cp-0 from this run") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if got, _ := os.ReadFile(file); string(got) != worker || stdout.Len() != 0 {
+		t.Errorf("the run wrote:\n%s\nstdout %q", got, stdout.String())
+	}
+
+	// cp-0 pinned with its key: unchanged, and the pin of worker-0 that the
+	// other writer added stays.
+	if err := WriteHostKeys(file, map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"]}); err != nil {
+		t.Fatal(err)
+	}
+	f.onGet = func(context.Context) {
+		testutil.WriteFile(t, file, string(HostKeysText(map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]})))
+	}
+	stdout.Reset()
+	stderr.Reset()
 	if err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}}); err != nil {
 		t.Fatalf("Run: %v\n%s", err, stderr.String())
 	}
 	got, _ := os.ReadFile(file)
 	want, _ := os.ReadFile(filepath.Join("testdata", "host-keys.golden.yaml"))
-	if !bytes.Equal(got, want) {
-		t.Errorf("the pin of worker-0 that another writer added is lost:\n%s", got)
+	if !bytes.Equal(got, want) || !strings.Contains(stdout.String(), "cp-0\t"+k["EC1_FP"]+"\tunchanged\n") {
+		t.Errorf("the pin file:\n%s\nstdout %q", got, stdout.String())
 	}
 
 	other := string(HostKeysText(map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC3"]}))
@@ -505,7 +525,7 @@ func TestCaptureMergesWithThePinsOfTheFileUnderItsLock(t *testing.T) {
 	f.onGet = func(context.Context) { testutil.WriteFile(t, file, other) }
 	stdout.Reset()
 	stderr.Reset()
-	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	err = newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
 	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "the Node cp-0 reports another key ("+k["EC1_FP"]+") than its pin in "+file+" ("+k["EC3_FP"]+")") {
 		t.Errorf("Run = %v\n%s", err, stderr.String())
 	}
@@ -845,5 +865,39 @@ func TestCaptureDoesNotUndoAForget(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q", stdout.String())
+	}
+}
+
+// Another run pins cp-0 and a forget removes it while this capture runs:
+// the file has the bytes that it had at the start, and the capture still
+// adds no pin of cp-0 (the file is another file).
+func TestCaptureDoesNotUndoAnAddThenAForget(t *testing.T) {
+	k := fixtureKeys(t)
+	t.Setenv(hostKeysLockWaitEnv, "0")
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	if err := WriteHostKeys(file, map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := os.ReadFile(file)
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+	var other bytes.Buffer
+	f.onGet = func(context.Context) {
+		if err := WriteHostKeys(file, map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"], "cp-0": "ecdsa-sha2-nistp256 " + k["EC3"]}); err != nil {
+			t.Error(err)
+		}
+		if err := Forget(t.Context(), &other, &other, file, []string{"cp-0"}); err != nil {
+			t.Errorf("forget: %v\n%s", err, other.String())
+		}
+		if now, _ := os.ReadFile(file); !bytes.Equal(now, start) {
+			t.Errorf("the add and the forget left other bytes:\n%s", now)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: another run wrote "+file+" while this capture ran, so lo does not pin cp-0 from this run: a pin that another run added and a forget removed in that time would come back. Capture again.") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if got, _ := os.ReadFile(file); !bytes.Equal(got, start) || stdout.Len() != 0 {
+		t.Errorf("the run wrote:\n%s\nstdout %q", got, stdout.String())
 	}
 }

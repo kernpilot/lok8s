@@ -24,9 +24,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kernpilot/lok8s/internal/clock"
@@ -357,6 +359,66 @@ func (c *HostKeyCapture) waitPod(ctx context.Context, sleep clock.SleepFunc, tri
 	return "", notEnded()
 }
 
+// pinFileState is the pin file at the start of a capture: its state (nil:
+// there is no file), and the file held open when it is a regular file.
+// While the file is open, no later file can get its inode, so a write by
+// another run shows as another file (written), also on a file system with
+// coarse modification times.
+type pinFileState struct {
+	fi os.FileInfo
+	f  *os.File
+}
+
+// openPinFileState takes the state of the pin file file (pinFileState).
+func openPinFileState(file string) (*pinFileState, error) {
+	fi, err := os.Lstat(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &pinFileState{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return &pinFileState{fi: fi}, nil
+	}
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- the pin file of the domain
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	if fi, err = f.Stat(); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	return &pinFileState{fi: fi, f: f}, nil
+}
+
+// close lets the file go.
+func (s *pinFileState) close() {
+	if s.f != nil {
+		_ = s.f.Close()
+	}
+}
+
+// written reports whether another run wrote file after the state was taken:
+// another file at its path (each writer of lo replaces the file by a
+// rename: writeHostKeysRaw; bash: kubeone::_host_keys_write, so a write
+// gives another file, also when it writes the bytes that were there), a
+// file where there was none or none where there was one, or another size
+// or modification time (an edit in place).
+func (s *pinFileState) written(file string) (bool, error) {
+	fi, err := os.Lstat(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return s.fi != nil, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	if s.fi == nil {
+		return true, nil
+	}
+	return !os.SameFile(s.fi, fi) || s.fi.Size() != fi.Size() || !s.fi.ModTime().Equal(fi.ModTime()), nil
+}
+
 // cleanup asks the apiserver to delete the pods of the run by their label.
 // It runs with a context of its own (30 s), so it also runs after ctx
 // ended. The delete does not wait for the pods to go (--wait=false): a
@@ -403,10 +465,14 @@ var ErrCaptureRefused = errors.New("host key capture refused")
 // another key than its pin stops the run, and the run then writes nothing.
 // A pin that was there when the run started and is gone when it merges
 // (another run of lo kubeone host-keys forget) stops it too: the run does
-// not undo the forget. Wait bounds the run by the clock from its start: the
-// read of the Node list, the pods, and the wait for the lock. The run
-// writes only within Wait: it checks the deadline (and a signal) before it
-// takes the lock, after it took the lock and right before the write.
+// not undo the forget. And when another run wrote the pin file while this
+// run ran (pinFileState), the run adds no pin: a pin that
+// another run added and a forget removed in that time leaves the bytes of
+// the file as they were, and only the file itself shows the writes. Wait
+// bounds the run by the clock from its start: the read of the Node list,
+// the pods, and the wait for the lock. The run writes only within Wait: it
+// checks the deadline (and a signal) before it takes the lock, after it
+// took the lock and right before the write.
 // stdout gets one line per host: the name, the SHA256 fingerprint and
 // "new" or "unchanged", then the file to commit.
 func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureRequest) error {
@@ -431,6 +497,14 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		ui.ErrorTo(stderr, "kubeone host-keys: the descriptor of %s declares no server (server[].name), so no host can have a pin.", req.Domain)
 		return ErrCaptureRefused
 	}
+	// The state of the file first, then its pins: a write between the two
+	// makes the merge refuse, never accept, a new pin.
+	state, err := openPinFileState(req.File)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
+		return ErrCaptureRefused
+	}
+	defer state.close()
 	pins, err := ReadHostKeys(req.File)
 	if err != nil {
 		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
@@ -539,6 +613,11 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
 		return ErrCaptureRefused
 	}
+	written, err := state.written(req.File)
+	if err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
+		return ErrCaptureRefused
+	}
 	merged := maps.Clone(pins)
 	refused := false
 	status := map[string]string{}
@@ -549,6 +628,9 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		switch {
 		case !ok && hadPin:
 			ui.ErrorTo(stderr, "kubeone host-keys: another run removed the pin of %s from %s while this capture ran (lo kubeone host-keys forget). lo does not pin it again from this run: check the host, then capture again.", n, req.File)
+			refused = true
+		case !ok && written:
+			ui.ErrorTo(stderr, "kubeone host-keys: another run wrote %s while this capture ran, so lo does not pin %s from this run: a pin that another run added and a forget removed in that time would come back. Capture again.", req.File, n)
 			refused = true
 		case !ok:
 			merged[n] = key.Value
