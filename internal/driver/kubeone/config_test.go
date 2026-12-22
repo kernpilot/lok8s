@@ -420,6 +420,61 @@ func TestAuditLogUnreadableFieldsAreError(t *testing.T) {
 	}
 }
 
+// yq's keys and tag do not follow an alias at spec.workers,
+// spec.registries or spec.auditLog, so the bash refuses each: Go reads the
+// raw field, not the anchor it names.
+func TestAliasedSpecListsAreRefused(t *testing.T) {
+	const anchors = "nul: &nul ~\n" +
+		"pools: &pools {blue: {type: cx22}}\n" +
+		"regs: &regs {reg.io: {auth: {secretRef: {name: pull}}}}\n" +
+		"audit: &audit {policy: a.yaml}\n"
+	t.Run("spec.workers", func(t *testing.T) {
+		d, cy, outDir := genDriver(t)
+		errBuf := d.deps.Stderr.(interface{ String() string })
+		testutil.WriteFile(t, cy, anchors+testSpecYAML+"  workers: *pools\n")
+		if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err == nil {
+			t.Fatal("an aliased spec.workers must stop the render, not render its pools")
+		}
+		if !strings.Contains(errBuf.String(), "cannot read the worker pools (spec.workers) of "+cy) {
+			t.Errorf("stderr = %q", errBuf.String())
+		}
+	})
+	t.Run("spec.registries", func(t *testing.T) {
+		d, cy, outDir := genDriver(t)
+		errBuf := d.deps.Stderr.(interface{ String() string })
+		t.Setenv("DOMAIN_NAME", "test.lok8s.dev")
+		testutil.WriteFile(t, cy, anchors+testSpecYAML+"  registries: *regs\n")
+		if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err == nil {
+			t.Fatal("an aliased spec.registries must stop the merge")
+		}
+		if !strings.Contains(errBuf.String(), "registry auth: cannot read spec.registries of "+cy) {
+			t.Errorf("stderr = %q", errBuf.String())
+		}
+	})
+	t.Run("spec.registries, an alias to null", func(t *testing.T) {
+		d, cy, outDir := genDriver(t)
+		errBuf := d.deps.Stderr.(interface{ String() string })
+		testutil.WriteFile(t, cy, anchors+testSpecYAML+"  registries: *nul\n")
+		if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err == nil {
+			t.Fatal("an alias to null at spec.registries is refused in yq, not read as no registries")
+		}
+		if !strings.Contains(errBuf.String(), "registry auth: cannot read spec.registries of "+cy) {
+			t.Errorf("stderr = %q", errBuf.String())
+		}
+	})
+	t.Run("spec.auditLog", func(t *testing.T) {
+		d, cy, _ := genDriver(t)
+		errBuf := d.deps.Stderr.(interface{ String() string })
+		testutil.WriteFile(t, cy, anchors+testSpecYAML+"  auditLog: *audit\n")
+		if _, err := d.readAuditLog(cy); err == nil {
+			t.Fatal("an aliased spec.auditLog must stop the check")
+		}
+		if !strings.Contains(errBuf.String(), "audit log: spec.auditLog in "+cy+" is not a mapping.") {
+			t.Errorf("stderr = %q", errBuf.String())
+		}
+	})
+}
+
 func TestRegistryAuthNotAMappingIsError(t *testing.T) {
 	d, cy, outDir := genDriver(t)
 	errBuf := d.deps.Stderr.(interface{ String() string })

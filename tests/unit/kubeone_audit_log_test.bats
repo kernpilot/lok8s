@@ -144,6 +144,10 @@ YAML
 # writes a temp file and renames it only on success).
 _refused() {
   _spec "${1}"
+  # An anchor for the alias cases, at the top of the file.
+  if [[ "${1}" == *'*audit'* ]]; then
+    printf '%s\n' 'audit: &audit {policy: audit-policy.yaml}' | cat - "${CY}" > "${CY}.tmp" && mv "${CY}.tmp" "${CY}"
+  fi
   rm -rf "${OUT}"
   run kubeone::generate_config "${CY}" hetzner "${OUT}"
   assert_failure
@@ -364,6 +368,11 @@ exec "${REAL_YQ}" "$@"'
   run no_temp_files kubeone::_audit_log_read "${CY}"
   assert_failure
   assert_output --partial "is not a known field. Use policy, maxAge, maxBackup or maxSize."
+}
+
+@test "an aliased spec.auditLog is not a mapping: yq's tag does not follow the alias" {
+  _refused '  auditLog: *audit' \
+    "audit log: spec.auditLog in ${CY} is not a mapping. Set spec.auditLog.policy to the path of an audit Policy file."
 }
 
 @test "kubeone::_audit_policy_verdict gives the same verdicts on a second yq release" {

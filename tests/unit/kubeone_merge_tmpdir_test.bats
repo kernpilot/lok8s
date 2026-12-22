@@ -289,6 +289,18 @@ exec "${REAL_YQ}" "$@"'
   assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
 }
 
+@test "an aliased spec.registries stops the merge: yq's tag does not follow the alias" {
+  _registry_fixture 0
+  printf '%s\n' 'regs: &regs {registry1.example.com: {auth: {secretRef: {name: fixture-pull-1}}}}' > "${CY}.tmp"
+  sed 's/^  registries:$/  registries: *regs/' "${CY}" >> "${CY}.tmp"
+  mv "${CY}.tmp" "${CY}"
+  # The file parses, and spec.registries is the alias: not a parse error.
+  [ "$(yq -r '.spec.registries | kind' "${CY}")" = alias ]
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_failure
+  assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+}
+
 @test "a registry with no secret name is skipped: its namespace does not become the name" {
   _registry_fixture 1
   printf '%s\n' '    noauth.example.com:' '      auth: {}' >> "${CY}"

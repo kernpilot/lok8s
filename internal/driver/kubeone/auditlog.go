@@ -92,6 +92,12 @@ func (d *Driver) readAuditLog(clusterYAML string) (*auditLogSpec, error) {
 	if !spec.OK() {
 		return nil, fail(spec.Err, "audit log: cannot read %s", clusterYAML)
 	}
+	// yq gives an alias no tag (`.spec.auditLog | tag` reads empty), so a
+	// spec.auditLog that is an alias is not a mapping in the bash.
+	// spec.Lookup resolves it, so the raw value is read first.
+	if raw := yqsem.MapValue(spec.Lookup("spec"), "auditLog"); raw != nil && raw.Kind == yaml.AliasNode {
+		return nil, fail(nil, "audit log: spec.auditLog in %s is not a mapping. Set spec.auditLog.policy to the path of an audit Policy file.", clusterYAML)
+	}
 	node := spec.Lookup("spec", "auditLog")
 	tag := yamlTag(node)
 	if tag == "!!null" {

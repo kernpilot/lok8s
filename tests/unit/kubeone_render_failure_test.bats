@@ -210,3 +210,20 @@ _pools_yaml() {
   assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
   [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
 }
+
+@test "an aliased spec.workers stops the render: yq's keys does not follow the alias" {
+  _load_driver
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  local cy
+  cy="$(_cluster_yaml)"
+  printf '%s\n' 'pools: &pools {blue: {type: cx22}}' > "${cy}.tmp"
+  cat "${cy}" >> "${cy}.tmp"
+  printf '%s\n' '  workers: *pools' >> "${cy}.tmp"
+  mv "${cy}.tmp" "${cy}"
+  # The file parses, and spec.workers is the alias: not a parse error.
+  [ "$(yq -r '.spec.workers | kind' "${cy}")" = alias ]
+  run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
+  assert_failure
+  assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
+  [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+}
