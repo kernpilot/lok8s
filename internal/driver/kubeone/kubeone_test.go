@@ -924,6 +924,30 @@ func TestASecondBuildStopsWhileTheFirstHoldsTheLock(t *testing.T) {
 	}
 }
 
+// A legacy host list that cannot go (here a directory with a file in it)
+// stops the provision before kubeone runs, after kubeone.yaml is in place.
+func TestProvisionStopsWhenTheLegacyHostListCannotGo(t *testing.T) {
+	clearVarEnv(t)
+	d, runner, errBuf, p := testDriver(t, &fakeProvider{})
+	testutil.WriteFile(t, filepath.Join(p.Lok8s, "drivers", "kubeone", "cluster", "core", "kubeone.yaml"), realCoreTemplate(t))
+	wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
+	testutil.WriteFile(t, filepath.Join(wd, "output.json", "kept"), "x")
+	d.Hooks.AppendInventory = func(ctx context.Context, configFile, manifest string) error { return nil }
+	if err := d.Provision(t.Context(), "test.lok8s.dev"); err == nil {
+		t.Fatal("Provision passed")
+	}
+	want := "[error] kubeone: cannot remove the legacy host list " + filepath.Join(wd, "output.json") + ", so lo runs no kubeone apply. Remove it, then run lo provision again.\n"
+	if errBuf.String() != want {
+		t.Errorf("stderr:\n%s\nwant:\n%s", errBuf.String(), want)
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("kubeone ran: %v", runner.calls)
+	}
+	if !fsutil.FileExists(filepath.Join(wd, "kubeone.yaml")) {
+		t.Error("kubeone.yaml is not in place")
+	}
+}
+
 func TestProvisionRequiresProvider(t *testing.T) {
 	clearVarEnv(t)
 	d, _, errBuf, _ := testDriver(t, nil)

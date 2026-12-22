@@ -343,7 +343,12 @@ kubeone::_build_manifest_run() {
     error "cannot replace ${work_dir}/kubeone.yaml. Check the permissions of ${work_dir}, then run lo provision again."
     return 1
   fi
-  rm -f -- "${work_dir}/output.json"
+  # The legacy host list goes now; a removal that fails stops the run
+  # before the pre-apply steps (Go: the same message).
+  if ! rm -f -- "${work_dir}/output.json"; then
+    error "kubeone: cannot remove the legacy host list ${work_dir}/output.json, so lo runs no kubeone apply. Remove it, then run lo provision again."
+    return 1
+  fi
 }
 
 # kubeone::_declared_names <config_file>

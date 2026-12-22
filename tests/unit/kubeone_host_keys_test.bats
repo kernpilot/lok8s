@@ -642,6 +642,19 @@ _build() {
   assert_output ""
 }
 
+@test "a legacy host list that cannot go stops the build after kubeone.yaml is in place" {
+  _old_inventory
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  rm -f -- "${MANIFEST%/*}/output.json"
+  mkdir -p "${MANIFEST%/*}/output.json"
+  : > "${MANIFEST%/*}/output.json/kept"
+  run _build
+  assert_failure
+  assert_output --partial "[error] kubeone: cannot remove the legacy host list ${MANIFEST%/*}/output.json, so lo runs no kubeone apply. Remove it, then run lo provision again."
+  run yq -r '.controlPlane.hosts[0].sshHostPublicKey' "${MANIFEST}"
+  assert_output "${EC1}"
+}
+
 @test "a render that fails keeps kubeone.yaml and output.json, and leaves no staging file" {
   _old_inventory
   write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2

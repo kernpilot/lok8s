@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -267,7 +268,13 @@ func (d *Driver) buildManifest(ctx context.Context, clusterYAML, workDir string)
 		ui.ErrorTo(d.stderr(), "cannot replace %s. Check the permissions of %s, then run lo provision again.", manifest, workDir)
 		return ui.Handled(fmt.Errorf("kubeone: cannot replace %s", manifest))
 	}
-	_ = os.Remove(filepath.Join(workDir, "output.json"))
+	// The legacy host list goes now; a removal that fails (other than a
+	// file that is not there) stops the run before the pre-apply steps
+	// (bash: the same message).
+	if err := os.Remove(filepath.Join(workDir, "output.json")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		ui.ErrorTo(d.stderr(), "kubeone: cannot remove the legacy host list %s, so lo runs no kubeone apply. Remove it, then run lo provision again.", filepath.Join(workDir, "output.json"))
+		return ui.Handled(fmt.Errorf("kubeone: cannot remove output.json: %w", err))
+	}
 	return nil
 }
 
