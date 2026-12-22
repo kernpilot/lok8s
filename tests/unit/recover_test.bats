@@ -541,6 +541,25 @@ _kubeone_tree() {
   assert_output "1"
 }
 
+@test "recover: the check of the host keys reads no stdin, so a piped yes reaches the consent" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v envsubst >/dev/null 2>&1 || skip "envsubst required"
+  _fakes_all
+  _kubeone_tree
+  force=0
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # A provider output that reads its stdin (the check reads the provider
+  # output for the variables of the manifest).
+  printf '%s\n' 'provider::validate() { :; }' 'provider::credential_data() { :; }' 'provider::provision() { :; }' \
+    'provider::destroy() { :; }' 'provider::output() { cat > /dev/null; return 1; }' > "${PATH_LOK8S}/providers/mock/main"
+  run recover::_run "test.dom" 0 0 0 "" 0 <<< "yes"
+  assert_success
+  assert_output --partial "type yes to continue"
+  refute_output --partial "aborted by operator"
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "1"
+}
+
 @test "recover: a driver with no driver file stops before the rebuild, and a lo cluster passes" {
   _fakes_all
   force=1

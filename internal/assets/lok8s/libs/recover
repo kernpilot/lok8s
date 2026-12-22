@@ -519,9 +519,12 @@ recover::_preflight() {
 }
 
 # recover::_driver_preflight: recover::driver_preflight with the domain and
-# the spec of this run (the driver that it prints is not needed here).
+# the spec of this run (the driver that it prints is not needed here). Its
+# stdin is /dev/null, as in the Go child: a provider read in the check (the
+# variables of the manifest read the provider output) must not take the
+# reply that the consent reads next.
 recover::_driver_preflight() {
-  recover::driver_preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}" >/dev/null
+  recover::driver_preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}" >/dev/null </dev/null
 }
 
 # recover::driver_preflight <domain> <spec>
