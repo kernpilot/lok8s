@@ -252,6 +252,52 @@ kubeone::declared_hosts() {
   echo "${desc}" | jq -c '[(.server // [])[].name // empty]' 2>/dev/null
 }
 
+# kubeone::host_keys_preflight <config_file> <pin_file>
+# The checks of the host key opt-outs that need no host, for a run that
+# changes the hosts before it provisions them: lo recover runs it before its
+# consent and its rebuild, so a typo stops the run before the machines are
+# reset. It refuses:
+#   - a descriptor whose server names cannot be read, or that declares a
+#     name twice;
+#   - a pin file that does not read (kubeone::_host_keys_read);
+#   - a --trust-host-key name (LOK8S_TRUST_HOST_KEYS) that is not a server
+#     of the descriptor;
+#   - a --trust-host-key fingerprint of a host whose pin is another key (lo
+#     never replaces a pin), and a pin of that host that does not parse.
+# The inventory of the provision checks the same again
+# (kubeone::_host_keys_resolve), with the messages of this function. Go:
+# the recover preflight runs this function through bash.
+kubeone::host_keys_preflight() {
+  local config_file="${1}" file="${2}" declared rc=0 pins_json line name fp value parsed
+  declared="$(kubeone::declared_hosts "${config_file}")" || rc=$?
+  (( rc != 2 )) || return 1
+  if (( rc )) || [[ -z "${declared}" ]]; then
+    error "kubeone inventory: cannot read the server names (server[].name) of the descriptor ${config_file}."
+    return 1
+  fi
+  name="$(jq -r '[group_by(.)[] | select(length > 1) | .[0]] | first // empty' <<<"${declared}")" || return 1
+  if [[ -n "${name}" ]]; then
+    error "kubeone inventory: the descriptor declares ${name} twice, so lo cannot tell which host has which pin. Give each server its own name."
+    return 1
+  fi
+  pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    name="${line%%=*}" fp="${line#*=}"
+    if ! jq -e --arg n "${name}" 'index($n) != null' <<<"${declared}" >/dev/null; then
+      error "kubeone inventory: --trust-host-key names ${name}, which is not a host of the descriptor."
+      return 1
+    fi
+    value="$(jq -r --arg n "${name}" '.[$n] // empty' <<<"${pins_json}")"
+    [[ -n "${value}" ]] || continue
+    parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
+    if [[ "${parsed#* }" != "${fp}" ]]; then
+      error "kubeone inventory: --trust-host-key ${name}=${fp}: ${file} pins another key for ${name} (${parsed#* }). lo does not replace a pin. If the host was rebuilt, remove its line from ${file} first."
+      return 1
+    fi
+  done <<<"${LOK8S_TRUST_HOST_KEYS:-}"
+}
+
 _append_inventory() {
   local config_file="${1}" manifest="${2}"
 

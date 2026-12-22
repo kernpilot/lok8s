@@ -407,6 +407,56 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
   done
 }
 
+@test "recover stops before the doctor and the rebuild when the host key check refuses, also in a dry run" {
+  _fakes_all
+  _fake_preflight 0
+  recover::_host_keys_preflight() {
+    echo "host-keys" >> "${RECORD}"
+    error "kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
+    return 1
+  }
+  local mode skip dry
+  for mode in "1 0 0" "1 1 0" "0 0 0" "0 0 1"; do
+    read -r force skip dry <<< "${mode}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" "${skip}" "${dry}" <<< "yes"
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
+    assert_output --partial "[error] recover: the host key check failed (the --trust-host-key names, the server names of the descriptor or host-keys.yaml), so recover stops before the rebuild. Nothing was changed."
+    refute_output --partial "type yes to continue"
+    refute_output --partial "DRY RUN"
+    run cat "${RECORD}"
+    assert_output "resolve
+preflight test.dom ${_FAKE_SPEC} allow=0
+host-keys"
+  done
+}
+
+@test "recover: the host key check of a KubeOne cluster reads the descriptor and the pin file, and a typo stops it before the rebuild" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v envsubst >/dev/null 2>&1 || skip "envsubst required"
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+  _fakes_all
+  force=1
+  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s" PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters"
+  printf 'kind: KubeOne\nmetadata:\n  name: test\n' > "${_FAKE_SPEC}"
+  printf '{"cluster_name": "test", "server": [{"name": "cp-0"}, {"name": "worker-0"}]}\n' > "${_FAKE_CFG}"
+  run recover::_run "test.dom" 0 0 0 "wroker-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk" 0
+  assert_failure 1
+  assert_output --partial "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
+  assert_output --partial "so recover stops before the rebuild. Nothing was changed."
+  refute_output --partial "rebuild cfg="
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "0"
+  # The name of the descriptor passes, and the rebuild runs.
+  : > "${RECORD}"
+  run recover::_run "test.dom" 0 0 0 "worker-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk" 0
+  assert_success
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "1"
+}
+
 @test "recover passes --allow-unpinned-submodules to the preflight and to the provision" {
   _fakes_all
   _fake_preflight 0

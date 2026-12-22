@@ -48,6 +48,7 @@ import ^utils/verbose
 import ^utils/provider
 import ^libs/provision
 import ^libs/bootstrap
+import ^utils/domain
 
 # Module state — set by recover::_resolve, consumed by the recover::_* phases.
 # Assigned as globals (not locals) so every phase sees them.
@@ -155,6 +156,14 @@ recover::_run() {
   #     reset the nodes.
   if ! recover::_preflight; then
     error "recover: the bootstrap check failed (the entries of spec.bootstrap or the submodules of the project), so recover stops before the rebuild. Nothing was changed."
+    return 1
+  fi
+
+  # 1c. the host key check of a KubeOne cluster (recover::_host_keys_preflight):
+  #     the --trust-host-key names, the server names of the descriptor and the
+  #     pin file. FATAL, also in a dry run, for the same reason.
+  if ! recover::_host_keys_preflight; then
+    error "recover: the host key check failed (the --trust-host-key names, the server names of the descriptor or host-keys.yaml), so recover stops before the rebuild. Nothing was changed."
     return 1
   fi
 
@@ -505,6 +514,23 @@ recover::_tty_or_null() {
 # can change in that time. Returns 1 when the run stops.
 recover::_preflight() {
   bootstrap::preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}"
+}
+
+# recover::_host_keys_preflight: for a KubeOne cluster, the checks of the
+# host key opt-outs that need no host (kubeone::host_keys_preflight of the
+# driver, which this function sources in a subshell), with the provider
+# config and the pin file of the domain. The KubeOne inventory of the
+# provision phase reads the same values only after the rebuild. Another
+# driver has no pins: rc 0. Go twin: Runner.hostKeysPreflight.
+recover::_host_keys_preflight() {
+  local kind
+  kind="$(domain::spec_driver "${_RECOVER_SPEC}" 2>/dev/null)" || kind=""
+  [[ "${kind}" == kubeone ]] || return 0
+  (
+    # shellcheck source=/dev/null
+    source "${PATH_LOK8S}/drivers/kubeone/main" || exit 1
+    kubeone::host_keys_preflight "${_RECOVER_CONFIG}" "${PATH_CLUSTERS}/${_RECOVER_DOMAIN}/host-keys.yaml"
+  )
 }
 
 # ── phase: provision ─────────────────────────────────────────────────────────

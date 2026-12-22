@@ -72,6 +72,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/domain"
 	"github.com/kernpilot/lok8s/internal/driver"
+	"github.com/kernpilot/lok8s/internal/driver/kubeone"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/provision"
@@ -154,6 +155,10 @@ type Runner struct {
 	// Preflight overrides the preflight phase (bats: bootstrap::preflight);
 	// nil → bootstrap.Engine.Preflight with AllowUnpinnedSubmodules.
 	Preflight func(ctx context.Context, domainName, clusterYAML string) error
+	// HostKeysPreflight overrides the host key check of a KubeOne cluster
+	// (bats: recover::_host_keys_preflight); nil → the bash
+	// kubeone::host_keys_preflight through the bridge (bashHostKeysPreflight).
+	HostKeysPreflight func(ctx context.Context, configFile, pinFile string) error
 	// Provision overrides the provision phase (bats: provision::dispatch);
 	// nil → the bash bridge running provision::dispatch under force=1.
 	Provision func(ctx context.Context, domainName string) error
@@ -283,6 +288,17 @@ func (r *Runner) Run(ctx context.Context, domainName string, skipRebuild, dryRun
 			ui.ErrorTo(stderr, "recover: %v", err)
 		}
 		ui.ErrorTo(stderr, "recover: the bootstrap check failed (the entries of spec.bootstrap or the submodules of the project), so recover stops before the rebuild. Nothing was changed.")
+		return ErrHandled
+	}
+
+	// 1c. the host key check of a KubeOne cluster (hostKeysPreflight): the
+	//     --trust-host-key names, the server names of the descriptor and the
+	//     pin file. FATAL, also in a dry run, for the same reason.
+	if err := r.hostKeysPreflight(ctx); err != nil {
+		if !errors.Is(err, ui.ErrHandled) {
+			ui.ErrorTo(stderr, "recover: %v", err)
+		}
+		ui.ErrorTo(stderr, "recover: the host key check failed (the --trust-host-key names, the server names of the descriptor or host-keys.yaml), so recover stops before the rebuild. Nothing was changed.")
 		return ErrHandled
 	}
 
@@ -728,6 +744,24 @@ func (r *Runner) preflight(ctx context.Context) error {
 		Options: bootstrap.Options{AllowUnpinnedSubmodules: r.AllowUnpinnedSubmodules},
 	}
 	return e.Preflight(ctx, r.domain, r.spec)
+}
+
+// hostKeysPreflight is the host key check of a KubeOne cluster before the
+// doctor, the dry run, the consent and the rebuild (bash:
+// recover::_host_keys_preflight): kubeone::host_keys_preflight with the
+// provider config and the pin file of the domain. Without it, the KubeOne
+// inventory of the provision phase found a --trust-host-key name that is
+// not a server of the descriptor only after the rebuild had reset the
+// nodes. Another driver has no pins: nil.
+func (r *Runner) hostKeysPreflight(ctx context.Context) error {
+	if kind, err := domain.SpecDriver(r.spec, ""); err != nil || kind != "kubeone" {
+		return nil
+	}
+	pinFile := filepath.Join(r.Paths.Clusters, r.domain, kubeone.HostKeysFile)
+	if r.HostKeysPreflight != nil {
+		return r.HostKeysPreflight(ctx, r.config, pinFile)
+	}
+	return r.bashHostKeysPreflight(ctx, r.config, pinFile)
 }
 
 // ── phase: rebuild ─────────────────────────────────────────

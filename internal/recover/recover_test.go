@@ -130,6 +130,8 @@ func newHarness(t *testing.T) *harness {
 			return "mock", h.cfg, nil, h.prov, nil
 		},
 		Preflight: func(ctx context.Context, d, clusterYAML string) error { return nil },
+		// The host key check passes: hostkeys_test.go covers it.
+		HostKeysPreflight: func(ctx context.Context, configFile, pinFile string) error { return nil },
 		Provision: func(ctx context.Context, d string) error {
 			h.record = append(h.record, "provision "+d)
 			return nil

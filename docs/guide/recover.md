@@ -77,7 +77,7 @@ lo recover <domain> --force         # skip the confirmation prompt (non-interact
 | `--dry-run` | Run the read-only doctor + the `provider::rebuild` **plan** (reimages nothing), print that `lo provision` would follow, then stop. |
 | `--skip-rebuild` | Skip the node rebuild: run `lo provision` + verify only. Use when the nodes are already in the fresh-install state. |
 | `--allow-unpinned-submodules` | When a submodule is not at its pinned commit or has changes, render it as it is on disk. The preflight and the provision then print warnings, not errors. Default: stop before the rebuild (a kind cluster only warns). |
-| `--trust-host-key <name>=SHA256:<fingerprint>` | KubeOne: in the provision phase, take the ssh host key of a host with no pin when its fingerprint is the given one, and record it in `host-keys.yaml`. Repeatable. Checked before the rebuild. See [SSH host keys](./security.md#ssh-host-keys). |
+| `--trust-host-key <name>=SHA256:<fingerprint>` | KubeOne: in the provision phase, take the ssh host key of a host with no pin when its fingerprint is the given one, and record it in `host-keys.yaml`. Repeatable. Before the consent and the rebuild (also in a dry run), recover checks each value, each name against the server names of the descriptor, and the fingerprint against a pin of that host. It also checks that the descriptor declares each server name once and that `host-keys.yaml` reads. A refusal changes nothing. See [SSH host keys](./security.md#ssh-host-keys). |
 | `--accept-new-host-keys` | KubeOne: in the provision phase, take the key of each host with no pin on first use, and record it. |
 | `--force` | Global flag: skip the destructive-consent prompt. |
 

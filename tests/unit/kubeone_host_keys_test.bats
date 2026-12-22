@@ -556,6 +556,63 @@ cp-1.example.com ecdsa-sha2-nistp256 ${EC3}
 [203.0.113.2]:2222 ecdsa-sha2-nistp256 ${EC2}"
 }
 
+# ── the host key check before a rebuild ──────────────────
+# kubeone::host_keys_preflight: lo recover runs it before its consent and
+# its rebuild, so a typo stops the run before the machines are reset.
+
+@test "host_keys_preflight: the trusted names of the descriptor and a matching pin pass" {
+  write_host_keys "${PINS}" cp-0=EC1
+  LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}
+worker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_success
+  assert_output ""
+  # No pin file: nothing to compare.
+  rm -f "${PINS}"
+  LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_success
+}
+
+@test "host_keys_preflight: a --trust-host-key name that is not a server of the descriptor is refused" {
+  LOK8S_TRUST_HOST_KEYS="wroker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_failure
+  assert_output "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
+}
+
+@test "host_keys_preflight: a descriptor that declares a name twice is refused, also with no --trust-host-key" {
+  jq '.server += [{"name": "worker-0"}]' "${DESCRIPTOR}" > "${DESCRIPTOR}.new" && mv "${DESCRIPTOR}.new" "${DESCRIPTOR}"
+  unset LOK8S_TRUST_HOST_KEYS
+  run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_failure
+  assert_output "[error] kubeone inventory: the descriptor declares worker-0 twice, so lo cannot tell which host has which pin. Give each server its own name."
+}
+
+@test "host_keys_preflight: a pin file that does not read is refused" {
+  printf 'apiVersion: lok8s.dev/v1alpha1\nkind: HostKeys\nhosts:\n  "cp-0": "a"\n  "cp-0": "b"\n' > "${PINS}"
+  unset LOK8S_TRUST_HOST_KEYS
+  run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_failure
+  assert_output --partial "is not a HostKeys file: line 5: the host cp-0 appears twice."
+}
+
+@test "host_keys_preflight: a fingerprint of a pinned host with another key is refused, and so is a pin that does not parse" {
+  write_host_keys "${PINS}" cp-0=EC1
+  LOK8S_TRUST_HOST_KEYS="cp-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_failure
+  assert_output "[error] kubeone inventory: --trust-host-key cp-0=${EC2_FP}: ${PINS} pins another key for cp-0 (${EC1_FP}). lo does not replace a pin. If the host was rebuilt, remove its line from ${PINS} first."
+  _pins_with cp-0 "ecdsa-sha2-nistp256 ${BAD}"
+  LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
+}
+
+@test "host_keys_preflight: a descriptor that is neither JSON nor YAML is refused" {
+  printf '{ not: [json\n' > "${DESCRIPTOR}"
+  unset LOK8S_TRUST_HOST_KEYS
+  run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  assert_failure
+  assert_output --partial "is neither valid JSON nor valid YAML"
+}
+
 # ── the lock of the pin file ─────────────────────────────
 
 @test "a descriptor that declares a host twice stops the run before any read of a key" {
