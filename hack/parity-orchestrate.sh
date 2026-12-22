@@ -3282,7 +3282,12 @@ ko_post() {  # <impl>: the manifest as sorted JSON (or "absent"), then the temp-
 ko_check() {
   KO_DOMAIN="${1}"; shift
   local ok=1
+  # The staging file of a run has a random name (mktemp in bash,
+  # os.CreateTemp in Go), and the message of an inventory that stops names
+  # it: the two names compare as one.
+  parity_normalize() { sed -i -E 's/kubeone\.(staging|unlocked)\.[A-Za-z0-9]+/kubeone.\1.RANDOM/g' "$@"; }
   PARITY_PRE_EACH=ko_pre PARITY_POST_EACH=ko_post parity::run_pair "$@"
+  unset -f parity_normalize
   parity::compare "lo $*" - || ok=0
   parity::state_same "${WORK}/kubeone.bash.json" "${WORK}/kubeone.go.json" "kubeone.yaml of lo $*" || ok=0
   parity::record "${ok}" "lo $*"
