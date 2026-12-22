@@ -115,7 +115,9 @@ persistence:
   size: 20Gi
 
 # The chart's own ServiceMonitor is off: servicemonitor.yaml of this addon
-# scrapes Tempo's /metrics. The chart's ServiceMonitor
+# scrapes Tempo's /metrics. So the other serviceMonitor values of the chart
+# (interval, scrapeTimeout, additionalLabels, annotations) have no effect:
+# set them in servicemonitor.yaml. The chart's ServiceMonitor
 # (templates/servicemonitor.yaml) has the endpoint `jaeger-metrics` in every
 # case, and the Service has that port only with tempoQuery.enabled, so with
 # tempoQuery off its second endpoint finds no target. The monitoring stack

@@ -8,19 +8,22 @@ package addons
 // the second endpoint: its scrape pool stays empty, and no target is down, so
 // no alert shows it. The addon turns the chart's monitor off (values.yaml)
 // and ships its own (servicemonitor.yaml) with the one endpoint whose port
-// the Service has in every case.
+// the shipped ClusterIP Service has in every case. It selects on the two
+// selector labels of the chart, so it selects the Service of its own release
+// only.
 //
 // TestTempoServiceMonitor is offline. It reads the addon's files and a
 // committed fixture of the chart's Service and ServiceMonitor, and checks
 // (a) that the port check flags the chart's monitor with tempoQuery off,
-// (b) that the addon's monitor selects the Service and names only its ports,
-// with tempoQuery off and on and with another release name, and (c) that the
-// values and the kustomization turn the chart's monitor off and add the
-// addon's. TestTempoFixtureMatchesChart renders the chart itself (khelm,
-// online): the Service and the chart's monitor must match the fixture, and
-// the addon as shipped must render exactly one ServiceMonitor that passes
-// the check. It runs on CI (workflow CI, job go-tests, a required check),
-// and with LOK8S_ONLINE_TESTS=1.
+// (b) that the addon's monitor selects on the chart's selector labels of the
+// release in chart.yaml, selects exactly the Service of that release (also
+// next to a second release in the namespace) and names only its ports, with
+// tempoQuery off and on, and (c) that the values and the kustomization turn
+// the chart's monitor off and add the addon's. TestTempoFixtureMatchesChart
+// renders the chart itself (khelm, online): the Service and the chart's
+// monitor must match the fixture, and the addon as shipped must render
+// exactly one ServiceMonitor that passes the check. It runs on CI (workflow
+// CI, job go-tests, a required check), and with LOK8S_ONLINE_TESTS=1.
 
 import (
 	"context"
@@ -111,8 +114,9 @@ func portProblems(sm, svc object) []string {
 // can see. It must have no namespaceSelector, so that it selects the
 // Services of its own namespace (a monitor with no namespace is the addon's
 // file before the kustomization gives it tempoNS), and a selector of
-// matchLabels only. It must select at least one of the Services, and it must
-// pass portProblems for each Service that it selects.
+// matchLabels only. It must select exactly one of the Services: a monitor
+// that selects two Services scrapes a second release too. It must pass
+// portProblems for the Service that it selects.
 func monitorProblems(sm object, services []object) []string {
 	where := fmt.Sprintf("ServiceMonitor %s", sm.Name)
 	var problems []string
@@ -145,8 +149,12 @@ func monitorProblems(sm object, services []object) []string {
 			selected = append(selected, svc)
 		}
 	}
-	if len(selected) == 0 {
-		return append(problems, fmt.Sprintf("%s: selects no Service in %s (its matchLabels: %v)", where, ns, labels))
+	if len(selected) != 1 {
+		names := make([]string, 0, len(selected))
+		for _, svc := range selected {
+			names = append(names, svc.Name)
+		}
+		return append(problems, fmt.Sprintf("%s: selects %d Services in %s %v, want exactly one (its matchLabels: %v)", where, len(selected), ns, names, labels))
 	}
 	for _, svc := range selected {
 		problems = append(problems, portProblems(sm, svc)...)
@@ -181,6 +189,36 @@ func withLabel(svc object, key, value string) object {
 	return out
 }
 
+// withName returns a copy of a Service with another name.
+func withName(svc object, name string) object {
+	out := svc
+	out.Name = name
+	return out
+}
+
+// chartRelease reads metadata.name of the ChartRenderer in chart.yaml: the
+// release name, so the value of the label app.kubernetes.io/instance.
+func chartRelease(t *testing.T, addon string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(addon, "chart.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.Kind != "ChartRenderer" || spec.Metadata.Name == "" {
+		t.Fatalf("chart.yaml: kind %q metadata.name %q, want a ChartRenderer with a name", spec.Kind, spec.Metadata.Name)
+	}
+	return spec.Metadata.Name
+}
+
 // kustomizationKeys returns the top-level keys of the addon's kustomization.
 func kustomizationKeys(t *testing.T, addon string) map[string]any {
 	t.Helper()
@@ -209,6 +247,13 @@ func TestTempoServiceMonitor(t *testing.T) {
 	}
 	svc, chartSM := fixture[svcKey], fixture[smKey]
 	svcOn := withPort(t, svc, "jaeger-metrics", 16687)
+	// The release name is metadata.name of the ChartRenderer. A second
+	// release in the namespace has its own Service, with the same name label.
+	release := chartRelease(t, addon)
+	if release != tempoName {
+		t.Fatalf("chart.yaml names the release %q, want %q: the fixture and tempoName assume it", release, tempoName)
+	}
+	otherRelease := withLabel(withName(svc, "traces-tempo"), "app.kubernetes.io/instance", "traces")
 
 	// The chart's monitor has the endpoint without a port, and the check
 	// flags it: a check that passes on the chart's monitor proves nothing.
@@ -261,22 +306,39 @@ func TestTempoServiceMonitor(t *testing.T) {
 			t.Errorf("the addon's ServiceMonitor has the endpoints %v, want %v", got, tempoEndpoints)
 		}
 		for _, c := range []struct {
-			name string
-			svc  object
+			name     string
+			services []object
 		}{
-			{"tempoQuery off", svc},
-			{"tempoQuery on", svcOn},
-			{"another release name", withLabel(svc, "app.kubernetes.io/instance", "traces")},
+			{"tempoQuery off", []object{svc}},
+			{"tempoQuery on", []object{svcOn}},
+			{"a second release in the namespace", []object{svc, otherRelease}},
 		} {
-			if p := monitorProblems(sm, []object{c.svc}); len(p) != 0 {
+			if p := monitorProblems(sm, c.services); len(p) != 0 {
 				t.Errorf("%s: %v", c.name, p)
 			}
 		}
 	})
 
-	t.Run("the check flags a monitor that selects no Service", func(t *testing.T) {
-		if p := monitorProblems(sm, []object{withLabel(svc, "app.kubernetes.io/name", "other")}); len(p) == 0 {
-			t.Errorf("monitorProblems passes a monitor whose selector matches no Service")
+	t.Run("the addon's monitor selects on the selector labels of its release", func(t *testing.T) {
+		sel, _ := valueAt(sm.Doc, "spec", "selector", "matchLabels")
+		want := map[string]any{"app.kubernetes.io/name": "tempo", "app.kubernetes.io/instance": release}
+		if !reflect.DeepEqual(sel, want) {
+			t.Errorf("the addon's ServiceMonitor selects %v, want %v (tempo.selectorLabels of release %q in chart.yaml)", sel, want, release)
+		}
+	})
+
+	t.Run("the check flags a monitor that does not select exactly one Service", func(t *testing.T) {
+		for _, c := range []struct {
+			name     string
+			services []object
+		}{
+			{"no Service", []object{withLabel(svc, "app.kubernetes.io/name", "other")}},
+			{"only another release", []object{otherRelease}},
+			{"two Services with the labels", []object{svc, withName(svc, "tempo-copy")}},
+		} {
+			if p := monitorProblems(sm, c.services); len(p) == 0 {
+				t.Errorf("%s: monitorProblems passes", c.name)
+			}
 		}
 	})
 }

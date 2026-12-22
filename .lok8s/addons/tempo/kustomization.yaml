@@ -32,7 +32,8 @@ generators:
 
 # The addon's own ServiceMonitor, in place of the chart's one (values.yaml
 # turns that off). It scrapes `tempo-prom-metrics`, the one metrics port that
-# the Service has in every case. internal/addons/tempo_servicemonitor_test.go
+# the shipped ClusterIP Service has in every case. See its header for the
+# chart values that it replaces. internal/addons/tempo_servicemonitor_test.go
 # holds it to the chart.
 resources:
   - servicemonitor.yaml
