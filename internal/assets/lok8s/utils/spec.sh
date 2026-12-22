@@ -50,12 +50,17 @@ spec::pool_names() {
 # order, into the array <array-var>, read so that no key is lost, added or
 # changed on the way:
 #
-#   - a second read gives the number of keys, a whole number, and the keys
-#     read must be that many, each one once. A read that ends early, or one
-#     that gives a key twice, does not agree with it;
-#   - the read of the keys leaves out each key with a control character (a
-#     line end, a NUL, a tab), so such a key makes the two reads disagree:
-#     bash cannot hold a NUL, and a line end would split the key in two;
+#   - a second read gives the number of keys, a whole number in its plain
+#     form (0, or no leading 0: bash reads 08 as a bad octal number), and
+#     the keys read must be that many (compared as text), each one once. A
+#     read that ends early, or one that gives a key twice, does not agree
+#     with it. Two keys with the same text (1 and "1", true and "true") are
+#     one key twice;
+#   - the read of the keys leaves out each key that is not a scalar (an
+#     alias, a list, a mapping: yq prints an alias key as *name, Go reads
+#     it by its anchor name) and each key with a control character (a line
+#     end, a NUL, a tab), so such a key makes the two reads disagree: bash
+#     cannot hold a NUL, and a line end would split the key in two;
 #   - each key ends in a line end, and the "." after the output keeps the
 #     line ends: a last key that is empty is a key, and a last key with no
 #     line end is output that was cut short;
@@ -63,17 +68,18 @@ spec::pool_names() {
 #     temp file, and when TMPDIR cannot hold one the loop does not run, with
 #     no error.
 #
-# A key that is not text (a number, a bool) is read as yq prints it. rc 1
-# with no message when a read fails or the reads do not agree (the caller
-# names the list); the array is then empty.
+# A key that is not text (a number, a bool) is read as yq prints it: its
+# text as written. rc 1 with no message when a read fails or the reads do
+# not agree (the caller names the list); the array is then empty. Go twin:
+# yqsem.ReadKeys.
 spec::read_keys() {
   local -n _srk_out="${1}"
   local _srk_file="${2}" _srk_expr="${3}" _srk_n _srk_text _srk_key
   local -A _srk_seen=()
   _srk_out=()
   _srk_n="$(yq -r "${_srk_expr} | keys | length" "${_srk_file}")" || return 1
-  [[ "${_srk_n}" =~ ^[0-9]+$ ]] || return 1
-  _srk_text="$(yq -r "${_srk_expr} | keys | .[] | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
+  [[ "${_srk_n}" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+  _srk_text="$(yq -r "${_srk_expr} | keys | .[] | select(kind == \"scalar\") | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
   _srk_text="${_srk_text%.}"
   while [[ -n "${_srk_text}" ]]; do
     if [[ "${_srk_text}" != *$'\n'* ]]; then
@@ -90,7 +96,7 @@ spec::read_keys() {
     _srk_seen["k${_srk_key}"]=1
     _srk_out+=("${_srk_key}")
   done
-  if (( ${#_srk_out[@]} != _srk_n )); then
+  if [[ "${#_srk_out[@]}" != "${_srk_n}" ]]; then
     _srk_out=()
     return 1
   fi

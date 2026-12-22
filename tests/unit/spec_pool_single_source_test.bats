@@ -280,6 +280,20 @@ _bracket_read_re='spec\.workers\.?\['
   assert_failure
   assert_output ""
   printf '%s\n' 'm:' '  a: 1' '  "a\0": 2' > "${BATS_TEST_TMPDIR}/k.yaml"
-  ! spec::read_keys keys "${BATS_TEST_TMPDIR}/k.yaml" '.m'
+  if spec::read_keys keys "${BATS_TEST_TMPDIR}/k.yaml" '.m'; then
+    echo "a key with a NUL was read" >&2
+    return 1
+  fi
   [ "${#keys[@]}" = 0 ]
+}
+
+@test "spec::read_keys refuses an alias key, a list key, and one key text twice" {
+  local -a keys=()
+  local doc
+  for doc in 'k: &k pool-b|m:|  a: 1|  *k : 2' 'm:|  a: 1|  ? [b]|  : 2' 'm:|  1: a|  "1": b' 'm:|  true: a|  "true": b'; do
+    printf '%s\n' "${doc//|/$'\n'}" > "${BATS_TEST_TMPDIR}/k.yaml"
+    run spec::read_keys keys "${BATS_TEST_TMPDIR}/k.yaml" '.m'
+    assert_failure
+    assert_output ""
+  done
 }

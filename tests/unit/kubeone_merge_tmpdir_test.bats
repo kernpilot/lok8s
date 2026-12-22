@@ -222,7 +222,7 @@ exec "${REAL_YQ}" "$@"'
 
 @test "a read of spec.registries that fails, ends early or repeats a row stops the merge: it is not an anonymous pull" {
   local case needle mode dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
-  for case in 'select(tag:fail' 'to_entries:fail' 'select(tag:empty' 'select(tag:word' \
+  for case in 'select(tag:fail' 'to_entries:fail' 'select(tag:empty' 'select(tag:word' 'select(tag:octal' \
     'to_entries:empty' 'to_entries:first' 'to_entries:twice' 'to_entries:cut'; do
     needle="${case%:*}" mode="${case##*:}"
     _registry_fixture 2
@@ -244,9 +244,45 @@ exec "${REAL_YQ}" "$@"'
   assert_failure
   assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
 
+  # A list under spec: a YAML file that parses, so that the check of the
+  # mapping refuses it, not the parser.
   _registry_fixture 0
-  printf '%s\n' '  registries: [registry1.example.com]' > "${CY}.tmp"
-  grep -v '^  registries:' "${CY}" >> "${CY}.tmp"
+  printf '%s\n' '    - registry1.example.com' >> "${CY}"
+  [ "$(yq -r '.spec.registries | tag' "${CY}")" = '!!seq' ]
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_failure
+  assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+}
+
+@test "an alias in spec.registries: a value is read as its anchor, and a NUL in it, or an alias host, stops the merge" {
+  # An alias to a clean value: the merge reads the value, as Go does.
+  _registry_fixture 1
+  printf '%s\n' 'pull: &pull fixture-pull-1' > "${CY}.tmp"
+  sed 's/name: fixture-pull-1/name: *pull/' "${CY}" >> "${CY}.tmp"
+  mv "${CY}.tmp" "${CY}"
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_success
+  _assert_credentials_written "${RW}/m.yaml" 1
+
+  # An alias to a value with a NUL: before the value was resolved, the check
+  # saw the alias, and bash read the NUL away (pull).
+  local store="${PATH_CLUSTERS}/ko.cloud/secrets"
+  printf 'fixture-user-1' > "${store}/Secret.pull.provisioning.username"
+  printf 'fixture-password-1' > "${store}/Secret.pull.provisioning.password"
+  printf 'features: {}\n' > "${RW}/m.yaml"
+  _registry_fixture 1
+  printf '%s\n' 'p: &p "pu\0ll"' > "${CY}.tmp"
+  sed 's/name: fixture-pull-1/name: *p/' "${CY}" >> "${CY}.tmp"
+  mv "${CY}.tmp" "${CY}"
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_failure
+  assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+  [ "$(yq -r '.containerRuntime' "${RW}/m.yaml")" = null ]
+
+  # An alias as the host.
+  _registry_fixture 1
+  printf '%s\n' 'h: &h "registry1.example.com"' > "${CY}.tmp"
+  sed 's/^    registry1.example.com:/    *h :/' "${CY}" >> "${CY}.tmp"
   mv "${CY}.tmp" "${CY}"
   TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
   assert_failure

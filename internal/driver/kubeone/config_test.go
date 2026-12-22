@@ -304,16 +304,116 @@ func TestRegistryAuthUnreadableEntryIsError(t *testing.T) {
         secretRef:
           name: "pu\nll"
 `,
+		"a list as the secretRef": `    reg.io:
+      auth:
+        secretRef: [{name: pull}]
+`,
+		"a list as the auth": `    reg.io:
+      auth: [x]
+`,
+		"a list as the value": `    reg.io: [x]
+`,
+		"a list as the host": `    [reg.io]:
+      auth:
+        secretRef:
+          name: pull
+`,
+		"an alias as the host": `    *h :
+      auth:
+        secretRef:
+          name: pull
+`,
+		"an alias to a NUL as the secret name": `    reg.io:
+      auth:
+        secretRef:
+          name: *p
+`,
+		"one host text twice": `    1:
+      auth:
+        secretRef:
+          name: pull
+    "1":
+      auth:
+        secretRef:
+          name: pull
+`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, cy, outDir := genDriver(t)
 			errBuf := d.deps.Stderr.(interface{ String() string })
 			t.Setenv("DOMAIN_NAME", "test.lok8s.dev")
-			testutil.WriteFile(t, cy, testSpecYAML+"  registries:\n"+registries)
+			testutil.WriteFile(t, cy, "h: &h reg.io\np: &p \"pu\\0ll\"\n"+testSpecYAML+"  registries:\n"+registries)
 			if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err == nil {
 				t.Fatal("an entry that the bash cannot read must stop the merge, not be skipped")
 			}
 			if !strings.Contains(errBuf.String(), "registry auth: cannot read spec.registries of "+cy) {
+				t.Errorf("stderr = %q", errBuf.String())
+			}
+		})
+	}
+}
+
+// A scalar on the way to the secret name reads null in yq: the entry has no
+// secret name and is skipped, and an alias to a clean name is that name.
+func TestRegistryAuthReadsLikeYq(t *testing.T) {
+	d, cy, outDir := genDriver(t)
+	t.Setenv("DOMAIN_NAME", "test.lok8s.dev")
+	testutil.WriteFile(t, cy, "pull: &pull dockerio\n"+testSpecYAML+`  registries:
+    skip.io:
+      auth: anonymous
+    registry-1.docker.io:
+      auth:
+        secretRef:
+          name: *pull
+`)
+	secd := filepath.Join(d.deps.Paths.Clusters, "test.lok8s.dev", "secrets")
+	testutil.WriteFile(t, filepath.Join(secd, "Secret.dockerio.provisioning.username"), "user1\n")
+	testutil.WriteFile(t, filepath.Join(secd, "Secret.dockerio.provisioning.password"), "pass1\n")
+	if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err != nil {
+		t.Fatal(err)
+	}
+	doc := parseManifest(t, filepath.Join(outDir, "kubeone.yaml"))
+	auth := dig(t, doc, "containerRuntime", "containerd", "registries", "registry-1.docker.io", "auth").(map[string]any)
+	if auth["username"] != "user1" || auth["password"] != "pass1" {
+		t.Fatalf("auth = %v", auth)
+	}
+}
+
+// The pool names are read as the bash reads them (spec::pool_list).
+func TestWorkerPoolsUnreadableNamesAreError(t *testing.T) {
+	for name, workers := range map[string]string{
+		"one name text twice": "    1: {type: cx22}\n    \"1\": {type: cx32}\n",
+		"an alias as a name":  "    *k : {type: cx22}\n",
+		"a NUL in a name":     "    \"pool-b\\0\": {type: cx22}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, cy, outDir := genDriver(t)
+			errBuf := d.deps.Stderr.(interface{ String() string })
+			testutil.WriteFile(t, cy, "k: &k pool-b\n"+testSpecYAML+"  workers:\n"+workers)
+			if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err == nil {
+				t.Fatal("a pool name that the bash cannot read must stop the render")
+			}
+			if !strings.Contains(errBuf.String(), "cannot read the worker pools (spec.workers) of "+cy) {
+				t.Errorf("stderr = %q", errBuf.String())
+			}
+		})
+	}
+}
+
+func TestAuditLogUnreadableFieldsAreError(t *testing.T) {
+	for name, fields := range map[string]string{
+		"one field text twice":  "    policy: a.yaml\n    \"policy\": b.yaml\n",
+		"a line end in a field": "    policy: a.yaml\n    \"maxAge\\nmaxSize\": 3\n",
+		"an alias as a field":   "    policy: a.yaml\n    *f : 3\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, cy, _ := genDriver(t)
+			errBuf := d.deps.Stderr.(interface{ String() string })
+			testutil.WriteFile(t, cy, "f: &f maxAge\n"+testSpecYAML+"  auditLog:\n"+fields)
+			if _, err := d.readAuditLog(cy); err == nil {
+				t.Fatal("a field that the bash cannot read must stop the check")
+			}
+			if !strings.Contains(errBuf.String(), "audit log: cannot read the fields of spec.auditLog in "+cy) {
 				t.Errorf("stderr = %q", errBuf.String())
 			}
 		})

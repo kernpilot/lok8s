@@ -100,7 +100,13 @@ func (d *Driver) readAuditLog(clusterYAML string) (*auditLogSpec, error) {
 	if tag != "!!map" {
 		return nil, fail(nil, "audit log: spec.auditLog in %s is not a mapping. Set spec.auditLog.policy to the path of an audit Policy file.", clusterYAML)
 	}
-	keys, _ := yqsem.MapKeys(node)
+	// The keys as the bash reads them (spec::read_keys): a key that is not
+	// a scalar, a key with a control character and a key text twice stop
+	// here, before any key is checked.
+	keys, err := yqsem.ReadKeys(node)
+	if err != nil {
+		return nil, fail(nil, "audit log: cannot read the fields of spec.auditLog in %s", clusterYAML)
+	}
 	for _, key := range keys {
 		switch key {
 		case "policy", "maxAge", "maxBackup", "maxSize":

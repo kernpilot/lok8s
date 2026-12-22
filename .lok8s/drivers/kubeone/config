@@ -535,12 +535,16 @@ kubeone::_audit_shown() {
 # The entries of spec.registries of <cluster_yaml> into three arrays, in
 # document order: the host, auth.secretRef.name (// "") and
 # auth.secretRef.namespace (// "provisioning") of each. The read is checked
-# as spec::read_keys reads keys: an entry with a control character in one
-# of the three is left out of the read (a tab or a line end would break its
-# row, and bash cannot hold a NUL), each row ends in a line end and has
-# three fields, each host comes once, and the rows must be <count>, the
-# number of entries that kubeone::_inject_registry_auth read before. A name
-# or a namespace that is a list or a mapping fails the read (yq's @tsv). The
+# as spec::read_keys reads keys: an entry whose host is not a scalar (an
+# alias, a list, a mapping), or with a control character in one of the
+# three, is left out of the read (a tab or a line end would break its row,
+# and bash cannot hold a NUL), each row ends in a line end and has three
+# fields, each host comes once, and the rows must be <count> (compared as
+# text), the number of entries that kubeone::_inject_registry_auth read
+# before. The name and the namespace are resolved first (explode): an
+# alias there is its value, so the check of the control characters sees
+# what @tsv prints. A name or a namespace that is a list or a mapping, and
+# a sequence on the way to it, fail the read (yq). The
 # rows are split in bash, with no here-string and with no `read`: a tab is
 # IFS white space for `read`, so an empty name would take the namespace.
 # Go twin: registryEntries. rc 1 with no message; the arrays are then empty.
@@ -549,7 +553,7 @@ kubeone::_registry_rows() {
   local _krr_file="${4}" _krr_count="${5}" _krr_text _krr_row _krr_host _krr_rest
   local -A _krr_seen=()
   _krr_hosts=() _krr_names=() _krr_nss=()
-  _krr_text="$(yq -r '.spec.registries | to_entries | .[] | [.key, (.value.auth.secretRef.name // ""), (.value.auth.secretRef.namespace // "provisioning")] | select(([.[] | select(tostring | test("[[:cntrl:]]"))] | length) == 0) | @tsv' "${_krr_file}" 2>/dev/null && printf .)" || return 1
+  _krr_text="$(yq -r '.spec.registries | to_entries | .[] | select(.key | kind == "scalar") | [.key, ((.value.auth.secretRef.name | explode(.)) // ""), ((.value.auth.secretRef.namespace | explode(.)) // "provisioning")] | select(([.[] | select(tostring | test("[[:cntrl:]]"))] | length) == 0) | @tsv' "${_krr_file}" 2>/dev/null && printf .)" || return 1
   _krr_text="${_krr_text%.}"
   while [[ -n "${_krr_text}" ]]; do
     _krr_row="${_krr_text%%$'\n'*}"
@@ -570,7 +574,7 @@ kubeone::_registry_rows() {
     _krr_names+=("${_krr_rest%%$'\t'*}")
     _krr_nss+=("${_krr_rest#*$'\t'}")
   done
-  if (( ${#_krr_hosts[@]} != _krr_count )); then
+  if [[ "${#_krr_hosts[@]}" != "${_krr_count}" ]]; then
     _krr_hosts=() _krr_names=() _krr_nss=()
     return 1
   fi
@@ -595,7 +599,7 @@ kubeone::_inject_registry_auth() {
   local n_regs i
   local -a reg_hosts=() reg_names=() reg_nss=()
   if ! n_regs="$(yq -r '.spec.registries // {} | select(tag == "!!map") | length' "${cluster_yaml}" 2>/dev/null)" \
-     || [[ ! "${n_regs}" =~ ^[0-9]+$ ]]; then
+     || [[ ! "${n_regs}" =~ ^(0|[1-9][0-9]*)$ ]]; then
     error "registry auth: cannot read spec.registries of ${cluster_yaml}"
     return 1
   fi

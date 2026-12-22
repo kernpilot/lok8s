@@ -96,7 +96,11 @@ func (d *Driver) generateConfig(ctx context.Context, clusterYAML, provider, outp
 	var out strings.Builder
 	out.WriteString(strings.TrimRight(string(rendered), "\n"))
 
-	pools := workerPools(&spec.Spec.Workers)
+	pools, err := workerPools(&spec.Spec.Workers)
+	if err != nil {
+		ui.ErrorTo(stderr, "cannot read the worker pools (spec.workers) of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: spec.workers: %w", err))
+	}
 	if len(pools) > 0 {
 		out.WriteString("\n\ndynamicWorkers:")
 		for _, pool := range pools {
@@ -252,16 +256,23 @@ func (p pool) field(name, def string) string {
 }
 
 // workerPools iterates spec.workers in DOCUMENT ORDER (bash: yq keys —
-// mikefarah yq preserves map order).
-func workerPools(workers *yaml.Node) []pool {
-	if workers == nil || workers.Kind != yaml.MappingNode {
-		return nil
+// mikefarah yq preserves map order). The names are read as the bash reads
+// them (spec::pool_list, yqsem.ReadKeys): a name that is not a scalar, a
+// name with a control character and a name twice are an error.
+func workerPools(workers *yaml.Node) ([]pool, error) {
+	w := yqsem.Deref(workers)
+	if w == nil || w.Kind != yaml.MappingNode {
+		return nil, nil
 	}
-	var pools []pool
-	for i := 0; i+1 < len(workers.Content); i += 2 {
-		pools = append(pools, pool{name: workers.Content[i].Value, node: workers.Content[i+1]})
+	names, err := yqsem.ReadKeys(w)
+	if err != nil {
+		return nil, err
 	}
-	return pools
+	pools := make([]pool, 0, len(names))
+	for i, name := range names {
+		pools = append(pools, pool{name: name, node: w.Content[2*i+1]})
+	}
+	return pools, nil
 }
 
 // ── OIDC injection (kubeone::_inject_oidc) ────────────────
@@ -407,32 +418,62 @@ type registryEntry struct {
 	namespace  string
 }
 
-// registryCtrlRe is yq's [[:cntrl:]] (the same Go regexp engine).
-var registryCtrlRe = regexp.MustCompile(`[[:cntrl:]]`)
+// registryField walks auth.secretRef.<key> from the value v of an entry of
+// spec.registries as yq walks `.value.auth.secretRef.<key>`: a hop that is
+// missing or a scalar reads null (nil), and a hop that is a list is an
+// error (yq cannot index a list by a name). The leaf comes back resolved
+// (an alias is its value, as after explode).
+func registryField(v *yaml.Node, key string) (*yaml.Node, error) {
+	n := yqsem.Deref(v)
+	for _, hop := range []string{"auth", "secretRef", key} {
+		if n == nil {
+			return nil, nil
+		}
+		switch n.Kind {
+		case yaml.SequenceNode:
+			return nil, fmt.Errorf("a list on the way to %s", hop)
+		case yaml.MappingNode:
+			n = yqsem.MapGet(n, hop)
+		default:
+			return nil, nil
+		}
+	}
+	return n, nil
+}
 
 // registryEntries reads the mapping spec.registries in document order as
 // the bash reads it (kubeone::_registry_rows: yq's
-// `[.key, (.value.auth.secretRef.name // ""),
-// (.value.auth.secretRef.namespace // "provisioning")] | @tsv`): host →
-// auth.secretRef.{name, namespace}, through yq's walk (a hop that is not a
-// mapping reads null) and its `//`. A name or a namespace that is a list
-// or a mapping is an error (yq's @tsv refuses a field that is not a
-// scalar), and so is a host, a name or a namespace with a control
-// character (the bash leaves its row out, and the count of the rows then
-// disagrees).
+// `[.key, ((.value.auth.secretRef.name | explode(.)) // ""),
+// ((.value.auth.secretRef.namespace | explode(.)) // "provisioning")] |
+// @tsv`): host → auth.secretRef.{name, namespace}, through yq's walk
+// (registryField) and its `//`. The hosts are read as yqsem.ReadKeys reads
+// keys: a host that is not a scalar (an alias, a list), a host with a
+// control character and a host twice are an error. So are a name or a
+// namespace that is a list or a mapping (yq's @tsv refuses a field that is
+// not a scalar), a list on the way to one, and a name or a namespace with
+// a control character (the bash leaves its row out, and the count of the
+// rows then disagrees).
 func registryEntries(regs *yaml.Node) ([]registryEntry, error) {
-	var out []registryEntry
-	for i := 0; i+1 < len(regs.Content); i += 2 {
-		host := regs.Content[i].Value
-		nameNode := yqsem.Lookup(regs.Content[i+1], "auth", "secretRef", "name")
-		nsNode := yqsem.Lookup(regs.Content[i+1], "auth", "secretRef", "namespace")
-		for _, n := range []*yaml.Node{nameNode, nsNode} {
-			if d := yqsem.Deref(n); d != nil && d.Kind != yaml.ScalarNode && !yqsem.IsNull(d) {
+	hosts, err := yqsem.ReadKeys(regs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]registryEntry, 0, len(hosts))
+	for i, host := range hosts {
+		v := regs.Content[2*i+1]
+		var fields [2]*yaml.Node
+		for j, key := range []string{"name", "namespace"} {
+			n, err := registryField(v, key)
+			if err != nil {
+				return nil, fmt.Errorf("%q in spec.registries: %w", host, err)
+			}
+			if n != nil && n.Kind != yaml.ScalarNode {
 				return nil, fmt.Errorf("the secretRef of %q in spec.registries is not a scalar", host)
 			}
+			fields[j] = n
 		}
-		e := registryEntry{host: host, secretName: yqsem.Or(nameNode, ""), namespace: yqsem.Or(nsNode, "provisioning")}
-		if registryCtrlRe.MatchString(e.host) || registryCtrlRe.MatchString(e.secretName) || registryCtrlRe.MatchString(e.namespace) {
+		e := registryEntry{host: host, secretName: yqsem.Or(fields[0], ""), namespace: yqsem.Or(fields[1], "provisioning")}
+		if yqsem.HasControl(e.secretName) || yqsem.HasControl(e.namespace) {
 			return nil, fmt.Errorf("an entry of spec.registries has a control character")
 		}
 		out = append(out, e)
