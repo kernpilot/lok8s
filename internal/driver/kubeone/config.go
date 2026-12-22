@@ -329,8 +329,17 @@ func (d *Driver) injectRegistryAuth(manifest, clusterYAML string) error {
 		ui.ErrorTo(stderr, "registry auth: cannot read spec.registries of %s", clusterYAML)
 		return ui.Handled(fmt.Errorf("kubeone: registry auth: %w", err))
 	}
-	entries := registryEntries(&spec.Spec.Registries)
-	if len(entries) == 0 {
+	// bash: the count of spec.registries, a checked read: a
+	// spec.registries that is not a mapping is not "no registries".
+	regs := yqsem.Deref(&spec.Spec.Registries)
+	if regs == nil || regs.Kind == 0 || yqsem.IsNull(regs) || yqsem.IsFalse(regs) {
+		return nil
+	}
+	if regs.Kind != yaml.MappingNode {
+		ui.ErrorTo(stderr, "registry auth: cannot read spec.registries of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: registry auth: spec.registries is not a mapping"))
+	}
+	if len(regs.Content) == 0 {
 		return nil
 	}
 	// DOMAIN_NAME anchors the per-domain secrets path; without it the
@@ -341,6 +350,11 @@ func (d *Driver) injectRegistryAuth(manifest, clusterYAML string) error {
 		return ui.Handled(fmt.Errorf("kubeone: registry auth without DOMAIN_NAME"))
 	}
 	secretsDir := filepath.Join(d.deps.Paths.Clusters, domainName, "secrets")
+	entries, err := registryEntries(regs)
+	if err != nil {
+		ui.ErrorTo(stderr, "registry auth: cannot read spec.registries of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: registry auth: %w", err))
+	}
 
 	doc, err := loadYAMLDoc(manifest)
 	if err != nil {
@@ -393,32 +407,37 @@ type registryEntry struct {
 	namespace  string
 }
 
-// registryEntries reads spec.registries in document order:
-// host → auth.secretRef.{name, namespace // "provisioning"}.
-func registryEntries(regs *yaml.Node) []registryEntry {
-	if regs == nil || regs.Kind != yaml.MappingNode {
-		return nil
-	}
+// registryCtrlRe is yq's [[:cntrl:]] (the same Go regexp engine).
+var registryCtrlRe = regexp.MustCompile(`[[:cntrl:]]`)
+
+// registryEntries reads the mapping spec.registries in document order as
+// the bash reads it (kubeone::_registry_rows: yq's
+// `[.key, (.value.auth.secretRef.name // ""),
+// (.value.auth.secretRef.namespace // "provisioning")] | @tsv`): host →
+// auth.secretRef.{name, namespace}, through yq's walk (a hop that is not a
+// mapping reads null) and its `//`. A name or a namespace that is a list
+// or a mapping is an error (yq's @tsv refuses a field that is not a
+// scalar), and so is a host, a name or a namespace with a control
+// character (the bash leaves its row out, and the count of the rows then
+// disagrees).
+func registryEntries(regs *yaml.Node) ([]registryEntry, error) {
 	var out []registryEntry
 	for i := 0; i+1 < len(regs.Content); i += 2 {
-		e := registryEntry{host: regs.Content[i].Value, namespace: "provisioning"}
-		var val struct {
-			Auth struct {
-				SecretRef struct {
-					Name      string `yaml:"name"`
-					Namespace string `yaml:"namespace"`
-				} `yaml:"secretRef"`
-			} `yaml:"auth"`
-		}
-		if regs.Content[i+1].Decode(&val) == nil {
-			e.secretName = val.Auth.SecretRef.Name
-			if val.Auth.SecretRef.Namespace != "" {
-				e.namespace = val.Auth.SecretRef.Namespace
+		host := regs.Content[i].Value
+		nameNode := yqsem.Lookup(regs.Content[i+1], "auth", "secretRef", "name")
+		nsNode := yqsem.Lookup(regs.Content[i+1], "auth", "secretRef", "namespace")
+		for _, n := range []*yaml.Node{nameNode, nsNode} {
+			if d := yqsem.Deref(n); d != nil && d.Kind != yaml.ScalarNode && !yqsem.IsNull(d) {
+				return nil, fmt.Errorf("the secretRef of %q in spec.registries is not a scalar", host)
 			}
+		}
+		e := registryEntry{host: host, secretName: yqsem.Or(nameNode, ""), namespace: yqsem.Or(nsNode, "provisioning")}
+		if registryCtrlRe.MatchString(e.host) || registryCtrlRe.MatchString(e.secretName) || registryCtrlRe.MatchString(e.namespace) {
+			return nil, fmt.Errorf("an entry of spec.registries has a control character")
 		}
 		out = append(out, e)
 	}
-	return out
+	return out, nil
 }
 
 // readSecretFile reads a per-domain secret cache file like the bash

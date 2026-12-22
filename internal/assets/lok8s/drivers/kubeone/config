@@ -177,7 +177,8 @@ kubeone::_inject_oidc() {
 # same order, same text).
 kubeone::_audit_log_read() {
   local cluster_yaml="${1}"
-  local tag key keys val policy policy_path verdict pair spec_key ko_key
+  local tag key val policy policy_path verdict pair spec_key ko_key
+  local -a keys=()
   _AUDIT_LOG_POLICY="" _AUDIT_LOG_KEYS=() _AUDIT_LOG_VALS=()
 
   tag=$(yq -r '.spec.auditLog | tag' "${cluster_yaml}" 2>/dev/null) \
@@ -187,27 +188,23 @@ kubeone::_audit_log_read() {
     error "audit log: spec.auditLog in ${cluster_yaml} is not a mapping. Set spec.auditLog.policy to the path of an audit Policy file."
     return 1
   fi
-  # A checked read of the fields: a yq that fails in a process
-  # substitution ends the loop with no field, and an unknown field would
-  # pass. The "." keeps the line ends of the output, so an empty field name
-  # (the last line, empty) still reaches the check; an empty mapping has no
-  # line.
-  if ! keys="$(yq -r '.spec.auditLog | keys | .[]' "${cluster_yaml}" && printf .)"; then
+  # The fields, read by spec::read_keys: a read that fails, ends early or
+  # gives a field twice stops here, and so does a field with a control
+  # character (a line end would make two fields that each pass). An
+  # unknown field never passes because its read went wrong.
+  if ! spec::read_keys keys "${cluster_yaml}" '.spec.auditLog'; then
     error "audit log: cannot read the fields of spec.auditLog in ${cluster_yaml}"
     return 1
   fi
-  keys="${keys%.}"
-  if [[ -n "${keys}" ]]; then
-    while IFS= read -r key; do
-      case "${key}" in
-        policy|maxAge|maxBackup|maxSize) ;;
-        *)
-          error "audit log: spec.auditLog.${key} in ${cluster_yaml} is not a known field. Use policy, maxAge, maxBackup or maxSize."
-          return 1
-          ;;
-      esac
-    done <<<"${keys%$'\n'}"
-  fi
+  for key in "${keys[@]}"; do
+    case "${key}" in
+      policy|maxAge|maxBackup|maxSize) ;;
+      *)
+        error "audit log: spec.auditLog.${key} in ${cluster_yaml} is not a known field. Use policy, maxAge, maxBackup or maxSize."
+        return 1
+        ;;
+    esac
+  done
 
   tag=$(yq -r '.spec.auditLog.policy | tag' "${cluster_yaml}")
   policy=$(yq -r '.spec.auditLog.policy' "${cluster_yaml}")
@@ -534,6 +531,51 @@ kubeone::_audit_shown() {
   esac
 }
 
+# kubeone::_registry_rows <hosts-var> <names-var> <namespaces-var> <cluster_yaml> <count>
+# The entries of spec.registries of <cluster_yaml> into three arrays, in
+# document order: the host, auth.secretRef.name (// "") and
+# auth.secretRef.namespace (// "provisioning") of each. The read is checked
+# as spec::read_keys reads keys: an entry with a control character in one
+# of the three is left out of the read (a tab or a line end would break its
+# row, and bash cannot hold a NUL), each row ends in a line end and has
+# three fields, each host comes once, and the rows must be <count>, the
+# number of entries that kubeone::_inject_registry_auth read before. A name
+# or a namespace that is a list or a mapping fails the read (yq's @tsv). The
+# rows are split in bash, with no here-string and with no `read`: a tab is
+# IFS white space for `read`, so an empty name would take the namespace.
+# Go twin: registryEntries. rc 1 with no message; the arrays are then empty.
+kubeone::_registry_rows() {
+  local -n _krr_hosts="${1}" _krr_names="${2}" _krr_nss="${3}"
+  local _krr_file="${4}" _krr_count="${5}" _krr_text _krr_row _krr_host _krr_rest
+  local -A _krr_seen=()
+  _krr_hosts=() _krr_names=() _krr_nss=()
+  _krr_text="$(yq -r '.spec.registries | to_entries | .[] | [.key, (.value.auth.secretRef.name // ""), (.value.auth.secretRef.namespace // "provisioning")] | select(([.[] | select(tostring | test("[[:cntrl:]]"))] | length) == 0) | @tsv' "${_krr_file}" 2>/dev/null && printf .)" || return 1
+  _krr_text="${_krr_text%.}"
+  while [[ -n "${_krr_text}" ]]; do
+    _krr_row="${_krr_text%%$'\n'*}"
+    if [[ "${_krr_text}" != *$'\n'* || "${_krr_row}" != *$'\t'*$'\t'* || "${_krr_row}" == *$'\t'*$'\t'*$'\t'* ]]; then
+      _krr_hosts=() _krr_names=() _krr_nss=()
+      return 1
+    fi
+    _krr_text="${_krr_text#*$'\n'}"
+    _krr_host="${_krr_row%%$'\t'*}"
+    _krr_rest="${_krr_row#*$'\t'}"
+    # The "k" prefix: an associative array has no empty key.
+    if [[ -n "${_krr_seen["k${_krr_host}"]+x}" ]]; then
+      _krr_hosts=() _krr_names=() _krr_nss=()
+      return 1
+    fi
+    _krr_seen["k${_krr_host}"]=1
+    _krr_hosts+=("${_krr_host}")
+    _krr_names+=("${_krr_rest%%$'\t'*}")
+    _krr_nss+=("${_krr_rest#*$'\t'}")
+  done
+  if (( ${#_krr_hosts[@]} != _krr_count )); then
+    _krr_hosts=() _krr_names=() _krr_nss=()
+    return 1
+  fi
+}
+
 # spec.registries → containerd registry auth, resolved from a per-domain secretRef.
 # Lets a cluster opt into AUTHENTICATED image pulls (e.g. to dodge docker.io
 # anonymous rate limits) WITHOUT putting creds in the manifest: the spec carries
@@ -547,10 +589,13 @@ kubeone::_inject_registry_auth() {
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the registry credentials: in no trace and in no child (utils/keysonly.sh)
   local manifest="${1}" cluster_yaml="${2}" host sname sns
   # No-op unless the spec declares registries (omitted => anonymous pulls; a
-  # test/CI run without DOMAIN_NAME must not error here). Both reads of
-  # spec.registries are checked: a read that fails is not "no registries".
-  local n_regs reg_lines
-  if ! n_regs="$(yq -r '.spec.registries // {} | length' "${cluster_yaml}" 2>/dev/null)"; then
+  # test/CI run without DOMAIN_NAME must not error here). The count is a
+  # checked read and a whole number: a read that fails, and a
+  # spec.registries that is not a mapping, are not "no registries".
+  local n_regs i
+  local -a reg_hosts=() reg_names=() reg_nss=()
+  if ! n_regs="$(yq -r '.spec.registries // {} | select(tag == "!!map") | length' "${cluster_yaml}" 2>/dev/null)" \
+     || [[ ! "${n_regs}" =~ ^[0-9]+$ ]]; then
     error "registry auth: cannot read spec.registries of ${cluster_yaml}"
     return 1
   fi
@@ -564,11 +609,12 @@ kubeone::_inject_registry_auth() {
   # but ends up with NONE configured (missing/invalid creds) is a breaking
   # misconfig, not a silent fall-back to anonymous pulls.
   local n_specified=0 n_configured=0
-  if ! reg_lines="$(yq -r '.spec.registries // {} | to_entries | .[] | [.key, (.value.auth.secretRef.name // ""), (.value.auth.secretRef.namespace // "provisioning")] | @tsv' "${cluster_yaml}" 2>/dev/null)"; then
+  if ! kubeone::_registry_rows reg_hosts reg_names reg_nss "${cluster_yaml}" "${n_regs}"; then
     error "registry auth: cannot read spec.registries of ${cluster_yaml}"
     return 1
   fi
-  while IFS=$'\t' read -r host sname sns; do
+  for (( i = 0; i < ${#reg_hosts[@]}; i++ )); do
+    host="${reg_hosts[i]}" sname="${reg_names[i]}" sns="${reg_nss[i]}"
     [[ -n "${host}" && -n "${sname}" ]] || continue
     n_specified=$(( n_specified + 1 ))
     [[ "${host}" =~ ^[a-zA-Z0-9._:-]+$ ]] || { warn "registry auth: skipping invalid host '${host}'"; continue; }
@@ -629,7 +675,7 @@ kubeone::_inject_registry_auth() {
     unset username password RUSER RPASS
     n_configured=$(( n_configured + 1 ))
     debug "registry auth: ${host} ← ${ns}/${sname}"
-  done <<<"${reg_lines}"
+  done
   if (( n_specified > 0 && n_configured == 0 )); then
     error "registry auth: ${n_specified} registry(ies) declared in spec.registries but none could be configured (missing/invalid secretRef creds) — populate the secret(s) or remove spec.registries"
     return 1
@@ -705,33 +751,26 @@ kubeone::generate_config() {
     return 1
   }
 
-  # Append dynamicWorkers block if worker pools are defined. The count and
-  # the names are checked reads: a yq that fails would leave out each pool
-  # (an empty count) or each name (a process substitution ends the loop
-  # with no error), and the render would go on with no worker.
-  local pool_count pool_names n_pools=0
-  if ! pool_count=$(spec::pool_count "${cluster_yaml}") || [[ ! "${pool_count}" =~ ^[0-9]+$ ]]; then
+  # Append dynamicWorkers block if worker pools are defined. The names are
+  # read by spec::pool_list: a read that fails, ends early or gives a name
+  # twice would leave out or repeat a pool, and a name with a control
+  # character could split into two names that each pass the check. Each of
+  # these stops the render.
+  local -a pools=()
+  if ! spec::pool_list pools "${cluster_yaml}"; then
     error "cannot read the worker pools (spec.workers) of ${cluster_yaml}"
     return 1
   fi
 
-  if (( pool_count > 0 )); then
+  if (( ${#pools[@]} > 0 )); then
     rendered+=$'\n\ndynamicWorkers:'
 
-    # The "." keeps the line ends of the output, so an empty pool name (the
-    # last line, empty) still reaches the check of the name.
-    if ! pool_names="$(spec::pool_names "${cluster_yaml}" && printf .)"; then
-      error "cannot read the worker pools (spec.workers) of ${cluster_yaml}"
-      return 1
-    fi
-    pool_names="${pool_names%.}"
-
-    # while-read, not `for … in $(yq …)`: word-splitting would break a
-    # whitespace-bearing pool name into fragments BEFORE validation — each
-    # fragment could pass the regex and render pools that don't exist.
+    # The names one by one from the array, not `for … in $(yq …)`:
+    # word-splitting would break a whitespace-bearing pool name into
+    # fragments BEFORE validation: each fragment could pass the regex and
+    # render pools that don't exist.
     local pool
-    while IFS= read -r pool; do
-      n_pools=$(( n_pools + 1 ))
+    for pool in "${pools[@]}"; do
       spec::validate_pool_name "${pool}" || return 1
 
       local replicas pool_type
@@ -787,11 +826,7 @@ kubeone::generate_config() {
           return 1
           ;;
       esac
-    done <<<"${pool_names%$'\n'}"
-    if (( n_pools != pool_count )); then
-      error "spec.workers of ${cluster_yaml} has ${pool_count} worker pools, but lo read ${n_pools} pool names"
-      return 1
-    fi
+    done
   fi
 
   # The render and the merges below write a temp file beside the manifest. It

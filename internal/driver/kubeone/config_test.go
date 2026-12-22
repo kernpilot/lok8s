@@ -279,6 +279,67 @@ func TestRegistryAuthUnreadableSpecIsError(t *testing.T) {
 	}
 }
 
+// The entries are read as the bash reads them (kubeone::_registry_rows):
+// an entry that the bash cannot read is not an entry to skip.
+func TestRegistryAuthUnreadableEntryIsError(t *testing.T) {
+	for name, registries := range map[string]string{
+		"a list as the secret name": `    reg.io:
+      auth:
+        secretRef:
+          name: [one]
+`,
+		"a mapping as the namespace": `    reg.io:
+      auth:
+        secretRef:
+          name: pull
+          namespace: {a: b}
+`,
+		"a NUL in the host": `    "reg\0x.io":
+      auth:
+        secretRef:
+          name: pull
+`,
+		"a line end in the secret name": `    reg.io:
+      auth:
+        secretRef:
+          name: "pu\nll"
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, cy, outDir := genDriver(t)
+			errBuf := d.deps.Stderr.(interface{ String() string })
+			t.Setenv("DOMAIN_NAME", "test.lok8s.dev")
+			testutil.WriteFile(t, cy, testSpecYAML+"  registries:\n"+registries)
+			if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err == nil {
+				t.Fatal("an entry that the bash cannot read must stop the merge, not be skipped")
+			}
+			if !strings.Contains(errBuf.String(), "registry auth: cannot read spec.registries of "+cy) {
+				t.Errorf("stderr = %q", errBuf.String())
+			}
+		})
+	}
+}
+
+func TestRegistryAuthNotAMappingIsError(t *testing.T) {
+	d, cy, outDir := genDriver(t)
+	errBuf := d.deps.Stderr.(interface{ String() string })
+	testutil.WriteFile(t, cy, testSpecYAML+"  registries: [reg.io]\n")
+	if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err == nil {
+		t.Fatal("a spec.registries that is not a mapping is not \"no registries\"")
+	}
+	if !strings.Contains(errBuf.String(), "registry auth: cannot read spec.registries of "+cy) {
+		t.Errorf("stderr = %q", errBuf.String())
+	}
+}
+
+func TestRegistryAuthFalseIsNoRegistries(t *testing.T) {
+	d, cy, outDir := genDriver(t)
+	testutil.WriteFile(t, cy, testSpecYAML+"  registries: false\n")
+	if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err != nil {
+		t.Fatalf("yq reads false // {} as no registries: %v", err)
+	}
+}
+
 func TestRegistryAuthAllUnconfiguredIsError(t *testing.T) {
 	d, cy, outDir := genDriver(t)
 	errBuf := d.deps.Stderr.(interface{ String() string })

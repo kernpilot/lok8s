@@ -220,30 +220,60 @@ exec "${REAL_YQ}" "$@"'
   _assert_only "${RO}" m.yaml
 }
 
-# _failing_yq <expression>: a yq on PATH that fails on <expression> and
-# runs the real yq for each other call.
-_failing_yq() {
-  local dir="${BATS_TEST_TMPDIR}/failyq" real
-  real="$(command -v yq)"
-  mkdir -p "${dir}"
-  printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "${a}" == %q ]] && { echo "Error: boom" >&2; exit 1; }; done\nexec %q "$@"\n' "${1}" "${real}" > "${dir}/yq"
-  chmod +x "${dir}/yq"
-}
-
-@test "a yq that fails on a read of spec.registries stops the merge: it is not an anonymous pull" {
-  local expr saved_path="${PATH}"
-  for expr in '.spec.registries // {} | length' \
-    '.spec.registries // {} | to_entries | .[] | [.key, (.value.auth.secretRef.name // ""), (.value.auth.secretRef.namespace // "provisioning")] | @tsv'; do
-    _registry_fixture 1
+@test "a read of spec.registries that fails, ends early or repeats a row stops the merge: it is not an anonymous pull" {
+  local case needle mode dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  for case in 'select(tag:fail' 'to_entries:fail' 'select(tag:empty' 'select(tag:word' \
+    'to_entries:empty' 'to_entries:first' 'to_entries:twice' 'to_entries:cut'; do
+    needle="${case%:*}" mode="${case##*:}"
+    _registry_fixture 2
     printf 'features: {}\n' > "${RW}/m.yaml"
-    _failing_yq "${expr}"
-    PATH="${BATS_TEST_TMPDIR}/failyq:${saved_path}"
+    yq_stub "${dir}" "${needle}" "${mode}"
+    PATH="${dir}:${saved_path}"
     TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
     PATH="${saved_path}"
     assert_failure
     assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
-    [ "$(yq -r '.containerRuntime' "${RW}/m.yaml")" = null ]
+    [ "$(yq -r '.containerRuntime' "${RW}/m.yaml")" = null ] || { echo "credentials written after ${case}" >&2; return 1; }
   done
+}
+
+@test "a registry entry with a NUL, and a spec.registries that is not a mapping, stop the merge" {
+  _registry_fixture 1
+  printf '%s\n' '    "registry1\0x.example.com":' '      auth:' '        secretRef:' '          name: fixture-pull-1' >> "${CY}"
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_failure
+  assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+
+  _registry_fixture 0
+  printf '%s\n' '  registries: [registry1.example.com]' > "${CY}.tmp"
+  grep -v '^  registries:' "${CY}" >> "${CY}.tmp"
+  mv "${CY}.tmp" "${CY}"
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_failure
+  assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+}
+
+@test "a registry with no secret name is skipped: its namespace does not become the name" {
+  _registry_fixture 1
+  printf '%s\n' '    noauth.example.com:' '      auth: {}' >> "${CY}"
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_success
+  refute_output --partial "noauth.example.com"
+  _assert_credentials_written "${RW}/m.yaml" 1
+}
+
+@test "the merge reads a long list of registries when no temp file can be written" {
+  # A here-string of this size needs a temp file. When it cannot get one, a
+  # loop over it does not run, with no error, and the merge returned 0 for
+  # 2500 registries that it never read.
+  local n=2500 i
+  _registry_fixture 0
+  for (( i = 1; i <= n; i++ )); do
+    printf '    registry%s.example.com:\n      auth:\n        secretRef:\n          name: missing-pull-%s\n' "${i}" "${i}"
+  done >> "${CY}"
+  TMPDIR="${TMPD}" run no_temp_files kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  assert_failure
+  assert_output --partial "registry auth: ${n} registry(ies) declared in spec.registries but none could be configured"
 }
 
 # The trace cases run the merge in a child bash that sources the driver,

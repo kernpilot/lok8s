@@ -314,20 +314,22 @@ exec "${REAL_YQ}" "$@"'
   assert_output "yqfailed: yq: cannot execute binary file"
 }
 
-@test "a yq that fails on the read of the spec.auditLog fields stops the render" {
-  # The fields read in a process substitution: a yq that failed there gave
-  # no field, so an unknown field passed and the render went on.
-  _fake_yq "${BATS_TEST_TMPDIR}/keysyq" 'for a in "$@"; do [[ "${a}" == ".spec.auditLog | keys | .[]" ]] && { echo "Error: boom" >&2; exit 1; }; done
-exec "${REAL_YQ}" "$@"'
-  local saved_path="${PATH}"
-  PATH="${BATS_TEST_TMPDIR}/keysyq:${PATH}"
-  _refused '  auditLog:
+@test "a read of the spec.auditLog fields that fails, ends early or repeats a field stops the render" {
+  # maxBackups is a typo of maxBackup: each wrong read must stop, not let it
+  # pass.
+  local case needle mode dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  for case in 'keys | length:fail' 'keys | .[]:fail' 'keys | length:empty' 'keys | length:word' \
+    'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+    needle=".spec.auditLog | ${case%:*}" mode="${case##*:}"
+    yq_stub "${dir}" "${needle}" "${mode}"
+    PATH="${dir}:${saved_path}"
+    _refused '  auditLog:
     policy: audit-policy.yaml
     maxBackups: 3' \
-    "audit log: cannot read the fields of spec.auditLog in ${CY}"
-  PATH="${saved_path}"
+      "audit log: cannot read the fields of spec.auditLog in ${CY}"
+    PATH="${saved_path}"
+  done
 }
-
 @test "generate_config refuses an empty spec.auditLog field name, also as the last field" {
   _refused '  auditLog:
     policy: audit-policy.yaml
@@ -336,6 +338,32 @@ exec "${REAL_YQ}" "$@"'
   _refused '  auditLog:
     "": 3' \
     "audit log: spec.auditLog. in ${CY} is not a known field. Use policy, maxAge, maxBackup or maxSize."
+}
+
+@test "a spec.auditLog field with a line end or a NUL stops the render: it is not a known field" {
+  _refused '  auditLog:
+    policy: audit-policy.yaml
+    "maxAge\nmaxSize": 3' \
+    "audit log: cannot read the fields of spec.auditLog in ${CY}"
+  # bash drops a NUL, so this field would read as maxAge.
+  _refused '  auditLog:
+    policy: audit-policy.yaml
+    "maxAge\0": 3' \
+    "audit log: cannot read the fields of spec.auditLog in ${CY}"
+}
+
+@test "an unknown spec.auditLog field is refused when no temp file can be written" {
+  # A field name this long in a here-string needs a temp file. When it
+  # cannot get one, a loop over it does not run, with no error, and the
+  # unknown field passed.
+  local long
+  long="$(printf 'x%.0s' {1..70000})"
+  _spec "  auditLog:
+    policy: audit-policy.yaml
+    ${long}: 3"
+  run no_temp_files kubeone::_audit_log_read "${CY}"
+  assert_failure
+  assert_output --partial "is not a known field. Use policy, maxAge, maxBackup or maxSize."
 }
 
 @test "kubeone::_audit_policy_verdict gives the same verdicts on a second yq release" {

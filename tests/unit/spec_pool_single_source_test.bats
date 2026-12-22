@@ -255,3 +255,31 @@ _bracket_read_re='spec\.workers\.?\['
   run spec::pool_count "${SPEC}"
   [ "${output}" = "2" ]
 }
+
+@test "spec::pool_list reads the pools in document order" {
+  local -a pools=()
+  spec::pool_list pools "${SPEC}"
+  [ "${#pools[@]}" = 2 ]
+  [ "${pools[0]}" = pool-1 ]
+  [ "${pools[1]}" = plain ]
+}
+
+@test "spec::read_keys reads an empty last key, and a number key as yq prints it" {
+  local -a keys=()
+  printf '%s\n' 'm:' '  1: a' '  "": b' > "${BATS_TEST_TMPDIR}/k.yaml"
+  spec::read_keys keys "${BATS_TEST_TMPDIR}/k.yaml" '.m'
+  [ "${#keys[@]}" = 2 ]
+  [ "${keys[0]}" = 1 ]
+  [ -z "${keys[1]}" ]
+}
+
+@test "spec::read_keys refuses a key with a line end or a NUL, and leaves the array empty" {
+  local -a keys=(stale)
+  printf '%s\n' 'm:' '  a: 1' '  "b\nc": 2' > "${BATS_TEST_TMPDIR}/k.yaml"
+  run spec::read_keys keys "${BATS_TEST_TMPDIR}/k.yaml" '.m'
+  assert_failure
+  assert_output ""
+  printf '%s\n' 'm:' '  a: 1' '  "a\0": 2' > "${BATS_TEST_TMPDIR}/k.yaml"
+  ! spec::read_keys keys "${BATS_TEST_TMPDIR}/k.yaml" '.m'
+  [ "${#keys[@]}" = 0 ]
+}

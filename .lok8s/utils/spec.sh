@@ -45,6 +45,65 @@ spec::pool_names() {
   yq -r '.spec.workers // {} | keys | .[]' "${1}"
 }
 
+# spec::read_keys <array-var> <file> <map-expr>: the keys of the mapping
+# <map-expr> of <file> (a yq path such as `.spec.auditLog`), in document
+# order, into the array <array-var>, read so that no key is lost, added or
+# changed on the way:
+#
+#   - a second read gives the number of keys, a whole number, and the keys
+#     read must be that many, each one once. A read that ends early, or one
+#     that gives a key twice, does not agree with it;
+#   - the read of the keys leaves out each key with a control character (a
+#     line end, a NUL, a tab), so such a key makes the two reads disagree:
+#     bash cannot hold a NUL, and a line end would split the key in two;
+#   - each key ends in a line end, and the "." after the output keeps the
+#     line ends: a last key that is empty is a key, and a last key with no
+#     line end is output that was cut short;
+#   - the split is in bash, with no here-string: a here-string can need a
+#     temp file, and when TMPDIR cannot hold one the loop does not run, with
+#     no error.
+#
+# A key that is not text (a number, a bool) is read as yq prints it. rc 1
+# with no message when a read fails or the reads do not agree (the caller
+# names the list); the array is then empty.
+spec::read_keys() {
+  local -n _srk_out="${1}"
+  local _srk_file="${2}" _srk_expr="${3}" _srk_n _srk_text _srk_key
+  local -A _srk_seen=()
+  _srk_out=()
+  _srk_n="$(yq -r "${_srk_expr} | keys | length" "${_srk_file}")" || return 1
+  [[ "${_srk_n}" =~ ^[0-9]+$ ]] || return 1
+  _srk_text="$(yq -r "${_srk_expr} | keys | .[] | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
+  _srk_text="${_srk_text%.}"
+  while [[ -n "${_srk_text}" ]]; do
+    if [[ "${_srk_text}" != *$'\n'* ]]; then
+      _srk_out=()
+      return 1
+    fi
+    _srk_key="${_srk_text%%$'\n'*}"
+    _srk_text="${_srk_text#*$'\n'}"
+    # The "k" prefix: an associative array has no empty key.
+    if [[ -n "${_srk_seen["k${_srk_key}"]+x}" ]]; then
+      _srk_out=()
+      return 1
+    fi
+    _srk_seen["k${_srk_key}"]=1
+    _srk_out+=("${_srk_key}")
+  done
+  if (( ${#_srk_out[@]} != _srk_n )); then
+    _srk_out=()
+    return 1
+  fi
+}
+
+# spec::pool_list <array-var> <cluster_yaml>: the pool names of
+# spec.workers, unvalidated, into the array <array-var>, read by
+# spec::read_keys: for a driver that must not lose, add or split a pool when
+# a read fails or ends early. rc 1 with no message.
+spec::pool_list() {
+  spec::read_keys "${1}" "${2}" '.spec.workers // {}'
+}
+
 # spec::validate_pool_name <pool> — the ONE pool-name rule.
 #
 # The name is interpolated into a yq expression, exported as an envsubst

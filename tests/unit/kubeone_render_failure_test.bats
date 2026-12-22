@@ -145,26 +145,28 @@ _pools_yaml() {
   [ "$(yq -r '.dynamicWorkers[0].replicas' "${BATS_TEST_TMPDIR}/work/kubeone.yaml")" = 2 ]
 }
 
-@test "a yq that fails on the read of the worker pools stops the render: no manifest without its workers" {
+@test "a read of the worker pools that fails, ends early or repeats a name stops the render" {
   _load_driver
   command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
-  local cy expr real dir="${BATS_TEST_TMPDIR}/failyq" saved_path="${PATH}"
-  cy="$(_pools_yaml)"
-  real="$(command -v yq)"
-  mkdir -p "${dir}"
-  for expr in '.spec.workers // {} | keys | length' '.spec.workers // {} | keys | .[]'; do
-    printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "${a}" == %q ]] && { echo "Error: boom" >&2; exit 1; }; done\nexec %q "$@"\n' "${expr}" "${real}" > "${dir}/yq"
-    chmod +x "${dir}/yq"
+  local cy case needle mode dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  # pool-a and pool-ab: a list cut after its first name, or that gives it
+  # twice, still names a pool of the spec each time.
+  cy="$(_pools_yaml '    pool-ab:
+      replicas: 1
+      type: cx22')"
+  for case in 'keys | length:fail' 'keys | .[]:fail' 'keys | length:empty' 'keys | length:word' \
+    'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+    needle=".spec.workers // {} | ${case%:*}" mode="${case##*:}"
+    yq_stub "${dir}" "${needle}" "${mode}"
     rm -rf "${BATS_TEST_TMPDIR}/work"
     PATH="${dir}:${saved_path}"
     run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
     PATH="${saved_path}"
     assert_failure
     assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
-    [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+    [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ] || { echo "a manifest after ${case}" >&2; return 1; }
   done
 }
-
 @test "an empty worker pool name stops the render, also as the last pool" {
   _load_driver
   command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
@@ -192,6 +194,19 @@ _pools_yaml() {
       type: cx22')"
   run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
   assert_failure
-  assert_output --partial "[error] spec.workers of ${cy} has 3 worker pools, but lo read 4 pool names"
+  assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
+  [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+}
+
+@test "a worker pool name with a NUL stops the render: bash would read it as a valid name" {
+  _load_driver
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  local cy
+  cy="$(_pools_yaml '    "pool-b\0":
+      replicas: 1
+      type: cx22')"
+  run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
+  assert_failure
+  assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
   [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
 }
