@@ -399,6 +399,28 @@ _run_left() { find "${MANIFEST%/*}" -maxdepth 1 -name '.kubeone-run-*' | wc -l; 
   [ "$(_run_left)" = 0 ]
 }
 
+@test "the render of the pins stops on an edit that gives two documents, the last one pinned" {
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # A yq whose edit gives a first document with a host with an empty name
+  # and no pin, and a second document with each host pinned.
+  yq() {
+    if [[ "$*" == *"env(KUBEONE_PINS)"* ]]; then
+      cat > /dev/null
+      printf 'controlPlane: {hosts: [{hostname: ""}]}\n---\napiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncontrolPlane: {hosts: [{hostname: cp-0, sshHostPublicKey: "%s"}]}\nstaticWorkers: {hosts: [{hostname: worker-0, sshHostPublicKey: "%s"}]}\n' "${EC1}" "${EC2}"
+      return 0
+    fi
+    command yq "$@"
+  }
+  run _stage_apply "${MANIFEST%/*}"
+  assert_failure
+  assert_output "[error] kubeone: the manifest copy of ${MANIFEST} is not one YAML document, so lo runs no kubeone apply."
+  run kubeone::reset "${MANIFEST%/*}"
+  assert_failure
+  [ ! -s "${KUBEONE_LOG}" ]
+  [ "$(_run_left)" = 0 ]
+}
+
 @test "reset and status: a host with no pin in host-keys.yaml stops the call, and kubeone does not run" {
   # worker-0 has a stale pin in kubeone.yaml (as after lo kubeone host-keys
   # forget): it does not count.
@@ -1284,6 +1306,20 @@ controlPlane:
   # The capture reads the names with no such check (the Go bridge).
   run kubeone::declared_hosts "${DESCRIPTOR}"
   assert_success
+}
+
+@test "host_keys_preflight: a server name with a line end at its end stops the check, in the descriptor and out of JSON" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1
+  printf '{"server":[{"name":"cp-0\\n"}]}\n' > "${DESCRIPTOR}"
+  _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: a server of the descriptor ${DESCRIPTOR} has no name, or a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin."
+  # The names out of JSON: the same name, past the read of the descriptor.
+  kubeone::_declared_names() { printf '%s\n' '["cp-0\n"]'; }
+  _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: cannot read the server names of the descriptor ${DESCRIPTOR} (jq)."
 }
 
 @test "host_keys_preflight: the names leave JSON checked: an empty last name or a short array stops the check" {

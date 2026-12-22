@@ -234,7 +234,8 @@ driver::kubeconfig() {
 kubeone::declared_hosts() {
   local config_file="${1}" strict="${2:-}" desc
   # A checked expansion: an envsubst that fails can still print a part of
-  # the descriptor that parses, with fewer servers.
+  # the descriptor that parses, with fewer servers. The name checks below
+  # use \A and \z: in jq, $ also matches before a last line end.
   if ! desc="$(envsubst < "${config_file}")"; then
     error "kubeone inventory: cannot expand the variables of the descriptor ${config_file} (envsubst). Check the file, then run again."
     return 2
@@ -252,7 +253,7 @@ kubeone::declared_hosts() {
       return 2
     fi
   fi
-  if [[ -n "${strict}" ]] && ! jq -e '((.server // []) | type) == "array" and all((.server // [])[]; (.name | type) == "string" and (.name | test("^[a-zA-Z0-9][a-zA-Z0-9._-]*$")))' <<<"${desc}" >/dev/null 2>&1; then
+  if [[ -n "${strict}" ]] && ! jq -e '((.server // []) | type) == "array" and all((.server // [])[]; (.name | type) == "string" and (.name | test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z")))' <<<"${desc}" >/dev/null 2>&1; then
     error "kubeone inventory: a server of the descriptor ${config_file} has no name, or a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin."
     return 2
   fi
@@ -426,7 +427,7 @@ kubeone::host_keys_preflight() {
   # end), then the array must have one name for each name of the JSON: a
   # command substitution drops an empty last line.
   local name_lines count
-  if ! jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9._-]*$"))' <<<"${declared}" >/dev/null 2>&1 \
+  if ! jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("\\A[a-zA-Z0-9][a-zA-Z0-9._-]*\\z"))' <<<"${declared}" >/dev/null 2>&1 \
      || ! count="$(jq 'length' <<<"${declared}")" \
      || ! name_lines="$(jq -r '.[]' <<<"${declared}")" \
      || ! mapfile -t names <<<"${name_lines}" \
