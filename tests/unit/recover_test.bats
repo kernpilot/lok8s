@@ -56,7 +56,11 @@ teardown() { teardown_tmpdir; }
 # ── shared fakes ─────────────────────────────────────────────────────────────
 
 # A resolve that yields a cluster domain (the happy path).
+# The spec is a lo cluster with no metadata.name (the names fall back), so
+# the host key check reads its driver and skips; a test writes another
+# spec first when it needs one.
 _fake_resolve_cluster() {
+  [[ -e "${_FAKE_SPEC}" ]] || printf 'kind: Lo\n' > "${_FAKE_SPEC}"
   provision::resolve_spec() {
     echo "resolve" >> "${RECORD}"
     LOK8S_SPEC_KIND="cluster"
@@ -455,6 +459,47 @@ host-keys"
   assert_success
   run grep -c '^rebuild' "${RECORD}"
   assert_output "1"
+}
+
+@test "recover: the host key check fails closed on a spec whose driver it cannot read, also in a dry run" {
+  printf 'metadata:\n  name: test\n' > "${_FAKE_SPEC}"
+  _fakes_all
+  force=1
+  local dry
+  for dry in 0 1; do
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}"
+    assert_failure 1
+    assert_output --partial "[error] recover: ${_FAKE_SPEC} has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys."
+    assert_output --partial "[error] recover: the host key check failed"
+    refute_output --partial "DRY RUN"
+    run cat "${RECORD}"
+    assert_output "resolve"
+  done
+  # A kind that is not a bare name.
+  printf 'kind: [KubeOne]\n' > "${_FAKE_SPEC}"
+  : > "${RECORD}"
+  run recover::_run "test.dom" 0 0
+  assert_failure 1
+  assert_output --partial "[error] recover: the kind of ${_FAKE_SPEC} is not one bare driver name"
+  run cat "${RECORD}"
+  assert_output "resolve"
+}
+
+@test "recover: a yq that cannot finish the read of the driver stops recover, and the message names that yq" {
+  _fakes_all
+  force=1
+  printf 'kind: KubeOne\n' > "${_FAKE_SPEC}"
+  # An older yq: the read of domain::spec_driver uses if/then/else.
+  yq() {
+    if [[ "${1:-}" == --version ]]; then echo "yq (https://github.com/mikefarah/yq/) version v4.40.0"; return 0; fi
+    return 3
+  }
+  run recover::_run "test.dom" 0 0
+  assert_failure 1
+  assert_output --partial "[error] recover: cannot read the driver of ${_FAKE_SPEC}: yq did not finish the read (yq (https://github.com/mikefarah/yq/) version v4.40.0). The read needs the yq that lo pins: run lo toolchain install."
+  run cat "${RECORD}"
+  assert_output "resolve"
 }
 
 @test "recover passes --allow-unpinned-submodules to the preflight and to the provision" {

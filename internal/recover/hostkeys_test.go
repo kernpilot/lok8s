@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -121,6 +122,49 @@ func TestTheHostKeysCheckRunsForAKubeOneClusterOnly(t *testing.T) {
 	}
 	if err := h.r.Run(t.Context(), "test.dom", false, false); err != nil {
 		t.Fatalf("Run = %v", err)
+	}
+}
+
+// The check fails closed: a spec whose driver cannot be read (no file, no
+// kind, a kind that is not a bare name, two documents) stops recover before
+// the doctor and the rebuild, also in a dry run.
+func TestAHostKeysCheckThatCannotReadTheDriverStopsBeforeTheRebuild(t *testing.T) {
+	for _, tc := range []struct{ name, spec, want string }{
+		{"no file", "", "has no kind that lo can read"},
+		{"no kind", "metadata:\n  name: test\n", "has no kind that lo can read"},
+		{"a malformed kind", "kind: [KubeOne]\n", "is not one bare driver name"},
+		{"two documents", "kind: Lo\n---\nkind: KubeOne\n", "is not one bare driver name"},
+	} {
+		for _, dryRun := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/dry-run=%v", tc.name, dryRun), func(t *testing.T) {
+				h := newHarness(t)
+				h.r.Force = true
+				if tc.spec == "" {
+					if err := os.Remove(h.spec); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					testutil.WriteFile(t, h.spec, tc.spec)
+				}
+				h.r.HostKeysPreflight = func(ctx context.Context, configFile, pinFile string) error {
+					t.Error("the bash check ran for a spec whose driver cannot be read")
+					return nil
+				}
+				if err := h.r.Run(t.Context(), "test.dom", false, dryRun); !errors.Is(err, ErrHandled) {
+					t.Fatalf("Run = %v, want ErrHandled", err)
+				}
+				errText := h.errBuf.String()
+				if !strings.Contains(errText, "[error] recover: ") || !strings.Contains(errText, h.spec) || !strings.Contains(errText, tc.want) {
+					t.Errorf("stderr misses %q:\n%s", tc.want, errText)
+				}
+				if !strings.HasSuffix(errText, hostKeysStop) {
+					t.Errorf("stderr does not end with the recover line:\n%s", errText)
+				}
+				if h.recorded() != "resolve" {
+					t.Errorf("record:\n%s\nwant only resolve", h.recorded())
+				}
+			})
+		}
 	}
 }
 

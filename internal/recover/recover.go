@@ -752,9 +752,20 @@ func (r *Runner) preflight(ctx context.Context) error {
 // provider config and the pin file of the domain. Without it, the KubeOne
 // inventory of the provision phase found a --trust-host-key name that is
 // not a server of the descriptor only after the rebuild had reset the
-// nodes. Another driver has no pins: nil.
+// nodes. The check fails closed: a driver that cannot be read stops recover
+// with an [error] line, and only a driver that reads as another one than
+// kubeone skips it (another driver has no pins: nil). SpecDriver gives an
+// error, never an empty kind, for a spec without a kind (ErrNoDriver).
 func (r *Runner) hostKeysPreflight(ctx context.Context) error {
-	if kind, err := domain.SpecDriver(r.spec, ""); err != nil || kind != "kubeone" {
+	kind, err := domain.SpecDriver(r.spec, "")
+	switch {
+	case errors.Is(err, domain.ErrMalformedDriver):
+		ui.ErrorTo(r.errOut(), "recover: the kind of %s is not one bare driver name (or the file holds more than one YAML document), so recover cannot tell whether the cluster has pinned host keys.", r.spec)
+		return ErrHandled
+	case err != nil || kind == "":
+		ui.ErrorTo(r.errOut(), "recover: %s has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys.", r.spec)
+		return ErrHandled
+	case kind != "kubeone":
 		return nil
 	}
 	pinFile := filepath.Join(r.Paths.Clusters, r.domain, kubeone.HostKeysFile)

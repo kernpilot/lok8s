@@ -112,7 +112,11 @@ func newHarness(t *testing.T) *harness {
 	// the project's own (a checkout wins over the cache).
 	testutil.WriteFile(t, filepath.Join(p.Lok8s, "lo"), "#!/usr/bin/env bash\n")
 	h := &harness{out: &bytes.Buffer{}, errBuf: &bytes.Buffer{}}
-	h.spec = filepath.Join(base, "cluster.lok8s.yaml") // non-existent → names fall back
+	// A spec of a lo cluster with no metadata.name: the names fall back,
+	// and the host key check reads its driver (it stops on a spec whose
+	// driver it cannot read).
+	h.spec = filepath.Join(base, "cluster.lok8s.yaml")
+	testutil.WriteFile(t, h.spec, "kind: Lo\n")
 	h.cfg = filepath.Join(base, "hetzner.json")
 	h.prov = &fakeProvider{record: &h.record}
 	kc := &fakeKubectl{nodes: "cp1  Ready  control-plane  10d  v1.30.0\ncp2  Ready  control-plane  10d  v1.30.0\nw1  Ready  <none>  10d  v1.30.0\n"}
