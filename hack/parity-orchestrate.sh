@@ -3279,15 +3279,22 @@ ko_post() {  # <impl>: the manifest as sorted JSON (or "absent"), then the temp-
   fi
   printf 'temp files: %s\n' "$(find "${PROJ}/clusters/${KO_DOMAIN}" -name '.kubeone.yaml.*' 2>/dev/null | wc -l)" >> "${WORK}/kubeone.${1}.json"
 }
+# ko_run_pair <pre> <post> <argv…>: parity::run_pair with these hooks, and
+# the random name of the KubeOne staging file normalized. The staging file
+# of a run has a random name (mktemp in bash, os.CreateTemp in Go), and the
+# message of an inventory that stops names it: the two names compare as
+# one. ko_check and hk_check run their pairs through it.
+ko_run_pair() {
+  local pre="${1}" post="${2}"
+  shift 2
+  parity_normalize() { sed -i -E 's/kubeone\.(staging|unlocked)\.[A-Za-z0-9]+/kubeone.\1.RANDOM/g' "$@"; }
+  PARITY_PRE_EACH="${pre}" PARITY_POST_EACH="${post}" parity::run_pair "$@"
+  unset -f parity_normalize
+}
 ko_check() {
   KO_DOMAIN="${1}"; shift
   local ok=1
-  # The staging file of a run has a random name (mktemp in bash,
-  # os.CreateTemp in Go), and the message of an inventory that stops names
-  # it: the two names compare as one.
-  parity_normalize() { sed -i -E 's/kubeone\.(staging|unlocked)\.[A-Za-z0-9]+/kubeone.\1.RANDOM/g' "$@"; }
-  PARITY_PRE_EACH=ko_pre PARITY_POST_EACH=ko_post parity::run_pair "$@"
-  unset -f parity_normalize
+  ko_run_pair ko_pre ko_post "$@"
   parity::compare "lo $*" - || ok=0
   parity::state_same "${WORK}/kubeone.bash.json" "${WORK}/kubeone.go.json" "kubeone.yaml of lo $*" || ok=0
   parity::record "${ok}" "lo $*"
@@ -3485,7 +3492,7 @@ hk_post() {  # <impl>: the manifest as sorted JSON, the pin file, the keyscan ar
 # file and the keyscan argv of both sides.
 hk_check() {
   local ok=1
-  PARITY_PRE_EACH=hk_pre PARITY_POST_EACH=hk_post parity::run_pair "$@"
+  ko_run_pair hk_pre hk_post "$@"
   parity::compare "lo $*" - || ok=0
   parity::state_same "${WORK}/kubeone.bash.json" "${WORK}/kubeone.go.json" "kubeone.yaml of lo $*" || ok=0
   parity::state_same "${WORK}/pins.bash" "${WORK}/pins.go" "host-keys.yaml of lo $*" || ok=0
