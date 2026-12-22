@@ -29,3 +29,24 @@ namespace: monitoring
 
 generators:
   - chart.yaml
+
+# The ServiceMonitor of the chart (templates/servicemonitor.yaml) has two
+# endpoints in every case: `tempo-prom-metrics` and `jaeger-metrics`. The
+# Service has the port `jaeger-metrics` only with tempoQuery.enabled
+# (templates/_ports.tpl), and values.yaml turns tempoQuery off. Prometheus
+# then finds no target for the second endpoint: its scrape pool stays empty,
+# and no target is down, so no alert shows it. This patch removes that
+# endpoint. The `test` op stops the build when the second endpoint is not
+# `jaeger-metrics`, for example after a chart bump that orders the list in
+# another way. The target names the kind only, so a fullnameOverride cannot
+# skip the patch. If you turn tempoQuery on, delete this patch.
+# internal/addons/tempo_servicemonitor_test.go holds it to the chart.
+patches:
+  - target:
+      kind: ServiceMonitor
+    patch: |-
+      - op: test
+        path: /spec/endpoints/1/port
+        value: jaeger-metrics
+      - op: remove
+        path: /spec/endpoints/1
