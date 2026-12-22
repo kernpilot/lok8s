@@ -105,8 +105,11 @@ _manifest_unchanged() {
   [[ "${cut}" != "${src}" ]] || { echo "the pin line is not in the template" >&2; return 1; }
   eval "${cut}"
   cp "${SEED}" "${MANIFEST}"
+  # The render without pins is appended, and the check of the host list
+  # then refuses it: no host may go to KubeOne without its pin.
   run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
-  assert_success
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: in ${MANIFEST}, cp-0, worker-0 has no key or another key than its pin (sshHostPublicKey). lo stops before it changes kubeone.yaml."
   run diff <(grep -v '^      sshHostPublicKey: ' "${BATS_TEST_TMPDIR}/with.yaml") "${MANIFEST}"
   assert_success
   run grep -c '^      sshHostPublicKey: "' "${BATS_TEST_TMPDIR}/with.yaml"
@@ -605,9 +608,10 @@ YAML
   kubeone::generate_config() { cp -- "${SEED}" "${3}/${4:-kubeone.yaml}"; }
 }
 
-# _staged: the staging files in the work dir, one per line.
+# _staged: the staging files in the work dir, one per line (also those of a
+# build without the lock, kubeone.unlocked.*).
 _staged() {
-  find "${MANIFEST%/*}" -maxdepth 1 -name 'kubeone.staging.*' | sort
+  find "${MANIFEST%/*}" -maxdepth 1 \( -name 'kubeone.staging.*' -o -name 'kubeone.unlocked.*' \) | sort
 }
 
 # _build: one build of the test cluster.
@@ -737,13 +741,16 @@ _path_without_flock() {
   # A run that stops: its staging file and the earlier one stay.
   PATH="${nobin}" run _build
   assert_failure
-  assert_output --partial "[warn] kubeone: flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS), so lo builds ${MANIFEST} without its lock ${MANIFEST%/*}/.manifest.lock: a second lo run of this domain at the same time is not stopped, and lo removes no staging file of an earlier run."
+  assert_output --partial "[warn] kubeone: flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS), so lo builds ${MANIFEST} without its lock ${MANIFEST%/*}/.manifest.lock: a second lo run of this domain at the same time is not stopped. The staging file of this run is ${MANIFEST%/*}/kubeone.unlocked.<random>, and no run removes it."
   assert_output --partial "[error] kubeone inventory: no pinned host key for cp-0, worker-0 in ${PINS}."
   run _staged
   [ "${#lines[@]}" -eq 2 ]
   assert_line "${earlier}"
+  assert_line --regexp "^${MANIFEST%/*}/kubeone\.unlocked\.[A-Za-z0-9]{8}$"
   cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
   # A run that passes publishes its own staging file; the earlier one stays.
+  local unlocked
+  unlocked="$(find "${MANIFEST%/*}" -maxdepth 1 -name 'kubeone.unlocked.*')"
   write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
   PATH="${nobin}" run _build
   assert_success
@@ -754,6 +761,12 @@ _path_without_flock() {
   run _staged
   [ "${#lines[@]}" -eq 2 ]
   assert_line "${earlier}"
+  # A build with the lock then removes the staging files of earlier runs
+  # with the lock (kubeone.staging.*), never the file of a build without it.
+  run _build
+  assert_success
+  [ -e "${unlocked}" ]
+  [ ! -e "${earlier}" ]
 }
 
 @test "a lock path that is not a regular file stops the build before the render" {
@@ -852,37 +865,97 @@ _path_without_flock() {
   assert_output --partial "[error] kubeone inventory: cannot read the network of the provider output (jq) or the cloud provider of ${MANIFEST} (yq). Run lo provision again."
 }
 
+# _check_doc <control plane hosts> <worker hosts>: a KubeOne manifest with
+# these host lists (YAML flow). _k <name>: a host with the pin of the test.
+_check_doc() {
+  printf 'apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncontrolPlane: {hosts: [%s]}\nstaticWorkers: {hosts: [%s]}\n' "${1}" "${2}"
+}
+_k() { printf '{hostname: %s, sshHostPublicKey: "K-%s"}' "${1}" "${1}"; }
+
 @test "_check_inventory: the host list of the manifest, by role, must be the host list of the provider output" {
-  local out m="${BATS_TEST_TMPDIR}/check.yaml" hosts
+  local out pins m="${BATS_TEST_TMPDIR}/check.yaml"
   out="$(jq -c '{nodes: [{name: "cp-0", role: "control-plane"}, {name: "cp-1", role: "control-plane"}, {name: "worker-0", role: "worker"}]}' <<<'{}')"
-  for hosts in \
-    'controlPlane: {hosts: [{hostname: cp-1}, {hostname: cp-0}]}
-staticWorkers: {hosts: [{hostname: worker-0}]}' ; do
-    printf '%s\n' "${hosts}" > "${m}"
-    run kubeone::_check_inventory "${m}" "${out}"
-    assert_success
-    assert_output ""
-  done
-  local bad want
+  pins='{"cp-0": "K-cp-0", "cp-1": "K-cp-1", "worker-0": "K-worker-0"}'
+  _check_doc "$(_k cp-1), $(_k cp-0)" "$(_k worker-0)" > "${m}"
+  run kubeone::_check_inventory "${m}" "${out}" "${pins}"
+  assert_success
+  assert_output ""
+  local bad
   for bad in \
-    'controlPlane: {hosts: [{hostname: cp-0}]}
-staticWorkers: {hosts: [{hostname: worker-0}]}|control planes cp-0; workers worker-0' \
-    'controlPlane: {hosts: []}
-staticWorkers: {hosts: [{hostname: worker-0}]}|control planes ; workers worker-0' \
-    'controlPlane: {hosts: [{hostname: cp-0}, {hostname: cp-1}, {hostname: worker-0}]}|control planes cp-0, cp-1, worker-0; workers ' \
-    'controlPlane: {hosts: [{hostname: cp-0}, {hostname: cp-1}]}
-staticWorkers: {hosts: [{hostname: worker-0}, {hostname: worker-0}]}|control planes cp-0, cp-1; workers worker-0, worker-0' \
-    'controlPlane: {hosts: [{hostname: cp-0}, {hostname: cp-1}, {hostname: cp-2}]}
-staticWorkers: {hosts: [{hostname: worker-0}]}|control planes cp-0, cp-1, cp-2; workers worker-0'; do
-    printf '%s\n' "${bad%%|*}" > "${m}"
-    run kubeone::_check_inventory "${m}" "${out}"
+    "$(_k cp-0)||$(_k worker-0)||control planes cp-0; workers worker-0" \
+    "||$(_k worker-0)||control planes ; workers worker-0" \
+    "$(_k cp-0), $(_k cp-1), $(_k worker-0)||||control planes cp-0, cp-1, worker-0; workers " \
+    "$(_k cp-0), $(_k cp-1)||$(_k worker-0), $(_k worker-0)||control planes cp-0, cp-1; workers worker-0, worker-0" \
+    "$(_k cp-0), $(_k cp-1), $(_k cp-2)||$(_k worker-0)||control planes cp-0, cp-1, cp-2; workers worker-0"; do
+    local cp="${bad%%||*}" rest="${bad#*||}"
+    _check_doc "${cp}" "${rest%%||*}" > "${m}"
+    run kubeone::_check_inventory "${m}" "${out}" "${pins}"
     assert_failure
-    assert_output "[error] kubeone inventory: the host list of ${m} (${bad##*|}) is not the host list of this run (control planes cp-0, cp-1; workers worker-0). lo stops before it changes kubeone.yaml."
+    assert_output "[error] kubeone inventory: the host list of ${m} (${rest#*||}) is not the host list of this run (control planes cp-0, cp-1; workers worker-0). lo stops before it changes kubeone.yaml."
   done
   printf 'controlPlane: [unclosed\n' > "${m}"
-  run kubeone::_check_inventory "${m}" "${out}"
+  run kubeone::_check_inventory "${m}" "${out}" "${pins}"
   assert_failure
   assert_output --partial "[error] kubeone inventory: cannot read the host list of ${m}. lo stops before it changes kubeone.yaml."
+}
+
+@test "_check_inventory: each host must have its pin as its key, in a KubeOne manifest" {
+  local out pins m="${BATS_TEST_TMPDIR}/check.yaml" worker
+  out="$(jq -c '{nodes: [{name: "cp-0", role: "control-plane"}, {name: "worker-0", role: "worker"}]}' <<<'{}')"
+  pins='{"cp-0": "K-cp-0", "worker-0": "K-worker-0"}'
+  for worker in '{hostname: worker-0}' '{hostname: worker-0, sshHostPublicKey: null}' \
+    '{hostname: worker-0, sshHostPublicKey: ""}' '{hostname: worker-0, sshHostPublicKey: "K-cp-0"}' \
+    '{hostname: worker-0, sshHostPublicKey: [K-worker-0]}'; do
+    _check_doc "$(_k cp-0)" "${worker}" > "${m}"
+    run kubeone::_check_inventory "${m}" "${out}" "${pins}"
+    assert_failure
+    assert_output "[error] kubeone inventory: in ${m}, worker-0 has no key or another key than its pin (sshHostPublicKey). lo stops before it changes kubeone.yaml."
+  done
+  # Two hosts without their pins are both named.
+  _check_doc '{hostname: cp-0}' '{hostname: worker-0}' > "${m}"
+  run kubeone::_check_inventory "${m}" "${out}" "${pins}"
+  assert_output "[error] kubeone inventory: in ${m}, cp-0, worker-0 has no key or another key than its pin (sshHostPublicKey). lo stops before it changes kubeone.yaml."
+  # A manifest with the hosts and the pins, but not a KubeOne manifest (the
+  # inventory alone, when the render was gone).
+  local doc
+  for doc in 'kind: KubeOneCluster' 'apiVersion: kubeone.k8c.io/v1beta2' 'apiVersion: v1
+kind: KubeOneCluster' ''; do
+    { [[ -z "${doc}" ]] || printf '%s\n' "${doc}"; printf 'controlPlane: {hosts: [%s]}\nstaticWorkers: {hosts: [%s]}\n' "$(_k cp-0)" "$(_k worker-0)"; } > "${m}"
+    run kubeone::_check_inventory "${m}" "${out}" "${pins}"
+    assert_failure
+    assert_output "[error] kubeone inventory: ${m} is not a KubeOne manifest (kind KubeOneCluster, apiVersion kubeone.k8c.io/...). lo stops before it changes kubeone.yaml."
+  done
+}
+
+@test "a node list that does not read stops the inventory before the pin check" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # A jq that fails on each read of the node list (jq -c .nodes, also
+  # inline in an argument) and on nothing else.
+  jq() {
+    [[ "$*" != *"-c .nodes"* ]] || return 5
+    command jq "$@"
+  }
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot read the node list of the provider output (jq). No host inventory was written."
+  _manifest_unchanged
+  unset -f jq
+  # The pin check refuses a node list it cannot read, also when it gets one.
+  run kubeone::_host_keys_resolve "${MANIFEST}" 'not json'
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot read the hosts of the run (jq), so lo checks no pin. No host inventory was written."
+  run kubeone::_host_keys_resolve "${MANIFEST}" '[]'
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot read the hosts of the run (jq), so lo checks no pin."
+}
+
+@test "an append to a render that another run removed is refused" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  : > "${MANIFEST}"
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: the manifest ${MANIFEST} is missing or empty, so lo appends no host inventory to it. Run lo provision again."
+  [ ! -s "${MANIFEST}" ]
 }
 
 # ── the host key check before a rebuild ──────────────────

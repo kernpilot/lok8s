@@ -282,7 +282,7 @@ kubeone::_build_manifest() {
   local lock="${work_dir}/.manifest.lock" flock_bin opened=0 rc=0
   flock_bin="$(type -P flock)" || flock_bin=""
   if [[ -z "${flock_bin}" || ! -x "${flock_bin}" ]]; then
-    warn "kubeone: flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS), so lo builds ${work_dir}/kubeone.yaml without its lock ${lock}: a second lo run of this domain at the same time is not stopped, and lo removes no staging file of an earlier run."
+    warn "kubeone: flock is not installed (the package util-linux on Linux, the formula flock of Homebrew on macOS), so lo builds ${work_dir}/kubeone.yaml without its lock ${lock}: a second lo run of this domain at the same time is not stopped. The staging file of this run is ${work_dir}/kubeone.unlocked.<random>, and no run removes it."
     kubeone::_build_manifest_run "${cluster_yaml}" "${provider}" "${work_dir}" "${config_file}" 0
     return
   fi
@@ -317,6 +317,11 @@ kubeone::_build_manifest_locked() {
 # staging files of earlier runs.
 kubeone::_build_manifest_run() {
   local cluster_yaml="${1}" provider="${2}" work_dir="${3}" config_file="${4}" locked="${5}" old staging
+  # A build without the lock uses the prefix kubeone.unlocked., which no
+  # cleanup removes: the cleanup of a run with the lock removes only
+  # kubeone.staging.* (in both implementations).
+  local prefix=kubeone.staging
+  (( locked )) || prefix=kubeone.unlocked
   for old in "${work_dir}"/kubeone.staging.*; do
     (( locked )) || break
     [[ -e "${old}" || -L "${old}" ]] || continue
@@ -325,7 +330,7 @@ kubeone::_build_manifest_run() {
       return 1
     fi
   done
-  if ! staging="$(mktemp "${work_dir}/kubeone.staging.XXXXXXXX")"; then
+  if ! staging="$(mktemp "${work_dir}/${prefix}.XXXXXXXX")"; then
     error "kubeone: cannot make a staging file in ${work_dir}. Check the free disk space and the permissions of ${work_dir}, then run lo provision again. lo changed nothing."
     return 1
   fi
@@ -472,8 +477,14 @@ _append_inventory() {
   # spec, kubeone::_host_keys_resolve). KubeOne accepts any host key unless
   # the manifest gives one. A host with no pin stops the run here, before the
   # inventory is written, so kubeone apply never runs without the check.
-  local host_keys
-  host_keys="$(kubeone::_host_keys_resolve "${manifest}" "$(echo "${output}" | jq -c '.nodes')")" || return 1
+  # The node list is a checked step of its own: a jq that fails inside the
+  # argument of the call would give the pin check no host at all.
+  local nodes host_keys
+  if ! nodes="$(jq -c '.nodes | if type == "array" and length > 0 then . else error("no nodes") end' <<<"${output}")"; then
+    error "kubeone inventory: cannot read the node list of the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  host_keys="$(kubeone::_host_keys_resolve "${manifest}" "${nodes}")" || return 1
 
   # jq render templates (jq strings cannot hold literal newlines — use \n).
   # Per-host kubelet config (reservations, eviction, maxPods, hardening):
@@ -563,6 +574,12 @@ _append_inventory() {
       printf '%s\n' "${worker_hosts}"
     fi
   )"
+  # The render must be there, and not empty: a file that another run
+  # removed would come back with the inventory only.
+  if [[ ! -s "${manifest}" ]]; then
+    error "kubeone inventory: the manifest ${manifest} is missing or empty, so lo appends no host inventory to it. Run lo provision again."
+    return 1
+  fi
   if ! printf '%s\n' "${block}" >> "${manifest}"; then
     error "kubeone inventory: cannot append the host inventory to ${manifest}. Check the free disk space and the permissions of ${manifest%/*}, then run lo provision again."
     return 1
@@ -614,21 +631,26 @@ _append_inventory() {
       || { error "kubeone inventory: cannot write the addons path into ${manifest}. Check the free disk space and the permissions of ${manifest%/*}, then run lo provision again."; return 1; }
   fi
 
-  # The host list of the manifest must be the hosts of this run, by role.
-  kubeone::_check_inventory "${manifest}" "${output}" || return 1
+  # The host list of the manifest must be the hosts of this run, by role,
+  # each with its pin, in a KubeOne manifest.
+  kubeone::_check_inventory "${manifest}" "${output}" "${host_keys}" || return 1
 
   debug "kubeone inventory appended to ${manifest} (api=${api_host}, workers=${worker_count}, networkID=${net_id:-none})"
 }
 
-# kubeone::_check_inventory <manifest> <provider_output>
+# kubeone::_check_inventory <manifest> <provider_output> <pins_json>
 # The host list of <manifest> must be the hosts of the provider output that
 # the inventory renders: the names of its control-plane nodes in
 # controlPlane.hosts, the names of its worker nodes in staticWorkers.hosts,
-# each once. _append_inventory runs it last, so a manifest whose host list
-# lost or gained a host (a render that failed in part) is never published
-# (kubeone::_build_manifest, Go Driver.buildManifest).
+# each once. Each host must have its pin of <pins_json> ({name: base64},
+# kubeone::_host_keys_resolve) as its sshHostPublicKey: KubeOne takes any
+# key of a host whose key is missing or null. And <manifest> must be a
+# KubeOne manifest (kind KubeOneCluster, apiVersion kubeone.k8c.io/...).
+# _append_inventory runs it last, so a manifest whose host list lost or
+# gained a host, or a host its pin (a render that failed in part), is never
+# published (kubeone::_build_manifest, Go Driver.buildManifest).
 kubeone::_check_inventory() {
-  local manifest="${1}" output="${2}" want got
+  local manifest="${1}" output="${2}" pins="${3}" want got doc unpinned
   # Two steps, each checked: a pipe would hide a yq that fails.
   if ! want="$(jq -c '{cp: ([.nodes[] | select(.role == "control-plane") | .name] | sort), w: ([.nodes[] | select(.role == "worker") | .name] | sort)}' <<<"${output}")" \
      || ! got="$(yq -o json '{"cp": [(.controlPlane.hosts // [])[] | .hostname], "w": [(.staticWorkers.hosts // [])[] | .hostname]}' "${manifest}")" \
@@ -638,6 +660,22 @@ kubeone::_check_inventory() {
   fi
   if [[ "${got}" != "${want}" ]]; then
     error "kubeone inventory: the host list of ${manifest} (control planes $(jq -r '.cp | join(", ")' <<<"${got}"); workers $(jq -r '.w | join(", ")' <<<"${got}")) is not the host list of this run (control planes $(jq -r '.cp | join(", ")' <<<"${want}"); workers $(jq -r '.w | join(", ")' <<<"${want}")). lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if ! doc="$(yq -o json '{"kind": .kind, "apiVersion": .apiVersion, "keys": [((.controlPlane.hosts // []) + (.staticWorkers.hosts // []))[] | {"h": .hostname, "k": .sshHostPublicKey}]}' "${manifest}")"; then
+    error "kubeone inventory: cannot read the host list of ${manifest}. lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if ! jq -e '.kind == "KubeOneCluster" and ((.apiVersion // "") | tostring | startswith("kubeone.k8c.io/"))' <<<"${doc}" >/dev/null; then
+    error "kubeone inventory: ${manifest} is not a KubeOne manifest (kind KubeOneCluster, apiVersion kubeone.k8c.io/...). lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if ! unpinned="$(jq -r --argjson pins "${pins}" '[.keys[] | select((.k | type) != "string" or .k == "" or .k != $pins[.h]) | .h] | join(", ")' <<<"${doc}")"; then
+    error "kubeone inventory: cannot compare the keys of the hosts of ${manifest} with their pins. lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if [[ -n "${unpinned}" ]]; then
+    error "kubeone inventory: in ${manifest}, ${unpinned} has no key or another key than its pin (sshHostPublicKey). lo stops before it changes kubeone.yaml."
     return 1
   fi
 }

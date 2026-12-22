@@ -1632,6 +1632,14 @@ kubeone::_host_keys_resolve() {
 
   # The hosts that the inventory renders. The fields are split at a unit
   # separator: a tab is IFS white space, so an empty field would vanish.
+  # The list is a checked step of its own: a jq that fails in a process
+  # substitution would end the loop with no host and no error.
+  local node_lines
+  if ! node_lines="$(jq -r '.[] | [.name // "", .public_ip // "", ((.ssh_port // 22) | tostring)] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' <<<"${nodes}")" \
+     || [[ -z "${node_lines}" ]]; then
+    error "kubeone inventory: cannot read the hosts of the run (jq), so lo checks no pin. No host inventory was written."
+    return 1
+  fi
   while IFS=$'\x1f' read -r name a p; do
     if [[ ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
       error "kubeone inventory: a host of the descriptor has a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin in ${file}."
@@ -1645,7 +1653,7 @@ kubeone::_host_keys_resolve() {
     names+=("${name}")
     addr["${name}"]="${a}"
     port["${name}"]="${p}"
-  done < <(jq -r '.[] | [.name // "", .public_ip // "", ((.ssh_port // 22) | tostring)] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' <<<"${nodes}")
+  done <<<"${node_lines}"
 
   # A pin of a host that the descriptor does not declare: a retired host.
   while IFS= read -r name; do
