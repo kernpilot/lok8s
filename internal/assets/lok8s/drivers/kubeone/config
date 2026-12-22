@@ -973,7 +973,7 @@ _KUBEONE_MANIFEST_PINS='explode(.) | env(KUBEONE_PINS) as $p
 kubeone::_render_pins() {
   local -n _krp_text="${1}"
   local work_dir="${2}" verb="${3}" file domain facts pins_json="" map='{}' changed=0
-  local ht name bt bastion kt have value parsed blob list
+  local ht name bt bastion kt have value parsed blob list rc
   local -a missing=()
   file="$(kubeone::_host_keys_path "${work_dir}/kubeone.yaml")"
   domain="$(basename -- "$(dirname -- "${file}")")"
@@ -994,8 +994,10 @@ kubeone::_render_pins() {
       error "kubeone: a host of ${work_dir}/kubeone.yaml has no hostname that is a server name, so it cannot have a pin in ${file}, and lo runs no kubeone ${verb}."
       return 1
     fi
-    value="$(jq -r --arg n "${name}" '.[$n] // empty' <<<"${pins_json}")"
-    if [[ -z "${value}" ]]; then
+    rc=0
+    value="$(kubeone::_host_keys_pin "${pins_json}" "${name}")" || rc=$?
+    (( rc <= 1 )) || return 1
+    if (( rc == 1 )); then
       missing+=("${name}")
       continue
     fi
@@ -1522,6 +1524,18 @@ kubeone::_host_key_scan() {
   return 1
 }
 
+# kubeone::_host_keys_pin <pins_json> <name>
+# Print the pin of <name>. rc 1: the file has no pin of <name>. A name with
+# an empty pin has a pin (rc 0, an empty line): the callers parse it, and an
+# empty pin does not parse, so it stops them as any pin that does not parse
+# does, never as a host with no pin. rc 2: jq failed.
+kubeone::_host_keys_pin() {
+  local entry
+  entry="$(jq -c --arg n "${2}" 'if has($n) then [.[$n]] else [] end' <<<"${1}")" || return 2
+  [[ "${entry}" != "[]" ]] || return 1
+  jq -r '.[0] | tostring' <<<"${entry}" || return 2
+}
+
 # kubeone::_host_keys_check <file> <domain> <command> <pins_json>
 # The checks of the pins and of the host key opt-outs that need no host,
 # over the host names in the array names of the caller (bash dynamic
@@ -1531,7 +1545,8 @@ kubeone::_host_key_scan() {
 # lo recover), so a run that the inventory would refuse for a reason that
 # needs no host stops before the rebuild. It refuses:
 #   - a host name that is not a server name;
-#   - a pin of a host that does not parse;
+#   - a pin of a host that does not parse, also an empty one (a pin is
+#     there when the file has the name: kubeone::_host_keys_pin);
 #   - a --trust-host-key value that is not <name>=SHA256:<fingerprint>, a
 #     name twice, and a name that is not a host;
 #   - --accept-new-host-keys when each host has a pin;
@@ -1545,7 +1560,7 @@ kubeone::_host_keys_check() {
   local file="${1}" domain="${2}" cmd="${3}" pins_json="${4}"
   local -A is_host=()
   local -a missing=()
-  local name line value parsed list
+  local name line value parsed list rc
 
   for name in "${names[@]}"; do
     if [[ ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
@@ -1556,8 +1571,10 @@ kubeone::_host_keys_check() {
   done
 
   for name in "${names[@]}"; do
-    value="$(jq -r --arg n "${name}" '.[$n] // empty' <<<"${pins_json}")" || return 1
-    [[ -n "${value}" ]] || continue
+    rc=0
+    value="$(kubeone::_host_keys_pin "${pins_json}" "${name}")" || rc=$?
+    (( rc != 1 )) || continue
+    (( rc == 0 )) || return 1
     parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
     pin["${name}"]="${parsed% *}"
     pin_fp["${name}"]="${parsed#* }"

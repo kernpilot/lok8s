@@ -515,6 +515,15 @@ _kubeone_tree() {
     assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
     run grep -c -E '^(doctor|rebuild)' "${RECORD}"
     assert_output "0"
+    # An empty pin and --accept-new-host-keys: the empty pin does not
+    # parse, so the merge after the rebuild would refuse the new key.
+    kubeone::_host_keys_text "$(jq -n --arg w "ecdsa-sha2-nistp256 ${EC2}" '{"cp-0": "", "worker-0": $w}')" > "${PINS}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 1
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not \"ecdsa-sha2-nistp256 <base64>\""
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
     # Each host pinned, and --accept-new-host-keys.
     write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
     : > "${RECORD}"

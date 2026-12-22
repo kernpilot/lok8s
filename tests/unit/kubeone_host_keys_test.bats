@@ -1032,6 +1032,53 @@ worker-0=${EC2_FP}" _preflight
   assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
 }
 
+@test "an empty pin is a pin that does not parse, never a host with no pin: the preflight, the inventory and the render" {
+  _preflight_env
+  _pins_with cp-0 ""
+  local want="[error] kubeone inventory: the key of cp-0 in ${PINS} is not \"ecdsa-sha2-nistp256 <base64>\": the first two fields of /etc/ssh/ssh_host_ecdsa_key.pub, without the comment."
+  # The check of lo recover, with each flag and with none.
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 _preflight
+  assert_failure
+  assert_output "${want}"
+  LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}" _preflight
+  assert_failure
+  assert_output "${want}"
+  _preflight
+  assert_failure
+  assert_output "${want}"
+  # The inventory stops before it reads a key of a host.
+  SCAN[203.0.113.1]="${EC1}"
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "${want}"
+  [ ! -s "${KEYSCAN_LOG}" ]
+  _manifest_unchanged
+  # The render of the pins for a kubeone call names the pin, as Go does.
+  local text
+  text="$(cat "${SEED}")
+controlPlane:
+  hosts:
+    - publicAddress: \"203.0.113.1\"
+      hostname: \"cp-0\""
+  run kubeone::_render_pins text "${MANIFEST%/*}" apply
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not \"ecdsa-sha2-nistp256 <base64>\""
+  refute_output --partial "no pinned host key"
+}
+
+@test "_host_keys_pin: an empty pin is there, a name with no pin is not" {
+  run kubeone::_host_keys_pin '{"cp-0": "", "w": "x"}' cp-0
+  assert_success
+  assert_output ""
+  run kubeone::_host_keys_pin '{"cp-0": "", "w": "x"}' w
+  assert_success
+  assert_output "x"
+  run kubeone::_host_keys_pin '{"cp-0": ""}' worker-0
+  assert_failure 1
+  run kubeone::_host_keys_pin 'not json' cp-0
+  assert_failure 2
+}
+
 @test "host_keys_preflight: --accept-new-host-keys when each host has a pin is refused" {
   _preflight_env
   write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
