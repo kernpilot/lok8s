@@ -224,11 +224,21 @@ driver::kubeconfig() {
 # JSON array. The descriptor is read after envsubst, as JSON or YAML. The
 # host inventory anchors to these names, and so do the pins of
 # host-keys.yaml (lo kubeone host-keys reads them through the provider
-# bridge). rc 2: the descriptor is neither JSON nor YAML (the message is
-# printed); rc 1: the name list cannot be read.
+# bridge). rc 2: the descriptor is neither JSON nor YAML, its expansion
+# failed, or (with <strict>) a server has no server name (the message is
+# printed); rc 1: the name list cannot be read. With <strict> (the
+# inventory and the check of lo recover: kubeone::_declared_names), each
+# server must have a server name, so the names are each server of the
+# descriptor: a server with no name would get no pin check. The capture
+# (the Go bridge) reads the names with no <strict>.
 kubeone::declared_hosts() {
-  local config_file="${1}" desc
-  desc="$(envsubst < "${config_file}")"
+  local config_file="${1}" strict="${2:-}" desc
+  # A checked expansion: an envsubst that fails can still print a part of
+  # the descriptor that parses, with fewer servers.
+  if ! desc="$(envsubst < "${config_file}")"; then
+    error "kubeone inventory: cannot expand the variables of the descriptor ${config_file} (envsubst). Check the file, then run again."
+    return 2
+  fi
   if ! echo "${desc}" | jq empty 2>/dev/null; then
     # YAML descriptor: convert the ALREADY-envsubst'd text (stdin), never the
     # raw file — re-reading the file discards ${VAR} expansion and anchors
@@ -241,6 +251,10 @@ kubeone::declared_hosts() {
       error "kubeone inventory: descriptor ${config_file} is neither valid JSON nor valid YAML (after envsubst) — fix the descriptor before provisioning"
       return 2
     fi
+  fi
+  if [[ -n "${strict}" ]] && ! jq -e '((.server // []) | type) == "array" and all((.server // [])[]; (.name | type) == "string" and (.name | test("^[a-zA-Z0-9][a-zA-Z0-9._-]*$")))' <<<"${desc}" >/dev/null 2>&1; then
+    error "kubeone inventory: a server of the descriptor ${config_file} has no name, or a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin."
+    return 2
   fi
   echo "${desc}" | jq -c '[(.server // [])[].name // empty]' 2>/dev/null
 }
@@ -364,7 +378,7 @@ kubeone::_build_manifest_run() {
 # one machine for a name that the descriptor declares twice).
 kubeone::_declared_names() {
   local config_file="${1}" declared rc=0 twice
-  declared="$(kubeone::declared_hosts "${config_file}")" || rc=$?
+  declared="$(kubeone::declared_hosts "${config_file}" strict)" || rc=$?
   (( rc != 2 )) || return 1
   if (( rc )) || [[ -z "${declared}" ]]; then
     error "kubeone inventory: cannot read the server names (server[].name) of the descriptor ${config_file}."
@@ -407,13 +421,19 @@ kubeone::host_keys_preflight() {
   kubeone::manifest_env "${cluster_yaml}" || return 1
   declared="$(kubeone::_declared_names "${config_file}")" || return 1
   # A checked read: a jq that fails in a process substitution gives no
-  # name, and the check would pass with no host.
-  local name_lines
-  if ! name_lines="$(jq -r '.[]' <<<"${declared}")" || [[ -z "${name_lines}" ]]; then
+  # name, and the check would pass with no host. The names are checked in
+  # JSON first (each a server name, so no name is empty or holds a line
+  # end), then the array must have one name for each name of the JSON: a
+  # command substitution drops an empty last line.
+  local name_lines count
+  if ! jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and test("^[a-zA-Z0-9][a-zA-Z0-9._-]*$"))' <<<"${declared}" >/dev/null 2>&1 \
+     || ! count="$(jq 'length' <<<"${declared}")" \
+     || ! name_lines="$(jq -r '.[]' <<<"${declared}")" \
+     || ! mapfile -t names <<<"${name_lines}" \
+     || [[ "${#names[@]}" != "${count}" ]]; then
     error "kubeone inventory: cannot read the server names of the descriptor ${config_file} (jq)."
     return 1
   fi
-  mapfile -t names <<<"${name_lines}"
   pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
   domain="$(basename -- "$(dirname -- "${file}")")"
   kubeone::_host_keys_check "${file}" "${domain}" "lo recover" "${pins_json}"

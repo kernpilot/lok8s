@@ -1029,13 +1029,16 @@ kubeone::_render_pins() {
     fi
     _krp_text="${_krp_text%.}"
   fi
-  # The text that kubeone reads, read again: each host has its pin.
-  if ! after="$(printf '%s' "${_krp_text}" | yq --yaml-fix-merge-anchor-to-spec -o json -I0 "${_KUBEONE_MANIFEST_HOSTS}" - 2>/dev/null)" \
-     || ! unpinned="$(jq -r --argjson p "${map}" '[.[] | select(.kt != "!!str" or .k == "" or .k != $p[.h]) | .h] | join(", ")' <<<"${after}")"; then
+  # The text that kubeone reads, read again: each host has its pin. jq -e
+  # decides on all hosts (at least one; each with a name that is text and
+  # not empty, and its pin as its key); the list of names is for the
+  # message only, so a host with no name cannot join to an empty list.
+  if ! after="$(printf '%s' "${_krp_text}" | yq --yaml-fix-merge-anchor-to-spec -o json -I0 "${_KUBEONE_MANIFEST_HOSTS}" - 2>/dev/null)"; then
     error "kubeone: cannot read the hosts of the manifest copy of ${work_dir}/kubeone.yaml, so lo runs no kubeone ${verb}."
     return 1
   fi
-  if [[ "${after}" == '[]' || -n "${unpinned}" ]]; then
+  if ! jq -e --argjson p "${map}" 'length > 0 and all(.[]; .ht == "!!str" and .h != "" and .kt == "!!str" and .k != "" and .k == $p[.h])' <<<"${after}" >/dev/null 2>&1; then
+    unpinned="$(jq -r --argjson p "${map}" '[.[] | select(.ht != "!!str" or .h == "" or .kt != "!!str" or .k == "" or .k != $p[.h]) | if .ht != "!!str" or .h == "" then "<unnamed>" else .h end] | join(", ")' <<<"${after}" 2>/dev/null)" || unpinned=""
     error "kubeone: in the manifest copy of ${work_dir}/kubeone.yaml, ${unpinned:-no host} has no pin as its key (sshHostPublicKey), so lo runs no kubeone ${verb}."
     return 1
   fi

@@ -373,6 +373,32 @@ _run_left() { find "${MANIFEST%/*}" -maxdepth 1 -name '.kubeone-run-*' | wc -l; 
   [ "$(_run_left)" = 0 ]
 }
 
+@test "the render of the pins stops on a host with no name or an empty name after the edit" {
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  local host
+  # The empty name first: the join of the names made it an empty list.
+  for host in '{publicAddress: "203.0.113.1", hostname: ""}' '{publicAddress: "203.0.113.1"}'; do
+    # A yq whose edit of the pins passes and gives one host with no name
+    # or an empty name, and no pin.
+    EDIT_HOST="${host}"
+    yq() {
+      if [[ "$*" == *"env(KUBEONE_PINS)"* ]]; then
+        cat > /dev/null
+        printf 'apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncontrolPlane: {hosts: [%s]}\n' "${EDIT_HOST}"
+        return 0
+      fi
+      command yq "$@"
+    }
+    run _stage_apply "${MANIFEST%/*}"
+    assert_failure
+    assert_output "[error] kubeone: in the manifest copy of ${MANIFEST}, <unnamed> has no pin as its key (sshHostPublicKey), so lo runs no kubeone apply."
+    unset -f yq
+  done
+  [ ! -s "${KUBEONE_LOG}" ]
+  [ "$(_run_left)" = 0 ]
+}
+
 @test "reset and status: a host with no pin in host-keys.yaml stops the call, and kubeone does not run" {
   # worker-0 has a stale pin in kubeone.yaml (as after lo kubeone host-keys
   # forget): it does not count.
@@ -1230,6 +1256,47 @@ controlPlane:
   LOK8S_ACCEPT_NEW_HOST_KEYS=1 _preflight
   assert_failure
   assert_output "[error] kubeone inventory: cannot read the server names of the descriptor ${DESCRIPTOR} (jq)."
+}
+
+@test "host_keys_preflight: an expansion of the descriptor that fails stops the check, also when it printed a part that parses" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1
+  # An envsubst that prints the descriptor without worker-0 and fails.
+  envsubst() {
+    printf '{ "cluster_name": "prod", "server": [ { "name": "cp-0" } ] }\n'
+    return 1
+  }
+  _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: cannot expand the variables of the descriptor ${DESCRIPTOR} (envsubst). Check the file, then run again."
+}
+
+@test "host_keys_preflight: a server with no name, an empty name or a name that is not a server name stops the check" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  local server
+  for server in '{ "#cloud.root": "true" }' '{ "name": "" }' '{ "name": null }' '{ "name": 7 }' '{ "name": "a b" }' '{ "name": "w\nx" }'; do
+    printf '{ "cluster_name": "prod", "server": [ { "name": "cp-0" }, { "name": "worker-0" }, %s ] }\n' "${server}" > "${DESCRIPTOR}"
+    _preflight
+    assert_failure
+    assert_output "[error] kubeone inventory: a server of the descriptor ${DESCRIPTOR} has no name, or a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin."
+  done
+  # The capture reads the names with no such check (the Go bridge).
+  run kubeone::declared_hosts "${DESCRIPTOR}"
+  assert_success
+}
+
+@test "host_keys_preflight: the names leave JSON checked: an empty last name or a short array stops the check" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  local names
+  for names in '["cp-0",""]' '["cp-0","worker-0",""]' '["cp-0",7]' '["cp-0","a\nb"]'; do
+    NAMES_JSON="${names}"
+    kubeone::_declared_names() { printf '%s\n' "${NAMES_JSON}"; }
+    _preflight
+    assert_failure
+    assert_output "[error] kubeone inventory: cannot read the server names of the descriptor ${DESCRIPTOR} (jq)."
+  done
 }
 
 @test "host_keys_preflight: a hosted cluster has no inventory and passes" {
