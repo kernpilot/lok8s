@@ -661,8 +661,17 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 	// One rule for the pins that this run did not add, in both
 	// implementations: they stay as they are (writeHostKeysRaw; bash:
 	// kubeone::_host_keys_add). A retired pin that does not parse does not
-	// stop the write; the pins of this run parse (ParseHostKeyLine).
-	if err := writeHostKeysRaw(req.File, merged); err != nil {
+	// stop the write; the pins of this run parse (ParseHostKeyLine). The
+	// write checks the deadline and a signal again right before its rename
+	// (ended), so the temp file of a run that ended goes, and the pin file
+	// stays as it was.
+	if err := writeHostKeysRaw(req.File, merged, ended); err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if errors.Is(err, ErrCaptureRefused) {
+			return ErrCaptureRefused
+		}
 		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v. Nothing was written.", req.File, err)
 		return ErrCaptureRefused
 	}
@@ -711,7 +720,10 @@ func Forget(ctx context.Context, stdout, stderr io.Writer, file string, names []
 	}
 	// The pins that stay are written back as they are: a pin that does not
 	// parse stays for the inventory to name, and is never dropped here.
-	if err := writeHostKeysRaw(file, pins); err != nil {
+	if err := writeHostKeysRaw(file, pins, ctx.Err); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v. Nothing was written.", file, err)
 		return ErrCaptureRefused
 	}

@@ -235,7 +235,7 @@ func TestHostKeysWriteThenReadKeepsEachNameAString(t *testing.T) {
 		t.Errorf("the name 123 is not in double quotes:\n%s", raw)
 	}
 	for _, bad := range []string{"x\"\n  \"cp-0\": \"y", "x\\y", "x\ty"} {
-		if err := writeHostKeysRaw(file, map[string]string{"retired-1": bad}); err == nil {
+		if err := writeHostKeysRaw(file, map[string]string{"retired-1": bad}, nil); err == nil {
 			t.Errorf("writeHostKeysRaw wrote the pin %q", bad)
 		}
 	}

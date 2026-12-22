@@ -356,17 +356,24 @@ func WriteHostKeys(file string, pins map[string]string) error {
 			return fmt.Errorf("the key of %s: %w", n, err)
 		}
 	}
-	return writeHostKeysRaw(file, pins)
+	return writeHostKeysRaw(file, pins, nil)
 }
 
-// writeHostKeysRaw is WriteHostKeys without the key check: forget keeps a
-// pin that does not parse as it is, for the inventory to name. A value
-// must still fit in a double-quoted YAML string as it is.
 // renameFile is the rename of the pin file (a seam: a test makes the write
 // fail).
 var renameFile = os.Rename
 
-func writeHostKeysRaw(file string, pins map[string]string) error {
+// hostKeysWriteHook runs in writeHostKeysRaw after the temp file is
+// complete, before the commit check (a test seam: nil in lo).
+var hostKeysWriteHook func()
+
+// writeHostKeysRaw is WriteHostKeys without the key check: forget keeps a
+// pin that does not parse as it is, for the inventory to name. A value
+// must still fit in a double-quoted YAML string as it is. commit (nil: no
+// check) runs right before the rename: an error of commit removes the temp
+// file and is the error of the write, so a run whose deadline ended or that
+// got a signal while it wrote the temp file never replaces the file.
+func writeHostKeysRaw(file string, pins map[string]string, commit func() error) error {
 	for n, v := range pins {
 		if !HostNameRe.MatchString(n) {
 			return fmt.Errorf("host name %q is not a server name", n)
@@ -389,6 +396,15 @@ func writeHostKeysRaw(file string, pins map[string]string) error {
 	if err := os.Chmod(name, 0o644); err != nil { // #nosec G302 -- a committed file of public host keys, not a secret
 		_ = os.Remove(name)
 		return err
+	}
+	if hostKeysWriteHook != nil {
+		hostKeysWriteHook()
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			_ = os.Remove(name)
+			return err
+		}
 	}
 	if err := renameFile(name, file); err != nil {
 		_ = os.Remove(name)

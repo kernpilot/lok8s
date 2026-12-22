@@ -840,6 +840,70 @@ func TestCaptureWritesNothingAfterItsDeadlineOrASignal(t *testing.T) {
 	}
 }
 
+// A signal while the capture or the forget writes the temp file stops the
+// write before the rename: the pin file stays as it was, and no temp file
+// is left. A deadline that ends there stops the capture the same way.
+func TestAWriteThatEndsBeforeItsRenameChangesNothing(t *testing.T) {
+	k := fixtureKeys(t)
+	t.Setenv(hostKeysLockWaitEnv, "0")
+	hook := func(t *testing.T, fn func()) {
+		t.Helper()
+		hostKeysWriteHook = fn
+		t.Cleanup(func() { hostKeysWriteHook = nil })
+	}
+	check := func(t *testing.T, dir, file, old string) {
+		t.Helper()
+		if got, _ := os.ReadFile(file); string(got) != old {
+			t.Errorf("the pin file changed:\n%s", got)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dir, ".host-keys.yaml.*")); len(left) != 0 {
+			t.Errorf("temp files are left: %q", left)
+		}
+	}
+	for _, name := range []string{"a signal", "the deadline"} {
+		t.Run("capture/"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, HostKeysFile)
+			old := string(HostKeysText(map[string]string{"worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}))
+			testutil.WriteFile(t, file, old)
+			f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+			var stdout, stderr bytes.Buffer
+			c := newCapture(f, &stderr)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			want := error(context.Canceled)
+			if name == "a signal" {
+				hook(t, cancel)
+			} else {
+				c.Wait = time.Second
+				hook(t, func() { time.Sleep(1200 * time.Millisecond) })
+				want = ErrCaptureRefused
+			}
+			err := c.Run(ctx, &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+			if !errors.Is(err, want) || stdout.Len() != 0 {
+				t.Errorf("Run = %v, want %v; stdout %q\n%s", err, want, stdout.String(), stderr.String())
+			}
+			check(t, dir, file, old)
+		})
+	}
+	t.Run("forget/a signal", func(t *testing.T) {
+		dir := t.TempDir()
+		file := filepath.Join(dir, HostKeysFile)
+		if err := WriteHostKeys(file, map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}); err != nil {
+			t.Fatal(err)
+		}
+		old, _ := os.ReadFile(file)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		hook(t, cancel)
+		var stdout, stderr bytes.Buffer
+		if err := Forget(ctx, &stdout, &stderr, file, []string{"worker-0"}); !errors.Is(err, context.Canceled) || stdout.Len() != 0 {
+			t.Errorf("Forget = %v; stdout %q\n%s", err, stdout.String(), stderr.String())
+		}
+		check(t, dir, file, string(old))
+	})
+}
+
 func TestCaptureDoesNotUndoAForget(t *testing.T) {
 	k := fixtureKeys(t)
 	t.Setenv(hostKeysLockWaitEnv, "0")
