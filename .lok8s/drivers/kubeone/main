@@ -367,6 +367,15 @@ _append_inventory() {
     error "kubeone inventory: descriptor ${config_file} declares no server[] — refusing to build a host inventory from label discovery alone"
     return 1
   fi
+  # Each declared name once, on its own: the provider output can list one
+  # machine for a name that the descriptor declares twice (the capture of the
+  # pins refuses such a descriptor too).
+  local twice
+  twice="$(jq -r '[group_by(.)[] | select(length > 1) | .[0]] | first // empty' <<<"${declared}")" || return 1
+  if [[ -n "${twice}" ]]; then
+    error "kubeone inventory: the descriptor declares ${twice} twice, so lo cannot tell which host has which pin. Give each server its own name."
+    return 1
+  fi
   local skipped
   while IFS= read -r skipped; do
     [[ -n "${skipped}" ]] || continue

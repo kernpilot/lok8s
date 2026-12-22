@@ -1432,7 +1432,13 @@ kubeone::_host_keys_add_locked() {
   local file="${1}" lock="${2}" add="${3}" flock_bin="${4}" wait rc=0 now conflict merged
   wait="${LO_HOST_KEYS_LOCK_WAIT:-60}"
   [[ "${wait}" =~ ^[0-9]{1,6}$ ]] || wait=60
-  "${flock_bin}" -w "${wait}" -E 99 9 || rc=$?
+  # A zero wait is -n: the flock of Homebrew (discoteq, 0.4.0) refuses -w 0,
+  # and util-linux reads -w 0 as -n.
+  if (( wait == 0 )); then
+    "${flock_bin}" -n -E 99 9 || rc=$?
+  else
+    "${flock_bin}" -w "${wait}" -E 99 9 || rc=$?
+  fi
   if (( rc == 99 )); then
     error "kubeone inventory: another lo run holds ${lock}, the lock of ${file}: when it ends, run again. lo wrote nothing."
     return 1
@@ -1522,7 +1528,7 @@ kubeone::_host_keys_resolve() {
       return 1
     fi
     if [[ -n "${addr[${name}]+set}" ]]; then
-      error "kubeone inventory: the descriptor declares ${name} twice, so lo cannot tell which host has which pin. Give each server its own name."
+      error "kubeone inventory: the provider output lists ${name} twice (two machines with one server name), so lo cannot tell which host has which pin. Check the machines with that name."
       return 1
     fi
     [[ "${p}" =~ ^[0-9]{1,5}$ ]] || p=22
@@ -1680,6 +1686,12 @@ kubeone::_pinned_ssh() {
   return "${rc}"
 }
 
+# kubeone::_ssh_err_lines: the first lines of the stderr of the last ssh call
+# (errf, dynamic scope), indented, with no control character.
+kubeone::_ssh_err_lines() {
+  LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' < "${errf}" | head -n 5 | sed 's/^/  /' >&2
+}
+
 # Remove stale not-Ready node objects for static workers whose host has been
 # reinstalled (no /etc/kubernetes/kubelet.conf), so `kubeone apply` re-joins
 # them instead of aborting on its "broken host" preflight. Runs kubectl on
@@ -1696,8 +1708,10 @@ kubeone::_pinned_ssh() {
 # no ssh_config of the user or the system adds a known_hosts source, a
 # proxy or a forward. The known_hosts file of the run is a temp file that
 # the EXIT trap of the subshell removes. rc 1 stops kubeone::apply before
-# the Robot naming and the addon render; rc 0: the cleanup ran, or there
-# was nothing to clean (no control plane in the manifest, or a control
+# the Robot naming and the addon render. A read of a Node or a delete that
+# fails stops it too (rc 1, with the message of kubectl), except a Node that
+# is not there (NotFound): nothing to clean then. rc 0: the cleanup ran, or
+# there was nothing to clean (no control plane in the manifest, or a control
 # plane that ssh cannot reach: a new cluster).
 # Usage: kubeone::_clean_reinstalled_workers <work_dir>
 kubeone::_clean_reinstalled_workers() {
@@ -1780,17 +1794,33 @@ kubeone::_clean_reinstalled_workers() {
         exit 1
       fi
       (( rc == 0 )) || continue
-      # stale node object that is NOT Ready?
+      # stale node object that is NOT Ready? A Node that is not there
+      # (NotFound) is nothing to clean; any other failure of the read stops.
+      rc=0
       # shellcheck disable=SC2029  # kctl/wname expand CLIENT-side by design — they compose the remote command
       ready=$(kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" \
-        "${kctl} get node ${wname} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'" || echo "")
+        "${kctl} get node ${wname} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}'") || rc=$?
+      if (( rc )) && ! grep -q 'NotFound' "${errf}" 2>/dev/null; then
+        error "kubeone: cannot read the Node ${wname} on the control plane ${cp_name} (${cp_ip}): ssh or kubectl exited ${rc}, so lo does not know whether its stale Node object must go. Its message:"
+        kubeone::_ssh_err_lines
+        exit 1
+      fi
+      (( rc == 0 )) || continue
       [[ -n "${ready}" && "${ready}" != "True" ]] || continue
       warn "kubeone: ${wname} reinstalled (no kubelet) but a stale ${ready}-Ready node exists — removing it so apply re-joins cleanly"
       # The delete is a write: the remote kubectl runs with its user defaults off.
       # env sets the variable in each login shell of root, also in a csh, which
-      # does not read a VAR=value prefix.
+      # does not read a VAR=value prefix. A Node that is gone already
+      # (NotFound) is fine; any other failure stops: kubeone apply would stop
+      # on the stale Node.
+      rc=0
       # shellcheck disable=SC2029  # client-side expansion intended (same command composition)
-      kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" "env KUBERC=off ${kctl} delete node ${wname} --timeout=20s" >/dev/null || true
+      kubeone::_pinned_ssh "${cp_ip}" "${cp_port}" "env KUBERC=off ${kctl} delete node ${wname} --timeout=20s" >/dev/null || rc=$?
+      if (( rc )) && ! grep -q 'NotFound' "${errf}" 2>/dev/null; then
+        error "kubeone: cannot delete the stale Node ${wname} on the control plane ${cp_name} (${cp_ip}): ssh or kubectl exited ${rc}. kubeone apply would stop on it. Fix the cause, or delete the Node by hand, then run lo provision again. Its message:"
+        kubeone::_ssh_err_lines
+        exit 1
+      fi
     done
   )
 }

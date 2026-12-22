@@ -66,8 +66,10 @@ type HostKeyCapture struct {
 	Stderr     io.Writer
 	// Sleep is the poll wait (nil: clock.Sleep).
 	Sleep clock.SleepFunc
-	// Wait bounds the capture by the clock: the creation of the pods and
-	// the wait for them to end (0: 120s).
+	// Wait bounds the capture by the clock (0: 120s): in Run, the read of
+	// the Node list, the creation of the pods, the wait for them to end and
+	// the wait for the lock of the pin file. The delete of the pods has 30 s
+	// of its own after that (cleanup).
 	Wait time.Duration
 	// RunID is the label value of the run's pods ("": a random id).
 	RunID string
@@ -211,6 +213,14 @@ type podTerminated struct {
 	Message  string `json:"message"`
 }
 
+// wait is Wait, or 120 s.
+func (c *HostKeyCapture) wait() time.Duration {
+	if c.Wait > 0 {
+		return c.Wait
+	}
+	return hostKeyWait
+}
+
 // Capture reads the host key of each node. It creates one pod per node,
 // waits for each to end, reads the termination message from the pod
 // status, and checks it (ParseHostKeyLine). Wait bounds all of it by the
@@ -231,10 +241,7 @@ func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[strin
 	}
 	defer c.cleanup(ctx, runID)
 
-	wait := c.Wait
-	if wait <= 0 {
-		wait = hostKeyWait
-	}
+	wait := c.wait()
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 
@@ -389,10 +396,19 @@ var ErrCaptureRefused = errors.New("host key capture refused")
 // Run captures the keys, checks them against the pins of the file, and
 // writes the new pins. A pin is never replaced: a host whose Node reports
 // another key than its pin stops the run, and the run then writes nothing.
+// A pin that was there when the run started and is gone when it merges
+// (another run of lo kubeone host-keys forget) stops it too: the run does
+// not undo the forget. Wait bounds the run by the clock from its start: the
+// read of the Node list, the pods, and the wait for the lock.
 // stdout gets one line per host: the name, the SHA256 fingerprint and
 // "new" or "unchanged", then the file to commit.
 func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureRequest) error {
 	stderr := c.stderr()
+	// parent ends on a signal; ctx also ends at the deadline of the run.
+	parent := ctx
+	wait := c.wait()
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	declared := map[string]bool{}
 	for _, n := range req.Declared {
 		if !HostNameRe.MatchString(n) {
@@ -415,6 +431,13 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 	}
 	nodes, err := c.Nodes(ctx)
 	if err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			ui.ErrorTo(stderr, "kubeone host-keys: the read of the Node list did not end in %s. Nothing was written.", wait)
+			return ErrCaptureRefused
+		}
 		ui.ErrorTo(stderr, "kubeone host-keys: %v", err)
 		return ErrCaptureRefused
 	}
@@ -460,8 +483,8 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 
 	keys, err := c.Capture(ctx, targets)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if parent.Err() != nil {
+			return parent.Err()
 		}
 		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
 		return ErrCaptureRefused
@@ -471,13 +494,18 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 	// can have added a pin while the pods ran, and that pin stays.
 	release, err := lockHostKeys(ctx, req.File)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if parent.Err() != nil {
+			return parent.Err()
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			ui.ErrorTo(stderr, "kubeone host-keys: the wait for the lock of %s did not end within the %s of the capture. Nothing was written.", req.File, wait)
+			return ErrCaptureRefused
 		}
 		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
 		return ErrCaptureRefused
 	}
 	defer release()
+	first := pins
 	if pins, err = ReadHostKeys(req.File); err != nil {
 		ui.ErrorTo(stderr, "kubeone host-keys: %v. Nothing was written.", err)
 		return ErrCaptureRefused
@@ -488,7 +516,11 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 	for _, n := range targets {
 		key := keys[n]
 		old, ok := pins[n]
+		_, hadPin := first[n]
 		switch {
+		case !ok && hadPin:
+			ui.ErrorTo(stderr, "kubeone host-keys: another run removed the pin of %s from %s while this capture ran (lo kubeone host-keys forget). lo does not pin it again from this run: check the host, then capture again.", n, req.File)
+			refused = true
 		case !ok:
 			merged[n] = key.Value
 			status[n] = "new"

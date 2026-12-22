@@ -646,3 +646,83 @@ func TestCapturePrintsNothingWhenTheWriteFails(t *testing.T) {
 		t.Errorf("the pin file changed:\n%s", got)
 	}
 }
+
+// Wait counts from the start of the run: a read of the Node list that does
+// not return stops the capture at the deadline, before any pod.
+func TestCaptureStopsWhenTheNodeListDoesNotReturn(t *testing.T) {
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), stall: "get nodes"}
+	var stdout, stderr bytes.Buffer
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	c := newCapture(f, &stderr)
+	c.Wait = 300 * time.Millisecond
+	start := time.Now()
+	err := c.Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the run took %s, want about 300ms", took)
+	}
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: the read of the Node list did not end in 300ms. Nothing was written.") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if len(f.created) != 0 {
+		t.Errorf("pods were created: %v", f.created)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Error("the pin file was written")
+	}
+}
+
+// The wait for the lock counts against the same deadline: a lock that
+// another run holds stops the capture at the end of its Wait, also when
+// LO_HOST_KEYS_LOCK_WAIT is longer.
+func TestCaptureLockWaitEndsAtTheDeadline(t *testing.T) {
+	k := fixtureKeys(t)
+	t.Setenv(hostKeysLockWaitEnv, "60")
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	holdLock(t, file)
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+	var stdout, stderr bytes.Buffer
+	c := newCapture(f, &stderr)
+	c.Wait = 500 * time.Millisecond
+	start := time.Now()
+	err := c.Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the run took %s, want about 500ms", took)
+	}
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: the wait for the lock of "+file+" did not end within the 500ms of the capture. Nothing was written.") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Error("the pin file was written")
+	}
+}
+
+// A forget during the capture is not undone: a pin that was there when
+// the run started and is gone at the merge stops the run, and the file
+// stays as the forget left it.
+func TestCaptureDoesNotUndoAForget(t *testing.T) {
+	k := fixtureKeys(t)
+	t.Setenv(hostKeysLockWaitEnv, "0")
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	if err := WriteHostKeys(file, map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]}); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+	var forgot bytes.Buffer
+	f.onGet = func(context.Context) {
+		if err := Forget(t.Context(), &forgot, &forgot, file, []string{"cp-0"}); err != nil {
+			t.Errorf("forget: %v\n%s", err, forgot.String())
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: another run removed the pin of cp-0 from "+file+" while this capture ran (lo kubeone host-keys forget).") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	pins, err := ReadHostKeys(file)
+	if err != nil || len(pins) != 1 || pins["worker-0"] == "" {
+		t.Errorf("pins after the run = %v (%v), want worker-0 only", pins, err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q", stdout.String())
+	}
+}

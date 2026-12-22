@@ -683,14 +683,47 @@ worker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
 
 # ── the lock of the pin file ─────────────────────────────
 
-@test "a descriptor that declares a host twice stops the run before any read of a key" {
+@test "provider output that lists a host twice stops the run before any read of a key" {
   write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
   _PO_JSON="$(jq -c '.nodes += [.nodes[1] | .public_ip = "203.0.113.3"]' <<<"${_PO_JSON}")"
   LOK8S_ACCEPT_NEW_HOST_KEYS=1 run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
   assert_failure
-  assert_output --partial "kubeone inventory: the descriptor declares worker-0 twice, so lo cannot tell which host has which pin."
+  assert_output --partial "kubeone inventory: the provider output lists worker-0 twice (two machines with one server name), so lo cannot tell which host has which pin."
   [ ! -s "${KEYSCAN_LOG}" ]
   _manifest_unchanged
+}
+
+@test "a descriptor that declares a host twice stops the run, also when the provider output lists it once" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  jq '.server += [{"name": "worker-0"}]' "${DESCRIPTOR}" > "${DESCRIPTOR}.new" && mv "${DESCRIPTOR}.new" "${DESCRIPTOR}"
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "kubeone inventory: the descriptor declares worker-0 twice, so lo cannot tell which host has which pin. Give each server its own name."
+  [ ! -s "${KEYSCAN_LOG}" ]
+  _manifest_unchanged
+}
+
+@test "the lock wait: 0 is flock -n (Homebrew's flock refuses -w 0), a positive wait is -w" {
+  write_host_keys "${PINS}" cp-0=EC1
+  SCAN[203.0.113.2]="${EC2}"
+  # A flock that logs its argv and takes the lock.
+  local stub="${BATS_TEST_TMPDIR}/flockbin"
+  mkdir -p "${stub}"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "${BATS_TEST_TMPDIR}/flock.log" > "${stub}/flock"
+  chmod +x "${stub}/flock"
+  local wait want
+  for wait in 0 5; do
+    : > "${BATS_TEST_TMPDIR}/flock.log"
+    write_host_keys "${PINS}" cp-0=EC1
+    hash -r
+    PATH="${stub}:${PATH}" LO_HOST_KEYS_LOCK_WAIT="${wait}" LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+    assert_success
+    want="-w 5 -E 99 9"
+    [[ "${wait}" != 0 ]] || want="-n -E 99 9"
+    run cat "${BATS_TEST_TMPDIR}/flock.log"
+    assert_output "${want}"
+  done
+  hash -r
 }
 
 @test "a pin that another run writes during the key read stays, and the new pin is added" {
@@ -803,8 +836,19 @@ YAML
       echo "Host key verification failed." >&2
       return 255
     fi
+    # SSH_GET and SSH_DELETE: notfound or fail makes that kubectl call fail.
     case "${!#}" in
-      *"get node"*) echo "False" ;;
+      *"get node"*)
+        case "${SSH_GET:-}" in
+          notfound) echo 'Error from server (NotFound): nodes "worker-0" not found' >&2; return 1 ;;
+          fail) echo 'error: You must be logged in to the server (Unauthorized)' >&2; return 1 ;;
+        esac
+        echo "False" ;;
+      *"delete node"*)
+        case "${SSH_DELETE:-}" in
+          notfound) echo 'Error from server (NotFound): nodes "worker-0" not found' >&2; return 1 ;;
+          fail) echo 'Error from server (Forbidden): nodes "worker-0" is forbidden' >&2; return 1 ;;
+        esac ;;
     esac
     return 0
   }
@@ -902,6 +946,52 @@ _assert_strict_sessions() {
   assert_failure
   run cat "${STEPS}"
   assert_output "clean"
+}
+
+@test "_clean_reinstalled_workers: a Node that is not there (NotFound) is nothing to clean, on the read and on the delete" {
+  _clean_setup
+  SSH_GET=notfound TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_success
+  run grep -c "delete node" "${SSH_LOG}"
+  assert_output "0"
+  : > "${SSH_LOG}"
+  SSH_DELETE=notfound TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_success
+  run grep -c "delete node worker-0" "${SSH_LOG}"
+  assert_output "1"
+}
+
+@test "_clean_reinstalled_workers: a read of the Node or a delete that fails stops it with the message of kubectl" {
+  _clean_setup
+  SSH_GET=fail TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "[error] kubeone: cannot read the Node worker-0 on the control plane cp-0 (203.0.113.1): ssh or kubectl exited 1, so lo does not know whether its stale Node object must go. Its message:"
+  assert_output --partial "  error: You must be logged in to the server (Unauthorized)"
+  run grep -c "delete node" "${SSH_LOG}"
+  assert_output "0"
+  SSH_DELETE=fail TMPDIR="${TMPD}" run kubeone::_clean_reinstalled_workers "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "[error] kubeone: cannot delete the stale Node worker-0 on the control plane cp-0 (203.0.113.1): ssh or kubectl exited 1. kubeone apply would stop on it."
+  assert_output --partial "  Error from server (Forbidden): nodes \"worker-0\" is forbidden"
+  run find "${TMPD}" -mindepth 1
+  assert_output ""
+}
+
+@test "kubeone::apply: a failed read or delete of a stale Node stops the pre-apply sequence before the Robot naming" {
+  _clean_setup
+  STEPS="${BATS_TEST_TMPDIR}/steps.log"
+  kubeone::_name_robot_workers() { echo name >> "${STEPS}"; }
+  kubeone::render_addons() { echo render >> "${STEPS}"; }
+  kubeone() { echo kubeone >> "${STEPS}"; }
+  local knob
+  for knob in SSH_GET SSH_DELETE; do
+    : > "${STEPS}"
+    export "${knob}=fail"
+    TMPDIR="${TMPD}" run kubeone::apply "${MANIFEST%/*}"
+    unset "${knob}"
+    assert_failure
+    [ ! -s "${STEPS}" ] || { echo "a step ran after the failed cleanup:" >&2; cat "${STEPS}" >&2; return 1; }
+  done
 }
 
 @test "_clean_reinstalled_workers: a TMPDIR that ssh would read as config syntax is refused" {

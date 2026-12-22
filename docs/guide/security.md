@@ -317,9 +317,12 @@ in `kube-system`:
   stay for a short time. When the request fails, a warning names the
   command that deletes them.
 
-The capture ends after 120 seconds at most. A pod that has not ended then,
-or a call to the apiserver that does not return, stops the run, and nothing
-is written. Each call of `kubectl` has a request timeout of 30 seconds.
+The capture ends after 120 seconds at most, counted from its start: the
+read of the Node list, the pods, and the wait for the lock of
+`host-keys.yaml`. A step that has not ended then, or a call to the apiserver
+that does not return, stops the run, and nothing is written. Each call of
+`kubectl` has a request timeout of 30 seconds. After the run, the request
+to delete the pods has 30 seconds of its own.
 
 The trust anchor is the cluster CA in your kubeconfig. A Pod Security level
 or an admission policy of `kube-system` can refuse a hostPath volume. lo
