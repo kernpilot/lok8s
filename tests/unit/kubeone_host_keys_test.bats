@@ -647,60 +647,164 @@ YAML
 }
 
 # ── the host key check before a rebuild ──────────────────
-# kubeone::host_keys_preflight: lo recover runs it before its consent and
-# its rebuild, so a typo stops the run before the machines are reset.
+# kubeone::host_keys_preflight <spec> <descriptor> <pins>: lo recover runs
+# it before its consent and its rebuild, so a run that the inventory would
+# refuse for a reason that needs no host stops before the machines are
+# reset. It reads the server names in the environment of the inventory
+# (kubehz::read_config, kubeone::manifest_env).
 
-@test "host_keys_preflight: the trusted names of the descriptor and a matching pin pass" {
-  write_host_keys "${PINS}" cp-0=EC1
-  LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}
-worker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+# _preflight_env: the spec of the domain and the functions that the
+# environment of the inventory needs (libs/kubehz is a stub: a spec that is
+# not hosted).
+_preflight_env() {
+  SPEC="${DOMAIN_DIR}/cluster.lok8s.yaml"
+  printf 'kind: KubeOne\nmetadata:\n  name: prod\nspec:\n  provider:\n    name: hetzner\n' > "${SPEC}"
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/utils/oidc.sh"
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/utils/provider.sh"
+  kubehz::read_config() { LOK8S_KUBEHZ_HOSTING="${HOSTING_MODE:-}"; }
+}
+
+# _preflight: the check of the domain (run: a subshell, so the variables
+# that it exports stay there). A test sets the flags as assignments before
+# the call.
+_preflight() {
+  run kubeone::host_keys_preflight "${SPEC}" "${DESCRIPTOR}" "${PINS}"
+}
+
+@test "host_keys_preflight: each host with a pin, a --trust-host-key or --accept-new-host-keys passes" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  _preflight
   assert_success
   assert_output ""
-  # No pin file: nothing to compare.
+  write_host_keys "${PINS}" cp-0=EC1
+  LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}
+worker-0=${EC2_FP}" _preflight
+  assert_success
+  assert_output ""
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 _preflight
+  assert_success
+  # No pin file: each host needs a flag.
   rm -f "${PINS}"
-  LOK8S_TRUST_HOST_KEYS="worker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}
+worker-0=${EC2_FP}" _preflight
+  assert_success
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 _preflight
   assert_success
 }
 
+@test "host_keys_preflight: a cluster with no pins and no flag is refused, with the remedies of lo recover" {
+  _preflight_env
+  rm -f "${PINS}"
+  _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: no pinned host key for cp-0, worker-0 in ${PINS}. On a running cluster: lo kubeone host-keys capture --domain test.dev. For a host that is not in the cluster: lo recover --trust-host-key cp-0=SHA256:<fingerprint> (the fingerprint from the console of the provider). For the first provision of a new cluster: lo recover --accept-new-host-keys."
+  # One host with no pin and no flag is enough.
+  write_host_keys "${PINS}" cp-0=EC1
+  _preflight
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: no pinned host key for worker-0 in ${PINS}."
+}
+
+@test "host_keys_preflight: a pin that does not parse is refused, also with no --trust-host-key for that host" {
+  _preflight_env
+  _pins_with cp-0 "ecdsa-sha2-nistp256 ${BAD}"
+  _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
+  # The inventory refuses the same pin with the same message.
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
+}
+
+@test "host_keys_preflight: --accept-new-host-keys when each host has a pin is refused" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: --accept-new-host-keys: ${PINS} pins a key for each host, so there is no new host key to accept. Run lo recover without the flag."
+}
+
+@test "host_keys_preflight: a descriptor that declares no server is refused" {
+  _preflight_env
+  local servers
+  for servers in '"server": []' '"other": 1'; do
+    printf '{ "cluster_name": "prod", %s }\n' "${servers}" > "${DESCRIPTOR}"
+    LOK8S_ACCEPT_NEW_HOST_KEYS=1 _preflight
+    assert_failure
+    assert_output "[error] kubeone inventory: descriptor ${DESCRIPTOR} declares no server[], so lo refuses to build a host inventory from label discovery alone."
+  done
+}
+
 @test "host_keys_preflight: a --trust-host-key name that is not a server of the descriptor is refused" {
-  LOK8S_TRUST_HOST_KEYS="wroker-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  LOK8S_TRUST_HOST_KEYS="wroker-0=${EC2_FP}" _preflight
   assert_failure
   assert_output "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
 }
 
 @test "host_keys_preflight: a descriptor that declares a name twice is refused, also with no --trust-host-key" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
   jq '.server += [{"name": "worker-0"}]' "${DESCRIPTOR}" > "${DESCRIPTOR}.new" && mv "${DESCRIPTOR}.new" "${DESCRIPTOR}"
-  unset LOK8S_TRUST_HOST_KEYS
-  run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  _preflight
   assert_failure
   assert_output "[error] kubeone inventory: the descriptor declares worker-0 twice, so lo cannot tell which host has which pin. Give each server its own name."
 }
 
 @test "host_keys_preflight: a pin file that does not read is refused" {
+  _preflight_env
   printf 'apiVersion: lok8s.dev/v1alpha1\nkind: HostKeys\nhosts:\n  "cp-0": "a"\n  "cp-0": "b"\n' > "${PINS}"
-  unset LOK8S_TRUST_HOST_KEYS
-  run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  _preflight
   assert_failure
   assert_output --partial "is not a HostKeys file: line 5: the host cp-0 appears twice."
 }
 
-@test "host_keys_preflight: a fingerprint of a pinned host with another key is refused, and so is a pin that does not parse" {
-  write_host_keys "${PINS}" cp-0=EC1
-  LOK8S_TRUST_HOST_KEYS="cp-0=${EC2_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+@test "host_keys_preflight: a fingerprint of a pinned host with another key is refused" {
+  _preflight_env
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  LOK8S_TRUST_HOST_KEYS="cp-0=${EC2_FP}" _preflight
   assert_failure
   assert_output "[error] kubeone inventory: --trust-host-key cp-0=${EC2_FP}: ${PINS} pins another key for cp-0 (${EC1_FP}). lo does not replace a pin. If the host was rebuilt, remove its line from ${PINS} first."
-  _pins_with cp-0 "ecdsa-sha2-nistp256 ${BAD}"
-  LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}" run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
-  assert_failure
-  assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
 }
 
 @test "host_keys_preflight: a descriptor that is neither JSON nor YAML is refused" {
+  _preflight_env
   printf '{ not: [json\n' > "${DESCRIPTOR}"
-  unset LOK8S_TRUST_HOST_KEYS
-  run kubeone::host_keys_preflight "${DESCRIPTOR}" "${PINS}"
+  _preflight
   assert_failure
   assert_output --partial "is neither valid JSON nor valid YAML"
+}
+
+@test "host_keys_preflight: the server names expand as in the inventory, with the name of the spec, not an inherited CLUSTER_NAME" {
+  _preflight_env
+  # shellcheck disable=SC2016 # the descriptor holds ${CLUSTER_NAME} as text
+  printf '{ "cluster_name": "x", "server": [ { "name": "${CLUSTER_NAME}-0" }, { "name": "${CLUSTER_NAME}-w" } ] }\n' > "${DESCRIPTOR}"
+  # Without the environment of the inventory, the inherited value wins.
+  CLUSTER_NAME=cp run kubeone::declared_hosts "${DESCRIPTOR}"
+  assert_output '["cp-0","cp-w"]'
+  # The check reads the names of the spec (metadata.name prod), as
+  # kubeone::generate_config exports them before the inventory.
+  write_host_keys "${PINS}" prod-0=EC1 prod-w=EC2
+  CLUSTER_NAME=cp _preflight
+  assert_success
+  CLUSTER_NAME=cp LOK8S_TRUST_HOST_KEYS="cp-0=${EC1_FP}" _preflight
+  assert_failure
+  assert_output "[error] kubeone inventory: --trust-host-key names cp-0, which is not a host of the descriptor."
+}
+
+@test "host_keys_preflight: a hosted cluster has no inventory and passes" {
+  _preflight_env
+  rm -f "${PINS}"
+  HOSTING_MODE=hosted _preflight
+  assert_success
+  assert_output ""
+  HOSTING_MODE= _preflight
+  assert_failure
 }
 
 # ── the lock of the pin file ─────────────────────────────

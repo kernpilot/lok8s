@@ -279,50 +279,60 @@ kubeone::_build_manifest() {
   rm -f -- "${work_dir}/output.json"
 }
 
-# kubeone::host_keys_preflight <config_file> <pin_file>
-# The checks of the host key opt-outs that need no host, for a run that
-# changes the hosts before it provisions them: lo recover runs it before its
-# consent and its rebuild, so a typo stops the run before the machines are
-# reset. It refuses:
-#   - a descriptor whose server names cannot be read, or that declares a
-#     name twice;
-#   - a pin file that does not read (kubeone::_host_keys_read);
-#   - a --trust-host-key name (LOK8S_TRUST_HOST_KEYS) that is not a server
-#     of the descriptor;
-#   - a --trust-host-key fingerprint of a host whose pin is another key (lo
-#     never replaces a pin), and a pin of that host that does not parse.
-# The inventory of the provision checks the same again
-# (kubeone::_host_keys_resolve), with the messages of this function. Go:
-# the recover preflight runs this function through bash.
-kubeone::host_keys_preflight() {
-  local config_file="${1}" file="${2}" declared rc=0 pins_json line name fp value parsed
+# kubeone::_declared_names <config_file>
+# The server names of the descriptor (kubeone::declared_hosts) as one JSON
+# list, for the inventory and for the check of lo recover before its
+# rebuild. It refuses a descriptor whose names cannot be read, a descriptor
+# that declares no server, and a name twice (the provider output can list
+# one machine for a name that the descriptor declares twice).
+kubeone::_declared_names() {
+  local config_file="${1}" declared rc=0 twice
   declared="$(kubeone::declared_hosts "${config_file}")" || rc=$?
   (( rc != 2 )) || return 1
   if (( rc )) || [[ -z "${declared}" ]]; then
     error "kubeone inventory: cannot read the server names (server[].name) of the descriptor ${config_file}."
     return 1
   fi
-  name="$(jq -r '[group_by(.)[] | select(length > 1) | .[0]] | first // empty' <<<"${declared}")" || return 1
-  if [[ -n "${name}" ]]; then
-    error "kubeone inventory: the descriptor declares ${name} twice, so lo cannot tell which host has which pin. Give each server its own name."
+  if [[ "$(jq 'length' <<<"${declared}")" == 0 ]]; then
+    error "kubeone inventory: descriptor ${config_file} declares no server[], so lo refuses to build a host inventory from label discovery alone."
     return 1
   fi
+  twice="$(jq -r '[group_by(.)[] | select(length > 1) | .[0]] | first // empty' <<<"${declared}")" || return 1
+  if [[ -n "${twice}" ]]; then
+    error "kubeone inventory: the descriptor declares ${twice} twice, so lo cannot tell which host has which pin. Give each server its own name."
+    return 1
+  fi
+  printf '%s\n' "${declared}"
+}
+
+# kubeone::host_keys_preflight <cluster_yaml> <config_file> <pin_file>
+# The checks of the pins and of the host key opt-outs that need no host,
+# for a run that changes the hosts before it provisions them: lo recover
+# runs it before its consent and its rebuild (recover::driver_preflight,
+# in a subshell, with the provider loaded as provision::dispatch loads it),
+# so a run that the inventory would refuse stops before the machines are
+# reset. It reads the server names of the descriptor in the environment of
+# the inventory: kubehz::read_config and kubeone::manifest_env export what
+# driver::provision exports before it expands the descriptor. A spec of a
+# hosted cluster has no inventory and passes. The checks are those of the
+# inventory (kubeone::_declared_names, kubeone::_host_keys_check), with the
+# same messages: each declared host needs a pin that parses, a
+# --trust-host-key or --accept-new-host-keys. The key that a host shows is
+# read only by the inventory. Go: the recover preflight runs this function
+# through bash.
+kubeone::host_keys_preflight() {
+  local cluster_yaml="${1}" config_file="${2}" file="${3}" declared pins_json domain
+  local -a names=()
+  local -A pin=() pin_fp=() trust=()
+  local accept=0
+  kubehz::read_config "${cluster_yaml}" || return 1
+  [[ "${LOK8S_KUBEHZ_HOSTING:-}" != hosted ]] || return 0
+  kubeone::manifest_env "${cluster_yaml}" || return 1
+  declared="$(kubeone::_declared_names "${config_file}")" || return 1
+  mapfile -t names < <(jq -r '.[]' <<<"${declared}")
   pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
-  while IFS= read -r line; do
-    [[ -n "${line}" ]] || continue
-    name="${line%%=*}" fp="${line#*=}"
-    if ! jq -e --arg n "${name}" 'index($n) != null' <<<"${declared}" >/dev/null; then
-      error "kubeone inventory: --trust-host-key names ${name}, which is not a host of the descriptor."
-      return 1
-    fi
-    value="$(jq -r --arg n "${name}" '.[$n] // empty' <<<"${pins_json}")"
-    [[ -n "${value}" ]] || continue
-    parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
-    if [[ "${parsed#* }" != "${fp}" ]]; then
-      error "kubeone inventory: --trust-host-key ${name}=${fp}: ${file} pins another key for ${name} (${parsed#* }). lo does not replace a pin. If the host was rebuilt, remove its line from ${file} first."
-      return 1
-    fi
-  done <<<"${LOK8S_TRUST_HOST_KEYS:-}"
+  domain="$(basename -- "$(dirname -- "${file}")")"
+  kubeone::_host_keys_check "${file}" "${domain}" "lo recover" "${pins_json}"
 }
 
 _append_inventory() {
@@ -359,23 +369,10 @@ _append_inventory() {
   # machine-controller nodes (2026-07-10 production incident). Anchor BOTH
   # controlPlane.hosts and staticWorkers.hosts to the descriptor's server[]
   # list, matched by name.
-  local declared declared_rc=0
-  declared=$(kubeone::declared_hosts "${config_file}") || declared_rc=$?
-  (( declared_rc != 2 )) || return 1
-  (( declared_rc == 0 )) || declared=""
-  if [[ -z "${declared}" || "$(echo "${declared}" | jq 'length')" == "0" ]]; then
-    error "kubeone inventory: descriptor ${config_file} declares no server[] — refusing to build a host inventory from label discovery alone"
-    return 1
-  fi
-  # Each declared name once, on its own: the provider output can list one
-  # machine for a name that the descriptor declares twice (the capture of the
-  # pins refuses such a descriptor too).
-  local twice
-  twice="$(jq -r '[group_by(.)[] | select(length > 1) | .[0]] | first // empty' <<<"${declared}")" || return 1
-  if [[ -n "${twice}" ]]; then
-    error "kubeone inventory: the descriptor declares ${twice} twice, so lo cannot tell which host has which pin. Give each server its own name."
-    return 1
-  fi
+  # kubeone::_declared_names: the names, each once (the capture of the pins
+  # refuses a name twice too), and at least one.
+  local declared
+  declared="$(kubeone::_declared_names "${config_file}")" || return 1
   local skipped
   while IFS= read -r skipped; do
     [[ -n "${skipped}" ]] || continue

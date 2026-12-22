@@ -72,7 +72,6 @@ import (
 	"github.com/kernpilot/lok8s/internal/config"
 	"github.com/kernpilot/lok8s/internal/domain"
 	"github.com/kernpilot/lok8s/internal/driver"
-	"github.com/kernpilot/lok8s/internal/driver/kubeone"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/fsutil"
 	"github.com/kernpilot/lok8s/internal/provision"
@@ -155,10 +154,11 @@ type Runner struct {
 	// Preflight overrides the preflight phase (bats: bootstrap::preflight);
 	// nil → bootstrap.Engine.Preflight with AllowUnpinnedSubmodules.
 	Preflight func(ctx context.Context, domainName, clusterYAML string) error
-	// HostKeysPreflight overrides the host key check of a KubeOne cluster
-	// (bats: recover::_host_keys_preflight); nil → the bash
-	// kubeone::host_keys_preflight through the bridge (bashHostKeysPreflight).
-	HostKeysPreflight func(ctx context.Context, configFile, pinFile string) error
+	// DriverPreflight overrides the bash half of the check of the driver
+	// and of the host keys (bats: recover::_driver_preflight): it returns
+	// the driver that the bash read gives. nil → recover::driver_preflight
+	// through the bridge (bashDriverPreflight).
+	DriverPreflight func(ctx context.Context, domainName, specFile string) (string, error)
 	// Provision overrides the provision phase (bats: provision::dispatch);
 	// nil → the bash bridge running provision::dispatch under force=1.
 	Provision func(ctx context.Context, domainName string) error
@@ -291,14 +291,16 @@ func (r *Runner) Run(ctx context.Context, domainName string, skipRebuild, dryRun
 		return ErrHandled
 	}
 
-	// 1c. the host key check of a KubeOne cluster (hostKeysPreflight): the
-	//     --trust-host-key names, the server names of the descriptor and the
-	//     pin file. FATAL, also in a dry run, for the same reason.
-	if err := r.hostKeysPreflight(ctx); err != nil {
+	// 1c. the check of the driver and, for a KubeOne cluster, of the host
+	//     keys (driverPreflight): the driver that the provision dispatch
+	//     will run, the pins, the --trust-host-key names and the server
+	//     names of the descriptor. FATAL, also in a dry run, for the same
+	//     reason.
+	if err := r.driverPreflight(ctx); err != nil {
 		if !errors.Is(err, ui.ErrHandled) {
 			ui.ErrorTo(stderr, "recover: %v", err)
 		}
-		ui.ErrorTo(stderr, "recover: the host key check failed (the --trust-host-key names, the server names of the descriptor or host-keys.yaml), so recover stops before the rebuild. Nothing was changed.")
+		ui.ErrorTo(stderr, "recover: the check of the driver and of the host keys failed (the driver of the spec, the pins of host-keys.yaml, the --trust-host-key names or the server names of the descriptor), so recover stops before the rebuild. Nothing was changed.")
 		return ErrHandled
 	}
 
@@ -746,17 +748,19 @@ func (r *Runner) preflight(ctx context.Context) error {
 	return e.Preflight(ctx, r.domain, r.spec)
 }
 
-// hostKeysPreflight is the host key check of a KubeOne cluster before the
-// doctor, the dry run, the consent and the rebuild (bash:
-// recover::_host_keys_preflight): kubeone::host_keys_preflight with the
-// provider config and the pin file of the domain. Without it, the KubeOne
-// inventory of the provision phase found a --trust-host-key name that is
-// not a server of the descriptor only after the rebuild had reset the
-// nodes. The check fails closed: a driver that cannot be read stops recover
-// with an [error] line, and only a driver that reads as another one than
-// kubeone skips it (another driver has no pins: nil). SpecDriver gives an
-// error, never an empty kind, for a spec without a kind (ErrNoDriver).
-func (r *Runner) hostKeysPreflight(ctx context.Context) error {
+// driverPreflight is the check of the driver before the doctor, the dry
+// run, the consent and the rebuild (bash: recover::_driver_preflight). The
+// provision phase runs the bash dispatch, which reads the driver again with
+// its own reader (yq) and needs a driver file of the bash tree. So recover
+// reads the driver in Go first (SpecDriver: an error, never an empty kind,
+// for a spec without a kind), then runs recover::driver_preflight through
+// bash: the read of the dispatch, the driver file, and for a KubeOne
+// cluster the host key check in the environment of the dispatch
+// (kubeone::host_keys_preflight). The two reads must give one driver. The
+// check fails closed: a driver that either read cannot read, a driver with
+// no driver file, and two different drivers stop recover with an [error]
+// line.
+func (r *Runner) driverPreflight(ctx context.Context) error {
 	kind, err := domain.SpecDriver(r.spec, "")
 	switch {
 	case errors.Is(err, domain.ErrMalformedDriver):
@@ -765,14 +769,24 @@ func (r *Runner) hostKeysPreflight(ctx context.Context) error {
 	case err != nil || kind == "":
 		ui.ErrorTo(r.errOut(), "recover: %s has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys.", r.spec)
 		return ErrHandled
-	case kind != "kubeone":
-		return nil
 	}
-	pinFile := filepath.Join(r.Paths.Clusters, r.domain, kubeone.HostKeysFile)
-	if r.HostKeysPreflight != nil {
-		return r.HostKeysPreflight(ctx, r.config, pinFile)
+	run := r.DriverPreflight
+	if run == nil {
+		run = r.bashDriverPreflight
 	}
-	return r.bashHostKeysPreflight(ctx, r.config, pinFile)
+	bashKind, err := run(ctx, r.domain, r.spec)
+	if err != nil {
+		return err
+	}
+	if bashKind != kind {
+		shown := ui.Shown(bashKind)
+		if shown == "" {
+			shown = "no driver"
+		}
+		ui.ErrorTo(r.errOut(), "recover: lo reads the driver of %s as %s, and the bash read of the provision dispatch reads it as %s, so recover cannot tell which driver the provision runs.", r.spec, kind, shown)
+		return ErrHandled
+	}
+	return nil
 }
 
 // ── phase: rebuild ─────────────────────────────────────────

@@ -102,36 +102,45 @@ force=1
 bootstrap_allow_unpinned="${2}"
 provision::dispatch "${1}"`
 
-// hostKeysPreflightScript is recover::_host_keys_preflight: the bash
-// kubeone::host_keys_preflight <config> <pin file> of the KubeOne driver.
-// `|| exit 1` keeps errexit off inside the function, as in the bash caller.
-const hostKeysPreflightScript = `set -euo pipefail
+// driverPreflightScript is recover::_driver_preflight: the bash
+// recover::driver_preflight <domain> <spec>, with the libs of the provision
+// child (provisionScript) and libs/recover. It prints the driver of the
+// bash read on stdout. `|| exit 1` keeps errexit off inside the function,
+// as in the bash caller.
+const driverPreflightScript = `set -euo pipefail
 source "${PATH_BIN}/argsh"
-source "${PATH_LOK8S}/drivers/kubeone/main"
-kubeone::host_keys_preflight "${1}" "${2}" || exit 1`
+import ^libs/provision
+import ^libs/bootstrap
+import ^libs/kubehz/main
+import ^libs/inventory/main
+import ^libs/gitops
+import ^libs/recover
+recover::driver_preflight "${1}" "${2}" || exit 1`
 
-// bashHostKeysPreflight is the default HostKeysPreflight: the bash check in
-// a child with the host key opt-outs of this run in its environment
+// bashDriverPreflight is the default DriverPreflight: the bash check in a
+// child with the host key opt-outs of this run in its environment
 // (bridge.HostKeyEnv), as the provision phase gets them. Its [error] line
-// is printed; the error is ErrHandled.
-func (r *Runner) bashHostKeysPreflight(ctx context.Context, configFile, pinFile string) error {
+// is printed; the error is ErrHandled. It returns the driver that the bash
+// read gives: the one line of its stdout.
+func (r *Runner) bashDriverPreflight(ctx context.Context, domainName, specFile string) (string, error) {
 	env, err := r.env()
 	if err != nil {
-		return err
+		return "", err
 	}
 	env = append(env, bridge.HostKeyEnv(r.TrustHostKeys, r.AcceptNewHostKeys)...)
+	var out strings.Builder
 	err = r.exec().Run(ctx, execx.Cmd{
 		Name:   "bash",
-		Args:   []string{"-c", hostKeysPreflightScript, "lo-recover-host-keys", configFile, pinFile},
+		Args:   []string{"-c", driverPreflightScript, "lo-recover-driver", domainName, specFile},
 		Dir:    r.Paths.Base,
 		Env:    env,
-		Stdout: r.errOut(),
+		Stdout: &out,
 		Stderr: r.errOut(),
 	})
 	if err != nil {
-		return ErrHandled
+		return "", ErrHandled
 	}
-	return nil
+	return strings.TrimSuffix(out.String(), "\n"), nil
 }
 
 // bashProviderImpl is the Provider over the bash plugin.

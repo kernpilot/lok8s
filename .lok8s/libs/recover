@@ -159,11 +159,13 @@ recover::_run() {
     return 1
   fi
 
-  # 1c. the host key check of a KubeOne cluster (recover::_host_keys_preflight):
-  #     the --trust-host-key names, the server names of the descriptor and the
-  #     pin file. FATAL, also in a dry run, for the same reason.
-  if ! recover::_host_keys_preflight; then
-    error "recover: the host key check failed (the --trust-host-key names, the server names of the descriptor or host-keys.yaml), so recover stops before the rebuild. Nothing was changed."
+  # 1c. the check of the driver and, for a KubeOne cluster, of the host
+  #     keys (recover::_driver_preflight): the driver that the provision
+  #     dispatch will run, the pins, the --trust-host-key names and the
+  #     server names of the descriptor. FATAL, also in a dry run, for the
+  #     same reason.
+  if ! recover::_driver_preflight; then
+    error "recover: the check of the driver and of the host keys failed (the driver of the spec, the pins of host-keys.yaml, the --trust-host-key names or the server names of the descriptor), so recover stops before the rebuild. Nothing was changed."
     return 1
   fi
 
@@ -516,38 +518,58 @@ recover::_preflight() {
   bootstrap::preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}"
 }
 
-# recover::_host_keys_preflight: for a KubeOne cluster, the checks of the
-# host key opt-outs that need no host (kubeone::host_keys_preflight of the
-# driver, which this function sources in a subshell), with the provider
-# config and the pin file of the domain. The KubeOne inventory of the
-# provision phase reads the same values only after the rebuild. The check
-# fails closed: a driver that cannot be read stops recover (rc 1), and only
-# a driver that reads as another one than kubeone skips it (another driver
-# has no pins). domain::spec_driver rc 3 is a read that yq did not finish,
-# for example an older yq: the message names the yq that runs. Go twin:
-# Runner.hostKeysPreflight.
-recover::_host_keys_preflight() {
-  local kind rc=0 version
-  kind="$(domain::spec_driver "${_RECOVER_SPEC}" 2>/dev/null)" || rc=$?
+# recover::_driver_preflight: recover::driver_preflight with the domain and
+# the spec of this run (the driver that it prints is not needed here).
+recover::_driver_preflight() {
+  recover::driver_preflight "${_RECOVER_DOMAIN}" "${_RECOVER_SPEC}" >/dev/null
+}
+
+# recover::driver_preflight <domain> <spec>
+# The check of the driver before the consent and the rebuild, with the read
+# of the provision dispatch (domain::spec_driver, as provision::read_kind
+# reads it) and its driver file (drivers/<kind>/main of this tree). It
+# prints the driver on stdout: Go recover runs this function through bash
+# and compares the driver with its own read (Runner.driverPreflight). The
+# check fails closed: a driver that cannot be read stops recover (rc 1), and
+# so does a driver with no driver file. domain::spec_driver rc 3 is a read
+# that yq did not finish, for example an older yq: the message names the yq
+# that runs. For a KubeOne cluster, a subshell loads the provider as the
+# dispatch loads it (provision::load_provider) and runs the host key check
+# of the driver (kubeone::host_keys_preflight) with the provider config and
+# the pin file of the domain: the inventory of the provision phase reads the
+# same values only after the rebuild. Another driver has no pins.
+recover::driver_preflight() {
+  local domain="${1}" spec="${2}" kind rc=0 version
+  kind="$(domain::spec_driver "${spec}" 2>/dev/null)" || rc=$?
   if (( rc == 3 )); then
     version="$(yq --version 2>/dev/null)" || version=""
-    error "recover: cannot read the driver of ${_RECOVER_SPEC}: yq did not finish the read (${version:-no yq on PATH}). The read needs the yq that lo pins: run lo toolchain install."
+    error "recover: cannot read the driver of ${spec}: yq did not finish the read (${version:-no yq on PATH}). The read needs the yq that lo pins: run lo toolchain install."
     return 1
   fi
   if (( rc == 2 )); then
-    error "recover: the kind of ${_RECOVER_SPEC} is not one bare driver name (or the file holds more than one YAML document), so recover cannot tell whether the cluster has pinned host keys."
+    error "recover: the kind of ${spec} is not one bare driver name (or the file holds more than one YAML document), so recover cannot tell whether the cluster has pinned host keys."
     return 1
   fi
   if (( rc )) || [[ -z "${kind}" ]]; then
-    error "recover: ${_RECOVER_SPEC} has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys."
+    error "recover: ${spec} has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys."
     return 1
   fi
+  if [[ ! -f "${PATH_LOK8S}/drivers/${kind}/main" ]]; then
+    error "recover: the kind of ${spec} names the driver ${kind}, and lo has no such driver (${PATH_LOK8S}/drivers/${kind}/main), so the provision after the rebuild would stop."
+    return 1
+  fi
+  printf '%s\n' "${kind}"
   [[ "${kind}" == kubeone ]] || return 0
   (
     # shellcheck source=/dev/null
     source "${PATH_LOK8S}/drivers/kubeone/main" || exit 1
-    kubeone::host_keys_preflight "${_RECOVER_CONFIG}" "${PATH_CLUSTERS}/${_RECOVER_DOMAIN}/host-keys.yaml"
-  )
+    provision::load_provider "${spec}" || exit 1
+    if ! declare -F provider::provision &>/dev/null; then
+      error "KubeOne driver requires spec.provider (no provider loaded)"
+      exit 1
+    fi
+    kubeone::host_keys_preflight "${spec}" "${PROVIDER_CONFIG_FILE}" "${PATH_CLUSTERS}/${domain}/host-keys.yaml"
+  ) >&2
 }
 
 # ── phase: provision ─────────────────────────────────────────────────────────

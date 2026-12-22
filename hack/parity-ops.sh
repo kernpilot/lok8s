@@ -100,6 +100,43 @@ for d in mock nodoc norebuild; do
     > "${PROJ}/clusters/${d}.cloud/cluster.lok8s.yaml"
   printf 'cluster_name: %sy\n' "${d}" > "${PROJ}/clusters/${d}.cloud/provider.yaml"
 done
+# The check of the driver and of the host keys of recover
+# (recover::driver_preflight, one bash function for both implementations:
+# Go runs it through the bridge and compares the driver with its own read)
+# reads the server names of the descriptor and the pins of host-keys.yaml
+# before the rebuild. mock and nodoc declare the two hosts of the mock
+# output, each with a pin (the fixture keys). fresh.cloud declares cp-0 and
+# n1 with no pin (a cluster whose hosts lo has not pinned yet);
+# badpin.cloud pins n1 with a point off the curve; kubeoen.cloud names a
+# driver that lo does not have.
+parity::require_tools ssh-keygen
+# shellcheck source=/dev/null
+source "${ROOT}/internal/driver/kubeone/testdata/host-key-fixtures.env"
+ops_pins() {  # <domain dir> <name>=<fixture>...: the pin file of the domain, in the form that lo writes
+  local dir="${1}" arg fixture
+  shift
+  {
+    printf 'apiVersion: lok8s.dev/v1alpha1\nkind: HostKeys\nhosts:\n'
+    for arg in "$@"; do
+      fixture="${arg#*=}"
+      printf '  "%s": "ecdsa-sha2-nistp256 %s"\n' "${arg%%=*}" "${!fixture}"
+    done
+  } > "${dir}/host-keys.yaml"
+}
+for d in mock nodoc; do
+  printf 'server:\n  - name: n1\n  - name: n2\n' >> "${PROJ}/clusters/${d}.cloud/provider.yaml"
+  ops_pins "${PROJ}/clusters/${d}.cloud" n1=EC1 n2=EC2
+done
+for d in fresh badpin kubeoen; do
+  mkdir -p "${PROJ}/clusters/${d}.cloud"
+  printf 'kind: KubeOne\nmetadata:\n  name: %s\nspec:\n  provider:\n    name: mock\n    configRef: provider.yaml\n' "${d}" \
+    > "${PROJ}/clusters/${d}.cloud/cluster.lok8s.yaml"
+done
+sed -i 's/^kind: KubeOne$/kind: KubeOen/' "${PROJ}/clusters/kubeoen.cloud/cluster.lok8s.yaml"
+printf 'cluster_name: freshy\nserver:\n  - name: cp-0\n  - name: n1\n' > "${PROJ}/clusters/fresh.cloud/provider.yaml"
+printf 'cluster_name: badpiny\nserver:\n  - name: n1\n  - name: n2\n' > "${PROJ}/clusters/badpin.cloud/provider.yaml"
+ops_pins "${PROJ}/clusters/badpin.cloud" n1=BAD n2=EC2
+printf 'cluster_name: kubeoeny\nserver:\n  - name: n1\n' > "${PROJ}/clusters/kubeoen.cloud/provider.yaml"
 # twin-a.cloud and twin-b.cloud: one domain copied from the other with the
 # same cluster_name (recover refuses both).
 for d in twin-a twin-b; do
@@ -290,13 +327,16 @@ check no recover mock.cloud --skip-rebuild     # re-provision wording
 check no recover nodoc.cloud                   # "no doctor hook" branch, then the prompt
 # The values of --trust-host-key are checked before any phase: a bad value
 # and a name twice stop the run before the resolve, and the rebuild never
-# runs. A good value with --accept-new-host-keys reaches the consent.
+# runs. A good value of a host of the descriptor with no pin, with
+# --accept-new-host-keys for the other host, reaches the consent.
 check - recover mock.cloud --trust-host-key cp-0=SHA256:short
 grep -qF "[error] --trust-host-key takes <name>=SHA256:<fingerprint>" "${WORK}/go.err" || fail "recover: a bad --trust-host-key value is not refused"
 ! grep -qF "mock rebuild" "${WORK}/go.out" "${WORK}/go.err" || fail "recover: a bad --trust-host-key value reached the rebuild"
 check - recover mock.cloud --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --trust-host-key cp-0=SHA256:a5nKWJuQVNgxGJNZfo9ZO+pJQORRB7xzbDp8/jWOHwE
 grep -qF "[error] --trust-host-key names cp-0 twice." "${WORK}/go.err" || fail "recover: a name twice is not refused"
-check no recover mock.cloud --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --accept-new-host-keys
+check no recover fresh.cloud --trust-host-key cp-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk --accept-new-host-keys
+grep -qF "[type yes to continue]" "${WORK}/go.err" || fail "recover: a cluster with a pin or a flag for each host does not reach the consent"
+! grep -qF "[error]" "${WORK}/go.err" || fail "recover: a cluster with a pin or a flag for each host printed an error"
 # A cluster_name that another domain also has: refused at resolve, before the
 # doctor, the dry run and the consent. A "yes", --force, --dry-run and
 # LOK8S_NONINTERACTIVE do not skip it. Both implementations could pass the
@@ -344,6 +384,18 @@ export LOK8S_PARITY_NOTE='a", "cluster_name": "twiny'
 check - recover --force expand.cloud
 refused_with expand.cloud "[error] recover: the provider config of 'expand.cloud' gives another cluster_name when the rebuild expands its variables"
 unset LOK8S_PARITY_NOTE
+# The check of the driver and of the host keys stops a run that the
+# provision after the rebuild would stop, with no host: no pin and no flag,
+# a pin that does not parse, --accept-new-host-keys when each host has a
+# pin, and a driver that lo does not have.
+check - recover --force fresh.cloud
+refused_with fresh.cloud "[error] kubeone inventory: no pinned host key for cp-0, n1 in PROJ/clusters/fresh.cloud/host-keys.yaml. On a running cluster: lo kubeone host-keys capture --domain fresh.cloud."
+check - recover --force badpin.cloud
+refused_with badpin.cloud "[error] kubeone inventory: the key of n1 in PROJ/clusters/badpin.cloud/host-keys.yaml is not an ECDSA P-256 key that ssh-keygen can read."
+check - recover --force mock.cloud --accept-new-host-keys
+refused_with mock.cloud "[error] kubeone inventory: --accept-new-host-keys: PROJ/clusters/mock.cloud/host-keys.yaml pins a key for each host, so there is no new host key to accept. Run lo recover without the flag."
+check - recover --force kubeoen.cloud
+refused_with kubeoen.cloud "[error] recover: the kind of PROJ/clusters/kubeoen.cloud/cluster.lok8s.yaml names the driver kubeoen, and lo has no such driver (PROJ/.lok8s/drivers/kubeoen/main), so the provision after the rebuild would stop."
 # --dry-run: the mock rebuild runs under CLOUD_DRY_RUN; provision never.
 check - recover --dry-run mock.cloud
 check - recover -v --dry-run mock.cloud
@@ -433,7 +485,8 @@ parity::own_bin "${SUBR}"
 parity::stub "${SUBR}" kubectl < "${PROJ}/.bin/kubectl"
 printf 'kind: KubeOne\nmetadata:\n  name: subr\nspec:\n  provider:\n    name: mock\n    configRef: provider.yaml\n  bootstrap:\n    - ./targets/app\n' \
   > "${SUBR}/clusters/subr.cloud/cluster.lok8s.yaml"
-printf 'cluster_name: subry\n' > "${SUBR}/clusters/subr.cloud/provider.yaml"
+printf 'cluster_name: subry\nserver:\n  - name: n1\n  - name: n2\n' > "${SUBR}/clusters/subr.cloud/provider.yaml"
+ops_pins "${SUBR}/clusters/subr.cloud" n1=EC1 n2=EC2
 printf 'resources:\n  - ../../../../vendor/lib\n' > "${SUBR}/clusters/subr.cloud/targets/app/kustomization.yaml"
 subr_git -C "${SUBR}" init -q -b main
 subr_git -C "${SUBR}" -c protocol.file.allow=always submodule add -q "${SUBRSRC}" vendor/lib

@@ -39,6 +39,11 @@ setup() {
   export _FAKE_SPEC="${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
   export _FAKE_CFG="${BATS_TEST_TMPDIR}/hetzner.json"
 
+  # The drivers of the bash tree (recover::driver_preflight reads
+  # drivers/<kind>/main of PATH_LOK8S, the tree of the test).
+  mkdir -p "${PATH_LOK8S}"
+  ln -s "${_PROJECT_ROOT}/.lok8s/drivers" "${PATH_LOK8S}/drivers"
+
   # Ensure the confirm defaults to interactive+blocking unless a test opts out.
   unset LOK8S_NONINTERACTIVE
   force=0
@@ -411,10 +416,10 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
   done
 }
 
-@test "recover stops before the doctor and the rebuild when the host key check refuses, also in a dry run" {
+@test "recover stops before the doctor and the rebuild when the driver check refuses, also in a dry run" {
   _fakes_all
   _fake_preflight 0
-  recover::_host_keys_preflight() {
+  recover::_driver_preflight() {
     echo "host-keys" >> "${RECORD}"
     error "kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
     return 1
@@ -426,7 +431,7 @@ preflight test.dom ${_FAKE_SPEC} allow=0"
     run recover::_run "test.dom" "${skip}" "${dry}" <<< "yes"
     assert_failure 1
     assert_output --partial "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
-    assert_output --partial "[error] recover: the host key check failed (the --trust-host-key names, the server names of the descriptor or host-keys.yaml), so recover stops before the rebuild. Nothing was changed."
+    assert_output --partial "[error] recover: the check of the driver and of the host keys failed (the driver of the spec, the pins of host-keys.yaml, the --trust-host-key names or the server names of the descriptor), so recover stops before the rebuild. Nothing was changed."
     refute_output --partial "type yes to continue"
     refute_output --partial "DRY RUN"
     run cat "${RECORD}"
@@ -436,29 +441,112 @@ host-keys"
   done
 }
 
+# _kubeone_tree: a bash tree for the driver check of a KubeOne cluster:
+# the drivers of this tree and a mock provider (the contract as no-ops), the
+# spec of a KubeOne cluster with that provider and the descriptor of
+# _FAKE_CFG (cp-0, worker-0), and the functions that the environment of the
+# inventory needs (libs/kubehz is a stub). The pins go in
+# ${PATH_CLUSTERS}/test.dom/host-keys.yaml.
+_kubeone_tree() {
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/utils/oidc.sh"
+  # shellcheck source=/dev/null
+  source "${_PROJECT_ROOT}/.lok8s/utils/provider.sh"
+  kubehz::read_config() { :; }
+  load_host_key_fixtures
+  stub_ssh_keygen
+  local tree="${BATS_TEST_TMPDIR}/tree"
+  mkdir -p "${tree}/providers/mock"
+  ln -s "${_PROJECT_ROOT}/.lok8s/drivers" "${tree}/drivers"
+  printf '%s\n' 'provider::validate() { :; }' 'provider::credential_data() { :; }' 'provider::provision() { :; }' \
+    'provider::destroy() { :; }' 'provider::output() { return 1; }' > "${tree}/providers/mock/main"
+  export PATH_LOK8S="${tree}" PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters"
+  printf 'kind: KubeOne\nmetadata:\n  name: test\nspec:\n  provider:\n    name: mock\n    configRef: hetzner.json\n' > "${_FAKE_SPEC}"
+  printf '{"cluster_name": "test", "server": [{"name": "cp-0"}, {"name": "worker-0"}]}\n' > "${_FAKE_CFG}"
+  PINS="${PATH_CLUSTERS}/test.dom/host-keys.yaml"
+}
+
 @test "recover: the host key check of a KubeOne cluster reads the descriptor and the pin file, and a typo stops it before the rebuild" {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   command -v envsubst >/dev/null 2>&1 || skip "envsubst required"
-  # shellcheck source=/dev/null
-  source "${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
   _fakes_all
+  _kubeone_tree
   force=1
-  export PATH_LOK8S="${_PROJECT_ROOT}/.lok8s" PATH_CLUSTERS="${BATS_TEST_TMPDIR}/clusters"
-  printf 'kind: KubeOne\nmetadata:\n  name: test\n' > "${_FAKE_SPEC}"
-  printf '{"cluster_name": "test", "server": [{"name": "cp-0"}, {"name": "worker-0"}]}\n' > "${_FAKE_CFG}"
-  run recover::_run "test.dom" 0 0 0 "wroker-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk" 0
+  write_host_keys "${PINS}" cp-0=EC1
+  run recover::_run "test.dom" 0 0 0 "wroker-0=${EC2_FP}" 0
   assert_failure 1
   assert_output --partial "[error] kubeone inventory: --trust-host-key names wroker-0, which is not a host of the descriptor."
   assert_output --partial "so recover stops before the rebuild. Nothing was changed."
-  refute_output --partial "rebuild cfg="
   run grep -c '^rebuild' "${RECORD}"
   assert_output "0"
   # The name of the descriptor passes, and the rebuild runs.
   : > "${RECORD}"
-  run recover::_run "test.dom" 0 0 0 "worker-0=SHA256:fdpifSZgtMA8d8oWMAKYSZY3op/bzOVByGAqb6VFBEk" 0
+  run recover::_run "test.dom" 0 0 0 "worker-0=${EC2_FP}" 0
   assert_success
   run grep -c '^rebuild' "${RECORD}"
   assert_output "1"
+}
+
+@test "recover: a run that the inventory would refuse with no host stops before the rebuild, also in a dry run" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v envsubst >/dev/null 2>&1 || skip "envsubst required"
+  _fakes_all
+  _kubeone_tree
+  force=1
+  local dry
+  for dry in 0 1; do
+    # No pins and no flag.
+    rm -f "${PINS}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 0
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: no pinned host key for cp-0, worker-0 in ${PINS}."
+    assert_output --partial "lo recover --accept-new-host-keys."
+    refute_output --partial "DRY RUN"
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
+    # A pin that does not parse, and no flag for that host.
+    kubeone::_host_keys_text "$(jq -n --arg a "ecdsa-sha2-nistp256 ${BAD}" --arg w "ecdsa-sha2-nistp256 ${EC2}" '{"cp-0": $a, "worker-0": $w}')" > "${PINS}"
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 0
+    assert_failure 1
+    assert_output --partial "[error] kubeone inventory: the key of cp-0 in ${PINS} is not an ECDSA P-256 key that ssh-keygen can read."
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
+    # Each host pinned, and --accept-new-host-keys.
+    write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+    : > "${RECORD}"
+    run recover::_run "test.dom" 0 "${dry}" 0 "" 1
+    assert_failure 1
+    assert_output --partial "pins a key for each host, so there is no new host key to accept. Run lo recover without the flag."
+    run grep -c -E '^(doctor|rebuild)' "${RECORD}"
+    assert_output "0"
+  done
+  # Each host pinned, no flag: the check passes.
+  : > "${RECORD}"
+  run recover::_run "test.dom" 0 0 0 "" 0
+  assert_success
+  run grep -c '^rebuild' "${RECORD}"
+  assert_output "1"
+}
+
+@test "recover: a driver with no driver file stops before the rebuild, and a lo cluster passes" {
+  _fakes_all
+  force=1
+  printf 'kind: KubeOen\n' > "${_FAKE_SPEC}"
+  run recover::_run "test.dom" 0 0
+  assert_failure 1
+  assert_output --partial "[error] recover: the kind of ${_FAKE_SPEC} names the driver kubeoen, and lo has no such driver (${PATH_LOK8S}/drivers/kubeoen/main), so the provision after the rebuild would stop."
+  assert_output --partial "[error] recover: the check of the driver and of the host keys failed"
+  run cat "${RECORD}"
+  assert_output "resolve"
+  # The driver of the read, on stdout (Go compares it with its own read).
+  printf 'kind: Lo\n' > "${_FAKE_SPEC}"
+  run recover::driver_preflight test.dom "${_FAKE_SPEC}"
+  assert_success
+  assert_output "lo"
 }
 
 @test "recover: the host key check fails closed on a spec whose driver it cannot read, also in a dry run" {
@@ -471,7 +559,7 @@ host-keys"
     run recover::_run "test.dom" 0 "${dry}"
     assert_failure 1
     assert_output --partial "[error] recover: ${_FAKE_SPEC} has no kind that lo can read, so recover cannot tell whether the cluster has pinned host keys."
-    assert_output --partial "[error] recover: the host key check failed"
+    assert_output --partial "[error] recover: the check of the driver and of the host keys failed"
     refute_output --partial "DRY RUN"
     run cat "${RECORD}"
     assert_output "resolve"

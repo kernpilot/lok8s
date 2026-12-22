@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kernpilot/lok8s/internal/config"
+	"github.com/kernpilot/lok8s/internal/domain"
 	"github.com/kernpilot/lok8s/internal/execx"
 	"github.com/kernpilot/lok8s/internal/provision"
 	"github.com/kernpilot/lok8s/internal/testutil"
@@ -113,7 +114,7 @@ func newHarness(t *testing.T) *harness {
 	testutil.WriteFile(t, filepath.Join(p.Lok8s, "lo"), "#!/usr/bin/env bash\n")
 	h := &harness{out: &bytes.Buffer{}, errBuf: &bytes.Buffer{}}
 	// A spec of a lo cluster with no metadata.name: the names fall back,
-	// and the host key check reads its driver (it stops on a spec whose
+	// and the driver check reads its driver (it stops on a spec whose
 	// driver it cannot read).
 	h.spec = filepath.Join(base, "cluster.lok8s.yaml")
 	testutil.WriteFile(t, h.spec, "kind: Lo\n")
@@ -134,8 +135,9 @@ func newHarness(t *testing.T) *harness {
 			return "mock", h.cfg, nil, h.prov, nil
 		},
 		Preflight: func(ctx context.Context, d, clusterYAML string) error { return nil },
-		// The host key check passes: hostkeys_test.go covers it.
-		HostKeysPreflight: func(ctx context.Context, configFile, pinFile string) error { return nil },
+		// The bash half of the driver check passes with the driver of the
+		// Go read: hostkeys_test.go covers it.
+		DriverPreflight: func(ctx context.Context, d, spec string) (string, error) { return domain.SpecDriver(spec, "") },
 		Provision: func(ctx context.Context, d string) error {
 			h.record = append(h.record, "provision "+d)
 			return nil

@@ -616,6 +616,30 @@ kubeone::_inject_registry_auth() {
 
 # ── Config generation ───────────────────────────────────
 
+# kubeone::manifest_env <cluster_yaml>
+# Export the variables of the manifest: those of kubeone::extract_vars and
+# CLOUD_PROVIDER. kubeone::generate_config runs it before the render, so the
+# inventory of a provision expands the descriptor with these variables set.
+# The check of lo recover before its rebuild (kubeone::host_keys_preflight)
+# runs it too, so it reads the server names that the inventory will read.
+# Guard the call of extract_vars: it can return non-zero (e.g. an invalid
+# spec.network.kubeProxy), and under `set -e` an unguarded call would abort
+# the process instead of cleanly propagating the error to callers.
+kubeone::manifest_env() {
+  local cluster_yaml="${1}"
+  kubeone::extract_vars "${cluster_yaml}" || return
+
+  # The provider of the manifest: the cloudProvider key of the core template
+  # (${CLOUD_PROVIDER}). Only the manifest reads it, so extract_vars and with
+  # it driver::export do not read it. `|| return 1`: the callers run this
+  # function under `||`, so errexit does not stop it, and a spec with no
+  # provider stops here, before the render. Go twin: GenerateConfig
+  # (internal/driver/kubeone/config.go).
+  local cloud_provider
+  cloud_provider=$(kubeone::detect_provider "${cluster_yaml}") || return 1
+  export CLOUD_PROVIDER="${cloud_provider}"
+}
+
 # Render kubeone.yaml from core template + cluster spec.
 # Appends dynamicWorkers block for each worker pool defined in spec.workers.
 # Usage: kubeone::generate_config <cluster_yaml> <provider> <output_dir> [<name>]
@@ -633,20 +657,9 @@ kubeone::generate_config() {
 
   mkdir -p "${output_dir}"
 
-  # Ensure variables are exported. Guard the call: extract_vars can return non-zero
-  # (e.g. an invalid spec.network.kubeProxy), and under `set -e` an unguarded call
-  # would abort the process instead of cleanly propagating the error to callers.
-  kubeone::extract_vars "${cluster_yaml}" || return
-
-  # The provider of the manifest: the cloudProvider key of the core template
-  # (${CLOUD_PROVIDER}). Only the manifest reads it, so extract_vars and with
-  # it driver::export do not read it. `|| return 1`: the callers run this
-  # function under `||`, so errexit does not stop it, and a spec with no
-  # provider stops here, before the render. Go twin: GenerateConfig
-  # (internal/driver/kubeone/config.go).
-  local cloud_provider
-  cloud_provider=$(kubeone::detect_provider "${cluster_yaml}") || return 1
-  export CLOUD_PROVIDER="${cloud_provider}"
+  # The variables of the manifest (kubeone::manifest_env). Guarded: the
+  # callers run this function under `||`, so errexit does not stop it.
+  kubeone::manifest_env "${cluster_yaml}" || return
 
   # Render the core template
   local rendered
@@ -1496,6 +1509,90 @@ kubeone::_host_key_scan() {
   return 1
 }
 
+# kubeone::_host_keys_check <file> <domain> <command> <pins_json>
+# The checks of the pins and of the host key opt-outs that need no host,
+# over the host names in the array names of the caller (bash dynamic
+# scope). One function for the inventory of a provision
+# (kubeone::_host_keys_resolve, <command> lo provision) and for the check
+# of lo recover before its rebuild (kubeone::host_keys_preflight, <command>
+# lo recover), so a run that the inventory would refuse for a reason that
+# needs no host stops before the rebuild. It refuses:
+#   - a host name that is not a server name;
+#   - a pin of a host that does not parse;
+#   - a --trust-host-key value that is not <name>=SHA256:<fingerprint>, a
+#     name twice, and a name that is not a host;
+#   - --accept-new-host-keys when each host has a pin;
+#   - a host with no pin, no --trust-host-key and no --accept-new-host-keys;
+#   - a --trust-host-key fingerprint of a pinned host with another key.
+# The check of the key that a host shows stays in the inventory. The
+# function sets the arrays pin, pin_fp and trust and the flag accept of the
+# caller.
+# shellcheck disable=SC2154 # names, pin, pin_fp, trust, accept: locals of the caller
+kubeone::_host_keys_check() {
+  local file="${1}" domain="${2}" cmd="${3}" pins_json="${4}"
+  local -A is_host=()
+  local -a missing=()
+  local name line value parsed list
+
+  for name in "${names[@]}"; do
+    if [[ ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
+      error "kubeone inventory: a host of the descriptor has a name that is not a server name (letters, digits, '.', '_' and '-'), so it cannot have a pin in ${file}."
+      return 1
+    fi
+    is_host["${name}"]=1
+  done
+
+  for name in "${names[@]}"; do
+    value="$(jq -r --arg n "${name}" '.[$n] // empty' <<<"${pins_json}")" || return 1
+    [[ -n "${value}" ]] || continue
+    parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
+    pin["${name}"]="${parsed% *}"
+    pin_fp["${name}"]="${parsed#* }"
+  done
+
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    if [[ ! "${line}" =~ ^([a-zA-Z0-9][a-zA-Z0-9._-]*)=(SHA256:[A-Za-z0-9+/]{43})$ ]]; then
+      error "kubeone inventory: a --trust-host-key value is not <name>=SHA256:<fingerprint>."
+      return 1
+    fi
+    name="${BASH_REMATCH[1]}"
+    if [[ -n "${trust[${name}]+set}" ]]; then
+      error "kubeone inventory: --trust-host-key names ${name} twice."
+      return 1
+    fi
+    if [[ -z "${is_host[${name}]+set}" ]]; then
+      error "kubeone inventory: --trust-host-key names ${name}, which is not a host of the descriptor."
+      return 1
+    fi
+    trust["${name}"]="${BASH_REMATCH[2]}"
+  done <<<"${LOK8S_TRUST_HOST_KEYS:-}"
+
+  accept=0
+  [[ "${LOK8S_ACCEPT_NEW_HOST_KEYS:-}" != 1 ]] || accept=1
+  if (( accept && ${#pin[@]} == ${#names[@]} )); then
+    error "kubeone inventory: --accept-new-host-keys: ${file} pins a key for each host, so there is no new host key to accept. Run ${cmd} without the flag."
+    return 1
+  fi
+
+  for name in "${names[@]}"; do
+    [[ -n "${pin[${name}]+set}" || -n "${trust[${name}]+set}" ]] || (( accept )) || missing+=("${name}")
+  done
+  if (( ${#missing[@]} )); then
+    list="$(printf '%s, ' "${missing[@]}")"
+    error "kubeone inventory: no pinned host key for ${list%, } in ${file}. On a running cluster: lo kubeone host-keys capture --domain ${domain}. For a host that is not in the cluster: ${cmd} --trust-host-key ${missing[0]}=SHA256:<fingerprint> (the fingerprint from the console of the provider). For the first provision of a new cluster: ${cmd} --accept-new-host-keys."
+    return 1
+  fi
+
+  # A fingerprint that names another key than the pin: never a silent replace.
+  for name in "${names[@]}"; do
+    [[ -n "${trust[${name}]+set}" && -n "${pin[${name}]+set}" ]] || continue
+    [[ "${trust[${name}]}" != "${pin_fp[${name}]}" ]] || continue
+    error "kubeone inventory: --trust-host-key ${name}=${trust[${name}]}: ${file} pins another key for ${name} (${pin_fp[${name}]}). lo does not replace a pin. If the host was rebuilt, remove its line from ${file} first."
+    return 1
+  done
+}
+
 # kubeone::_host_keys_resolve <manifest> <nodes_json>
 # Print the pins of the hosts that the inventory renders as {name: base64}.
 # <nodes_json> is the node list of the provider after the descriptor
@@ -1517,8 +1614,8 @@ kubeone::_host_keys_resolve() {
   pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
 
   local -A addr=() port=() pin=() pin_fp=() trust=() new=() new_fp=()
-  local -a names=() missing=()
-  local name a p line value parsed key fp
+  local -a names=()
+  local name a p parsed key fp accept=0
 
   # The hosts that the inventory renders. The fields are split at a unit
   # separator: a tab is IFS white space, so an empty field would vanish.
@@ -1543,56 +1640,9 @@ kubeone::_host_keys_resolve() {
     warn "kubeone inventory: ${file} pins ${name}, which is not a host of the descriptor (a retired host?). Remove its line when the host is gone."
   done < <(jq -r 'keys[]' <<<"${pins_json}")
 
-  for name in "${names[@]}"; do
-    value="$(jq -r --arg n "${name}" '.[$n] // empty' <<<"${pins_json}")"
-    [[ -n "${value}" ]] || continue
-    parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
-    pin["${name}"]="${parsed% *}"
-    pin_fp["${name}"]="${parsed#* }"
-  done
-
-  while IFS= read -r line; do
-    [[ -n "${line}" ]] || continue
-    if [[ ! "${line}" =~ ^([a-zA-Z0-9][a-zA-Z0-9._-]*)=(SHA256:[A-Za-z0-9+/]{43})$ ]]; then
-      error "kubeone inventory: a --trust-host-key value is not <name>=SHA256:<fingerprint>."
-      return 1
-    fi
-    name="${BASH_REMATCH[1]}"
-    if [[ -n "${trust[${name}]+set}" ]]; then
-      error "kubeone inventory: --trust-host-key names ${name} twice."
-      return 1
-    fi
-    if [[ -z "${addr[${name}]+set}" ]]; then
-      error "kubeone inventory: --trust-host-key names ${name}, which is not a host of the descriptor."
-      return 1
-    fi
-    trust["${name}"]="${BASH_REMATCH[2]}"
-  done <<<"${LOK8S_TRUST_HOST_KEYS:-}"
-
-  local accept=0
-  [[ "${LOK8S_ACCEPT_NEW_HOST_KEYS:-}" != 1 ]] || accept=1
-  if (( accept && ${#pin[@]} == ${#names[@]} )); then
-    error "kubeone inventory: --accept-new-host-keys: ${file} pins a key for each host, so there is no new host key to accept. Run lo provision without the flag."
-    return 1
-  fi
-
-  for name in "${names[@]}"; do
-    [[ -n "${pin[${name}]+set}" || -n "${trust[${name}]+set}" ]] || (( accept )) || missing+=("${name}")
-  done
-  if (( ${#missing[@]} )); then
-    local list
-    list="$(printf '%s, ' "${missing[@]}")"
-    error "kubeone inventory: no pinned host key for ${list%, } in ${file}. On a running cluster: lo kubeone host-keys capture --domain ${domain}. For a host that is not in the cluster: lo provision --trust-host-key ${missing[0]}=SHA256:<fingerprint> (the fingerprint from the console of the provider). For the first provision of a new cluster: lo provision --accept-new-host-keys."
-    return 1
-  fi
-
-  # A fingerprint that names another key than the pin: never a silent replace.
-  for name in "${names[@]}"; do
-    [[ -n "${trust[${name}]+set}" && -n "${pin[${name}]+set}" ]] || continue
-    [[ "${trust[${name}]}" != "${pin_fp[${name}]}" ]] || continue
-    error "kubeone inventory: --trust-host-key ${name}=${trust[${name}]}: ${file} pins another key for ${name} (${pin_fp[${name}]}). lo does not replace a pin. If the host was rebuilt, remove its line from ${file} first."
-    return 1
-  done
+  # The checks that need no host (kubeone::_host_keys_check, also run by
+  # lo recover before its rebuild).
+  kubeone::_host_keys_check "${file}" "${domain}" "lo provision" "${pins_json}" || return 1
 
   # Read the keys: each host without a pin, and with --accept-new-host-keys
   # each pinned host too (a changed key stops the run).

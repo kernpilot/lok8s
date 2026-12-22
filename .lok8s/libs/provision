@@ -726,6 +726,21 @@ provision::read_kind() {
   esac
 }
 
+# provision::load_provider <cluster_yaml>: read spec.provider.name, write
+# the provider config (provider::write_config: PROVIDER_CONFIG_FILE,
+# PROVIDER_DOMAIN) and source the provider (provider::load). A spec with no
+# provider name loads nothing (rc 0). provision::dispatch runs it and then
+# validates the provider; the check of lo recover before its rebuild
+# (recover::driver_preflight) runs it too, so the descriptor of a KubeOne
+# cluster expands there in the environment of the dispatch.
+provision::load_provider() {
+  local cluster_yaml="${1}" provider_name
+  provider_name=$(provider::read_name "${cluster_yaml}" 2>/dev/null) || true
+  [[ -n "${provider_name}" ]] || return 0
+  provider::write_config "${cluster_yaml}" || return 1
+  provider::load "${provider_name}" || return 1
+}
+
 # Dispatch provisioning to the appropriate kind contract implementation.
 # <show_ticket> 1 is --print-token of lo provision and lo up: the kubehz
 # registration shows the one-time claim ticket on any stdout. lo recover
@@ -829,8 +844,7 @@ provision::dispatch() {
       local provider_name
       provider_name=$(provider::read_name "${cluster_yaml}" 2>/dev/null) || true
       if [[ -n "${provider_name}" ]]; then
-        provider::write_config "${cluster_yaml}"
-        provider::load "${provider_name}"
+        provision::load_provider "${cluster_yaml}" || return 1
         provider::validate "${PROVIDER_CONFIG_FILE}" || {
           error "Provider '${provider_name}' validation failed"
           return 1
