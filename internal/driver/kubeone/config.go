@@ -96,7 +96,11 @@ func (d *Driver) generateConfig(ctx context.Context, clusterYAML, provider, outp
 	var out strings.Builder
 	out.WriteString(strings.TrimRight(string(rendered), "\n"))
 
-	pools := workerPools(&spec.Spec.Workers)
+	pools, err := workerPools(&spec.Spec.Workers)
+	if err != nil {
+		ui.ErrorTo(stderr, "cannot read the worker pools (spec.workers) of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: spec.workers: %w", err))
+	}
 	if len(pools) > 0 {
 		out.WriteString("\n\ndynamicWorkers:")
 		for _, pool := range pools {
@@ -252,16 +256,28 @@ func (p pool) field(name, def string) string {
 }
 
 // workerPools iterates spec.workers in DOCUMENT ORDER (bash: yq keys —
-// mikefarah yq preserves map order).
-func workerPools(workers *yaml.Node) []pool {
-	if workers == nil || workers.Kind != yaml.MappingNode {
-		return nil
+// mikefarah yq preserves map order). The names are read as the bash reads
+// them (spec::pool_list, yqsem.ReadKeys): a name that is not a scalar, a
+// name with a control character and a name twice are an error. So is a
+// spec.workers that is an alias: yq's keys does not follow one (the field
+// keeps the alias node, yaml.v3 does not resolve it for a yaml.Node).
+func workerPools(workers *yaml.Node) ([]pool, error) {
+	if workers != nil && workers.Kind == yaml.AliasNode {
+		return nil, fmt.Errorf("spec.workers is an alias")
 	}
-	var pools []pool
-	for i := 0; i+1 < len(workers.Content); i += 2 {
-		pools = append(pools, pool{name: workers.Content[i].Value, node: workers.Content[i+1]})
+	w := yqsem.Deref(workers)
+	if w == nil || w.Kind != yaml.MappingNode {
+		return nil, nil
 	}
-	return pools
+	names, err := yqsem.ReadKeys(w)
+	if err != nil {
+		return nil, err
+	}
+	pools := make([]pool, 0, len(names))
+	for i, name := range names {
+		pools = append(pools, pool{name: name, node: w.Content[2*i+1]})
+	}
+	return pools, nil
 }
 
 // ── OIDC injection (kubeone::_inject_oidc) ────────────────
@@ -324,12 +340,26 @@ func (d *Driver) injectRegistryAuth(manifest, clusterYAML string) error {
 	stderr := d.stderr()
 	spec, err := loadClusterSpec(clusterYAML)
 	if err != nil {
-		// bash: reads are 2>/dev/null-guarded — an unreadable spec reads as
-		// "no registries".
+		// A spec that cannot be read is not "no registries" (bash: the two
+		// checked reads of spec.registries).
+		ui.ErrorTo(stderr, "registry auth: cannot read spec.registries of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: registry auth: %w", err))
+	}
+	// bash: the count of spec.registries, a checked read: a
+	// spec.registries that is not a mapping is not "no registries". An
+	// alias is not one either: yq's tag gives an alias no tag (the field
+	// keeps the alias node; yaml.v3 does not resolve it for a yaml.Node).
+	// The alias first: IsNull and IsFalse follow it (an alias to null is
+	// still refused in yq).
+	regs := &spec.Spec.Registries
+	if regs.Kind != yaml.AliasNode && (regs.Kind == 0 || yqsem.IsNull(regs) || yqsem.IsFalse(regs)) {
 		return nil
 	}
-	entries := registryEntries(&spec.Spec.Registries)
-	if len(entries) == 0 {
+	if regs.Kind != yaml.MappingNode {
+		ui.ErrorTo(stderr, "registry auth: cannot read spec.registries of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: registry auth: spec.registries is not a mapping"))
+	}
+	if len(regs.Content) == 0 {
 		return nil
 	}
 	// DOMAIN_NAME anchors the per-domain secrets path; without it the
@@ -340,6 +370,11 @@ func (d *Driver) injectRegistryAuth(manifest, clusterYAML string) error {
 		return ui.Handled(fmt.Errorf("kubeone: registry auth without DOMAIN_NAME"))
 	}
 	secretsDir := filepath.Join(d.deps.Paths.Clusters, domainName, "secrets")
+	entries, err := registryEntries(regs)
+	if err != nil {
+		ui.ErrorTo(stderr, "registry auth: cannot read spec.registries of %s", clusterYAML)
+		return ui.Handled(fmt.Errorf("kubeone: registry auth: %w", err))
+	}
 
 	doc, err := loadYAMLDoc(manifest)
 	if err != nil {
@@ -392,32 +427,67 @@ type registryEntry struct {
 	namespace  string
 }
 
-// registryEntries reads spec.registries in document order:
-// host → auth.secretRef.{name, namespace // "provisioning"}.
-func registryEntries(regs *yaml.Node) []registryEntry {
-	if regs == nil || regs.Kind != yaml.MappingNode {
-		return nil
-	}
-	var out []registryEntry
-	for i := 0; i+1 < len(regs.Content); i += 2 {
-		e := registryEntry{host: regs.Content[i].Value, namespace: "provisioning"}
-		var val struct {
-			Auth struct {
-				SecretRef struct {
-					Name      string `yaml:"name"`
-					Namespace string `yaml:"namespace"`
-				} `yaml:"secretRef"`
-			} `yaml:"auth"`
+// registryField walks auth.secretRef.<key> from the value v of an entry of
+// spec.registries as yq walks `.value.auth.secretRef.<key>`: a hop that is
+// missing or a scalar reads null (nil), and a hop that is a list is an
+// error (yq cannot index a list by a name). The leaf comes back resolved
+// (an alias is its value, as after explode).
+func registryField(v *yaml.Node, key string) (*yaml.Node, error) {
+	n := yqsem.Deref(v)
+	for _, hop := range []string{"auth", "secretRef", key} {
+		if n == nil {
+			return nil, nil
 		}
-		if regs.Content[i+1].Decode(&val) == nil {
-			e.secretName = val.Auth.SecretRef.Name
-			if val.Auth.SecretRef.Namespace != "" {
-				e.namespace = val.Auth.SecretRef.Namespace
+		switch n.Kind {
+		case yaml.SequenceNode:
+			return nil, fmt.Errorf("a list on the way to %s", hop)
+		case yaml.MappingNode:
+			n = yqsem.MapGet(n, hop)
+		default:
+			return nil, nil
+		}
+	}
+	return n, nil
+}
+
+// registryEntries reads the mapping spec.registries in document order as
+// the bash reads it (kubeone::_registry_rows: yq's
+// `[.key, ((.value.auth.secretRef.name | explode(.)) // ""),
+// ((.value.auth.secretRef.namespace | explode(.)) // "provisioning")] |
+// @tsv`): host → auth.secretRef.{name, namespace}, through yq's walk
+// (registryField) and its `//`. The hosts are read as yqsem.ReadKeys reads
+// keys: a host that is not a scalar (an alias, a list), a host with a
+// control character and a host twice are an error. So are a name or a
+// namespace that is a list or a mapping (yq's @tsv refuses a field that is
+// not a scalar), a list on the way to one, and a name or a namespace with
+// a control character (the bash leaves its row out, and the count of the
+// rows then disagrees).
+func registryEntries(regs *yaml.Node) ([]registryEntry, error) {
+	hosts, err := yqsem.ReadKeys(regs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]registryEntry, 0, len(hosts))
+	for i, host := range hosts {
+		v := regs.Content[2*i+1]
+		var fields [2]*yaml.Node
+		for j, key := range []string{"name", "namespace"} {
+			n, err := registryField(v, key)
+			if err != nil {
+				return nil, fmt.Errorf("%q in spec.registries: %w", host, err)
 			}
+			if n != nil && n.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("the secretRef of %q in spec.registries is not a scalar", host)
+			}
+			fields[j] = n
+		}
+		e := registryEntry{host: host, secretName: yqsem.Or(fields[0], ""), namespace: yqsem.Or(fields[1], "provisioning")}
+		if yqsem.HasControl(e.secretName) || yqsem.HasControl(e.namespace) {
+			return nil, fmt.Errorf("an entry of spec.registries has a control character")
 		}
 		out = append(out, e)
 	}
-	return out
+	return out, nil
 }
 
 // readSecretFile reads a per-domain secret cache file like the bash

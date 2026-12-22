@@ -118,8 +118,7 @@ YAML
 @test "kubeone::generate_config reads the AWS region through a merge key" {
   _load_kubeone_config
   command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
-  spec::pool_count() { echo 1; }
-  spec::pool_names() { echo general; }
+  spec::pool_list() { local -n _pools="${1}"; _pools=(general); }
   spec::validate_pool_name() { return 0; }
   spec::pool_field() {
     case "${3}" in

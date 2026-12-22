@@ -519,6 +519,54 @@ kubectl_path_file_calls() {
   grep -E $'\t(.* )?(-f|--filename|--patch-file|-k|--kustomize)( |=|$)' "${KUBECTL_PATH_LOG}" || true
 }
 
+# no_temp_files <command…>: run <command…> with a file size limit of 0
+# (and SIGXFSZ ignored): a here-string too large for a pipe then cannot get
+# its temp file, and bash skips the command that reads it. A read-only
+# TMPDIR does not do this: bash then takes /tmp. Run it under `run` (a
+# subshell), so the limit stays there.
+no_temp_files() {
+  ulimit -f 0
+  trap "" XFSZ
+  "$@"
+}
+
+# yq_stub <dir> <needle> <mode>: a yq in <dir>, for the front of PATH. A
+# call whose arguments (joined by spaces) hold the text <needle> gets <mode>;
+# each other call runs the real yq:
+#   fail   exit 1 with an error line;
+#   empty  exit 0 with no output;
+#   first  exit 0 with the first line of the real output only;
+#   twice  exit 0 with the first line of the real output, two times;
+#   cut    exit 0 with the real output less its last byte (its line end);
+#   word   exit 0 with the line "1 x" (not a number, and not an
+#          arithmetic expression);
+#   octal  exit 0 with the line "08" (bash arithmetic reads it as a bad
+#          octal number).
+yq_stub() {
+  local dir="${1}" real
+  real="$(command -v yq)" || { echo "yq_stub: no yq on PATH" >&2; return 1; }
+  mkdir -p "${dir}"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'real=%q needle=%q mode=%q\n' "${real}" "${2}" "${3}"
+    cat <<'STUB'
+if [[ "$*" == *"${needle}"* ]]; then
+  case "${mode}" in
+    fail) echo "Error: boom" >&2; exit 1 ;;
+    empty) exit 0 ;;
+    first) out="$("${real}" "$@")" || exit; printf '%s\n' "${out%%$'\n'*}"; exit 0 ;;
+    twice) out="$("${real}" "$@")" || exit; printf '%s\n%s\n' "${out%%$'\n'*}" "${out%%$'\n'*}"; exit 0 ;;
+    cut) out="$("${real}" "$@" && printf .)" || exit; out="${out%.}"; printf %s "${out%?}"; exit 0 ;;
+    word) echo "1 x"; exit 0 ;;
+    octal) echo 08; exit 0 ;;
+  esac
+fi
+exec "${real}" "$@"
+STUB
+  } > "${dir}/yq"
+  chmod +x "${dir}/yq"
+}
+
 # _path_without_yq <dir> — make <dir> a PATH that has the tools of the
 # bounded yq reads (yqbound.sh, spec.sh, dnssearch.sh) and no yq: a link
 # to each of them, found on PATH. Prints <dir>. For the cases of a missing
