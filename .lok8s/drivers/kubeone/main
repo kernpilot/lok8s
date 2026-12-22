@@ -500,53 +500,80 @@ _append_inventory() {
     return 1
   fi
 
-  {
+  # Each part of the inventory is rendered on its own, and a part that
+  # fails stops the run: the callers run this function under `if !` or
+  # `||`, so errexit does not stop a failed jq, and an empty host list
+  # would be appended as a list. The parts are appended in one write.
+  local lb_private_ip sans cp_hosts worker_hosts="" worker_count
+  # alternativeNames: the LB private IP (k8sServiceHost), auto-derived by the
+  # provider; plus any space-separated KUBEONE_EXTRA_SANS override; plus
+  # every control-plane private IP. The apiserver serving cert must cover
+  # these or private-net access + CP (re)joins fail with "apiserver cert not
+  # valid for <ip>" (kubeadm rejects the join).
+  if ! lb_private_ip="$(jq -r '.api.privateEndpoint // ""' <<<"${output}")" \
+     || ! sans="$(jq -r '.nodes[] | select(.role == "control-plane") | "    - \"\(.private_ip)\""' <<<"${output}")"; then
+    error "kubeone inventory: cannot render the alternative names of the API endpoint from the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  if ! cp_hosts="$(jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
+       ".nodes[] | select(.role == \"control-plane\") | ${cp_tmpl}" <<<"${output}")" || [[ -z "${cp_hosts}" ]]; then
+    error "kubeone inventory: cannot render the control-plane hosts from the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  if ! worker_count="$(jq '[.nodes[] | select(.role == "worker")] | length' <<<"${output}")" || [[ ! "${worker_count}" =~ ^[0-9]+$ ]]; then
+    error "kubeone inventory: cannot count the worker hosts of the provider output (jq). No host inventory was written."
+    return 1
+  fi
+  if (( worker_count > 0 )); then
+    if ! worker_hosts="$(jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
+         ".nodes[] | select(.role == \"worker\") | ${worker_tmpl}" <<<"${output}")" || [[ -z "${worker_hosts}" ]]; then
+      error "kubeone inventory: cannot render the worker hosts from the provider output (jq). No host inventory was written."
+      return 1
+    fi
+  fi
+  # The block is rendered first and appended with one printf: a redirect
+  # that fails on a { } group does not reach `if !` (bash 5.3 reports it and
+  # goes on), and it does on a simple command.
+  local block san
+  block="$(
     echo ""
     echo "apiEndpoint:"
     echo "  host: \"${api_host}\""
     echo "  port: 6443"
-    # alternativeNames: every control-plane private IP + any space-separated
-    # KUBEONE_EXTRA_SANS (e.g. the LB private IP used as k8sServiceHost). The
-    # apiserver serving cert must cover these or private-net access + CP (re)joins
-    # fail with "apiserver cert not valid for <ip>" (kubeadm rejects the join).
     echo "  alternativeNames:"
-    # The LB private IP (k8sServiceHost) — auto-derived by the provider; plus any
-    # space-separated KUBEONE_EXTRA_SANS override; plus every control-plane
-    # private IP. Without these the apiserver cert misses the in-cluster/private
-    # addresses and CP (re)joins fail "apiserver cert not valid for <ip>".
-    local lb_private_ip; lb_private_ip="$(echo "${output}" | jq -r '.api.privateEndpoint // ""')"
     [[ -z "${lb_private_ip}" ]] || echo "    - \"${lb_private_ip}\""
-    local san
     for san in ${KUBEONE_EXTRA_SANS:-}; do
       [[ "${san}" == "${lb_private_ip}" ]] && continue
       echo "    - \"${san}\""
     done
-    echo "${output}" | jq -r '.nodes[] | select(.role == "control-plane") | "    - \"\(.private_ip)\""'
+    [[ -z "${sans}" ]] || printf '%s\n' "${sans}"
     echo ""
     echo "controlPlane:"
     echo "  hosts:"
-    echo "${output}" | jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
-      ".nodes[] | select(.role == \"control-plane\") | ${cp_tmpl}"
-
-    local worker_count
-    worker_count=$(echo "${output}" | jq '[.nodes[] | select(.role == "worker")] | length')
+    printf '%s\n' "${cp_hosts}"
     if (( worker_count > 0 )); then
       echo ""
       echo "staticWorkers:"
       echo "  hosts:"
-      echo "${output}" | jq -r --arg key "${ssh_key}" --argjson pins "${host_keys}" \
-        ".nodes[] | select(.role == \"worker\") | ${worker_tmpl}"
+      printf '%s\n' "${worker_hosts}"
     fi
-  } >> "${manifest}"
+  )"
+  if ! printf '%s\n' "${block}" >> "${manifest}"; then
+    error "kubeone inventory: cannot append the host inventory to ${manifest}. Check the free disk space and the permissions of ${manifest%/*}, then run lo provision again."
+    return 1
+  fi
 
   # Hetzner CCM needs the private network to resolve node IPs — without
   # it, node initialization fails with "failed to get node address from
   # cloud provider that matches ip: 10.x.x.x" and every node keeps its
   # uninitialized taint (observed on a live KubeOne cluster).
-  local net_id
-  net_id=$(echo "${output}" | jq -r '.network.id // ""')
-  if [[ -n "${net_id}" ]] && \
-     [[ "$(yq -r '.cloudProvider | has("hetzner")' "${manifest}")" == "true" ]]; then
+  local net_id hetzner
+  if ! net_id="$(jq -r '.network.id // ""' <<<"${output}")" \
+     || ! hetzner="$(yq -r '.cloudProvider | has("hetzner")' "${manifest}")"; then
+    error "kubeone inventory: cannot read the network of the provider output (jq) or the cloud provider of ${manifest} (yq). Run lo provision again."
+    return 1
+  fi
+  if [[ -n "${net_id}" && "${hetzner}" == "true" ]]; then
     # net_id is interpolated into the yq assignment below — reject anything outside
     # a safe charset so it can't break yq syntax or inject fields (matches the same
     # guard in drivers/kubeone/config::render_addons).
@@ -577,10 +604,35 @@ _append_inventory() {
   # NOT disable an embedded addon — kubeone skips embedded-named declared addons
   # before the delete check; the same-named subdir is the override. ensure.go.)
   # kubeone::_yq_replace, not `yq -i`, as for the networkID above.
-  if [[ "$(yq -r '.cloudProvider | has("hetzner")' "${manifest}")" == "true" ]]; then
+  if [[ "${hetzner}" == "true" ]]; then
     kubeone::_yq_replace "${manifest}" '.addons.enable = true | .addons.path = "./addons"' \
       || { error "kubeone inventory: cannot write the addons path into ${manifest}. Check the free disk space and the permissions of ${manifest%/*}, then run lo provision again."; return 1; }
   fi
 
+  # The host list of the manifest must be the hosts of this run, by role.
+  kubeone::_check_inventory "${manifest}" "${output}" || return 1
+
   debug "kubeone inventory appended to ${manifest} (api=${api_host}, workers=${worker_count}, networkID=${net_id:-none})"
+}
+
+# kubeone::_check_inventory <manifest> <provider_output>
+# The host list of <manifest> must be the hosts of the provider output that
+# the inventory renders: the names of its control-plane nodes in
+# controlPlane.hosts, the names of its worker nodes in staticWorkers.hosts,
+# each once. _append_inventory runs it last, so a manifest whose host list
+# lost or gained a host (a render that failed in part) is never published
+# (kubeone::_build_manifest, Go Driver.buildManifest).
+kubeone::_check_inventory() {
+  local manifest="${1}" output="${2}" want got
+  # Two steps, each checked: a pipe would hide a yq that fails.
+  if ! want="$(jq -c '{cp: ([.nodes[] | select(.role == "control-plane") | .name] | sort), w: ([.nodes[] | select(.role == "worker") | .name] | sort)}' <<<"${output}")" \
+     || ! got="$(yq -o json '{"cp": [(.controlPlane.hosts // [])[] | .hostname], "w": [(.staticWorkers.hosts // [])[] | .hostname]}' "${manifest}")" \
+     || ! got="$(jq -c '{cp: (.cp | sort), w: (.w | sort)}' <<<"${got}")"; then
+    error "kubeone inventory: cannot read the host list of ${manifest}. lo stops before it changes kubeone.yaml."
+    return 1
+  fi
+  if [[ "${got}" != "${want}" ]]; then
+    error "kubeone inventory: the host list of ${manifest} (control planes $(jq -r '.cp | join(", ")' <<<"${got}"); workers $(jq -r '.w | join(", ")' <<<"${got}")) is not the host list of this run (control planes $(jq -r '.cp | join(", ")' <<<"${want}"); workers $(jq -r '.w | join(", ")' <<<"${want}")). lo stops before it changes kubeone.yaml."
+    return 1
+  fi
 }

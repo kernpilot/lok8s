@@ -762,6 +762,116 @@ _path_without_flock() {
   [[ "${body}" != *'_append_inventory'* && "${body}" != *'kubeone::generate_config'* && "${body}" != *'output.json'* ]]
 }
 
+# ── a render that fails in part ──────────────────────────
+# The callers run _append_inventory under `if !` or `||`, so errexit does
+# not stop a failed jq there: each render step checks its own result, and
+# the host list of the manifest must be the host list of the run
+# (kubeone::_check_inventory) before kubeone.yaml changes.
+
+@test "a control-plane render that fails stops the run, also when the worker render passes" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # Labels that are not a map: the label part of the template fails in jq.
+  _PO_JSON="$(jq -c '.nodes[0].labels = "not a map"' <<<"${_PO_JSON}")"
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot render the control-plane hosts from the provider output (jq). No host inventory was written."
+  _manifest_unchanged
+  # Through the build: kubeone.yaml stays as it was.
+  _old_inventory
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  run _build
+  assert_failure
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+}
+
+@test "a worker render that fails stops the run" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  _PO_JSON="$(jq -c '.nodes[1].labels = "not a map"' <<<"${_PO_JSON}")"
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot render the worker hosts from the provider output (jq). No host inventory was written."
+  _manifest_unchanged
+}
+
+@test "a render that lists a host twice is not published: the host list must be the hosts of the run" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  _old_inventory
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # A jq that prints the control-plane hosts twice and passes.
+  jq() {
+    if [[ "$*" == *sshHostPublicKey*control-plane* || "$*" == *control-plane*sshHostPublicKey* ]]; then
+      local out
+      out="$(command jq "$@")" || return
+      printf '%s\n%s\n' "${out}" "${out}"
+      return
+    fi
+    command jq "$@"
+  }
+  run _build
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: the host list of "
+  assert_output --partial " (control planes cp-0, cp-0; workers worker-0) is not the host list of this run (control planes cp-0; workers worker-0). lo stops before it changes kubeone.yaml."
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+}
+
+@test "an append that fails stops the run" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  chmod 0444 "${MANIFEST}"
+  if [[ -w "${MANIFEST}" ]]; then
+    chmod 0644 "${MANIFEST}"
+    skip "the user of the test writes a read-only file (root)"
+  fi
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  chmod 0644 "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot append the host inventory to ${MANIFEST}. Check the free disk space and the permissions of ${MANIFEST%/*}, then run lo provision again."
+  _manifest_unchanged
+}
+
+@test "a read of the cloud provider of the manifest that fails stops the run" {
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  yq() {
+    [[ "$*" != *'has("hetzner")'* ]] || return 1
+    command yq "$@"
+  }
+  run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot read the network of the provider output (jq) or the cloud provider of ${MANIFEST} (yq). Run lo provision again."
+}
+
+@test "_check_inventory: the host list of the manifest, by role, must be the host list of the provider output" {
+  local out m="${BATS_TEST_TMPDIR}/check.yaml" hosts
+  out="$(jq -c '{nodes: [{name: "cp-0", role: "control-plane"}, {name: "cp-1", role: "control-plane"}, {name: "worker-0", role: "worker"}]}' <<<'{}')"
+  for hosts in \
+    'controlPlane: {hosts: [{hostname: cp-1}, {hostname: cp-0}]}
+staticWorkers: {hosts: [{hostname: worker-0}]}' ; do
+    printf '%s\n' "${hosts}" > "${m}"
+    run kubeone::_check_inventory "${m}" "${out}"
+    assert_success
+    assert_output ""
+  done
+  local bad want
+  for bad in \
+    'controlPlane: {hosts: [{hostname: cp-0}]}
+staticWorkers: {hosts: [{hostname: worker-0}]}|control planes cp-0; workers worker-0' \
+    'controlPlane: {hosts: []}
+staticWorkers: {hosts: [{hostname: worker-0}]}|control planes ; workers worker-0' \
+    'controlPlane: {hosts: [{hostname: cp-0}, {hostname: cp-1}, {hostname: worker-0}]}|control planes cp-0, cp-1, worker-0; workers ' \
+    'controlPlane: {hosts: [{hostname: cp-0}, {hostname: cp-1}]}
+staticWorkers: {hosts: [{hostname: worker-0}, {hostname: worker-0}]}|control planes cp-0, cp-1; workers worker-0, worker-0' \
+    'controlPlane: {hosts: [{hostname: cp-0}, {hostname: cp-1}, {hostname: cp-2}]}
+staticWorkers: {hosts: [{hostname: worker-0}]}|control planes cp-0, cp-1, cp-2; workers worker-0'; do
+    printf '%s\n' "${bad%%|*}" > "${m}"
+    run kubeone::_check_inventory "${m}" "${out}"
+    assert_failure
+    assert_output "[error] kubeone inventory: the host list of ${m} (${bad##*|}) is not the host list of this run (control planes cp-0, cp-1; workers worker-0). lo stops before it changes kubeone.yaml."
+  done
+  printf 'controlPlane: [unclosed\n' > "${m}"
+  run kubeone::_check_inventory "${m}" "${out}"
+  assert_failure
+  assert_output --partial "[error] kubeone inventory: cannot read the host list of ${m}. lo stops before it changes kubeone.yaml."
+}
+
 # ── the host key check before a rebuild ──────────────────
 # kubeone::host_keys_preflight <spec> <descriptor> <pins>: lo recover runs
 # it before its consent and its rebuild, so a run that the inventory would
