@@ -488,6 +488,32 @@ _run_left() { find "${MANIFEST%/*}" -maxdepth 1 -name '.kubeone-run-*' | wc -l; 
   _manifest_unchanged
 }
 
+@test "a host with Ed25519 host keys only is refused with the reason, and lo writes nothing" {
+  write_host_keys "${PINS}" cp-0=EC1
+  cp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  # cp-0 shows its pinned key. worker-0 shows no ECDSA key (no SCAN entry),
+  # and an Ed25519 key.
+  SCAN[203.0.113.1]="${EC1}"
+  eval "$(declare -f ssh-keyscan | sed '1s/^ssh-keyscan/_scan_first/')"
+  ssh-keyscan() {
+    if [[ " $* " == *" -t ed25519 "* ]]; then
+      printf '%s\n' "$*" >> "${KEYSCAN_LOG}"
+      printf '%s ssh-ed25519 %s\n' "${!#}" "${ED25519}"
+      return 0
+    fi
+    _scan_first "$@"
+  }
+  LOK8S_ACCEPT_NEW_HOST_KEYS=1 run _append_inventory "${DESCRIPTOR}" "${MANIFEST}"
+  assert_failure
+  assert_output --partial "kubeone inventory: worker-0 at 203.0.113.2:2222 shows an Ed25519 host key and no ECDSA P-256 host key. lo pins the ECDSA P-256 host key only, the key that KubeOne asks a host for."
+  assert_output --partial "lo wrote nothing."
+  run cat "${KEYSCAN_LOG}"
+  assert_output --partial "-T 10 -t ecdsa -p 2222 -- 203.0.113.2
+-T 10 -t ed25519 -p 2222 -- 203.0.113.2"
+  cmp "${PINS}" "${BATS_TEST_TMPDIR}/pins.before"
+  _manifest_unchanged
+}
+
 @test "only the value 1 accepts new keys" {
   write_host_keys "${PINS}" cp-0=EC1
   SCAN[203.0.113.2]="${EC2}"

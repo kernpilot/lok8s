@@ -9,8 +9,11 @@ package kubeone
 // apiserver to the kubelet, a hop that checks the kubelet certificate only
 // when the apiserver has --kubelet-certificate-authority, so the capture
 // never reads logs. The trust anchor is the cluster CA in the operator's
-// kubeconfig. A compromised node can report a false key, but a
-// compromised node is a full loss already.
+// kubeconfig. A compromised node can report a false key for itself, not
+// for another node: its kubelet writes the status of its own pods only
+// (NodeRestriction). A compromised control plane node is a full loss
+// already; for a worker, the check is the comparison of each printed
+// fingerprint with the console of the provider.
 
 import (
 	"bytes"
@@ -46,6 +49,10 @@ const (
 	// hostKeyRequestTimeout bounds each call of kubectl to the apiserver
 	// (--request-timeout).
 	hostKeyRequestTimeout = "30s"
+	// hostKeyContainer is the one container of a capture pod. The capture
+	// reads the status of the container with this name only: an admission
+	// webhook can add another container to the pod.
+	hostKeyContainer = "read"
 	// hostKeyPoll is the interval between two reads of a pod.
 	hostKeyPoll = 2 * time.Second
 )
@@ -150,7 +157,7 @@ func HostKeyPod(node, runID string) map[string]any {
 				"seccompProfile": map[string]any{"type": "RuntimeDefault"},
 			},
 			"containers": []any{map[string]any{
-				"name":                     "read",
+				"name":                     hostKeyContainer,
 				"image":                    HostKeyImage,
 				"imagePullPolicy":          "IfNotPresent",
 				"command":                  []any{"/bin/sh", "-c", "cat /k/key.pub > /dev/termination-log"},
@@ -176,12 +183,16 @@ func HostKeyPod(node, runID string) map[string]any {
 	}
 }
 
-// podState is the part of a pod's status that the capture reads.
+// podState is the part of a pod that the capture reads.
 type podState struct {
+	Spec struct {
+		NodeName string `json:"nodeName"`
+	} `json:"spec"`
 	Status struct {
 		Phase             string `json:"phase"`
 		Reason            string `json:"reason"`
 		ContainerStatuses []struct {
+			Name  string `json:"name"`
 			State struct {
 				Waiting    *podWaiting    `json:"waiting"`
 				Terminated *podTerminated `json:"terminated"`
@@ -273,7 +284,7 @@ func (c *HostKeyCapture) Capture(ctx context.Context, nodes []string) (map[strin
 func (c *HostKeyCapture) waitPod(ctx context.Context, sleep clock.SleepFunc, tries int, wait time.Duration, node, pod string) (string, error) {
 	last := "no status yet"
 	notEnded := func() error {
-		return fmt.Errorf("%s: the capture pod %s did not end in %s (%s). A node with no %s cannot start it", node, pod, wait, last, HostKeyPubFile)
+		return fmt.Errorf("%s: the capture pod %s did not end in %s (%s). A node with no %s cannot start it: lo pins the ECDSA P-256 host key only, so a host whose sshd has Ed25519 host keys only gets no pin", node, pod, wait, last, HostKeyPubFile)
 	}
 	for i := range tries {
 		if i > 0 {
@@ -301,17 +312,23 @@ func (c *HostKeyCapture) waitPod(ctx context.Context, sleep clock.SleepFunc, tri
 			last = "the pod status does not parse"
 			continue
 		}
+		if st.Spec.NodeName != node {
+			return "", fmt.Errorf("%s: the capture pod %s runs on the node %q, not on %s", node, pod, st.Spec.NodeName, node)
+		}
 		var term *podTerminated
-		if len(st.Status.ContainerStatuses) > 0 {
-			term = st.Status.ContainerStatuses[0].State.Terminated
-			if w := st.Status.ContainerStatuses[0].State.Waiting; w != nil && w.Reason != "" {
+		for _, cs := range st.Status.ContainerStatuses {
+			if cs.Name != hostKeyContainer {
+				continue
+			}
+			term = cs.State.Terminated
+			if w := cs.State.Waiting; w != nil && w.Reason != "" {
 				last = "waiting: " + w.Reason
 			}
 		}
 		switch st.Status.Phase {
 		case "Succeeded":
 			if term == nil {
-				return "", fmt.Errorf("%s: the capture pod %s ended with no termination message", node, pod)
+				return "", fmt.Errorf("%s: the capture pod %s ended with no termination message of its container %s", node, pod, hostKeyContainer)
 			}
 			return term.Message, nil
 		case "Failed":
@@ -319,7 +336,7 @@ func (c *HostKeyCapture) waitPod(ctx context.Context, sleep clock.SleepFunc, tri
 			if term != nil {
 				reason = strings.TrimSpace(fmt.Sprintf("%s exit %d", term.Reason, term.ExitCode))
 			}
-			return "", fmt.Errorf("%s: the capture pod %s failed (%s). A node with no %s cannot run it", node, pod, reason, HostKeyPubFile)
+			return "", fmt.Errorf("%s: the capture pod %s failed (%s). A node with no %s cannot run it: lo pins the ECDSA P-256 host key only, so a host whose sshd has Ed25519 host keys only gets no pin", node, pod, reason, HostKeyPubFile)
 		}
 		if st.Status.Phase != "" && last == "no status yet" {
 			last = "phase " + st.Status.Phase
@@ -490,12 +507,14 @@ func (c *HostKeyCapture) Run(ctx context.Context, stdout io.Writer, req CaptureR
 		ui.ErrorTo(stderr, "kubeone host-keys: nothing was written.")
 		return ErrCaptureRefused
 	}
+	if err := WriteHostKeys(req.File, merged); err != nil {
+		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v. Nothing was written.", req.File, err)
+		return ErrCaptureRefused
+	}
+	// The fingerprints go out after the write, so a line of stdout is a
+	// pin in the file.
 	for _, n := range targets {
 		fmt.Fprintf(stdout, "%s\t%s\t%s\n", n, keys[n].Fingerprint, status[n])
-	}
-	if err := WriteHostKeys(req.File, merged); err != nil {
-		ui.ErrorTo(stderr, "kubeone host-keys: cannot write %s: %v", req.File, err)
-		return ErrCaptureRefused
 	}
 	fmt.Fprintf(stdout, "lo wrote %s. Compare each fingerprint with the console of its host, then commit host-keys.yaml.\n", req.File)
 	return nil

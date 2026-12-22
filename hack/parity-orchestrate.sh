@@ -3432,17 +3432,26 @@ parity::stub "${PROJ}" ssh <<'SH'
 echo "ssh: connect to host ${!#}: Connection refused" >&2
 exit 255
 SH
-# hk_pins <name>=<fixture>…: the pin file of the next cases (none: no file).
+# hk_pins <name>=[<type>:]<fixture>…: the pin file of the next cases (none:
+# no file). The type of a pin is the type of its fixture (ED25519:
+# ssh-ed25519, P384: ecdsa-sha2-nistp384, else ecdsa-sha2-nistp256);
+# <type>: gives a pin another type than its key, a mislabeled pin.
 hk_pins() {
   HK_PINS="${WORK}/hk-pins.yaml"
   rm -f "${HK_PINS}"
   (( $# )) || return 0
-  local arg fx
+  local arg fx type
   {
     printf 'apiVersion: lok8s.dev/v1alpha1\nkind: HostKeys\nhosts:\n'
     for arg in "$@"; do
       fx="${arg#*=}"
-      printf '  "%s": "ecdsa-sha2-nistp256 %s"\n' "${arg%%=*}" "${!fx}"
+      case "${fx}" in
+        *:*) type="${fx%%:*}"; fx="${fx#*:}" ;;
+        ED25519) type=ssh-ed25519 ;;
+        P384) type=ecdsa-sha2-nistp384 ;;
+        *) type=ecdsa-sha2-nistp256 ;;
+      esac
+      printf '  "%s": "%s %s"\n' "${arg%%=*}" "${type}" "${!fx}"
     done
   } > "${HK_PINS}"
 }
@@ -3489,7 +3498,7 @@ ko_has "go: an inherited opt-out has no effect" "${WORK}/go.err" "no pinned host
 ko_lacks "go: an inherited opt-out reads no key" "${WORK}/keyscan.go" "203.0.113"
 hk_pins cp-0=EC1
 hk_check provision --domain hk.cloud -f --trust-host-key "worker-0=${EC2_FP}"     # the fingerprint matches: recorded
-ko_has "go: --trust-host-key records worker-0" "${WORK}/pins.go" "worker-0: \"ecdsa-sha2-nistp256 ${EC2}\""
+ko_has "go: --trust-host-key records worker-0" "${WORK}/pins.go" "\"worker-0\": \"ecdsa-sha2-nistp256 ${EC2}\""
 ko_has "go: --trust-host-key reads worker-0 on its port" "${WORK}/keyscan.go" "-T 10 -t ecdsa -p 2222 -- 203.0.113.2"
 ko_has "go: --trust-host-key renders the new pin" "${WORK}/kubeone.go.json" "\"sshHostPublicKey\": \"${EC2}\""
 hk_check provision --domain hk.cloud -f --trust-host-key "worker-0=${EC3_FP}"     # another fingerprint: stop, nothing written
@@ -3497,15 +3506,18 @@ ko_has "go: --trust-host-key refuses another key" "${WORK}/go.err" "shows a host
 ko_lacks "go: a refused trust writes no pin" "${WORK}/pins.go" "worker-0"
 hk_check provision --domain hk.cloud -f --accept-new-host-keys                    # trust on first use: worker-0 only
 ko_has "go: --accept-new-host-keys warns" "${WORK}/go.err" "[warn] kubeone inventory: --accept-new-host-keys trusts the host key of worker-0 on first use, with no check (${EC2_FP})."
-ko_has "go: --accept-new-host-keys records worker-0" "${WORK}/pins.go" "worker-0: \"ecdsa-sha2-nistp256 ${EC2}\""
+ko_has "go: --accept-new-host-keys records worker-0" "${WORK}/pins.go" "\"worker-0\": \"ecdsa-sha2-nistp256 ${EC2}\""
 PARITY_SCAN_CP="${EC3}" hk_check provision --domain hk.cloud -f --accept-new-host-keys   # a pinned host with another key: stop
 ko_has "go: --accept-new-host-keys checks a pinned host" "${WORK}/go.err" "cp-0 at 203.0.113.1:22 shows another host key (${EC3_FP}) than its pin"
 hk_pins cp-0=EC1 worker-0=EC2
 hk_check provision --domain hk.cloud -f --accept-new-host-keys                    # nothing to accept: refused
 ko_has "go: --accept-new-host-keys is refused with every pin" "${WORK}/go.err" "pins a key for each host, so there is no new host key to accept"
 hk_pins cp-0=ED25519 worker-0=EC2
-hk_check provision --domain hk.cloud -f                            # a pin of another type: stop, the host named
-ko_has "go: an ed25519 pin is refused" "${WORK}/go.err" "the key of cp-0 in PROJ/clusters/hk.cloud/host-keys.yaml is not \"ecdsa-sha2-nistp256 <base64>\""
+hk_check provision --domain hk.cloud -f                            # an ssh-ed25519 pin: stop, the type named
+ko_has "go: an ed25519 pin is refused by its type" "${WORK}/go.err" "the key of cp-0 in PROJ/clusters/hk.cloud/host-keys.yaml has the type ssh-ed25519."
+hk_pins cp-0=ecdsa-sha2-nistp256:ED25519 worker-0=EC2
+hk_check provision --domain hk.cloud -f                            # an ed25519 key with the ecdsa type: stop, the form named
+ko_has "go: a mislabeled ed25519 pin is refused" "${WORK}/go.err" "the key of cp-0 in PROJ/clusters/hk.cloud/host-keys.yaml is not \"ecdsa-sha2-nistp256 <base64>\""
 hk_pins cp-0=BAD worker-0=EC2
 hk_check provision --domain hk.cloud -f                            # a point off the curve: ssh-keygen refuses it
 ko_has "go: a key off the curve is refused" "${WORK}/go.err" "the key of cp-0 in PROJ/clusters/hk.cloud/host-keys.yaml is not an ECDSA P-256 key that ssh-keygen can read."

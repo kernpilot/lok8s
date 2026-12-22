@@ -32,8 +32,12 @@ const (
 	// HostKeysFile is the pin file in the domain dir.
 	HostKeysFile = "host-keys.yaml"
 	// HostKeyType is the one key type of a pin. KubeOne sets no host key
-	// algorithms, and its ssh client asks for an ECDSA key before an
-	// ed25519 key, so a host shows KubeOne its ECDSA P-256 key.
+	// algorithms, and its ssh client (golang.org/x/crypto/ssh) asks for a
+	// host certificate first, then for an ECDSA P-256 key before an
+	// Ed25519 key. So a host with an ECDSA P-256 host key and no host
+	// certificate shows KubeOne that key. A host with a host certificate
+	// shows the certificate, which no pin matches, and a host with Ed25519
+	// host keys only has no key of this type: lo supports neither.
 	HostKeyType = "ecdsa-sha2-nistp256"
 	// HostKeyPubFile is the file of that key on a host.
 	HostKeyPubFile = "/etc/ssh/ssh_host_ecdsa_key.pub"

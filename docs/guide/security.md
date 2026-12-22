@@ -218,9 +218,15 @@ hosts:
   The file holds no address, so a host that gets a new address needs no
   change.
 - Each value is the ECDSA P-256 host key of the host
-  (`/etc/ssh/ssh_host_ecdsa_key.pub`), without the comment. KubeOne asks a
-  host for its ECDSA key first, so a key of another type would fail each
-  session.
+  (`/etc/ssh/ssh_host_ecdsa_key.pub`), without the comment. KubeOne sets
+  no host key algorithms. Its ssh client asks a host for a host
+  certificate first, then for the ECDSA P-256 key before the Ed25519 key.
+  So a key of another type would fail each session.
+- Each host needs an ECDSA P-256 host key and no ssh host certificate
+  (`HostCertificate` in `sshd_config`). A host with a host certificate
+  shows KubeOne the certificate, which no pin matches, so KubeOne refuses
+  it. A host with Ed25519 host keys only gets no pin: lo stops with a
+  message that names the host.
 - The keys are public. Commit the file.
 - lo reads the file only in the form that it writes:
   - one YAML document, with `apiVersion`, `kind` and `hosts`, each once;

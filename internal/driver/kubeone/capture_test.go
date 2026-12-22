@@ -36,6 +36,8 @@ type fakeKube struct {
 	createErr map[string]bool           // node → the create fails
 	onGet     func(ctx context.Context) // runs on each get pod
 	stall     string                    // "create -f" or "get pod": that call waits for the end of ctx
+	sidecar   string                    // a container status before the one of "read", with this message
+	onNode    string                    // spec.nodeName of each pod (default: the node of the pod)
 	calls     []execx.Cmd
 	callErr   []error // ctx.Err() at the time of each call
 	created   []map[string]any
@@ -94,7 +96,7 @@ func (f *fakeKube) Run(ctx context.Context, c execx.Cmd) error {
 			phase = "Succeeded"
 		}
 		st := map[string]any{"phase": phase}
-		cs := map[string]any{}
+		cs := map[string]any{"name": "read"}
 		switch {
 		case phase == "Succeeded":
 			cs["state"] = map[string]any{"terminated": map[string]any{"exitCode": 0, "reason": "Completed", "message": f.messages[node]}}
@@ -104,7 +106,15 @@ func (f *fakeKube) Run(ctx context.Context, c execx.Cmd) error {
 			cs["state"] = map[string]any{"waiting": map[string]any{"reason": f.waiting[node]}}
 		}
 		st["containerStatuses"] = []any{cs}
-		b, _ := json.Marshal(map[string]any{"status": st})
+		if f.sidecar != "" {
+			side := map[string]any{"name": "proxy", "state": map[string]any{"terminated": map[string]any{"exitCode": 0, "reason": "Completed", "message": f.sidecar}}}
+			st["containerStatuses"] = []any{side, cs}
+		}
+		on := node
+		if f.onNode != "" {
+			on = f.onNode
+		}
+		b, _ := json.Marshal(map[string]any{"spec": map[string]any{"nodeName": on}, "status": st})
 		_, err := out.Write(b)
 		return err
 	case args[0] == "delete":
@@ -572,5 +582,67 @@ func TestLockHostKeysRefusesALockPathThatIsNotARegularFile(t *testing.T) {
 	}
 	if _, err := lockHostKeys(t.Context(), file); err == nil || !strings.Contains(err.Error(), lock+" is not a regular file") {
 		t.Errorf("a directory: %v", err)
+	}
+}
+
+// The capture reads the status of the container "read" only, also when an
+// admission webhook added another container before it.
+func TestCaptureReadsTheContainerReadOnly(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	f := &fakeKube{
+		nodes:    nodesJSON(map[string]bool{"cp-0": true}),
+		messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"},
+		sidecar:  "ecdsa-sha2-nistp256 " + k["EC3"] + "\n",
+	}
+	var stdout, stderr bytes.Buffer
+	if err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}}); err != nil {
+		t.Fatalf("Run: %v\n%s", err, stderr.String())
+	}
+	pins, err := ReadHostKeys(file)
+	if err != nil || pins["cp-0"] != "ecdsa-sha2-nistp256 "+k["EC1"] {
+		t.Errorf("pins %v (%v), want the key of the container read", pins, err)
+	}
+}
+
+// A pod that runs on another node than its own is refused: its status is
+// not the status that the kubelet of the node wrote.
+func TestCaptureRefusesAPodOnAnotherNode(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	f := &fakeKube{
+		nodes:    nodesJSON(map[string]bool{"cp-0": true}),
+		messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"},
+		onNode:   "worker-9",
+	}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), `cp-0: the capture pod lo-host-key-cp-0 runs on the node "worker-9", not on cp-0`) {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Error("the pin file was written")
+	}
+	checkCalls(t, f)
+}
+
+// The fingerprints go to stdout after the write: a write that fails (here
+// a retired pin of the file that does not parse) prints none.
+func TestCapturePrintsNothingWhenTheWriteFails(t *testing.T) {
+	k := fixtureKeys(t)
+	file := filepath.Join(t.TempDir(), HostKeysFile)
+	old := string(HostKeysText(map[string]string{"retired-1": "ecdsa-sha2-nistp256 " + k["BAD"]}))
+	testutil.WriteFile(t, file, old)
+	f := &fakeKube{nodes: nodesJSON(map[string]bool{"cp-0": true}), messages: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"] + "\n"}}
+	var stdout, stderr bytes.Buffer
+	err := newCapture(f, &stderr).Run(t.Context(), &stdout, CaptureRequest{File: file, Domain: "d", Declared: []string{"cp-0"}})
+	if !errors.Is(err, ErrCaptureRefused) || !strings.Contains(stderr.String(), "kubeone host-keys: cannot write "+file+": the key of retired-1") {
+		t.Errorf("Run = %v\n%s", err, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want nothing", stdout.String())
+	}
+	if got, _ := os.ReadFile(file); string(got) != old {
+		t.Errorf("the pin file changed:\n%s", got)
 	}
 }

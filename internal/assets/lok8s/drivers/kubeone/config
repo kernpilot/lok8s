@@ -1214,8 +1214,12 @@ kubeone::apply() {
 #
 # Each pin is the ECDSA P-256 host key of the host
 # (/etc/ssh/ssh_host_ecdsa_key.pub). KubeOne sets no host key algorithms, and
-# its ssh client asks for an ECDSA key before an ed25519 key. So the host
-# shows KubeOne its ECDSA key, and a pin of another type fails each session.
+# its ssh client (golang.org/x/crypto/ssh) asks for a host certificate
+# first, then for an ECDSA P-256 key before an Ed25519 key. So a host with an
+# ECDSA P-256 host key and no host certificate shows KubeOne that key, and a
+# pin of another type fails each session. A host with a host certificate
+# shows the certificate, which no pin matches, and a host with Ed25519 host
+# keys only has no key to pin: lo supports neither.
 # lo kubeone host-keys capture (Go) reads the keys through the Kubernetes API.
 
 _KUBEONE_HOST_KEY_TYPE="ecdsa-sha2-nistp256"
@@ -1456,6 +1460,8 @@ kubeone::_host_keys_add_locked() {
 # A new host can still boot, so a failed read tries again
 # (KUBEONE_HOST_KEY_SCAN_TRIES, default 12, KUBEONE_HOST_KEY_SCAN_INTERVAL
 # seconds, default 10). rc 2: the host showed two different ECDSA keys.
+# rc 3: the host showed no ECDSA key, and one more read shows an Ed25519
+# key (a host with Ed25519 host keys only, which lo cannot pin).
 kubeone::_host_key_scan() {
   local addr="${1}" port="${2}"
   local tries="${KUBEONE_HOST_KEY_SCAN_TRIES:-12}" interval="${KUBEONE_HOST_KEY_SCAN_INTERVAL:-10}"
@@ -1476,6 +1482,10 @@ kubeone::_host_key_scan() {
     fi
     (( i == tries )) || sleep "${interval}"
   done
+  scan_out="$(ssh-keyscan -T 10 -t ed25519 -p "${port}" -- "${addr}" 2>/dev/null)" || scan_out=""
+  while read -r host type key rest; do
+    [[ "${type}" != ssh-ed25519 || -z "${key}" ]] || return 3
+  done <<<"${scan_out}"
   return 1
 }
 
@@ -1589,6 +1599,10 @@ kubeone::_host_keys_resolve() {
     key="$(kubeone::_host_key_scan "${addr[${name}]}" "${port[${name}]}")" || rc=$?
     if (( rc == 2 )); then
       error "kubeone inventory: ${name} at ${addr[${name}]}:${port[${name}]} showed two different ECDSA host keys. lo wrote nothing."
+      return 1
+    fi
+    if (( rc == 3 )); then
+      error "kubeone inventory: ${name} at ${addr[${name}]}:${port[${name}]} shows an Ed25519 host key and no ECDSA P-256 host key. lo pins the ECDSA P-256 host key only, the key that KubeOne asks a host for. Give the sshd of the host an ECDSA P-256 host key (/etc/ssh/ssh_host_ecdsa_key), then run lo provision again. lo wrote nothing."
       return 1
     fi
     if (( rc )); then
