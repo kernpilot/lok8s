@@ -4,8 +4,9 @@
 // Infrastructure is provisioned by the provider contract; KubeOne installs
 // Kubernetes on the provisioned nodes.
 //
-// Work directory: clusters/<domain>/.kubeone/ (kubeone.yaml + the legacy
-// output.json slot).
+// Work directory: clusters/<domain>/.kubeone/ (kubeone.yaml; a legacy
+// output.json, the host list of an older lok8s, stops each kubeone call:
+// its hosts have no pinned host key).
 //
 // The hosted-kubehz branches (kubehz::provision_hosted /
 // kubehz::destroy_hosted), the manifest inventory append
@@ -280,7 +281,7 @@ func (d *Driver) Status(ctx context.Context, domain string) (string, error) {
 		}
 		return "NotProvisioned", nil
 	}
-	return d.kubeoneStatus(ctx, workDir), nil
+	return d.kubeoneStatus(ctx, workDir)
 }
 
 // Kubeconfig returns the standard kubeconfig path (bash:
@@ -294,16 +295,14 @@ func (d *Driver) Kubeconfig(ctx context.Context, domain string) (string, error) 
 // Apply runs kubeone apply (bash: kubeone::apply). The process runs WITH
 // ITS CWD SET INTO the work dir — kubeone writes <cluster>-kubeconfig into
 // the CWD (no output flag) — using a RELATIVE --manifest (the manifest
-// copy of stageRun, beside kubeone.yaml), --auto-approve, and --tfjson
-// output.json when that file exists. Hetzner Robot credentials ride along in the environment for the
-// CCM.
+// copy of stageRun, beside kubeone.yaml, with the pin of each host) and
+// --auto-approve. Hetzner Robot credentials ride along in the environment
+// for the CCM.
 func (d *Driver) Apply(ctx context.Context, workDir, clusterYAML string) error {
 	if !fsutil.FileExists(filepath.Join(workDir, "kubeone.yaml")) {
 		ui.ErrorTo(d.stderr(), "kubeone.yaml not found in %s", workDir)
 		return ui.Handled(fmt.Errorf("kubeone: kubeone.yaml not found in %s", workDir))
 	}
-	tfjson := fsutil.FileExists(filepath.Join(workDir, "output.json"))
-
 	// The Robot credentials go to the pre-apply steps (the bridge child that
 	// names the Robot servers and renders the CCM Secret) and to kubeone
 	// (robotEnv). A control character in either is refused first, with the
@@ -337,15 +336,12 @@ func (d *Driver) Apply(ctx context.Context, workDir, clusterYAML string) error {
 	// Apply ignores the bool of stop on purpose: after a SIGHUP, main ends
 	// lo with 129, and the bash implementation ends after its EXIT trap.
 	defer stopHangup()
-	manifest, cleanup, err := stageRun(d.stderr(), workDir)
+	manifest, cleanup, err := stageRun(d.stderr(), workDir, "apply", true)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 	args := []string{"apply", "--manifest", manifest, "--auto-approve"}
-	if tfjson {
-		args = append(args, "--tfjson", "output.json")
-	}
 
 	ui.DebugTo(d.stderr(), "Running (in %s): kubeone %s", workDir, strings.Join(args, " "))
 	return d.deps.Runner.Run(ctx, execx.Cmd{
@@ -356,8 +352,11 @@ func (d *Driver) Apply(ctx context.Context, workDir, clusterYAML string) error {
 	})
 }
 
-// Reset runs kubeone reset (bash: kubeone::reset) — ABSOLUTE paths, no CWD
-// change (reset writes nothing the work dir needs to catch).
+// Reset runs kubeone reset (bash: kubeone::reset) on a private copy of the
+// manifest with the pin of each host (stageRun, no addons), by its
+// absolute path, with no CWD change (reset writes nothing the work dir
+// needs to catch). The copy is removed when Reset returns, after a SIGHUP
+// too (interrupt.CatchHangup, as in Apply).
 func (d *Driver) Reset(ctx context.Context, workDir string) error {
 	manifest := filepath.Join(workDir, "kubeone.yaml")
 	if !fsutil.FileExists(manifest) {
@@ -370,10 +369,14 @@ func (d *Driver) Reset(ctx context.Context, workDir string) error {
 	if err := credentials.NoControl(os.Getenv, d.stderr(), "HROBOT_USER", "HROBOT_PASSWORD"); err != nil {
 		return err
 	}
-	args := []string{"reset", "--manifest", manifest, "--auto-approve"}
-	if tf := filepath.Join(workDir, "output.json"); fsutil.FileExists(tf) {
-		args = append(args, "--tfjson", tf)
+	ctx, stopHangup := interrupt.CatchHangup(ctx)
+	defer stopHangup()
+	copyName, cleanup, err := stageRun(d.stderr(), workDir, "reset", false)
+	if err != nil {
+		return err
 	}
+	defer cleanup()
+	args := []string{"reset", "--manifest", filepath.Join(workDir, copyName), "--auto-approve"}
 	ui.DebugTo(d.stderr(), "Running: kubeone %s", strings.Join(args, " "))
 	return d.deps.Runner.Run(ctx, execx.Cmd{Name: "kubeone", Args: args, Env: robotEnv()})
 }
@@ -381,29 +384,35 @@ func (d *Driver) Reset(ctx context.Context, workDir string) error {
 // kubeoneStatus parses `kubeone status` output into a single word (bash:
 // kubeone::status): Healthy | Degraded | NotFound | Unknown. NEGATIVE
 // patterns are tested FIRST — "not healthy" contains "healthy", so testing
-// "healthy" first reported a degraded cluster as Healthy.
-func (d *Driver) kubeoneStatus(ctx context.Context, workDir string) string {
-	args := []string{"status", "--manifest", filepath.Join(workDir, "kubeone.yaml")}
-	if tf := filepath.Join(workDir, "output.json"); fsutil.FileExists(tf) {
-		args = append(args, "--tfjson", tf)
+// "healthy" first reported a degraded cluster as Healthy. kubeone reads a
+// private copy of the manifest with the pin of each host (stageRun, no
+// addons); a manifest that lo cannot pin gives no word, and the error.
+func (d *Driver) kubeoneStatus(ctx context.Context, workDir string) (string, error) {
+	ctx, stopHangup := interrupt.CatchHangup(ctx)
+	defer stopHangup()
+	copyName, cleanup, err := stageRun(d.stderr(), workDir, "status", false)
+	if err != nil {
+		return "", err
 	}
+	defer cleanup()
+	args := []string{"status", "--manifest", filepath.Join(workDir, copyName)}
 	var buf strings.Builder
-	err := d.deps.Runner.Run(ctx, execx.Cmd{Name: "kubeone", Args: args, Stdout: &buf, Stderr: &buf})
+	err = d.deps.Runner.Run(ctx, execx.Cmd{Name: "kubeone", Args: args, Stdout: &buf, Stderr: &buf})
 	out := strings.ToLower(buf.String())
 	if err == nil {
 		switch {
 		case containsAny(out, "degraded", "not healthy", "unhealthy"):
-			return "Degraded"
+			return "Degraded", nil
 		case strings.Contains(out, "healthy"):
-			return "Healthy"
+			return "Healthy", nil
 		default:
-			return "Unknown"
+			return "Unknown", nil
 		}
 	}
 	if containsAny(out, "no such file", "not found", "connection refused") {
-		return "NotFound"
+		return "NotFound", nil
 	}
-	return "Unknown"
+	return "Unknown", nil
 }
 
 // KubeconfigPath is where kubeone apply writes the kubeconfig (bash:

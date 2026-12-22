@@ -7,7 +7,9 @@
 #
 # Work directory convention: .lok8s/<domain>/.kubeone/
 #   kubeone.yaml   — rendered KubeOneCluster manifest
-#   output.json    — tfjson (from hetzner::generate_tfjson or equivalent)
+#   output.json    the host list of an older lok8s (kubeone --tfjson). It has
+#                    no pinned host key: each kubeone call refuses it, and
+#                    lo provision removes it.
 
 import ^utils/verbose
 import ^utils/domain
@@ -832,6 +834,13 @@ kubeone::_render_manifest() {
 # the audit and node-selector files, the PKI backup <cluster>.tar.gz)
 # against the directory of the manifest: these do not change.
 #
+# Before it writes the copy, it writes the pin of each host into it
+# (kubeone::_render_pins), and a host list of an older lok8s
+# (<work_dir>/output.json) stops the call: kubeone reads no host without
+# its pin. <verb> (apply, reset, status) names the call in a message.
+# With noaddons (reset, status: they apply no addon) it copies no addon
+# and keeps the addons path of the manifest as it is.
+#
 # It runs in the subshell of kubeone::apply that owns the run. It sets
 # _kubeone_run of that subshell to the run directory as soon as the
 # directory exists, and _kubeone_copy to the manifest copy before it writes
@@ -840,7 +849,13 @@ kubeone::_render_manifest() {
 kubeone::_stage_run() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the addons hold Secret values (utils/keysonly.sh)
-  local work_dir="${1}" manifest path src made abs copy content
+  local work_dir="${1}" verb="${2:-apply}" addons="${3:-addons}" manifest path src made abs copy content
+  # A host list of an older lok8s (output.json, the --tfjson file of
+  # kubeone) has no pinned host key, so no kubeone call reads it.
+  if [[ -e "${work_dir}/output.json" || -L "${work_dir}/output.json" ]]; then
+    error "kubeone: ${work_dir}/output.json is a host list from an older lok8s, and its hosts have no pinned host key, so lo runs no kubeone ${verb}. lo provision writes the hosts into kubeone.yaml with their pins and removes output.json."
+    return 1
+  fi
   if ! manifest="$(cat -- "${work_dir}/kubeone.yaml" 2>/dev/null && printf .)"; then
     error "kubeone: cannot read ${work_dir}/kubeone.yaml"
     return 1
@@ -864,6 +879,9 @@ kubeone::_stage_run() {
     return 1
   fi
   path=""
+  # reset and status apply no addon: their copy keeps the addons path of
+  # the manifest as it is, and lo copies no addon for them.
+  [[ "${addons}" == addons ]] || info="${info%% *} "
   case "${info#* }" in
     '' | '!!null') ;;
     '!!str')
@@ -899,6 +917,7 @@ kubeone::_stage_run() {
     fi
     content="${content%.}"
   fi
+  kubeone::_render_pins content "${work_dir}" "${verb}" || return 1
   copy="${_kubeone_run}.yaml"
   if [[ -e "${copy}" || -L "${copy}" ]]; then
     error "kubeone: cannot write the manifest copy ${copy}"
@@ -909,6 +928,79 @@ kubeone::_stage_run() {
     error "kubeone: cannot write the manifest copy ${copy}"
     return 1
   fi
+}
+
+# The hosts of a manifest for kubeone::_render_pins: for each mapping in
+# controlPlane.hosts and staticWorkers.hosts, the tag and the text of its
+# hostname, of its bastion and of its sshHostPublicKey.
+_KUBEONE_MANIFEST_HOSTS='explode(.) | [((.controlPlane | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")),
+  (.staticWorkers | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")))
+  | {"ht": (.hostname | tag), "h": (.hostname | tostring), "bt": (.bastion | tag), "b": (.bastion | tostring),
+     "kt": (.sshHostPublicKey | tag), "k": (.sshHostPublicKey | tostring)}]'
+# The edit of kubeone::_render_pins: sshHostPublicKey of each host from the
+# map in KUBEONE_PINS (hostname to base64).
+_KUBEONE_MANIFEST_PINS='explode(.) | env(KUBEONE_PINS) as $p
+  | ((.controlPlane | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")),
+     (.staticWorkers | select(kind == "map") | .hosts | select(kind == "seq") | .[] | select(kind == "map")))
+  |= (.hostname as $h | .sshHostPublicKey = $p[$h])'
+
+# kubeone::_render_pins <var> <work_dir> <verb>
+# Write the pinned ssh host key of each host into the manifest text in the
+# variable <var>: sshHostPublicKey of each host of controlPlane.hosts and
+# staticWorkers.hosts, from the pin file of the cluster
+# (kubeone::_host_keys_path, the strict reader, each pin checked by
+# kubeone::_host_key_parse). kubeone::_stage_run calls it before each
+# kubeone call (apply, reset, status: <verb> names the call in a message)
+# on the copy that kubeone reads, so kubeone never reads a host without
+# the pin of the file: not in a manifest from before the pins, and not
+# after lo kubeone host-keys forget. A host whose hostname is not a server
+# name, a host with no pin and a host with a bastion stop the call. When
+# each host has its pin already, the text stays as it is. Go: renderPins.
+kubeone::_render_pins() {
+  local -n _krp_text="${1}"
+  local work_dir="${2}" verb="${3}" file domain facts pins_json="" map='{}' changed=0
+  local ht name bt bastion kt have value parsed blob list
+  local -a missing=()
+  file="$(kubeone::_host_keys_path "${work_dir}/kubeone.yaml")"
+  domain="$(basename -- "$(dirname -- "${file}")")"
+  if ! facts="$(printf '%s' "${_krp_text}" | yq --yaml-fix-merge-anchor-to-spec -o json -I0 "${_KUBEONE_MANIFEST_HOSTS}" - 2>/dev/null)"; then
+    error "kubeone: ${work_dir}/kubeone.yaml does not parse as YAML"
+    return 1
+  fi
+  [[ "${facts}" != '[]' ]] || return 0
+  pins_json="$(kubeone::_host_keys_read "${file}")" || return 1
+  # The fields are split at a unit separator: a tab is IFS white space, so
+  # an empty field would vanish.
+  while IFS=$'\x1f' read -r ht name bt bastion kt have; do
+    if [[ "${bt}" != '!!null' && -n "${bastion}" ]]; then
+      error "kubeone: ${name} has a bastion host in ${work_dir}/kubeone.yaml. A bastion host is not supported with pinned host keys yet, so lo runs no kubeone ${verb}."
+      return 1
+    fi
+    if [[ "${ht}" != '!!str' || ! "${name}" =~ ${_KUBEONE_HOST_NAME_RE} ]]; then
+      error "kubeone: a host of ${work_dir}/kubeone.yaml has no hostname that is a server name, so it cannot have a pin in ${file}, and lo runs no kubeone ${verb}."
+      return 1
+    fi
+    value="$(jq -r --arg n "${name}" '.[$n] // empty' <<<"${pins_json}")"
+    if [[ -z "${value}" ]]; then
+      missing+=("${name}")
+      continue
+    fi
+    parsed="$(kubeone::_host_key_parse "${name}" "${value}" "${file}")" || return 1
+    blob="${parsed% *}"
+    [[ "${kt}" == '!!str' && "${have}" == "${blob}" ]] || changed=1
+    map="$(jq -c --arg n "${name}" --arg v "${blob}" '.[$n] = $v' <<<"${map}")" || return 1
+  done < <(jq -r '.[] | [.ht, .h, .bt, .b, .kt, .k] | map(tostring | gsub("[\u001f\n]"; " ")) | join("\u001f")' <<<"${facts}")
+  if (( ${#missing[@]} )); then
+    list="$(printf '%s, ' "${missing[@]}")"
+    error "kubeone: no pinned host key for ${list%, } in ${file}, so lo runs no kubeone ${verb}. On a running cluster: lo kubeone host-keys capture --domain ${domain}. For a host that is not in the cluster: lo provision --trust-host-key ${missing[0]}=SHA256:<fingerprint> (the fingerprint from the console of the provider)."
+    return 1
+  fi
+  (( changed )) || return 0
+  if ! _krp_text="$(printf '%s' "${_krp_text}" | KUBEONE_PINS="${map}" yq --yaml-fix-merge-anchor-to-spec "${_KUBEONE_MANIFEST_PINS}" - && printf .)"; then
+    error "kubeone: cannot write the pins into the manifest copy of ${work_dir}/kubeone.yaml"
+    return 1
+  fi
+  _krp_text="${_krp_text%.}"
 }
 
 # kubeone::_clean_path <path>: <path> in its shortest form, as Go's
@@ -1054,9 +1146,6 @@ kubeone::apply() {
     return 1
   fi
 
-  local tfjson=0
-  [[ ! -f "${work_dir}/output.json" ]] || tfjson=1
-
   # A reinstalled static worker leaves a stale not-Ready node object that
   # trips kubeone's "broken host" preflight (apply aborts). Remove it first —
   # safe: static workers only (never CP/etcd), only a not-Ready node whose
@@ -1091,13 +1180,12 @@ kubeone::apply() {
   (
     _kubeone_run="" _kubeone_copy=""
     trap '[[ -z "${_kubeone_run}" ]] || rm -rf -- "${_kubeone_run}"; [[ -z "${_kubeone_copy}" ]] || rm -f -- "${_kubeone_copy}"' EXIT
-    kubeone::_stage_run "${work_dir}" || exit 1
+    kubeone::_stage_run "${work_dir}" apply || exit 1
     local -a kubeone_args=(
       apply
       --manifest "${_kubeone_copy##*/}"
       --auto-approve
     )
-    (( ! tfjson )) || kubeone_args+=(--tfjson output.json)
     debug "Running (in ${work_dir}): kubeone ${kubeone_args[*]}"
     cd "${work_dir}" || exit 1
     [[ -z "${HROBOT_USER:+set}" ]]     || export ROBOT_USER="${HROBOT_USER}" HETZNER_ROBOT_USER="${HROBOT_USER}"
@@ -1857,23 +1945,27 @@ kubeone::reset() {
     return 1
   fi
 
-  local -a kubeone_args=(
-    reset
-    --manifest "${work_dir}/kubeone.yaml"
-    --auto-approve
+  # kubeone reads a private copy with the pin of each host
+  # (kubeone::_stage_run reset noaddons), which the EXIT trap of the
+  # subshell removes, as in kubeone::apply.
+  (
+    _kubeone_run="" _kubeone_copy=""
+    trap '[[ -z "${_kubeone_run}" ]] || rm -rf -- "${_kubeone_run}"; [[ -z "${_kubeone_copy}" ]] || rm -f -- "${_kubeone_copy}"' EXIT
+    kubeone::_stage_run "${work_dir}" reset noaddons || exit 1
+    local -a kubeone_args=(
+      reset
+      --manifest "${_kubeone_copy}"
+      --auto-approve
+    )
+    debug "Running: kubeone ${kubeone_args[*]}"
+    kubeone "${kubeone_args[@]}"
   )
-
-  if [[ -f "${work_dir}/output.json" ]]; then
-    kubeone_args+=(--tfjson "${work_dir}/output.json")
-  fi
-
-  debug "Running: kubeone ${kubeone_args[*]}"
-  kubeone "${kubeone_args[@]}"
 }
 
 # Parse kubeone status output into a single-word status.
 # Usage: kubeone::status <work_dir>
-# Outputs: Healthy | Degraded | NotFound | Unknown
+# Outputs: Healthy | Degraded | NotFound | Unknown. A manifest that lo
+# cannot pin (kubeone::_stage_run) prints no word: its error, and rc 1.
 kubeone::status() {
   local work_dir="${1}"
 
@@ -1882,34 +1974,30 @@ kubeone::status() {
     return
   fi
 
-  local -a kubeone_args=(
-    status
-    --manifest "${work_dir}/kubeone.yaml"
+  (
+    _kubeone_run="" _kubeone_copy=""
+    trap '[[ -z "${_kubeone_run}" ]] || rm -rf -- "${_kubeone_run}"; [[ -z "${_kubeone_copy}" ]] || rm -f -- "${_kubeone_copy}"' EXIT
+    kubeone::_stage_run "${work_dir}" status noaddons || exit 1
+    local output
+    if output=$(kubeone status --manifest "${_kubeone_copy}" 2>&1); then
+      # Check for known status patterns in kubeone output. Negative patterns
+      # FIRST: "not healthy" contains "healthy", so testing "healthy" first
+      # reported a degraded cluster as Healthy.
+      if echo "${output}" | grep -qi "degraded\|not healthy\|unhealthy"; then
+        echo "Degraded"
+      elif echo "${output}" | grep -qi "healthy"; then
+        echo "Healthy"
+      else
+        echo "Unknown"
+      fi
+    else
+      if echo "${output}" | grep -qi "no such file\|not found\|connection refused"; then
+        echo "NotFound"
+      else
+        echo "Unknown"
+      fi
+    fi
   )
-
-  if [[ -f "${work_dir}/output.json" ]]; then
-    kubeone_args+=(--tfjson "${work_dir}/output.json")
-  fi
-
-  local output
-  if output=$(kubeone "${kubeone_args[@]}" 2>&1); then
-    # Check for known status patterns in kubeone output. Negative patterns
-    # FIRST: "not healthy" contains "healthy", so testing "healthy" first
-    # reported a degraded cluster as Healthy.
-    if echo "${output}" | grep -qi "degraded\|not healthy\|unhealthy"; then
-      echo "Degraded"
-    elif echo "${output}" | grep -qi "healthy"; then
-      echo "Healthy"
-    else
-      echo "Unknown"
-    fi
-  else
-    if echo "${output}" | grep -qi "no such file\|not found\|connection refused"; then
-      echo "NotFound"
-    else
-      echo "Unknown"
-    fi
-  fi
 }
 
 # Get kubeconfig path (written by kubeone apply).

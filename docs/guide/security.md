@@ -234,7 +234,26 @@ hosts:
 
 `lo provision` writes the pin of each host into the KubeOne manifest
 (`sshHostPublicKey`). KubeOne then refuses a host that shows another key.
-`lo recover`, `lo destroy` and `lo status` read the same manifest.
+
+Each KubeOne call of lo (`kubeone apply` in `lo provision` and
+`lo recover`, `kubeone reset` in `lo destroy`, `kubeone status` in
+`lo status`) reads a private copy of the manifest. lo writes the pins of
+`host-keys.yaml` into that copy first, so the pins of the file count, not
+the pins in the manifest. A cluster from before the pins needs only
+`lo kubeone host-keys capture`, and a pin that `lo kubeone host-keys
+forget` removed no longer counts. Each of these stops the call, and
+KubeOne does not run:
+
+- a host with no pin in `host-keys.yaml`;
+- a host with a bastion host: lo does not support a bastion with pinned
+  host keys yet;
+- an `output.json` in `.kubeone/`, the host list of an older lok8s: its
+  hosts have no pins. `lo provision` writes the hosts into the manifest
+  with their pins and removes the file.
+
+`lo destroy` goes on with the destroy of the infrastructure after a
+`kubeone reset` that stops, as after any failed reset: lo does not connect
+to the hosts without their pins.
 
 ### A host with no pin stops the run
 

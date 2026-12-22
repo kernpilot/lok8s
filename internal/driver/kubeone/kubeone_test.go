@@ -221,19 +221,226 @@ func TestApplyKubeOneReadsACopyOfAManifestWithoutAddons(t *testing.T) {
 	}
 }
 
-func TestApplyAddsTfjsonWhenPresent(t *testing.T) {
+// A host list of an older lok8s (output.json, the --tfjson file of
+// kubeone) has no pinned host key: apply, reset and status refuse it, and
+// kubeone does not run (bash: the same).
+func TestKubeOneCallsRefuseALegacyOutputJSON(t *testing.T) {
 	clearVarEnv(t)
-	d, runner, _, p := testDriver(t, nil)
+	d, runner, errBuf, p := testDriver(t, nil)
 	wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
 	testutil.WriteFile(t, filepath.Join(wd, "kubeone.yaml"), "name: test-prod\n")
 	testutil.WriteFile(t, filepath.Join(wd, "output.json"), "{}")
+	calls := map[string]func() error{
+		"apply": func() error { return d.Apply(t.Context(), wd, "") },
+		"reset": func() error { return d.Reset(t.Context(), wd) },
+		"status": func() error {
+			got, err := d.Status(t.Context(), "test.lok8s.dev")
+			if got != "" {
+				t.Errorf("status = %q, want no word", got)
+			}
+			return err
+		},
+	}
+	for verb, call := range calls {
+		errBuf.Reset()
+		if err := call(); err == nil {
+			t.Errorf("%s: no error", verb)
+		}
+		want := filepath.Join(wd, "output.json") + " is a host list from an older lok8s, and its hosts have no pinned host key, so lo runs no kubeone " + verb + ". lo provision writes the hosts into kubeone.yaml with their pins and removes output.json."
+		if !strings.Contains(errBuf.String(), want) {
+			t.Errorf("%s: stderr = %q", verb, errBuf.String())
+		}
+	}
+	if len(runner.calls) != 0 {
+		t.Errorf("kubeone ran: %v", runner.calls)
+	}
+}
 
+// pinnedManifest is a manifest with cp-0 (no pin in it) and worker-0 (the
+// pin EC3, stale against the pin file of the tests: EC1 and EC2).
+func pinnedManifest(k map[string]string) string {
+	return "apiVersion: kubeone.k8c.io/v1beta2\nkind: KubeOneCluster\ncontrolPlane:\n  hosts:\n" +
+		"    - publicAddress: \"203.0.113.1\"\n      hostname: \"cp-0\"\n" +
+		"staticWorkers:\n  hosts:\n    - publicAddress: \"203.0.113.2\"\n      hostname: \"worker-0\"\n" +
+		"      sshHostPublicKey: \"" + k["EC3"] + "\"\n"
+}
+
+// hostKeyIn is sshHostPublicKey of the host name in section of the
+// manifest raw ("" when it has none).
+func hostKeyIn(t *testing.T, raw []byte, section, name string) string {
+	t.Helper()
+	root, err := parseYAMLDoc(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seq := mapValue(mapValue(root, section), "hosts"); seq != nil {
+		for _, h := range seq.Content {
+			if hn := mapValue(h, "hostname"); hn != nil && hn.Value == name {
+				if key := mapValue(h, "sshHostPublicKey"); key != nil {
+					return key.Value
+				}
+				return ""
+			}
+		}
+	}
+	t.Fatalf("no host %s in %s of %s", name, section, raw)
+	return ""
+}
+
+// The copy that kubeone reads has the pins of host-keys.yaml, not those of
+// kubeone.yaml: for apply, reset and status. reset and status read it by
+// its absolute path; kubeone.yaml stays as it was, and no copy is left.
+func TestKubeOneCallsReadThePinsOfThePinFile(t *testing.T) {
+	k := fixtureKeys(t)
+	clearVarEnv(t)
+	d, runner, _, p := testDriver(t, nil)
+	wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
+	manifest := pinnedManifest(k)
+	testutil.WriteFile(t, filepath.Join(wd, "kubeone.yaml"), manifest)
+	if err := WriteHostKeys(filepath.Join(p.Clusters, "test.lok8s.dev", HostKeysFile), map[string]string{
+		"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"],
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var read []byte
+	runner.handler = func(c execx.Cmd) error {
+		path := c.Args[2]
+		if c.Dir != "" {
+			path = filepath.Join(c.Dir, path)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read = b
+		if c.Stdout != nil {
+			fmt.Fprint(c.Stdout, "all components healthy")
+		}
+		return nil
+	}
+	check := func(verb string) {
+		t.Helper()
+		if got := hostKeyIn(t, read, "controlPlane", "cp-0"); got != k["EC1"] {
+			t.Errorf("%s: cp-0 = %q, want EC1", verb, got)
+		}
+		if got := hostKeyIn(t, read, "staticWorkers", "worker-0"); got != k["EC2"] {
+			t.Errorf("%s: worker-0 = %q, want EC2 (the pin file wins over the stale pin of kubeone.yaml)", verb, got)
+		}
+		if b, _ := os.ReadFile(filepath.Join(wd, "kubeone.yaml")); string(b) != manifest {
+			t.Errorf("%s: kubeone.yaml changed:\n%s", verb, b)
+		}
+		if left, _ := filepath.Glob(filepath.Join(wd, runPrefix+"*")); len(left) != 0 {
+			t.Errorf("%s: the run copy is left: %v", verb, left)
+		}
+	}
 	if err := d.Apply(t.Context(), wd, ""); err != nil {
 		t.Fatal(err)
 	}
-	args := strings.Join(runner.calls[0].Args, " ")
-	if !strings.Contains(args, "--tfjson output.json") {
-		t.Errorf("args missing relative --tfjson: %s", args)
+	check("apply")
+	if err := d.Reset(t.Context(), wd); err != nil {
+		t.Fatal(err)
+	}
+	check("reset")
+	c := runner.calls[len(runner.calls)-1]
+	if c.Dir != "" || len(c.Args) != 4 || c.Args[0] != "reset" || c.Args[3] != "--auto-approve" ||
+		filepath.Dir(c.Args[2]) != wd || !strings.HasPrefix(filepath.Base(c.Args[2]), runPrefix) {
+		t.Errorf("reset: Dir %q, args %v; want reset --manifest %s/%s<random>.yaml --auto-approve", c.Dir, c.Args, wd, runPrefix)
+	}
+	got, err := d.Status(t.Context(), "test.lok8s.dev")
+	if err != nil || got != "Healthy" {
+		t.Fatalf("status = %q, %v; want Healthy", got, err)
+	}
+	check("status")
+	if c := runner.calls[len(runner.calls)-1]; len(c.Args) != 3 || c.Args[0] != "status" || filepath.Dir(c.Args[2]) != wd {
+		t.Errorf("status args %v", c.Args)
+	}
+}
+
+// When each host has its pin already, the copy holds the bytes that lo
+// read (a comment stays).
+func TestApplyCopyKeepsTheBytesWhenEachHostHasItsPin(t *testing.T) {
+	k := fixtureKeys(t)
+	clearVarEnv(t)
+	d, runner, _, p := testDriver(t, nil)
+	wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
+	manifest := strings.Replace(pinnedManifest(k), k["EC3"], k["EC2"], 1)
+	manifest = strings.Replace(manifest, "      hostname: \"cp-0\"\n", "      hostname: \"cp-0\"\n      sshHostPublicKey: \""+k["EC1"]+"\"\n", 1) +
+		"# a comment that an edit of the copy would not keep\n"
+	testutil.WriteFile(t, filepath.Join(wd, "kubeone.yaml"), manifest)
+	if err := WriteHostKeys(filepath.Join(p.Clusters, "test.lok8s.dev", HostKeysFile), map[string]string{
+		"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"],
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var read string
+	runner.handler = func(c execx.Cmd) error {
+		b, err := os.ReadFile(filepath.Join(c.Dir, c.Args[2]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		read = string(b)
+		return nil
+	}
+	if err := d.Apply(t.Context(), wd, ""); err != nil {
+		t.Fatal(err)
+	}
+	if read != manifest {
+		t.Errorf("kubeone read:\n%s\nwant the bytes of kubeone.yaml:\n%s", read, manifest)
+	}
+}
+
+// A host with no pin in host-keys.yaml (also one with a stale pin in
+// kubeone.yaml, as after lo kubeone host-keys forget), and a host with a
+// bastion, stop reset and status, and kubeone does not run.
+func TestResetAndStatusRefuseAHostThatTheyCannotPin(t *testing.T) {
+	k := fixtureKeys(t)
+	for name, tc := range map[string]struct {
+		pins     map[string]string
+		manifest func(string) string
+		want     string
+	}{
+		"no pin": {
+			pins:     map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"]},
+			manifest: func(m string) string { return m },
+			want:     "kubeone: no pinned host key for worker-0 in %[1]s, so lo runs no kubeone %[2]s. On a running cluster: lo kubeone host-keys capture --domain test.lok8s.dev.",
+		},
+		"a bastion": {
+			pins: map[string]string{"cp-0": "ecdsa-sha2-nistp256 " + k["EC1"], "worker-0": "ecdsa-sha2-nistp256 " + k["EC2"]},
+			manifest: func(m string) string {
+				return strings.Replace(m, "      hostname: \"worker-0\"\n", "      hostname: \"worker-0\"\n      bastion: \"198.51.100.9\"\n", 1)
+			},
+			want: "kubeone: worker-0 has a bastion host in %[3]s. A bastion host is not supported with pinned host keys yet, so lo runs no kubeone %[2]s.",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearVarEnv(t)
+			d, runner, errBuf, p := testDriver(t, nil)
+			wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
+			testutil.WriteFile(t, filepath.Join(wd, "kubeone.yaml"), tc.manifest(pinnedManifest(k)))
+			pinFile := filepath.Join(p.Clusters, "test.lok8s.dev", HostKeysFile)
+			if err := WriteHostKeys(pinFile, tc.pins); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Reset(t.Context(), wd); err == nil {
+				t.Error("reset: no error")
+			}
+			if want := fmt.Sprintf(tc.want, pinFile, "reset", filepath.Join(wd, "kubeone.yaml")); !strings.Contains(errBuf.String(), want) {
+				t.Errorf("reset: stderr = %q\nwant %q", errBuf.String(), want)
+			}
+			errBuf.Reset()
+			if got, err := d.Status(t.Context(), "test.lok8s.dev"); err == nil || got != "" {
+				t.Errorf("status = %q, %v; want no word and an error", got, err)
+			}
+			if want := fmt.Sprintf(tc.want, pinFile, "status", filepath.Join(wd, "kubeone.yaml")); !strings.Contains(errBuf.String(), want) {
+				t.Errorf("status: stderr = %q\nwant %q", errBuf.String(), want)
+			}
+			if len(runner.calls) != 0 {
+				t.Errorf("kubeone ran: %v", runner.calls)
+			}
+			if left, _ := filepath.Glob(filepath.Join(wd, runPrefix+"*")); len(left) != 0 {
+				t.Errorf("the run copy is left: %v", left)
+			}
+		})
 	}
 }
 
@@ -278,7 +485,6 @@ func TestResetUsesAbsolutePaths(t *testing.T) {
 	d, runner, _, p := testDriver(t, nil)
 	wd := filepath.Join(p.Clusters, "test.lok8s.dev", ".kubeone")
 	testutil.WriteFile(t, filepath.Join(wd, "kubeone.yaml"), "name: test-prod\n")
-	testutil.WriteFile(t, filepath.Join(wd, "output.json"), "{}")
 
 	if err := d.Reset(t.Context(), wd); err != nil {
 		t.Fatal(err)
@@ -287,12 +493,8 @@ func TestResetUsesAbsolutePaths(t *testing.T) {
 	if c.Dir != "" {
 		t.Errorf("reset must not change CWD, got Dir=%q", c.Dir)
 	}
-	args := strings.Join(c.Args, " ")
-	if !strings.Contains(args, "--manifest "+filepath.Join(wd, "kubeone.yaml")) {
-		t.Errorf("reset manifest not absolute: %s", args)
-	}
-	if !strings.Contains(args, "--tfjson "+filepath.Join(wd, "output.json")) {
-		t.Errorf("reset tfjson not absolute: %s", args)
+	if len(c.Args) != 4 || !filepath.IsAbs(c.Args[2]) || filepath.Dir(c.Args[2]) != wd {
+		t.Errorf("reset manifest is not an absolute copy in the work dir: %v", c.Args)
 	}
 }
 

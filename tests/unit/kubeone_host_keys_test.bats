@@ -241,6 +241,151 @@ _manifest_unchanged() {
   diff <(printf '%s\n' "${output}") "${_PROJECT_ROOT}/internal/driver/kubeone/testdata/host-keys.golden.yaml"
 }
 
+# ── each kubeone call reads the pins of host-keys.yaml ──
+# kubeone::_stage_run writes the pin of each host into the copy that
+# kubeone reads (kubeone::_render_pins), for apply, reset and status. The
+# kubeone stub logs its argv and keeps the manifest that it read.
+
+# _pinned_setup: a manifest with cp-0 (no pin in it) and worker-0 (a stale
+# pin, EC3), and a kubeone stub.
+_pinned_setup() {
+  cat > "${MANIFEST}" <<YAML
+apiVersion: kubeone.k8c.io/v1beta2
+kind: KubeOneCluster
+controlPlane:
+  hosts:
+    - publicAddress: "203.0.113.1"
+      hostname: "cp-0"
+staticWorkers:
+  hosts:
+    - publicAddress: "203.0.113.2"
+      hostname: "worker-0"
+      sshHostPublicKey: "${EC3}"
+YAML
+  KUBEONE_LOG="${BATS_TEST_TMPDIR}/kubeone.log"
+  KUBEONE_READ="${BATS_TEST_TMPDIR}/kubeone-read.yaml"
+  : > "${KUBEONE_LOG}"
+  rm -f "${KUBEONE_READ}"
+  kubeone() {
+    printf '%s\n' "$*" >> "${KUBEONE_LOG}"
+    local prev="" a
+    for a in "$@"; do
+      [[ "${prev}" != --manifest ]] || cp -- "${a}" "${KUBEONE_READ}"
+      prev="${a}"
+    done
+    echo "all components healthy"
+  }
+}
+
+# _stage_apply <work_dir>: the copy of an apply (kubeone::_stage_run, in a
+# subshell as in kubeone::apply), printed; the copy is removed after.
+_stage_apply() {
+  (
+    _kubeone_run="" _kubeone_copy=""
+    trap '[[ -z "${_kubeone_run}" ]] || rm -rf -- "${_kubeone_run}"; [[ -z "${_kubeone_copy}" ]] || rm -f -- "${_kubeone_copy}"' EXIT
+    kubeone::_stage_run "${1}" apply || exit 1
+    cat -- "${_kubeone_copy}"
+  )
+}
+
+# _run_left: the run directories and copies that the call left.
+_run_left() { find "${MANIFEST%/*}" -maxdepth 1 -name '.kubeone-run-*' | wc -l; }
+
+@test "reset and status: kubeone reads a copy with the pins of host-keys.yaml, not the pins of kubeone.yaml" {
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  cp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+  run kubeone::reset "${MANIFEST%/*}"
+  assert_success
+  run cat "${KUBEONE_LOG}"
+  assert_output --regexp "^reset --manifest ${MANIFEST%/*}/\.kubeone-run-[A-Za-z0-9]+\.yaml --auto-approve$"
+  [ "$(yq -r '.controlPlane.hosts[0].sshHostPublicKey' "${KUBEONE_READ}")" = "${EC1}" ]
+  [ "$(yq -r '.staticWorkers.hosts[0].sshHostPublicKey' "${KUBEONE_READ}")" = "${EC2}" ]
+  cmp "${MANIFEST}" "${BATS_TEST_TMPDIR}/manifest.before"
+  [ "$(_run_left)" = 0 ]
+
+  : > "${KUBEONE_LOG}"
+  run kubeone::status "${MANIFEST%/*}"
+  assert_success
+  assert_output "Healthy"
+  run cat "${KUBEONE_LOG}"
+  assert_output --regexp "^status --manifest ${MANIFEST%/*}/\.kubeone-run-[A-Za-z0-9]+\.yaml$"
+  [ "$(yq -r '.staticWorkers.hosts[0].sshHostPublicKey' "${KUBEONE_READ}")" = "${EC2}" ]
+  [ "$(_run_left)" = 0 ]
+}
+
+@test "reset and status: a host with no pin in host-keys.yaml stops the call, and kubeone does not run" {
+  # worker-0 has a stale pin in kubeone.yaml (as after lo kubeone host-keys
+  # forget): it does not count.
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1
+  local verb
+  for verb in reset status; do
+    : > "${KUBEONE_LOG}"
+    run "kubeone::${verb}" "${MANIFEST%/*}"
+    assert_failure
+    assert_output --partial "[error] kubeone: no pinned host key for worker-0 in ${PINS}, so lo runs no kubeone ${verb}. On a running cluster: lo kubeone host-keys capture --domain test.dev."
+    refute_output --partial "Healthy"
+    [ ! -s "${KUBEONE_LOG}" ]
+    [ "$(_run_left)" = 0 ]
+  done
+  # No pin file at all: the same stop.
+  rm -f "${PINS}"
+  run kubeone::reset "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "no pinned host key for cp-0, worker-0 in ${PINS}"
+  [ ! -s "${KUBEONE_LOG}" ]
+}
+
+@test "apply, reset and status: a host with a bastion is refused (not supported with pins yet)" {
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  yq -i '.staticWorkers.hosts[0].bastion = "198.51.100.9"' "${MANIFEST}"
+  local verb
+  for verb in reset status; do
+    run "kubeone::${verb}" "${MANIFEST%/*}"
+    assert_failure
+    assert_output --partial "[error] kubeone: worker-0 has a bastion host in ${MANIFEST}. A bastion host is not supported with pinned host keys yet, so lo runs no kubeone ${verb}."
+  done
+  run _stage_apply "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "so lo runs no kubeone apply."
+  [ ! -s "${KUBEONE_LOG}" ]
+}
+
+@test "apply, reset and status: a host list of an older lok8s (output.json) stops the call" {
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  printf '{}\n' > "${MANIFEST%/*}/output.json"
+  local verb
+  for verb in reset status; do
+    run "kubeone::${verb}" "${MANIFEST%/*}"
+    assert_failure
+    assert_output --partial "[error] kubeone: ${MANIFEST%/*}/output.json is a host list from an older lok8s, and its hosts have no pinned host key, so lo runs no kubeone ${verb}."
+  done
+  run _stage_apply "${MANIFEST%/*}"
+  assert_failure
+  assert_output --partial "so lo runs no kubeone apply. lo provision writes the hosts into kubeone.yaml with their pins and removes output.json."
+  [ ! -s "${KUBEONE_LOG}" ]
+}
+
+@test "the apply copy: the pins of host-keys.yaml, and the bytes of kubeone.yaml when each host has its pin" {
+  _pinned_setup
+  write_host_keys "${PINS}" cp-0=EC1 worker-0=EC2
+  # kubeone.yaml without the pin of cp-0 and with a stale one of worker-0.
+  run _stage_apply "${MANIFEST%/*}"
+  assert_success
+  [ "$(yq -r '.controlPlane.hosts[0].sshHostPublicKey' <<<"${output}")" = "${EC1}" ]
+  [ "$(yq -r '.staticWorkers.hosts[0].sshHostPublicKey' <<<"${output}")" = "${EC2}" ]
+  # Each host has its pin: the copy holds the bytes of kubeone.yaml.
+  yq -i ".controlPlane.hosts[0].sshHostPublicKey = \"${EC1}\" | .staticWorkers.hosts[0].sshHostPublicKey = \"${EC2}\"" "${MANIFEST}"
+  printf '# a comment that a yq edit would keep, as is\n' >> "${MANIFEST}"
+  run _stage_apply "${MANIFEST%/*}"
+  assert_success
+  diff <(printf '%s\n' "${output}") "${MANIFEST}"
+  [ "$(_run_left)" = 0 ]
+}
+
 # ── --trust-host-key ─────────────────────────────────────
 
 @test "--trust-host-key: a key with the given fingerprint is recorded and rendered" {
