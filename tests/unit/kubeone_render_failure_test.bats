@@ -155,7 +155,8 @@ _pools_yaml() {
       replicas: 1
       type: cx22')"
   for case in 'keys | length:fail' 'keys | .[]:fail' 'keys | length:empty' 'keys | length:word' \
-    'keys | length:octal' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+    'keys | length:octal' 'keys | length:okfail' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' \
+    'keys | .[]:cut' 'keys | .[]:okfail' 'kind:fail' 'kind:okfail'; do
     needle=".spec.workers // {} | ${case%:*}" mode="${case##*:}"
     yq_stub "${dir}" "${needle}" "${mode}"
     rm -rf "${BATS_TEST_TMPDIR}/work"

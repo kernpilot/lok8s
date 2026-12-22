@@ -529,15 +529,16 @@ _capi_pools() {
   # general and general-b: a list cut after its first name, or that gives it
   # twice, still names a pool of the spec each time.
   spec="$(_capi_pools '.spec.workers = {"general": {"replicas": 1, "type": "cax11"}, "general-b": {"replicas": 1, "type": "cax11"}}')"
-  for case in 'kind:fail' 'kind:empty' 'kind:word' 'keys | length:fail' 'keys | length:empty' 'keys | length:word' \
-    'keys | length:octal' 'keys | .[]:fail' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+  for case in 'kind:fail' 'kind:empty' 'kind:word' 'kind:okfail' 'keys | length:fail' 'keys | length:empty' \
+    'keys | length:word' 'keys | length:octal' 'keys | length:okfail' 'keys | length:byte' 'keys | .[]:fail' \
+    'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut' 'keys | .[]:okfail'; do
     yq_stub "${dir}" ".spec.workers // {} | ${case%:*}" "${case##*:}"
     PATH="${dir}:${saved_path}"
     run capi::generate "${spec}" "hetzner"
     PATH="${saved_path}"
     assert_failure
     assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${spec}"
-    refute_output --partial "kind: MachineDeployment"
+    refute_output --partial "kind:"
   done
 }
 
@@ -561,7 +562,7 @@ _capi_pools() {
     run capi::generate "${spec}" "hetzner"
     assert_failure
     assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${spec}"
-    refute_output --partial "kind: MachineDeployment"
+    refute_output --partial "kind:"
   done
 }
 

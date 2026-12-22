@@ -560,7 +560,11 @@ no_temp_files() {
 #   word   exit 0 with the line "1 x" (not a number, and not an
 #          arithmetic expression);
 #   octal  exit 0 with the line "08" (bash arithmetic reads it as a bad
-#          octal number).
+#          octal number);
+#   okfail the whole real output, then exit 1 (a read that fails after a
+#          complete result);
+#   byte   exit 0 with the first byte of the real output only (a count of
+#          10 cut to 1, with no line end).
 yq_stub() {
   local dir="${1}" real
   real="$(command -v yq)" || { echo "yq_stub: no yq on PATH" >&2; return 1; }
@@ -578,6 +582,8 @@ if [[ "$*" == *"${needle}"* ]]; then
     cut) out="$("${real}" "$@" && printf .)" || exit; out="${out%.}"; printf %s "${out%?}"; exit 0 ;;
     word) echo "1 x"; exit 0 ;;
     octal) echo 08; exit 0 ;;
+    okfail) "${real}" "$@"; exit 1 ;;
+    byte) out="$("${real}" "$@")" || exit; printf '%s' "${out:0:1}"; exit 0 ;;
   esac
 fi
 exec "${real}" "$@"

@@ -7,6 +7,46 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func TestLookupOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		want      string
+		fails     bool
+	}{
+		{name: "once", doc: "spec: {workers: {a: 1}}", want: "map"},
+		{name: "missing", doc: "spec: {}", want: ""},
+		{name: "spec not a mapping", doc: "spec: abc", want: ""},
+		{name: "workers twice", doc: "spec:\n  workers: {a: 1}\n  workers: {}\n", fails: true},
+		{name: "spec twice", doc: "spec: {workers: {a: 1}}\nspec: {}\n", fails: true},
+		{name: "an alias stays an alias", doc: "w: &w {a: 1}\nspec: {workers: *w}", want: "alias"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var root yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.doc), &root); err != nil {
+				t.Fatal(err)
+			}
+			got, err := LookupOnce(&root, "spec", "workers")
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("want an error, got %v", got)
+				}
+				return
+			}
+			kind := ""
+			switch {
+			case got == nil:
+			case got.Kind == yaml.AliasNode:
+				kind = "alias"
+			case got.Kind == yaml.MappingNode:
+				kind = "map"
+			}
+			if err != nil || kind != tc.want {
+				t.Fatalf("got %q, %v; want %q", kind, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestReadMapKeys(t *testing.T) {
 	var root yaml.Node
 	doc := "a: &a {x: 1}\nn: &n ~\nnull: ~\nfalse: false\nmap: {b: 1, c: 2}\nlist: [b]\ntext: abc\nalias: *a\nalias-to-null: *n\n"

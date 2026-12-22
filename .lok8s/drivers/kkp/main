@@ -72,6 +72,15 @@ driver::provision() {
 
   kkp::validate_url "${KKP_API_URL}" || return 1
 
+  # The worker pools are read before the first create (step 4), as
+  # _create_worker_pools reads them: a spec whose pools cannot be read stops
+  # here, and KKP gets no cluster for it.
+  local -a spec_pools=()
+  if ! spec::pool_list spec_pools "${cluster_yaml}"; then
+    error "cannot read the worker pools (spec.workers) of ${cluster_yaml}"
+    return 1
+  fi
+
   # 3. Idempotent re-run: reuse a previously created cluster if it still exists
   local cluster_id=""
   if [[ -f "${work_dir}/cluster_id" ]]; then
@@ -359,10 +368,27 @@ _create_worker_pools() {
   kkp::wait_components "${project_id}" "${cluster_id}" "${KKP_WAIT_TIMEOUT}" \
     machineController operatingSystemManager || return 1
 
-  # Idempotent re-run: skip pools that already exist
-  local existing_pools
-  existing_pools=$(kkp::list_machinedeployments "${project_id}" "${cluster_id}" 2>/dev/null \
-    | jq -r '.[].name' 2>/dev/null) || existing_pools=""
+  # Idempotent re-run: skip pools that already exist. The list is a checked
+  # read: a request that fails, or a body that is not a list of objects
+  # with a name (text with no control character), stops before any create.
+  # Read as "no pool yet", it made each pool again. The names are split in
+  # bash, with no here-string.
+  local list_json existing_text existing_name
+  local -a existing=()
+  if ! list_json="$(kkp::list_machinedeployments "${project_id}" "${cluster_id}" 2>/dev/null)" \
+     || ! existing_text="$(printf '%s' "${list_json}" | jq -r 'if type == "array" and all(.[]; type == "object" and (.name | type) == "string" and (.name | test("[[:cntrl:]]") | not)) then .[].name else error("not a list of machine deployments") end' 2>/dev/null && printf .)"; then
+    error "cannot read the machine deployments of KKP cluster ${cluster_id}, so lo creates no worker pool"
+    return 1
+  fi
+  existing_text="${existing_text%.}"
+  while [[ -n "${existing_text}" ]]; do
+    if [[ "${existing_text}" != *$'\n'* ]]; then
+      error "cannot read the machine deployments of KKP cluster ${cluster_id}, so lo creates no worker pool"
+      return 1
+    fi
+    existing+=("${existing_text%%$'\n'*}")
+    existing_text="${existing_text#*$'\n'}"
+  done
 
   # while-read, not `for … in $(yq …)`: word-splitting would break a
   # whitespace-bearing pool name into fragments BEFORE validation, and each
@@ -375,8 +401,16 @@ _create_worker_pools() {
 
     # A match in bash, not grep on a here-string: a long list needs a temp
     # file, and when it cannot get one grep does not run and the pool is
-    # created again.
-    if [[ $'\n'"${existing_pools}"$'\n' == *$'\n'"${pool}"$'\n'* ]]; then
+    # created again. `[ = ]` compares the bytes: [[ == ]] would follow
+    # nocasematch, and pool-A would match pool-a.
+    local exists=0
+    for existing_name in "${existing[@]}"; do
+      if [ "${existing_name}" = "${pool}" ]; then
+        exists=1
+        break
+      fi
+    done
+    if (( exists )); then
       debug "Worker pool ${pool} already exists — skipping create"
       continue
     fi

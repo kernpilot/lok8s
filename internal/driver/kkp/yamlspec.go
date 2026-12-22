@@ -49,7 +49,11 @@ func (d specDoc) providerName(def string) string {
 // mapping, a name that is not a scalar, a name with a control character
 // and a name twice are an error.
 func (d specDoc) poolNames() ([]string, error) {
-	names, _, err := yqsem.ReadMapKeys(yqsem.MapValue(d.Lookup("spec"), "workers"))
+	raw, err := yqsem.LookupOnce(d.Root, "spec", "workers")
+	if err != nil {
+		return nil, err
+	}
+	names, _, err := yqsem.ReadMapKeys(raw)
 	return names, err
 }
 

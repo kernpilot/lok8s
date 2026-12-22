@@ -323,7 +323,8 @@ exec "${REAL_YQ}" "$@"'
   # pass.
   local case needle mode dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
   for case in 'keys | length:fail' 'keys | .[]:fail' 'keys | length:empty' 'keys | length:word' \
-    'keys | length:octal' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+    'keys | length:octal' 'keys | length:okfail' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' \
+    'keys | .[]:cut' 'keys | .[]:okfail'; do
     needle=".spec.auditLog | ${case%:*}" mode="${case##*:}"
     yq_stub "${dir}" "${needle}" "${mode}"
     PATH="${dir}:${saved_path}"

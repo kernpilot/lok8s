@@ -313,3 +313,32 @@ _bracket_read_re='spec\.workers\.?\['
     assert_output ""
   done
 }
+
+@test "spec::pool_list refuses a count cut short that agrees with the keys it could read" {
+  # Ten pools: an empty name and nine with a line end. The count read gives
+  # 1 (of 10, no line end), and the read of the keys leaves out the nine:
+  # the two agreed, and the drivers skipped the empty name, with no worker.
+  local -a pools=()
+  local i dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  {
+    printf '%s\n' 'spec:' '  workers:' '    "": {type: cx22}'
+    for (( i = 1; i <= 9; i++ )); do printf '    "pool-%s\\nx": {type: cx22}\n' "${i}"; done
+  } > "${BATS_TEST_TMPDIR}/w.yaml"
+  yq_stub "${dir}" '.spec.workers // {} | keys | length' byte
+  PATH="${dir}:${saved_path}"
+  run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+  PATH="${saved_path}"
+  assert_failure
+  assert_output ""
+}
+
+@test "spec::pool_list refuses spec.workers twice, and spec twice: a path read keeps the last" {
+  local -a pools=()
+  local doc
+  for doc in 'spec:|  workers: {pool-a: {type: cx22}}|  workers: {}' 'spec: {workers: {pool-a: {type: cx22}}}|spec: {}'; do
+    printf '%s\n' "${doc//|/$'\n'}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    assert_failure
+    assert_output ""
+  done
+}

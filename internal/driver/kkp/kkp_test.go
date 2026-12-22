@@ -499,6 +499,7 @@ func TestCreateWorkerPoolsRefusesUnreadableWorkers(t *testing.T) {
 		"a text":              kkpPoolSpec + "  workers: pool-a\n",
 		"one name text twice": kkpPoolSpec + "  workers:\n    1: {flavor: cpx31}\n    \"1\": {flavor: cpx31}\n",
 		"a NUL in a name":     kkpPoolSpec + "  workers:\n    \"pool-b\\0\": {flavor: cpx31}\n",
+		"workers twice":       kkpPoolSpec + "  workers: {pool-a: {flavor: cpx31}}\n  workers: {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, runner, stderr := testDriver(t)
@@ -511,6 +512,67 @@ func TestCreateWorkerPoolsRefusesUnreadableWorkers(t *testing.T) {
 			}
 			if len(runner.calls) != 0 {
 				t.Fatalf("the pool step called %d commands before it refused", len(runner.calls))
+			}
+		})
+	}
+}
+
+// The pool names are read before the first create, as in the bash: a spec
+// whose pools cannot be read gets no cluster.
+func TestProvisionRefusesUnreadableWorkersBeforeTheCreate(t *testing.T) {
+	provisionEnv(t)
+	d, runner, stderr := testDriver(t)
+	cy := writeSpec(t, d, "test.dev", kkpPoolSpec+"  workers: [pool-a]\n")
+	api := &kkpAPI{t: t}
+	runner.handler = api.handler
+	if err := d.Provision(t.Context(), "test.dev"); err == nil {
+		t.Fatal("a spec.workers that cannot be read must stop the provision")
+	}
+	if !strings.Contains(stderr.String(), "cannot read the worker pools (spec.workers) of "+cy) {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	if len(api.created) != 0 {
+		t.Fatalf("created %v before the pools were read", api.created)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cy), ".kkp", "cluster_id")); err == nil {
+		t.Fatal("a cluster id was saved")
+	}
+}
+
+// The list of the machine deployments is a checked read: a request that
+// fails or a body that is not a list of named objects stops before any
+// create of a pool.
+func TestProvisionRefusesAnUnreadableMachineDeploymentList(t *testing.T) {
+	for name, reply := range map[string]string{
+		"a failed request": "\n500",
+		"cut short":        `[{"name":"pool-1"}` + "\n200",
+		"null":             "null\n200",
+		"a number name":    `[{"name":5}]` + "\n200",
+		"an object":        `{"name":"pool-1"}` + "\n200",
+		"a NUL in a name":  `[{"name":"pool-1\u0000"}]` + "\n200",
+	} {
+		t.Run(name, func(t *testing.T) {
+			provisionEnv(t)
+			d, runner, stderr := testDriver(t)
+			raw, _ := os.ReadFile(kkpFixture(t))
+			writeSpec(t, d, "test.dev", string(raw))
+			api := &kkpAPI{t: t}
+			api.respond = func(method, url string, c execx.Cmd) bool {
+				if method == "GET" && strings.HasSuffix(url, "/machinedeployments") {
+					fmt.Fprint(c.Stdout, reply)
+					return true
+				}
+				return false
+			}
+			runner.handler = api.handler
+			if err := d.Provision(t.Context(), "test.dev"); err == nil {
+				t.Fatal("a list that cannot be read must stop the pool step")
+			}
+			if !strings.Contains(stderr.String(), "so lo creates no worker pool") {
+				t.Fatalf("stderr = %q", stderr.String())
+			}
+			if len(api.created) != 1 {
+				t.Fatalf("created = %v, want the cluster only", api.created)
 			}
 		})
 	}

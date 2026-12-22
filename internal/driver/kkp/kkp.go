@@ -27,6 +27,7 @@ import (
 	"github.com/kernpilot/lok8s/internal/clock"
 	"github.com/kernpilot/lok8s/internal/driver"
 	"github.com/kernpilot/lok8s/internal/ui"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // Name is the driver's registry name (spec `kind: Kkp`).
@@ -125,6 +126,13 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 	// Use spec URL if KKP_API_URL not set in environment.
 	exportAPIURLFromSpec(spec)
 	if err := d.validateURL(os.Getenv("KKP_API_URL"), stderr); err != nil {
+		return err
+	}
+
+	// The worker pools are read before the first create (step 4), as
+	// createWorkerPools reads them: a spec whose pools cannot be read stops
+	// here, and KKP gets no cluster for it (bash: the same, before step 3).
+	if _, err := readPoolNames(stderr, cy, spec); err != nil {
 		return err
 	}
 
@@ -405,21 +413,59 @@ func buildCloudSpec(provider, preset string, stderr io.Writer) (*jsonObj, error)
 	}
 }
 
-// createWorkerPools ports _create_worker_pools: machine deployments from
-// spec.workers.
-func (d *Driver) createWorkerPools(ctx context.Context, projectID, clusterID, clusterYAML string, spec specDoc, provider string) error {
-	stderr := d.stderr()
-
-	// The names are read before the first create, as the bash reads them
-	// (spec::pool_list). A spec that does not load is not "no worker
-	// pools": the bash read of the keys fails.
+// readPoolNames is the checked read of the pool names, with its message
+// (bash: spec::pool_list in driver::provision and _create_worker_pools). A
+// spec that did not load is not "no worker pools": the bash read of the
+// keys fails.
+func readPoolNames(stderr io.Writer, clusterYAML string, spec specDoc) ([]string, error) {
 	pools, err := spec.poolNames()
 	if !spec.OK() || err != nil {
 		ui.ErrorTo(stderr, "cannot read the worker pools (spec.workers) of %s", clusterYAML)
 		if err == nil {
 			err = spec.Err
 		}
-		return ui.Handled(fmt.Errorf("kkp: cannot read spec.workers of %s: %w", clusterYAML, err))
+		return nil, ui.Handled(fmt.Errorf("kkp: cannot read spec.workers of %s: %w", clusterYAML, err))
+	}
+	return pools, nil
+}
+
+// existingPoolNames reads the list of the machine deployments as the bash
+// does (jq): a body that is not a JSON list of objects, each with a name
+// that is text with no control character, is an error.
+func existingPoolNames(listJSON string) (map[string]bool, error) {
+	var v any
+	if err := json.Unmarshal([]byte(listJSON), &v); err != nil {
+		return nil, err
+	}
+	items, ok := v.([]any)
+	if !ok {
+		return nil, fmt.Errorf("not a list of machine deployments")
+	}
+	names := make(map[string]bool, len(items))
+	for _, item := range items {
+		obj, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("an item that is not an object")
+		}
+		name, ok := obj["name"].(string)
+		if !ok || yqsem.HasControl(name) {
+			return nil, fmt.Errorf("an item with no name that is text")
+		}
+		names[name] = true
+	}
+	return names, nil
+}
+
+// createWorkerPools ports _create_worker_pools: machine deployments from
+// spec.workers.
+func (d *Driver) createWorkerPools(ctx context.Context, projectID, clusterID, clusterYAML string, spec specDoc, provider string) error {
+	stderr := d.stderr()
+
+	// The names are read before the first create, as the bash reads them
+	// (spec::pool_list).
+	pools, err := readPoolNames(stderr, clusterYAML, spec)
+	if err != nil {
+		return err
 	}
 
 	if len(pools) == 0 {
@@ -435,18 +481,18 @@ func (d *Driver) createWorkerPools(ctx context.Context, projectID, clusterID, cl
 		return err
 	}
 
-	// Idempotent re-run: skip pools that already exist. Errors tolerated
-	// (bash: `… 2>/dev/null | jq … 2>/dev/null || existing_pools=""`).
-	existing := map[string]bool{}
-	if listJSON, err := d.listMachineDeployments(ctx, projectID, clusterID, io.Discard); err == nil {
-		var mds []struct {
-			Name string `json:"name"`
-		}
-		if json.Unmarshal([]byte(listJSON), &mds) == nil {
-			for _, md := range mds {
-				existing[md.Name] = true
-			}
-		}
+	// Idempotent re-run: skip pools that already exist. The list is a
+	// checked read, as in the bash: a request that fails, or a body that is
+	// not a list of objects with a name, stops before any create. Read as
+	// "no pool yet", it made each pool again.
+	listJSON, err := d.listMachineDeployments(ctx, projectID, clusterID, io.Discard)
+	var existing map[string]bool
+	if err == nil {
+		existing, err = existingPoolNames(listJSON)
+	}
+	if err != nil {
+		ui.ErrorTo(stderr, "cannot read the machine deployments of KKP cluster %s, so lo creates no worker pool", clusterID)
+		return ui.Handled(fmt.Errorf("kkp: machine deployments of %s: %w", clusterID, err))
 	}
 
 	// Names iterated whole, in document order (the bash while-read — never

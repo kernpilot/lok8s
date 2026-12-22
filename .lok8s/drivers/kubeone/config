@@ -596,13 +596,16 @@ kubeone::_inject_registry_auth() {
   # test/CI run without DOMAIN_NAME must not error here). The count is a
   # checked read and a whole number: a read that fails, and a
   # spec.registries that is not a mapping, are not "no registries".
-  local n_regs i
+  # The count ends in a line end: a count cut short (1 of 10) could agree
+  # with rows that the check of the control characters left out.
+  local n_regs i n_re=$'^(0|[1-9][0-9]*)\n\\.$'
   local -a reg_hosts=() reg_names=() reg_nss=()
-  if ! n_regs="$(yq -r '.spec.registries // {} | select(tag == "!!map") | length' "${cluster_yaml}" 2>/dev/null)" \
-     || [[ ! "${n_regs}" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  if ! n_regs="$(yq -r '.spec.registries // {} | select(tag == "!!map") | length' "${cluster_yaml}" 2>/dev/null && printf .)" \
+     || [[ ! "${n_regs}" =~ ${n_re} ]]; then
     error "registry auth: cannot read spec.registries of ${cluster_yaml}"
     return 1
   fi
+  n_regs="${BASH_REMATCH[1]}"
   [[ "${n_regs}" != "0" ]] || return 0
   # DOMAIN_NAME anchors the per-domain secrets path; without it the secretRefs
   # would resolve under "${PATH_CLUSTERS}//secrets" (wrong) — fail loud instead.

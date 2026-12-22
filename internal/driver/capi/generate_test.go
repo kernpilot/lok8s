@@ -275,6 +275,7 @@ func TestGenerateRefusesUnreadableWorkers(t *testing.T) {
 		"one name text twice": {"", "  workers:\n    1: {type: cax11}\n    \"1\": {type: cax11}\n    general:"},
 		"a NUL in a name":     {"", "  workers:\n    \"pool-b\\0\": {type: cax11}\n    general:"},
 		"an alias as a name":  {"k: &k pool-b\n", "  workers:\n    *k : {type: cax11}\n    general:"},
+		"workers twice":       {"", "  workers: {}\n  workers:\n    general:"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, _, stderr := testDriver(t)
@@ -287,8 +288,8 @@ func TestGenerateRefusesUnreadableWorkers(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error")
 			}
-			if strings.Contains(out, "kind: MachineDeployment") {
-				t.Fatal("a stream escaped the refused read")
+			if out != "" {
+				t.Fatalf("a stream escaped the refused read: %q", out)
 			}
 			if !strings.Contains(stderr.String(), "cannot read the worker pools (spec.workers) of "+spec) {
 				t.Errorf("stderr = %q", stderr.String())

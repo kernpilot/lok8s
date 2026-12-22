@@ -15,6 +15,39 @@ var ctrlRe = regexp.MustCompile(`[[:cntrl:]]`)
 // `test("[[:cntrl:]]")` does.
 func HasControl(s string) bool { return ctrlRe.MatchString(s) }
 
+// LookupOnce is the raw value at path from n (MapValue: an alias stays an
+// alias), when each key on the path comes once in its mapping (bash:
+// spec::pool_list counts spec and workers). A key twice is an error: a yq
+// path read takes the last entry of a name, and an earlier one would be
+// lost. A hop that is missing or not a mapping reads nil. A hop reached
+// through an alias is followed, and its keys are not counted (the bash
+// counts the keys of a mapping only).
+func LookupOnce(n *yaml.Node, path ...string) (*yaml.Node, error) {
+	v := n
+	for _, key := range path {
+		m := Deref(v)
+		if m == nil || m.Kind != yaml.MappingNode {
+			return nil, nil
+		}
+		if v.Kind != yaml.AliasNode {
+			count := 0
+			for i := 0; i+1 < len(m.Content); i += 2 {
+				if k := m.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+					count++
+				}
+			}
+			if count > 1 {
+				return nil, fmt.Errorf("the key %q comes twice", key)
+			}
+		}
+		v = MapValue(m, key)
+		if v == nil {
+			return nil, nil
+		}
+	}
+	return v, nil
+}
+
 // ReadMapKeys is the read of spec::pool_list (utils/spec.sh) on a value v
 // such as spec.workers: `v // {}` must be a mapping, and its keys are read
 // by ReadKeys. A missing (nil or zero), null or false v has no key: nil
