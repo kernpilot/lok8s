@@ -25,6 +25,7 @@ package addons
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -158,14 +159,10 @@ func monitorProblems(sm object, services []object) []string {
 func withPort(t *testing.T, svc object, name string, port int) object {
 	t.Helper()
 	doc := map[string]any{}
-	for k, v := range svc.Doc {
-		doc[k] = v
-	}
+	maps.Copy(doc, svc.Doc)
 	spec, _ := svc.Doc["spec"].(map[string]any)
 	newSpec := map[string]any{}
-	for k, v := range spec {
-		newSpec[k] = v
-	}
+	maps.Copy(newSpec, spec)
 	ports, _ := spec["ports"].([]any)
 	newSpec["ports"] = append(slices.Clone(ports), map[string]any{"name": name, "port": port, "protocol": "TCP", "targetPort": port})
 	doc["spec"] = newSpec
@@ -177,9 +174,7 @@ func withPort(t *testing.T, svc object, name string, port int) object {
 // withLabel returns a copy of a Service with one label changed.
 func withLabel(svc object, key, value string) object {
 	labels := map[string]string{}
-	for k, v := range svc.Labels {
-		labels[k] = v
-	}
+	maps.Copy(labels, svc.Labels)
 	labels[key] = value
 	out := svc
 	out.Labels = labels
