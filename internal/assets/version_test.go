@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"gopkg.in/yaml.v3"
 )
 
 // The operator image builds lo from this tree with GOTOOLCHAIN=local, so its
@@ -80,15 +81,15 @@ const stampVersionLimit = `^[!-~]{1,64}$`
 // utils/stamp.sh uses that value only when it matches stampVersionLimit,
 // else it reads the VERSION file of the tree. A version out of the limit
 // thus gives a routed command another lo version in its stamp than the
-// binary, and nothing fails. The test finds the line of the limit in the
-// body of stamp::version in the embedded stamp.sh, so a change of the limit
-// there fails here first.
+// binary, and nothing fails. The test finds the line of the limit as a
+// whole line of the body of stamp::version in the embedded stamp.sh, so a
+// change of the limit there fails here first.
 //
 // Rows: the embedded VERSION (BuildVersion empty: the Makefile stamps that
 // text, and goreleaser stamps it for a release tag, without the leading v),
-// the release tag as written (v<VERSION>), the snapshot version that the
-// version_template of .goreleaser.yaml makes (snapshotVersion), and the
-// stamp of this test binary when its build set one.
+// the release tag as written (v<VERSION>), the snapshot version that
+// snapshot.version_template of .goreleaser.yaml makes (snapshotVersion),
+// and the stamp of this test binary when its build set one.
 func TestVersionFitsTheLimitOfTheBashStamp(t *testing.T) {
 	raw, err := readEmbedded("utils/stamp.sh")
 	if err != nil {
@@ -105,8 +106,18 @@ func TestVersionFitsTheLimitOfTheBashStamp(t *testing.T) {
 	if !ok {
 		t.Fatal("utils/stamp.sh: the function stamp::version has no end line")
 	}
+	// A whole line of the body, without its leading and trailing blanks. A
+	// comment line never equals it, so a commented-out copy of the line
+	// does not count.
 	line := `if [[ "${_b}" =~ ` + stampVersionLimit + ` ]]; then`
-	if !strings.Contains(body, line) {
+	found := false
+	for l := range strings.SplitSeq(body, "\n") {
+		if strings.TrimSpace(l) == line {
+			found = true
+			break
+		}
+	}
+	if !found {
 		t.Fatalf("stamp::version in utils/stamp.sh has no line %q: make stampVersionLimit the same as the limit of stamp::version", line)
 	}
 	limit := regexp.MustCompile(stampVersionLimit)
@@ -132,34 +143,58 @@ func TestVersionFitsTheLimitOfTheBashStamp(t *testing.T) {
 	}
 }
 
-// snapshotVersion is the version that the version_template of
-// .goreleaser.yaml gives for a snapshot of version. A full 40-hex commit
-// stands in for the short commit: git makes a short commit longer when it
-// is not unique, and 40 is the longest. An action of the template that this
-// function does not know fails the test.
+// snapshotShortCommit is the length of the short commit in the snapshot
+// row: 12 hex characters. goreleaser renders .ShortCommit with
+// `git show --format=%h`, the default abbreviation of git: the bit length
+// of the number of objects divided by 2 (a remainder adds 1), at least 7,
+// and longer only when that prefix is not unique. So 12 covers a
+// repository of up to 2^24 objects (about 16.8 million, hundreds of times
+// the objects of this repository), in a SHA-1 and in a SHA-256 repository
+// alike. The full commit (40 or 64 characters) would make the row red for
+// a VERSION of more than 14 characters, which a real snapshot still fits.
+const snapshotShortCommit = 12
+
+// snapshotVersion is the version that snapshot.version_template of
+// .goreleaser.yaml gives for a snapshot of version, with a short commit of
+// snapshotShortCommit characters. It reads the key under snapshot: with a
+// YAML parse. The test knows the two actions of the template by their exact
+// text (between {{ and }}, trimmed): the version and the short commit. Any
+// other action fails the test, also one that holds both, such as
+// printf "%s-%s" .Version .ShortCommit.
 func snapshotVersion(t *testing.T, version string) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(testutil.RepoRoot(t), ".goreleaser.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`(?m)^[ \t]*version_template:[ \t]*'([^']*)'[ \t]*$`).FindSubmatch(raw)
-	if m == nil {
-		t.Fatal(".goreleaser.yaml has no version_template line in single quotes")
+	var cfg struct {
+		Snapshot struct {
+			VersionTemplate string `yaml:"version_template"`
+		} `yaml:"snapshot"`
+	}
+	if err = yaml.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf(".goreleaser.yaml: %v", err)
+	}
+	tmpl := cfg.Snapshot.VersionTemplate
+	if tmpl == "" {
+		t.Fatal(".goreleaser.yaml has no snapshot.version_template")
 	}
 	var unknown []string
-	out := regexp.MustCompile(`\{\{[^}]*\}\}`).ReplaceAllStringFunc(string(m[1]), func(action string) string {
-		switch {
-		case strings.Contains(action, "Commit"):
-			return strings.Repeat("f", 40)
-		case strings.Contains(action, "Version"):
+	out := regexp.MustCompile(`\{\{[^}]*\}\}`).ReplaceAllStringFunc(tmpl, func(action string) string {
+		switch strings.TrimSpace(action[2 : len(action)-2]) {
+		case `envOrDefault "LOK8S_VERSION" .Version`:
 			return version
+		case `.ShortCommit`:
+			return strings.Repeat("f", snapshotShortCommit)
 		}
 		unknown = append(unknown, action)
 		return ""
 	})
 	if len(unknown) > 0 {
-		t.Fatalf("the version_template of .goreleaser.yaml has actions that this test does not know: %q", unknown)
+		t.Fatalf("the snapshot.version_template of .goreleaser.yaml has actions that this test does not know: %q", unknown)
+	}
+	if strings.Contains(out, "{{") || strings.Contains(out, "}}") {
+		t.Fatalf("the snapshot.version_template of .goreleaser.yaml has an action that this test cannot read: %q", tmpl)
 	}
 	return out
 }
