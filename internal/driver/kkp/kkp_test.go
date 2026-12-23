@@ -578,6 +578,30 @@ func TestProvisionRefusesAnUnreadableMachineDeploymentList(t *testing.T) {
 	}
 }
 
+// Only ASCII control characters stop the list read, as in the bash: a NEL
+// (U+0085) is part of a name, and pool-1 is not that name.
+func TestProvisionReadsANameWithAUnicodeControl(t *testing.T) {
+	provisionEnv(t)
+	d, runner, _ := testDriver(t)
+	raw, _ := os.ReadFile(kkpFixture(t))
+	writeSpec(t, d, "test.dev", string(raw))
+	api := &kkpAPI{t: t}
+	api.respond = func(method, url string, c execx.Cmd) bool {
+		if method == "GET" && strings.HasSuffix(url, "/machinedeployments") {
+			fmt.Fprint(c.Stdout, `[{"name":"pool-1\u0085"}]`+"\n200")
+			return true
+		}
+		return false
+	}
+	runner.handler = api.handler
+	if err := d.Provision(t.Context(), "test.dev"); err != nil {
+		t.Fatal(err)
+	}
+	if len(api.created) != 2 {
+		t.Fatalf("created = %v, want the cluster and pool-1", api.created)
+	}
+}
+
 // kkpPoolSpec is a KKP spec up to its spec.workers.
 const kkpPoolSpec = `kind: Kkp
 metadata: {name: pools}

@@ -430,8 +430,10 @@ func readPoolNames(stderr io.Writer, clusterYAML string, spec specDoc) ([]string
 }
 
 // existingPoolNames reads the list of the machine deployments as the bash
-// does (jq): a body that is not a JSON list of objects, each with a name
-// that is text with no control character, is an error.
+// does (jq -s): a body that is not one JSON list of objects, each with a
+// name that is text with no ASCII control character (yqsem.HasControl;
+// bash: code points below 32 and 127), is an error. An empty body and two
+// lists fail json.Unmarshal.
 func existingPoolNames(listJSON string) (map[string]bool, error) {
 	var v any
 	if err := json.Unmarshal([]byte(listJSON), &v); err != nil {

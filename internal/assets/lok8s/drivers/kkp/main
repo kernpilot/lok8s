@@ -369,26 +369,38 @@ _create_worker_pools() {
     machineController operatingSystemManager || return 1
 
   # Idempotent re-run: skip pools that already exist. The list is a checked
-  # read: a request that fails, or a body that is not a list of objects
-  # with a name (text with no control character), stops before any create.
-  # Read as "no pool yet", it made each pool again. The names are split in
-  # bash, with no here-string.
-  local list_json existing_text existing_name
+  # read: a request that fails, or a body that is not one list of objects
+  # with a name (text with no ASCII control character, as Go checks it),
+  # stops before any create. Read as "no pool yet", it made each pool
+  # again. jq -s reads the whole body: an empty body or two lists are not
+  # one list (jq -r alone passes an empty body with no output). jq prints
+  # the number of items first, and the names read must be that many, each
+  # line with its line end: an output cut at a line end does not pass. The
+  # names are split in bash, with no here-string.
+  local list_json existing_text existing_name existing_n list_ok=0
+  local count_re=$'^(0|[1-9][0-9]*)\n'
   local -a existing=()
-  if ! list_json="$(kkp::list_machinedeployments "${project_id}" "${cluster_id}" 2>/dev/null)" \
-     || ! existing_text="$(printf '%s' "${list_json}" | jq -r 'if type == "array" and all(.[]; type == "object" and (.name | type) == "string" and (.name | test("[[:cntrl:]]") | not)) then .[].name else error("not a list of machine deployments") end' 2>/dev/null && printf .)"; then
+  if list_json="$(kkp::list_machinedeployments "${project_id}" "${cluster_id}" 2>/dev/null)" \
+     && existing_text="$(printf '%s' "${list_json}" | jq -r -s 'if length == 1 and (.[0] | type) == "array" and all(.[0][]; type == "object" and (.name | type) == "string" and (.name | explode | map(. < 32 or . == 127) | any | not)) then (.[0] | length), .[0][].name else error("not one list of machine deployments") end' 2>/dev/null && printf .)" \
+     && [[ "${existing_text}" =~ ${count_re} ]]; then
+    existing_n="${BASH_REMATCH[1]}"
+    existing_text="${existing_text#*$'\n'}"
+    existing_text="${existing_text%.}"
+    list_ok=1
+    while [[ -n "${existing_text}" ]]; do
+      if [[ "${existing_text}" != *$'\n'* ]]; then
+        list_ok=0
+        break
+      fi
+      existing+=("${existing_text%%$'\n'*}")
+      existing_text="${existing_text#*$'\n'}"
+    done
+    [ "${#existing[@]}" = "${existing_n}" ] || list_ok=0
+  fi
+  if (( ! list_ok )); then
     error "cannot read the machine deployments of KKP cluster ${cluster_id}, so lo creates no worker pool"
     return 1
   fi
-  existing_text="${existing_text%.}"
-  while [[ -n "${existing_text}" ]]; do
-    if [[ "${existing_text}" != *$'\n'* ]]; then
-      error "cannot read the machine deployments of KKP cluster ${cluster_id}, so lo creates no worker pool"
-      return 1
-    fi
-    existing+=("${existing_text%%$'\n'*}")
-    existing_text="${existing_text#*$'\n'}"
-  done
 
   # while-read, not `for … in $(yq …)`: word-splitting would break a
   # whitespace-bearing pool name into fragments BEFORE validation, and each

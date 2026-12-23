@@ -110,18 +110,23 @@ spec::read_keys() {
 # spec::read_keys: for a driver that must not lose, add or split a pool when
 # a read fails or ends early. spec.workers must be a mapping (missing, null
 # or false: no pool): yq reads a list as the pools 0, 1, …, and an alias as
-# no mapping at all (its keys fail). The file must have spec once, and spec
-# must have workers once: a yq path read takes the last entry of a name, so
-# the pools of an earlier workers would be lost. One read gives the three
-# facts, each on a line that ends in a line end. rc 1 with no message; the
-# array is then empty. Go twins: yqsem.LookupOnce and yqsem.ReadMapKeys.
+# no mapping at all (its keys fail). The file must be a mapping with spec
+# once, and spec must have workers once: a yq path read takes the last
+# entry of a name, so the pools of an earlier workers would be lost. The
+# keys of spec are counted on spec resolved (explode), so an aliased spec
+# is counted too. One read gives the three facts, each on a line that ends
+# in a line end. rc 1 with no message; the array is then empty. Go twins:
+# yqsem.LookupOnce and yqsem.ReadMapKeys.
 spec::pool_list() {
   local _spl_facts
   local -n _spl_out="${1}"
   _spl_out=()
-  _spl_facts="$(yq -r '([keys | .[] | select(. == "spec")] | length), ([.spec | select(kind == "map") | keys | .[] | select(. == "workers")] | length), (.spec.workers // {} | kind)' "${2}" && printf .)" || return 1
+  # The explode comes last: it changes the document that yq holds, and a
+  # fact after it would read workers resolved. yq's own messages (also its
+  # warning on a merge key) are not shown: the caller names the list.
+  _spl_facts="$(yq -r '([keys | .[] | select(. == "spec")] | length), (.spec.workers // {} | kind), ([.spec | explode(.) | select(kind == "map") | keys | .[] | select(. == "workers")] | length)' "${2}" 2>/dev/null && printf .)" || return 1
   case "${_spl_facts}" in
-    $'1\n1\nmap\n.'|$'1\n0\nmap\n.'|$'0\n0\nmap\n.') ;;
+    $'1\nmap\n1\n.'|$'1\nmap\n0\n.'|$'0\nmap\n0\n.') ;;
     *) return 1 ;;
   esac
   spec::read_keys "${1}" "${2}" '.spec.workers // {}'

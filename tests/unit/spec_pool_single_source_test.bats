@@ -342,3 +342,23 @@ _bracket_read_re='spec\.workers\.?\['
     assert_output ""
   done
 }
+
+@test "spec::pool_list refuses workers twice behind an aliased spec, and a file that is not a mapping" {
+  local -a pools=()
+  local doc
+  for doc in 'base: &s|  workers: {pool-a: {type: cx22}}|  workers: {}|spec: *s' 'null' 'abc' '-'; do
+    if [[ "${doc}" == - ]]; then
+      : > "${BATS_TEST_TMPDIR}/w.yaml"
+    else
+      printf '%s\n' "${doc//|/$'\n'}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    fi
+    run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    assert_failure
+    assert_output ""
+  done
+  # An aliased spec with workers once is read.
+  printf '%s\n' 'base: &s {workers: {pool-a: {type: cx22}}}' 'spec: *s' > "${BATS_TEST_TMPDIR}/w.yaml"
+  spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+  [ "${#pools[@]}" = 1 ]
+  [ "${pools[0]}" = pool-a ]
+}

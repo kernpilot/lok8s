@@ -549,9 +549,9 @@ no_temp_files() {
   "$@"
 }
 
-# yq_stub <dir> <needle> <mode>: a yq in <dir>, for the front of PATH. A
-# call whose arguments (joined by spaces) hold the text <needle> gets <mode>;
-# each other call runs the real yq:
+# yq_stub <dir> <needle> <mode> [<tool>]: a yq (or <tool>, such as jq) in
+# <dir>, for the front of PATH. A call whose arguments (joined by spaces)
+# hold the text <needle> gets <mode>; each other call runs the real tool:
 #   fail   exit 1 with an error line;
 #   empty  exit 0 with no output;
 #   first  exit 0 with the first line of the real output only;
@@ -566,8 +566,8 @@ no_temp_files() {
 #   byte   exit 0 with the first byte of the real output only (a count of
 #          10 cut to 1, with no line end).
 yq_stub() {
-  local dir="${1}" real
-  real="$(command -v yq)" || { echo "yq_stub: no yq on PATH" >&2; return 1; }
+  local dir="${1}" tool="${4:-yq}" real
+  real="$(command -v "${tool}")" || { echo "yq_stub: no ${tool} on PATH" >&2; return 1; }
   mkdir -p "${dir}"
   {
     printf '#!/usr/bin/env bash\n'
@@ -588,8 +588,8 @@ if [[ "$*" == *"${needle}"* ]]; then
 fi
 exec "${real}" "$@"
 STUB
-  } > "${dir}/yq"
-  chmod +x "${dir}/yq"
+  } > "${dir}/${tool}"
+  chmod +x "${dir}/${tool}"
 }
 
 # _path_without_yq <dir> — make <dir> a PATH that has the tools of the

@@ -875,7 +875,8 @@ create pool-a"
   _pools_setup
   yq -i '.spec.workers = {"pool-a": {"replicas": 1, "flavor": "cpx31"}}' "${POOLS_SPEC}"
   local body
-  for body in FAIL '[{"name":"pool-a"}' 'null' '[{"name":5}]' '{"name":"pool-a"}' '[{"name":"pool-a\u0000"}]' '[{"name":"pool-a"},"x"]'; do
+  for body in FAIL '' '   ' '[] []' '[{"name":"pool-a"}' 'null' '[{"name":5}]' '{"name":"pool-a"}' \
+    '[{"name":"pool-a\u0000"}]' '[{"name":"pool-a"},"x"]'; do
     LIST_BODY="${body}"
     kkp::list_machinedeployments() {
       [[ "${LIST_BODY}" != FAIL ]] || return 1
@@ -899,6 +900,42 @@ create pool-a"
   shopt -s nocasematch
   run _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
   shopt -u nocasematch
+  assert_success
+  run cat "${POOLS_LOG}"
+  assert_output "wait
+create pool-a"
+}
+
+@test "_create_worker_pools stops on a list output that jq ends early, before any create" {
+  # The list holds pool-b and pool-a. A jq that gives only part of its
+  # output and exits 0 made the list read as pool-b only, and pool-a was
+  # created again.
+  command -v yq &>/dev/null || skip "yq required"
+  command -v jq &>/dev/null || skip "jq required"
+  _pools_setup
+  yq -i '.spec.workers = {"pool-a": {"replicas": 1, "flavor": "cpx31"}}' "${POOLS_SPEC}"
+  kkp::list_machinedeployments() { printf '%s\n' '[{"name":"pool-b"},{"name":"pool-a"}]'; }
+  local mode dir="${BATS_TEST_TMPDIR}/stubjq" saved_path="${PATH}"
+  for mode in first cut okfail; do
+    yq_stub "${dir}" 'machine deployments' "${mode}" jq
+    : > "${POOLS_LOG}"
+    PATH="${dir}:${saved_path}"
+    run _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
+    PATH="${saved_path}"
+    assert_failure
+    assert_output --partial "[error] cannot read the machine deployments of KKP cluster c1, so lo creates no worker pool"
+    run cat "${POOLS_LOG}"
+    assert_output "wait"
+  done
+}
+
+@test "_create_worker_pools reads a name with a Unicode control (NEL) as a name, as Go does: only ASCII controls stop the list" {
+  command -v yq &>/dev/null || skip "yq required"
+  command -v jq &>/dev/null || skip "jq required"
+  _pools_setup
+  yq -i '.spec.workers = {"pool-a": {"replicas": 1, "flavor": "cpx31"}}' "${POOLS_SPEC}"
+  kkp::list_machinedeployments() { printf '%s\n' '[{"name":"pool-a\u0085"}]'; }
+  run _create_worker_pools proj-1 c1 "${POOLS_SPEC}" hetzner
   assert_success
   run cat "${POOLS_LOG}"
   assert_output "wait

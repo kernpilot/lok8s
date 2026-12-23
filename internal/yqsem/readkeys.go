@@ -19,26 +19,27 @@ func HasControl(s string) bool { return ctrlRe.MatchString(s) }
 // alias), when each key on the path comes once in its mapping (bash:
 // spec::pool_list counts spec and workers). A key twice is an error: a yq
 // path read takes the last entry of a name, and an earlier one would be
-// lost. A hop that is missing or not a mapping reads nil. A hop reached
-// through an alias is followed, and its keys are not counted (the bash
-// counts the keys of a mapping only).
+// lost. The keys are counted on each mapping resolved, also one reached
+// through an alias (bash: explode). n must be a mapping (bash: keys of the
+// file); a later hop that is missing or not a mapping reads nil.
 func LookupOnce(n *yaml.Node, path ...string) (*yaml.Node, error) {
 	v := n
-	for _, key := range path {
+	for hop, key := range path {
 		m := Deref(v)
 		if m == nil || m.Kind != yaml.MappingNode {
+			if hop == 0 {
+				return nil, errors.New("the document is not a mapping")
+			}
 			return nil, nil
 		}
-		if v.Kind != yaml.AliasNode {
-			count := 0
-			for i := 0; i+1 < len(m.Content); i += 2 {
-				if k := m.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
-					count++
-				}
+		count := 0
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if k := m.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+				count++
 			}
-			if count > 1 {
-				return nil, fmt.Errorf("the key %q comes twice", key)
-			}
+		}
+		if count > 1 {
+			return nil, fmt.Errorf("the key %q comes twice", key)
 		}
 		v = MapValue(m, key)
 		if v == nil {

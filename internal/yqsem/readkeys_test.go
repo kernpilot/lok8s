@@ -19,6 +19,10 @@ func TestLookupOnce(t *testing.T) {
 		{name: "workers twice", doc: "spec:\n  workers: {a: 1}\n  workers: {}\n", fails: true},
 		{name: "spec twice", doc: "spec: {workers: {a: 1}}\nspec: {}\n", fails: true},
 		{name: "an alias stays an alias", doc: "w: &w {a: 1}\nspec: {workers: *w}", want: "alias"},
+		{name: "workers twice behind an aliased spec", doc: "base: &s\n  workers: {a: 1}\n  workers: {}\nspec: *s\n", fails: true},
+		{name: "a text document", doc: "abc", fails: true},
+		{name: "a null document", doc: "null", fails: true},
+		{name: "an empty document", doc: "", fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var root yaml.Node
