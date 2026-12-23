@@ -362,3 +362,22 @@ _bracket_read_re='spec\.workers\.?\['
   [ "${#pools[@]}" = 1 ]
   [ "${pools[0]}" = pool-a ]
 }
+
+@test "spec::pool_list refuses workers twice beside a merge key, and reads a mapping with no spec as no pool" {
+  local -a pools=(stale)
+  # A merge key in spec: an explode of spec merged it first and made the
+  # two workers keys one, so the pools of the first were lost.
+  printf '%s\n' 'base: &s {other: t}' 'spec:' '  <<: *s' '  workers: {pool-a: {type: cx22}}' '  workers: {}' > "${BATS_TEST_TMPDIR}/w.yaml"
+  run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+  assert_failure
+  assert_output ""
+  # A mapping with no spec: a read of spec.workers before the counts added
+  # the key, and the count found it.
+  local doc
+  for doc in '{}' 'kind: Lo'; do
+    printf '%s\n' "${doc}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    pools=(stale)
+    spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    [ "${#pools[@]}" = 0 ]
+  done
+}

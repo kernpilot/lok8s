@@ -23,6 +23,9 @@ func TestLookupOnce(t *testing.T) {
 		{name: "a text document", doc: "abc", fails: true},
 		{name: "a null document", doc: "null", fails: true},
 		{name: "an empty document", doc: "", fails: true},
+		{name: "workers twice beside a merge key", doc: "base: &s {other: t}\nspec:\n  <<: *s\n  workers: {a: 1}\n  workers: {}\n", fails: true},
+		{name: "a mapping with no spec", doc: "kind: Lo", want: ""},
+		{name: "an empty mapping", doc: "{}", want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var root yaml.Node
