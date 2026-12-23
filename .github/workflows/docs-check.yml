@@ -8,7 +8,10 @@ name: Docs Check
 #
 # The repository installs with yarn 1 and commits yarn.lock only. npm
 # install writes a package-lock.json, so a pull request that adds one in
-# any folder runs this workflow, and its first step fails.
+# any folder runs this workflow, and its first step fails. A known limit:
+# the path filter of GitHub reads at most 3,000 files of the diff, so in a
+# larger pull request the workflow runs only when a matched file is among
+# them.
 on:
   pull_request:
     paths:
@@ -41,12 +44,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # The file names come from the pull request, and a line of the log
+      # that starts with :: is a workflow command. So the list prints with
+      # the workflow commands stopped (a random token for each run), and
+      # the error line comes after the resume. git ls-files quotes a name
+      # with a line break or another special character.
       - name: No package-lock.json in the tree
         run: |
           locks="$(git ls-files -- ':(glob)**/package-lock.json')"
           if [ -n "${locks}" ]; then
-            echo "::error::The repository uses yarn 1 and yarn.lock only (see CONTRIBUTING.md). Remove each package-lock.json:"
-            echo "${locks}"
+            stop="$(openssl rand -hex 16 2>/dev/null || date +%s%N)"
+            echo "::stop-commands::${stop}"
+            printf '%s\n' "${locks}"
+            echo "::${stop}::"
+            echo "::error::The repository uses yarn 1 and yarn.lock only (see CONTRIBUTING.md). Remove each package-lock.json in the list above."
             exit 1
           fi
 
