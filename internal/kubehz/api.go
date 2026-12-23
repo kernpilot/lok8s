@@ -32,6 +32,11 @@ type httpResult struct {
 	Status int
 	Body   []byte
 	Header http.Header
+	// RedirectHost is the host of the Location of a 3xx reply, resolved
+	// against the request URL (curl: %{redirect_url}), or "" when the
+	// reply has no Location that parses. Only a client that follows no
+	// redirect (requestNoRedirect) gets a 3xx back.
+	RedirectHost string
 }
 
 // bearer wraps an Authorization value. The bash sent
@@ -57,6 +62,35 @@ var errHeaderControl = errors.New("a request header holds a control character: l
 // (credentialOK), as http::curl_config is in the bash twin. It prints no
 // line, so a quiet caller stays quiet. An empty bearer passes.
 func (c *Context) request(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, error) {
+	return c.send(ctx, c.httpClient(), method, url, auth, body)
+}
+
+// requestNoRedirect is request with a client that follows no redirect: a
+// 3xx comes back as the result, with the host of its Location
+// (RedirectHost). The space API uses it for each request that changes
+// something (mutating), so lo sends such a request to the api URL and to
+// no other address (bash: kubehz::space_api_call drops curl -L for each
+// method but GET).
+func (c *Context) requestNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, error) {
+	return c.send(ctx, noRedirect(c.httpClient()), method, url, auth, body)
+}
+
+// noRedirect is a copy of client that follows no redirect
+// (http.ErrUseLastResponse), as the token request does.
+func noRedirect(client *http.Client) *http.Client {
+	cp := *client
+	cp.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &cp
+}
+
+// mutating reports a request that changes something on the server: each
+// method but GET and HEAD.
+func mutating(method string) bool {
+	return method != http.MethodGet && method != http.MethodHead
+}
+
+// send is request with the given client.
+func (c *Context) send(ctx context.Context, client *http.Client, method, url string, auth bearer, body []byte) (*httpResult, error) {
 	if auth.set && hasControl(auth.token) {
 		return nil, errHeaderControl
 	}
@@ -74,7 +108,7 @@ func (c *Context) request(ctx context.Context, method, url string, auth bearer, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.httpClient().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +117,13 @@ func (c *Context) request(ctx context.Context, method, url string, auth bearer, 
 	if err != nil {
 		return nil, err
 	}
-	return &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}, nil
+	res := &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}
+	if resp.StatusCode/100 == 3 {
+		if loc, lerr := resp.Location(); lerr == nil {
+			res.RedirectHost = loc.Host
+		}
+	}
+	return res, nil
 }
 
 // requestSent is request, plus whether the request left this machine: the
@@ -93,9 +133,20 @@ func (c *Context) request(ctx context.Context, method, url string, auth bearer, 
 // answer came back. The bash twin reads the same from the curl exit code
 // (node::maintain). A refusal of request (errHeaderControl) sent nothing.
 func (c *Context) requestSent(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
+	return c.sendTraced(ctx, c.httpClient(), method, url, auth, body)
+}
+
+// requestSentNoRedirect is requestSent with a client that follows no
+// redirect (requestNoRedirect). maintain uses it.
+func (c *Context) requestSentNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
+	return c.sendTraced(ctx, noRedirect(c.httpClient()), method, url, auth, body)
+}
+
+// sendTraced is send, plus whether the request left this machine.
+func (c *Context) sendTraced(ctx context.Context, client *http.Client, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
 	var sent atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }})
-	res, err := c.request(ctx, method, url, auth, body)
+	res, err := c.send(ctx, client, method, url, auth, body)
 	return res, sent.Load(), err
 }
 

@@ -2604,7 +2604,8 @@ _stub_mktemp() {
 
 # The mint of a node join (mark-nul) bounds curl as the Go twin bounds the
 # request: a connect ends after 30 s, the whole request after
-# kubehz::space_api_mint_max_time (150 s). The other calls get no bound.
+# kubehz::space_api_mint_max_time (150 s). The other calls get no bound. A
+# GET follows a redirect (-L); each other method does not.
 @test "space_api_call: mark-nul gives curl --connect-timeout 30 and --max-time of the mint, the other calls none" {
   local argv="${BATS_TEST_TMPDIR}/curl.argv"
   curl() {
@@ -2614,7 +2615,7 @@ _stub_mktemp() {
   export -f curl
 
   kubehz::space_api_call POST /api/clusters/cl-1234abcd/nodes/join-token '{}' mark-nul
-  [ "$(head -n 8 "${argv}")" = "$(printf '%s\n' -q -K - --connect-timeout 30 --max-time 150 -sSL)" ]
+  [ "$(head -n 9 "${argv}")" = "$(printf '%s\n' -q -K - --connect-timeout 30 --max-time 150 -sS -w)" ]
 
   # The bound comes from the function.
   kubehz::space_api_mint_max_time() { echo 7; }
@@ -2622,9 +2623,12 @@ _stub_mktemp() {
   [ "$(sed -n '6,7p' "${argv}")" = "$(printf '%s\n' --max-time 7)" ]
 
   kubehz::space_api_call POST /api/spaces '{}'
-  [ "$(head -n 4 "${argv}")" = "$(printf '%s\n' -q -K - -sSL)" ]
-  run grep -c -x -e --connect-timeout -e --max-time -- "${argv}"
+  [ "$(head -n 5 "${argv}")" = "$(printf '%s\n' -q -K - -sS -w)" ]
+  run grep -c -x -e --connect-timeout -e --max-time -e -L -- "${argv}"
   [ "${output}" = 0 ]
+
+  kubehz::space_api_call GET /api/spaces
+  [ "$(head -n 6 "${argv}")" = "$(printf '%s\n' -q -K - -sS -L -w)" ]
 }
 
 # ── mutation pins for the guards ─────────────────────────

@@ -152,17 +152,19 @@ _stub_config() {
 # document that aborts the filter.
 _stub_curl() {
   curl() {
-    local method="GET" url="" body="" want_status=0
+    local method="GET" url="" body="" want_status=0 wfmt="" follow=-
     while (( $# )); do
       case "$1" in
         -X) method="$2"; shift 2 ;;
         -d) body="$2"; shift 2 ;;
-        -w) want_status=1; shift 2 ;;
+        -w) want_status=1; wfmt="$2"; shift 2 ;;
+        -L) follow=L; shift ;;
         https://*) url="$1"; shift ;;
         *) shift ;;
       esac
     done
     echo "${method} ${url}" >> "${CURL_LOG}"
+    [[ -z "${STUB_FOLLOW_LOG:-}" ]] || echo "${method} ${follow}" >> "${STUB_FOLLOW_LOG}"
     [[ -n "${body}" ]] && printf '%s' "${body}" > "${CURL_BODY}"
 
     local answer status
@@ -183,7 +185,11 @@ _stub_curl() {
         answer='{"ok":false,"data":{"code":"UNMOCKED"}}'
         status="500" ;;
     esac
-    if (( want_status )); then
+    # Without -L, the -w line before the status is the address of a
+    # redirect (%{redirect_url}): STUB_REDIRECT, empty by default.
+    if [[ "${wfmt}" == *'%{redirect_url}'* ]]; then
+      printf '%s\n%s\n%s' "${answer}" "${STUB_REDIRECT:-}" "${status}"
+    elif (( want_status )); then
       printf '%s\n%s' "${answer}" "${status}"
     else
       printf '%s' "${answer}"
@@ -1880,6 +1886,32 @@ _node_bearer_stub() {
   assert_failure
   assert_output --partial "holds no node named 'box-1'"
   assert_output --partial "lo kubehz node status"
+}
+
+# The remove (DELETE) and the mint of a join (POST) follow no redirect (curl
+# without -L): a 3xx reply is refused with its status and the host of its
+# Location, and no join line is printed. The Go twin:
+# TestNodeRemoveAndMintRefuseARedirect.
+@test "remove and join: a redirect is refused with its status and host, and not followed" {
+  bats_require_minimum_version 1.5.0
+  _stub_all
+  export STUB_FOLLOW_LOG="${BATS_TEST_TMPDIR}/follow.log"
+  STUB_REMOVE_CODE="307" STUB_REMOVE_BODY="" STUB_REDIRECT="https://api.other.example/api/clusters/cl-1234abcd/nodes/box-1"
+  run --separate-stderr node::remove --name box-1
+  assert_failure
+  assert_output ""
+  assert_equal "${stderr}" "[error] kubehz: the api replied to DELETE /api/clusters/cl-1234abcd/nodes/box-1 with HTTP 307, a redirect to api.other.example."$'\n'"  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  run grep -c -E '^DELETE -$' "${STUB_FOLLOW_LOG}"
+  assert_output 1
+
+  : > "${STUB_FOLLOW_LOG}"
+  STUB_MINT_CODE="302" STUB_MINT_BODY=""
+  run --separate-stderr node::join --name box-1 --pool metal --print-only
+  assert_failure
+  [[ "${stderr}" == *"[error] kubehz: the api replied to POST /api/clusters/cl-1234abcd/nodes/join-token with HTTP 302, a redirect to api.other.example."$'\n'"  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect."* ]] || { echo "${stderr}"; return 1; }
+  refute_output --partial "kubeadm join"
+  run grep -c -E '^POST -$' "${STUB_FOLLOW_LOG}"
+  assert_output 1
 }
 
 # A 503 of the remove names the wait of the body (retryAfterSeconds of

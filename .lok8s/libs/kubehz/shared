@@ -203,6 +203,13 @@ kubehz::space_api_mint_max_time() { echo 150; }
 # not (the Go twin writes the body of a Space kubeconfig as it is).
 # With mark-nul, curl also ends within --connect-timeout 30 and --max-time
 # (kubehz::space_api_mint_max_time).
+# A request that changes something (each method but GET) follows no
+# redirect: curl runs without -L, so lo sends the request to the api URL
+# and to no other address. A 3xx reply to it is refused with its status
+# and the host of its Location (kubehz::space_redirect_refused), and the
+# function returns 1 with an empty KUBEHZ_SPACE_API_CURL_RC, as after the
+# refusal of the token: the caller prints no other line. The Go twin is
+# requestNoRedirect in spaceAPI and maintain.
 # Usage: kubehz::space_api_call <method> <path> [json_body] [mark-nul]
 kubehz::space_api_call() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
@@ -223,9 +230,17 @@ kubehz::space_api_call() {
   KUBEHZ_SPACE_API_STATUS=""
   KUBEHZ_SPACE_API_CURL_RC=""
   KUBEHZ_SPACE_API_BODY=""
-  local +x +i body raw || { error "kubehz::space_api_call: a local cannot be declared (a readonly name)"; return 1; }
+  local +x +i body raw redirect_url || { error "kubehz::space_api_call: a local cannot be declared (a readonly name)"; return 1; }
   body="${3:-}"
   local nul="${4:-}"
+  # -L for a GET only; for each other method, the -w line before the
+  # status holds the address of a redirect (%{redirect_url}, empty when
+  # the reply is no redirect).
+  local -a follow=(-L)
+  local wfmt=$'\n%{http_code}'
+  if [[ "${method}" != GET ]]; then
+    follow=() wfmt=$'\n%{redirect_url}\n%{http_code}'
+  fi
   # A response can hold a join ticket: the global never goes to a child
   # (set -a, or an export before), and the caller unsets it.
   declare -g +x +i KUBEHZ_SPACE_API_BODY
@@ -270,7 +285,7 @@ kubehz::space_api_call() {
   # writer of the config and the filter do not count.
   raw=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
     http::tls_log_vars_unset &&
-      curl -q -K - "${bounds[@]}" -sSL -w $'\n%{http_code}' -X "${method}" \
+      curl -q -K - "${bounds[@]}" -sS "${follow[@]}" -w "${wfmt}" -X "${method}" \
         "${LOK8S_KUBEHZ_API_URL}${path}" \
         "${extra[@]}"
   ) | if [[ "${nul}" == mark-nul ]]; then tr '\000' '\001'; else cat; fi
@@ -279,9 +294,44 @@ kubehz::space_api_call() {
     return 1
   }
   KUBEHZ_SPACE_API_STATUS="${raw##*$'\n'}"
-  KUBEHZ_SPACE_API_BODY="${raw%$'\n'*}"
+  raw="${raw%$'\n'*}"
+  redirect_url=""
+  if [[ "${method}" != GET ]]; then
+    redirect_url="${raw##*$'\n'}"
+    raw="${raw%$'\n'*}"
+  fi
+  KUBEHZ_SPACE_API_BODY="${raw}"
 
+  if [[ "${method}" != GET && "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
+    kubehz::space_redirect_refused "${method}" "${path}" "${redirect_url}"
+    return 1
+  fi
   [[ "${KUBEHZ_SPACE_API_STATUS}" == 2* ]] || return 2
+}
+
+# The host of a URL, for a message: the part after the scheme up to the
+# first /, ? or #, without a user part. Empty for a URL with no scheme
+# (curl gives an empty %{redirect_url} when the reply has no Location).
+# The Go twin reads url.URL.Host of the resolved Location.
+# Usage: kubehz::url_host <url>
+kubehz::url_host() {
+  local h="${1#*://}"
+  [[ "${h}" != "${1}" ]] || return 0
+  h="${h%%[/?#]*}"
+  printf '%s' "${h##*@}"
+}
+
+# The refusal of a 3xx reply to a request that changes something
+# (kubehz::space_api_call): the status, and the host of the Location,
+# scrubbed and clipped as a server string. By HTTP, the server that
+# replies with a redirect did not act on the request, and lo sends it nowhere
+# else. The Go twin is redirectRefused.
+# Usage: kubehz::space_redirect_refused <method> <path> <redirect_url>
+kubehz::space_redirect_refused() {
+  local host
+  host=$(kubehz::space_bound_string "$(kubehz::url_host "${3}")")
+  error "kubehz: the api replied to ${1} ${2} with HTTP ${KUBEHZ_SPACE_API_STATUS}, a redirect to ${host:-an unknown address}."
+  echo "  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect." >&2
 }
 
 # A jq def: a SERVER string without each code point of unshown

@@ -1638,6 +1638,44 @@ func TestNodeRemove(t *testing.T) {
 	mustContain(t, h.output(), "lo kubehz node status")
 }
 
+// The remove (DELETE) and the mint of a join (POST) follow no redirect: a
+// 3xx reply is refused with its status and the host of its Location, and
+// the Location gets no request. The bats twin: "remove and join: a redirect
+// is refused with its status and host, and not followed".
+func TestNodeRemoveAndMintRefuseARedirect(t *testing.T) {
+	t.Parallel()
+	h := nodeHarness(t, defaultNodeStubs(), "hosted", "")
+	moved := h.apiURL() + "/moved"
+	host := strings.TrimPrefix(h.apiURL(), "https://")
+	redirect := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", moved)
+			w.WriteHeader(code)
+		}
+	}
+	h.handleFunc("DELETE /api/clusters/cl-1234abcd/nodes/box-1", redirect(http.StatusTemporaryRedirect))
+	mustErr(t, h.ctx.NodeRemove(t.Context(), "acme.example.org", NodeOpts{Name: "box-1"}))
+	want := "[error] kubehz: the api replied to DELETE /api/clusters/cl-1234abcd/nodes/box-1 with HTTP 307, a redirect to " + host + ".\n" +
+		"  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+	if got := h.errOut.String(); got != want {
+		t.Fatalf("remove: stderr\n%s\nwant\n%s", got, want)
+	}
+	if h.anyReq("DELETE", "/moved") || h.anyReq("GET", "/moved") {
+		t.Fatalf("remove: the redirect was followed: %+v", h.reqs())
+	}
+
+	h = nodeHarness(t, defaultNodeStubs(), "hosted", "")
+	moved = h.apiURL() + "/moved"
+	host = strings.TrimPrefix(h.apiURL(), "https://")
+	h.handleFunc("POST /api/clusters/cl-1234abcd/nodes/join-token", redirect(http.StatusFound))
+	mustErr(t, h.ctx.NodeJoin(t.Context(), "acme.example.org", NodeOpts{Name: "box-1", Pool: "metal", PrintOnly: true}))
+	mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to POST /api/clusters/cl-1234abcd/nodes/join-token with HTTP 302, a redirect to "+host+".\n")
+	mustNotContain(t, h.output(), "kubeadm join")
+	if h.anyReq("POST", "/moved") || h.anyReq("GET", "/moved") {
+		t.Fatalf("join: the redirect was followed: %+v", h.reqs())
+	}
+}
+
 // A 503 of the remove names the wait of the body (retryAfterSeconds of
 // data, else of the top level) in seconds: NODE_NOT_REMOVED says that the node
 // is still there, and NODE_REMOVE_RESULT_UNKNOWN sends the user to the node

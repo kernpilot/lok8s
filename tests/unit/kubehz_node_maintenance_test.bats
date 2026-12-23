@@ -113,18 +113,20 @@ _stub_config() {
 # curl prints nothing and exits with that code.
 _stub_curl() {
   curl() {
-    local method="GET" url="" body="" want_status=0 ctype=""
+    local method="GET" url="" body="" want_status=0 ctype="" wfmt="" follow=-
     while (( $# )); do
       case "$1" in
         -X) method="$2"; shift 2 ;;
         -d) body="$2"; shift 2 ;;
         -H) [[ "$2" == Content-Type:* ]] && ctype="$2"; shift 2 ;;
-        -w) want_status=1; shift 2 ;;
+        -w) want_status=1; wfmt="$2"; shift 2 ;;
+        -L) follow=L; shift ;;
         https://*) url="$1"; shift ;;
         *) shift ;;
       esac
     done
     echo "${method} ${url}${ctype:+ ${ctype}}" >> "${CURL_LOG}"
+    [[ -z "${STUB_FOLLOW_LOG:-}" ]] || echo "${method} ${follow}" >> "${STUB_FOLLOW_LOG}"
     [[ -n "${body}" ]] && printf '%s' "${body}" > "${CURL_BODY}"
     if [[ "${method}" == POST && -n "${STUB_POST_CURL_RC:-}" ]]; then
       echo "curl: (${STUB_POST_CURL_RC}) stub failure" >&2
@@ -146,7 +148,11 @@ _stub_curl() {
         answer='{"ok":false,"data":{"code":"UNMOCKED"}}'
         status="500" ;;
     esac
-    if (( want_status )); then
+    # Without -L, the -w line before the status is the address of a
+    # redirect (%{redirect_url}): STUB_REDIRECT, empty by default.
+    if [[ "${wfmt}" == *'%{redirect_url}'* ]]; then
+      printf '%s\n%s\n%s' "${answer}" "${STUB_REDIRECT:-}" "${status}"
+    elif (( want_status )); then
       printf '%s\n%s' "${answer}" "${status}"
     else
       printf '%s' "${answer}"
@@ -617,6 +623,33 @@ _unknown_lines() {
   assert_failure
   assert_output --partial "Failed to cordon node 'worker-1' (HTTP 500): Internal error"
   refute_output --partial "unknown"
+}
+
+# A request that changes something follows no redirect (curl without -L).
+# A 3xx reply to it is refused with its status and the host of its
+# Location (without a user part), on stderr, and nothing else is printed.
+# With no Location, the host reads "an unknown address". The Go twin:
+# TestNodeMaintenanceRefusesARedirect.
+@test "errors: a redirect of the request is refused with its status and host, and not followed" {
+  _stub_all
+  export STUB_FOLLOW_LOG="${BATS_TEST_TMPDIR}/follow.log"
+  local code help="  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  for code in 301 302 303 307 308; do
+    : > "${STUB_FOLLOW_LOG}"
+    export STUB_ACT_CODE="${code}" STUB_ACT_BODY="" STUB_REDIRECT="https://user@other.example:8443/api/x?t=1"
+    run --separate-stderr node::drain --name worker-1
+    assert_failure
+    assert_output ""
+    assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/spaces/sp-5/nodes/worker-1/drain with HTTP ${code}, a redirect to other.example:8443."$'\n'"${help}"
+    run grep -c -E '^POST -$' "${STUB_FOLLOW_LOG}"
+    assert_output 1
+    run grep -c -E '^POST L$' "${STUB_FOLLOW_LOG}"
+    assert_output 0
+  done
+  export STUB_ACT_CODE=302 STUB_REDIRECT=""
+  run --separate-stderr node::uncordon --name worker-1
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/spaces/sp-5/nodes/worker-1/uncordon with HTTP 302, a redirect to an unknown address."$'\n'"${help}"
 }
 
 @test "errors: a transport failure after the send is an open result, one before it is unreachable" {

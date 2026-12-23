@@ -251,6 +251,13 @@ MAINTENANCE = {
                                       "After the end, the api refuses every change except the delete."),
     ("worker-9", "cordon"): refusal(403, "TOKEN_SCOPE_MISSING", "This endpoint requires the 'clusters:write' scope"),
     ("hostile-1", "cordon"): refusal(400, "BAD_REQUEST", "Refused \u001b[2J by \\e[31m policy", "\u001b[HAsk \\033[0m support"),
+    # A redirect, which a request that changes something does not follow:
+    # to another host (with a user part and a port), to a path of this
+    # stub (a client that follows it would send a second request), and
+    # with no Location.
+    ("moved-1", "cordon"): (302, "", {"Location": "https://user@elsewhere.example:8443/api/x?t=1"}),
+    ("moved-2", "drain"): (308, "", {"Location": "/api/spaces/sp-1a2b3c4d/nodes/worker-1/drain"}),
+    ("moved-3", "uncordon"): (303, ""),
 }
 MAINTENANCE_PREFIX = "/api/spaces/sp-1a2b3c4d/nodes/"
 
@@ -310,6 +317,8 @@ REMOVES = {
     "remove-11": retry_later_raw("NODE_NOT_REMOVED", "The node was not removed", REMOVE_HELP, "1E3"),
     "remove-12": retry_later_raw("NODE_NOT_REMOVED", "The node was not removed", REMOVE_HELP, "36.01e2"),
     "remove-13": retry_later_raw("NODE_NOT_REMOVED", "The node was not removed", REMOVE_HELP, "1e400"),
+    # A redirect to a path of this stub: the remove does not follow it.
+    "moved-1": (307, "", {"Location": "/api/clusters/cl-1a2b3c4d/nodes/remove-1"}),
 }
 
 # POST /api/clusters/cl-1a2b3c4d/nodes/join-token, by the node name in the
@@ -323,6 +332,8 @@ MINTS = {
                           MINT_HELP + " The new mint revokes the ticket of this request if it was kept.", 5),
     "mint-3": retry_later("JOIN_TICKET_BUSY", "Other join tickets of this account are being minted now",
                           "Nothing was minted. Retry after the Retry-After interval.", None),
+    # A redirect to another host: the mint does not follow it.
+    "moved-1": (302, "", {"Location": "https://elsewhere.example/api/clusters/cl-1a2b3c4d/nodes/join-token"}),
 }
 
 # GET /api/clusters?domain=<domain>, for the re-enroll cases of the harness:
