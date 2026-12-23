@@ -72,7 +72,11 @@ func aliasRatioSpec() string {
 // also through a merge key or an alias. When yaml.v3 refuses another part
 // of the subset, metadata is decoded alone, so the name does not fall back
 // to the flag, the env or "local". A spec whose metadata that decode
-// refuses too keeps the fallback (want ""). The bash entrypoint reads the
+// refuses too keeps the fallback (want ""), also when that decode set the
+// name before its error (a merge of a scalar after the name). The
+// string for the list spec.gitops.age makes the subset decode fail, so
+// the rows with it read the merged and the aliased name through the
+// decode of metadata alone. The bash entrypoint reads the
 // last metadata of a file with metadata twice, and the bootstrap check
 // refuses that file.
 func TestAmbientClusterNameReadsMetadataOnItsOwn(t *testing.T) {
@@ -82,12 +86,15 @@ func TestAmbientClusterNameReadsMetadataOnItsOwn(t *testing.T) {
 	for _, tc := range []struct{ name, src, want string }{
 		{"a merge key in metadata", "m: &m {name: merged}\nmetadata:\n  <<: *m\n", "merged"},
 		{"an alias as the name", "n: &n real\nmetadata:\n  name: *n\n", "real"},
+		{"a merge key in metadata, a string for the list", "m: &m {name: merged}\nmetadata:\n  <<: *m\nspec:\n  gitops:\n    age: abc\n", "merged"},
+		{"an alias as the name, a string for the list", "n: &n real\nmetadata:\n  name: *n\nspec:\n  gitops:\n    age: abc\n", "real"},
 		{"a merge cycle under spec", "metadata: {name: a}\nbase: &b {<<: *b}\nspec: {<<: *b}\n", "a"},
 		{"a field twice in spec", "metadata: {name: a}\nspec:\n  build: {}\n  build: {}\n", "a"},
 		{"a string for the list spec.gitops.age", "metadata: {name: a}\nspec:\n  gitops:\n    age: abc\n", "a"},
 		{"many reads through an alias", aliasRatioSpec(), "a"},
 		{"a list as the name", "metadata: {name: [a]}\n", ""},
 		{"metadata twice", "metadata: {name: a}\nmetadata: {name: b}\n", ""},
+		{"a merge of a scalar in metadata, after the name", "metadata: {name: a, <<: 3}\n", ""},
 	} {
 		writeFileT(t, spec, tc.src)
 		withFlag, withEnv := tc.want, tc.want

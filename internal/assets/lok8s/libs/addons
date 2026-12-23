@@ -1092,13 +1092,16 @@ addons::_own_value_files() {
 }
 
 # addons::_raw_step <var> <key>
-# Sets <var> to the yq step from a node to the value of its key <key>, as
-# the Go twin reads it (yqsem.MapValue): a mapping only (a list, a scalar,
-# a null and an alias give no node), the entries of the mapping itself (no
-# merge key is followed), the last entry of the name, and an alias as a key
-# by its own name. yq's alias operator gives the text of a scalar key, the
-# name of an alias key, and "" for a list or a mapping as a key: the Value
-# of the key node in yaml.v3. A yq path read (.key) follows each merge key
+# Sets <var> to the yq step from a node to the value of its key <key>. It
+# reads the entries as the Go twin yqsem.MapValue reads them: the entries
+# of the mapping itself (no merge key is followed), the last entry of the
+# name, and an alias as a key by its own name. yq's alias operator gives
+# the text of a scalar key, the name of an alias key, and "" for a list or
+# a mapping as a key: the Value of the key node in yaml.v3. The step reads
+# a mapping only: a list, a scalar, a null and an alias give no node.
+# MapValue reads through an alias (Deref), so on an alias of the path the
+# two reach other nodes. Such an alias is "a YAML anchor or alias" in both,
+# so the first form is the same. A yq path read (.key) follows each merge key
 # of the mapping, and a mapping that merges itself never ends. Without the
 # length test, .[-1] fails on an empty list. <key> is a name on the path
 # of addons::_form_problem (spec, bootstrap): it holds no quote.

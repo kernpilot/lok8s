@@ -11027,10 +11027,12 @@ _form_rows() {
   assert_output "${anchor}"
 }
 
-# The walk to the root reads the nodes that the Go twin reads
+# The walk to the root reads the entries as the Go twin reads them
 # (yqsem.MapValue, addons::_raw_step): the entries of a mapping itself, the
 # last entry of a name, an alias as a key by its own name (*spec is the key
-# spec when its anchor has the name spec), and no merge key. So a merge
+# spec when its anchor has the name spec), and no merge key. The walk
+# stops at an alias on the path, and MapValue reads through it: the first
+# form is the same there ("a YAML anchor or alias"), not the node. So a merge
 # cycle on the path ends at once, and a key with the tag !!merge is a merge
 # key there. A merge key on the path comes first, also before an anchor of
 # a mapping under it and before a tag under the root. The data limit stops
