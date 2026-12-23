@@ -436,7 +436,7 @@ func TestParseEntryChartValuesOnNonChartTargetRejected(t *testing.T) {
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/vf/x.yaml"), "x: 1\n")
 	testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons/plain/webhook.yaml"),
 		"apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: plain\n")
-	const fix = "lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry"
+	const fix = "lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests"
 	for _, tc := range []struct{ entry, want string }{
 		{`{"./targets/raw":{"x":1}}`, "bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "},
 		{`{"./targets/raw":{"x":1}}`, "/targets/raw); chart values are helm-only: " + fix},
@@ -470,7 +470,7 @@ func TestParseEntryLegacyMapOnAMissingFolderIsSilent(t *testing.T) {
 // A built-in addon that lo serves from its temporary copy of the files of
 // the binary (Embedded): cilium has a chart.yaml and takes a legacy map.
 // cert-manager-webhook-hetzner has none: each of the three errors names the
-// built-in addon (never the temporary folder) and starts the fix with its
+// built-in addon (never the temporary folder) and ends the fix with its
 // eject. A folder of the project with the name cilium and no chart.yaml
 // replaces the built-in cilium, and the error names that folder (the bats
 // twin has no built-in addon and runs only this row).
@@ -482,7 +482,7 @@ func TestParseEntryChartValuesOnABuiltinAddon(t *testing.T) {
 	const name = "cert-manager-webhook-hetzner"
 	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/vf/x.yaml"), "x: 1\n")
 	place := "(no chart.yaml in the built-in addon " + name + "); "
-	fix := "lo stacks values only into chart.yaml, so the render would drop them. This built-in addon has no chart. Eject it with lo assets eject addons/" + name + " and move the values into its renderer file, or remove them from the entry"
+	fix := "lo stacks values only into chart.yaml, so the render would drop them. This addon has no chart.yaml. Remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests. Eject the built-in addon first (lo assets eject addons/" + name + "), then edit its files"
 	for _, tc := range []struct{ entry, want string }{
 		{`{"` + name + `":{"image":{"tag":"v2"}}}`, "bootstrap: '" + name + "' sets chart values (the map of the entry) but is not a chart addon " + place + "chart values are helm-only: " + fix},
 		{`{"` + name + `":{"values":{"x":1}}}`, "bootstrap: '" + name + "' sets 'values:' but is not a chart addon " + place + "'values:' is helm-only: " + fix},
@@ -494,7 +494,7 @@ func TestParseEntryChartValuesOnABuiltinAddon(t *testing.T) {
 		}
 	}
 	testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons/cilium/kustomization.yaml"), "resources: []\n")
-	mustFail(t, p, `{"cilium":{"x":1}}`, "(no chart.yaml under "+filepath.Join(p.Lok8s, "addons", "cilium")+"); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry")
+	mustFail(t, p, `{"cilium":{"x":1}}`, "(no chart.yaml under "+filepath.Join(p.Lok8s, "addons", "cilium")+"); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests")
 }
 
 func TestParseEntryEnvMapValueRejected(t *testing.T) {

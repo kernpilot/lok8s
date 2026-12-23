@@ -52,7 +52,7 @@ func TestBootstrapValuesOnNonChartTarget(t *testing.T) {
 		t.Fatalf("bootstrap errors = %d, want 2\nstderr:\n%s", got, errOut.String())
 	}
 	want := "[error] bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under " +
-		l.Paths.Clusters + "/a.dev/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry\n" +
+		l.Paths.Clusters + "/a.dev/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests\n" +
 		"[error]   spec.bootstrap entry not found: {\"nope\":{\"x\":1}} (resolved to " + l.Paths.Lok8s + "/addons/nope)\n"
 	if errOut.String() != want {
 		t.Errorf("stderr = %q\nwant     %q", errOut.String(), want)

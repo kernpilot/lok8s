@@ -762,9 +762,11 @@ spec:
     - nope: {x: 1}
 YAML
 
-  run lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
   assert_failure 2
-  assert_output "[error] bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${domain_dir}/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry
+  assert_output ""
+  assert_equal "${stderr}" "[error] bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${domain_dir}/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests
 [error]   spec.bootstrap entry not found: {\"nope\":{\"x\":1}} (resolved to ${PATH_LOK8S}/addons/nope)"
 }
 

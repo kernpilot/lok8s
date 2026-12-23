@@ -703,7 +703,7 @@ YAML
 # TestParseEntryChartValuesOnABuiltinAddon.
 @test "_parse_entry: values on a non-chart target are an error, in each form" {
   local raw_dir="${PATH_CLUSTERS}/test.lok8s.dev/targets/raw"
-  local fix="lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry"
+  local fix="lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests"
   mkdir -p "${raw_dir}" "${PATH_CLUSTERS}/test.lok8s.dev/vf" "${PATH_LOK8S}/addons/plain"
   printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n' > "${raw_dir}/kustomization.yaml"
   printf 'x: 1\n' > "${PATH_CLUSTERS}/test.lok8s.dev/vf/x.yaml"

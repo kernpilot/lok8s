@@ -338,7 +338,7 @@ func (p *Parser) parseWait(e *Entry) bool {
 // chartValuesFix ends the error of an entry that gives values to a folder
 // with no chart.yaml: values:, valueFiles: and the legacy form (bash: the
 // same text in bootstrap::_parse_entry).
-const chartValuesFix = "lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry"
+const chartValuesFix = "lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests"
 
 // chartPlace names where chart.yaml is missing in those errors: the
 // folder, or the name of a built-in addon that lo serves from its
@@ -352,10 +352,11 @@ func chartPlace(e *Entry) string {
 }
 
 // chartFix ends those errors: for a built-in addon that lo serves from
-// the binary, the fix starts with its eject.
+// the binary, the fix ends with its eject, and it has no line on a git
+// checkout (the binary holds the files).
 func chartFix(e *Entry) string {
 	if e.Embedded {
-		return "lo stacks values only into chart.yaml, so the render would drop them. This built-in addon has no chart. Eject it with lo assets eject addons/" + e.Key + " and move the values into its renderer file, or remove them from the entry"
+		return "lo stacks values only into chart.yaml, so the render would drop them. This addon has no chart.yaml. Remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests. Eject the built-in addon first (lo assets eject addons/" + e.Key + "), then edit its files"
 	}
 	return chartValuesFix
 }

@@ -708,9 +708,10 @@ reports an error that names the entry. `lo bootstrap`, `lo provision`,
 `lo up` and `lo recover` stop at the entry before they apply an addon.
 
 First check why the folder has no `chart.yaml`. A git checkout that is not
-complete is one cause. For an addon without a chart, put the values into its
-renderer file, or remove them from the entry. To change a built-in addon,
-eject it first, for example with `lo assets eject addons/cilium`.
+complete is one cause. If the addon has no `chart.yaml`, remove the values
+from the entry. To apply those settings, configure the renderer of the addon
+or patch its manifests. To change a built-in addon, eject it first, for
+example with `lo assets eject addons/cilium`.
 
 For an entry that needs more than just inline values, use the explicit map keys
 `values:`, `valueFiles:`, `env:`, `wait:`, `dependsOn:`, and `name:`. Any one of
