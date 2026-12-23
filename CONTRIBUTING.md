@@ -98,11 +98,12 @@ npx -y yarn@1.22.22 docs:build   # the strict build (dead links fail)
 ```
 
 Do not run `npm install`: it writes a `package-lock.json`, and the repo must
-not commit one (it uses `yarn.lock`). A pull request that changes `docs/**`,
-the addon metadata under `.lok8s/`, `package.json` or `yarn.lock` runs a
-frozen install, the addon index and the strict build, as the deploy does
-(`.github/workflows/docs-check.yml`). A pull request that adds a
-`package-lock.json` in any folder runs it too, and fails.
+not commit one (it uses `yarn.lock`). A pull request that adds a
+`package-lock.json` in any folder fails the docs check.
+
+A pull request that changes `docs/**`, the addon metadata under `.lok8s/`,
+`package.json` or `yarn.lock` runs a frozen install, the addon index and the
+strict build, as the deploy does (`.github/workflows/docs-check.yml`).
 
 ## Conventions
 
