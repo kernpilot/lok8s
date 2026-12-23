@@ -144,14 +144,16 @@ func TestVersionFitsTheLimitOfTheBashStamp(t *testing.T) {
 }
 
 // snapshotShortCommit is the length of the short commit in the snapshot
-// row: 12 hex characters. goreleaser renders .ShortCommit with
-// `git show --format=%h`, the default abbreviation of git: the bit length
-// of the number of objects divided by 2 (a remainder adds 1), at least 7,
-// and longer only when that prefix is not unique. So 12 covers a
-// repository of up to 2^24 objects (about 16.8 million, hundreds of times
-// the objects of this repository), in a SHA-1 and in a SHA-256 repository
-// alike. The full commit (40 or 64 characters) would make the row red for
-// a VERSION of more than 14 characters, which a real snapshot still fits.
+// row: 12 hex characters, a representative length. goreleaser renders
+// .ShortCommit with `git show --format=%h`, the default abbreviation of
+// git: the bit length of the approximate number of objects divided by 2
+// (a remainder adds 1), at least 7. That is 12 for a repository of fewer
+// than 2^24 objects, and 8 for this repository today. A longer
+// abbreviation is out of the model: a prefix that is not unique, a
+// core.abbrev setting, a repository of 2^24 objects or more, or the full
+// commit (40 characters, or 64 in a SHA-256 repository, which no VERSION
+// fits). With the full commit of 40, the row would be red for a VERSION
+// of more than 14 characters, which a real snapshot still fits.
 const snapshotShortCommit = 12
 
 // snapshotVersion is the version that snapshot.version_template of
@@ -179,8 +181,9 @@ func snapshotVersion(t *testing.T, version string) string {
 	if tmpl == "" {
 		t.Fatal(".goreleaser.yaml has no snapshot.version_template")
 	}
+	actions := regexp.MustCompile(`\{\{[^}]*\}\}`)
 	var unknown []string
-	out := regexp.MustCompile(`\{\{[^}]*\}\}`).ReplaceAllStringFunc(tmpl, func(action string) string {
+	out := actions.ReplaceAllStringFunc(tmpl, func(action string) string {
 		switch strings.TrimSpace(action[2 : len(action)-2]) {
 		case `envOrDefault "LOK8S_VERSION" .Version`:
 			return version
@@ -193,7 +196,10 @@ func snapshotVersion(t *testing.T, version string) string {
 	if len(unknown) > 0 {
 		t.Fatalf("the snapshot.version_template of .goreleaser.yaml has actions that this test does not know: %q", unknown)
 	}
-	if strings.Contains(out, "{{") || strings.Contains(out, "}}") {
+	// An action with a } in it escapes the pattern, so the template without
+	// the matched actions must hold no {{ and no }}. The check reads the
+	// template, not the output: a VERSION with braces does not fail it.
+	if rest := actions.ReplaceAllString(tmpl, ""); strings.Contains(rest, "{{") || strings.Contains(rest, "}}") {
 		t.Fatalf("the snapshot.version_template of .goreleaser.yaml has an action that this test cannot read: %q", tmpl)
 	}
 	return out
