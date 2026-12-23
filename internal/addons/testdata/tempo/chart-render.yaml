@@ -1,0 +1,90 @@
+# Fixture for internal/addons/tempo_servicemonitor_test.go: the Service and
+# the ServiceMonitor of the tempo chart, as the chart renders them with the
+# addon's values and serviceMonitor.enabled true (the chart's own monitor,
+# which the addon turns off). Only the fields that the test reads are here:
+# the name, the namespace, the two selector labels and the port names and
+# numbers of the Service, and the endpoints of the ServiceMonitor (its
+# selector and namespaceSelector are not here). This file is
+# written by hand from the chart templates service.yaml, _ports.tpl,
+# _helpers.tpl and servicemonitor.yaml, for release tempo in namespace
+# monitoring with the addon's values: tempoQuery off, the chart's jaeger
+# receivers and the addon's otlp receivers. TestTempoFixtureMatchesChart
+# re-renders the chart (on CI, or LOK8S_ONLINE_TESTS=1) and fails when the
+# Service or the chart's ServiceMonitor differ from this file in these fields.
+#
+# chart: tempo 1.24.1
+#
+# Refresh it on every chart bump: copy the addon directory, set
+# serviceMonitor.enabled true in its values.yaml, delete `resources:` from its
+# kustomization.yaml, render it (`KHELM_TRUST_ANY_REPO=true kustomize build
+# --enable-alpha-plugins --enable-exec <copy>`, with KUSTOMIZE_PLUGIN_HOME at
+# .kustomize), and copy the ports and the two labels of the Service tempo and
+# the endpoints of the ServiceMonitor tempo here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tempo
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: tempo
+    app.kubernetes.io/instance: tempo
+spec:
+  type: ClusterIP
+  ports:
+    - name: tempo-jaeger-thrift-compact
+      port: 6831
+      protocol: UDP
+      targetPort: 6831
+    - name: tempo-jaeger-thrift-binary
+      port: 6832
+      protocol: UDP
+      targetPort: 6832
+    - name: tempo-prom-metrics
+      port: 3200
+      protocol: TCP
+      targetPort: 3200
+    - name: tempo-jaeger-thrift-http
+      port: 14268
+      protocol: TCP
+      targetPort: 14268
+    - name: grpc-tempo-jaeger
+      port: 14250
+      protocol: TCP
+      targetPort: 14250
+    - name: tempo-zipkin
+      port: 9411
+      protocol: TCP
+      targetPort: 9411
+    - name: tempo-otlp-legacy
+      port: 55680
+      protocol: TCP
+      targetPort: 55680
+    - name: tempo-otlp-http-legacy
+      port: 55681
+      protocol: TCP
+      targetPort: 55681
+    - name: grpc-tempo-otlp
+      port: 4317
+      protocol: TCP
+      targetPort: 4317
+    - name: tempo-otlp-http
+      port: 4318
+      protocol: TCP
+      targetPort: 4318
+    - name: tempo-opencensus
+      port: 55678
+      protocol: TCP
+      targetPort: 55678
+  selector:
+    app.kubernetes.io/name: tempo
+    app.kubernetes.io/instance: tempo
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: tempo
+  namespace: monitoring
+spec:
+  endpoints:
+    - port: tempo-prom-metrics
+    - port: jaeger-metrics
