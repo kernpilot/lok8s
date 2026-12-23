@@ -36,7 +36,7 @@ export default defineConfig({
     nav: [
       { text: 'Guide', link: '/guide/' },
       { text: 'Reference', link: '/reference/cli' },
-      { text: 'Releases', link: '/releases/v0.15.3' },
+      { text: 'Releases', link: '/releases/v0.16.0' },
       {
         text: 'GitHub',
         link: 'https://github.com/kernpilot/lok8s',
@@ -101,7 +101,8 @@ export default defineConfig({
         {
           text: 'Releases',
           items: [
-            { text: 'v0.15.3', link: '/releases/v0.15.3' },
+            { text: 'v0.16.0', link: '/releases/v0.16.0' },
+            { text: 'v0.15.3 (not released)', link: '/releases/v0.15.3' },
             { text: 'v0.15.2', link: '/releases/v0.15.2' },
             { text: 'v0.15.1', link: '/releases/v0.15.1' },
             { text: 'v0.15.0', link: '/releases/v0.15.0' },
