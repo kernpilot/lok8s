@@ -36,23 +36,26 @@ func TestBootstrapEntryNotFound(t *testing.T) {
 
 // An entry that gives values to a target with no chart.yaml is one error in
 // lint, with the line of the parse (bootstrapspec.Parser). An empty map
-// gives no values and no error. The bats twin: "lint::bootstrap rejects
-// values on a target without chart.yaml" in tests/unit/lint_test.bats.
+// gives no values and no error. A legacy map on an addon that is not there
+// is the error of a missing entry. Lint prints these two lines and no
+// other. The bats twin: "lint::bootstrap rejects values on a target
+// without chart.yaml" in tests/unit/lint_test.bats.
 func TestBootstrapValuesOnNonChartTarget(t *testing.T) {
 	l, base, _, errOut := newLinter(t)
 	dir := filepath.Join(base, "clusters", "a.dev")
 	spec := filepath.Join(dir, "cluster.lok8s.yaml")
 	testutil.WriteFile(t, filepath.Join(dir, "targets", "raw", "kustomization.yaml"),
 		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n")
-	testutil.WriteFile(t, spec, "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/raw: {a: 1}\n    - ./targets/raw: {}\n")
+	testutil.WriteFile(t, spec, "kind: Lo\nspec:\n  bootstrap:\n    - ./targets/raw: {a: 1}\n    - ./targets/raw: {}\n    - nope: {x: 1}\n")
 
-	if got := l.bootstrap(dir, spec, "a.dev"); got != 1 {
-		t.Fatalf("bootstrap errors = %d, want 1\nstderr:\n%s", got, errOut.String())
+	if got := l.bootstrap(dir, spec, "a.dev"); got != 2 {
+		t.Fatalf("bootstrap errors = %d, want 2\nstderr:\n%s", got, errOut.String())
 	}
-	want := "bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under " +
-		l.Paths.Clusters + "/a.dev/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
-	if !strings.Contains(errOut.String(), want) {
-		t.Errorf("stderr missing %q; got:\n%s", want, errOut.String())
+	want := "[error] bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under " +
+		l.Paths.Clusters + "/a.dev/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry\n" +
+		"[error]   spec.bootstrap entry not found: {\"nope\":{\"x\":1}} (resolved to " + l.Paths.Lok8s + "/addons/nope)\n"
+	if errOut.String() != want {
+		t.Errorf("stderr = %q\nwant     %q", errOut.String(), want)
 	}
 }
 

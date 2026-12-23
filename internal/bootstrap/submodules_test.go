@@ -985,7 +985,10 @@ func TestPreflightChecksEverySubmoduleWhateverOnlySelects(t *testing.T) {
 // A planning error stops the Preflight before the driver step, also with
 // --allow-unpinned-submodules: the submodules are not checked, nothing
 // renders, and the driver is not made. The error is printed once, as the
-// apply prints it (rc 1, and rc 2 in a dry run). A form in spec.bootstrap
+// apply prints it (rc 1, and rc 2 in a dry run). A legacy map on an addon
+// that is not there gives the line of a missing addon, and one on the
+// folder of a submodule with no chart.yaml (lib) is refused by the parse.
+// A form in spec.bootstrap
 // that lo does not stack (SpecFormError) is such an error: the entry with
 // the anchor parses, so only the check of the forms stops the plan.
 func TestAPlanningErrorStopsThePreflightBeforeTheDriver(t *testing.T) {
@@ -994,6 +997,8 @@ func TestAPlanningErrorStopsThePreflightBeforeTheDriver(t *testing.T) {
 	}{
 		{"a wait that is not a boolean", "other: {wait: maybe}", "[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)\n"},
 		{"an addon that is not there", "nosuchaddon", "[error] bootstrap: addon not found: \"nosuchaddon\" (resolved to "},
+		{"a legacy map on an addon that is not there", "nosuchaddon: {x: 1}", "[error] bootstrap: addon not found: {\"nosuchaddon\":{\"x\":1}} (resolved to "},
+		{"a legacy map on a folder without chart.yaml", "/lib: {x: 1}", "[error] bootstrap: '/lib' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "},
 		{"a form in spec.bootstrap that lo does not stack", "testcni: {values: &v {a: 1}}", "/cluster.lok8s.yaml holds a YAML anchor or alias, which lo does not stack\n"},
 	} {
 		for _, mode := range []struct {

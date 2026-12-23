@@ -704,9 +704,13 @@ Inline values work on a chart addon only: an addon folder with a
 below, because lo stacks values into `chart.yaml` only. An addon folder
 without `chart.yaml` can be a `./targets/` folder, or an addon whose renderer
 file has another name. If an entry gives values to such a folder, `lo lint`
-reports an error that names the entry, and `lo bootstrap` and
-`lo provision` stop before they apply an addon. Put the values into the
-renderer file of the addon, or remove them from the entry.
+reports an error that names the entry. `lo bootstrap`, `lo provision`,
+`lo up` and `lo recover` stop at the entry before they apply an addon.
+
+First check why the folder has no `chart.yaml`. A git checkout that is not
+complete is one cause. For an addon without a chart, put the values into its
+renderer file, or remove them from the entry. To change a built-in addon,
+eject it first, for example with `lo assets eject addons/cilium`.
 
 For an entry that needs more than just inline values, use the explicit map keys
 `values:`, `valueFiles:`, `env:`, `wait:`, `dependsOn:`, and `name:`. Any one of

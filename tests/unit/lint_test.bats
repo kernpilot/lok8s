@@ -743,7 +743,9 @@ EOF
 
 # An entry that gives values to a target with no chart.yaml is one error, with
 # the line of the parse (bootstrap::_parse_entry). An empty map gives no values
-# and no error. The Go twin: TestBootstrapValuesOnNonChartTarget.
+# and no error. A legacy map on an addon that is not there is the error of a
+# missing entry. Lint prints these two lines and no other. The Go twin:
+# TestBootstrapValuesOnNonChartTarget.
 @test "lint::bootstrap rejects values on a target without chart.yaml" {
   local domain_dir="${PATH_CLUSTERS}/flatvals"
   mkdir -p "${domain_dir}/targets/raw"
@@ -757,11 +759,13 @@ spec:
   bootstrap:
     - ./targets/raw: {a: 1}
     - ./targets/raw: {}
+    - nope: {x: 1}
 YAML
 
   run lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
-  assert_failure 1
-  assert_output --partial "bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${domain_dir}/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+  assert_failure 2
+  assert_output "[error] bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${domain_dir}/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry
+[error]   spec.bootstrap entry not found: {\"nope\":{\"x\":1}} (resolved to ${PATH_LOK8S}/addons/nope)"
 }
 
 @test "lint::bootstrap rejects an unknown addon name" {

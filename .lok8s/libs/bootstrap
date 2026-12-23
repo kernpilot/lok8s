@@ -608,7 +608,7 @@ bootstrap::_parse_entry() {
       # surface the authoritative "addon not found" — otherwise a typo'd addon
       # name with `values:` misleads with "not a chart addon" instead.
       if [[ -d "${_o_dir}" && ! -f "${_o_dir}/chart.yaml" ]]; then
-        error "bootstrap: '${_raw}' sets 'values:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'values:' is helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+        error "bootstrap: '${_raw}' sets 'values:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'values:' is helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry"
         return 1
       fi
       # The entry is compact JSON, so yq keeps its flow style and its quoted
@@ -625,7 +625,7 @@ bootstrap::_parse_entry() {
       # chart to feed); same missing-dir leniency (let bootstrap::apply surface
       # "addon not found"). Schema + precedence in the function header.
       if [[ -d "${_o_dir}" && ! -f "${_o_dir}/chart.yaml" ]]; then
-        error "bootstrap: '${_raw}' sets 'valueFiles:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'valueFiles:' is helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+        error "bootstrap: '${_raw}' sets 'valueFiles:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'valueFiles:' is helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry"
         return 1
       fi
       # The container must be a SEQUENCE of file paths. A scalar
@@ -808,9 +808,15 @@ bootstrap::_parse_entry() {
     # The helm-only rule of values: holds for it too, with the same
     # leniency for a target that does not exist. An empty map (compact
     # JSON {}) gives no values and passes (the Go twin: the same check in
-    # bootstrapspec.Parser.Parse).
+    # bootstrapspec.Parser.Parse). The test opens the path as the system
+    # does, as the bash render does; the Go twin cleans a ".." first, as
+    # its render does. So ./targets/link/../x can decide otherwise in the
+    # twins, as for values: and valueFiles: (the input classes in the
+    # header of bootstrap::preflight). The Go twin names a built-in addon
+    # that it serves from the binary by its name; this tree has no such
+    # addon.
     if [[ "${_valjson}" != "{}" && -d "${_o_dir}" && ! -f "${_o_dir}/chart.yaml" ]]; then
-      error "bootstrap: '${_raw}' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${_o_dir}); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+      error "bootstrap: '${_raw}' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${_o_dir}); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). For an addon without a chart, move the values into its renderer file, or remove them from the entry"
       return 1
     fi
     bootstrap::_block_yaml _o_inline '.' <<<"${_valjson}" \
