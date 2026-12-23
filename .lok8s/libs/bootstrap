@@ -441,8 +441,9 @@ bootstrap::_resolve_entries() {
 # one for each line. On a failure, the out-params keep what the parse read
 # before it (the key, the dir, and the valueFiles when the parse resolved
 # them): lo audit reads them (the Go twin: bootstrapspec.Parser.Parse).
-# Returns 1 (after printing an error) on a malformed entry or on `values:` set
-# against a non-chart target. Pure apart from that one filesystem touch (the
+# Returns 1 (after printing an error) on a malformed entry or on values
+# (values:, valueFiles: or a legacy map with a key) set against a non-chart
+# target. Pure apart from that one filesystem touch (the
 # chart.yaml check).
 #
 # Entry forms:
@@ -480,7 +481,10 @@ bootstrap::_resolve_entries() {
 #                                       target). Non-empty scalar, [A-Za-z0-9._-]+.
 #   LEGACY — no reserved key → the WHOLE value map IS the inline helm values
 #            (e.g. `- cilium: {encryption: {enabled: true}}`), unchanged from
-#            before this flag existed. A legacy chart that needs a *literal*
+#            before this flag existed. Chart addons ONLY, as values: (a map
+#            with a key on a target that exists and has no chart.yaml is an
+#            ERROR: addons::render stacks values into chart.yaml only and
+#            would drop them; an empty map gives no values). A legacy chart that needs a *literal*
 #            top-level `values`/`valueFiles`/`env`/`wait`/`dependsOn`/`name` helm
 #            key must nest it under `values:` (e.g. `ccm: {env: {...}}` →
 #            `ccm: {values: {env: {...}}}`).
@@ -604,7 +608,7 @@ bootstrap::_parse_entry() {
       # surface the authoritative "addon not found" — otherwise a typo'd addon
       # name with `values:` misleads with "not a chart addon" instead.
       if [[ -d "${_o_dir}" && ! -f "${_o_dir}/chart.yaml" ]]; then
-        error "bootstrap: '${_raw}' sets 'values:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'values:' is helm-only"
+        error "bootstrap: '${_raw}' sets 'values:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'values:' is helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
         return 1
       fi
       # The entry is compact JSON, so yq keeps its flow style and its quoted
@@ -621,7 +625,7 @@ bootstrap::_parse_entry() {
       # chart to feed); same missing-dir leniency (let bootstrap::apply surface
       # "addon not found"). Schema + precedence in the function header.
       if [[ -d "${_o_dir}" && ! -f "${_o_dir}/chart.yaml" ]]; then
-        error "bootstrap: '${_raw}' sets 'valueFiles:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'valueFiles:' is helm-only"
+        error "bootstrap: '${_raw}' sets 'valueFiles:' but is not a chart addon (no chart.yaml under ${_o_dir}); 'valueFiles:' is helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
         return 1
       fi
       # The container must be a SEQUENCE of file paths. A scalar
@@ -801,6 +805,14 @@ bootstrap::_parse_entry() {
   else
     # LEGACY shim: the whole value map is the inline helm values, as block
     # YAML (see values: above). A print that fails is an error here too.
+    # The helm-only rule of values: holds for it too, with the same
+    # leniency for a target that does not exist. An empty map (compact
+    # JSON {}) gives no values and passes (the Go twin: the same check in
+    # bootstrapspec.Parser.Parse).
+    if [[ "${_valjson}" != "{}" && -d "${_o_dir}" && ! -f "${_o_dir}/chart.yaml" ]]; then
+      error "bootstrap: '${_raw}' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${_o_dir}); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+      return 1
+    fi
     bootstrap::_block_yaml _o_inline '.' <<<"${_valjson}" \
       || { error "bootstrap: failed to parse entry value from ${_entry}"; return 1; }
   fi

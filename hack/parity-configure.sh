@@ -107,8 +107,8 @@ printf 'b-val\n' > "${PROJ}/.secrets/Secret.app.default.DRIFT"
 # Each entry key is a plain string, also for YAML 1.1 (not y, n, on or
 # off): a key that YAML can read as a bool is a form that lo does not
 # stack, and the form check would then stop before the entry checks.
-mkdir -p "${CL}/beta.cloud/targets/plain"
-touch "${CL}/beta.cloud/targets/plain/kustomization.yaml"
+mkdir -p "${CL}/beta.cloud/targets/plain" "${CL}/beta.cloud/targets/flat"
+touch "${CL}/beta.cloud/targets/plain/kustomization.yaml" "${CL}/beta.cloud/targets/flat/kustomization.yaml"
 cat > "${CL}/beta.cloud/cluster.lok8s.yaml" <<'EOF'
 kind: KubeOne
 spec:
@@ -127,6 +127,9 @@ spec:
     - ./targets/plain:
         values:
           a: 1
+    - ./targets/flat:
+        a: 1
+    - ./targets/flat: {}
     - w:
         valueFiles: ./one.yaml
     - {m1: 1, m2: 2}

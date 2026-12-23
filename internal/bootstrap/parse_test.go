@@ -422,6 +422,36 @@ func TestParseEntryValuesOnNonChartTargetRejected(t *testing.T) {
 	mustFail(t, p, `{"./targets/raw":{"values":{"x":1}}}`, "not a chart addon")
 }
 
+// Values need a chart addon in each form: values:, valueFiles: and the
+// legacy form (the whole map is the chart values). lo stacks values into
+// chart.yaml only, so a target that exists and has no chart.yaml (a
+// kustomize target, or an addon whose renderer file has another name) would
+// drop them without a word. Each error ends with the fix. An empty map gives
+// no values and passes. The bats twin: "_parse_entry: values on a non-chart
+// target are an error, in each form" in tests/unit/bootstrap_test.bats.
+func TestParseEntryChartValuesOnNonChartTargetRejected(t *testing.T) {
+	p := testPaths(t)
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/targets/raw/kustomization.yaml"),
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/vf/x.yaml"), "x: 1\n")
+	testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons/plain/webhook.yaml"),
+		"apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: plain\n")
+	const fix = "lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+	for _, tc := range []struct{ entry, want string }{
+		{`{"./targets/raw":{"x":1}}`, "bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "},
+		{`{"./targets/raw":{"x":1}}`, "/targets/raw); chart values are helm-only: " + fix},
+		{`{"plain":{"image":{"tag":"v1"}}}`, "bootstrap: 'plain' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "},
+		{`{"plain":{"image":{"tag":"v1"}}}`, "/addons/plain); chart values are helm-only: " + fix},
+		{`{"./targets/raw":{"values":{"x":1}}}`, "'values:' is helm-only: " + fix},
+		{`{"./targets/raw":{"valueFiles":["./vf/x.yaml"]}}`, "'valueFiles:' is helm-only: " + fix},
+	} {
+		mustFail(t, p, tc.entry, tc.want)
+	}
+	if e := mustParse(t, p, `{"./targets/raw":{}}`); !strings.HasSuffix(e.Dir, "/targets/raw") {
+		t.Errorf("an empty map: dir %q", e.Dir)
+	}
+}
+
 func TestParseEntryEnvMapValueRejected(t *testing.T) {
 	// the ccm-break case: the chart's own env: block left at reserved-key level
 	p := testPaths(t)

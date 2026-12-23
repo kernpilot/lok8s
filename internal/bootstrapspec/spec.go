@@ -12,6 +12,10 @@
 // The map VALUE is read in one of two schemas: NEW (carries a reserved key
 // values | valueFiles | env | wait | dependsOn | name) or LEGACY (no
 // reserved key → the WHOLE value map IS the inline helm values).
+// Values in each form (values:, valueFiles: or a legacy map with a key)
+// need a chart addon: a target that exists and has no chart.yaml is an
+// error, because the render stacks values into chart.yaml only
+// (addons.Render) and would drop them without a word.
 //
 // The package validates and resolves. What differs per caller stays with
 // the caller: the error channel (Parser.Report: printed by the engine and
@@ -207,7 +211,14 @@ func (p *Parser) Parse(domain string, item Item) (e *Entry, ok bool) {
 		return e, true
 	}
 	if !hasReservedKey(e.Value) {
-		// LEGACY shim: the whole value map is the inline helm values.
+		// LEGACY shim: the whole value map is the inline helm values. The
+		// helm-only rule of values: holds for it too (parseValues), with the
+		// same leniency for a target that does not exist. An empty map gives
+		// no values and passes.
+		if len(e.Value.Content) > 0 && fsutil.DirExists(e.Dir) && !fsutil.FileExists(filepath.Join(e.Dir, "chart.yaml")) {
+			p.report("bootstrap: '%s' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under %s); chart values are helm-only: %s", e.Key, e.Dir, chartValuesFix)
+			return e, false
+		}
 		e.Legacy = true
 		return e, true
 	}
@@ -317,6 +328,11 @@ func (p *Parser) parseWait(e *Entry) bool {
 	return true
 }
 
+// chartValuesFix ends the error of an entry that gives values to a target
+// with no chart.yaml: values:, valueFiles: and the legacy form (bash: the
+// same text in bootstrap::_parse_entry).
+const chartValuesFix = "lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+
 // parseValues: `values:` is helm-only. Only flag a non-chart target when
 // the dir EXISTS but lacks chart.yaml. If the dir is missing entirely, stay
 // silent here and let the apply path surface the authoritative "addon not
@@ -326,7 +342,7 @@ func (p *Parser) parseValues(e *Entry) bool {
 		return true
 	}
 	if fsutil.DirExists(e.Dir) && !fsutil.FileExists(filepath.Join(e.Dir, "chart.yaml")) {
-		p.report("bootstrap: '%s' sets 'values:' but is not a chart addon (no chart.yaml under %s); 'values:' is helm-only", e.Key, e.Dir)
+		p.report("bootstrap: '%s' sets 'values:' but is not a chart addon (no chart.yaml under %s); 'values:' is helm-only: %s", e.Key, e.Dir, chartValuesFix)
 		return false
 	}
 	e.Values = yqsem.MapGet(e.Value, "values")
@@ -350,7 +366,7 @@ func (p *Parser) parseValueFiles(e *Entry) bool {
 		return true
 	}
 	if fsutil.DirExists(e.Dir) && !fsutil.FileExists(filepath.Join(e.Dir, "chart.yaml")) {
-		p.report("bootstrap: '%s' sets 'valueFiles:' but is not a chart addon (no chart.yaml under %s); 'valueFiles:' is helm-only", e.Key, e.Dir)
+		p.report("bootstrap: '%s' sets 'valueFiles:' but is not a chart addon (no chart.yaml under %s); 'valueFiles:' is helm-only: %s", e.Key, e.Dir, chartValuesFix)
 		return false
 	}
 	vf := yqsem.MapGet(e.Value, "valueFiles")

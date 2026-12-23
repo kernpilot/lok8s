@@ -39,6 +39,10 @@ _spec() {
 # _cilium_values <driver> — write addons/cilium/values.<driver>.yaml from stdin.
 _cilium_values() {
   mkdir -p "${PATH_LOK8S}/addons/cilium"
+  # A chart addon, as the real cilium: the bootstrap parser refuses inline
+  # values on an addon without chart.yaml (the Go twin: ciliumAddon). A test
+  # that writes its own chart.yaml keeps it.
+  [[ -f "${PATH_LOK8S}/addons/cilium/chart.yaml" ]] || printf 'name: cilium\n' > "${PATH_LOK8S}/addons/cilium/chart.yaml"
   cat > "${PATH_LOK8S}/addons/cilium/values.${1}.yaml"
 }
 

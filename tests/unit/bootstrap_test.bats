@@ -690,6 +690,38 @@ YAML
   assert_output --partial "not a chart addon"
 }
 
+# Values need a chart addon in each form: values:, valueFiles: and the legacy
+# form (the whole map is the chart values). addons::render stacks values into
+# chart.yaml only, so a target that exists and has no chart.yaml (a kustomize
+# target, or an addon whose renderer file has another name) would drop them
+# without a word. Each error ends with the fix. An empty map gives no values
+# and passes. The Go twin: TestParseEntryChartValuesOnNonChartTargetRejected.
+@test "_parse_entry: values on a non-chart target are an error, in each form" {
+  local raw_dir="${PATH_CLUSTERS}/test.lok8s.dev/targets/raw"
+  local fix="lo stacks values only into chart.yaml, so the render would drop them. Move the values into the renderer file of the addon, or remove them from the entry"
+  mkdir -p "${raw_dir}" "${PATH_CLUSTERS}/test.lok8s.dev/vf" "${PATH_LOK8S}/addons/plain"
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n' > "${raw_dir}/kustomization.yaml"
+  printf 'x: 1\n' > "${PATH_CLUSTERS}/test.lok8s.dev/vf/x.yaml"
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: plain\n' \
+    > "${PATH_LOK8S}/addons/plain/webhook.yaml"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{"x":1}}' n d i e w x
+  assert_failure
+  assert_output --partial "bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "
+  assert_output --partial "/targets/raw); chart values are helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"plain":{"image":{"tag":"v1"}}}' n d i e w x
+  assert_failure
+  assert_output --partial "bootstrap: 'plain' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "
+  assert_output --partial "/addons/plain); chart values are helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{"values":{"x":1}}}' n d i e w x
+  assert_failure
+  assert_output --partial "'values:' is helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{"valueFiles":["./vf/x.yaml"]}}' n d i e w x
+  assert_failure
+  assert_output --partial "'valueFiles:' is helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{}}' n d i e w x
+  assert_success
+}
+
 @test "_parse_entry: map-valued env entry is rejected (the ccm-break case)" {
   # `env:` takes KEY: scalar only. A map value — e.g. the hcloud CCM chart's own
   # top-level `env:` block accidentally left at the reserved-key level instead of

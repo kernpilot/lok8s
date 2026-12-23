@@ -699,6 +699,15 @@ spec:
 
 lok8s deep-merges the inline config on top of the provider-aware defaults.
 
+Inline values work on a chart addon only: an addon folder with a
+`chart.yaml`. This holds for this form and for `values:` and `valueFiles:`
+below, because lo stacks values into `chart.yaml` only. An addon folder
+without `chart.yaml` can be a `./targets/` folder, or an addon whose renderer
+file has another name. If an entry gives values to such a folder, `lo lint`
+reports an error that names the entry, and `lo bootstrap` and
+`lo provision` stop before they apply an addon. Put the values into the
+renderer file of the addon, or remove them from the entry.
+
 For an entry that needs more than just inline values, use the explicit map keys
 `values:`, `valueFiles:`, `env:`, `wait:`, `dependsOn:`, and `name:`. Any one of
 them switches the entry to this form. Otherwise lok8s treats the whole map as
