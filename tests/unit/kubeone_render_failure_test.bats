@@ -155,7 +155,8 @@ _pools_yaml() {
       replicas: 1
       type: cx22')"
   for case in 'keys | length:fail' 'keys | .[]:fail' 'keys | length:empty' 'keys | length:word' \
-    'keys | length:octal' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
+    'keys | length:octal' 'keys | length:okfail' 'keys | .[]:empty' 'keys | .[]:first' 'keys | .[]:twice' \
+    'keys | .[]:cut' 'keys | .[]:okfail' 'kind:fail' 'kind:okfail'; do
     needle=".spec.workers // {} | ${case%:*}" mode="${case##*:}"
     yq_stub "${dir}" "${needle}" "${mode}"
     rm -rf "${BATS_TEST_TMPDIR}/work"
@@ -226,4 +227,18 @@ _pools_yaml() {
   assert_failure
   assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
   [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+}
+
+@test "a spec.workers that is a list or a text stops the render: a list read as the pools 0 and 1" {
+  _load_driver
+  command -v jq &>/dev/null || skip "jq not available (template::envsubst native path)"
+  local cy value
+  for value in '[pool-a, pool-b]' 'pool-a'; do
+    cy="$(_cluster_yaml)"
+    printf '  workers: %s\n' "${value}" >> "${cy}"
+    run kubeone::generate_config "${cy}" hetzner "${BATS_TEST_TMPDIR}/work"
+    assert_failure
+    assert_output --partial "[error] cannot read the worker pools (spec.workers) of ${cy}"
+    [ ! -s "${BATS_TEST_TMPDIR}/work/kubeone.yaml" ]
+  done
 }

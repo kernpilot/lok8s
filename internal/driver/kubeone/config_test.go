@@ -385,6 +385,8 @@ func TestWorkerPoolsUnreadableNamesAreError(t *testing.T) {
 		"one name text twice": "    1: {type: cx22}\n    \"1\": {type: cx32}\n",
 		"an alias as a name":  "    *k : {type: cx22}\n",
 		"a NUL in a name":     "    \"pool-b\\0\": {type: cx22}\n",
+		"a list":              "    - pool-a\n",
+		"a text":              "    pool-a\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			d, cy, outDir := genDriver(t)

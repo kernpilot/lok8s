@@ -51,7 +51,8 @@ spec::pool_names() {
 # changed on the way:
 #
 #   - a second read gives the number of keys, a whole number in its plain
-#     form (0, or no leading 0: bash reads 08 as a bad octal number), and
+#     form (0, or no leading 0: bash reads 08 as a bad octal number) that
+#     ends in a line end (a count cut short, 1 of 10, does not), and
 #     the keys read must be that many (compared as text), each one once. A
 #     read that ends early, or one that gives a key twice, does not agree
 #     with it. Two keys with the same text (1 and "1", true and "true") are
@@ -75,10 +76,12 @@ spec::pool_names() {
 spec::read_keys() {
   local -n _srk_out="${1}"
   local _srk_file="${2}" _srk_expr="${3}" _srk_n _srk_text _srk_key
+  local _srk_re=$'^(0|[1-9][0-9]*)\n\\.$'
   local -A _srk_seen=()
   _srk_out=()
-  _srk_n="$(yq -r "${_srk_expr} | keys | length" "${_srk_file}")" || return 1
-  [[ "${_srk_n}" =~ ^(0|[1-9][0-9]*)$ ]] || return 1
+  _srk_n="$(yq -r "${_srk_expr} | keys | length" "${_srk_file}" && printf .)" || return 1
+  [[ "${_srk_n}" =~ ${_srk_re} ]] || return 1
+  _srk_n="${BASH_REMATCH[1]}"
   _srk_text="$(yq -r "${_srk_expr} | keys | .[] | select(kind == \"scalar\") | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
   _srk_text="${_srk_text%.}"
   while [[ -n "${_srk_text}" ]]; do
@@ -105,8 +108,30 @@ spec::read_keys() {
 # spec::pool_list <array-var> <cluster_yaml>: the pool names of
 # spec.workers, unvalidated, into the array <array-var>, read by
 # spec::read_keys: for a driver that must not lose, add or split a pool when
-# a read fails or ends early. rc 1 with no message.
+# a read fails or ends early. spec.workers must be a mapping (missing, null
+# or false: no pool): yq reads a list as the pools 0, 1, …, and an alias as
+# no mapping at all (its keys fail). The file must be a mapping with spec
+# once, and spec must have workers once: a yq path read takes the last
+# entry of a name, so the pools of an earlier workers would be lost. The
+# keys of spec are counted as written, an aliased spec resolved once
+# (_SPEC_HOP_NODE: explode of an alias only). A plain explode of spec would
+# merge its merge keys first and make two workers keys one. One read gives
+# the three facts, each on a line that ends in a line end. rc 1 with no
+# message; the array is then empty. Go twins: yqsem.LookupOnce and
+# yqsem.ReadMapKeys.
 spec::pool_list() {
+  local _spl_facts
+  local -n _spl_out="${1}"
+  _spl_out=()
+  # The kind of workers comes last: a path read of a missing key adds the
+  # key to the document that yq holds, and a count after it would find a
+  # workers key in a spec that has none. yq's own messages are not shown:
+  # the caller names the list.
+  _spl_facts="$(yq -r "([keys | .[] | select(. == \"spec\")] | length), ([.spec | ${_SPEC_HOP_NODE} | select(kind == \"map\") | keys | .[] | select(. == \"workers\")] | length), (.spec.workers // {} | kind)" "${2}" 2>/dev/null && printf .)" || return 1
+  case "${_spl_facts}" in
+    $'1\n1\nmap\n.'|$'1\n0\nmap\n.'|$'0\n0\nmap\n.') ;;
+    *) return 1 ;;
+  esac
   spec::read_keys "${1}" "${2}" '.spec.workers // {}'
 }
 

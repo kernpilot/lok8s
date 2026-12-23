@@ -223,7 +223,8 @@ exec "${REAL_YQ}" "$@"'
 @test "a read of spec.registries that fails, ends early or repeats a row stops the merge: it is not an anonymous pull" {
   local case needle mode dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
   for case in 'select(tag:fail' 'to_entries:fail' 'select(tag:empty' 'select(tag:word' 'select(tag:octal' \
-    'to_entries:empty' 'to_entries:first' 'to_entries:twice' 'to_entries:cut'; do
+    'select(tag:okfail' 'select(tag:byte' 'to_entries:empty' 'to_entries:first' 'to_entries:twice' 'to_entries:cut' \
+    'to_entries:okfail'; do
     needle="${case%:*}" mode="${case##*:}"
     _registry_fixture 2
     printf 'features: {}\n' > "${RW}/m.yaml"
@@ -299,6 +300,26 @@ exec "${REAL_YQ}" "$@"'
   TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
   assert_failure
   assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+}
+
+@test "a registry count cut short that agrees with the rows the merge could read stops the merge" {
+  # Ten registries: one that the merge reads, and nine with a line end in
+  # the host, which the read of the rows leaves out. A count of 1 (of 10,
+  # no line end) agreed with the one row: the merge wrote it and dropped
+  # the nine.
+  local i dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  _registry_fixture 1
+  for (( i = 1; i <= 9; i++ )); do
+    printf '    "bad%s\\n.example.com":\n      auth:\n        secretRef:\n          name: fixture-pull-1\n' "${i}" >> "${CY}"
+  done
+  printf 'features: {}\n' > "${RW}/m.yaml"
+  yq_stub "${dir}" 'select(tag' byte
+  PATH="${dir}:${saved_path}"
+  TMPDIR="${TMPD}" run kubeone::_inject_registry_auth "${RW}/m.yaml" "${CY}"
+  PATH="${saved_path}"
+  assert_failure
+  assert_output "[error] registry auth: cannot read spec.registries of ${CY}"
+  [ "$(yq -r '.containerRuntime' "${RW}/m.yaml")" = null ]
 }
 
 @test "a registry with no secret name is skipped: its namespace does not become the name" {

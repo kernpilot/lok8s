@@ -15,6 +15,67 @@ var ctrlRe = regexp.MustCompile(`[[:cntrl:]]`)
 // `test("[[:cntrl:]]")` does.
 func HasControl(s string) bool { return ctrlRe.MatchString(s) }
 
+// LookupOnce is the raw value at path from n (MapValue: an alias stays an
+// alias), when each key on the path comes once in its mapping (bash:
+// spec::pool_list counts spec and workers). A key twice is an error: a yq
+// path read takes the last entry of a name, and an earlier one would be
+// lost. The keys are counted on each mapping resolved, also one reached
+// through an alias (bash: explode). n must be a mapping (bash: keys of the
+// file); a later hop that is missing or not a mapping reads nil.
+func LookupOnce(n *yaml.Node, path ...string) (*yaml.Node, error) {
+	v := n
+	for hop, key := range path {
+		m := Deref(v)
+		if m == nil || m.Kind != yaml.MappingNode {
+			if hop == 0 {
+				return nil, errors.New("the document is not a mapping")
+			}
+			return nil, nil
+		}
+		count := 0
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if k := m.Content[i]; k.Kind == yaml.ScalarNode && k.Value == key {
+				count++
+			}
+		}
+		if count > 1 {
+			return nil, fmt.Errorf("the key %q comes twice", key)
+		}
+		v = MapValue(m, key)
+		if v == nil {
+			return nil, nil
+		}
+	}
+	return v, nil
+}
+
+// ReadMapKeys is the read of spec::pool_list (utils/spec.sh) on a value v
+// such as spec.workers: `v // {}` must be a mapping, and its keys are read
+// by ReadKeys. A missing (nil or zero), null or false v has no key: nil
+// keys and a nil mapping. An alias is an error (yq's keys and kind do not
+// follow one; a yaml.Node field keeps the alias node), and so is a v that
+// is not a mapping (yq reads a list as the keys 0, 1, …). It returns the
+// keys and the mapping, whose Content holds the value of key i at 2*i+1.
+func ReadMapKeys(v *yaml.Node) ([]string, *yaml.Node, error) {
+	if v == nil || v.Kind == 0 {
+		return nil, nil, nil
+	}
+	if v.Kind == yaml.AliasNode {
+		return nil, nil, errors.New("an alias")
+	}
+	if IsNull(v) || IsFalse(v) {
+		return nil, nil, nil
+	}
+	if v.Kind != yaml.MappingNode {
+		return nil, nil, errors.New("not a mapping")
+	}
+	keys, err := ReadKeys(v)
+	if err != nil {
+		return nil, nil, err
+	}
+	return keys, v, nil
+}
+
 // ReadKeys is the bash spec::read_keys (utils/spec.sh) on the mapping n:
 // its keys in document order, each the text of a scalar key as written (a
 // number or a bool too). A key that is not a scalar (an alias, a list, a

@@ -26,12 +26,19 @@ func loadSpec(path string) specDoc {
 	return specDoc{yqsem.Load(path)}
 }
 
-// poolNames mirrors spec::pool_names: the keys of spec.workers in DOCUMENT
+// poolNames mirrors spec::pool_list: the keys of spec.workers in DOCUMENT
 // ORDER (mikefarah yq preserves map order), unvalidated — validation is the
-// caller's next step, per name.
-func (d specDoc) poolNames() []string {
-	names, _ := yqsem.MapKeys(d.Lookup("spec", "workers"))
-	return names
+// caller's next step, per name. They are read as yqsem.ReadMapKeys reads
+// them: a spec.workers that is an alias or not a mapping, a name that is
+// not a scalar, a name with a control character and a name twice are an
+// error.
+func (d specDoc) poolNames() ([]string, error) {
+	raw, err := yqsem.LookupOnce(d.Root, "spec", "workers")
+	if err != nil {
+		return nil, err
+	}
+	names, _, err := yqsem.ReadMapKeys(raw)
+	return names, err
 }
 
 // poolNameRe is the ONE pool-name rule (utils/spec.sh, issue #132): the name

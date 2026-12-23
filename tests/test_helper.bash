@@ -519,6 +519,25 @@ kubectl_path_file_calls() {
   grep -E $'\t(.* )?(-f|--filename|--patch-file|-k|--kustomize)( |=|$)' "${KUBECTL_PATH_LOG}" || true
 }
 
+# _workers_case <spec> <out> <case>: a copy of the cluster spec <spec> at
+# <out> whose spec.workers (a block mapping after a line "  workers:")
+# gets one edit, written as YAML text (yq would merge 1 and "1", and would
+# put an anchor after its alias):
+#   add:<lines>  the lines right after "  workers:" (awk -v: \n is a line
+#                end of the file, \\n a backslash and an n in it);
+#   set:<value>  spec.workers: <value>, the old pools under spec.unused;
+#   alias:       spec.workers: *w, with w: &w {aliased: ...} at the top and
+#                the old pools under spec.unused.
+_workers_case() {
+  local spec="${1}" out="${2}" case="${3}"
+  case "${case}" in
+    add:*) awk -v add="${case#add:}" '{print} /^  workers:$/ {print add}' "${spec}" > "${out}" ;;
+    set:*) sed "s/^  workers:$/  workers: ${case#set:}\\n  unused:/" "${spec}" > "${out}" ;;
+    alias:) { printf 'w: &w {aliased: {type: cax11, flavor: cpx31}}\n'; sed 's/^  workers:$/  workers: *w\n  unused:/' "${spec}"; } > "${out}" ;;
+    *) echo "_workers_case: ${case}" >&2; return 1 ;;
+  esac
+}
+
 # no_temp_files <command…>: run <command…> with a file size limit of 0
 # (and SIGXFSZ ignored): a here-string too large for a pipe then cannot get
 # its temp file, and bash skips the command that reads it. A read-only
@@ -530,9 +549,9 @@ no_temp_files() {
   "$@"
 }
 
-# yq_stub <dir> <needle> <mode>: a yq in <dir>, for the front of PATH. A
-# call whose arguments (joined by spaces) hold the text <needle> gets <mode>;
-# each other call runs the real yq:
+# yq_stub <dir> <needle> <mode> [<tool>]: a yq (or <tool>, such as jq) in
+# <dir>, for the front of PATH. A call whose arguments (joined by spaces)
+# hold the text <needle> gets <mode>; each other call runs the real tool:
 #   fail   exit 1 with an error line;
 #   empty  exit 0 with no output;
 #   first  exit 0 with the first line of the real output only;
@@ -541,10 +560,14 @@ no_temp_files() {
 #   word   exit 0 with the line "1 x" (not a number, and not an
 #          arithmetic expression);
 #   octal  exit 0 with the line "08" (bash arithmetic reads it as a bad
-#          octal number).
+#          octal number);
+#   okfail the whole real output, then exit 1 (a read that fails after a
+#          complete result);
+#   byte   exit 0 with the first byte of the real output only (a count of
+#          10 cut to 1, with no line end).
 yq_stub() {
-  local dir="${1}" real
-  real="$(command -v yq)" || { echo "yq_stub: no yq on PATH" >&2; return 1; }
+  local dir="${1}" tool="${4:-yq}" real
+  real="$(command -v "${tool}")" || { echo "yq_stub: no ${tool} on PATH" >&2; return 1; }
   mkdir -p "${dir}"
   {
     printf '#!/usr/bin/env bash\n'
@@ -559,12 +582,14 @@ if [[ "$*" == *"${needle}"* ]]; then
     cut) out="$("${real}" "$@" && printf .)" || exit; out="${out%.}"; printf %s "${out%?}"; exit 0 ;;
     word) echo "1 x"; exit 0 ;;
     octal) echo 08; exit 0 ;;
+    okfail) "${real}" "$@"; exit 1 ;;
+    byte) out="$("${real}" "$@")" || exit; printf '%s' "${out:0:1}"; exit 0 ;;
   esac
 fi
 exec "${real}" "$@"
 STUB
-  } > "${dir}/yq"
-  chmod +x "${dir}/yq"
+  } > "${dir}/${tool}"
+  chmod +x "${dir}/${tool}"
 }
 
 # _path_without_yq <dir> — make <dir> a PATH that has the tools of the

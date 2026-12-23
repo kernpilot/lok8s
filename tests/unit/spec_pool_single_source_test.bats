@@ -297,3 +297,87 @@ _bracket_read_re='spec\.workers\.?\['
     assert_output ""
   done
 }
+
+@test "spec::pool_list reads a missing, null or false spec.workers as no pool, and refuses a list, a text and an alias" {
+  local -a pools=(stale)
+  local doc
+  for doc in 'spec: {}' 'spec: {workers: ~}' 'spec: {workers: false}' 'spec: {workers: {}}'; do
+    printf '%s\n' "${doc}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    [ "${#pools[@]}" = 0 ]
+  done
+  for doc in 'spec: {workers: [a, b]}' 'spec: {workers: a}' 'w: &w {a: 1}|spec: {workers: *w}'; do
+    printf '%s\n' "${doc//|/$'\n'}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    assert_failure
+    assert_output ""
+  done
+}
+
+@test "spec::pool_list refuses a count cut short that agrees with the keys it could read" {
+  # Ten pools: an empty name and nine with a line end. The count read gives
+  # 1 (of 10, no line end), and the read of the keys leaves out the nine:
+  # the two agreed, and the drivers skipped the empty name, with no worker.
+  local -a pools=()
+  local i dir="${BATS_TEST_TMPDIR}/stubyq" saved_path="${PATH}"
+  {
+    printf '%s\n' 'spec:' '  workers:' '    "": {type: cx22}'
+    for (( i = 1; i <= 9; i++ )); do printf '    "pool-%s\\nx": {type: cx22}\n' "${i}"; done
+  } > "${BATS_TEST_TMPDIR}/w.yaml"
+  yq_stub "${dir}" '.spec.workers // {} | keys | length' byte
+  PATH="${dir}:${saved_path}"
+  run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+  PATH="${saved_path}"
+  assert_failure
+  assert_output ""
+}
+
+@test "spec::pool_list refuses spec.workers twice, and spec twice: a path read keeps the last" {
+  local -a pools=()
+  local doc
+  for doc in 'spec:|  workers: {pool-a: {type: cx22}}|  workers: {}' 'spec: {workers: {pool-a: {type: cx22}}}|spec: {}'; do
+    printf '%s\n' "${doc//|/$'\n'}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    assert_failure
+    assert_output ""
+  done
+}
+
+@test "spec::pool_list refuses workers twice behind an aliased spec, and a file that is not a mapping" {
+  local -a pools=()
+  local doc
+  for doc in 'base: &s|  workers: {pool-a: {type: cx22}}|  workers: {}|spec: *s' 'null' 'abc' '-'; do
+    if [[ "${doc}" == - ]]; then
+      : > "${BATS_TEST_TMPDIR}/w.yaml"
+    else
+      printf '%s\n' "${doc//|/$'\n'}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    fi
+    run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    assert_failure
+    assert_output ""
+  done
+  # An aliased spec with workers once is read.
+  printf '%s\n' 'base: &s {workers: {pool-a: {type: cx22}}}' 'spec: *s' > "${BATS_TEST_TMPDIR}/w.yaml"
+  spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+  [ "${#pools[@]}" = 1 ]
+  [ "${pools[0]}" = pool-a ]
+}
+
+@test "spec::pool_list refuses workers twice beside a merge key, and reads a mapping with no spec as no pool" {
+  local -a pools=(stale)
+  # A merge key in spec: an explode of spec merged it first and made the
+  # two workers keys one, so the pools of the first were lost.
+  printf '%s\n' 'base: &s {other: t}' 'spec:' '  <<: *s' '  workers: {pool-a: {type: cx22}}' '  workers: {}' > "${BATS_TEST_TMPDIR}/w.yaml"
+  run spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+  assert_failure
+  assert_output ""
+  # A mapping with no spec: a read of spec.workers before the counts added
+  # the key, and the count found it.
+  local doc
+  for doc in '{}' 'kind: Lo'; do
+    printf '%s\n' "${doc}" > "${BATS_TEST_TMPDIR}/w.yaml"
+    pools=(stale)
+    spec::pool_list pools "${BATS_TEST_TMPDIR}/w.yaml"
+    [ "${#pools[@]}" = 0 ]
+  done
+}

@@ -257,20 +257,12 @@ func (p pool) field(name, def string) string {
 
 // workerPools iterates spec.workers in DOCUMENT ORDER (bash: yq keys —
 // mikefarah yq preserves map order). The names are read as the bash reads
-// them (spec::pool_list, yqsem.ReadKeys): a name that is not a scalar, a
-// name with a control character and a name twice are an error. So is a
-// spec.workers that is an alias: yq's keys does not follow one (the field
-// keeps the alias node, yaml.v3 does not resolve it for a yaml.Node).
+// them (spec::pool_list, yqsem.ReadMapKeys): a spec.workers that is an
+// alias or not a mapping, a name that is not a scalar, a name with a
+// control character and a name twice are an error.
 func workerPools(workers *yaml.Node) ([]pool, error) {
-	if workers != nil && workers.Kind == yaml.AliasNode {
-		return nil, fmt.Errorf("spec.workers is an alias")
-	}
-	w := yqsem.Deref(workers)
-	if w == nil || w.Kind != yaml.MappingNode {
-		return nil, nil
-	}
-	names, err := yqsem.ReadKeys(w)
-	if err != nil {
+	names, w, err := yqsem.ReadMapKeys(workers)
+	if err != nil || w == nil {
 		return nil, err
 	}
 	pools := make([]pool, 0, len(names))
