@@ -422,6 +422,81 @@ func TestParseEntryValuesOnNonChartTargetRejected(t *testing.T) {
 	mustFail(t, p, `{"./targets/raw":{"values":{"x":1}}}`, "not a chart addon")
 }
 
+// Values need a chart addon in each form: values:, valueFiles: and the
+// legacy form (the whole map is the chart values). lo stacks values into
+// chart.yaml only, so a target that exists and has no chart.yaml (a
+// kustomize target, or an addon whose renderer file has another name) would
+// drop them without a word. Each error ends with the fix. An empty map gives
+// no values and passes. The bats twin: "_parse_entry: values on a non-chart
+// target are an error, in each form" in tests/unit/bootstrap_test.bats.
+func TestParseEntryChartValuesOnNonChartTargetRejected(t *testing.T) {
+	p := testPaths(t)
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/targets/raw/kustomization.yaml"),
+		"apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n")
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/vf/x.yaml"), "x: 1\n")
+	testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons/plain/webhook.yaml"),
+		"apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: plain\n")
+	const fix = "lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests"
+	for _, tc := range []struct{ entry, want string }{
+		{`{"./targets/raw":{"x":1}}`, "bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "},
+		{`{"./targets/raw":{"x":1}}`, "/targets/raw); chart values are helm-only: " + fix},
+		{`{"plain":{"image":{"tag":"v1"}}}`, "bootstrap: 'plain' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "},
+		{`{"plain":{"image":{"tag":"v1"}}}`, "/addons/plain); chart values are helm-only: " + fix},
+		{`{"./targets/raw":{"values":{"x":1}}}`, "'values:' is helm-only: " + fix},
+		{`{"./targets/raw":{"valueFiles":["./vf/x.yaml"]}}`, "'valueFiles:' is helm-only: " + fix},
+	} {
+		mustFail(t, p, tc.entry, tc.want)
+	}
+	if e := mustParse(t, p, `{"./targets/raw":{}}`); !strings.HasSuffix(e.Dir, "/targets/raw") {
+		t.Errorf("an empty map: dir %q", e.Dir)
+	}
+}
+
+// A legacy map on an addon or a target that does not exist parses without
+// a line: the plan reports "addon not found" (the rows of
+// TestAPlanningErrorStopsThePreflightBeforeTheDriver). The bats twin: the
+// same rows in "_parse_entry: values on a non-chart target are an error, in
+// each form".
+func TestParseEntryLegacyMapOnAMissingFolderIsSilent(t *testing.T) {
+	p := testPaths(t)
+	for _, entry := range []string{`{"nope":{"x":1}}`, `{"./targets/absent":{"x":1}}`} {
+		var errBuf bytes.Buffer
+		if _, err := ParseEntry(p, &errBuf, "test.lok8s.dev", entry); err != nil || errBuf.Len() != 0 {
+			t.Errorf("ParseEntry(%q) = %v, stderr %q; want no error and no line", entry, err, errBuf.String())
+		}
+	}
+}
+
+// A built-in addon that lo serves from its temporary copy of the files of
+// the binary (Embedded): cilium has a chart.yaml and takes a legacy map.
+// cert-manager-webhook-hetzner has none: each of the three errors names the
+// built-in addon (never the temporary folder) and ends the fix with its
+// eject. A folder of the project with the name cilium and no chart.yaml
+// replaces the built-in cilium, and the error names that folder (the bats
+// twin has no built-in addon and runs only this row).
+func TestParseEntryChartValuesOnABuiltinAddon(t *testing.T) {
+	p := testPaths(t)
+	if e := mustParse(t, p, `{"cilium":{"x":1}}`); !e.Embedded || e.Inline != "x: 1" {
+		t.Errorf("the built-in cilium: embedded %v, inline %q", e.Embedded, e.Inline)
+	}
+	const name = "cert-manager-webhook-hetzner"
+	testutil.WriteFile(t, filepath.Join(p.Clusters, "test.lok8s.dev/vf/x.yaml"), "x: 1\n")
+	place := "(no chart.yaml in the built-in addon " + name + "); "
+	fix := "lo stacks values only into chart.yaml, so the render would drop them. This addon has no chart.yaml. Remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests. Eject the built-in addon first (lo assets eject addons/" + name + "), then edit its files"
+	for _, tc := range []struct{ entry, want string }{
+		{`{"` + name + `":{"image":{"tag":"v2"}}}`, "bootstrap: '" + name + "' sets chart values (the map of the entry) but is not a chart addon " + place + "chart values are helm-only: " + fix},
+		{`{"` + name + `":{"values":{"x":1}}}`, "bootstrap: '" + name + "' sets 'values:' but is not a chart addon " + place + "'values:' is helm-only: " + fix},
+		{`{"` + name + `":{"valueFiles":["./vf/x.yaml"]}}`, "bootstrap: '" + name + "' sets 'valueFiles:' but is not a chart addon " + place + "'valueFiles:' is helm-only: " + fix},
+	} {
+		var errBuf bytes.Buffer
+		if _, err := ParseEntry(p, &errBuf, "test.lok8s.dev", tc.entry); err == nil || errBuf.String() != "[error] "+tc.want+"\n" {
+			t.Errorf("ParseEntry(%q) = %v\nstderr %q\nwant   %q", tc.entry, err, errBuf.String(), "[error] "+tc.want+"\n")
+		}
+	}
+	testutil.WriteFile(t, filepath.Join(p.Lok8s, "addons/cilium/kustomization.yaml"), "resources: []\n")
+	mustFail(t, p, `{"cilium":{"x":1}}`, "(no chart.yaml under "+filepath.Join(p.Lok8s, "addons", "cilium")+"); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests")
+}
+
 func TestParseEntryEnvMapValueRejected(t *testing.T) {
 	// the ccm-break case: the chart's own env: block left at reserved-key level
 	p := testPaths(t)

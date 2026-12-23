@@ -741,6 +741,35 @@ EOF
   refute_output --partial "level=WARN"
 }
 
+# An entry that gives values to a target with no chart.yaml is one error, with
+# the line of the parse (bootstrap::_parse_entry). An empty map gives no values
+# and no error. A legacy map on an addon that is not there is the error of a
+# missing entry. Lint prints these two lines and no other. The Go twin:
+# TestBootstrapValuesOnNonChartTarget.
+@test "lint::bootstrap rejects values on a target without chart.yaml" {
+  local domain_dir="${PATH_CLUSTERS}/flatvals"
+  mkdir -p "${domain_dir}/targets/raw"
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n' > "${domain_dir}/targets/raw/kustomization.yaml"
+  cat > "${domain_dir}/cluster.lok8s.yaml" <<'YAML'
+apiVersion: cluster.lok8s.dev/v1beta1
+kind: Lo
+metadata:
+  name: flatvals
+spec:
+  bootstrap:
+    - ./targets/raw: {a: 1}
+    - ./targets/raw: {}
+    - nope: {x: 1}
+YAML
+
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr lint::bootstrap "${domain_dir}" "${domain_dir}/cluster.lok8s.yaml"
+  assert_failure 2
+  assert_output ""
+  assert_equal "${stderr}" "[error] bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under ${domain_dir}/./targets/raw); chart values are helm-only: lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests
+[error]   spec.bootstrap entry not found: {\"nope\":{\"x\":1}} (resolved to ${PATH_LOK8S}/addons/nope)"
+}
+
 @test "lint::bootstrap rejects an unknown addon name" {
   local domain_dir="${PATH_CLUSTERS}/badboot"
   mkdir -p "${domain_dir}" "${PATH_LOK8S}/addons/cilium"

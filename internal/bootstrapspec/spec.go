@@ -12,6 +12,10 @@
 // The map VALUE is read in one of two schemas: NEW (carries a reserved key
 // values | valueFiles | env | wait | dependsOn | name) or LEGACY (no
 // reserved key → the WHOLE value map IS the inline helm values).
+// Values in each form (values:, valueFiles: or a legacy map with a key)
+// need a chart addon: a target that exists and has no chart.yaml is an
+// error, because the render stacks values into chart.yaml only
+// (addons.Render) and would drop them without a word.
 //
 // The package validates and resolves. What differs per caller stays with
 // the caller: the error channel (Parser.Report: printed by the engine and
@@ -169,7 +173,8 @@ func (p *Parser) report(format string, a ...any) {
 // Parse parses ONE entry (bash: bootstrap::_parse_entry). ok=false after
 // reporting the failure. Pure apart from the filesystem touches bash made
 // (the chart.yaml check, the valueFiles stat, the addon peek). When a step
-// of the NEW schema fails, e is not nil: it holds what the parse read
+// of the NEW schema fails, or a LEGACY map meets a target with no
+// chart.yaml, e is not nil: it holds what the parse read
 // before the failure (Key, Dir, and ValueFiles when the valueFiles step
 // resolved them), as the bash out-params do. lo audit reads it.
 func (p *Parser) Parse(domain string, item Item) (e *Entry, ok bool) {
@@ -207,7 +212,20 @@ func (p *Parser) Parse(domain string, item Item) (e *Entry, ok bool) {
 		return e, true
 	}
 	if !hasReservedKey(e.Value) {
-		// LEGACY shim: the whole value map is the inline helm values.
+		// LEGACY shim: the whole value map is the inline helm values. The
+		// helm-only rule of values: holds for it too (parseValues), with the
+		// same leniency for a target that does not exist. An empty map gives
+		// no values and passes. The check joins the folder and chart.yaml as
+		// the Go render does (filepath.Join cleans a ".." before the links
+		// resolve), and the bash twin opens the path as the system does, as
+		// its render does: a path such as ./targets/link/../x can decide
+		// otherwise in the twins, as for values: and valueFiles:. Each twin
+		// follows its own render (the input classes in the header of
+		// bootstrap::preflight in the bash twin).
+		if len(e.Value.Content) > 0 && fsutil.DirExists(e.Dir) && !fsutil.FileExists(filepath.Join(e.Dir, "chart.yaml")) {
+			p.report("bootstrap: '%s' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml %s); chart values are helm-only: %s", e.Key, chartPlace(e), chartFix(e))
+			return e, false
+		}
 		e.Legacy = true
 		return e, true
 	}
@@ -317,6 +335,32 @@ func (p *Parser) parseWait(e *Entry) bool {
 	return true
 }
 
+// chartValuesFix ends the error of an entry that gives values to a folder
+// with no chart.yaml: values:, valueFiles: and the legacy form (bash: the
+// same text in bootstrap::_parse_entry).
+const chartValuesFix = "lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests"
+
+// chartPlace names where chart.yaml is missing in those errors: the
+// folder, or the name of a built-in addon that lo serves from its
+// temporary copy of the files of the binary (Embedded), never that
+// temporary folder. The bash twin has no such addon: it names the folder.
+func chartPlace(e *Entry) string {
+	if e.Embedded {
+		return "in the built-in addon " + e.Key
+	}
+	return "under " + e.Dir
+}
+
+// chartFix ends those errors: for a built-in addon that lo serves from
+// the binary, the fix ends with its eject, and it has no line on a git
+// checkout (the binary holds the files).
+func chartFix(e *Entry) string {
+	if e.Embedded {
+		return "lo stacks values only into chart.yaml, so the render would drop them. This addon has no chart.yaml. Remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests. Eject the built-in addon first (lo assets eject addons/" + e.Key + "), then edit its files"
+	}
+	return chartValuesFix
+}
+
 // parseValues: `values:` is helm-only. Only flag a non-chart target when
 // the dir EXISTS but lacks chart.yaml. If the dir is missing entirely, stay
 // silent here and let the apply path surface the authoritative "addon not
@@ -326,7 +370,7 @@ func (p *Parser) parseValues(e *Entry) bool {
 		return true
 	}
 	if fsutil.DirExists(e.Dir) && !fsutil.FileExists(filepath.Join(e.Dir, "chart.yaml")) {
-		p.report("bootstrap: '%s' sets 'values:' but is not a chart addon (no chart.yaml under %s); 'values:' is helm-only", e.Key, e.Dir)
+		p.report("bootstrap: '%s' sets 'values:' but is not a chart addon (no chart.yaml %s); 'values:' is helm-only: %s", e.Key, chartPlace(e), chartFix(e))
 		return false
 	}
 	e.Values = yqsem.MapGet(e.Value, "values")
@@ -350,7 +394,7 @@ func (p *Parser) parseValueFiles(e *Entry) bool {
 		return true
 	}
 	if fsutil.DirExists(e.Dir) && !fsutil.FileExists(filepath.Join(e.Dir, "chart.yaml")) {
-		p.report("bootstrap: '%s' sets 'valueFiles:' but is not a chart addon (no chart.yaml under %s); 'valueFiles:' is helm-only", e.Key, e.Dir)
+		p.report("bootstrap: '%s' sets 'valueFiles:' but is not a chart addon (no chart.yaml %s); 'valueFiles:' is helm-only: %s", e.Key, chartPlace(e), chartFix(e))
 		return false
 	}
 	vf := yqsem.MapGet(e.Value, "valueFiles")

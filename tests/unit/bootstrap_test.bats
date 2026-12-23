@@ -690,6 +690,54 @@ YAML
   assert_output --partial "not a chart addon"
 }
 
+# Values need a chart addon in each form: values:, valueFiles: and the legacy
+# form (the whole map is the chart values). addons::render stacks values into
+# chart.yaml only, so a target that exists and has no chart.yaml (a kustomize
+# target, or an addon whose renderer file has another name) would drop them
+# without a word. Each error ends with the fix. An empty map gives no values
+# and passes. A legacy map on an addon or a target that does not exist parses
+# without a line (the plan reports "addon not found"). A project folder
+# addons/cilium without chart.yaml is refused with its path. The Go twins:
+# TestParseEntryChartValuesOnNonChartTargetRejected,
+# TestParseEntryLegacyMapOnAMissingFolderIsSilent and
+# TestParseEntryChartValuesOnABuiltinAddon.
+@test "_parse_entry: values on a non-chart target are an error, in each form" {
+  local raw_dir="${PATH_CLUSTERS}/test.lok8s.dev/targets/raw"
+  local fix="lo stacks values only into chart.yaml, so the render would drop them. First check why the folder has no chart.yaml (for example, a git checkout that is not complete). If the addon has no chart.yaml, remove the values from the entry. To apply those settings, configure the renderer of the addon or patch its manifests"
+  mkdir -p "${raw_dir}" "${PATH_CLUSTERS}/test.lok8s.dev/vf" "${PATH_LOK8S}/addons/plain"
+  printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n' > "${raw_dir}/kustomization.yaml"
+  printf 'x: 1\n' > "${PATH_CLUSTERS}/test.lok8s.dev/vf/x.yaml"
+  printf 'apiVersion: khelm.mgoltzsche.github.com/v2\nkind: ChartRenderer\nmetadata:\n  name: plain\n' \
+    > "${PATH_LOK8S}/addons/plain/webhook.yaml"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{"x":1}}' n d i e w x
+  assert_failure
+  assert_output --partial "bootstrap: './targets/raw' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "
+  assert_output --partial "/targets/raw); chart values are helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"plain":{"image":{"tag":"v1"}}}' n d i e w x
+  assert_failure
+  assert_output --partial "bootstrap: 'plain' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "
+  assert_output --partial "/addons/plain); chart values are helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{"values":{"x":1}}}' n d i e w x
+  assert_failure
+  assert_output --partial "'values:' is helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{"valueFiles":["./vf/x.yaml"]}}' n d i e w x
+  assert_failure
+  assert_output --partial "'valueFiles:' is helm-only: ${fix}"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/raw":{}}' n d i e w x
+  assert_success
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"nope":{"x":1}}' n d i e w x
+  assert_success
+  assert_output ""
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"./targets/absent":{"x":1}}' n d i e w x
+  assert_success
+  assert_output ""
+  mkdir -p "${PATH_LOK8S}/addons/cilium"
+  printf 'resources: []\n' > "${PATH_LOK8S}/addons/cilium/kustomization.yaml"
+  run bootstrap::_parse_entry "test.lok8s.dev" '{"cilium":{"x":1}}' n d i e w x
+  assert_failure
+  assert_output --partial "(no chart.yaml under ${PATH_LOK8S}/addons/cilium); chart values are helm-only: ${fix}"
+}
+
 @test "_parse_entry: map-valued env entry is rejected (the ccm-break case)" {
   # `env:` takes KEY: scalar only. A map value — e.g. the hcloud CCM chart's own
   # top-level `env:` block accidentally left at the reserved-key level instead of
@@ -5766,7 +5814,9 @@ _dispatch_at_the_boundary() {
 }
 
 # A planning error (an entry that does not parse, an addon that is not
-# there, a form in spec.bootstrap that lo does not stack) stops the run in
+# there, a legacy map on an addon that is not there or on the folder of a
+# submodule with no chart.yaml, a form in spec.bootstrap that lo does not
+# stack) stops the run in
 # the preflight, before the driver step: rc 1, rc 2 in a dry run, and
 # --allow-unpinned-submodules does not change that. Submodules are off,
 # but no git runs. The entry with the anchor parses, so only the check of
@@ -5778,9 +5828,11 @@ _dispatch_at_the_boundary() {
   printf '%s\n' 'echo SOURCED >> "${BATS_TEST_TMPDIR}/driver.log"' \
     'driver::export() { echo EXPORT >> "${BATS_TEST_TMPDIR}/driver.log"; }' > "${driver}/main"
   bootstrap::apply() { echo APPLY >> "${BATS_TEST_TMPDIR}/driver.log"; }
-  for second in "other: {wait: maybe}" nosuchaddon "testcni: {values: &v {a: 1}}"; do
+  for second in "other: {wait: maybe}" nosuchaddon "nosuchaddon: {x: 1}" "/lib: {x: 1}" "testcni: {values: &v {a: 1}}"; do
     line="[error] bootstrap: 'other' has a non-boolean wait: 'maybe' (use true or false)"
     [[ "${second}" != nosuchaddon ]] || line='[error] bootstrap: addon not found: "nosuchaddon" (resolved to '
+    [[ "${second}" != "nosuchaddon: {x: 1}" ]] || line='[error] bootstrap: addon not found: {"nosuchaddon":{"x":1}} (resolved to '
+    [[ "${second}" != "/lib: {x: 1}" ]] || line="[error] bootstrap: '/lib' sets chart values (the map of the entry) but is not a chart addon (no chart.yaml under "
     [[ "${second}" != testcni:* ]] || line="[error] bootstrap: ${CLUSTER_YAML} holds a YAML anchor or alias, which lo does not stack"
     for mode in real dry flag; do
       _submodules_project KubeOne testcni "${second}"
