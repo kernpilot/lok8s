@@ -870,11 +870,19 @@ func TestPlainKeyNotString(t *testing.T) {
 // path. A document that is not a mapping and not null is FormRoot, and a
 // spec that is not a mapping and not null is FormSpec, also an alias of a
 // list after its anchor, and a list with an anchor in it. Each other form
-// counts under spec.bootstrap only. The bats twins are
+// counts under spec.bootstrap only. The path is read as MapValue reads it:
+// the entries of a mapping itself, the last entry of a name, an alias as a
+// key by its own name (*spec is the key spec when its anchor has the name
+// spec), and no merge key, so a merge cycle on the path ends at once. A
+// key with the tag !!merge on the path is a merge key. The bats twins are
 // "addons::_form_problem with a root reads an anchor, an alias and a merge
-// key on the path to it" and "addons::_form_problem with a root refuses a
-// document or a spec that is not a mapping" in
-// tests/unit/bootstrap_test.bats.
+// key on the path to it", "addons::_form_problem with a root refuses a
+// document or a spec that is not a mapping" and "addons::_form_problem
+// with a root reads no node through a merge key on the path" in
+// tests/unit/bootstrap_test.bats. The last three rows before the empty
+// file are tagged nulls on the path, a known difference of the two
+// parsers: the pinned yq reads `! null` with the tag ! and the other two
+// as a null, so the bash twin gives FormSpec, "" and "" for them.
 func TestBootstrapProblem(t *testing.T) {
 	for _, tc := range []struct{ src, want string }{
 		{"spec:\n  bootstrap:\n    - cilium\n", ""},
@@ -936,6 +944,19 @@ func TestBootstrapProblem(t *testing.T) {
 		{"kind: Lo\nspec: ~\n", ""},
 		{"kind: Lo\nspec:\n", ""},
 		{"kind: Lo\nspec: {}\n", ""},
+		{"base: &b {<<: *b}\nspec: {<<: *b}\n", FormMergeKey},
+		{"b: &b {<<: *b}\nspec:\n  <<: *b\n  bootstrap:\n    - cilium: {values: {x: !!str 1}}\n", FormMergeKey},
+		{"b: &b {x: 1}\n<<: *b\nspec: &s\n  bootstrap:\n    - cilium\n", FormMergeKey},
+		{"n: &n {<<: *n}\nspec:\n  network: {<<: *n}\n  bootstrap:\n    - cilium\n", ""},
+		{"spec:\n  !!merge defaults: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n", FormMergeKey},
+		{"spec:\n  !!merge defaults: {bootstrap: [cilium]}\n", FormMergeKey},
+		{"!!merge defaults: {x: 1}\nspec:\n  bootstrap:\n    - cilium\n", FormMergeKey},
+		{"k: &spec z\n*spec : {<<: {a: 1}}\n", FormMergeKey},
+		{"k: &spec z\nspec:\n  bootstrap:\n    - cilium\n*spec : {<<: {a: 1}}\n", FormMergeKey},
+		{"k: &spec z\n*spec : {<<: {a: 1}}\nspec:\n  bootstrap:\n    - cilium\n", FormAnchor},
+		{"spec: ! null\n", ""},
+		{"spec: !!null [a]\n", FormSpec},
+		{"spec: !!null {<<: {a: 1}}\n", FormMergeKey},
 		{"", ""},
 	} {
 		if got := BootstrapProblem([]byte(tc.src)); got != tc.want {
