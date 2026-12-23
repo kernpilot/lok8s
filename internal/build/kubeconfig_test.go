@@ -2,9 +2,13 @@ package build
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/kernpilot/lok8s/internal/config"
 )
@@ -41,6 +45,74 @@ func TestAmbientClusterName(t *testing.T) {
 	}
 	if got := AmbientKubeconfig(p, "d1", ""); got != filepath.Join(p.Base, ".kubeconfig", "specname.yaml") {
 		t.Errorf("AmbientKubeconfig = %q", got)
+	}
+}
+
+// aliasRatioSpec is a spec whose metadata is an alias of a mapping with
+// 1001 keys, after twenty values under spec. yaml.v3 stops a decode when
+// more than 99 % of more than 1000 node reads come through an alias. The
+// decode of the build subset (specDoc) reads the twenty values too and
+// passes; a decode of metadata alone does not.
+func aliasRatioSpec() string {
+	var b strings.Builder
+	b.WriteString("m: &m\n  name: a\n")
+	for i := range 1000 {
+		fmt.Fprintf(&b, "  k%04d: 1\n", i)
+	}
+	b.WriteString("spec:\n  gitops:\n    age:\n")
+	for i := range 20 {
+		fmt.Fprintf(&b, "      - s%02d\n", i)
+	}
+	b.WriteString("metadata: *m\n")
+	return b.String()
+}
+
+// The ambient name reads metadata.name as the bash entrypoint reads it, on
+// its own. The decode of the build subset gives it when that decode works,
+// also through a merge key or an alias. When yaml.v3 refuses another part
+// of the subset, metadata is decoded alone, so the name does not fall back
+// to the flag, the env or "local". A spec whose metadata that decode
+// refuses too keeps the fallback (want ""), also when that decode set the
+// name before its error (a merge of a scalar after the name). The
+// string for the list spec.gitops.age makes the subset decode fail, so
+// the rows with it read the merged and the aliased name through the
+// decode of metadata alone. The bash entrypoint reads the
+// last metadata of a file with metadata twice, and the bootstrap check
+// refuses that file.
+func TestAmbientClusterNameReadsMetadataOnItsOwn(t *testing.T) {
+	p := testPaths(t)
+	t.Setenv("LOK8S_CLUSTER_NAME", "envname")
+	spec := filepath.Join(p.Clusters, "d1", "cluster.lok8s.yaml")
+	for _, tc := range []struct{ name, src, want string }{
+		{"a merge key in metadata", "m: &m {name: merged}\nmetadata:\n  <<: *m\n", "merged"},
+		{"an alias as the name", "n: &n real\nmetadata:\n  name: *n\n", "real"},
+		{"a merge key in metadata, a string for the list", "m: &m {name: merged}\nmetadata:\n  <<: *m\nspec:\n  gitops:\n    age: abc\n", "merged"},
+		{"an alias as the name, a string for the list", "n: &n real\nmetadata:\n  name: *n\nspec:\n  gitops:\n    age: abc\n", "real"},
+		{"a merge cycle under spec", "metadata: {name: a}\nbase: &b {<<: *b}\nspec: {<<: *b}\n", "a"},
+		{"a field twice in spec", "metadata: {name: a}\nspec:\n  build: {}\n  build: {}\n", "a"},
+		{"a string for the list spec.gitops.age", "metadata: {name: a}\nspec:\n  gitops:\n    age: abc\n", "a"},
+		{"many reads through an alias", aliasRatioSpec(), "a"},
+		{"a list as the name", "metadata: {name: [a]}\n", ""},
+		{"metadata twice", "metadata: {name: a}\nmetadata: {name: b}\n", ""},
+		{"a merge of a scalar in metadata, after the name", "metadata: {name: a, <<: 3}\n", ""},
+	} {
+		writeFileT(t, spec, tc.src)
+		withFlag, withEnv := tc.want, tc.want
+		if tc.want == "" {
+			withFlag, withEnv = "flagname", "envname"
+		}
+		if got := AmbientClusterName(p, "d1", "flagname"); got != withFlag {
+			t.Errorf("%s: AmbientClusterName with a flag = %q, want %q", tc.name, got, withFlag)
+		}
+		if got := AmbientClusterName(p, "d1", ""); got != withEnv {
+			t.Errorf("%s: AmbientClusterName with no flag = %q, want %q", tc.name, got, withEnv)
+		}
+	}
+	// The fixture shows the order of the two decodes only when a decode of
+	// metadata alone stops on the alias limit of yaml.v3.
+	var meta metadataDoc
+	if err := yaml.Unmarshal([]byte(aliasRatioSpec()), &meta); err == nil {
+		t.Errorf("a decode of metadata alone read the alias fixture (name %q): the fixture does not test the order of the two decodes", meta.Metadata.Name)
 	}
 }
 

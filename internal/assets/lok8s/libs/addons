@@ -1091,6 +1091,24 @@ addons::_own_value_files() {
   return 0
 }
 
+# addons::_raw_step <var> <key>
+# Sets <var> to the yq step from a node to the value of its key <key>. It
+# reads the entries as the Go twin yqsem.MapValue reads them: the entries
+# of the mapping itself (no merge key is followed), the last entry of the
+# name, and an alias as a key by its own name. yq's alias operator gives
+# the text of a scalar key, the name of an alias key, and "" for a list or
+# a mapping as a key: the Value of the key node in yaml.v3. The step reads
+# a mapping only: a list, a scalar, a null and an alias give no node.
+# MapValue reads through an alias (Deref), so on an alias of the path the
+# two reach other nodes. Such an alias is "a YAML anchor or alias" in both,
+# so the first form is the same. A yq path read (.key) follows each merge key
+# of the mapping, and a mapping that merges itself never ends. Without the
+# length test, .[-1] fails on an empty list. <key> is a name on the path
+# of addons::_form_problem (spec, bootstrap): it holds no quote.
+addons::_raw_step() {
+  printf -v "${1}" '%s' "select(kind == \"map\") | [to_entries[] | select((.key | alias) == \"${2}\")] | select(length > 0) | .[-1] | .value"
+}
+
 # addons::_form_problem <file> [root]
 # Prints the first form of the YAML file that is not on the allow-list of
 # the values that lo stacks and returns 0, or returns 1 when the file holds
@@ -1184,8 +1202,10 @@ addons::_own_value_files() {
 # path is each mapping before root on it (the document and .spec for
 # .spec.bootstrap), and the keys of these mappings. One elsewhere (under
 # .spec.kubeone, or in a field of the document) changes no node under root.
-# A merge key on the path comes first, after the forms of the whole file:
-# yq follows it to root, and the Go twin (yqsem.BootstrapProblem) does not.
+# A merge key on the path (the text <<, or the tag !!merge on a key of
+# another text) comes first, after the forms of the whole file: a yq path
+# read follows it to root, and the walk (addons::_raw_step) and the Go
+# twin (yqsem.BootstrapProblem) do not.
 # A mapping on the path with an anchor (or an alias of it) is "a YAML anchor
 # or alias", and its merge keys do not count. Each other form counts under
 # root only. With root, a document and each value on the path must be a
@@ -1197,7 +1217,7 @@ addons::_own_value_files() {
 # The check reads the file once (it can be a pipe) and writes no file.
 addons::_form_problem() {
   local _q _out _l _src='' _p _pl _pc _bad=''
-  local _path_maps _path_rest _path_at _path_inner _path_names _path_dot _root
+  local _path_maps _path_rest _path_at _path_inner _path_names _path_dot _root _step
   local _anchored='. | ...' _path_merge='[select(false)] | length' _path_shape='[select(false)] | length'
   local _ADDONS_OFF=0 _ADDONS_TL=0 _ADDONS_TO=0 _ADDONS_CB='' _ADDONS_EL=0 _ADDONS_EO=0
   local -a _n=() _pos=() _lines=()
@@ -1234,14 +1254,15 @@ addons::_form_problem() {
   fi
   # With root, the mappings on the path to root: the document, then the
   # value of each key of root but the last one (., .spec for
-  # .spec.bootstrap). Each step stops at a list, which yq cannot index, and
-  # at an alias, through which yq can reach a list (an alias on the path is
-  # "a YAML anchor or alias" first). _root is root, with these steps
-  # (. | select(STEP) | .spec | select(STEP) | .bootstrap for
-  # .spec.bootstrap, with STEP kind != "seq" and kind != "alias"). ANCHORED
+  # .spec.bootstrap). _root is root. Each step is addons::_raw_step: it
+  # stops at a list, which yq cannot index, at an alias, through which yq
+  # can reach a list (an alias on the path is "a YAML anchor or alias"
+  # first), and at a scalar or a null, which hold no entry. It reads the
+  # entries of the mapping itself and follows no merge key. ANCHORED
   # is where an anchor or alias counts: the path, the keys of the path and
-  # root, or the whole file. PATH_MERGE counts the merge keys of the path,
-  # in a mapping on it with no anchor. PATH_SHAPE counts the values on the
+  # root, or the whole file. PATH_MERGE counts the merge keys of the path
+  # (the text << in each style, or the tag !!merge), in a mapping on it
+  # with no anchor. PATH_SHAPE counts the values on the
   # path after the document that are not a mapping and not null, and
   # _path_names names them ("spec").
   # Without root, the two count no node: a literal 0 gives one result for
@@ -1249,16 +1270,18 @@ addons::_form_problem() {
   if [[ -n "${2:-}" ]]; then
     _path_maps='.' _path_at='.' _path_inner='' _path_names='' _path_dot='' _path_rest="${2#.}"
     while [[ "${_path_rest}" == *.* ]]; do
-      _path_at+=" | select(kind != \"seq\" and kind != \"alias\") | .${_path_rest%%.*}"
+      addons::_raw_step _step "${_path_rest%%.*}"
+      _path_at+=" | ${_step}"
       _path_maps+=", (${_path_at})"
       _path_inner+="${_path_inner:+, }(${_path_at})"
       _path_dot+="${_path_dot:+.}${_path_rest%%.*}"
       _path_names+="${_path_names:+ or }${_path_dot}"
       _path_rest="${_path_rest#*.}"
     done
-    _root="${_path_at} | select(kind != \"seq\" and kind != \"alias\") | .${_path_rest}"
+    addons::_raw_step _step "${_path_rest}"
+    _root="${_path_at} | ${_step}"
     _anchored="(${_path_maps}), ((${_path_maps}) | select(kind == \"map\") | keys[]), (${_root} | ...)"
-    _path_merge="[(${_path_maps}) | select(kind == \"map\" and anchor == \"\") | keys[] | select(kind == \"scalar\" and (. | tostring) == \"<<\")] | length"
+    _path_merge="[(${_path_maps}) | select(kind == \"map\" and anchor == \"\") | keys[] | select(kind == \"scalar\" and ((. | tostring) == \"<<\" or tag == \"!!merge\"))] | length"
     [[ -z "${_path_inner}" ]] || _path_shape="[(${_path_inner}) | select(kind != \"map\" and tag != \"!!null\")] | length"
   fi
   # In yq, a pipe binds more tightly than "and" and "or": `key | a and b`

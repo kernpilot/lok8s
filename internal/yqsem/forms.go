@@ -308,9 +308,10 @@ func readDocs(src []byte) ([]*yaml.Node, string) {
 // under spec.bootstrap of the document only.
 //
 // A merge key on the path comes first, after the forms of the whole file:
-// yq follows it to spec.bootstrap, and Lookup does not, so the two
-// implementations can find other forms under it. A file that lo cannot read
-// is FormUnreadable: the resolve of the entries stops on it too.
+// a yq path read follows it to spec.bootstrap, and Lookup and the walk of
+// the bash twin do not, so readers can find other forms under it. A file
+// that lo cannot read is FormUnreadable: the resolve of the entries stops
+// on it too.
 func BootstrapProblem(src []byte) string {
 	docs, p := readDocs(src)
 	if p != "" {
@@ -343,7 +344,8 @@ func BootstrapProblem(src []byte) string {
 // root). The path is the root mapping and the value of its key spec, as
 // the file writes it (an alias stays an alias). An anchor or an alias on
 // one of the two, or on a key of one of them, is Anchor. A key << of one of
-// them is MergeKey, but not in a mapping with an anchor: the anchor comes
+// them (each style), or a key with the tag !!merge and another text, is
+// MergeKey, but not in a mapping with an anchor: the anchor comes
 // first there, and yq can read an alias of spec as the mapping it names.
 // A document that is not a mapping and not null is Root, and a value of
 // spec that is not a mapping and not null is Spec: an alias of spec is
@@ -377,7 +379,7 @@ func pathForms(d *yaml.Node, f *Forms) {
 			if k.Kind == yaml.AliasNode || k.Anchor != "" {
 				f.Anchor = true
 			}
-			if k.Kind == yaml.ScalarNode && k.Value == "<<" {
+			if k.Kind == yaml.ScalarNode && (k.Value == "<<" || isMergeKey(k)) {
 				f.MergeKey = true
 			}
 		}

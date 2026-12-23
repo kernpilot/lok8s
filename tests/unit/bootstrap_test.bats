@@ -11027,6 +11027,45 @@ _form_rows() {
   assert_output "${anchor}"
 }
 
+# The walk to the root reads the entries as the Go twin reads them
+# (yqsem.MapValue, addons::_raw_step): the entries of a mapping itself, the
+# last entry of a name, an alias as a key by its own name (*spec is the key
+# spec when its anchor has the name spec), and no merge key. The walk
+# stops at an alias on the path, and MapValue reads through it: the first
+# form is the same there ("a YAML anchor or alias"), not the node. So a merge
+# cycle on the path ends at once, and a key with the tag !!merge is a merge
+# key there. A merge key on the path comes first, also before an anchor of
+# a mapping under it and before a tag under the root. The data limit stops
+# a walk that follows a cycle: such a walk fails here and does not use the
+# memory of the machine. The Go twin is TestBootstrapProblem in
+# internal/yqsem/forms_test.go, with the same rows but the last three.
+# These three are tagged nulls on the path, which the two parsers read in
+# two ways (a known difference, which this check does not fix): the pinned
+# yq reads `! null` with the tag ! (a spec that is not a mapping), and
+# !!null [a] and !!null {<<: ...} as a null (no form). yaml.v3 reads
+# `! null` as a null, and keeps the list (a spec that is not a mapping) and
+# the mapping with its merge key (a merge key).
+@test "addons::_form_problem with a root reads no node through a merge key on the path" {
+  local anchor unread docs tag merge complex style plain root bom directive nonfinite
+  local spec="a spec that is not a mapping"
+  _form_texts
+  ulimit -d 1048576
+  _form_rows .spec.bootstrap \
+    "${merge}" 'base: &b {<<: *b}\nspec: {<<: *b}\n' \
+    "${merge}" 'b: &b {<<: *b}\nspec:\n  <<: *b\n  bootstrap:\n    - cilium: {values: {x: !!str 1}}\n' \
+    "${merge}" 'b: &b {x: 1}\n<<: *b\nspec: &s\n  bootstrap:\n    - cilium\n' \
+    '' 'n: &n {<<: *n}\nspec:\n  network: {<<: *n}\n  bootstrap:\n    - cilium\n' \
+    "${merge}" 'spec:\n  !!merge defaults: {kubeone: {a: 1}}\n  bootstrap:\n    - cilium\n' \
+    "${merge}" 'spec:\n  !!merge defaults: {bootstrap: [cilium]}\n' \
+    "${merge}" '!!merge defaults: {x: 1}\nspec:\n  bootstrap:\n    - cilium\n' \
+    "${merge}" 'k: &spec z\n*spec : {<<: {a: 1}}\n' \
+    "${merge}" 'k: &spec z\nspec:\n  bootstrap:\n    - cilium\n*spec : {<<: {a: 1}}\n' \
+    "${anchor}" 'k: &spec z\n*spec : {<<: {a: 1}}\nspec:\n  bootstrap:\n    - cilium\n' \
+    "${spec}" 'spec: ! null\n' \
+    '' 'spec: !!null [a]\n' \
+    '' 'spec: !!null {<<: {a: 1}}\n'
+}
+
 # A read of the entries of bootstrap::inline_values that ends early (rc 0,
 # the output cut before the end line) is the error of a file that lo cannot
 # read, never "no entry": here the cut loses the cilium entry, or the last

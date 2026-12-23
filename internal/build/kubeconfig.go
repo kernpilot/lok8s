@@ -26,7 +26,7 @@ func AmbientClusterName(p *config.Paths, domain, clusterFlag string) string {
 	if clusterFlag != "" {
 		name = clusterFlag
 	}
-	if specName := specMetadataName(filepath.Join(p.Clusters, domain, "cluster.lok8s.yaml")); specName != "" {
+	if specName := ambientSpecName(filepath.Join(p.Clusters, domain, "cluster.lok8s.yaml")); specName != "" {
 		name = specName
 	}
 	return name
@@ -36,6 +36,43 @@ func AmbientClusterName(p *config.Paths, domain, clusterFlag string) string {
 // exported before dispatching any subcommand.
 func AmbientKubeconfig(p *config.Paths, domain, clusterFlag string) string {
 	return filepath.Join(p.Base, ".kubeconfig", AmbientClusterName(p, domain, clusterFlag)+".yaml")
+}
+
+// metadataDoc is metadata.name of a spec file alone (ambientSpecName).
+type metadataDoc struct {
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+}
+
+// ambientSpecName reads metadata.name of a spec file for the ambient
+// cluster name. The bash entrypoint reads it on its own
+// (`yq -r '.metadata.name // ""'`), so a part of the spec that yaml.v3
+// refuses elsewhere must not change it. The decode of the build subset
+// (specDoc, as readSpec decodes it) comes first, and its name holds when
+// that decode works. When it fails (an anchor that holds its own alias
+// under spec, a field twice in spec, a string for the list
+// spec.gitops.age), the name comes from a decode of metadata alone, from
+// the same bytes. Before, the name fell back to "local" there, which can
+// name the kubeconfig of another kind cluster. The order keeps the result
+// of each file that the subset decode reads: yaml.v3 stops a decode when
+// nearly all of its node reads come through an alias (its limit of
+// excessive aliasing), and a decode of metadata alone reads fewer nodes,
+// so it can stop where the subset decode does not.
+func ambientSpecName(specFile string) string {
+	raw, err := os.ReadFile(specFile)
+	if err != nil {
+		return ""
+	}
+	var doc specDoc
+	if yaml.Unmarshal(raw, &doc) == nil {
+		return doc.Metadata.Name
+	}
+	var meta metadataDoc
+	if yaml.Unmarshal(raw, &meta) != nil {
+		return ""
+	}
+	return meta.Metadata.Name
 }
 
 // resolveClusterRef resolves the clusterRef from a deploy.lok8s.yaml to its
