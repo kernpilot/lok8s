@@ -5,12 +5,20 @@ name: Docs Check
 # package.json fails before the merge. Deploy Docs (docs.yml) runs the same install and build only after
 # the merge, and it holds the pages rights. This workflow reads the
 # repository and nothing more: no secrets, no artifact, no deploy.
+#
+# The repository installs with yarn 1 and commits yarn.lock only. npm
+# install writes a package-lock.json, so a pull request that adds one in
+# any folder runs this workflow, and its first step fails. A known limit:
+# the path filter of GitHub reads at most 3,000 files of the diff, so in a
+# larger pull request the workflow runs only when a matched file is among
+# them.
 on:
   pull_request:
     paths:
       - 'docs/**'
       - 'package.json'
       - 'yarn.lock'
+      - '**/package-lock.json'
       - '.lok8s/addons/**'
       - '.lok8s/libs/addons'
       - '.lok8s/utils/verbose.sh'
@@ -35,6 +43,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # The file names come from the pull request, and a line of the log
+      # that starts with :: is a workflow command. So the list prints with
+      # the workflow commands stopped (a random token for each run), and
+      # the error line comes after the resume. git ls-files quotes a name
+      # with a line break or another special character.
+      - name: No package-lock.json in the tree
+        run: |
+          locks="$(git ls-files -- ':(glob)**/package-lock.json')"
+          if [ -n "${locks}" ]; then
+            stop="$(openssl rand -hex 16 2>/dev/null || date +%s%N)"
+            echo "::stop-commands::${stop}"
+            printf '%s\n' "${locks}"
+            echo "::${stop}::"
+            echo "::error::The repository uses yarn 1 and yarn.lock only (see CONTRIBUTING.md). Remove each package-lock.json in the list above."
+            exit 1
+          fi
 
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
