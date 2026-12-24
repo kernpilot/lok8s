@@ -19,7 +19,7 @@
 # Matrix: linux/darwin × amd64/arm64, CGO_ENABLED=0, -trimpath, stripped.
 # Version stamping: the git tag (goreleaser's {{ .Version }} = tag without the
 # leading v) into internal/assets.BuildVersion; a local `make snapshot` stamps
-# .lok8s/VERSION instead (Makefile exports LOK8S_VERSION).
+# internal/assets/lok8s/VERSION instead (the Makefile exports LOK8S_VERSION).
 #
 # Validate: `goreleaser check`; dry run: `make snapshot` (dist/, no publish).
 version: 2
@@ -127,8 +127,8 @@ checksum:
     - glob: install/lo-install.sh
 
 snapshot:
-  # `make snapshot` exports LOK8S_VERSION from .lok8s/VERSION; without it the
-  # last tag is the base, as goreleaser does by default.
+  # `make snapshot` exports LOK8S_VERSION from internal/assets/lok8s/VERSION;
+  # without it the last tag is the base, as goreleaser does by default.
   version_template: '{{ envOrDefault "LOK8S_VERSION" .Version }}-snapshot-{{ .ShortCommit }}'
 
 changelog:

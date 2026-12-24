@@ -64,9 +64,9 @@ clean:
 
 # Release pipeline (.goreleaser.yaml). `release-check` validates the config;
 # `snapshot` runs the whole pipeline locally without publishing, stamping
-# .lok8s/VERSION (the tag stamps on CI). Needs goreleaser on PATH — see
-# https://github.com/goreleaser/goreleaser/releases (v2.18.0 pinned in
-# .github/workflows/release.yml).
+# internal/assets/lok8s/VERSION (the tag stamps on CI). Needs goreleaser on
+# PATH: see https://github.com/goreleaser/goreleaser/releases (v2.18.0
+# pinned in .github/workflows/release.yml).
 release-check:
 	goreleaser check
 
