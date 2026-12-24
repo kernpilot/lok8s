@@ -89,7 +89,8 @@ func mutating(method string) bool {
 	return method != http.MethodGet && method != http.MethodHead
 }
 
-// send is request with the given client.
+// send is request with the given client. It holds the guard of the bearer
+// (errHeaderControl), so each variant of request has it.
 func (c *Context) send(ctx context.Context, client *http.Client, method, url string, auth bearer, body []byte) (*httpResult, error) {
 	if auth.set && hasControl(auth.token) {
 		return nil, errHeaderControl

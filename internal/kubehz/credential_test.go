@@ -807,7 +807,7 @@ var credentialSitesNotInTable = map[string]string{
 	"agentAccessToken hasControl": "the agent key, with its own text (kubehz::token_access): TestTokenRefusals",
 	"spaceAPIQuiet hasControl":    "a quiet call, with no line: TestSpaceQuietCallsRefuseAControlCharacterInTheToken",
 	"spaceKubeconfig hasControl":  "a quiet call, with no line: TestSpaceQuietCallsRefuseAControlCharacterInTheToken",
-	"request hasControl":          "the second guard of each request, with no line: TestRequestRefusesAControlCharacterInTheBearer",
+	"send hasControl":             "the second guard of each request (request and requestNoRedirect run send), with no line: TestRequestRefusesAControlCharacterInTheBearer",
 	"printable isControl":         "no credential: it cleans the error text of an endpoint for the terminal",
 
 	"hasControl isControl: not a direct call": "the definition of hasControl: it gives isControl to strings.ContainsFunc",
