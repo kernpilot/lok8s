@@ -492,6 +492,12 @@ kubehz::_hosted_listed() {
     return 1
   fi
   if [[ "${status}" != 2* ]]; then
+    # A redirect: the call refused it, and its body says nothing (no
+    # code, no scope).
+    if [[ "${status}" == 3* ]]; then
+      KUBEHZ_HOSTED_LIST_CAUSE="HTTP ${status}"
+      return 1
+    fi
     code=$(jq -r '.data.code // .code // empty' <<<"${body}" 2>/dev/null) || code=""
     [[ "${code}" =~ ^[A-Z0-9_]{1,64}$ ]] || code=""
     [[ "${code}" != TOKEN_SCOPE_MISSING ]] || KUBEHZ_HOSTED_LIST_SCOPE=1
@@ -731,6 +737,12 @@ kubehz::_hosted_kubeconfig_get() {
     # checks the Write and the Close.
     printf '%s' "${raw}" || return 1
     return 0
+  fi
+  # A redirect: the call refused it, and its body says nothing (no code,
+  # so no next step).
+  if [[ "${status}" == 3* ]]; then
+    KUBEHZ_KC_CAUSE="HTTP ${status}"
+    return 1
   fi
   code=$(jq -r '.data.code // .code // empty' <<<"${raw}" 2>/dev/null) || code=""
   [[ "${code}" =~ ^[A-Z0-9_]{1,64}$ ]] || code=""
@@ -1288,8 +1300,12 @@ kubehz::destroy_hosted() {
       # dot of the message goes: the line puts its own dot after it. No
       # here-string: bash can write one to a file in TMPDIR
       # (utils/keysonly.sh).
-      code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
-      msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
+      # A redirect: the call refused it, and its body says nothing (no code,
+      # no message).
+      if [[ "${http_code}" != 3* ]]; then
+        code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
+        msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
+      fi
       msg="${msg%.}"
       error "kubehz: delete refused for ${domain} (${cluster_id}): HTTP ${http_code}${code:+ ${code}}${msg:+: ${msg}}. The hosted cluster can still exist and bill; check the dashboard."
       return 1

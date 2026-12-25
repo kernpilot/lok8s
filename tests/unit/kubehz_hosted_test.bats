@@ -3416,8 +3416,9 @@ _redirect_hosted_setup() {
 # ends on a reply that is no 2xx. The status read ends the wait at once,
 # the list read stops the create, a redirect of the create is a create with
 # an open result (a 303 can reply to a create that the api made), and the
-# kubeconfig and the delete are refused. No request goes to the Location.
-# The Go twin: TestHostedCallsRefuseARedirect.
+# kubeconfig and the delete are refused, with nothing of the body of the
+# reply (a code or a message there adds no line). No request goes to the
+# Location. The Go twin: TestHostedCallsRefuseARedirect.
 @test "hosted: a redirect of each call is refused, and not followed" {
   bats_require_minimum_version 1.5.0
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
@@ -3444,7 +3445,7 @@ _redirect_hosted_setup() {
   : > "${CALLS}"
   local spec="${BATS_TEST_TMPDIR}/clusters/test.kubehz.dev/cluster.lok8s.yaml"
   printf 'kind: KubeOne\nmetadata:\n  name: test.kubehz.dev\nspec:\n  cluster:\n    domain: test.kubehz.dev\n  kubernetes:\n    version: v1.31.10\n  kubehz:\n    hosting: hosted\n' > "${spec}"
-  export STUB_LIST=$'\nhttps://other.example/moved\n307'
+  export STUB_LIST=$'{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}\nhttps://other.example/moved\n307'
   run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${spec}"
   assert_failure
   assert_equal "${stderr}" "$(_refusal GET /api/clusters 307 other.example)
@@ -3475,7 +3476,7 @@ GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
   : > "${CALLS}"
   local kc="${BATS_TEST_TMPDIR}/.kubeconfig/test.kubehz.dev.yaml"
   printf 'old\n' > "${kc}"
-  export STUB_KC=$'\nhttps://other.example/moved\n302'
+  export STUB_KC=$'{"ok":false,"data":{"code":"TOKEN_NOT_ALLOWED"}}\nhttps://other.example/moved\n302'
   run --separate-stderr kubehz::_hosted_kubeconfig "https://api.kubehz.dev" cl-1 test.kubehz.dev "${kc}" /dev/null
   assert_failure
   assert_equal "${stderr}" "$(_refusal GET /api/clusters/cl-1/kubeconfig 302 other.example)
@@ -3485,7 +3486,7 @@ GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
   # The delete: the local kubeconfig stays.
   : > "${CALLS}"
   kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
-  export STUB_DELETE=$'\nhttps://other.example/moved\n308'
+  export STUB_DELETE=$'{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}\nhttps://other.example/moved\n308'
   run --separate-stderr kubehz::destroy_hosted test.kubehz.dev /dev/null
   assert_failure
   assert_equal "${stderr}" "$(_refusal DELETE /api/clusters/cl-1 308 other.example)

@@ -1537,11 +1537,13 @@ func TestDestroyHostedRefusesPlainHTTP(t *testing.T) {
 	mustContain(t, h.output(), "must use HTTPS")
 }
 
-// redirectReply is a handler that replies with code and the Location loc.
-func redirectReply(code int, loc string) http.HandlerFunc {
+// redirectReply is a handler that replies with code, the Location loc and
+// the body.
+func redirectReply(code int, loc, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", loc)
 		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
 	}
 }
 
@@ -1572,7 +1574,9 @@ func redirectLines(method, path string, code int, host string) string {
 // that is no 2xx. The status read ends the wait at once, the list read
 // stops the create, a redirect of the create is a create with an open
 // result (a 303 can reply to a create that the api made), and the
-// kubeconfig and the delete are refused. No request goes to the Location:
+// kubeconfig and the delete are refused, with nothing of the body of the
+// reply (a code or a message there adds no line). No request goes to the
+// Location:
 // a second server (redirectTarget) counts none, and the requests of the
 // create are the list, the create and the list again.
 // The bats twin: "hosted: a redirect of each call is refused, and not
@@ -1589,7 +1593,7 @@ func TestHostedCallsRefuseARedirect(t *testing.T) {
 		h := newHarness(t)
 		h.env["KUBEHZ_TOKEN"] = "test-token"
 		target, host, hits := redirectTarget(t)
-		h.handleFunc("GET /api/clusters/cl-1", redirectReply(http.StatusFound, target+"/moved"))
+		h.handleFunc("GET /api/clusters/cl-1", redirectReply(http.StatusFound, target+"/moved", ""))
 		mustErr(t, h.ctx.waitForCluster(t.Context(), h.apiURL(), "cl-1", 600))
 		if n := hits(); n != 0 {
 			t.Fatalf("%d requests to the Location", n)
@@ -1614,7 +1618,7 @@ func TestHostedCallsRefuseARedirect(t *testing.T) {
 		spec := hostedSpec(h, "test.kubehz.dev")
 		hostedKubeconfigRoutes(h, 200, "new\n")
 		target, host, hits := redirectTarget(t)
-		h.handleFunc("GET /api/clusters", redirectReply(http.StatusTemporaryRedirect, target+"/moved"))
+		h.handleFunc("GET /api/clusters", redirectReply(http.StatusTemporaryRedirect, target+"/moved", `{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}`))
 		mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
 		if n := hits(); n != 0 {
 			t.Fatalf("%d requests to the Location", n)
@@ -1641,7 +1645,7 @@ func TestHostedCallsRefuseARedirect(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, `{"ok":true,"data":[{"id":"cl-9","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}`)
 		})
-		h.handleFunc("POST /api/clusters", redirectReply(http.StatusSeeOther, "/moved"))
+		h.handleFunc("POST /api/clusters", redirectReply(http.StatusSeeOther, "/moved", ""))
 		mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
 		want := redirectLines("POST", "/api/clusters", 303, strings.TrimPrefix(h.apiURL(), "https://")) +
 			"[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 303). Possibly, kubehz made the cluster.\n" +
@@ -1663,7 +1667,7 @@ func TestHostedCallsRefuseARedirect(t *testing.T) {
 		h := newHarness(t)
 		spec := hostedSpec(h, "test.kubehz.dev")
 		target, host, hits := redirectTarget(t)
-		h.handleFunc("GET /api/clusters/cl-1/kubeconfig", redirectReply(http.StatusFound, target+"/moved"))
+		h.handleFunc("GET /api/clusters/cl-1/kubeconfig", redirectReply(http.StatusFound, target+"/moved", `{"ok":false,"data":{"code":"TOKEN_NOT_ALLOWED"}}`))
 		kc := filepath.Join(h.base, ".kubeconfig", "test.kubehz.dev.yaml")
 		_ = os.MkdirAll(filepath.Dir(kc), 0o700)
 		_ = os.WriteFile(kc, []byte("old\n"), 0o600)
@@ -1687,7 +1691,7 @@ func TestHostedCallsRefuseARedirect(t *testing.T) {
 		spec := hostedSpec(h, "x")
 		h.handle("GET /api/clusters", 200, `{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}`)
 		target, host, hits := redirectTarget(t)
-		h.handleFunc("DELETE /api/clusters/cl-1", redirectReply(http.StatusPermanentRedirect, target+"/moved"))
+		h.handleFunc("DELETE /api/clusters/cl-1", redirectReply(http.StatusPermanentRedirect, target+"/moved", `{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}`))
 		kc := filepath.Join(h.base, ".kubeconfig", "test.kubehz.dev.yaml")
 		_ = os.MkdirAll(filepath.Dir(kc), 0o755)
 		_ = os.WriteFile(kc, []byte("kc"), 0o600)

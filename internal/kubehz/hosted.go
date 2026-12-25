@@ -497,7 +497,12 @@ func (c *Context) kubeconfigRefused(res *httpResult, err error, clusterID string
 		c.errorf("Failed to download kubeconfig for hosted cluster %s (no answer)", clusterID)
 		return
 	}
-	code := apiCode(res.Body)
+	// A redirect: lo refused it, and its body says nothing (no code, so no
+	// next step).
+	code := ""
+	if res.Status/100 != 3 {
+		code = apiCode(res.Body)
+	}
 	if !apiCodeRe.MatchString(code) {
 		code = ""
 	}
@@ -633,8 +638,11 @@ func (c *Context) hostedListed(ctx context.Context, apiURL, domain string) hoste
 	if err != nil {
 		return hostedList{cause: "no answer"}
 	}
+	// A redirect: lo refuses it, and its body says nothing (no code, no
+	// scope).
 	if res.Status/100 == 3 {
 		c.redirectRefused("GET", "/api/clusters", res)
+		return hostedList{cause: "HTTP " + strconv.Itoa(res.Status)}
 	}
 	if !is2xx(res.Status) {
 		code := apiCode(res.Body)
@@ -949,6 +957,11 @@ func (c *Context) DestroyHosted(ctx context.Context, cfg *Config, domain, cluste
 			// (newAPIError). One final dot of the message goes: the line
 			// puts its own dot after it.
 			refused := newAPIError(res)
+			if res.Status/100 == 3 {
+				// A redirect: lo refused it, and its body says nothing (no
+				// code, no message).
+				refused = &apiError{Status: res.Status}
+			}
 			c.errorf("kubehz: delete refused for %s (%s): HTTP %d%s%s. The hosted cluster can still exist and bill; check the dashboard.", domain, clusterID, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", strings.TrimSuffix(refused.Message, ".")))
 			return ErrHandled
 		}
