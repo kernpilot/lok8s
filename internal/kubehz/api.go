@@ -175,15 +175,19 @@ func (c *Context) send(ctx context.Context, do doFunc, method, url string, auth 
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// A 3xx by its status, before the body: lo reads nothing of the body
+	// of a redirect, so a body that breaks off does not turn a redirect
+	// into a failure of the transport (bash: kubehz::api_call keeps the
+	// status that curl wrote).
+	if resp.StatusCode/100 == 3 {
+		return &httpResult{Status: resp.StatusCode, Header: resp.Header,
+			RedirectHost: redirectHost(url, resp.Header.Get("Location"))}, nil
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	res := &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}
-	if resp.StatusCode/100 == 3 {
-		res.RedirectHost = redirectHost(url, resp.Header.Get("Location"))
-	}
-	return res, nil
+	return &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}, nil
 }
 
 // requestSentNoRedirect is requestNoRedirect, plus whether the request

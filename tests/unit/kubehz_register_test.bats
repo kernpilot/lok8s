@@ -1783,6 +1783,8 @@ _retry_sandbox() {
       printf '{"id":"cl-001","registered":true,"claimed":true,"claimKey":{"publicKey":"ssh-ed25519 AAAA k","fingerprint":"aa:bb","name":"kubehz-claim-test.kubehz.dev"}}'
     fi
     if [[ " $* " == *'%header{location}'* ]]; then printf '\n%s\n%s' "${loc}" "${status}"; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n%s' "${status}"; fi
+    # STUB_REG_RC: curl fails after the reply (18: the body broke off).
+    return "${STUB_REG_RC:-0}"
   }
   export -f curl
   sleep() { echo "$1" >> "${STUB_SLEEPS}"; }
@@ -2070,8 +2072,10 @@ _claim_sandbox() {
         printf '%s %s%s\n' "${CURL_METHOD:-GET}" "${CURL_URL}" "${body}" >> "${CLAIM_CALLS}"
         if [[ "${CLAIM_HC_MOVED:-}" == "${CURL_METHOD:-GET}" ]]; then
           [[ "${CURL_METHOD:-GET}" != GET ]] || printf '%s' "${CLAIM_KEYS}"
-          printf '\n%s\n302' 'https://other.example/moved'
-          return 0
+          printf '\n%s\n%s' 'https://other.example/moved' "${CLAIM_HC_STATUS:-302}"
+          # CLAIM_HC_RC: curl fails after the redirect (18: the body broke
+          # off).
+          return "${CLAIM_HC_RC:-0}"
         fi
         if [[ "${CURL_METHOD:-GET}" == GET ]]; then
           # CLAIM_GET_RC: the list fails with that rc of curl, with no
@@ -3196,6 +3200,48 @@ _kept_readonly() {
   assert_success
   assert_output --partial "removed from the platform"
   assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  run cat "${CLAIM_CALLS}"
+  assert_output "${_CLAIM_GET}"
+}
+
+# A 3xx whose body breaks off (curl rc 18) stays a redirect for each
+# caller: the lookup returns 5, the register stops after one call with no
+# fall back (rc 3, and rc 1 of register_cluster), and the claim key sends
+# no next call to the Hetzner Cloud api. The Go twin:
+# TestARedirectWithABrokenBodyStaysARedirect.
+@test "a 3xx whose body breaks off stays a redirect: the lookup, the register and the claim key" {
+  bats_require_minimum_version 1.5.0
+  _status_yq_mock
+  :args() { :; }
+  curl() {
+    printf '%s\n%s\n307' '{"ok":fa' 'https://other.example/moved'
+    return 18
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  run --separate-stderr kubehz::resolve_cluster_id test.kubehz.dev https://api.kubehz.dev
+  [ "${status}" -eq 5 ]
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+
+  local mode
+  for mode in legacy bearer claim-key; do
+    _retry_sandbox 307:
+    STUB_REG_RC=18 run --separate-stderr _register_mode "${mode}"
+    case "${mode}" in
+      legacy) [ "${status}" -eq 1 ] ;;
+      *) [ "${status}" -eq 3 ] ;;
+    esac
+    assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/clusters/register with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+    [ "$(_retry_calls)" = 1 ]
+  done
+
+  _claim_sandbox '{"ssh_keys":[]}'
+  CLAIM_HC_MOVED=GET CLAIM_HC_STATUS=307 CLAIM_HC_RC=18 run --separate-stderr kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 307, a redirect to other.example.
   lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
   run cat "${CLAIM_CALLS}"
   assert_output "${_CLAIM_GET}"

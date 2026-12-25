@@ -352,22 +352,30 @@ kubehz::api_call() {
         "${base}${path}" \
         "${extra[@]}"
   ) | if [[ "${mode}" == mark-nul ]]; then tr '\000' '\001'; else cat; fi
-    exit "${PIPESTATUS[1]}") || {
-    KUBEHZ_SPACE_API_CURL_RC=$?
-    return 1
-  }
+    exit "${PIPESTATUS[1]}") || KUBEHZ_SPACE_API_CURL_RC=$?
+  # A 3xx that curl got stays a redirect when curl failed after it (a
+  # body that broke off: rc 18). curl writes the -w lines also then, and
+  # the status is the last of them. So no caller reads such a redirect
+  # as a failure of the transport (a fall back, or a next call). Any
+  # other failure gives no reply that lo reads.
+  if [[ -n "${KUBEHZ_SPACE_API_CURL_RC}" ]]; then
+    [[ "${raw}" == *$'\n'*$'\n'* && "${raw##*$'\n'}" == 3[0-9][0-9] ]] || return 1
+    KUBEHZ_SPACE_API_CURL_RC=""
+  fi
   KUBEHZ_SPACE_API_STATUS="${raw##*$'\n'}"
   raw="${raw%$'\n'*}"
   location="${raw##*$'\n'}"
   raw="${raw%$'\n'*}"
-  KUBEHZ_SPACE_API_BODY="${raw}"
 
   if [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
+    # Nothing of the body of a redirect: KUBEHZ_SPACE_API_BODY stays
+    # empty.
     KUBEHZ_SPACE_API_REDIRECT_HOST="$(kubehz::redirect_host "${base}${path}" "${location}")"
     # The path without its query: the line names the route.
     kubehz::space_redirect_refused "${method}" "${path%%\?*}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}" "${_kac_api}"
     return 1
   fi
+  KUBEHZ_SPACE_API_BODY="${raw}"
   [[ "${KUBEHZ_SPACE_API_STATUS}" == 2* ]] || return 2
 }
 

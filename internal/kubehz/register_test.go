@@ -1174,3 +1174,86 @@ func TestDirectClaimConnectRefusesARedirect(t *testing.T) {
 	}
 	mustNotContain(t, h.output(), "hcloud token connected")
 }
+
+// brokenRedirectReply replies with code and the Location loc, and a body
+// that breaks off: the Content-Length promises more bytes than come, so a
+// read of the body fails.
+func brokenRedirectReply(code int, loc string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", loc)
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, `{"ok":fa`)
+	}
+}
+
+// A 3xx whose body breaks off stays a redirect for each caller: lo reads
+// the status before the body (send). The lookup returns errLookupRedirect,
+// the register stops after one call with no fall back, and the claim key
+// sends no next call to the Hetzner Cloud api. The bats twin: "a 3xx whose
+// body breaks off stays a redirect: the lookup, the register and the claim
+// key" in tests/unit/kubehz_register_test.bats.
+func TestARedirectWithABrokenBodyStaysARedirect(t *testing.T) {
+	t.Parallel()
+	t.Run("the lookup", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /api/clusters", brokenRedirectReply(http.StatusTemporaryRedirect, target+"/moved"))
+		_, err := h.ctx.ResolveClusterID(t.Context(), "test.kubehz.dev", h.apiURL())
+		if !errors.Is(err, errLookupRedirect) {
+			t.Fatalf("err = %v, want errLookupRedirect", err)
+		}
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), redirectLines("GET", "/api/clusters", 307, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	for _, mode := range []string{"legacy", "bearer", "claim-key"} {
+		t.Run("the register, "+mode, func(t *testing.T) {
+			t.Parallel()
+			h, _ := retryHarness(t, mode)
+			if mode == "bearer" {
+				h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+			}
+			target, host, hits := redirectTarget(t)
+			h.handleFunc("POST /api/clusters/register", brokenRedirectReply(http.StatusTemporaryRedirect, target+"/moved"))
+			err := h.ctx.RegisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", loSpec(h))
+			if !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want a handled error", err)
+			}
+			if n := registerCalls(h); n != 1 {
+				t.Fatalf("register calls = %d, want 1 (no fall back)", n)
+			}
+			if n := hits(); n != 0 {
+				t.Fatalf("%d requests to the Location", n)
+			}
+			if got, want := h.errOut.String(), redirectLines("POST", "/api/clusters/register", 307, host); got != want {
+				t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+	t.Run("the claim key", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+		h.handle("POST /api/clusters/register", 200, claimRegisterAnswer)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /v1/ssh_keys", brokenRedirectReply(http.StatusTemporaryRedirect, target+"/moved"))
+		h.handle("POST /v1/ssh_keys", 201, `{"ssh_key":{"id":43}}`)
+		if err := h.ctx.ensureClaimKey(t.Context(), "test.kubehz.dev", h.apiURL()); !errors.Is(err, errHcloudRedirect) {
+			t.Fatalf("err = %v, want errHcloudRedirect", err)
+		}
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), hcloudRedirectLines("GET", "/v1/ssh_keys", 307, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		if h.anyReq("POST", "/v1/ssh_keys") {
+			t.Fatal("a next call went to the Hetzner Cloud api")
+		}
+	})
+}

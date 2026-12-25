@@ -3244,3 +3244,35 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
     [ ! -e "${CURL_ENV_LOG}" ]
   done
 }
+
+# A 3xx that curl got stays a redirect when curl fails after it (rc 18, a
+# body that broke off): the refusal, rc 1, the status, no curl code and no
+# body. Any other failure of curl stays one of the transport, also with a
+# status that curl wrote (a 200 that broke off, the 000 of a connect).
+@test "api_call: a 3xx stays a redirect when curl fails after it, and nothing else does" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token" STUB_REPLY STUB_RC
+  curl() { printf '%s' "${STUB_REPLY}"; return "${STUB_RC}"; }
+  export -f curl
+  local err="${BATS_TEST_TMPDIR}/err" rc
+  STUB_REPLY=$'{"ok":fa\nhttps://other.example/moved\n307' STUB_RC=18 rc=0
+  kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+  [ "${rc}" -eq 1 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "307||"
+  assert_equal "$(cat "${err}")" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local reply
+  for reply in $'{"ok":tr\n\n200' $'\n\n000' $'307' ''; do
+    STUB_REPLY="${reply}" STUB_RC=18 rc=0
+    kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+    [ "${rc}" -eq 1 ]
+    assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "|18|"
+    [ ! -s "${err}" ]
+  done
+  # A 3xx with no failure: no body either.
+  STUB_REPLY=$'{"ok":false}\nhttps://other.example/moved\n302' STUB_RC=0 rc=0
+  kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+  [ "${rc}" -eq 1 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "302||"
+}
