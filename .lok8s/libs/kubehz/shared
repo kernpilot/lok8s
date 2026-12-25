@@ -325,9 +325,13 @@ kubehz::api_call() {
 
 # kubehz::api_call against spec.kubehz.apiUrl of the active domain
 # (LOK8S_KUBEHZ_API_URL): the globals, the codes and the refusal of a
-# redirect are the ones of kubehz::api_call.
+# redirect are the ones of kubehz::api_call. The wrapper holds the trace
+# guard too: under a caller's set -x, the trace shows no forward of its
+# arguments (the body) with the base.
 # Usage: kubehz::space_api_call <method> <path> [json_body] [mark-nul]
 kubehz::space_api_call() {
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the body of the call
   kubehz::api_call "${1}" "${LOK8S_KUBEHZ_API_URL}" "${@:2}"
 }
 
