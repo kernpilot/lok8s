@@ -534,7 +534,7 @@ KUBEHZ_TRACE_ENTRIES=(
   "node node::join"
   "node node::remove"
   "node node::status"
-  "shared kubehz::space_api_call"
+  "shared kubehz::api_call"
   "shared kubehz::write_join_file"
   "shared kubehz::space_write_join_ticket"
   "shared kubehz::space_mint_join"

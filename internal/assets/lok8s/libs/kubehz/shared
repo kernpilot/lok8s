@@ -189,7 +189,11 @@ kubehz::space_api() {
 # twin. A function, so that a test can make it short.
 kubehz::space_api_mint_max_time() { echo 150; }
 
-# kubehz::space_api without the "unreachable" line: a caller that must tell
+# kubehz::api_call: one call of the api at <base> with KUBEHZ_TOKEN, for
+# each caller of the Space and node routes. <base> is
+# spec.kubehz.apiUrl (kubehz::space_api_call passes
+# LOK8S_KUBEHZ_API_URL). It is kubehz::space_api without the
+# "unreachable" line: a caller that must tell
 # a failure before the send from one after it (node::maintain) reads the
 # curl exit code in KUBEHZ_SPACE_API_CURL_RC (empty when curl did not run or
 # did not fail) and renders the failure itself. It is also 1 when a
@@ -213,11 +217,11 @@ kubehz::space_api_mint_max_time() { echo 150; }
 # secret in its query string. Only the host of the message is kept, in
 # KUBEHZ_SPACE_API_REDIRECT_HOST (empty when the reply is no 3xx or names
 # no host), never exported, so a quiet caller (its stderr to /dev/null)
-# can print the refusal itself. The Go twin is
-# requestNoRedirect in spaceAPI, spaceAPIQuiet, spaceKubeconfig and
+# can print the refusal itself. The Go twin is requestNoRedirect (or
+# requestSentNoRedirect) in spaceAPI, spaceAPIQuiet, spaceKubeconfig and
 # maintain.
-# Usage: kubehz::space_api_call <method> <path> [json_body] [mark-nul]
-kubehz::space_api_call() {
+# Usage: kubehz::api_call <method> <base> <path> [json_body] [mark-nul]
+kubehz::api_call() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the bearer and the response (a join ticket)
   # +x: a local takes the export flag of an exported variable of the same
@@ -229,7 +233,7 @@ kubehz::space_api_call() {
   # in an arithmetic error. A readonly name (also a readonly nameref) makes
   # the local fail, and an assignment would then go into the variable the
   # nameref names: the function stops before it reads a secret.
-  local method="${1}" path="${2}"
+  local method="${1}" base="${2}" path="${3}"
   # Before the first refusal: a caller (node::maintain) must not read the
   # status, the curl code or the response of an earlier call (a response
   # can hold a join ticket). The response global is checked below.
@@ -240,9 +244,9 @@ kubehz::space_api_call() {
   declare -g +x KUBEHZ_SPACE_API_REDIRECT_HOST
   KUBEHZ_SPACE_API_REDIRECT_HOST=""
   KUBEHZ_SPACE_API_BODY=""
-  local +x +i body raw location || { error "kubehz::space_api_call: a local cannot be declared (a readonly name)"; return 1; }
-  body="${3:-}"
-  local nul="${4:-}"
+  local +x +i body raw location || { error "kubehz::api_call: a local cannot be declared (a readonly name)"; return 1; }
+  body="${4:-}"
+  local mode="${5:-}"
   # The -w line before the status holds the Location header of the reply
   # as it came (%header{location}, empty when the reply has none).
   local wfmt=$'\n%header{location}\n%{http_code}'
@@ -256,7 +260,7 @@ kubehz::space_api_call() {
   # response instead of the global: as an integer or an export it would
   # print the response in an arithmetic error or give it to a child.
   [[ "$(declare -p KUBEHZ_SPACE_API_BODY 2>/dev/null)" == 'declare -- KUBEHZ_SPACE_API_BODY=""' ]] || {
-    error "kubehz::space_api_call: KUBEHZ_SPACE_API_BODY is not a plain variable (a nameref, an integer or an export of the caller)"
+    error "kubehz::api_call: KUBEHZ_SPACE_API_BODY is not a plain variable (a nameref, an integer or an export of the caller)"
     return 1
   }
   http::credential_ok KUBEHZ_TOKEN || return 1
@@ -270,7 +274,7 @@ kubehz::space_api_call() {
   # to lo alone waits for curl, and a second one does not cut that short.
   # The bound ends that wait. A Ctrl-C signals the process group: curl
   # gets it too and stops at once.
-  [[ "${nul}" != mark-nul ]] || bounds=(--connect-timeout 30 --max-time "$(kubehz::space_api_mint_max_time)")
+  [[ "${mode}" != mark-nul ]] || bounds=(--connect-timeout 30 --max-time "$(kubehz::space_api_mint_max_time)")
 
   # The bearer reaches curl in a config on stdin, never on argv. -q first:
   # curl then reads no config file of the user (.curlrc in CURL_HOME or
@@ -291,9 +295,9 @@ kubehz::space_api_call() {
   raw=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
     http::tls_log_vars_unset &&
       curl -q -K - "${bounds[@]}" -sS -w "${wfmt}" -X "${method}" \
-        "${LOK8S_KUBEHZ_API_URL}${path}" \
+        "${base}${path}" \
         "${extra[@]}"
-  ) | if [[ "${nul}" == mark-nul ]]; then tr '\000' '\001'; else cat; fi
+  ) | if [[ "${mode}" == mark-nul ]]; then tr '\000' '\001'; else cat; fi
     exit "${PIPESTATUS[1]}") || {
     KUBEHZ_SPACE_API_CURL_RC=$?
     return 1
@@ -305,11 +309,19 @@ kubehz::space_api_call() {
   KUBEHZ_SPACE_API_BODY="${raw}"
 
   if [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
-    KUBEHZ_SPACE_API_REDIRECT_HOST="$(kubehz::redirect_host "${LOK8S_KUBEHZ_API_URL}${path}" "${location}")"
+    KUBEHZ_SPACE_API_REDIRECT_HOST="$(kubehz::redirect_host "${base}${path}" "${location}")"
     kubehz::space_redirect_refused "${method}" "${path}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}"
     return 1
   fi
   [[ "${KUBEHZ_SPACE_API_STATUS}" == 2* ]] || return 2
+}
+
+# kubehz::api_call against spec.kubehz.apiUrl of the active domain
+# (LOK8S_KUBEHZ_API_URL): the globals, the codes and the refusal of a
+# redirect are the ones of kubehz::api_call.
+# Usage: kubehz::space_api_call <method> <path> [json_body] [mark-nul]
+kubehz::space_api_call() {
+  kubehz::api_call "${1}" "${LOK8S_KUBEHZ_API_URL}" "${@:2}"
 }
 
 # The host (with its port) that a Location header names, for a message:

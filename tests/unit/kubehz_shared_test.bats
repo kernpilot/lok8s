@@ -2247,7 +2247,7 @@ _stub_mktemp() {
     rm -f -- "${ENV_DIR}/curl.env" "${ENV_DIR}/after.env" "${ENV_DIR}/escaped.after"
     run _nameref_api "${name}" "${canary}"
     assert_failure 1
-    assert_output --partial "kubehz::space_api_call: a local cannot be declared (a readonly name)"
+    assert_output --partial "kubehz::api_call: a local cannot be declared (a readonly name)"
     refute_output --partial "kubehz API unreachable"
     refute_output --partial "${canary}"
     refute_output --partial "${RESP_CANARY}"
@@ -2339,7 +2339,7 @@ _stub_mktemp() {
     rm -f -- "${ENV_DIR}/curl.env" "${ENV_DIR}/after.env" "${ENV_DIR}/escaped.after"
     run "${f}"
     assert_failure 1
-    assert_output --partial "kubehz::space_api_call: KUBEHZ_SPACE_API_BODY is not a plain variable (a nameref, an integer or an export of the caller)"
+    assert_output --partial "kubehz::api_call: KUBEHZ_SPACE_API_BODY is not a plain variable (a nameref, an integer or an export of the caller)"
     refute_output --partial "${RESP_CANARY}"
     [ ! -e "${ENV_DIR}/curl.env" ]
   done
