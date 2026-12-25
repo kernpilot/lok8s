@@ -208,9 +208,12 @@ kubehz::space_api_mint_max_time() { echo 150; }
 # port of the same host. A 3xx reply is refused with its status and the
 # host that its Location names (kubehz::space_redirect_refused), and the
 # function returns 1 with an empty KUBEHZ_SPACE_API_CURL_RC, as after the
-# refusal of the token: the caller prints no other line. The Location of
-# each reply is in KUBEHZ_SPACE_API_LOCATION, so a quiet caller (its
-# stderr to /dev/null) can print the refusal itself. The Go twin is
+# refusal of the token: the caller prints no other line. The raw Location
+# stays in a local of this function, under its set +x: it can carry a
+# secret in its query string. Only the host of the message is kept, in
+# KUBEHZ_SPACE_API_REDIRECT_HOST (empty when the reply is no 3xx or names
+# no host), never exported, so a quiet caller (its stderr to /dev/null)
+# can print the refusal itself. The Go twin is
 # requestNoRedirect in spaceAPI, spaceAPIQuiet, spaceKubeconfig and
 # maintain.
 # Usage: kubehz::space_api_call <method> <path> [json_body] [mark-nul]
@@ -232,7 +235,10 @@ kubehz::space_api_call() {
   # can hold a join ticket). The response global is checked below.
   KUBEHZ_SPACE_API_STATUS=""
   KUBEHZ_SPACE_API_CURL_RC=""
-  KUBEHZ_SPACE_API_LOCATION=""
+  # The host of the refusal, never exported: declare +x drops an export
+  # flag that a caller set (a local keeps it).
+  declare -g +x KUBEHZ_SPACE_API_REDIRECT_HOST
+  KUBEHZ_SPACE_API_REDIRECT_HOST=""
   KUBEHZ_SPACE_API_BODY=""
   local +x +i body raw location || { error "kubehz::space_api_call: a local cannot be declared (a readonly name)"; return 1; }
   body="${3:-}"
@@ -297,10 +303,10 @@ kubehz::space_api_call() {
   location="${raw##*$'\n'}"
   raw="${raw%$'\n'*}"
   KUBEHZ_SPACE_API_BODY="${raw}"
-  KUBEHZ_SPACE_API_LOCATION="${location}"
 
   if [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
-    kubehz::space_redirect_refused "${method}" "${path}" "${location}"
+    KUBEHZ_SPACE_API_REDIRECT_HOST="$(kubehz::redirect_host "${LOK8S_KUBEHZ_API_URL}${path}" "${location}")"
+    kubehz::space_redirect_refused "${method}" "${path}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}"
     return 1
   fi
   [[ "${KUBEHZ_SPACE_API_STATUS}" == 2* ]] || return 2
@@ -340,14 +346,14 @@ kubehz::redirect_host() {
 }
 
 # The refusal of a 3xx reply (kubehz::space_api_call): the status, and the
-# host that the Location names (kubehz::redirect_host), or "an unknown
-# address". lo did not follow the redirect and sends the request nowhere
-# else. The Go twin is redirectRefused.
-# Usage: kubehz::space_redirect_refused <method> <path> <location>
+# host that the Location names (kubehz::redirect_host, which the caller
+# ran), or "an unknown address" when it is empty. It takes the host, never
+# the Location: a trace line of the call holds the host only. lo did not
+# follow the redirect and sends the request nowhere else. The Go twin is
+# redirectRefused.
+# Usage: kubehz::space_redirect_refused <method> <path> <host>
 kubehz::space_redirect_refused() {
-  local host
-  host=$(kubehz::redirect_host "${LOK8S_KUBEHZ_API_URL}${2}" "${3}")
-  error "kubehz: the api replied to ${1} ${2} with HTTP ${KUBEHZ_SPACE_API_STATUS}, a redirect to ${host:-an unknown address}."
+  error "kubehz: the api replied to ${1} ${2} with HTTP ${KUBEHZ_SPACE_API_STATUS}, a redirect to ${3:-an unknown address}."
   echo "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect." >&2
 }
 
@@ -632,7 +638,7 @@ kubehz::space_wait_active() {
         return 1 ;;
       3??)
         # The quiet call printed its refusal to /dev/null: say it here.
-        kubehz::space_redirect_refused GET "/api/spaces/${space_id}" "${KUBEHZ_SPACE_API_LOCATION}"
+        kubehz::space_redirect_refused GET "/api/spaces/${space_id}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}"
         return 1 ;;
     esac
     # The api serves the observed `status` overlay, never `phase` — reading

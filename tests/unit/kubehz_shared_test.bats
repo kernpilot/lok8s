@@ -2757,6 +2757,35 @@ _redirect_curl() {
   [[ "${stderr}" == *"Timed out waiting for space sp-x to become Active after 10s"* ]] || { echo "${stderr}"; return 1; }
 }
 
+# A Location can carry a secret in its query string. lo keeps no raw
+# Location in a global: kubehz::space_api_call computes the host of the
+# message under its own set +x and keeps only that, never exported. So
+# under set -x no trace line holds the query, and a child gets neither the
+# Location nor the host, also when the caller exported the name before (the
+# Go twin keeps no such state).
+@test "space_api_call: the raw Location of a redirect reaches no trace line and no child" {
+  bats_require_minimum_version 1.5.0
+  export STUB_MARK="qx7mark"
+  curl() { printf '%s\n%s\n%s' '{"ok":true,"data":{"status":"Active"}}' "https://other.example/x?t=${STUB_MARK}" 308; }
+  export -f curl
+  export KUBEHZ_SPACE_API_REDIRECT_HOST=caller
+  _traced() {
+    local rc=0
+    set -x
+    kubehz::space_wait_active "sp-x" 60 || rc=$?
+    set +x
+    env > "${BATS_TEST_TMPDIR}/child.env"
+    return "${rc}"
+  }
+  run --separate-stderr _traced
+  assert_failure
+  [[ "${stderr}" == *"a redirect to other.example."* ]] || { echo "${stderr}"; return 1; }
+  [[ "${stderr}" == *"+ "* ]] || { echo "no trace line: ${stderr}"; return 1; }
+  [[ "${stderr}" != *"${STUB_MARK}"* ]] || { echo "the trace holds the query of the Location"; return 1; }
+  run grep -c -e "t=${STUB_MARK}" -e KUBEHZ_SPACE_API_REDIRECT_HOST "${BATS_TEST_TMPDIR}/child.env"
+  assert_output 0
+}
+
 @test "space_wait_active: fails fast on 401 instead of looping to timeout" {
   curl() { printf '{"error":"unauthorized"}\n401'; }
   export -f curl
