@@ -834,3 +834,27 @@ _re_enroll_readonly() {
   assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters/cl-old/assessment with HTTP 302, a redirect to other.example.
   lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 }
+
+# The rotation of re-enroll follows no redirect: re-enroll stops after the
+# refusal with no line of its own (no "re-enroll refused", no scope help).
+# The Go twin: TestTheRotationAndTheDeleteRefuseARedirect.
+@test "re-enroll: a redirect of the rotation is refused, with no line of its own" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  curl() {
+    case "$*" in
+      *"/agent-token"*)
+        printf '%s\n%s\n302' '{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}' 'https://other.example/moved' ;;
+      *) printf '%s\n\n200' '{"data":[{"id":"cl-999","domain":"other.kubehz.dev"},{"id":"cl-123","domain":"test.kubehz.dev"}]}' ;;
+    esac
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev" KUBEHZ_TOKEN="khzt_bats"
+  run --separate-stderr kubehz::re-enroll
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/clusters/cl-123/agent-token with HTTP 302, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  assert_output ""
+}

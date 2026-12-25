@@ -1097,3 +1097,51 @@ func TestTheClusterLookupRefusesARedirect(t *testing.T) {
 		mustContain(t, h.out.String(), "Status:  unknown (HTTP 302)\n")
 	})
 }
+
+// The rotation of re-enroll and the delete of deregister follow no
+// redirect. The rotation stops after the refusal with no line of its own
+// (no "re-enroll refused", no scope help). The delete ends as a refused
+// delete with the status alone: nothing of the body of the redirect. The
+// bats twins: "re-enroll: a redirect of the rotation is refused, with no
+// line of its own" (tests/unit/kubehz_claim_test.bats) and "deregister: a
+// redirect of the delete is refused, with the status alone"
+// (tests/unit/kubehz_register_test.bats).
+func TestTheRotationAndTheDeleteRefuseARedirect(t *testing.T) {
+	t.Parallel()
+	const body = `{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}`
+	t.Run("re-enroll", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("POST /api/clusters/cl-123/agent-token", redirectReply(http.StatusFound, target+"/moved", body))
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), redirectLines("POST", "/api/clusters/cl-123/agent-token", 302, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		mustNotContain(t, h.output(), "re-enroll refused")
+		mustNotContain(t, h.output(), "scope")
+	})
+	t.Run("deregister", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.env["KUBEHZ_TOKEN"] = "test-token"
+		h.handle("GET /api/clusters", 200, registryListFixture)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("DELETE /api/clusters/cl-old", redirectReply(http.StatusFound, target+"/moved", body))
+		mustErr(t, h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", ""))
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		want := redirectLines("DELETE", "/api/clusters/cl-old", 302, host) +
+			"[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 302. The registration was not removed.\n"
+		if got := h.errOut.String(); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		mustNotContain(t, h.output(), "TOKEN_SCOPE_MISSING")
+	})
+}

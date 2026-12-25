@@ -80,15 +80,13 @@ var followSites = map[string]string{
 	"tokenAttempt Do":     "the token client of the agent key: its CheckRedirect follows none",
 	"fetchSnapshot fetch": "a presigned https URL of a handover snapshot, with no token",
 
-	"DeregisterCluster fetch":       movesNext,
-	"DeregisterCluster fetchStatus": movesNext,
-	"directClaim fetch":             movesNext,
-	"directClaim registerPost":      movesNext,
-	"ensureClaimKey fetch":          movesNext,
-	"ensureClaimKey registerPost":   movesNext,
-	"findOwnClaimKey fetch":         movesNext,
-	"ReEnroll fetchStatus":          movesNext,
-	"registerCluster registerPost":  movesNext,
+	"DeregisterCluster fetch":      movesNext,
+	"directClaim fetch":            movesNext,
+	"directClaim registerPost":     movesNext,
+	"ensureClaimKey fetch":         movesNext,
+	"ensureClaimKey registerPost":  movesNext,
+	"findOwnClaimKey fetch":        movesNext,
+	"registerCluster registerPost": movesNext,
 }
 
 // Each call of the package that can follow a redirect is an entry of

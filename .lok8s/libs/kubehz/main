@@ -1039,27 +1039,34 @@ kubehz::deregister_cluster() {
     else
       # Status + body captured (the re-enroll idiom): a refused delete must
       # surface with the api's own message, not vanish into `curl -f`.
-      # -q first and the subshell with http::tls_log_vars_unset: curl reads
-      # no config file of the user and gets no TLS log or trace control
-      # (utils/http.sh).
-      if ! response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-        http::tls_log_vars_unset &&
-          curl -q -K - -sSL -w $'\n%{http_code}' -X DELETE \
-            "${api_url}/api/clusters/${cluster_id}"
-      ) ); then
+      # kubehz::api_call (libs/kubehz/shared): curl gets no TLS log or
+      # trace control and follows no redirect. A redirect is refused
+      # there (the call prints why) and ends as a refused delete with the
+      # status alone. A refusal of lo before curl ran (an empty
+      # KUBEHZ_SPACE_API_CURL_RC) has its own line.
+      local call_rc=0
+      kubehz::api_call DELETE "${api_url}" "/api/clusters/${cluster_id}" || call_rc=$?
+      http_code="${KUBEHZ_SPACE_API_STATUS}"
+      response="${KUBEHZ_SPACE_API_BODY}"
+      KUBEHZ_SPACE_API_BODY=""
+      if (( call_rc == 1 )) && [[ -z "${http_code}${KUBEHZ_SPACE_API_CURL_RC}" ]]; then
+        rc=1
+      elif (( call_rc == 1 )) && [[ "${http_code}" != 3* ]]; then
         error "kubehz: DELETE /api/clusters/${cluster_id} failed (network) — the registration for ${domain} was not removed. Retry when ${api_url} is reachable."
         rc=1
       else
-        http_code="${response##*$'\n'}"
         if [[ "${http_code}" == 2* ]]; then
           echo "kubehz: cluster ${domain} (${cluster_id}) removed from the platform."
         else
           # The code only in the shape of a problem code, the message on
           # one line, scrubbed and clipped: both come from the server. One
           # final dot of the message goes: the line puts its own dot after
-          # it.
-          code=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_code) || code=""
-          msg=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_message) || msg=""
+          # it. A redirect: its body says nothing (no code, no message).
+          code="" msg=""
+          if [[ "${http_code}" != 3* ]]; then
+            code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
+            msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
+          fi
           msg="${msg%.}"
           error "kubehz: delete refused for ${domain} (${cluster_id}): HTTP ${http_code}${code:+ ${code}}${msg:+: ${msg}}. The registration was not removed."
           rc=1
@@ -2110,7 +2117,7 @@ kubehz::re-enroll() {
   # readonly name stops the command with the refusal line before the
   # token read and before any request.
   local +x +i agent_token token_hash response body http_code cluster_id resolve_rc \
-    refused_line refused_status refused_code refused_msg code msg rotated \
+    refused_line refused_status refused_code refused_msg code msg rotated at_body call_rc \
     || { error "kubehz::re-enroll: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${domain:-${DOMAIN_NAME:-}}"
   local -a args=(
@@ -2196,21 +2203,23 @@ kubehz::re-enroll() {
   # AGENT_TOKEN_CONFLICT = the hash is already registered/revoked (generate a
   # fresh token); 404 = not this tenant's cluster (the api answers a uniform
   # 404 cross-tenant).
-  # -q first and the subshell with http::tls_log_vars_unset: curl reads no
-  # config file of the user and gets no TLS log or trace control
-  # (utils/http.sh).
-  response=$(jq -n --arg h "${token_hash}" '{agentTokenHash: $h}' | (
-    http::tls_log_vars_unset &&
-      curl -q -sSL -w $'\n%{http_code}' -X POST "${api_url}/api/clusters/${cluster_id}/agent-token" \
-        -K <(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN}") \
-        -H "Content-Type: application/json" \
-        --data-binary @-
-  ) ) || {
+  # kubehz::api_call (libs/kubehz/shared): the hash goes into the curl
+  # config with the bearer (--data-var at_body), never on argv, and curl
+  # follows no redirect. A redirect is refused there (the call prints
+  # why), with no line of its own here. A refusal of lo before curl ran
+  # (an empty KUBEHZ_SPACE_API_CURL_RC) has its own line too.
+  at_body=$(jq -n -c --arg h "${token_hash}" '{agentTokenHash: $h}') || return 1
+  call_rc=0
+  kubehz::api_call --data-var at_body POST "${api_url}" "/api/clusters/${cluster_id}/agent-token" || call_rc=$?
+  at_body=""
+  http_code="${KUBEHZ_SPACE_API_STATUS}"
+  body="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  (( call_rc != 1 )) || [[ "${http_code}" != 3* && -n "${KUBEHZ_SPACE_API_CURL_RC}" ]] || return 1
+  (( call_rc != 1 )) || {
     error "kubehz: agent-token request failed (network) — retry once ${api_url} is reachable"
     return 1
   }
-  http_code="${response##*$'\n'}"
-  body="${response%$'\n'*}"
 
   if [[ "${http_code}" != "200" ]]; then
     # The code only in the shape of a problem code, the message on one

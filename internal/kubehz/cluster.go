@@ -632,10 +632,15 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 		return ErrHandled
 	}
 
-	res, err := c.fetchStatus(ctx, "POST", apiURL+"/api/clusters/"+clusterID+"/agent-token", withBearer(token),
+	res, err := c.requestNoRedirect(ctx, "POST", apiURL+"/api/clusters/"+clusterID+"/agent-token", withBearer(token),
 		compactJSON(jsonPair{"agentTokenHash", tokenHash}))
 	if err != nil {
 		c.errorf("kubehz: agent-token request failed (network) — retry once %s is reachable", apiURL)
+		return ErrHandled
+	}
+	// A redirect: lo follows none, and adds no line of its own.
+	if res.Status/100 == 3 {
+		c.redirectRefused("POST", "/api/clusters/"+clusterID+"/agent-token", res)
 		return ErrHandled
 	}
 	if res.Status != 200 {

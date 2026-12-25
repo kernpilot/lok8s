@@ -375,6 +375,8 @@ REENROLL_LISTS = {
     "reenroll-long.dev": one_cluster("cl-0e0e0002", "reenroll-long.dev"),
     # The list replies with a redirect: lo follows none.
     "reenroll-moved.dev": (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
+    # The rotation replies with a redirect (ROUTES): lo follows none.
+    "reenroll-rotmoved.dev": one_cluster("cl-0e0e0003", "reenroll-rotmoved.dev"),
 }
 
 # GET /api/clusters?domain=<domain>, for the deregister cases of the
@@ -395,6 +397,8 @@ DELETE_LISTS = {
     "delete-twovalue.dev": one_cluster("cl-0d0d0002", "delete-twovalue.dev"),
     # The list replies with a redirect: lo follows none and deletes nothing.
     "delete-moved.dev": (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
+    # The delete replies with a redirect (ROUTES): lo follows none.
+    "delete-delmoved.dev": one_cluster("cl-0d0d0003", "delete-delmoved.dev"),
 }
 
 
@@ -432,6 +436,8 @@ ROUTES = {
     ("POST", "/api/clusters/cl-0e0e0001/agent-token"): refusal(403, "TOKEN_NOT_ALLOWED", "Agent keys cannot rotate the agent token",
                                                                "Use an API token with the clusters:write scope."),
     ("POST", "/api/clusters/cl-0e0e0002/agent-token"): (409, {"statusCode": 409, "code": "AGENT_TOKEN_CONFLICT", "message": FORGED}),
+    ("POST", "/api/clusters/cl-0e0e0003/agent-token"): (307, "", {"Location": "https://elsewhere.example/agent-token"}),
+    ("DELETE", "/api/clusters/cl-0d0d0003"): (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
     ("DELETE", "/api/clusters/cl-0d0d0001"): (409, {"statusCode": 409, "data": {"code": "not a code", "message": FORGED}}),
     ("DELETE", "/api/clusters/cl-0d0d0002"): (409, RawJSON(
         '{"statusCode":409,"data":{"code":"FIRST","message":"a"}}'

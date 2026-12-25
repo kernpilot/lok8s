@@ -504,7 +504,12 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 		default:
 			// Status + body captured: a refused delete must surface with the
 			// api's own message, not vanish into `curl -f`.
-			res, err := c.fetchStatus(ctx, "DELETE", apiURL+"/api/clusters/"+clusterID, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+			// A redirect is refused (lo follows none) and ends as a refused
+			// delete with the status alone.
+			res, err := c.requestNoRedirect(ctx, "DELETE", apiURL+"/api/clusters/"+clusterID, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+			if err == nil && res.Status/100 == 3 {
+				c.redirectRefused("DELETE", "/api/clusters/"+clusterID, res)
+			}
 			switch {
 			case err != nil:
 				c.errorf("kubehz: DELETE /api/clusters/%s failed (network) — the registration for %s was not removed. Retry when %s is reachable.", clusterID, domain, apiURL)
@@ -515,8 +520,12 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 				// The code only in the shape of a problem code, the message
 				// on one line, scrubbed and clipped: both come from the
 				// server (newAPIError). One final dot of the message goes:
-				// the line puts its own dot after it.
-				refused := newAPIError(res)
+				// the line puts its own dot after it. A redirect: its body says
+				// nothing (no code, no message).
+				refused := &apiError{Status: res.Status}
+				if res.Status/100 != 3 {
+					refused = newAPIError(res)
+				}
 				c.errorf("kubehz: delete refused for %s (%s): HTTP %d%s%s. The registration was not removed.", domain, clusterID, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", strings.TrimSuffix(refused.Message, ".")))
 				rc = ErrHandled
 			}

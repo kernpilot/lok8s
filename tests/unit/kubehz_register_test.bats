@@ -3056,3 +3056,36 @@ _kept_readonly() {
   assert_output --partial "Status:  unknown (HTTP 302)"
   refute_output --partial "KUBEHZ_TOKEN"
 }
+
+# The delete of deregister follows no redirect: it ends as a refused
+# delete with the status alone (nothing of the body of the redirect). The
+# Go twin: TestTheRotationAndTheDeleteRefuseARedirect.
+@test "deregister: a redirect of the delete is refused, with the status alone" {
+  bats_require_minimum_version 1.5.0
+  export CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  curl() {
+    printf '%s\n' "$*" >> "${CALLS}"
+    case "$*" in
+      *"/api/clusters?perPage=500"*)
+        case "$*" in
+          *"domain=test.kubehz.dev"*) _deregister_list_fixture ;;
+          *) return 7 ;;
+        esac ;;
+      *" DELETE "*)
+        printf '%s\n%s\n302' '{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}' 'https://other.example/moved' ;;
+      *) return 7 ;;
+    esac
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token"
+  run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to DELETE /api/clusters/cl-old with HTTP 302, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 302. The registration was not removed."
+  refute_output --partial "TOKEN_SCOPE_MISSING"
+  run grep -c -e ' DELETE ' "${CALLS}"
+  assert_output 1
+}
