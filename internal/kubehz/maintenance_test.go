@@ -512,10 +512,11 @@ func TestNodeMaintenanceTransportErrors(t *testing.T) {
 	}
 }
 
-// A request that changes something follows no redirect: a 3xx reply is
-// refused with its status and the host of its Location (without a user
-// part), nothing goes to the Location, and the server gets one POST. With
-// no Location, the host reads "an unknown address". The bats twin:
+// No call of the space API follows a redirect: a 3xx reply is refused with
+// its status and the host that its Location names (redirectHost), nothing
+// goes to the Location, and the server gets one POST. A Location with a
+// user part, one that does not parse, and none give "an unknown address",
+// with no transport error. The bats twin:
 // "errors: a redirect of the request is refused with its status and host,
 // and not followed".
 func TestNodeMaintenanceRefusesARedirect(t *testing.T) {
@@ -529,7 +530,7 @@ func TestNodeMaintenanceRefusesARedirect(t *testing.T) {
 		})
 		mustErr(t, h.ctx.NodeDrain(t.Context(), "acme.example.org", MaintenanceOpts{Name: "worker-1"}))
 		want := "[error] kubehz: the api replied to POST /api/spaces/sp-5/nodes/worker-1/drain with HTTP " + strconv.Itoa(code) +
-			", a redirect to " + strings.TrimPrefix(h.apiURL(), "https://") + ".\n" + "  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+			", a redirect to " + strings.TrimPrefix(h.apiURL(), "https://") + ".\n" + "  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 		if got := h.errOut.String(); got != want {
 			t.Fatalf("%d: stderr\n%s\nwant\n%s", code, got, want)
 		}
@@ -550,15 +551,23 @@ func TestNodeMaintenanceRefusesARedirect(t *testing.T) {
 		}
 	}
 
-	h := maintHarness(t)
-	h.handleFunc("POST /api/spaces/sp-5/nodes/worker-1/cordon", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", "https://user@other.example:8443/api/x?t=1")
-		w.WriteHeader(http.StatusFound)
-	})
-	mustErr(t, h.ctx.NodeCordon(t.Context(), "acme.example.org", MaintenanceOpts{Name: "worker-1"}))
-	mustContain(t, h.errOut.String(), "with HTTP 302, a redirect to other.example:8443.\n")
+	for loc, host := range map[string]string{
+		"https://other.example:8443/api/x?t=1":      "other.example:8443",
+		"https://user@other.example:8443/api/x?t=1": "an unknown address",
+		"https://exa mple.com/x":                    "an unknown address",
+	} {
+		h := maintHarness(t)
+		h.handleFunc("POST /api/spaces/sp-5/nodes/worker-1/cordon", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", loc)
+			w.WriteHeader(http.StatusFound)
+		})
+		mustErr(t, h.ctx.NodeCordon(t.Context(), "acme.example.org", MaintenanceOpts{Name: "worker-1"}))
+		mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to POST /api/spaces/sp-5/nodes/worker-1/cordon with HTTP 302, a redirect to "+host+".\n")
+		mustNotContain(t, h.output(), "unreachable")
+		mustNotContain(t, h.output(), "unknown (")
+	}
 
-	h = maintHarness(t)
+	h := maintHarness(t)
 	h.handle("POST /api/spaces/sp-5/nodes/worker-1/uncordon", 302, "")
 	mustErr(t, h.ctx.NodeUncordon(t.Context(), "acme.example.org", MaintenanceOpts{Name: "worker-1"}))
 	mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to POST /api/spaces/sp-5/nodes/worker-1/uncordon with HTTP 302, a redirect to an unknown address.\n")

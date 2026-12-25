@@ -166,7 +166,7 @@ func (c *Context) maintenanceError(action, name string, res *httpResult) {
 func (c *Context) maintain(ctx context.Context, cfg *Config, spaceID, label, action, name string, body []byte, timeout int, notes ...string) error {
 	path := "/api/spaces/" + spaceID + "/nodes/" + name + "/" + action
 	// No redirect is followed: a 3xx is refused (redirectRefused), as in
-	// spaceAPI for each request that changes something.
+	// spaceAPI.
 	res, sent, err := c.requestSentNoRedirect(ctx, "POST", cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), body)
 	if err != nil {
 		// Before the send (DNS, connect, TLS), nothing reached the api.

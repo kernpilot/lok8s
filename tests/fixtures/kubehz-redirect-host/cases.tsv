@@ -1,0 +1,22 @@
+https://other.example:8443/x	other.example:8443
+https://user@other.example:8443/x	-
+https://a@b@c.example/x	-
+https://exa mple.com/x	-
+https://[::1]:8443/x	[::1]:8443
+https://[::1/x	-
+HTTPS://Other.Example/x	Other.Example
+https://other.example:/x	-
+https://other.example./x	-
+//other.example/x	other.example
+/relative/x	api.example.test
+relative/x	api.example.test
+?q=1	api.example.test
+mailto:ops@example.com	-
+http://127.0.0.1:9/x	127.0.0.1:9
+https://%7Fbad.example/x	-
+https://exämple.com/x	-
+https://other.example:123456/x	-
+https://other.example\@evil.example/x	-
+https://other.example?x	other.example
+https://other.example#f	other.example
+localhost:8080/x	-

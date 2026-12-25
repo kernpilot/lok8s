@@ -1656,7 +1656,7 @@ func TestNodeRemoveAndMintRefuseARedirect(t *testing.T) {
 	h.handleFunc("DELETE /api/clusters/cl-1234abcd/nodes/box-1", redirect(http.StatusTemporaryRedirect))
 	mustErr(t, h.ctx.NodeRemove(t.Context(), "acme.example.org", NodeOpts{Name: "box-1"}))
 	want := "[error] kubehz: the api replied to DELETE /api/clusters/cl-1234abcd/nodes/box-1 with HTTP 307, a redirect to " + host + ".\n" +
-		"  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+		"  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 	if got := h.errOut.String(); got != want {
 		t.Fatalf("remove: stderr\n%s\nwant\n%s", got, want)
 	}
@@ -1673,6 +1673,33 @@ func TestNodeRemoveAndMintRefuseARedirect(t *testing.T) {
 	mustNotContain(t, h.output(), "kubeadm join")
 	if h.anyReq("POST", "/moved") || h.anyReq("GET", "/moved") {
 		t.Fatalf("join: the redirect was followed: %+v", h.reqs())
+	}
+}
+
+// A GET of the space API follows no redirect either: the bearer goes to
+// no other address, also not to plain http on the same host and port. The
+// node list of a cluster that redirects is refused with the status and
+// the host, and the Location gets no request. The bats twin: "status: a
+// redirect of the node list is refused, and not followed".
+func TestNodeStatusRefusesARedirect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ scheme, host string }{{"http", ""}, {"https", "other.example"}} {
+		h := nodeHarness(t, defaultNodeStubs(), "hosted", "")
+		host := tc.host
+		if host == "" {
+			host = strings.TrimPrefix(h.apiURL(), "https://")
+		}
+		loc := tc.scheme + "://" + host + "/moved"
+		h.handleFunc("GET /api/clusters/cl-1234abcd/nodes", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", loc)
+			w.WriteHeader(http.StatusFound)
+		})
+		mustErr(t, h.ctx.NodeStatus(t.Context(), "acme.example.org", NodeOpts{}))
+		mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to GET /api/clusters/cl-1234abcd/nodes with HTTP 302, a redirect to "+host+".\n"+
+			"  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n")
+		if h.anyReq("GET", "/moved") {
+			t.Fatalf("%s: the redirect was followed: %+v", loc, h.reqs())
+		}
 	}
 }
 

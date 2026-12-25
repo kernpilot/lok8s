@@ -170,54 +170,49 @@ var spaceDigits = regexp.MustCompile(`^[0-9]+$`)
 
 // spaceAPI ports kubehz::space_api: one call with the envelope contract.
 // Returns status + body; err only for a transport failure (already
-// rendered, the "unreachable" line) and for a redirect on a request that
-// changes something (mutating: lo follows none, and redirectRefused says
-// so). Callers branch on is2xx(status).
+// rendered, the "unreachable" line) and for a redirect (lo follows none,
+// and redirectRefused says so). Callers branch on is2xx(status).
 func (c *Context) spaceAPI(ctx context.Context, cfg *Config, method, path string, body []byte) (*httpResult, error) {
 	// The refusal says so itself: no "unreachable" line after it.
 	if !c.credentialOK("KUBEHZ_TOKEN") {
 		return nil, ErrHandled
 	}
-	do := c.fetchStatus
-	if mutating(method) {
-		do = c.requestNoRedirect
-	}
-	res, err := do(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), body)
+	res, err := c.requestNoRedirect(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), body)
 	if err != nil {
 		c.errorf("kubehz API unreachable (%s %s)", method, path)
 		return nil, ErrHandled
 	}
-	if mutating(method) && res.Status/100 == 3 {
+	if res.Status/100 == 3 {
 		c.redirectRefused(method, path, res)
 		return nil, ErrHandled
 	}
 	return res, nil
 }
 
-// redirectRefused prints the refusal of a 3xx reply to a request that
-// changes something (spaceAPI, maintain): the status, and the host of the
-// Location, scrubbed and clipped as a server string (bash:
-// kubehz::space_redirect_refused). By HTTP, the server that replies with a
-// redirect did not act on the request, and lo sends it nowhere else.
+// redirectRefused prints the refusal of a 3xx reply (spaceAPI, maintain):
+// the status, and the host that the Location names (redirectHost), or "an
+// unknown address" (bash: kubehz::space_redirect_refused). lo did not
+// follow the redirect and sends the request nowhere else.
 func (c *Context) redirectRefused(method, path string, res *httpResult) {
-	host := clip(scrub(res.RedirectHost))
+	host := res.RedirectHost
 	if host == "" {
 		host = "an unknown address"
 	}
 	c.errorf("kubehz: the api replied to %s %s with HTTP %d, a redirect to %s.", method, path, res.Status, host)
-	c.echoErr("  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect.")
+	c.echoErr("  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.")
 }
 
 // spaceAPIQuiet is `kubehz::space_api … 2>/dev/null || true`: a transport
 // failure yields an empty result instead of an error line. So does a token
 // with a control character, with no request (the refusal of
 // http::credential_ok goes to /dev/null in the bash twin). Each caller has
-// made a spaceAPI call or a preflight before, which shows the refusal.
+// made a spaceAPI call or a preflight before, which shows the refusal. As
+// spaceAPI, it follows no redirect: a 3xx comes back as the result.
 func (c *Context) spaceAPIQuiet(ctx context.Context, cfg *Config, method, path string) *httpResult {
 	if hasControl(c.getenv("KUBEHZ_TOKEN")) {
 		return &httpResult{}
 	}
-	res, err := c.fetchStatus(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	res, err := c.requestNoRedirect(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
 	if err != nil {
 		return &httpResult{}
 	}
@@ -893,7 +888,8 @@ func (c *Context) spaceKubeconfig(ctx context.Context, cfg *Config, domain, spac
 	if hasControl(c.getenv("KUBEHZ_TOKEN")) {
 		return ""
 	}
-	res, err := c.fetchStatus(ctx, "GET", cfg.APIURL+"/api/spaces/"+spaceID+"/kubeconfig", withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	// No redirect is followed, as in spaceAPI: a 3xx is no file.
+	res, err := c.requestNoRedirect(ctx, "GET", cfg.APIURL+"/api/spaces/"+spaceID+"/kubeconfig", withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
 	if err != nil || !is2xx(res.Status) || len(res.Body) == 0 {
 		if err == nil {
 			c.debugf("space %s: no kubeconfig from the api (HTTP %d)", spaceID, res.Status)

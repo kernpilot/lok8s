@@ -1168,12 +1168,15 @@ EOF
     check_api - kubehz node cordon --name "${name}" --domain acme.dev
   done
   check_api - kubehz node uncordon --name worker-8 --domain acme.dev
-  # A redirect of a request that changes something is refused, with its
-  # status and the host of the Location, and not followed: the stub log
-  # holds one request (moved-2 points at a path of this stub).
+  # No call of the space API follows a redirect: it is refused, with its
+  # status and the host that the Location names, and the stub log holds
+  # one request (moved-2 points at a path of this stub). A Location with a
+  # user part, none, and one that does not parse name no host.
   check_api - kubehz node cordon --name moved-1 --domain acme.dev
-  kc_reason "cordon, a redirect to another host" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-1/cordon with HTTP 302, a redirect to elsewhere.example:8443."
-  kc_reason "cordon, a redirect, the help" "  lo follows no redirect on a request that changes something. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  kc_reason "cordon, a redirect with a user part" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-1/cordon with HTTP 302, a redirect to an unknown address."
+  kc_reason "cordon, a redirect, the help" "  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  check_api - kubehz node cordon --name moved-4 --domain acme.dev
+  kc_reason "cordon, a Location that does not parse" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-4/cordon with HTTP 302, a redirect to an unknown address."
   check_api - kubehz node drain --name moved-2 --domain acme.dev
   kc_reason "drain, a redirect to this stub" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-2/drain with HTTP 308, a redirect to 127.0.0.1:${STUB_PORT}."
   check_api - kubehz node uncordon --name moved-3 --domain acme.dev
@@ -1210,6 +1213,10 @@ EOF
   # absent, a string, a fraction or above an hour gives "shortly". Each
   # kc_reason holds the whole help line of its code: two equal outputs
   # could both be wrong.
+  check_api - kubehz node status --domain hstub.dev --cluster-id cl-moved301
+  kc_reason "status, a redirect to http" "the api replied to GET /api/clusters/cl-moved301/nodes with HTTP 302, a redirect to 127.0.0.1:${STUB_PORT}."
+  check_api - kubehz node status --domain hstub.dev --cluster-id cl-moved302
+  kc_reason "status, a redirect to another host" "the api replied to GET /api/clusters/cl-moved302/nodes with HTTP 302, a redirect to elsewhere.example."
   check_api - kubehz node remove --name moved-1 --domain hstub.dev --cluster-id cl-1a2b3c4d
   kc_reason "remove, a redirect" "the api replied to DELETE /api/clusters/cl-1a2b3c4d/nodes/moved-1 with HTTP 307, a redirect to 127.0.0.1:${STUB_PORT}."
   check_api - kubehz node remove --name remove-1 --domain hstub.dev --cluster-id cl-1a2b3c4d
@@ -1333,6 +1340,9 @@ EOF
     fi
   }
   check_join "${UNBOUND}" file kubehz join worker-1 --domain acme.dev
+  # The join ticket of a Space follows no redirect either.
+  check_api "${UNBOUND}" kubehz join moved-1 --domain acme.dev
+  kc_reason "space join, a redirect" "the api replied to POST /api/spaces/sp-1a2b3c4d/join-token with HTTP 302, a redirect to elsewhere.example."
   for node in worker-nl worker-nul worker-cr; do
     check_join "${UNBOUND}" no-file kubehz join "${node}" --domain acme.dev
   done
