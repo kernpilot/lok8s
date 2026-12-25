@@ -435,7 +435,10 @@ func TestRegisterStopsAtARedirect(t *testing.T) {
 				h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
 			}
 			target, host, hits := redirectTarget(t)
-			h.handleFunc("POST /api/clusters/register", redirectReply(http.StatusTemporaryRedirect, target+"/moved", registeredBody))
+			// The body of the redirect hands out a bind secret: lo stores
+			// none (the check of the bind file below).
+			moved := strings.Replace(registeredBody, `"claimed":true`, `"claimed":true,"bindSecret":"`+bindSecretFixture+`"`, 1)
+			h.handleFunc("POST /api/clusters/register", redirectReply(http.StatusTemporaryRedirect, target+"/moved", moved))
 			h.handle("GET /v1/ssh_keys", 200, `{"ssh_keys":[]}`)
 			h.handle("POST /v1/ssh_keys", 201, `{"ssh_key":{"id":43}}`)
 			err := h.ctx.RegisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", loSpec(h))

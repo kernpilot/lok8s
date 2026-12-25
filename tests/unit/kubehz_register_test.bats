@@ -1780,7 +1780,9 @@ _retry_sandbox() {
     if (( status >= 400 )); then
       printf '{"statusCode":%s,"data":{"code":"%s"}}' "${status}" "${STUB_CODE-REGISTRATION_UNAVAILABLE}"
     else
-      printf '{"id":"cl-001","registered":true,"claimed":true,"claimKey":{"publicKey":"ssh-ed25519 AAAA k","fingerprint":"aa:bb","name":"kubehz-claim-test.kubehz.dev"}}'
+      # STUB_BIND: the reply hands out that bind secret.
+      printf '{"id":"cl-001","registered":true,"claimed":true%s,"claimKey":{"publicKey":"ssh-ed25519 AAAA k","fingerprint":"aa:bb","name":"kubehz-claim-test.kubehz.dev"}}' \
+        "${STUB_BIND:+,\"bindSecret\":\"${STUB_BIND}\"}"
     fi
     if [[ " $* " == *'%header{location}'* ]]; then printf '\n%s\n%s' "${loc}" "${status}"; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n%s' "${status}"; fi
     # STUB_REG_RC: curl fails after the reply (18: the body broke off).
@@ -3133,7 +3135,8 @@ _kept_readonly() {
   lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   for mode in legacy bearer claim-key; do
     _retry_sandbox 307:
-    run --separate-stderr _register_mode "${mode}"
+    # The body of the redirect hands out a bind secret: lo stores none.
+    STUB_BIND="${BIND_NEXT}" run --separate-stderr _register_mode "${mode}"
     case "${mode}" in
       legacy) [ "${status}" -eq 1 ] ;;
       *) [ "${status}" -eq 3 ] ;;
@@ -3200,6 +3203,16 @@ _kept_readonly() {
   assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to POST /v1/ssh_keys with HTTP 302, a redirect to other.example.
   lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
   refute_output --partial "uploaded"
+
+  # The delete of the own key before the upload (a replacement).
+  _claim_sandbox "$(_claim_keys "{\"lok8s.dev/kubehz-claim\":\"${_CLAIM_MARK}\"}")"
+  CLAIM_HC_MOVED=DELETE run --separate-stderr kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to DELETE /v1/ssh_keys/42 with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  run cat "${CLAIM_CALLS}"
+  assert_output "${_CLAIM_GET}
+DELETE https://hc.example/v1/ssh_keys/42"
 
   _claim_sandbox "$(_claim_keys "{\"lok8s.dev/kubehz-claim\":\"${_CLAIM_MARK}\"}")"
   CLAIM_HC_MOVED=GET run --separate-stderr kubehz::deregister_cluster test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"

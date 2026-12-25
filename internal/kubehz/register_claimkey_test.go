@@ -253,6 +253,26 @@ func TestTheClaimKeyRefusesAHetznerCloudRedirect(t *testing.T) {
 			t.Fatal("a next call went to the Hetzner Cloud api")
 		}
 	})
+	t.Run("the replacement delete", func(t *testing.T) {
+		t.Parallel()
+		h := setup(t)
+		h.handle("GET /v1/ssh_keys", 200, `{"ssh_keys":[{"id":42,"name":"kubehz-claim-test.kubehz.dev","labels":{"`+claimKeyLabel+`":"`+claimKeyMark("test.kubehz.dev")+`"}}]}`)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("DELETE /v1/ssh_keys/42", redirectReply(http.StatusFound, target+"/moved", ""))
+		h.handle("POST /v1/ssh_keys", 201, `{"ssh_key":{"id":43}}`)
+		if err := h.ctx.ensureClaimKey(t.Context(), "test.kubehz.dev", h.apiURL()); !errors.Is(err, errHcloudRedirect) {
+			t.Fatalf("err = %v, want errHcloudRedirect", err)
+		}
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), hcloudRedirectLines("DELETE", "/v1/ssh_keys/42", 302, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		if h.anyReq("POST", "/v1/ssh_keys") {
+			t.Fatal("the new key was uploaded")
+		}
+	})
 	t.Run("the upload", func(t *testing.T) {
 		t.Parallel()
 		h := setup(t)
