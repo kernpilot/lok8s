@@ -956,11 +956,11 @@ func (c *Context) DestroyHosted(ctx context.Context, cfg *Config, domain, cluste
 			// one line, scrubbed and clipped: both come from the server
 			// (newAPIError). One final dot of the message goes: the line
 			// puts its own dot after it.
-			refused := newAPIError(res)
-			if res.Status/100 == 3 {
-				// A redirect: lo refused it, and its body says nothing (no
-				// code, no message).
-				refused = &apiError{Status: res.Status}
+			// A redirect: lo refused it, and its body says nothing (no code,
+			// no message).
+			refused := &apiError{Status: res.Status}
+			if res.Status/100 != 3 {
+				refused = newAPIError(res)
 			}
 			c.errorf("kubehz: delete refused for %s (%s): HTTP %d%s%s. The hosted cluster can still exist and bill; check the dashboard.", domain, clusterID, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", strings.TrimSuffix(refused.Message, ".")))
 			return ErrHandled

@@ -1239,7 +1239,10 @@ kubehz::destroy_hosted() {
   # name, and a child (jq, curl, yq) would get the value. response,
   # http_code, code and msg: the answer of the delete, and the platform's
   # code and text of a refused delete.
-  local +x +i response http_code code msg || { error "kubehz::destroy_hosted: a local cannot be declared (a readonly name), so nothing was deleted"; return 1; }
+  # code and msg start empty: a redirect reads neither from its body, and
+  # a local with no value would be unset (set -u) or take the value of a
+  # caller (shopt localvar_inherit).
+  local +x +i response http_code code="" msg="" || { error "kubehz::destroy_hosted: a local cannot be declared (a readonly name), so nothing was deleted"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
 

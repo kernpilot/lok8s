@@ -3496,6 +3496,34 @@ GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
   assert_output 0
 }
 
+# A redirect of the delete reads no code and no message from its body, and
+# the two locals start empty: under set -u the delete ends with its line
+# (no unbound variable), and under shopt localvar_inherit no text of the
+# caller's code or msg reaches it.
+@test "hosted: a redirect of the delete under set -u and under localvar_inherit" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  _redirect_hosted_setup
+  kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
+  export STUB_DELETE=$'{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}\nhttps://other.example/moved\n308'
+  local want="[error] kubehz: the api replied to DELETE /api/clusters/cl-1 with HTTP 308, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 308. The hosted cluster can still exist and bill; check the dashboard."
+  _delete_strict() { set -u; kubehz::destroy_hosted test.kubehz.dev /dev/null; }
+  run --separate-stderr _delete_strict
+  assert_failure 1
+  assert_equal "${stderr}" "${want}"
+  _delete_inherit() {
+    shopt -s localvar_inherit
+    local code="caller-code" msg="caller-msg"
+    kubehz::destroy_hosted test.kubehz.dev /dev/null
+  }
+  run --separate-stderr _delete_inherit
+  assert_failure 1
+  assert_equal "${stderr}" "${want}"
+}
+
 # The status read and the list read are quiet: curl gets --stderr
 # /dev/null, so its own lines stay out of the reply of lo, as before
 # (kubehz::api_call quiet). The create, the kubeconfig and the delete are
@@ -3535,14 +3563,22 @@ GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
   kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
   run kubehz::destroy_hosted test.kubehz.dev "${spec}"
   assert_success
-  # Quiet: each status read and each list read. Not quiet: the create, the
-  # kubeconfig and the delete, one of each.
-  run grep -c -E '^GET /api/clusters(/cl-1|\?perPage=500&domain=test\.kubehz\.dev)\|' "${ARGV}"
-  assert_output 4
-  run grep -c -E '^GET /api/clusters(/cl-1|\?perPage=500&domain=test\.kubehz\.dev)\|.* --stderr /dev/null ' "${ARGV}"
-  assert_output 4
-  run grep -c -E '^(POST /api/clusters|GET /api/clusters/cl-1/kubeconfig|DELETE /api/clusters/cl-1)\|' "${ARGV}"
-  assert_output 3
-  run grep -c -E '^(POST /api/clusters|GET /api/clusters/cl-1/kubeconfig|DELETE /api/clusters/cl-1)\|.*--stderr' "${ARGV}"
-  assert_output 0
+  # Quiet: the two status reads (the read, the wait) and the two list
+  # reads (the read, the create). Not quiet: the create, the kubeconfig
+  # and the delete, one of each. Each count is of one call.
+  local call want
+  for call in '/api/clusters/cl-1|2' '/api/clusters?perPage=500&domain=test.kubehz.dev|2'; do
+    want="${call##*|}" call="GET ${call%|*}|"
+    run grep -c -F -e "${call}" "${ARGV}"
+    assert_output "${want}"
+    run grep -F -e "${call}" "${ARGV}"
+    run grep -c -F -e ' --stderr /dev/null ' <<<"${output}"
+    assert_output "${want}"
+  done
+  for call in 'POST /api/clusters|' 'GET /api/clusters/cl-1/kubeconfig|' 'DELETE /api/clusters/cl-1|'; do
+    run grep -c -F -e "${call}" "${ARGV}"
+    assert_output 1
+    run grep -F -e "${call}" "${ARGV}"
+    refute_output --partial -- '--stderr'
+  done
 }

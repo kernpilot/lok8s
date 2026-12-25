@@ -2835,9 +2835,11 @@ _redirect_curl() {
   curl() { printf '%s\n\n200' '{"ok":true}'; }
   export -f curl
   _traced() {
+    local rc=0
     set -x
-    kubehz::space_api_call POST /api/spaces '{"name":"mark-7q"}'
+    kubehz::space_api_call POST /api/spaces '{"name":"mark-7q"}' || rc=$?
     set +x
+    return "${rc}"
   }
   run --separate-stderr _traced
   assert_success
