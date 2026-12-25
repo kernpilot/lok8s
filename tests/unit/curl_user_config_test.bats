@@ -104,19 +104,18 @@ teardown() {
     libs/image drivers/lo/libs/registry; do
     assert_output --partial "/.lok8s/${f}:"
   done
-  # libs/kubehz/main has 15: kubehz::resolve_cluster_id has two calls, the
-  # list (-f) and, with --refusal, the list with its status (-w), which
-  # re-enroll uses. The family case "kubehz api" runs both.
+  # libs/kubehz/main has 11: the status, the assessment and the cluster
+  # lookup (kubehz::resolve_cluster_id) go through kubehz::api_call.
   # libs/kubehz/hosted has none: its calls go through kubehz::api_call
   # (libs/kubehz/shared).
-  [ "$(grep -c "/.lok8s/libs/kubehz/main:[0-9]* credential$" <<<"${output}")" -eq 15 ]
+  [ "$(grep -c "/.lok8s/libs/kubehz/main:[0-9]* credential$" <<<"${output}")" -eq 11 ]
   [ "$(grep -c "/.lok8s/libs/kubehz/hosted:" <<<"${output}")" -eq 0 ]
   [ "$(grep -c "/.lok8s/drivers/kubeone/config:[0-9]* credential$" <<<"${output}")" -eq 2 ]
   [ "$(grep -c "/.lok8s/libs/kubehz/manifests/agent/cronjob.yaml:[0-9]* credential$" <<<"${output}")" -eq 4 ]
   [ "$(grep -c "/.lok8s/providers/hetzner/cloud-init/cloud.d/ci/write_files/bootstrap/install-tools.sh:[0-9]*$" <<<"${output}")" -eq 6 ]
   [ "$(grep -c "/.lok8s/libs/image:[0-9]*$" <<<"${output}")" -eq 2 ]
-  [ "$(grep -c ' credential$' <<<"${output}")" -eq 25 ]
-  [ "${#lines[@]}" -eq 37 ]
+  [ "$(grep -c ' credential$' <<<"${output}")" -eq 21 ]
+  [ "${#lines[@]}" -eq 33 ]
 }
 
 @test "curl gate: each curl call in the bash tree passes -q first" {
@@ -1668,6 +1667,7 @@ _tls_case() {
 
 _kubehz_api_setup() {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   kubehz::get_ssh_fingerprint() { echo "lo:d.example"; }
   kubectl() {
     case "$*" in

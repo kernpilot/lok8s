@@ -1018,7 +1018,10 @@ kubehz::deregister_cluster() {
   else
     local cluster_id="" resolve_rc=0
     cluster_id=$(kubehz::resolve_cluster_id "${domain}" "${api_url}") || resolve_rc=$?
-    if (( resolve_rc == 2 )); then
+    if (( resolve_rc == 5 )); then
+      # A redirect: the lookup printed the refusal.
+      rc=1
+    elif (( resolve_rc == 2 )); then
       echo "kubehz: no cluster is registered for ${domain} — nothing to remove on the platform."
     elif (( resolve_rc == 3 )); then
       # More than one cluster for the domain: lo cannot tell which one to
@@ -1219,17 +1222,24 @@ kubehz::status() {
   # -q first and the subshell with http::tls_log_vars_unset: curl reads no
   # config file of the user and gets no TLS log or trace control
   # (utils/http.sh).
-  local raw http_code response list_url
+  local http_code response list_url
   list_url=$(kubehz::_cluster_list_url "${api_url}" "${domain}")
-  raw=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-    http::tls_log_vars_unset &&
-      curl -q -K - -sSL -w $'\n%{http_code}' "${list_url}" 2>/dev/null
-  ) ) || {
-    echo "Status:  unknown (API unreachable: ${api_url})"
+  # Quiet: curl's own lines stay out, as before. A redirect is refused
+  # (kubehz::api_call prints why), and the status says the HTTP status
+  # with no advice about the token.
+  local call_rc=0
+  kubehz::api_call --quiet GET "${api_url}" "${list_url#"${api_url}"}" || call_rc=$?
+  http_code="${KUBEHZ_SPACE_API_STATUS}"
+  response="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  if (( call_rc == 1 )); then
+    if [[ "${http_code}" == 3* ]]; then
+      echo "Status:  unknown (HTTP ${http_code})"
+    else
+      echo "Status:  unknown (API unreachable: ${api_url})"
+    fi
     return 0
-  }
-  http_code="${raw##*$'\n'}"
-  response="${raw%$'\n'*}"
+  fi
   if [[ "${http_code}" != 2* ]]; then
     echo "Status:  unknown (HTTP ${http_code}: set KUBEHZ_TOKEN to a token of the owning tenant with the read scope)"
     return 0
@@ -1377,21 +1387,25 @@ kubehz::assess() {
 
   local cluster_id
   cluster_id=$(kubehz::_resolve_oldest "${domain}" "${api_url}") || {
+    # rc 5: a redirect, and the lookup printed the refusal.
+    local resolve_rc=$?
+    (( resolve_rc != 5 )) || return 1
     error "kubehz: no cluster found for ${domain} — is it registered + claimed, and is KUBEHZ_TOKEN set?"
     return 1
   }
 
-  # -q first and the subshell with http::tls_log_vars_unset: curl reads no
-  # config file of the user and gets no TLS log or trace control
-  # (utils/http.sh).
-  local response
-  response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-    http::tls_log_vars_unset &&
-      curl -q -K - -fsSL "${api_url}/api/clusters/${cluster_id}/assessment"
-  ) ) || {
-    error "kubehz: could not fetch the assessment for ${domain} (${cluster_id})"
+  # kubehz::api_call (libs/kubehz/shared): curl gets no TLS log or trace
+  # control and follows no redirect. A redirect is refused there (the call
+  # prints why), with no line of its own here.
+  local response rc=0
+  kubehz::api_call GET "${api_url}" "/api/clusters/${cluster_id}/assessment" || rc=$?
+  response="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  if (( rc != 0 )); then
+    (( rc == 1 )) && [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]] \
+      || error "kubehz: could not fetch the assessment for ${domain} (${cluster_id})"
     return 1
-  }
+  fi
   kubehz::render_assessment "${domain}" "${response}"
 }
 
@@ -1618,6 +1632,11 @@ kubehz::_problem_line() {
 #         divided by a space, then the message on the next line
 #         (kubehz::problem_code, kubehz::problem_message). Without
 #         --refusal a refused list is rc 1. re-enroll uses it.
+#   rc 5  prints nothing: the api replied with a redirect, which lo
+#         follows not (kubehz::api_call printed the refusal). Each caller
+#         stops with no line of its own.
+# The read is quiet (kubehz::api_call --quiet): curl's own lines stay
+# out, as before.
 # Deregister/destroy branch on the distinction so a lookup FAILURE is never
 # reported as "not registered". Go twin: ResolveClusterID (a refused list
 # is an *apiError there).
@@ -1625,34 +1644,28 @@ kubehz::_problem_line() {
 kubehz::resolve_cluster_id() {
   # +x +i: a caller that exports a variable of the same name, or declares
   # it an integer, gets no value into a child and no arithmetic of a line.
-  local +x +i domain="${1}" api_url="${2}" refusal="${3:-}" url response total n lines line id status code msg || return 1
+  local +x +i domain="${1}" api_url="${2}" refusal="${3:-}" url response total n lines line id status code msg call_rc=0 || return 1
   local +x +i -a ids=() || return 1
   local LC_ALL=C
   http::credential_ok KUBEHZ_TOKEN || return 1
   url=$(kubehz::_cluster_list_url "${api_url}" "${domain}")
-  # -q first and the subshell with http::tls_log_vars_unset: curl reads no
-  # config file of the user and gets no TLS log or trace control
-  # (utils/http.sh).
-  if [[ "${refusal}" != "--refusal" ]]; then
-    response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-      http::tls_log_vars_unset &&
-        curl -q -K - -fsSL "${url}" 2>/dev/null
-    ) ) || return 1
-  else
-    # The status too, so that a refusal keeps its code and its message.
-    response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-      http::tls_log_vars_unset &&
-        curl -q -K - -sSL -w $'\n%{http_code}' "${url}" 2>/dev/null
-    ) ) || return 1
-    status="${response##*$'\n'}"
-    response="${response%$'\n'*}"
-    [[ "${status}" =~ ^[0-9]{3}$ ]] || return 1
-    if (( 10#${status} >= 400 )); then
-      code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
-      msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
-      printf '%s %s\n%s\n' "$(( 10#${status} ))" "${code}" "${msg}"
-      return 4
-    fi
+  kubehz::api_call --quiet GET "${api_url}" "${url#"${api_url}"}" || call_rc=$?
+  status="${KUBEHZ_SPACE_API_STATUS}"
+  response="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  if (( call_rc == 1 )); then
+    [[ "${status}" != 3* ]] || return 5
+    return 1
+  fi
+  if (( call_rc != 0 )); then
+    # A refusal of the list (a status that is no 2xx): with --refusal its
+    # status, its code and its message, so that a refusal keeps them.
+    [[ "${refusal}" == "--refusal" && "${status}" =~ ^[0-9]{3}$ ]] || return 1
+    (( 10#${status} >= 400 )) || return 1
+    code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
+    msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
+    printf '%s %s\n%s\n' "$(( 10#${status} ))" "${code}" "${msg}"
+    return 4
   fi
   # `.data?` (not `.data // .`): `//` does not rescue a jq ERROR, and `.data`
   # on a bare-list body aborts the whole program before the alternative runs
@@ -2158,6 +2171,8 @@ kubehz::re-enroll() {
   # the way `lo kubehz assess` does.
   resolve_rc=0 refused_msg=""
   cluster_id=$(kubehz::_resolve_oldest "${domain}" "${api_url}" --refusal) || resolve_rc=$?
+  # rc 5: a redirect, and the lookup printed the refusal.
+  (( resolve_rc != 5 )) || return 1
   if (( resolve_rc == 4 )); then
     # The api refused the list, for example a token without the read
     # scope: its status, its code and its message, not "no cluster". The

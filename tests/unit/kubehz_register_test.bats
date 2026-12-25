@@ -14,6 +14,8 @@ setup() {
   # register_cluster re-asserts HTTPS via http::require_https before any network
   # call, so the helper must be available to the sourced lib.
   source "${_PROJECT_ROOT}/.lok8s/utils/http.sh"
+  # The api calls of main go through kubehz::api_call (libs/kubehz/shared).
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   # Create domain structure
   mkdir -p "${BATS_TEST_TMPDIR}/clusters/test.kubehz.dev"
@@ -167,7 +169,7 @@ teardown() {
     [[ " $* " == *" https://api.kubehz.dev/api/clusters/register "* ]] \
       || { echo "curl wrong endpoint: $*" >&2; return 1; }
     echo '{"id": "cl-001", "domain": "test.kubehz.dev", "registered": true}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -206,7 +208,7 @@ teardown() {
     [[ " $* " == *" https://api.kubehz.dev/api/clusters/register "* ]] \
       || { echo "curl wrong endpoint: $*" >&2; return 1; }
     echo '{"id": "cl-001", "domain": "test.kubehz.dev", "registered": true}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -285,7 +287,7 @@ teardown() {
 
   curl() {
     echo '{"message": "something went wrong"}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -374,6 +376,7 @@ _deregister_list_fixture() {
   {"id":"cl-old","domain":"test.kubehz.dev","status":"Running","createdAt":"2026-01-01T00:00:00Z"}
 ],"meta":{"pagination":{"page":1,"perPage":500,"total":2}}}
 EOF
+  printf '\n200'
 }
 
 # Two clusters of test.kubehz.dev, the newest first (the order of the api).
@@ -385,6 +388,7 @@ _deregister_several_fixture() {
   {"id":"cl-old","domain":"test.kubehz.dev","status":"Running","createdAt":"2026-01-01T00:00:00Z"}
 ],"meta":{"pagination":{"page":1,"perPage":500,"total":3}}}
 EOF
+  printf '\n200'
 }
 
 @test "deregister_cluster: resolves the id and DELETEs /api/clusters/<id> (one row of the domain)" {
@@ -445,7 +449,7 @@ EOF
   curl() {
     [[ " $* " != *" DELETE "* ]] \
       || { echo "DELETE must not run without a resolved id: $*" >&2; return 1; }
-    echo '{"ok":true,"data":[{"id":"cl-other","domain":"other.example.com","createdAt":"2026-03-01T00:00:00Z"}]}'
+    printf '%s\n\n200' '{"ok":true,"data":[{"id":"cl-other","domain":"other.example.com","createdAt":"2026-03-01T00:00:00Z"}]}'
   }
   export -f curl
 
@@ -726,6 +730,7 @@ _status_yq_mock() {
   {"id":"cl-old","domain":"test.kubehz.dev","status":"Running","lastHeartbeat":"2026-08-19T10:00:00Z","connected":true,"createdAt":"2026-01-01T00:00:00Z"},
   {"id":"cl-other","domain":"other.example.com","status":"Error","createdAt":"2026-03-01T00:00:00Z"}
 ],"meta":{"page":1,"perPage":500,"total":3}}
+
 200
 EOF
   }
@@ -856,7 +861,7 @@ _status_hosted_case() {
 _resolve_case() {
   # $1 body: the result of the lookup of test.kubehz.dev.
   export STUB_BODY="${1}"
-  curl() { printf '%s' "${STUB_BODY}"; }
+  curl() { printf '%s\n\n200' "${STUB_BODY}"; }
   export -f curl
   run kubehz::resolve_cluster_id "test.kubehz.dev" "https://api.kubehz.dev"
 }
@@ -916,7 +921,7 @@ _resolve_case() {
 @test "resolve_cluster_id: sends ?domain= only for a domain of the shape the api takes" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   export KUBEHZ_TOKEN="test-token" URL_LOG="${BATS_TEST_TMPDIR}/urls"
-  curl() { printf '%s\n' "${*: -1}" >> "${URL_LOG}"; printf '%s' '{"ok":true,"data":[]}'; }
+  curl() { printf '%s\n' "${*: -1}" >> "${URL_LOG}"; printf '%s\n\n200' '{"ok":true,"data":[]}'; }
   export -f curl
   local d
   for d in test.kubehz.dev Test.kubehz.dev 'a&b=c.example' localhost; do
@@ -1044,7 +1049,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
     [[ "${CURL_HEADERS}" == *"Authorization: Bearer khzt_test"* ]] \
       || { echo "missing bearer: ${CURL_HEADERS}" >&2; return 1; }
     echo '{"id":"cl-777","claimed":true}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -1069,7 +1074,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 @test "direct_claim: a non-claimed response fails (falls back)" {
   yq() { _kind_read_reply "Lo" "$@" && return; case "$2" in '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
   export -f yq
-  curl() { echo '{"id":"cl-1","claimed":false}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
+  curl() { echo '{"id":"cl-1","claimed":false}'; if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi; }
   export -f curl
   jq() { case "$*" in *'.id // empty'*) echo "cl-1" ;; *'.claimed // false'*) echo "false" ;; *) echo "" ;; esac; }
   export -f jq
@@ -1096,7 +1101,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
       echo '{"data":{"stored":true,"validation":{"checked":true,"authenticated":true,"writable":true}}}'
     else
       echo '{"id":"cl-9","claimed":true}'
-      [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+      if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
     fi
   }
   export -f curl
@@ -1128,7 +1133,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
       echo '{"data":{"stored":true,"validation":{"writable":false}}}'
     else
       echo '{"id":"cl-9","claimed":true}'
-      [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+      if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
     fi
   }
   export -f curl
@@ -1165,7 +1170,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
   local secret="9f1c2b3a4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70"
   curl() {
     echo '{"id":"cl-001","domain":"test.kubehz.dev","registered":true,"bindSecret":"9f1c2b3a4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70"}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -1208,7 +1213,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
   }
   export -f yq
 
-  curl() { echo '{"id":"cl-001","domain":"test.kubehz.dev","registered":true}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
+  curl() { echo '{"id":"cl-001","domain":"test.kubehz.dev","registered":true}'; if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi; }
   export -f curl
   jq() {
     case "$2" in
@@ -1769,7 +1774,7 @@ _retry_sandbox() {
     else
       printf '{"id":"cl-001","registered":true,"claimed":true,"claimKey":{"publicKey":"ssh-ed25519 AAAA k","fingerprint":"aa:bb","name":"kubehz-claim-test.kubehz.dev"}}'
     fi
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n%s' "${status}"
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n%s' "${status}"; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n%s' "${status}"; fi
   }
   export -f curl
   sleep() { echo "$1" >> "${STUB_SLEEPS}"; }
@@ -2045,7 +2050,7 @@ _claim_sandbox() {
         printf '{"id":"cl-001","registered":true%s,"claimKey":{"publicKey":"%s","fingerprint":"%s","name":"kubehz-claim-test.kubehz.dev"}}' \
           "${CLAIM_BIND_SECRET:+,\"bindSecret\":\"${CLAIM_BIND_SECRET}\"}" \
           "${CLAIM_PUBLIC_KEY:-ssh-ed25519 AAAA k}" "${CLAIM_TICKET:-aa:bb}"
-        [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+        if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
         ;;
       https://hc.example/*)
         local body=""
@@ -2059,9 +2064,8 @@ _claim_sandbox() {
         fi
         ;;
       */api/clusters\?perPage=500\&domain=test.kubehz.dev)
-        _deregister_list_fixture
-        # The lookup of re-enroll asks for the status.
-        [[ " $* " != *'%{http_code}'* ]] || printf '\n200' ;;
+        # The fixture ends with the status line of the -w of kubehz::api_call.
+        _deregister_list_fixture ;;
       */agent-token)
         printf 'AGENT %s\n' "$(printf '%s' "${CURL_BODY}" | jq -c .)" >> "${CLAIM_CALLS}"
         printf '{"rotated":true}\n200'
@@ -3007,4 +3011,48 @@ _kept_readonly() {
   assert_line "rc 1"
   assert_line "options kept"
   assert_line "traps kept"
+}
+
+# The cluster lookup follows no redirect: kubehz::resolve_cluster_id
+# returns 5 (kubehz::api_call printed the refusal), also with --refusal,
+# and each caller stops with no line of its own and no token advice:
+# deregister sends no DELETE, and the status command says the HTTP status.
+# The Go twin: TestTheClusterLookupRefusesARedirect.
+@test "cluster lookup: a redirect of the list is refused, and each caller stops with no line of its own" {
+  bats_require_minimum_version 1.5.0
+  _status_yq_mock
+  :args() { :; }
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  export CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  # The list replies with a redirect (and a body with a code, which adds
+  # nothing); each other request fails as curl does when it cannot connect.
+  curl() {
+    printf '%s\n' "$*" >> "${CALLS}"
+    [[ "$*" == *"/api/clusters?perPage=500"* ]] || return 7
+    printf '%s\n%s\n302' '{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}' 'https://other.example/moved'
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  local want="[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  run --separate-stderr kubehz::resolve_cluster_id test.kubehz.dev https://api.kubehz.dev
+  [ "${status}" -eq 5 ]
+  assert_output ""
+  assert_equal "${stderr}" "${want}"
+  run --separate-stderr kubehz::resolve_cluster_id test.kubehz.dev https://api.kubehz.dev --refusal
+  [ "${status}" -eq 5 ]
+  assert_output ""
+  assert_equal "${stderr}" "${want}"
+  : > "${CALLS}"
+  run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure
+  assert_equal "${stderr}" "${want}"
+  run grep -c -e ' DELETE ' "${CALLS}"
+  assert_output 0
+  run --separate-stderr kubehz::status
+  assert_success
+  assert_equal "${stderr}" "${want}"
+  assert_output --partial "Status:  unknown (HTTP 302)"
+  refute_output --partial "KUBEHZ_TOKEN"
 }

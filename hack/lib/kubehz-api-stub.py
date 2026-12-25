@@ -373,6 +373,8 @@ REENROLL_LISTS = {
     "reenroll-trailing.dev": (409, RawJSON('{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text')),
     "reenroll-rotate.dev": one_cluster("cl-0e0e0001", "reenroll-rotate.dev"),
     "reenroll-long.dev": one_cluster("cl-0e0e0002", "reenroll-long.dev"),
+    # The list replies with a redirect: lo follows none.
+    "reenroll-moved.dev": (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
 }
 
 # GET /api/clusters?domain=<domain>, for the deregister cases of the
@@ -391,6 +393,8 @@ STATUS_LISTS = {
 DELETE_LISTS = {
     "delete-hostile.dev": one_cluster("cl-0d0d0001", "delete-hostile.dev"),
     "delete-twovalue.dev": one_cluster("cl-0d0d0002", "delete-twovalue.dev"),
+    # The list replies with a redirect: lo follows none and deletes nothing.
+    "delete-moved.dev": (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
 }
 
 

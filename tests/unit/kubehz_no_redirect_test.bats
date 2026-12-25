@@ -23,14 +23,11 @@ NO_REDIRECT_ALLOW=(
   "libs/kubehz/manifests/agent/cronjob.yaml - 3"
   # The register, claim, status, assess, re-enroll and deregister flows:
   # the second change of #632 moves them.
-  "libs/kubehz/main kubehz::assess 1"
   "libs/kubehz/main kubehz::deregister_cluster 3"
   "libs/kubehz/main kubehz::direct_claim 1"
   "libs/kubehz/main kubehz::ensure_claim_key 3"
   "libs/kubehz/main kubehz::own_private_copy 2"
   "libs/kubehz/main kubehz::re-enroll 1"
-  "libs/kubehz/main kubehz::resolve_cluster_id 2"
-  "libs/kubehz/main kubehz::status 1"
 )
 
 # _follows_redirect <text>: rc 0 when the words of <text> (a curl call)

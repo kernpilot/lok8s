@@ -392,17 +392,26 @@ func (e *manyClustersError) Error() string {
 //     *manyClustersError. Deregister, destroy and the node commands stop;
 //     assess and re-enroll use the oldest (resolveOldest).
 //
+//   - A redirect: ErrHandled. lo follows none (requestNoRedirect) and
+//     prints the refusal; each caller stops with no line of its own.
+//
 // Deregister/destroy branch on the distinction so a lookup FAILURE is
 // never reported as "not registered".
 func (c *Context) ResolveClusterID(ctx context.Context, domain, apiURL string) (string, error) {
 	if !c.credentialOK("KUBEHZ_TOKEN") {
 		return "", ErrHandled
 	}
-	body, err := c.fetch(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
-	if err != nil {
+	res, err := c.requestNoRedirect(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	switch {
+	case err != nil:
 		return "", err
+	case res.Status/100 == 3:
+		c.redirectRefused("GET", "/api/clusters", res)
+		return "", ErrHandled
+	case res.Status >= 400:
+		return "", newAPIError(res)
 	}
-	v, ok := parseJSON(body)
+	v, ok := parseJSON(res.Body)
 	if !ok {
 		return "", errors.New("kubehz: registry list is not JSON")
 	}
@@ -478,6 +487,9 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 		clusterID, err := c.ResolveClusterID(ctx, domain, apiURL)
 		many, isMany := errors.AsType[*manyClustersError](err)
 		switch {
+		case errors.Is(err, ErrHandled):
+			// A redirect: the lookup printed the refusal.
+			rc = ErrHandled
 		case errors.Is(err, errNotRegistered):
 			c.echo("kubehz: no cluster is registered for %s — nothing to remove on the platform.", domain)
 		case isMany:

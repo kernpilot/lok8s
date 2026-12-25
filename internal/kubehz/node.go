@@ -135,6 +135,9 @@ func (c *Context) nodePreflight(ctx context.Context, domain, action, clusterIDFl
 		c.echoClusterIDs(many.ids)
 		c.echoErr("  Name the cluster directly with:  --cluster-id cl-xxxxxxxx")
 		return nil, "", ErrHandled
+	case errors.Is(err, ErrHandled):
+		// A redirect: the lookup printed the refusal.
+		return nil, "", ErrHandled
 	case errors.Is(err, errNotRegistered):
 		c.errorf("kubehz: the registry holds no cluster for %s.", domain)
 		c.echoErr("  Name the cluster directly with:  --cluster-id cl-xxxxxxxx")

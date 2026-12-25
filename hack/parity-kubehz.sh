@@ -1432,7 +1432,7 @@ stderr_line() {
 }
 # reenroll_line <case> <line>: stderr_line for a re-enroll case.
 reenroll_line() { stderr_line "re-enroll ${1}" "${2}"; }
-REENROLL_CASES=(read hostile bare odd nlcode twovalue twocode trailing rotate long)
+REENROLL_CASES=(read hostile bare odd nlcode twovalue twocode trailing rotate long moved)
 if [[ -n "${STUB_PORT}" ]]; then
   for c in "${REENROLL_CASES[@]}"; do
     mk "reenroll-${c}.dev" <<EOF2
@@ -1479,8 +1479,23 @@ SH
         fi ;;
       twocode) reenroll_line "${c}" "${refused} (HTTP 409 FIRST): a" ;;
       trailing) reenroll_line "${c}" "${refused} (HTTP 409 CONFLICT): taken" ;;
+      moved)
+        # A redirect of the lookup: the refusal, and no line of re-enroll.
+        kc_reason "re-enroll ${c}, a redirect of the lookup" "the api replied to GET /api/clusters with HTTP 302, a redirect to elsewhere.example."
+        if grep -q -e 'was refused' -e 'no cluster found' "${WORK}/go.err" "${WORK}/bash.err"; then
+          fail "re-enroll ${c}: a line of re-enroll after the refusal"
+        fi ;;
     esac
   done
+  # The status command on the same domain: the refusal, and the HTTP
+  # status with no advice about the token.
+  check_api - kubehz status --domain reenroll-moved.dev
+  kc_reason "status, a redirect of the list" "the api replied to GET /api/clusters with HTTP 302, a redirect to elsewhere.example."
+  if grep -qxF -- "Status:  unknown (HTTP 302)" "${WORK}/go.out"; then
+    echo "ok: the status of a redirected list"
+  else
+    fail "status, a redirect of the list: $(head -c 300 "${WORK}/go.out")"
+  fi
   # The contract on the Go side alone: 1 on each refusal.
   expect_rc 1 kubehz re-enroll --domain reenroll-read.dev
   expect_rc 1 kubehz re-enroll --domain reenroll-rotate.dev
@@ -1497,7 +1512,7 @@ fi
 # HCLOUD_TOKEN is not set here, so deregister makes no Hetzner call. Neither
 # implementation of deregister reads the kind; KubeOne is the kind of the
 # other registered domains here (reg.dev).
-DELETE_CASES=(hostile twovalue)
+DELETE_CASES=(hostile twovalue moved)
 if [[ -n "${STUB_PORT}" ]]; then
   for c in "${DELETE_CASES[@]}"; do
     mk "delete-${c}.dev" <<EOF2
@@ -1529,6 +1544,13 @@ EOF2
         stderr_line "deregister ${c}" "[error] kubehz: delete refused for delete-${c}.dev (cl-0d0d0002): HTTP 409 FIRST: a. The registration was not removed."
         if grep -q -e 'removed from the platform' "${WORK}/go.out" "${WORK}/go.err" "${WORK}/bash.out" "${WORK}/bash.err"; then
           fail "deregister ${c}: the second JSON value printed a line"
+        fi ;;
+      moved)
+        # A redirect of the lookup: the refusal, no line of deregister,
+        # and no delete.
+        kc_reason "deregister ${c}, a redirect of the lookup" "the api replied to GET /api/clusters with HTTP 302, a redirect to elsewhere.example."
+        if grep -q -e 'cannot read the cluster registry' "${WORK}/go.err" "${WORK}/bash.err"; then
+          fail "deregister ${c}: a line of deregister after the refusal"
         fi ;;
     esac
   done

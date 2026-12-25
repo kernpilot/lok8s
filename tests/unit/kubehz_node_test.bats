@@ -2178,3 +2178,25 @@ _node_bearer_stub() {
   assert_success
   assert_output "1"
 }
+
+# The lookup of the node commands follows no redirect: preflight stops
+# after the refusal with no line of its own (no line about a silent
+# registry, no token advice). The Go twin: TestTheClusterLookupRefusesARedirect.
+@test "preflight: a redirect of the cluster lookup is refused, with no line of its own" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  export KUBEHZ_TOKEN="khz_test_token" CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  curl() {
+    printf "%s\n" "$*" >> "${CALLS}"
+    [[ "$*" == *"/api/clusters?perPage=500"* ]] || return 7
+    printf "%s\n%s\n302" "{\"ok\":false,\"data\":{\"code\":\"TOKEN_SCOPE_MISSING\"}}" "https://other.example/moved"
+  }
+  export -f curl
+  run --separate-stderr node::preflight "acme.example.org" "list nodes"
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  run grep -c -e "/nodes" "${CALLS}"
+  assert_output 0
+}

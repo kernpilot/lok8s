@@ -198,7 +198,9 @@ setup() {
     } >> "${CALL_LOG}"
     case "${CURL_URL}" in
       */api/clusters/register) printf '%s\n200' '{"id":"cl-9","claimed":true}' ;;
-      *'/api/clusters?perPage=500&domain=acme.example.org') printf '%s\n' '{"data":[]}' ;;
+      # The list: the body, the Location line and the status (the -w of
+      # kubehz::api_call).
+      *'/api/clusters?perPage=500&domain=acme.example.org') printf '%s\n\n200' '{"data":[]}' ;;
       *) return 7 ;;
     esac
   }

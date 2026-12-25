@@ -157,6 +157,9 @@ node::preflight() {
   NODE_CLUSTER_ID=$(kubehz::resolve_cluster_id "${domain}" "${api_url}") || resolve_rc=$?
   case "${resolve_rc}" in
     0) ;;
+    5)
+      # A redirect: the lookup printed the refusal.
+      return 1 ;;
     2)
       error "kubehz: the registry holds no cluster for ${domain}."
       echo "  Name the cluster directly with:  --cluster-id cl-xxxxxxxx" >&2

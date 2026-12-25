@@ -366,6 +366,7 @@ YAML
 
 @test "kubehz: deregister, status, assess, re-enroll and the cluster lookup send no credential on argv" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   local yaml
   yaml=$(_cluster_yaml)
   export domain="d.example" DOMAIN_NAME="d.example"

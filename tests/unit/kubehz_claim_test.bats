@@ -22,6 +22,8 @@ setup() {
   source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh"
   # re-enroll re-asserts HTTPS before any network call.
   source "${_PROJECT_ROOT}/.lok8s/utils/http.sh"
+  # The api calls of main go through kubehz::api_call (libs/kubehz/shared).
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   # argsh `:args` builtin — absent when a lib is sourced in bats (house
   # pattern, see kkp_test.bats). Minimal stub: assign each `--name value`
@@ -128,7 +130,7 @@ _stub_curl() {
     else
       printf '%s' '{"data":[{"id":"cl-999","domain":"other.kubehz.dev"},{"id":"cl-123","domain":"test.kubehz.dev"}]}'
     fi
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n%s' "${STUB_LIST_CODE:-200}"
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n%s' "${STUB_LIST_CODE:-200}"; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n%s' "${STUB_LIST_CODE:-200}"; fi
     return 0
   }
   export -f curl
@@ -383,8 +385,8 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
     [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || printf 'bearer %s\n' "${url}" >> "${ASSESS_LOG}"
     case "${url}" in
-      */assessment) printf '%s' '{"data":{"assessment":null}}' ;;
-      *) printf '%s' '{"data":[{"id":"cl-old","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}' ;;
+      */assessment) printf '%s\n\n200' '{"data":{"assessment":null}}' ;;
+      *) printf '%s\n\n200' '{"data":[{"id":"cl-old","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}' ;;
     esac
   }
   export -f curl
@@ -405,8 +407,8 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
   curl() {
     local url="${*: -1}"
     case "${url}" in
-      */assessment) printf '%s\n' "${url}" >> "${ASSESS_LOG}"; printf '%s' '{"data":{"assessment":null}}' ;;
-      *) printf '%s' "${STUB_LIST_BODY}" ;;
+      */assessment) printf '%s\n' "${url}" >> "${ASSESS_LOG}"; printf '%s\n\n200' '{"data":{"assessment":null}}' ;;
+      *) printf '%s\n\n200' "${STUB_LIST_BODY}" ;;
     esac
   }
   export -f curl
@@ -434,7 +436,7 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
 @test "re-enroll: an unresolvable cluster id fails with registry guidance" {
   _stub_config
   _stub_kubectl
-  curl() { printf '%s' '{"data":[]}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
+  curl() { printf '%s' '{"data":[]}'; if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi; }
   export -f curl
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
 
@@ -782,4 +784,53 @@ _re_enroll_readonly() {
     [ ! -e "${KUBECTL_LOG}" ]
     [ ! -e "${CURL_CALLED}" ]
   done
+}
+
+# The lookup of assess and of re-enroll follows no redirect: each stops
+# after the refusal with no line of its own, and sends no later request.
+# The assessment read refuses its own redirect too. The Go twin:
+# TestTheClusterLookupRefusesARedirect.
+@test "assess and re-enroll: a redirect of the lookup or of the assessment is refused, with no line of their own" {
+  bats_require_minimum_version 1.5.0
+  _stub_config
+  _stub_kubectl
+  export CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  # The list replies with a redirect (and a body with a code, which adds
+  # nothing); each other request fails as curl does when it cannot connect.
+  curl() {
+    printf '%s\n' "$*" >> "${CALLS}"
+    [[ "$*" == *"/api/clusters?perPage=500"* ]] || return 7
+    printf '%s\n%s\n302' '{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}' 'https://other.example/moved'
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev" KUBEHZ_TOKEN="khzt_bats"
+  local want="[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  run --separate-stderr kubehz::assess
+  assert_failure
+  assert_equal "${stderr}" "${want}"
+  run grep -c -e '/assessment' "${CALLS}"
+  assert_output 0
+  : > "${CALLS}"
+  run --separate-stderr kubehz::re-enroll
+  assert_failure
+  assert_equal "${stderr}" "${want}"
+  run grep -c -e '/agent-token' "${CALLS}"
+  assert_output 0
+  # The assessment read: the list has the cluster, the read replies with a
+  # redirect.
+  curl() {
+    case "$*" in
+      *"/api/clusters?perPage=500"*) printf '%s\n\n200' '{"data":[{"id":"cl-old","domain":"test.kubehz.dev"}]}' ;;
+      *"/assessment"*) printf '\n%s\n302' 'https://other.example/moved' ;;
+      *) return 7 ;;
+    esac
+  }
+  export -f curl
+  run --separate-stderr kubehz::assess
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters/cl-old/assessment with HTTP 302, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 }

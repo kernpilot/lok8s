@@ -982,3 +982,118 @@ func TestEchoClusterIDsNamesTenAtMost(t *testing.T) {
 
 // keep os imported for the base64 helpers' file-free tests
 var _ = os.Getenv
+
+// The cluster lookup follows no redirect: ResolveClusterID refuses it with
+// the two lines of redirectRefused and ErrHandled, and each caller stops
+// with no line of its own (no "cannot read the cluster registry", no token
+// advice) and sends no later request. The status command says the HTTP
+// status, and the assessment read refuses its own redirect too. The bats
+// twin: "cluster lookup: a redirect of the list is refused, and each caller
+// stops with no line of its own" in tests/unit/kubehz_register_test.bats.
+func TestTheClusterLookupRefusesARedirect(t *testing.T) {
+	t.Parallel()
+	list := func(h *harness) (string, func() int32) {
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /api/clusters", redirectReply(http.StatusFound, target+"/moved", `{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}`))
+		return redirectLines("GET", "/api/clusters", 302, host), hits
+	}
+	noLine := func(t *testing.T, h *harness, want string, hits func() int32) {
+		t.Helper()
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got := h.errOut.String(); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		mustNotContain(t, h.output(), "Set KUBEHZ_TOKEN")
+		mustNotContain(t, h.output(), "Check KUBEHZ_TOKEN")
+		mustNotContain(t, h.output(), "is KUBEHZ_TOKEN set")
+		mustNotContain(t, h.output(), "set KUBEHZ_TOKEN")
+		mustNotContain(t, h.output(), "does KUBEHZ_TOKEN belong")
+	}
+
+	t.Run("the lookup", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		want, hits := list(h)
+		_, err := h.ctx.ResolveClusterID(t.Context(), "test.kubehz.dev", h.apiURL())
+		if !errors.Is(err, ErrHandled) {
+			t.Fatalf("err = %v, want ErrHandled", err)
+		}
+		noLine(t, h, want, hits)
+	})
+	t.Run("deregister", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		want, hits := list(h)
+		mustErr(t, h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", ""))
+		noLine(t, h, want, hits)
+		if h.anyReq("DELETE", "/api/clusters") {
+			t.Fatal("a delete was sent")
+		}
+	})
+	t.Run("destroy", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		spec := hostedSpec(h, "x")
+		want, hits := list(h)
+		mustErr(t, h.ctx.DestroyHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+		noLine(t, h, want, hits)
+		if h.anyReq("DELETE", "/api/clusters") {
+			t.Fatal("a delete was sent")
+		}
+	})
+	t.Run("node status", func(t *testing.T) {
+		t.Parallel()
+		h := nodeHarness(t, defaultNodeStubs(), "hosted", "")
+		want, hits := list(h)
+		mustErr(t, h.ctx.NodeStatus(t.Context(), "acme.example.org", NodeOpts{}))
+		noLine(t, h, want, hits)
+		if h.anyReq("GET", "/nodes") {
+			t.Fatal("the node list was read")
+		}
+	})
+	t.Run("assess", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		registeredSpec(h)
+		want, hits := list(h)
+		mustErr(t, h.ctx.Assess(t.Context(), "test.kubehz.dev"))
+		noLine(t, h, want, hits)
+		if h.anyReq("GET", "/assessment") {
+			t.Fatal("the assessment was read")
+		}
+	})
+	t.Run("the assessment read", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		registeredSpec(h)
+		h.handle("GET /api/clusters", 200, `{"data":[{"id":"cl-1","domain":"test.kubehz.dev"}]}`)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /api/clusters/cl-1/assessment", redirectReply(http.StatusFound, target+"/moved", ""))
+		mustErr(t, h.ctx.Assess(t.Context(), "test.kubehz.dev"))
+		noLine(t, h, redirectLines("GET", "/api/clusters/cl-1/assessment", 302, host), hits)
+		mustNotContain(t, h.output(), "could not fetch")
+	})
+	t.Run("re-enroll", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		want, hits := list(h)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		noLine(t, h, want, hits)
+		if h.anyReq("POST", "/agent-token") {
+			t.Fatal("the agent token was posted")
+		}
+	})
+	t.Run("status", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		registeredSpec(h)
+		want, hits := list(h)
+		mustOK(t, h.ctx.Status(t.Context(), "test.kubehz.dev"), h.output())
+		noLine(t, h, want, hits)
+		mustContain(t, h.out.String(), "Status:  unknown (HTTP 302)\n")
+	})
+}
