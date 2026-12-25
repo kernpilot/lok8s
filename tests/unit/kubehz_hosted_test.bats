@@ -3380,10 +3380,11 @@ same"
 # _redirect_hosted_setup: a curl that replies to each hosted route with
 # STUB_LIST, STUB_CREATE, STUB_STATUS, STUB_KC or STUB_DELETE (the body, the
 # Location and the status on three lines, as kubehz::api_call reads its -w
-# output), and logs "<METHOD> <URL>" to CALLS. Any other request fails.
+# output), and logs "<METHOD> <URL>" to CALLS. A second list read gets
+# STUB_LIST2 when it is set. Any other request fails.
 _redirect_hosted_setup() {
   export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token"
-  export CALLS="${BATS_TEST_TMPDIR}/calls" STUB_LIST="" STUB_CREATE="" STUB_STATUS="" STUB_KC="" STUB_DELETE=""
+  export CALLS="${BATS_TEST_TMPDIR}/calls" STUB_LIST="" STUB_LIST2="" STUB_CREATE="" STUB_STATUS="" STUB_KC="" STUB_DELETE=""
   : > "${CALLS}"
   curl() {
     local method=GET url="" prev="" a reply=""
@@ -3394,7 +3395,11 @@ _redirect_hosted_setup() {
     done
     printf '%s %s\n' "${method}" "${url}" >> "${CALLS}"
     case "${method} ${url#https://api.kubehz.dev}" in
-      "GET /api/clusters?"*) reply="${STUB_LIST}" ;;
+      "GET /api/clusters?"*)
+        reply="${STUB_LIST}"
+        if [[ -n "${STUB_LIST2}" ]] && (( $(grep -c '^GET https://api.kubehz.dev/api/clusters?' "${CALLS}") > 1 )); then
+          reply="${STUB_LIST2}"
+        fi ;;
       "POST /api/clusters") reply="${STUB_CREATE}" ;;
       "GET /api/clusters/cl-1") reply="${STUB_STATUS}" ;;
       "GET /api/clusters/cl-1/kubeconfig") reply="${STUB_KC}" ;;
@@ -3449,19 +3454,22 @@ _redirect_hosted_setup() {
   assert_output 0
 
   # A redirect of the create (to a path of the api) leaves the result
-  # open: lo reads the list again.
+  # open: lo reads the list again, and the second read shows a new
+  # cluster.
   : > "${CALLS}"
   export STUB_LIST=$'{"ok":true,"data":[]}\n\n200' STUB_CREATE=$'\n/moved\n303'
+  export STUB_LIST2=$'{"ok":true,"data":[{"id":"cl-9","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}\n\n200'
   run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${spec}"
   assert_failure
   assert_equal "${stderr}" "$(_refusal POST /api/clusters 303 api.kubehz.dev)
 [error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 303). Possibly, kubehz made the cluster.
-  The cluster list shows no cluster for test.kubehz.dev now.
+  The cluster list shows cluster cl-9 for test.kubehz.dev:  lo kubehz cluster get cl-9
 ${tail}"
-  run grep -c -e '^POST ' "${CALLS}"
-  assert_output 1
-  run grep -c moved "${CALLS}"
-  assert_output 0
+  run cat "${CALLS}"
+  assert_output "GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev
+POST https://api.kubehz.dev/api/clusters
+GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
+  export STUB_LIST2=""
 
   # The kubeconfig: the old file stays.
   : > "${CALLS}"
@@ -3490,24 +3498,50 @@ ${tail}"
 # The status read and the list read are quiet: curl gets --stderr
 # /dev/null, so its own lines stay out of the reply of lo, as before
 # (kubehz::api_call quiet). The create, the kubeconfig and the delete are
-# not quiet.
+# not quiet. Each call of a create and of a destroy runs, with its rc.
 @test "hosted: the status read and the list read keep curl's own lines quiet" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
-  export KUBEHZ_TOKEN="test-token" ARGV="${BATS_TEST_TMPDIR}/argv"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token" ARGV="${BATS_TEST_TMPDIR}/argv"
   : > "${ARGV}"
   curl() {
-    local a url=""
-    for a in "$@"; do [[ "${a}" != https://* ]] || url="${a}"; done
-    printf '%s|%s\n' "${url#https://api.kubehz.dev}" "$*" >> "${ARGV}"
-    printf '%s\n\n200' '{"ok":true,"data":[]}'
+    local a url="" method=GET prev=""
+    for a in "$@"; do
+      [[ "${prev}" != -X ]] || method="${a}"
+      [[ "${a}" != https://* ]] || url="${a}"
+      prev="${a}"
+    done
+    printf '%s %s|%s\n' "${method}" "${url#https://api.kubehz.dev}" "$*" >> "${ARGV}"
+    case "${method} ${url#https://api.kubehz.dev}" in
+      "GET /api/clusters?"*) printf '%s\n\n200' '{"ok":true,"data":[]}' ;;
+      "POST /api/clusters") printf '%s\n\n201' '{"ok":true,"data":{"id":"cl-1","status":"Creating"}}' ;;
+      "GET /api/clusters/cl-1") printf '%s\n\n200' '{"ok":true,"data":{"status":"Running"}}' ;;
+      "GET /api/clusters/cl-1/kubeconfig") printf 'kc\n\n\n200' ;;
+      "DELETE /api/clusters/cl-1") printf '%s\n\n200' '{"ok":true}' ;;
+      *) return 7 ;;
+    esac
   }
   export -f curl
-  kubehz::_hosted_status_read "https://api.kubehz.dev" cl-1 > /dev/null || true
-  kubehz::_hosted_listed "https://api.kubehz.dev" test.kubehz.dev || true
-  kubehz::_hosted_kubeconfig_get "https://api.kubehz.dev" cl-1 > /dev/null || true
-  run grep -c -e '^/api/clusters/cl-1|.* --stderr /dev/null ' -e '^/api/clusters?perPage=500&domain=test.kubehz.dev|.* --stderr /dev/null ' "${ARGV}"
-  assert_output 2
-  run grep -c -e '^/api/clusters/cl-1/kubeconfig|.*--stderr' "${ARGV}"
+  local spec="${BATS_TEST_TMPDIR}/clusters/test.kubehz.dev/cluster.lok8s.yaml"
+  printf 'kind: KubeOne\nmetadata:\n  name: test.kubehz.dev\nspec:\n  cluster:\n    domain: test.kubehz.dev\n  kubernetes:\n    version: v1.31.10\n  kubehz:\n    hosting: hosted\n' > "${spec}"
+  run kubehz::_hosted_status_read "https://api.kubehz.dev" cl-1
+  assert_success
+  assert_output Running
+  run kubehz::_hosted_listed "https://api.kubehz.dev" test.kubehz.dev
+  assert_failure 2
+  run kubehz::provision_hosted test.kubehz.dev "${spec}"
+  assert_success
+  kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
+  run kubehz::destroy_hosted test.kubehz.dev "${spec}"
+  assert_success
+  # Quiet: each status read and each list read. Not quiet: the create, the
+  # kubeconfig and the delete, one of each.
+  run grep -c -E '^GET /api/clusters(/cl-1|\?perPage=500&domain=test\.kubehz\.dev)\|' "${ARGV}"
+  assert_output 4
+  run grep -c -E '^GET /api/clusters(/cl-1|\?perPage=500&domain=test\.kubehz\.dev)\|.* --stderr /dev/null ' "${ARGV}"
+  assert_output 4
+  run grep -c -E '^(POST /api/clusters|GET /api/clusters/cl-1/kubeconfig|DELETE /api/clusters/cl-1)\|' "${ARGV}"
+  assert_output 3
+  run grep -c -E '^(POST /api/clusters|GET /api/clusters/cl-1/kubeconfig|DELETE /api/clusters/cl-1)\|.*--stderr' "${ARGV}"
   assert_output 0
 }
