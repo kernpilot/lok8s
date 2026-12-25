@@ -2,6 +2,8 @@ package kubehz
 
 import (
 	"errors"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -208,4 +210,87 @@ func TestClaimKeyOwnershipDeregister(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hcloudRedirectLines is what hcloudRedirectRefused prints for a reply of
+// the Hetzner Cloud api with code and a Location on host.
+func hcloudRedirectLines(method, path string, code int, host string) string {
+	return "[error] kubehz: the Hetzner Cloud api replied to " + method + " " + path + " with HTTP " + strconv.Itoa(code) +
+		", a redirect to " + host + ".\n" + "  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect.\n"
+}
+
+// The calls to the Hetzner Cloud api follow no redirect: the refusal names
+// that api and HCLOUD_API_BASE, and no next call goes to it. The register
+// stops the claim key after a redirect of the key list or of the upload;
+// deregister removes the cluster and keeps the key after a redirect of the
+// key list. The bats twin: "claim key: a redirect of the Hetzner Cloud api
+// is refused, and no next call goes to it" in
+// tests/unit/kubehz_register_test.bats.
+func TestTheClaimKeyRefusesAHetznerCloudRedirect(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) *harness {
+		h := newHarness(t)
+		h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+		h.handle("POST /api/clusters/register", 200, claimRegisterAnswer)
+		return h
+	}
+	t.Run("the key list of the register", func(t *testing.T) {
+		t.Parallel()
+		h := setup(t)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /v1/ssh_keys", redirectReply(http.StatusFound, target+"/moved", ""))
+		h.handle("POST /v1/ssh_keys", 201, `{"ssh_key":{"id":43}}`)
+		if err := h.ctx.ensureClaimKey(t.Context(), "test.kubehz.dev", h.apiURL()); !errors.Is(err, errHcloudRedirect) {
+			t.Fatalf("err = %v, want errHcloudRedirect", err)
+		}
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), hcloudRedirectLines("GET", "/v1/ssh_keys", 302, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		if h.anyReq("POST", "/v1/ssh_keys") || h.anyReq("DELETE", "/v1/ssh_keys") {
+			t.Fatal("a next call went to the Hetzner Cloud api")
+		}
+	})
+	t.Run("the upload", func(t *testing.T) {
+		t.Parallel()
+		h := setup(t)
+		h.handle("GET /v1/ssh_keys", 200, `{"ssh_keys":[]}`)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("POST /v1/ssh_keys", redirectReply(http.StatusFound, target+"/moved", ""))
+		if err := h.ctx.ensureClaimKey(t.Context(), "test.kubehz.dev", h.apiURL()); !errors.Is(err, errHcloudRedirect) {
+			t.Fatalf("err = %v, want errHcloudRedirect", err)
+		}
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), hcloudRedirectLines("POST", "/v1/ssh_keys", 302, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		mustNotContain(t, h.output(), "uploaded")
+	})
+	t.Run("the key list of deregister", func(t *testing.T) {
+		t.Parallel()
+		h := setup(t)
+		h.env["KUBEHZ_TOKEN"] = "test-token"
+		h.handle("GET /api/clusters", 200, registryListFixture)
+		h.handle("DELETE /api/clusters/cl-old", 200, `{"ok":true,"data":{"deleted":true,"id":"cl-old"}}`)
+		target, host, hits := redirectTarget(t)
+		// The body holds the own key of the cluster: a list read from it
+		// would delete the key.
+		h.handleFunc("GET /v1/ssh_keys", redirectReply(http.StatusFound, target+"/moved",
+			`{"ssh_keys":[{"id":42,"name":"kubehz-claim-test.kubehz.dev","labels":{"`+claimKeyLabel+`":"`+claimKeyMark("test.kubehz.dev")+`"}}]}`))
+		mustOK(t, h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", ""), h.output())
+		mustContain(t, h.out.String(), "removed from the platform")
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), hcloudRedirectLines("GET", "/v1/ssh_keys", 302, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		if h.anyReq("DELETE", "/v1/ssh_keys") {
+			t.Fatal("a key was deleted")
+		}
+	})
 }

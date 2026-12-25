@@ -21,10 +21,6 @@ NO_REDIRECT_ALLOW=(
   # The script of the agent CronJob runs in its own image: its calls get a
   # change of their own (no function: "-").
   "libs/kubehz/manifests/agent/cronjob.yaml - 3"
-  # The register, claim, status, assess, re-enroll and deregister flows:
-  # the second change of #632 moves them.
-  "libs/kubehz/main kubehz::deregister_cluster 2"
-  "libs/kubehz/main kubehz::ensure_claim_key 3"
 )
 
 # _follows_redirect <text>: rc 0 when the words of <text> (a curl call)

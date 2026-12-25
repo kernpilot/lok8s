@@ -59,10 +59,6 @@ func TestRedirectHost(t *testing.T) {
 	}
 }
 
-// movesNext is the reason of each call that the second change of #632
-// moves to requestNoRedirect or requestSentNoRedirect.
-const movesNext = "a call of the register, claim, status, assess, re-enroll or deregister flow: the second change of #632 moves it"
-
 // followSites are the calls of the package that can follow a redirect, as
 // "<function> <callee>", and why each is still here. A call can follow a
 // redirect when it sends with http.Client.Do (a call of Do, or Do as a
@@ -78,10 +74,6 @@ var followSites = map[string]string{
 	"agentCall Do":        "the client of the agent commands: its CheckRedirect follows none",
 	"tokenAttempt Do":     "the token client of the agent key: its CheckRedirect follows none",
 	"fetchSnapshot fetch": "a presigned https URL of a handover snapshot, with no token",
-
-	"DeregisterCluster fetch": movesNext,
-	"ensureClaimKey fetch":    movesNext,
-	"findOwnClaimKey fetch":   movesNext,
 }
 
 // Each call of the package that can follow a redirect is an entry of

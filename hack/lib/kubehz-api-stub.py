@@ -88,6 +88,10 @@ OWN_MARK = "303972d926cdaf0cc2869d244c134014"
 # GET /v1/ssh_keys?name= answers by the key name: the key that lo made for
 # own-key.dev, a key without labels (a person's, or one of an older lo),
 # and a key with the label of another cluster.
+# GET /v1/ssh_keys?name= of this key replies with a redirect: lo follows
+# none, and sends no next call to the Hetzner Cloud api.
+MOVED_KEY = "kubehz-claim-moved-key.dev"
+
 SSH_KEYS = {
     "kubehz-claim-own-key.dev": {"id": 42, "name": "kubehz-claim-own-key.dev",
                                  "labels": {"lok8s.dev/kubehz-claim": OWN_MARK}},
@@ -531,6 +535,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command == "POST":
                 return self.answer(201, {"ssh_key": {"id": 43}})
             name = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("name", [""])[0]
+            if name == MOVED_KEY:
+                return self.answer(302, "", {"Location": "https://elsewhere.example/v1/ssh_keys"})
             key = SSH_KEYS.get(name)
             return self.answer(200, {"ssh_keys": [key] if key else []})
         if self.command == "DELETE" and path.startswith("/v1/ssh_keys/"):

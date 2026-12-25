@@ -56,26 +56,31 @@ func claimKeyMark(domain string) string {
 //   - a key that lo did not make for this cluster: "", foreign true. Then
 //     findOwnClaimKey says why lo leaves it alone (verb is what lo does not
 //     do to it: "replace" or "delete").
-func (c *Context) findOwnClaimKey(ctx context.Context, hcloudAPI string, auth bearer, name, domain, verb string) (id string, foreign bool) {
-	raw, err := c.fetch(ctx, "GET", hcloudAPI+"/v1/ssh_keys?name="+url.QueryEscape(name), auth, nil)
+func (c *Context) findOwnClaimKey(ctx context.Context, hcloudAPI string, auth bearer, name, domain, verb string) (id string, foreign bool, err error) {
+	raw, err := c.hcloudFetch(ctx, "GET", hcloudAPI, "/v1/ssh_keys?name="+url.QueryEscape(name), auth, nil)
+	// A redirect: hcloudFetch printed the refusal, and the caller sends no
+	// next call to the Hetzner Cloud api.
+	if errors.Is(err, errHcloudRedirect) {
+		return "", false, err
+	}
 	if err != nil {
-		return "", false
+		return "", false, nil
 	}
 	lv, ok := parseJSON(raw)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	keys, _ := jget(lv, "ssh_keys").([]any)
 	if len(keys) == 0 {
-		return "", false
+		return "", false, nil
 	}
 	if id = jstrOr(keys[0], "", "id"); id == "" {
-		return "", false
+		return "", false, nil
 	}
 	head := fmt.Sprintf("kubehz: lo does not %s the SSH key '%s' in your Hetzner Cloud project: ", verb, name)
 	switch jstrOr(keys[0], "", "labels", claimKeyLabel) {
 	case claimKeyMark(domain):
-		return id, false
+		return id, false, nil
 	case "":
 		next := fmt.Sprintf("delete it (Hetzner Console -> Security -> SSH keys), then run 'lo kubehz register --domain %s' again", domain)
 		if verb == "delete" {
@@ -85,7 +90,7 @@ func (c *Context) findOwnClaimKey(ctx context.Context, hcloudAPI string, auth be
 	default:
 		c.warnf("%sits label %s does not match %s, so another cluster made it.", head, claimKeyLabel, domain)
 	}
-	return "", true
+	return "", true, nil
 }
 
 // ensureClaimKey ports kubehz::ensure_claim_key — the PRIMARY registration
@@ -127,14 +132,21 @@ func (c *Context) ensureClaimKey(ctx context.Context, domain, apiURL string) err
 	hcloudAuth := withBearer(c.getenv("HCLOUD_TOKEN"))
 	// Replace by name, but only our own key: a stale claim key of this
 	// cluster must not linger, and a key that someone else made stays.
-	existingID, foreign := c.findOwnClaimKey(ctx, hcloudAPI, hcloudAuth, keyName, domain, "replace")
+	// Each call to the Hetzner Cloud api follows no redirect (hcloudFetch):
+	// after a refused redirect no next call goes to that api.
+	existingID, foreign, err := c.findOwnClaimKey(ctx, hcloudAPI, hcloudAuth, keyName, domain, "replace")
+	if err != nil {
+		return err
+	}
 	if foreign {
 		return errClaimKeyNotOwn
 	}
 	if existingID != "" {
-		_, _ = c.fetch(ctx, "DELETE", hcloudAPI+"/v1/ssh_keys/"+existingID, hcloudAuth, nil)
+		if _, err := c.hcloudFetch(ctx, "DELETE", hcloudAPI, "/v1/ssh_keys/"+existingID, hcloudAuth, nil); errors.Is(err, errHcloudRedirect) {
+			return err
+		}
 	}
-	if _, err := c.fetch(ctx, "POST", hcloudAPI+"/v1/ssh_keys", hcloudAuth,
+	if _, err := c.hcloudFetch(ctx, "POST", hcloudAPI, "/v1/ssh_keys", hcloudAuth,
 		compactJSON(jsonPair{"name", keyName}, jsonPair{"public_key", publicKey},
 			jsonPair{"labels", map[string]string{claimKeyLabel: claimKeyMark(domain)}})); err != nil {
 		return err
@@ -551,9 +563,9 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 		hcloudAPI := c.hcloudAPIBase()
 		if err := c.requireHTTPS(hcloudAPI, "HCLOUD_API_BASE"); err == nil && c.credentialOK("HCLOUD_TOKEN") {
 			auth := withBearer(hcloudToken)
-			keyID, _ := c.findOwnClaimKey(ctx, hcloudAPI, auth, "kubehz-claim-"+domain, domain, "delete")
+			keyID, _, _ := c.findOwnClaimKey(ctx, hcloudAPI, auth, "kubehz-claim-"+domain, domain, "delete")
 			if keyID != "" {
-				_, _ = c.fetch(ctx, "DELETE", hcloudAPI+"/v1/ssh_keys/"+keyID, auth, nil)
+				_, _ = c.hcloudFetch(ctx, "DELETE", hcloudAPI, "/v1/ssh_keys/"+keyID, auth, nil)
 			}
 		}
 	}

@@ -1752,7 +1752,7 @@ EOF
   # name (SSH_KEYS). The request log joins stdout. Each run starts with no
   # .kubehz-bind: the claim-key answer hands out a bind secret, and the run
   # of the other implementation must not send it.
-  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev; do
+  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev moved-key.dev; do
     mk "${KEY_DOMAIN}" <<EOF
 kind: Lo
 metadata:
@@ -1795,12 +1795,21 @@ EOF
     [[ "${KEY_DOMAIN}" != own-key.dev ]] || TICKET_WANT=hidden
     ticket_check "${UNBOUND}" kubehz register --domain "${KEY_DOMAIN}"
   done
+  # moved-key.dev: the key list replies with a redirect. Both refuse it,
+  # upload no key, and fall back to the fingerprint announce.
+  KEY_DOMAIN=moved-key.dev TICKET_WANT=none
+  ticket_check "${UNBOUND}" kubehz register --domain "${KEY_DOMAIN}"
+  kc_reason "register moved-key.dev" "the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to elsewhere.example."
+  if grep -q -e '"path": "/v1/ssh_keys"' "${WORK}/go.out"; then
+    fail "register moved-key.dev: a next call to the Hetzner Cloud api"
+  fi
   KEY_DOMAIN=own-key.dev TICKET_WANT=shown
   ticket_check "${UNBOUND}" kubehz register --domain "${KEY_DOMAIN}" --print-token
   export KUBEHZ_TOKEN=parity-jwt
-  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev; do
+  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev moved-key.dev; do
     key_check - kubehz deregister --domain "${KEY_DOMAIN}"
   done
+  kc_reason "deregister moved-key.dev" "the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to elsewhere.example."
   unset KUBEHZ_TOKEN HCLOUD_TOKEN HCLOUD_API_BASE KEY_DOMAIN TICKET_WANT
   unset SSL_CERT_FILE CURL_CA_BUNDLE BIND_FIXTURE BIND_FIXTURES BIND_PREFIXED
 fi
