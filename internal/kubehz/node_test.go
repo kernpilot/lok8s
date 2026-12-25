@@ -1656,7 +1656,7 @@ func TestNodeRemoveAndMintRefuseARedirect(t *testing.T) {
 	h.handleFunc("DELETE /api/clusters/cl-1234abcd/nodes/box-1", redirect(http.StatusTemporaryRedirect))
 	mustErr(t, h.ctx.NodeRemove(t.Context(), "acme.example.org", NodeOpts{Name: "box-1"}))
 	want := "[error] kubehz: the api replied to DELETE /api/clusters/cl-1234abcd/nodes/box-1 with HTTP 307, a redirect to " + host + ".\n" +
-		"  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+		"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 	if got := h.errOut.String(); got != want {
 		t.Fatalf("remove: stderr\n%s\nwant\n%s", got, want)
 	}
@@ -1696,7 +1696,7 @@ func TestNodeStatusRefusesARedirect(t *testing.T) {
 		})
 		mustErr(t, h.ctx.NodeStatus(t.Context(), "acme.example.org", NodeOpts{}))
 		mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to GET /api/clusters/cl-1234abcd/nodes with HTTP 302, a redirect to "+host+".\n"+
-			"  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n")
+			"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n")
 		if h.anyReq("GET", "/moved") {
 			t.Fatalf("%s: the redirect was followed: %+v", loc, h.reqs())
 		}

@@ -323,6 +323,32 @@ func TestDestroyShared(t *testing.T) {
 // a 3xx reply is refused with its status and the host that its Location
 // names, and the Location gets no request. The bats twins:
 // "space_ensure, space_mint_join and destroy_shared: a redirect is refused".
+// The wait for Active reads the phase from the reply of the route (200)
+// only. A redirect whose body says Active is refused with the redirect line,
+// and a 500 whose body says Active is no Active: the wait ends at its time
+// limit. The bats twin: "space_wait_active: the phase comes from a 200 only,
+// and a redirect is refused".
+func TestSpaceWaitActiveNeedsTheReplyOfTheRoute(t *testing.T) {
+	t.Parallel()
+	const active = `{"ok":true,"data":{"id":"sp-123","status":"Active"}}`
+	h := newHarness(t)
+	h.handleFunc("GET /api/spaces/sp-123", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://other.example/api/spaces/sp-123")
+		w.WriteHeader(http.StatusPermanentRedirect)
+		_, _ = io.WriteString(w, active)
+	})
+	mustErr(t, h.ctx.spaceWaitActive(t.Context(), &Config{APIURL: h.apiURL()}, "sp-123", 300))
+	want := "[error] kubehz: the api replied to GET /api/spaces/sp-123 with HTTP 308, a redirect to other.example.\n" + "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+	if got := h.errOut.String(); got != want {
+		t.Fatalf("stderr\n%s\nwant\n%s", got, want)
+	}
+
+	h = newHarness(t)
+	h.handle("GET /api/spaces/sp-123", 500, active)
+	mustErr(t, h.ctx.spaceWaitActive(t.Context(), &Config{APIURL: h.apiURL()}, "sp-123", 10))
+	mustContain(t, h.errOut.String(), "Timed out waiting for space sp-123 to become Active after 10s")
+}
+
 func TestSpaceLifecycleRefusesARedirect(t *testing.T) {
 	t.Parallel()
 	redirect := func(code int, loc string) http.HandlerFunc {
@@ -331,7 +357,7 @@ func TestSpaceLifecycleRefusesARedirect(t *testing.T) {
 			w.WriteHeader(code)
 		}
 	}
-	const help = "  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+	const help = "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 
 	h := newHarness(t)
 	spec := spaceSpec(h, spaceBlock)

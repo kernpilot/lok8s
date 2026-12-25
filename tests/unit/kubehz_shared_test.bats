@@ -2489,7 +2489,7 @@ _redirect_curl() {
 @test "space_ensure, space_mint_join and destroy_shared: a redirect is refused" {
   bats_require_minimum_version 1.5.0
   yq_space_defaults
-  local help="  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local help="  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 
   _redirect_curl "POST /api/spaces" 307 "https://other.example/api/spaces"
   kubehz::space_config "acme.example.org" "/dev/null"
@@ -2733,6 +2733,28 @@ _redirect_curl() {
   run kubehz::validate_config
   [ "$status" -ne 0 ]
   [[ "$output" == *"access: none"* ]]
+}
+
+# The wait for Active reads the phase from the reply of the route (200)
+# only. A redirect whose body says Active is refused with the redirect line
+# (the quiet call printed it to /dev/null), and a 500 whose body says Active
+# is no Active: the wait ends at its time limit. The Go twin:
+# TestSpaceWaitActiveNeedsTheReplyOfTheRoute.
+@test "space_wait_active: the phase comes from a 200 only, and a redirect is refused" {
+  bats_require_minimum_version 1.5.0
+  export STUB_CODE=308
+  curl() { printf '%s\n%s\n%s' '{"ok":true,"data":{"id":"sp-x","status":"Active"}}' "https://other.example/api/spaces/sp-x" "${STUB_CODE}"; }
+  export -f curl
+  run --separate-stderr kubehz::space_wait_active "sp-x" 60
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/spaces/sp-x with HTTP 308, a redirect to other.example."$'\n'"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+
+  export STUB_CODE=500
+  sleep() { :; }
+  export -f sleep
+  run --separate-stderr kubehz::space_wait_active "sp-x" 10
+  assert_failure
+  [[ "${stderr}" == *"Timed out waiting for space sp-x to become Active after 10s"* ]] || { echo "${stderr}"; return 1; }
 }
 
 @test "space_wait_active: fails fast on 401 instead of looping to timeout" {

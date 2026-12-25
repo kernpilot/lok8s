@@ -633,7 +633,7 @@ _unknown_lines() {
 @test "errors: a redirect of the request is refused with its status and host, and not followed" {
   _stub_all
   export STUB_FOLLOW_LOG="${BATS_TEST_TMPDIR}/follow.log"
-  local code help="  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local code help="  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   for code in 301 302 303 307 308; do
     : > "${STUB_FOLLOW_LOG}"
     export STUB_ACT_CODE="${code}" STUB_ACT_BODY="" STUB_REDIRECT="https://other.example:8443/api/x?t=1"

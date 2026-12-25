@@ -1174,7 +1174,7 @@ EOF
   # user part, none, and one that does not parse name no host.
   check_api - kubehz node cordon --name moved-1 --domain acme.dev
   kc_reason "cordon, a redirect with a user part" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-1/cordon with HTTP 302, a redirect to an unknown address."
-  kc_reason "cordon, a redirect, the help" "  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  kc_reason "cordon, a redirect, the help" "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   check_api - kubehz node cordon --name moved-4 --domain acme.dev
   kc_reason "cordon, a Location that does not parse" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-4/cordon with HTTP 302, a redirect to an unknown address."
   check_api - kubehz node drain --name moved-2 --domain acme.dev

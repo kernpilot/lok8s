@@ -71,7 +71,22 @@ func (c *Context) request(ctx context.Context, method, url string, auth bearer, 
 // other address, also not to another scheme or port of the same host
 // (bash: kubehz::space_api_call runs curl without -L).
 func (c *Context) requestNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, error) {
-	return c.send(ctx, roundTrip(c.httpClient()), method, url, auth, body)
+	client := c.httpClient()
+	ctx, cancel := clientDeadline(ctx, client)
+	defer cancel()
+	return c.send(ctx, roundTrip(client), method, url, auth, body)
+}
+
+// clientDeadline bounds ctx by client.Timeout when the client has one.
+// RoundTrip does not apply the Timeout of http.Client; a deadline of the
+// context bounds the body read of send too, as the Timeout does. The
+// client of lo (httpClient) sets no Timeout (its transport bounds the
+// wait for the headers) and no Jar, so RoundTrip loses no cookie either.
+func clientDeadline(ctx context.Context, client *http.Client) (context.Context, context.CancelFunc) {
+	if client.Timeout > 0 {
+		return context.WithTimeout(ctx, client.Timeout)
+	}
+	return ctx, func() {}
 }
 
 // doFunc sends one request: http.Client.Do, or the RoundTrip of a
@@ -92,8 +107,9 @@ func roundTrip(client *http.Client) doFunc {
 
 // redirectSchemeRe is the scheme at the start of a Location;
 // redirectHostRe is a host[:port] that a message shows: a DNS name or an
-// IPv4 address in ASCII, or an IPv6 address in brackets, and a port of 1
-// to 5 digits.
+// IPv4 address in ASCII, or a bracketed host of hex digits, colons and
+// dots, and a port of 1 to 5 digits (for the display only: [abc] and port
+// 99999 pass).
 var (
 	redirectSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
 	redirectHostRe   = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?$`)
@@ -182,7 +198,10 @@ func (c *Context) requestSent(ctx context.Context, method, url string, auth bear
 // requestSentNoRedirect is requestSent that follows no redirect
 // (requestNoRedirect). maintain uses it.
 func (c *Context) requestSentNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
-	return c.sendTraced(ctx, roundTrip(c.httpClient()), method, url, auth, body)
+	client := c.httpClient()
+	ctx, cancel := clientDeadline(ctx, client)
+	defer cancel()
+	return c.sendTraced(ctx, roundTrip(client), method, url, auth, body)
 }
 
 // sendTraced is send, plus whether the request left this machine.

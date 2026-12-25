@@ -208,7 +208,9 @@ kubehz::space_api_mint_max_time() { echo 150; }
 # port of the same host. A 3xx reply is refused with its status and the
 # host that its Location names (kubehz::space_redirect_refused), and the
 # function returns 1 with an empty KUBEHZ_SPACE_API_CURL_RC, as after the
-# refusal of the token: the caller prints no other line. The Go twin is
+# refusal of the token: the caller prints no other line. The Location of
+# each reply is in KUBEHZ_SPACE_API_LOCATION, so a quiet caller (its
+# stderr to /dev/null) can print the refusal itself. The Go twin is
 # requestNoRedirect in spaceAPI, spaceAPIQuiet, spaceKubeconfig and
 # maintain.
 # Usage: kubehz::space_api_call <method> <path> [json_body] [mark-nul]
@@ -230,6 +232,7 @@ kubehz::space_api_call() {
   # can hold a join ticket). The response global is checked below.
   KUBEHZ_SPACE_API_STATUS=""
   KUBEHZ_SPACE_API_CURL_RC=""
+  KUBEHZ_SPACE_API_LOCATION=""
   KUBEHZ_SPACE_API_BODY=""
   local +x +i body raw location || { error "kubehz::space_api_call: a local cannot be declared (a readonly name)"; return 1; }
   body="${3:-}"
@@ -294,6 +297,7 @@ kubehz::space_api_call() {
   location="${raw##*$'\n'}"
   raw="${raw%$'\n'*}"
   KUBEHZ_SPACE_API_BODY="${raw}"
+  KUBEHZ_SPACE_API_LOCATION="${location}"
 
   if [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
     kubehz::space_redirect_refused "${method}" "${path}" "${location}"
@@ -307,8 +311,9 @@ kubehz::space_api_call() {
 # <request_url> for a relative one, up to the first /, ? or #. It prints
 # nothing for a Location that is empty or has a scheme with no //, and for
 # an authority over 260 bytes or not of the form host[:port]: a DNS name or
-# an IPv4 address in ASCII, or an IPv6 address in brackets, and a port of 1
-# to 5 digits. So a user part, a backslash, a space, a percent sign, a
+# an IPv4 address in ASCII, or a bracketed host of hex digits, colons and
+# dots, and a port of 1 to 5 digits (for the display only: [abc] and port
+# 99999 pass). So a user part, a backslash, a space, a percent sign, a
 # character outside ASCII or an empty port gives no host: the message then
 # says "an unknown address". The header is read as it came, without a URL
 # parser, so the Go twin (redirectHost) gives the same host.
@@ -343,7 +348,7 @@ kubehz::space_redirect_refused() {
   local host
   host=$(kubehz::redirect_host "${LOK8S_KUBEHZ_API_URL}${2}" "${3}")
   error "kubehz: the api replied to ${1} ${2} with HTTP ${KUBEHZ_SPACE_API_STATUS}, a redirect to ${host:-an unknown address}."
-  echo "  lo follows no redirect on a call that carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect." >&2
+  echo "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect." >&2
 }
 
 # A jq def: a SERVER string without each code point of unshown
@@ -625,10 +630,19 @@ kubehz::space_wait_active() {
       404)
         error "space ${space_id} vanished while waiting for it to become Active"
         return 1 ;;
+      3??)
+        # The quiet call printed its refusal to /dev/null: say it here.
+        kubehz::space_redirect_refused GET "/api/spaces/${space_id}" "${KUBEHZ_SPACE_API_LOCATION}"
+        return 1 ;;
     esac
     # The api serves the observed `status` overlay, never `phase` — reading
-    # phase kept this loop at "Unknown" until timeout.
-    phase=$(echo "${KUBEHZ_SPACE_API_BODY}" | jq -r '.data.status // .status // "Unknown"' 2>/dev/null) || phase="Unknown"
+    # phase kept this loop at "Unknown" until timeout. Only the reply of
+    # the route (200) holds it: the body of another status says nothing
+    # about the Space (the Go twin: spaceWaitActive).
+    phase="Unknown"
+    if [[ "${KUBEHZ_SPACE_API_STATUS}" == 200 ]]; then
+      phase=$(echo "${KUBEHZ_SPACE_API_BODY}" | jq -r '.data.status // .status // "Unknown"' 2>/dev/null) || phase="Unknown"
+    fi
     case "${phase}" in
       Active)
         debug "Space ${space_id} is Active"
