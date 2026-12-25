@@ -38,7 +38,7 @@ CR_TABLE=(
   "wait-for-cluster|kubehz::wait_for_cluster http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "provision-hosted|kubehz::provision_hosted http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "destroy-hosted|kubehz::destroy_hosted http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
-  "space-api|kubehz::space_api_call http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
+  "space-api|kubehz::api_call http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "node-preflight|node::api_access http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "node-space-preflight|node::api_access http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "agent-token|kubehz::agent_session kubehz::token_has_control|kubehz space list: the access token holds a control character|1|none"

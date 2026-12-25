@@ -113,7 +113,13 @@ curl_respond() {
     */nodes/join-token) out="${JOIN_MINT_BODY}"; code=201 ;;
   esac
   printf '%s' "${out}"
-  [[ " $* " != *'%{http_code}'* ]] || printf '\n%s' "${code}"
+  # kubehz::api_call reads an empty Location line before the status (its
+  # -w); the other calls read the status alone.
+  if [[ " $* " == *'%header{location}'* ]]; then
+    printf '\n\n%s' "${code}"
+  elif [[ " $* " == *'%{http_code}'* ]]; then
+    printf '\n%s' "${code}"
+  fi
   return 0
 }
 
@@ -401,6 +407,7 @@ YAML
 
 @test "kubehz hosted: create, wait, kubeconfig and destroy send the bearer in a curl config" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   local yaml
   yaml=$(_cluster_yaml)

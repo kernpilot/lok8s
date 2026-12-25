@@ -194,6 +194,8 @@ func (c *Context) spaceAPI(ctx context.Context, cfg *Config, method, path string
 // unknown address" (bash: kubehz::space_redirect_refused). lo did not
 // follow the redirect and sends the request nowhere else.
 func (c *Context) redirectRefused(method, path string, res *httpResult) {
+	// The path without its query: the line names the route.
+	path, _, _ = strings.Cut(path, "?")
 	host := res.RedirectHost
 	if host == "" {
 		host = "an unknown address"

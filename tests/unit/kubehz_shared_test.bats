@@ -2247,7 +2247,7 @@ _stub_mktemp() {
     rm -f -- "${ENV_DIR}/curl.env" "${ENV_DIR}/after.env" "${ENV_DIR}/escaped.after"
     run _nameref_api "${name}" "${canary}"
     assert_failure 1
-    assert_output --partial "kubehz::space_api_call: a local cannot be declared (a readonly name)"
+    assert_output --partial "kubehz::api_call: a local cannot be declared (a readonly name)"
     refute_output --partial "kubehz API unreachable"
     refute_output --partial "${canary}"
     refute_output --partial "${RESP_CANARY}"
@@ -2339,7 +2339,7 @@ _stub_mktemp() {
     rm -f -- "${ENV_DIR}/curl.env" "${ENV_DIR}/after.env" "${ENV_DIR}/escaped.after"
     run "${f}"
     assert_failure 1
-    assert_output --partial "kubehz::space_api_call: KUBEHZ_SPACE_API_BODY is not a plain variable (a nameref, an integer or an export of the caller)"
+    assert_output --partial "kubehz::api_call: KUBEHZ_SPACE_API_BODY is not a plain variable (a nameref, an integer or an export of the caller)"
     refute_output --partial "${RESP_CANARY}"
     [ ! -e "${ENV_DIR}/curl.env" ]
   done
@@ -2784,6 +2784,67 @@ _redirect_curl() {
   [[ "${stderr}" != *"${STUB_MARK}"* ]] || { echo "the trace holds the query of the Location"; return 1; }
   run grep -c -e "t=${STUB_MARK}" -e KUBEHZ_SPACE_API_REDIRECT_HOST "${BATS_TEST_TMPDIR}/child.env"
   assert_output 0
+}
+
+# kubehz::space_api_call is a wrapper of kubehz::api_call with the base of
+# the active domain (LOK8S_KUBEHZ_API_URL). At its boundary the call is the
+# same as before the core took a base: the URL, the globals and the codes of
+# a 2xx, a reply that is no 2xx, a curl failure and a redirect.
+@test "space_api_call: the URL, the globals and the codes at the base of the domain" {
+  export LOK8S_KUBEHZ_API_URL="https://api.example.test" KUBEHZ_TOKEN="t" URLS="${BATS_TEST_TMPDIR}/urls"
+  : > "${URLS}"
+  curl() {
+    local a url=""
+    for a in "$@"; do [[ "${a}" != https://* ]] || url="${a}"; done
+    printf '%s\n' "${url}" >> "${URLS}"
+    case "${STUB}" in
+      ok) printf '%s\n\n200' '{"ok":true}' ;;
+      refused) printf '%s\n\n404' '{"ok":false}' ;;
+      fail) return 7 ;;
+      moved) printf '\n%s\n302' 'https://other.example/x' ;;
+    esac
+  }
+  export -f curl
+  local rc state
+  _state() { state="${rc}|${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_BODY}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_REDIRECT_HOST}"; }
+  export STUB=ok
+  rc=0; kubehz::space_api_call GET /api/spaces/sp-1 || rc=$?; _state
+  assert_equal "${state}" '0|200|{"ok":true}||'
+  export STUB=refused
+  rc=0; kubehz::space_api_call GET /api/spaces/sp-1 || rc=$?; _state
+  assert_equal "${state}" '2|404|{"ok":false}||'
+  export STUB=fail
+  rc=0; kubehz::space_api_call GET /api/spaces/sp-1 || rc=$?; _state
+  assert_equal "${state}" '1|||7|'
+  export STUB=moved
+  rc=0; kubehz::space_api_call GET /api/spaces/sp-1 2> "${BATS_TEST_TMPDIR}/err" || rc=$?; _state
+  assert_equal "${state}" '1|302|||other.example'
+  run cat "${BATS_TEST_TMPDIR}/err"
+  assert_output "[error] kubehz: the api replied to GET /api/spaces/sp-1 with HTTP 302, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  run cat "${URLS}"
+  assert_output "$(printf 'https://api.example.test/api/spaces/sp-1\n%.0s' 1 2 3 4)"
+}
+
+# The wrapper holds the trace guard, as kubehz::api_call does: under a
+# caller's set -x the trace holds the line of the caller, and no forward to
+# kubehz::api_call with the base and the body.
+@test "space_api_call: under a caller's set -x the trace holds the call of the caller only" {
+  bats_require_minimum_version 1.5.0
+  export LOK8S_KUBEHZ_API_URL="https://api.example.test" KUBEHZ_TOKEN="t"
+  curl() { printf '%s\n\n200' '{"ok":true}'; }
+  export -f curl
+  _traced() {
+    local rc=0
+    set -x
+    kubehz::space_api_call POST /api/spaces '{"name":"mark-7q"}' || rc=$?
+    set +x
+    return "${rc}"
+  }
+  run --separate-stderr _traced
+  assert_success
+  [ "$(grep -c -F 'mark-7q' <<<"${stderr}")" -eq 1 ] || { echo "${stderr}"; return 1; }
+  [ "$(grep -c -F -e 'kubehz::api_call' -e 'https://api.example.test' <<<"${stderr}")" -eq 0 ] || { echo "${stderr}"; return 1; }
 }
 
 @test "space_wait_active: fails fast on 401 instead of looping to timeout" {

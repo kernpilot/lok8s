@@ -14,6 +14,8 @@ setup() {
   # destroy_hosted's HTTPS bearer guard is UNCONDITIONAL (a security gate,
   # never probe-skipped) — the real helper must be present.
   source "${_PROJECT_ROOT}/.lok8s/utils/http.sh"
+  # The hosted calls go through kubehz::api_call (libs/kubehz/shared).
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   # argsh `:args` builtin — stub as no-op
   :args() { :; }
@@ -178,7 +180,7 @@ _PAYLOAD_UNSET='{"domain":"test.kubehz.dev","kind":"KubeOne","provider":"hetzner
 @test "wait_for_cluster: returns immediately when status is Running" {
   local _call_count=0
   curl() {
-    echo '{"id":"cl-001","status":"Running"}'
+    printf '%s\n\n200' '{"id":"cl-001","status":"Running"}'
   }
   export -f curl
 
@@ -198,7 +200,7 @@ _PAYLOAD_UNSET='{"domain":"test.kubehz.dev","kind":"KubeOne","provider":"hetzner
 
 @test "wait_for_cluster: fails when status is Failed" {
   curl() {
-    echo '{"id":"cl-001","status":"Failed"}'
+    printf '%s\n\n200' '{"id":"cl-001","status":"Failed"}'
   }
   export -f curl
 
@@ -248,7 +250,7 @@ _hosted_no_cluster() { kubehz::_hosted_listed() { return 2; }; }
     case "$*" in
       *POST*api/clusters*)
         # Enveloped create (UI route) + the trailing HTTP-status line (-w).
-        printf '%s\n%s\n' '{"ok":true,"data":{"id":"cl-hosted-001","status":"Creating"}}' '201'
+        printf '%s\n\n%s\n' '{"ok":true,"data":{"id":"cl-hosted-001","status":"Creating"}}' '201'
         ;;
       *api/clusters/cl-hosted-001/kubeconfig*)
         # The kubeconfig and the trailing HTTP-status line (-w).
@@ -258,10 +260,10 @@ clusters:
 - cluster:
     server: https://hosted.kubehz.dev:6443
   name: hosted"
-        printf '\n200'
+        printf '\n\n200'
         ;;
       *api/clusters/cl-hosted-001*)
-        echo '{"id":"cl-hosted-001","status":"Running"}'
+        printf '%s\n\n200' '{"id":"cl-hosted-001","status":"Running"}'
         ;;
       *) echo '{}' ;;
     esac
@@ -314,7 +316,7 @@ clusters:
 @test "provision_hosted: fails when API returns no cluster ID" {
   curl() {
     # A 200 whose body carries no id, plus the trailing status line.
-    printf '%s\n%s\n' '{"ok":true,"data":{}}' '200'
+    printf '%s\n\n%s\n' '{"ok":true,"data":{}}' '200'
   }
   export -f curl
 
@@ -398,11 +400,11 @@ clusters:
   curl() {
     case "$*" in
       *POST*api/clusters*)
-        printf '%s\n%s\n' \
+        printf '%s\n\n%s\n' \
           '{"ok":false,"data":{"code":"AT_CAPACITY","message":"at capacity","detail":{"tier":"dev","used":40,"limit":40,"retryAfter":3600}}}' \
           '503'
         ;;
-      *) printf '%s\n%s\n' '{}' '200' ;;
+      *) printf '%s\n\n%s\n' '{}' '200' ;;
     esac
   }
   export -f curl
@@ -448,7 +450,7 @@ clusters:
   curl() {
     case "$*" in
       *POST*api/clusters*)
-        printf '%s\n%s\n' \
+        printf '%s\n\n%s\n' \
 '{
   "ok": false,
   "data": {
@@ -464,7 +466,7 @@ clusters:
 }' \
           '503'
         ;;
-      *) printf '%s\n%s\n' '{}' '200' ;;
+      *) printf '%s\n\n%s\n' '{}' '200' ;;
     esac
   }
   export -f curl
@@ -536,11 +538,11 @@ clusters:
   curl() {
     case "$*" in
       *POST*api/clusters*)
-        printf '%s\n%s\n' \
+        printf '%s\n\n%s\n' \
           '{"ok":false,"data":{"code":"HOSTED_BACKEND_ERROR","message":"Failed to schedule the hosted control plane"}}' \
           '502'
         ;;
-      *) printf '%s\n%s\n' '{}' '200' ;;
+      *) printf '%s\n\n%s\n' '{}' '200' ;;
     esac
   }
   export -f curl
@@ -605,23 +607,23 @@ _hosted_list_setup() {
         echo "list ${a##* }" >> "${CALLS}"
         if [[ -n "${LIST2_STATUS}" ]] && (( $(grep -c '^list ' "${CALLS}") > 1 )); then
           [[ "${LIST2_STATUS}" != fail ]] || return 52
-          printf '%s\n%s' "${LIST2_BODY}" "${LIST2_STATUS}"
+          printf '%s\n\n%s' "${LIST2_BODY}" "${LIST2_STATUS}"
           return 0
         fi
         [[ "${LIST_STATUS}" != fail ]] || return 52
-        printf '%s\n%s' "${LIST_BODY}" "${LIST_STATUS}" ;;
+        printf '%s\n\n%s' "${LIST_BODY}" "${LIST_STATUS}" ;;
       *"-X POST"*)
         echo "create" >> "${CALLS}"
         (( CREATE_RC == 0 )) || return "${CREATE_RC}"
-        printf '%s\n%s' "${CREATE_BODY}" "${CREATE_STATUS}" ;;
+        printf '%s\n\n%s' "${CREATE_BODY}" "${CREATE_STATUS}" ;;
       *"/kubeconfig"*)
         echo "get kubeconfig" >> "${CALLS}"
         (( KC_RC == 0 )) || return "${KC_RC}"
-        printf 'kc\n\n200' ;;
+        printf 'kc\n\n\n200' ;;
       *)
         echo "get ${a##* }" >> "${CALLS}"
         (( STATUS_RC == 0 )) || return "${STATUS_RC}"
-        printf '%s' "${STATUS_BODY}" ;;
+        printf '%s\n\n200' "${STATUS_BODY}" ;;
     esac
   }
   export -f curl
@@ -1382,7 +1384,7 @@ _create_readonly() {
   bats_require_minimum_version 1.5.0
   _hosted_list_setup
   local name
-  for name in raw response http_code payload code msg help cluster_id; do
+  for name in response http_code payload code msg help cluster_id; do
     : > "${CALLS}"
     run --separate-stderr _create_readonly "${name}" test.kubehz.dev "${SPEC}"
     assert_failure 1
@@ -1499,7 +1501,7 @@ _create_allexport() {
         || { echo "query-string DELETE (route does not exist): $*" >&2; return 1; }
       [[ " $* " == *" https://api.kubehz.dev/api/clusters/cl-old "* ]] \
         || { echo "DELETE wrong id/path: $*" >&2; return 1; }
-      printf '{"ok":true,"data":{"deleted":true,"id":"cl-old"}}\n200'
+      printf '{"ok":true,"data":{"deleted":true,"id":"cl-old"}}\n\n200'
     else
       [[ "$*" == *" https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev" ]] \
         || { echo "unexpected GET: $*" >&2; return 1; }
@@ -1538,7 +1540,7 @@ EOF
   curl() {
     if [[ " $* " == *" DELETE "* ]]; then
       : > "${DELETE_MARK}"
-      printf '{"ok":true}\n200'
+      printf '{"ok":true}\n\n200'
     else
       cat <<'EOF'
 {"ok":true,"data":[
@@ -1599,7 +1601,7 @@ EOF
   yq() { echo ""; }
   export -f yq
   export DELETE_MARK="${BATS_TEST_TMPDIR}/deleted"
-  curl() { [[ " $* " != *" DELETE "* ]] || : > "${DELETE_MARK}"; printf '{"ok":true}\n200'; }
+  curl() { [[ " $* " != *" DELETE "* ]] || : > "${DELETE_MARK}"; printf '{"ok":true}\n\n200'; }
   export -f curl
 
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
@@ -1647,7 +1649,7 @@ EOF
   export -f yq
   curl() {
     if [[ " $* " == *" DELETE "* ]]; then
-      printf '{"ok":false,"data":{"message":"forbidden"}}\n403'
+      printf '{"ok":false,"data":{"message":"forbidden"}}\n\n403'
     else
       echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
     fi
@@ -1684,7 +1686,7 @@ _destroy_refused() {
   curl() {
     if [[ " $* " == *" DELETE "* ]]; then
       cat "${BATS_TEST_TMPDIR}/delete-body"
-      printf '\n409'
+      printf '\n\n409'
     else
       echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
     fi
@@ -1789,7 +1791,7 @@ _destroy_allexport() {
   curl() {
     if [[ " $* " == *" DELETE "* ]]; then
       cat "${BATS_TEST_TMPDIR}/delete-body"
-      printf '\n200'
+      printf '\n\n200'
     else
       echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
     fi
@@ -2037,8 +2039,8 @@ _hosted_kc_harness() {
   _hosted_no_cluster
   export LOK8S_KUBEHZ_API_URL="https://api.test" KUBEHZ_TOKEN="t"
   curl() {
-    if [[ "$*" == *"/api/clusters/"*"/kubeconfig"* ]]; then printf 'kc-bytes\n\n200'; return 0; fi
-    printf '{"data":{"id":"cl-1","status":"Running"}}\n201'
+    if [[ "$*" == *"/api/clusters/"*"/kubeconfig"* ]]; then printf 'kc-bytes\n\n\n200'; return 0; fi
+    printf '{"data":{"id":"cl-1","status":"Running"}}\n\n201'
   }
   export -f curl
   kubehz::wait_for_cluster() { :; }
@@ -2083,7 +2085,7 @@ _hosted_temps() {
   export -f yq
   curl() {
     [[ "${STUB_KC_STATUS}" != fail ]] || return 7
-    printf '%s\n%s' "${STUB_KC_BODY}" "${STUB_KC_STATUS}"
+    printf '%s\n\n%s' "${STUB_KC_BODY}" "${STUB_KC_STATUS}"
   }
   export -f curl
   local kc="${BATS_TEST_TMPDIR}/.kubeconfig/test.kubehz.dev.yaml" head="[error] Failed to download kubeconfig for hosted cluster cl-1"
@@ -2194,7 +2196,7 @@ _hosted_temps() {
   yq() { case "$2" in '.metadata.name') echo "test.kubehz.dev" ;; *) echo "1" ;; esac; }
   curl() {
     if [[ "$*" == *"/api/clusters/"*"/kubeconfig"* ]]; then printf 'partial'; return 22; fi
-    printf '{"data":{"id":"cl-1","status":"Running"}}\n201'
+    printf '{"data":{"id":"cl-1","status":"Running"}}\n\n201'
   }
   export -f curl
   local kc="${PATH_BASE}/.kubeconfig/test.kubehz.dev.yaml"
@@ -2241,10 +2243,10 @@ _hosted_temps() {
   curl() {
     if [[ "$*" == *"/api/clusters/"*"/kubeconfig"* ]]; then
       find "${KC_REAL}" -maxdepth 1 -name 'test.kubehz.dev.yaml.*' -exec stat -c %a {} + >> "${KC_MODES}"
-      printf 'kc-bytes\n\n200'
+      printf 'kc-bytes\n\n\n200'
       return 0
     fi
-    printf '{"data":{"id":"cl-1","status":"Running"}}\n201'
+    printf '{"data":{"id":"cl-1","status":"Running"}}\n\n201'
   }
   export -f curl
   local real="${PATH_BASE}/real" kc="${PATH_BASE}/.kubeconfig/test.kubehz.dev.yaml"
@@ -2271,7 +2273,7 @@ _hosted_temps() {
   _hosted_kc_harness
   yq() { case "$2" in '.metadata.name') echo "test.kubehz.dev" ;; *) echo "1" ;; esac; }
   export CURL_CALLS="${BATS_TEST_TMPDIR}/curl.calls"
-  curl() { printf '%s\n' "$*" >> "${CURL_CALLS}"; printf '{"data":{"id":"cl-1","status":"Running"}}\n201'; }
+  curl() { printf '%s\n' "$*" >> "${CURL_CALLS}"; printf '{"data":{"id":"cl-1","status":"Running"}}\n\n201'; }
   export -f curl
   local kc="${PATH_BASE}/.kubeconfig/test.kubehz.dev.yaml"
   mkdir -p "${kc}"
@@ -3358,9 +3360,9 @@ same"
     if [[ "$*" == *"/api/clusters?perPage=500&domain=test.kubehz.dev" ]]; then
       echo '{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}'
     elif [[ " $* " == *" DELETE "* ]]; then
-      printf '{"ok":true,"data":{"deleted":true,"id":"cl-1"}}\n200'
+      printf '{"ok":true,"data":{"deleted":true,"id":"cl-1"}}\n\n200'
     else
-      printf '{"data":{"id":"cl-1","status":"Running"}}\n201'
+      printf '{"data":{"id":"cl-1","status":"Running"}}\n\n201'
     fi
   }
   export -f curl
@@ -3371,4 +3373,212 @@ same"
   assert_success
   [[ ! -f "${PATH_BASE}/.kubeconfig/test.kubehz.dev.yaml" ]] || fail "domain kubeconfig leaked"
   [[ ! -f "${PATH_BASE}/.kubeconfig/shortname.yaml" ]] || fail "mirror kubeconfig leaked (build would prefer it)"
+}
+
+# ── a redirect ───────────────────────────────────────────
+
+# _redirect_hosted_setup: a curl that replies to each hosted route with
+# STUB_LIST, STUB_CREATE, STUB_STATUS, STUB_KC or STUB_DELETE (the body, the
+# Location and the status on three lines, as kubehz::api_call reads its -w
+# output), and logs "<METHOD> <URL>" to CALLS. A second list read gets
+# STUB_LIST2 when it is set. Any other request fails.
+_redirect_hosted_setup() {
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token"
+  export CALLS="${BATS_TEST_TMPDIR}/calls" STUB_LIST="" STUB_LIST2="" STUB_CREATE="" STUB_STATUS="" STUB_KC="" STUB_DELETE=""
+  : > "${CALLS}"
+  curl() {
+    local method=GET url="" prev="" a reply=""
+    for a in "$@"; do
+      [[ "${prev}" != -X ]] || method="${a}"
+      [[ -n "${url}" || "${a}" != https://* ]] || url="${a}"
+      prev="${a}"
+    done
+    printf '%s %s\n' "${method}" "${url}" >> "${CALLS}"
+    case "${method} ${url#https://api.kubehz.dev}" in
+      "GET /api/clusters?"*)
+        reply="${STUB_LIST}"
+        if [[ -n "${STUB_LIST2}" ]] && (( $(grep -c '^GET https://api.kubehz.dev/api/clusters?' "${CALLS}") > 1 )); then
+          reply="${STUB_LIST2}"
+        fi ;;
+      "POST /api/clusters") reply="${STUB_CREATE}" ;;
+      "GET /api/clusters/cl-1") reply="${STUB_STATUS}" ;;
+      "GET /api/clusters/cl-1/kubeconfig") reply="${STUB_KC}" ;;
+      "DELETE /api/clusters/cl-1") reply="${STUB_DELETE}" ;;
+    esac
+    [[ -n "${reply}" ]] || { echo "unexpected curl: ${method} ${url}" >&2; return 7; }
+    printf '%s' "${reply}"
+  }
+  export -f curl
+}
+
+# No call of a hosted cluster follows a redirect: each is refused with the
+# two lines of kubehz::space_redirect_refused, and then ends as the call
+# ends on a reply that is no 2xx. The status read ends the wait at once,
+# the list read stops the create, a redirect of the create is a create with
+# an open result (a 303 can reply to a create that the api made), and the
+# kubeconfig and the delete are refused, with nothing of the body of the
+# reply (a code or a message there adds no line). No request goes to the
+# Location. The Go twin: TestHostedCallsRefuseARedirect.
+@test "hosted: a redirect of each call is refused, and not followed" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  _redirect_hosted_setup
+  local help="  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local tail="  If kubehz is still checking the create, it usually keeps or removes the cluster in about 3 minutes.
+  When the check fails, kubehz tries again about 15 minutes later.
+  Do not run lo provision again before kubehz keeps or removes the cluster.
+  Then run it again. lo downloads the kubeconfig of a kept cluster, or creates a new one."
+  _refusal() { printf '[error] kubehz: the api replied to %s %s with HTTP %s, a redirect to %s.\n%s' "$1" "$2" "$3" "$4" "${help}"; }
+
+  # The status read ends the wait at once: one read, no sleep.
+  export STUB_STATUS=$'\nhttps://other.example/moved\n302'
+  sleep() { echo slept >> "${CALLS}"; }
+  run --separate-stderr kubehz::wait_for_cluster "https://api.kubehz.dev" cl-1 600
+  assert_failure
+  assert_equal "${output}" ""
+  assert_equal "${stderr}" "$(_refusal GET /api/clusters/cl-1 302 other.example)"
+  assert_equal "$(cat "${CALLS}")" "GET https://api.kubehz.dev/api/clusters/cl-1"
+  unset -f sleep
+
+  # The list read stops the create.
+  : > "${CALLS}"
+  local spec="${BATS_TEST_TMPDIR}/clusters/test.kubehz.dev/cluster.lok8s.yaml"
+  printf 'kind: KubeOne\nmetadata:\n  name: test.kubehz.dev\nspec:\n  cluster:\n    domain: test.kubehz.dev\n  kubernetes:\n    version: v1.31.10\n  kubehz:\n    hosting: hosted\n' > "${spec}"
+  export STUB_LIST=$'{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}\nhttps://other.example/moved\n307'
+  run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${spec}"
+  assert_failure
+  assert_equal "${stderr}" "$(_refusal GET /api/clusters 307 other.example)
+[error] kubehz: lo cannot read the cluster list (HTTP 307), so it cannot check for a cluster of test.kubehz.dev. No cluster was created.
+  Run the command again when lo can read the list."
+  run grep -c -e '^POST ' -e moved "${CALLS}"
+  assert_output 0
+
+  # A redirect of the create (to a path of the api) leaves the result
+  # open: lo reads the list again, and the second read shows a new
+  # cluster.
+  : > "${CALLS}"
+  export STUB_LIST=$'{"ok":true,"data":[]}\n\n200' STUB_CREATE=$'\n/moved\n303'
+  export STUB_LIST2=$'{"ok":true,"data":[{"id":"cl-9","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}\n\n200'
+  run --separate-stderr kubehz::provision_hosted test.kubehz.dev "${spec}"
+  assert_failure
+  assert_equal "${stderr}" "$(_refusal POST /api/clusters 303 api.kubehz.dev)
+[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 303). Possibly, kubehz made the cluster.
+  The cluster list shows cluster cl-9 for test.kubehz.dev:  lo kubehz cluster get cl-9
+${tail}"
+  run cat "${CALLS}"
+  assert_output "GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev
+POST https://api.kubehz.dev/api/clusters
+GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
+  export STUB_LIST2=""
+
+  # The kubeconfig: the old file stays.
+  : > "${CALLS}"
+  local kc="${BATS_TEST_TMPDIR}/.kubeconfig/test.kubehz.dev.yaml"
+  printf 'old\n' > "${kc}"
+  export STUB_KC=$'{"ok":false,"data":{"code":"TOKEN_NOT_ALLOWED"}}\nhttps://other.example/moved\n302'
+  run --separate-stderr kubehz::_hosted_kubeconfig "https://api.kubehz.dev" cl-1 test.kubehz.dev "${kc}" /dev/null
+  assert_failure
+  assert_equal "${stderr}" "$(_refusal GET /api/clusters/cl-1/kubeconfig 302 other.example)
+[error] Failed to download kubeconfig for hosted cluster cl-1 (HTTP 302)"
+  [ "$(cat "${kc}")" = old ]
+
+  # The delete: the local kubeconfig stays.
+  : > "${CALLS}"
+  kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
+  export STUB_DELETE=$'{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}\nhttps://other.example/moved\n308'
+  run --separate-stderr kubehz::destroy_hosted test.kubehz.dev /dev/null
+  assert_failure
+  assert_equal "${stderr}" "$(_refusal DELETE /api/clusters/cl-1 308 other.example)
+[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 308. The hosted cluster can still exist and bill; check the dashboard."
+  [ -f "${kc}" ]
+  run grep -c moved "${CALLS}"
+  assert_output 0
+}
+
+# A redirect of the delete reads no code and no message from its body, and
+# the two locals start empty: under set -u the delete ends with its line
+# (no unbound variable), and under shopt localvar_inherit no text of the
+# caller's code or msg reaches it.
+@test "hosted: a redirect of the delete under set -u and under localvar_inherit" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  _redirect_hosted_setup
+  kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
+  export STUB_DELETE=$'{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}\nhttps://other.example/moved\n308'
+  local want="[error] kubehz: the api replied to DELETE /api/clusters/cl-1 with HTTP 308, a redirect to other.example.
+  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 308. The hosted cluster can still exist and bill; check the dashboard."
+  _delete_strict() { set -u; kubehz::destroy_hosted test.kubehz.dev /dev/null; }
+  run --separate-stderr _delete_strict
+  assert_failure 1
+  assert_equal "${stderr}" "${want}"
+  _delete_inherit() {
+    shopt -s localvar_inherit
+    local code="caller-code" msg="caller-msg"
+    kubehz::destroy_hosted test.kubehz.dev /dev/null
+  }
+  run --separate-stderr _delete_inherit
+  assert_failure 1
+  assert_equal "${stderr}" "${want}"
+}
+
+# The status read and the list read are quiet: curl gets --stderr
+# /dev/null, so its own lines stay out of the reply of lo, as before
+# (kubehz::api_call quiet). The create, the kubeconfig and the delete are
+# not quiet. Each call of a create and of a destroy runs, with its rc.
+@test "hosted: the status read and the list read keep curl's own lines quiet" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token" ARGV="${BATS_TEST_TMPDIR}/argv"
+  : > "${ARGV}"
+  curl() {
+    local a url="" method=GET prev=""
+    for a in "$@"; do
+      [[ "${prev}" != -X ]] || method="${a}"
+      [[ "${a}" != https://* ]] || url="${a}"
+      prev="${a}"
+    done
+    printf '%s %s|%s\n' "${method}" "${url#https://api.kubehz.dev}" "$*" >> "${ARGV}"
+    case "${method} ${url#https://api.kubehz.dev}" in
+      "GET /api/clusters?"*) printf '%s\n\n200' '{"ok":true,"data":[]}' ;;
+      "POST /api/clusters") printf '%s\n\n201' '{"ok":true,"data":{"id":"cl-1","status":"Creating"}}' ;;
+      "GET /api/clusters/cl-1") printf '%s\n\n200' '{"ok":true,"data":{"status":"Running"}}' ;;
+      "GET /api/clusters/cl-1/kubeconfig") printf 'kc\n\n\n200' ;;
+      "DELETE /api/clusters/cl-1") printf '%s\n\n200' '{"ok":true}' ;;
+      *) return 7 ;;
+    esac
+  }
+  export -f curl
+  local spec="${BATS_TEST_TMPDIR}/clusters/test.kubehz.dev/cluster.lok8s.yaml"
+  printf 'kind: KubeOne\nmetadata:\n  name: test.kubehz.dev\nspec:\n  cluster:\n    domain: test.kubehz.dev\n  kubernetes:\n    version: v1.31.10\n  kubehz:\n    hosting: hosted\n' > "${spec}"
+  run kubehz::_hosted_status_read "https://api.kubehz.dev" cl-1
+  assert_success
+  assert_output Running
+  run kubehz::_hosted_listed "https://api.kubehz.dev" test.kubehz.dev
+  assert_failure 2
+  run kubehz::provision_hosted test.kubehz.dev "${spec}"
+  assert_success
+  kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
+  run kubehz::destroy_hosted test.kubehz.dev "${spec}"
+  assert_success
+  # Quiet: the two status reads (the read, the wait) and the two list
+  # reads (the read, the create). Not quiet: the create, the kubeconfig
+  # and the delete, one of each. Each count is of one call.
+  local call want
+  for call in '/api/clusters/cl-1|2' '/api/clusters?perPage=500&domain=test.kubehz.dev|2'; do
+    want="${call##*|}" call="GET ${call%|*}|"
+    run grep -c -F -e "${call}" "${ARGV}"
+    assert_output "${want}"
+    run grep -F -e "${call}" "${ARGV}"
+    run grep -c -F -e ' --stderr /dev/null ' <<<"${output}"
+    assert_output "${want}"
+  done
+  for call in 'POST /api/clusters|' 'GET /api/clusters/cl-1/kubeconfig|' 'DELETE /api/clusters/cl-1|'; do
+    run grep -c -F -e "${call}" "${ARGV}"
+    assert_output 1
+    run grep -F -e "${call}" "${ARGV}"
+    refute_output --partial -- '--stderr'
+  done
 }

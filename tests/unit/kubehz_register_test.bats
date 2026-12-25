@@ -745,7 +745,8 @@ Note:    your account has 2 clusters for test.kubehz.dev. lo shows the oldest. S
 # The list holds the status that kubehz stored for a hosted cluster; the
 # status line shows the live status of the detail route.
 _status_hosted_case() {
-  # $1 list row, $2 detail body ("" = the read fails), $3 the line.
+  # $1 list row, $2 detail body ("" = the read fails, redirect = a 302 to
+  # another host), $3 the line.
   export STUB_ROW="${1}" STUB_DETAIL="${2}" CALLS="${BATS_TEST_TMPDIR}/calls"
   : > "${CALLS}"
   curl() {
@@ -756,7 +757,8 @@ _status_hosted_case() {
         printf '{"ok":true,"data":[%s]}\n200' "${STUB_ROW}" ;;
       */api/clusters/cl-old)
         [[ -n "${STUB_DETAIL}" ]] || return 22
-        printf '%s' "${STUB_DETAIL}" ;;
+        [[ "${STUB_DETAIL}" != redirect ]] || { printf '\nhttps://other.example/moved\n302'; return 0; }
+        printf '%s\n\n200' "${STUB_DETAIL}" ;;
       *) echo "unexpected curl: $*" >&2; return 1 ;;
     esac
   }
@@ -770,6 +772,7 @@ _status_hosted_case() {
 @test "status: a hosted row shows the live status of the detail route" {
   _status_yq_mock
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   local hosted='{"id":"cl-old","domain":"test.kubehz.dev","hosting":"hosted","status":"Creating"}'
 
@@ -779,6 +782,13 @@ _status_hosted_case() {
   _status_hosted_case "${hosted}" '' 'Status:  Creating (id: cl-old, from the list: lo could not read the live status)'
   _status_hosted_case "${hosted}" '{"ok":true,"data":{"id":"cl-old"}}' 'Status:  Creating (id: cl-old, from the list: lo could not read the live status)'
   _status_hosted_case "${hosted}" '<html>' 'Status:  Creating (id: cl-old, from the list: lo could not read the live status)'
+  # A redirect of the live read is refused, and the status of the list
+  # stays (the Go twin: TestStatusHostedRefusesARedirectOfTheLiveRead).
+  _status_hosted_case "${hosted}" redirect 'Status:  Creating (id: cl-old, from the list: lo could not read the live status)'
+  assert_output --partial "[error] kubehz: the api replied to GET /api/clusters/cl-old with HTTP 302, a redirect to other.example."
+  assert_output --partial "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  run grep -c moved "${CALLS}"
+  assert_output "0"
   # An id that is not a cluster id goes into no path; a self-hosted row has
   # no live read.
   _status_hosted_case '{"id":"A1","domain":"test.kubehz.dev","hosting":"hosted","status":"Creating"}' '{"status":"Running"}' $'Status:  Creating (id: A1)\n'
@@ -805,12 +815,13 @@ _status_hosted_case() {
     case "${url}" in
       *"/api/clusters?perPage=500&domain=test.kubehz.dev")
         printf '{"ok":true,"data":[%s]}\n200' '{"id":"cl-old","domain":"test.kubehz.dev","hosting":"hosted","status":"Creating"}' ;;
-      */api/clusters/cl-old) printf '%s' '{"ok":true,"data":{"id":"cl-old","status":"Running"}}' ;;
+      */api/clusters/cl-old) printf '%s\n\n200' '{"ok":true,"data":{"id":"cl-old","status":"Running"}}' ;;
       *) echo "unexpected curl: $*" >&2; return 1 ;;
     esac
   }
   export -f curl
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   # The argsh parser: the domain comes from the environment.
   :args() { :; }
