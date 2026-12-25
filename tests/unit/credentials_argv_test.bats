@@ -346,6 +346,7 @@ YAML
 
 @test "kubehz: the claim key, the direct claim and the token connect send no credential on argv" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   kubehz::get_ssh_fingerprint() { echo "lo:d.example"; }
   export HCLOUD_API_BASE="https://hc.example"
 
@@ -361,7 +362,9 @@ YAML
   [ "$(req_count "Authorization: Bearer ${HCLOUD_TOKEN} |")" = 3 ]
   [ "$(req_count "POST https://api.kubehz.example/api/clusters/register | user= | headers=Content-Type: application/json; Authorization: Bearer ${KUBEHZ_TOKEN} |")" = 1 ]
   [ "$(req_count "POST https://api.kubehz.example/api/credentials | user= | headers=Content-Type: application/json; Authorization: Bearer ${KUBEHZ_TOKEN} |")" = 1 ]
-  [ "$(req_count "\"value\": \"${HCLOUD_TOKEN}\"")" = 1 ]
+  # The token is in the body of the connect (compact JSON), in the curl
+  # config.
+  [ "$(req_count "\"value\":\"${HCLOUD_TOKEN}\"")" = 1 ]
 }
 
 @test "kubehz: deregister, status, assess, re-enroll and the cluster lookup send no credential on argv" {

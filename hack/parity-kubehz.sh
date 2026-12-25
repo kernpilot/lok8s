@@ -1704,8 +1704,9 @@ EOF
   # back), or, without a Retry-After they read, try once and fall back with
   # the same warnings. The request log joins stdout. (The 60 s cap is pinned
   # by TestRegisterRetryBoundMatchesBash: a stub that makes both wait it
-  # would add minutes to the harness.)
-  for UNAV_DOMAIN in busy-reg.dev limit-reg.dev bare-reg.dev date-reg.dev odd-reg.dev; do
+  # would add minutes to the harness.) moved-reg.dev replies with a
+  # redirect: both refuse it, send one register call, and stop.
+  for UNAV_DOMAIN in busy-reg.dev limit-reg.dev bare-reg.dev date-reg.dev odd-reg.dev moved-reg.dev; do
     mk "${UNAV_DOMAIN}" <<EOF
 kind: Lo
 metadata:
@@ -1725,12 +1726,22 @@ EOF
   unav_check "${UNBOUND}" kubehz register --domain limit-reg.dev           # 429
   unav_check "${UNBOUND}" kubehz register --domain date-reg.dev            # the date form: one try, the fall back
   unav_check "${UNBOUND}" kubehz register --domain odd-reg.dev             # the code is dropped
+  moved_check() {
+    unav_check "${UNBOUND}" kubehz register --domain moved-reg.dev
+    kc_reason "register moved-reg.dev ${1}" "the api replied to POST /api/clusters/register with HTTP 307, a redirect to elsewhere.example."
+    local n
+    n=$(grep -c -e '"path": "/api/clusters/register"' "${WORK}/go.out")
+    [[ "${n}" == 1 ]] || fail "register moved-reg.dev ${1}: ${n} register calls, want 1"
+  }
+  moved_check "(fingerprint announce)"
   export KUBEHZ_TOKEN=khzt_parity
   unav_check "${UNBOUND}" kubehz register --domain busy-reg.dev            # bearer (direct claim)
   unav_check "${UNBOUND}" kubehz register --domain bare-reg.dev            # one try each, then the fall back
+  moved_check "(direct claim)"
   unset KUBEHZ_TOKEN
   export HCLOUD_TOKEN=hc_parity HCLOUD_API_BASE="https://127.0.0.1:${STUB_PORT}"
   unav_check "${UNBOUND}" kubehz register --domain busy-reg.dev            # claim key
+  moved_check "(claim key)"
   unset HCLOUD_TOKEN HCLOUD_API_BASE UNAV_DOMAIN
 
   # ── register / deregister: the claim key in a shared Hetzner project ────

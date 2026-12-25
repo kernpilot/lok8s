@@ -104,19 +104,20 @@ teardown() {
     libs/image drivers/lo/libs/registry; do
     assert_output --partial "/.lok8s/${f}:"
   done
-  # libs/kubehz/main has 9: the status, the assessment, the cluster
+  # libs/kubehz/main has 6: the status, the assessment, the cluster
   # lookup (kubehz::resolve_cluster_id), the agent-token POST of
-  # re-enroll and the delete of deregister go through kubehz::api_call.
+  # re-enroll, the delete of deregister, the register POST and the hcloud
+  # connect of the direct claim go through kubehz::api_call.
   # libs/kubehz/hosted has none: its calls go through kubehz::api_call
   # (libs/kubehz/shared).
-  [ "$(grep -c "/.lok8s/libs/kubehz/main:[0-9]* credential$" <<<"${output}")" -eq 9 ]
+  [ "$(grep -c "/.lok8s/libs/kubehz/main:[0-9]* credential$" <<<"${output}")" -eq 6 ]
   [ "$(grep -c "/.lok8s/libs/kubehz/hosted:" <<<"${output}")" -eq 0 ]
   [ "$(grep -c "/.lok8s/drivers/kubeone/config:[0-9]* credential$" <<<"${output}")" -eq 2 ]
   [ "$(grep -c "/.lok8s/libs/kubehz/manifests/agent/cronjob.yaml:[0-9]* credential$" <<<"${output}")" -eq 4 ]
   [ "$(grep -c "/.lok8s/providers/hetzner/cloud-init/cloud.d/ci/write_files/bootstrap/install-tools.sh:[0-9]*$" <<<"${output}")" -eq 6 ]
   [ "$(grep -c "/.lok8s/libs/image:[0-9]*$" <<<"${output}")" -eq 2 ]
-  [ "$(grep -c ' credential$' <<<"${output}")" -eq 19 ]
-  [ "${#lines[@]}" -eq 31 ]
+  [ "$(grep -c ' credential$' <<<"${output}")" -eq 16 ]
+  [ "${#lines[@]}" -eq 28 ]
 }
 
 @test "curl gate: each curl call in the bash tree passes -q first" {

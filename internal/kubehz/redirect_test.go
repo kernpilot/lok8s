@@ -66,8 +66,8 @@ const movesNext = "a call of the register, claim, status, assess, re-enroll or d
 // followSites are the calls of the package that can follow a redirect, as
 // "<function> <callee>", and why each is still here. A call can follow a
 // redirect when it sends with http.Client.Do (a call of Do, or Do as a
-// value): request and requestSent send with it, and fetch, fetchStatus and
-// registerPost run request. requestNoRedirect and requestSentNoRedirect
+// value): request and requestSent send with it, and fetch and fetchStatus
+// run request. requestNoRedirect and requestSentNoRedirect
 // send with the RoundTrip of the transport, which follows none. The bash
 // twin is the allowlist of tests/unit/kubehz_no_redirect_test.bats.
 var followSites = map[string]string{
@@ -75,18 +75,13 @@ var followSites = map[string]string{
 	"requestSent Do":      "a helper that follows a redirect",
 	"fetch request":       "a helper that follows a redirect",
 	"fetchStatus request": "a helper that follows a redirect",
-	"registerPost fetch":  "a helper that follows a redirect",
 	"agentCall Do":        "the client of the agent commands: its CheckRedirect follows none",
 	"tokenAttempt Do":     "the token client of the agent key: its CheckRedirect follows none",
 	"fetchSnapshot fetch": "a presigned https URL of a handover snapshot, with no token",
 
-	"DeregisterCluster fetch":      movesNext,
-	"directClaim fetch":            movesNext,
-	"directClaim registerPost":     movesNext,
-	"ensureClaimKey fetch":         movesNext,
-	"ensureClaimKey registerPost":  movesNext,
-	"findOwnClaimKey fetch":        movesNext,
-	"registerCluster registerPost": movesNext,
+	"DeregisterCluster fetch": movesNext,
+	"ensureClaimKey fetch":    movesNext,
+	"findOwnClaimKey fetch":   movesNext,
 }
 
 // Each call of the package that can follow a redirect is an entry of
@@ -143,7 +138,7 @@ func TestRedirectFollowingCallSitesFixture(t *testing.T) {
 }
 
 // followNames are the helpers that follow a redirect.
-var followNames = map[string]bool{"request": true, "requestSent": true, "fetch": true, "fetchStatus": true, "registerPost": true}
+var followNames = map[string]bool{"request": true, "requestSent": true, "fetch": true, "fetchStatus": true}
 
 // followCallSitesIn lists, for the non-test Go files of dir, each call of
 // a helper of followNames and each Do (a call or a method value), as

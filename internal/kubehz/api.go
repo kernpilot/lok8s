@@ -384,18 +384,32 @@ func (e *apiError) unavailable() bool {
 	return (e.Status == http.StatusServiceUnavailable || e.Status == http.StatusTooManyRequests) && e.HasRetryAfter
 }
 
+// errRegisterRedirect is a register call that got a redirect: lo follows
+// none, and redirectRefused printed why. The registration stops
+// (registerStop): each next flow posts to the same address. The bash
+// twin: rc 3 of kubehz::register_post.
+var errRegisterRedirect = errors.New("kubehz: the register call got a redirect")
+
 // registerPost is POST <apiURL>/api/clusters/register with the bound above.
-// A wait goes through the Sleep seam, so a cancelled context (Ctrl-C) ends
-// it at once and the context error comes back. After the last try the
-// error is *registerUnavailableError. Any other failure comes back as fetch
-// returns it.
+// It follows no redirect (requestNoRedirect): a 3xx is refused, and the
+// error is errRegisterRedirect. A wait goes through the Sleep seam, so a
+// cancelled context (Ctrl-C) ends it at once and the context error comes
+// back. After the last try the error is *registerUnavailableError. A
+// transport failure comes back as requestNoRedirect returns it.
 func (c *Context) registerPost(ctx context.Context, apiURL string, auth bearer, body []byte) ([]byte, error) {
 	for try := 1; ; try++ {
-		out, err := c.fetch(ctx, "POST", apiURL+"/api/clusters/register", auth, body)
-		var ae *apiError
-		if err == nil || !errors.As(err, &ae) {
-			return out, err
+		res, err := c.requestNoRedirect(ctx, "POST", apiURL+"/api/clusters/register", auth, body)
+		if err != nil {
+			return nil, err
 		}
+		if res.Status/100 == 3 {
+			c.redirectRefused("POST", "/api/clusters/register", res)
+			return nil, errRegisterRedirect
+		}
+		if res.Status < 400 {
+			return res.Body, nil
+		}
+		ae := newAPIError(res)
 		if !ae.unavailable() {
 			return nil, &registerRefusedError{ae}
 		}

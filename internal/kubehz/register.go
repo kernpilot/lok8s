@@ -225,14 +225,19 @@ func (c *Context) directClaim(ctx context.Context, cfg *Config, domain, clusterY
 			c.warnf("kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard).")
 			return nil
 		}
-		cred, err := c.fetch(ctx, "POST", apiURL+"/api/credentials", auth,
+		res, err := c.requestNoRedirect(ctx, "POST", apiURL+"/api/credentials", auth,
 			compactJSON(jsonPair{"type", "hcloud_token"}, jsonPair{"value", hcloudToken},
 				jsonPair{"validate", true}, jsonPair{"clusterId", clusterID}))
-		if err != nil {
+		// A redirect: lo follows none (the refusal says why), and the
+		// warning below follows it.
+		if err == nil && res.Status/100 == 3 {
+			c.redirectRefused("POST", "/api/credentials", res)
+		}
+		if err != nil || !is2xx(res.Status) {
 			c.warnf("kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard).")
 			return nil
 		}
-		cv, _ := parseJSON(cred)
+		cv, _ := parseJSON(res.Body)
 		// `.data.validation.writable // "unknown"` — jq's `//` also fires on
 		// a JSON false, so only the STRING "false" reaches this branch (a
 		// bash quirk kept as-is; see the package report).
@@ -261,13 +266,19 @@ func (c *Context) RegisterCluster(ctx context.Context, cfg *Config, domain, clus
 // registerStop decides whether a failed register step ends the
 // registration (stop, with the error to return) or falls back to the next
 // flow (no stop). The registration stops when the context ended (Ctrl-C),
-// and when the platform stayed unavailable through the retry bound: the
-// next flow posts to the same endpoint and gets the same answer, and a
+// when a register call got a redirect (errRegisterRedirect), and when the
+// platform stayed unavailable through the retry bound: the next flow
+// posts to the same endpoint and gets the same reply, and a
 // cluster without its registration must not look like a success. next is
 // the recovery command without the leading `lo`.
 func (c *Context) registerStop(ctx context.Context, err error, domain, next string) (stop bool, stopErr error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return true, ctxErr
+	}
+	// A redirect: registerPost printed the refusal, and the next flow
+	// posts to the same address.
+	if errors.Is(err, errRegisterRedirect) {
+		return true, ui.Handled(err)
 	}
 	var u *registerUnavailableError
 	if !errors.As(err, &u) {

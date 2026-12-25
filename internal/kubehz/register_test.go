@@ -1145,3 +1145,25 @@ func TestTheRotationAndTheDeleteRefuseARedirect(t *testing.T) {
 		mustNotContain(t, h.output(), "TOKEN_SCOPE_MISSING")
 	})
 }
+
+// The hcloud connect of the direct claim follows no redirect: the refusal,
+// then the warning that the token is not connected. The bats twin:
+// "direct_claim: a redirect of the hcloud connect is refused, and the token
+// is not connected" in tests/unit/kubehz_register_test.bats.
+func TestDirectClaimConnectRefusesARedirect(t *testing.T) {
+	h := newHarness(t)
+	h.env["KUBEHZ_TOKEN"], h.env["HCLOUD_TOKEN"] = "khzt_test", "hc_test"
+	h.handle("POST /api/clusters/register", 200, `{"id":"cl-9","claimed":true}`)
+	target, host, hits := redirectTarget(t)
+	h.handleFunc("POST /api/credentials", redirectReply(http.StatusFound, target+"/moved", `{"data":{"stored":true,"validation":{"writable":true}}}`))
+	mustOK(t, h.ctx.directClaim(t.Context(), &Config{ConnectToken: "true"}, "test.kubehz.dev", loSpec(h), h.apiURL()), h.output())
+	if n := hits(); n != 0 {
+		t.Fatalf("%d requests to the Location", n)
+	}
+	want := redirectLines("POST", "/api/credentials", 302, host) +
+		"[warn] kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard).\n"
+	if got := h.errOut.String(); got != want {
+		t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+	}
+	mustNotContain(t, h.output(), "hcloud token connected")
+}

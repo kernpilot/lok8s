@@ -105,6 +105,9 @@ UNAVAILABLE = {
     "date-reg.dev": (503, "Wed, 21 Oct 2026 07:28:00 GMT", "REGISTRATION_UNAVAILABLE"),
     "odd-reg.dev": (503, "0", "\u001b[2JPWNED"),
 }
+# POST /api/clusters/register of this domain replies with a redirect: lo
+# follows none, and the registration stops.
+MOVED_REG = "moved-reg.dev"
 
 SPACE = {
     "id": "sp-1a2b3c4d", "tenantId": "t-1", "shardId": "sh-1", "name": "Acme Prod", "slug": "acme",
@@ -511,6 +514,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600})
         path = self.path.split("?", 1)[0]
         if self.command == "POST" and path == "/api/clusters/register":
+            if isinstance(body, dict) and body.get("domain") == MOVED_REG:
+                return self.answer(307, "", {"Location": "https://elsewhere.example/api/clusters/register"})
             busy = UNAVAILABLE.get(body.get("domain")) if isinstance(body, dict) else None
             if busy:
                 status, retry_after, code = busy

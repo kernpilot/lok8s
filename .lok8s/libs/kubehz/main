@@ -514,57 +514,52 @@ kubehz::register_body() (
 # only (the form the kubehz api sends); a 503 without it gives no time to
 # wait and is not tried again. The Go twin is registerPost
 # (internal/kubehz/api.go): same bound, same lines.
-# curl runs without --fail (--fail-with-body needs curl 7.76): -w prints the
-# status after the body, -D dumps the headers for Retry-After, and a
-# non-zero curl rc is a transport failure only.
+# kubehz::api_call (libs/kubehz/shared) runs curl without --fail
+# (--fail-with-body needs curl 7.76) and follows no redirect; --headers
+# dumps the headers for Retry-After (curl -D).
 # Returns 0 for a status below 400. Returns 3 when the platform still
 # answers 503 or 429 with Retry-After after the last try: the [error] line,
 # with the code and <next>, is printed here, and the caller must not fall
-# back. Returns 1 on any other failure (the caller falls back as before);
-# for a refusal it prints "HTTP <status>[ <code>]" on stdout, which the
-# caller's fall back warning names. With <auth> "bearer", KUBEHZ_TOKEN goes
-# into a curl config, built again for each try, never on argv. The body
-# stays in a variable and goes to curl through stdin.
+# back. Returns 3 for a redirect too: kubehz::api_call printed the
+# refusal, and each next flow posts to the same address. Returns 1 on any
+# other failure (the caller falls back as before); for a refusal it
+# prints "HTTP <status>[ <code>]" on stdout, which the caller's fall back
+# warning names. With <auth> "bearer", KUBEHZ_TOKEN goes into the curl
+# config, built again for each try, else the call sends no Authorization
+# (--no-cred). The body stays in a variable and goes into the curl config
+# too (--data-var): neither is on argv.
 # Usage: <body> | kubehz::register_post <domain> <api_url> <next> [bearer]
 kubehz::register_post() (
   local domain="${1}" api_url="${2}" next="${3}" auth="${4:-}"
   local -r tries=3 max_wait=60
   # +x +i: as in kubehz::ensure_claim_key. body can hold the bind secret,
-  # raw and out the answer (a claim key, its ticket, a bind secret), and
-  # mktemp, curl, awk, sleep and the rm of the EXIT trap are children.
-  local +x +i body raw out || { error "kubehz::register_post: a local cannot be declared (a readonly name)"; return 1; }
+  # out the reply (a claim key, its ticket, a bind secret), and mktemp,
+  # curl, awk, sleep and the rm of the EXIT trap are children.
+  local +x +i body out || { error "kubehz::register_post: a local cannot be declared (a readonly name)"; return 1; }
   local tmp rc status ra code delay try=1
+  local -a cred=(--no-cred)
+  [[ "${auth}" != bearer ]] || cred=()
   body=$(cat)
   tmp=$(mktemp -d) || return 1
   trap 'rm -rf "${tmp}"' EXIT
   while :; do
     rc=0
     # Both bodies can carry the bind secret, and the answer can hand one
-    # out. -q first and the subshell with http::tls_log_vars_unset: curl
-    # reads no config file of the user and gets no TLS log or trace
-    # control (the reasons are in utils/http.sh).
-    if [[ "${auth}" == bearer ]]; then
-      raw=$(printf '%s\n' "${body}" | (
-        http::tls_log_vars_unset &&
-          curl -q -sSL --proto-redir =https -X POST "${api_url}/api/clusters/register" \
-            -K <(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}") \
-            -H "Content-Type: application/json" \
-            -D "${tmp}/headers" -w $'\n%{http_code}' \
-            --data-binary @-
-      ) ) || rc=$?
-    else
-      raw=$(printf '%s\n' "${body}" | (
-        http::tls_log_vars_unset &&
-          curl -q -sSL --proto-redir =https -X POST "${api_url}/api/clusters/register" \
-            -H "Content-Type: application/json" \
-            -D "${tmp}/headers" -w $'\n%{http_code}' \
-            --data-binary @-
-      ) ) || rc=$?
+    # out. kubehz::api_call: curl reads no config file of the user, gets
+    # no TLS log or trace control (the reasons are in utils/http.sh) and
+    # follows no redirect.
+    kubehz::api_call "${cred[@]}" --data-var body --headers "${tmp}/headers" \
+      POST "${api_url}" /api/clusters/register || rc=$?
+    status="${KUBEHZ_SPACE_API_STATUS}" out="${KUBEHZ_SPACE_API_BODY}"
+    KUBEHZ_SPACE_API_BODY=""
+    if (( rc == 1 )); then
+      # A redirect: the call printed the refusal, and the registration
+      # stops.
+      [[ "${status}" != 3* ]] || return 3
+      # A transport failure (curl's own line shows), or a refusal of lo
+      # before curl ran (its line shows): no reply.
+      return 1
     fi
-    # A non-zero rc is a transport failure (curl's own line shows): no answer.
-    (( rc == 0 )) || return 1
-    status="${raw##*$'\n'}" out=""
-    [[ "${raw}" != *$'\n'* ]] || out="${raw%$'\n'*}"
     [[ "${status}" =~ ^[0-9]{3}$ ]] || return 1
     if (( 10#${status} < 400 )); then
       printf '%s\n' "${out}"
@@ -574,8 +569,8 @@ kubehz::register_post() (
     # (utils/keysonly.sh).
     # The code comes from the server and goes to the terminal.
     code=$(printf '%s\n' "${out}" | kubehz::problem_code) || code=""
-    # The first Retry-After of the LAST answer in the header dump (-L writes
-    # one block for each redirect).
+    # The first Retry-After of the last reply in the header dump (one
+    # block: lo follows no redirect).
     ra=$(LC_ALL=C awk '
       { sub(/\r$/, "") }
       /^HTTP\// { ra = ""; seen = 0; next }
@@ -796,7 +791,7 @@ kubehz::direct_claim() {
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl) would get the value. +i and the refusal:
   # as in kubehz::space_api_call.
-  local +x +i response fingerprint cred || { error "kubehz::direct_claim: a local cannot be declared (a readonly name)"; return 1; }
+  local +x +i response fingerprint cred cred_body || { error "kubehz::direct_claim: a local cannot be declared (a readonly name)"; return 1; }
   local domain="${1}" cluster_yaml="${2}" api_url="${3}" next="${4:-lo kubehz register --domain ${1}}"
   http::credential_ok KUBEHZ_TOKEN || return 1
 
@@ -839,26 +834,28 @@ kubehz::direct_claim() {
       return 0
     fi
     # The token goes into the body through jq's stdin (-Rs: the whole input
-    # as one string) and the body into curl through stdin. Neither the
-    # token nor the bearer is on argv.
+    # as one string), and the body into the curl config of
+    # kubehz::api_call (--data-var). Neither the token nor the bearer is
+    # on argv.
     if ! http::credential_ok HCLOUD_TOKEN; then
       warn "kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard)."
       return 0
     fi
-    # -q first and the subshell with http::tls_log_vars_unset: curl reads
-    # no config file of the user and gets no TLS log or trace control
-    # (utils/http.sh).
-    cred=$(printf '%s' "${HCLOUD_TOKEN}" |
-      jq -Rs --arg c "${cluster_id}" '{type: "hcloud_token", value: ., validate: true, clusterId: $c}' | (
-        http::tls_log_vars_unset &&
-          curl -q -fsSL --proto-redir =https -X POST "${api_url}/api/credentials" \
-            -K <(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN}") \
-            -H "Content-Type: application/json" \
-            --data-binary @-
-      ) ) || {
+    # kubehz::api_call: curl reads no config file of the user, gets no TLS
+    # log or trace control (utils/http.sh) and follows no redirect. A
+    # redirect is refused there (the call prints why), and the warning
+    # below follows it.
+    local connect_rc=0
+    cred_body=$(printf '%s' "${HCLOUD_TOKEN}" |
+      jq -Rs -c --arg c "${cluster_id}" '{type: "hcloud_token", value: ., validate: true, clusterId: $c}') || connect_rc=1
+    (( connect_rc != 0 )) || kubehz::api_call --data-var cred_body POST "${api_url}" /api/credentials || connect_rc=$?
+    cred_body=""
+    cred="${KUBEHZ_SPACE_API_BODY}"
+    KUBEHZ_SPACE_API_BODY=""
+    if (( connect_rc != 0 )); then
       warn "kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard)."
       return 0
-    }
+    fi
     # writable:false → stored for pricing but provisioning locked; say so plainly.
     if [[ "$(printf '%s' "${cred}" | jq -r '.data.validation.writable // "unknown"')" == "false" ]]; then
       echo "kubehz: hcloud token connected, but it is READ-ONLY — dashboard provisioning stays locked. Use a Read & Write token for worker pools."
@@ -924,7 +921,8 @@ kubehz::register_cluster() {
   # claimed DIRECTLY at register time — no claim-key mint, no fingerprint hop.
   # Optionally hands the platform the HCLOUD_TOKEN too (spec.kubehz.
   # connectHcloudToken) so the dashboard can drive provisioning.
-  # rc 3 of a mode: the platform stayed unavailable, no fall back.
+  # rc 3 of a mode: the platform stayed unavailable, or it replied with a
+  # redirect (kubehz::register_post): no fall back.
   # _kubehz_answer: the refusal a mode got ("HTTP <status>[ <code>]"), set by
   # direct_claim and ensure_claim_key through bash's dynamic scope.
   local rc _kubehz_answer

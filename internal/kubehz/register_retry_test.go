@@ -418,3 +418,49 @@ func TestRegisterHookNamesProvisionBootstrap(t *testing.T) {
 	}
 	mustContain(t, h.output(), "Run 'lo provision --bootstrap --domain reg.dev' when the platform is available again.")
 }
+
+// A register call follows no redirect, in each mode: it is refused with
+// the two lines of redirectRefused, and the registration stops (no retry,
+// no fall back, no line of its own), with nothing of the body of the
+// redirect. The bats twin: "register: a redirect of the register call is
+// refused, and the registration stops" in
+// tests/unit/kubehz_register_test.bats.
+func TestRegisterStopsAtARedirect(t *testing.T) {
+	for _, mode := range []string{"legacy", "bearer", "claim-key"} {
+		t.Run(mode, func(t *testing.T) {
+			h, w := retryHarness(t, mode)
+			// bearer and claim key both set: a fall back would reach the
+			// claim key or the legacy announce, and add calls.
+			if mode == "bearer" {
+				h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+			}
+			target, host, hits := redirectTarget(t)
+			h.handleFunc("POST /api/clusters/register", redirectReply(http.StatusTemporaryRedirect, target+"/moved", registeredBody))
+			h.handle("GET /v1/ssh_keys", 200, `{"ssh_keys":[]}`)
+			h.handle("POST /v1/ssh_keys", 201, `{"ssh_key":{"id":43}}`)
+			err := h.ctx.RegisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", loSpec(h))
+			if !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want a handled error", err)
+			}
+			if n := registerCalls(h); n != 1 {
+				t.Fatalf("register calls = %d, want 1 (no retry, no fall back)", n)
+			}
+			if n := hits(); n != 0 {
+				t.Fatalf("%d requests to the Location", n)
+			}
+			assertWaits(t, w)
+			if got, want := h.errOut.String(), redirectLines("POST", "/api/clusters/register", 307, host); got != want {
+				t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+			}
+			if got := h.out.String(); got != "" {
+				t.Fatalf("stdout = %q, want nothing", got)
+			}
+			if h.anyReq("POST", "/v1/ssh_keys") {
+				t.Fatal("a claim key was uploaded")
+			}
+			if _, err := os.Stat(bindSecretFile(h, "test.kubehz.dev")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("a bind secret file: %v", err)
+			}
+		})
+	}
+}
