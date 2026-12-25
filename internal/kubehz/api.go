@@ -32,6 +32,10 @@ type httpResult struct {
 	Status int
 	Body   []byte
 	Header http.Header
+	// RedirectHost is the host that the Location of a 3xx reply names
+	// (redirectHost), or "". Only a call that follows no redirect
+	// (requestNoRedirect) gets a 3xx back.
+	RedirectHost string
 }
 
 // bearer wraps an Authorization value. The bash sent
@@ -57,6 +61,97 @@ var errHeaderControl = errors.New("a request header holds a control character: l
 // (credentialOK), as http::curl_config is in the bash twin. It prints no
 // line, so a quiet caller stays quiet. An empty bearer passes.
 func (c *Context) request(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, error) {
+	return c.send(ctx, c.httpClient().Do, method, url, auth, body)
+}
+
+// requestNoRedirect is request that follows no redirect: a 3xx comes back
+// as the result, with the host that its Location names (RedirectHost).
+// Each call of the space API uses it (spaceAPI, spaceAPIQuiet,
+// spaceKubeconfig, maintain), so the bearer goes to the api URL and to no
+// other address, also not to another scheme or port of the same host
+// (bash: kubehz::space_api_call runs curl without -L).
+func (c *Context) requestNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, error) {
+	client := c.httpClient()
+	ctx, cancel := clientDeadline(ctx, client)
+	defer cancel()
+	return c.send(ctx, roundTrip(client), method, url, auth, body)
+}
+
+// clientDeadline bounds ctx by client.Timeout when the client has one.
+// RoundTrip does not apply the Timeout of http.Client; a deadline of the
+// context bounds the body read of send too, as the Timeout does. The
+// client of lo (httpClient) sets no Timeout (its transport bounds the
+// wait for the headers) and no Jar, so RoundTrip loses no cookie either.
+func clientDeadline(ctx context.Context, client *http.Client) (context.Context, context.CancelFunc) {
+	if client.Timeout > 0 {
+		return context.WithTimeout(ctx, client.Timeout)
+	}
+	return ctx, func() {}
+}
+
+// doFunc sends one request: http.Client.Do, or the RoundTrip of a
+// transport (roundTrip).
+type doFunc func(*http.Request) (*http.Response, error)
+
+// roundTrip sends a request with the transport of client, without the
+// redirect handling of http.Client, so a 3xx comes back as it is. A
+// CheckRedirect that returns http.ErrUseLastResponse is not enough:
+// http.Client parses the Location before CheckRedirect runs, and ends a
+// reply whose Location does not parse as a transport error.
+func roundTrip(client *http.Client) doFunc {
+	if client.Transport != nil {
+		return client.Transport.RoundTrip
+	}
+	return http.DefaultTransport.RoundTrip
+}
+
+// redirectSchemeRe is the scheme at the start of a Location;
+// redirectHostRe is a host[:port] that a message shows: a DNS name or an
+// IPv4 address in ASCII, or a bracketed host of hex digits, colons and
+// dots, and a port of 1 to 5 digits (for the display only: [abc] and port
+// 99999 pass).
+var (
+	redirectSchemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*:`)
+	redirectHostRe   = regexp.MustCompile(`^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:[0-9]{1,5})?$`)
+)
+
+// redirectHost is the host (with its port) that the Location loc of a 3xx
+// reply to reqURL names, for a message: the authority of an absolute or a
+// scheme-relative Location, the one of reqURL for a relative one, up to
+// the first /, ? or #. It is "" for a Location that is empty or has a
+// scheme with no //, and for an authority over 260 bytes or not of the
+// form of redirectHostRe: so a user part, a backslash, a space, a percent
+// sign, a character outside ASCII or an empty port gives no host, and the
+// message says "an unknown address". The header is read as it came,
+// without the URL parser, so that the bash twin (kubehz::redirect_host)
+// gives the same host.
+func redirectHost(reqURL, loc string) string {
+	var auth string
+	switch m := redirectSchemeRe.FindString(loc); {
+	case loc == "":
+		return ""
+	case m != "":
+		if !strings.HasPrefix(loc[len(m):], "//") {
+			return ""
+		}
+		auth = loc[len(m)+2:]
+	case strings.HasPrefix(loc, "//"):
+		auth = loc[2:]
+	default:
+		_, auth, _ = strings.Cut(reqURL, "://")
+	}
+	if i := strings.IndexAny(auth, "/?#"); i >= 0 {
+		auth = auth[:i]
+	}
+	if len(auth) > 260 || !redirectHostRe.MatchString(auth) {
+		return ""
+	}
+	return auth
+}
+
+// send is request with the given doFunc. It holds the guard of the bearer
+// (errHeaderControl), so each variant of request has it.
+func (c *Context) send(ctx context.Context, do doFunc, method, url string, auth bearer, body []byte) (*httpResult, error) {
 	if auth.set && hasControl(auth.token) {
 		return nil, errHeaderControl
 	}
@@ -74,7 +169,7 @@ func (c *Context) request(ctx context.Context, method, url string, auth bearer, 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := c.httpClient().Do(req)
+	resp, err := do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +178,11 @@ func (c *Context) request(ctx context.Context, method, url string, auth bearer, 
 	if err != nil {
 		return nil, err
 	}
-	return &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}, nil
+	res := &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}
+	if resp.StatusCode/100 == 3 {
+		res.RedirectHost = redirectHost(url, resp.Header.Get("Location"))
+	}
+	return res, nil
 }
 
 // requestSent is request, plus whether the request left this machine: the
@@ -93,9 +192,23 @@ func (c *Context) request(ctx context.Context, method, url string, auth bearer, 
 // answer came back. The bash twin reads the same from the curl exit code
 // (node::maintain). A refusal of request (errHeaderControl) sent nothing.
 func (c *Context) requestSent(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
+	return c.sendTraced(ctx, c.httpClient().Do, method, url, auth, body)
+}
+
+// requestSentNoRedirect is requestSent that follows no redirect
+// (requestNoRedirect). maintain uses it.
+func (c *Context) requestSentNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
+	client := c.httpClient()
+	ctx, cancel := clientDeadline(ctx, client)
+	defer cancel()
+	return c.sendTraced(ctx, roundTrip(client), method, url, auth, body)
+}
+
+// sendTraced is send, plus whether the request left this machine.
+func (c *Context) sendTraced(ctx context.Context, do doFunc, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
 	var sent atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteHeaders: func() { sent.Store(true) }})
-	res, err := c.request(ctx, method, url, auth, body)
+	res, err := c.send(ctx, do, method, url, auth, body)
 	return res, sent.Load(), err
 }
 

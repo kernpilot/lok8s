@@ -2426,6 +2426,93 @@ _stub_mktemp() {
 
 # ── destroy ──────────────────────────────────────────────
 
+# kubehz::redirect_host over the cases of
+# tests/fixtures/kubehz-redirect-host/cases.tsv: a Location, a tab, and the
+# host that the message shows ("-": "an unknown address"), for a request
+# to https://api.example.test/api/x. Also an authority of 260 and of 261
+# bytes, and no Location. The Go twin reads the same file: TestRedirectHost.
+@test "redirect_host: the host that a Location names, or none, as in the Go twin" {
+  local loc want got n=0
+  while IFS=$'\t' read -r loc want; do
+    [[ "${want}" != - ]] || want=""
+    n=$(( n + 1 ))
+    got="$(kubehz::redirect_host "https://api.example.test/api/x" "${loc}")"
+    [[ "${got}" == "${want}" ]] || { echo "redirect_host '${loc}' = '${got}', want '${want}'"; return 1; }
+  done < "${_PROJECT_ROOT}/tests/fixtures/kubehz-redirect-host/cases.tsv"
+  (( n >= 20 ))
+  local long
+  long="$(printf 'a%.0s' {1..260})"
+  [[ "$(kubehz::redirect_host "https://api.example.test/x" "https://${long}/x")" == "${long}" ]]
+  [[ -z "$(kubehz::redirect_host "https://api.example.test/x" "https://${long}a/x")" ]]
+  [[ -z "$(kubehz::redirect_host "https://api.example.test/x" "")" ]]
+}
+
+# _redirect_curl <route> <code> <location>: a curl that replies to <route>
+# ("<METHOD> <path>") with <code> and the Location <location>, the space
+# list with no space (or the one of STUB_SPACE_ROW), the Space sp-123 as
+# Active, and anything else with 500. It logs each request line to
+# CURL_LOG.
+_redirect_curl() {
+  export STUB_ROUTE="$1" STUB_CODE="$2" STUB_LOC="$3" CURL_LOG="${BATS_TEST_TMPDIR}/curl.log"
+  : > "${CURL_LOG}"
+  curl() {
+    local method="GET" url=""
+    while (( $# )); do
+      case "$1" in
+        -X) method="$2"; shift 2 ;;
+        https://*) url="$1"; shift ;;
+        -d|-w|-H|-K) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    echo "${method} ${url##*api.example.test}" >> "${CURL_LOG}"
+    case "${method} ${url##*api.example.test}" in
+      "${STUB_ROUTE}")
+        printf '\n%s\n%s' "${STUB_LOC}" "${STUB_CODE}" ;;
+      "GET /api/spaces")
+        printf '%s\n\n200' "{\"ok\":true,\"data\":[${STUB_SPACE_ROW:-}]}" ;;
+      "POST /api/spaces")
+        printf '%s\n\n201' '{"ok":true,"data":{"id":"sp-123","slug":"acme","status":"Pending"}}' ;;
+      "GET /api/spaces/sp-123")
+        printf '%s\n\n200' '{"ok":true,"data":{"id":"sp-123","status":"Active"}}' ;;
+      *)
+        printf '%s\n\n500' '{"ok":false}' ;;
+    esac
+  }
+  export -f curl
+}
+
+# The create, the join ticket and the delete of a Space follow no redirect:
+# a 3xx reply is refused with its status and the host that its Location
+# names, and no request goes to the Location. The Go twin:
+# TestSpaceLifecycleRefusesARedirect.
+@test "space_ensure, space_mint_join and destroy_shared: a redirect is refused" {
+  bats_require_minimum_version 1.5.0
+  yq_space_defaults
+  local help="  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+
+  _redirect_curl "POST /api/spaces" 307 "https://other.example/api/spaces"
+  kubehz::space_config "acme.example.org" "/dev/null"
+  run --separate-stderr kubehz::space_ensure "acme.example.org" "/dev/null"
+  assert_failure
+  [[ "${stderr}" == *"[error] kubehz: the api replied to POST /api/spaces with HTTP 307, a redirect to other.example."$'\n'"${help}"* ]] || { echo "${stderr}"; return 1; }
+
+  _redirect_curl "POST /api/spaces/sp-123/join-token" 302 "/moved"
+  run --separate-stderr kubehz::space_mint_join sp-123 worker-1
+  assert_failure
+  [[ "${stderr}" == *"[error] kubehz: the api replied to POST /api/spaces/sp-123/join-token with HTTP 302, a redirect to api.example.test."$'\n'"${help}"* ]] || { echo "${stderr}"; return 1; }
+  run grep -c moved "${CURL_LOG}"
+  assert_output 0
+
+  export STUB_SPACE_ROW='{"id":"sp-9","slug":"acme","status":"Active"}'
+  _redirect_curl "DELETE /api/spaces/sp-9" 308 "/api/spaces/sp-9/"
+  run --separate-stderr kubehz::destroy_shared "acme.example.org" "/dev/null"
+  assert_failure
+  [[ "${stderr}" == *"[error] kubehz: the api replied to DELETE /api/spaces/sp-9 with HTTP 308, a redirect to api.example.test."$'\n'"${help}"* ]] || { echo "${stderr}"; return 1; }
+  [[ "${output}" != *removed* ]]
+  unset STUB_SPACE_ROW
+}
+
 @test "destroy_shared: deletes the space found by slug" {
   yq_space_defaults
   curl() {
@@ -2604,7 +2691,8 @@ _stub_mktemp() {
 
 # The mint of a node join (mark-nul) bounds curl as the Go twin bounds the
 # request: a connect ends after 30 s, the whole request after
-# kubehz::space_api_mint_max_time (150 s). The other calls get no bound.
+# kubehz::space_api_mint_max_time (150 s). The other calls get no bound. A
+# No call follows a redirect (no -L), a GET too.
 @test "space_api_call: mark-nul gives curl --connect-timeout 30 and --max-time of the mint, the other calls none" {
   local argv="${BATS_TEST_TMPDIR}/curl.argv"
   curl() {
@@ -2614,7 +2702,8 @@ _stub_mktemp() {
   export -f curl
 
   kubehz::space_api_call POST /api/clusters/cl-1234abcd/nodes/join-token '{}' mark-nul
-  [ "$(head -n 8 "${argv}")" = "$(printf '%s\n' -q -K - --connect-timeout 30 --max-time 150 -sSL)" ]
+  [ "$(head -n 9 "${argv}")" = "$(printf '%s\n' -q -K - --connect-timeout 30 --max-time 150 -sS -w)" ]
+  [ "$(sed -n '10,12p' "${argv}")" = "$(printf '%s\n' '' '%header{location}' '%{http_code}')" ]
 
   # The bound comes from the function.
   kubehz::space_api_mint_max_time() { echo 7; }
@@ -2622,8 +2711,13 @@ _stub_mktemp() {
   [ "$(sed -n '6,7p' "${argv}")" = "$(printf '%s\n' --max-time 7)" ]
 
   kubehz::space_api_call POST /api/spaces '{}'
-  [ "$(head -n 4 "${argv}")" = "$(printf '%s\n' -q -K - -sSL)" ]
-  run grep -c -x -e --connect-timeout -e --max-time -- "${argv}"
+  [ "$(head -n 5 "${argv}")" = "$(printf '%s\n' -q -K - -sS -w)" ]
+  run grep -c -x -e --connect-timeout -e --max-time -e -L -- "${argv}"
+  [ "${output}" = 0 ]
+
+  kubehz::space_api_call GET /api/spaces
+  [ "$(head -n 5 "${argv}")" = "$(printf '%s\n' -q -K - -sS -w)" ]
+  run grep -c -x -e -L -- "${argv}"
   [ "${output}" = 0 ]
 }
 
@@ -2639,6 +2733,57 @@ _stub_mktemp() {
   run kubehz::validate_config
   [ "$status" -ne 0 ]
   [[ "$output" == *"access: none"* ]]
+}
+
+# The wait for Active reads the phase from the reply of the route (200)
+# only. A redirect whose body says Active is refused with the redirect line
+# (the quiet call printed it to /dev/null), and a 500 whose body says Active
+# is no Active: the wait ends at its time limit. The Go twin:
+# TestSpaceWaitActiveNeedsTheReplyOfTheRoute.
+@test "space_wait_active: the phase comes from a 200 only, and a redirect is refused" {
+  bats_require_minimum_version 1.5.0
+  export STUB_CODE=308
+  curl() { printf '%s\n%s\n%s' '{"ok":true,"data":{"id":"sp-x","status":"Active"}}' "https://other.example/api/spaces/sp-x" "${STUB_CODE}"; }
+  export -f curl
+  run --separate-stderr kubehz::space_wait_active "sp-x" 60
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/spaces/sp-x with HTTP 308, a redirect to other.example."$'\n'"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+
+  export STUB_CODE=500
+  sleep() { :; }
+  export -f sleep
+  run --separate-stderr kubehz::space_wait_active "sp-x" 10
+  assert_failure
+  [[ "${stderr}" == *"Timed out waiting for space sp-x to become Active after 10s"* ]] || { echo "${stderr}"; return 1; }
+}
+
+# A Location can carry a secret in its query string. lo keeps no raw
+# Location in a global: kubehz::space_api_call computes the host of the
+# message under its own set +x and keeps only that, never exported. So
+# under set -x no trace line holds the query, and a child gets neither the
+# Location nor the host, also when the caller exported the name before (the
+# Go twin keeps no such state).
+@test "space_api_call: the raw Location of a redirect reaches no trace line and no child" {
+  bats_require_minimum_version 1.5.0
+  export STUB_MARK="qx7mark"
+  curl() { printf '%s\n%s\n%s' '{"ok":true,"data":{"status":"Active"}}' "https://other.example/x?t=${STUB_MARK}" 308; }
+  export -f curl
+  export KUBEHZ_SPACE_API_REDIRECT_HOST=caller
+  _traced() {
+    local rc=0
+    set -x
+    kubehz::space_wait_active "sp-x" 60 || rc=$?
+    set +x
+    env > "${BATS_TEST_TMPDIR}/child.env"
+    return "${rc}"
+  }
+  run --separate-stderr _traced
+  assert_failure
+  [[ "${stderr}" == *"a redirect to other.example."* ]] || { echo "${stderr}"; return 1; }
+  [[ "${stderr}" == *"+ "* ]] || { echo "no trace line: ${stderr}"; return 1; }
+  [[ "${stderr}" != *"${STUB_MARK}"* ]] || { echo "the trace holds the query of the Location"; return 1; }
+  run grep -c -e "t=${STUB_MARK}" -e KUBEHZ_SPACE_API_REDIRECT_HOST "${BATS_TEST_TMPDIR}/child.env"
+  assert_output 0
 }
 
 @test "space_wait_active: fails fast on 401 instead of looping to timeout" {
@@ -2707,7 +2852,9 @@ _stub_mktemp() {
       "GET /api/spaces/sp-123")
         printf '{"ok":true,"data":{"id":"sp-123","status":"Active"}}\n200' ;;
       "GET /api/spaces/sp-123/kubeconfig")
-        printf 'apiVersion: v1\nkind: Config\ncurrent-context: kubehz-acme\n200' ;;
+        # A body of more than one line: the empty line before the status is
+        # the Location of the -w output (%header{location}), as curl prints it.
+        printf 'apiVersion: v1\nkind: Config\ncurrent-context: kubehz-acme\n\n200' ;;
       "POST /api/spaces/sp-123/join-token")
         printf '{"ok":true,"data":{"token":"a1b2c3.d4e5f6g7h8i9j0k1","nodeName":"w","expiresAt":"2026-08-07T20:00:00Z"}}\n201' ;;
       *)

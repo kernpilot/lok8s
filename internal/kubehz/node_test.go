@@ -1638,6 +1638,71 @@ func TestNodeRemove(t *testing.T) {
 	mustContain(t, h.output(), "lo kubehz node status")
 }
 
+// The remove (DELETE) and the mint of a join (POST) follow no redirect: a
+// 3xx reply is refused with its status and the host of its Location, and
+// the Location gets no request. The bats twin: "remove and join: a redirect
+// is refused with its status and host, and not followed".
+func TestNodeRemoveAndMintRefuseARedirect(t *testing.T) {
+	t.Parallel()
+	h := nodeHarness(t, defaultNodeStubs(), "hosted", "")
+	moved := h.apiURL() + "/moved"
+	host := strings.TrimPrefix(h.apiURL(), "https://")
+	redirect := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", moved)
+			w.WriteHeader(code)
+		}
+	}
+	h.handleFunc("DELETE /api/clusters/cl-1234abcd/nodes/box-1", redirect(http.StatusTemporaryRedirect))
+	mustErr(t, h.ctx.NodeRemove(t.Context(), "acme.example.org", NodeOpts{Name: "box-1"}))
+	want := "[error] kubehz: the api replied to DELETE /api/clusters/cl-1234abcd/nodes/box-1 with HTTP 307, a redirect to " + host + ".\n" +
+		"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+	if got := h.errOut.String(); got != want {
+		t.Fatalf("remove: stderr\n%s\nwant\n%s", got, want)
+	}
+	if h.anyReq("DELETE", "/moved") || h.anyReq("GET", "/moved") {
+		t.Fatalf("remove: the redirect was followed: %+v", h.reqs())
+	}
+
+	h = nodeHarness(t, defaultNodeStubs(), "hosted", "")
+	moved = h.apiURL() + "/moved"
+	host = strings.TrimPrefix(h.apiURL(), "https://")
+	h.handleFunc("POST /api/clusters/cl-1234abcd/nodes/join-token", redirect(http.StatusFound))
+	mustErr(t, h.ctx.NodeJoin(t.Context(), "acme.example.org", NodeOpts{Name: "box-1", Pool: "metal", PrintOnly: true}))
+	mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to POST /api/clusters/cl-1234abcd/nodes/join-token with HTTP 302, a redirect to "+host+".\n")
+	mustNotContain(t, h.output(), "kubeadm join")
+	if h.anyReq("POST", "/moved") || h.anyReq("GET", "/moved") {
+		t.Fatalf("join: the redirect was followed: %+v", h.reqs())
+	}
+}
+
+// A GET of the space API follows no redirect either: the bearer goes to
+// no other address, also not to plain http on the same host and port. The
+// node list of a cluster that redirects is refused with the status and
+// the host, and the Location gets no request. The bats twin: "status: a
+// redirect of the node list is refused, and not followed".
+func TestNodeStatusRefusesARedirect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ scheme, host string }{{"http", ""}, {"https", "other.example"}} {
+		h := nodeHarness(t, defaultNodeStubs(), "hosted", "")
+		host := tc.host
+		if host == "" {
+			host = strings.TrimPrefix(h.apiURL(), "https://")
+		}
+		loc := tc.scheme + "://" + host + "/moved"
+		h.handleFunc("GET /api/clusters/cl-1234abcd/nodes", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", loc)
+			w.WriteHeader(http.StatusFound)
+		})
+		mustErr(t, h.ctx.NodeStatus(t.Context(), "acme.example.org", NodeOpts{}))
+		mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to GET /api/clusters/cl-1234abcd/nodes with HTTP 302, a redirect to "+host+".\n"+
+			"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n")
+		if h.anyReq("GET", "/moved") {
+			t.Fatalf("%s: the redirect was followed: %+v", loc, h.reqs())
+		}
+	}
+}
+
 // A 503 of the remove names the wait of the body (retryAfterSeconds of
 // data, else of the top level) in seconds: NODE_NOT_REMOVED says that the node
 // is still there, and NODE_REMOVE_RESULT_UNKNOWN sends the user to the node

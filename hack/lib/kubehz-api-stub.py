@@ -251,8 +251,25 @@ MAINTENANCE = {
                                       "After the end, the api refuses every change except the delete."),
     ("worker-9", "cordon"): refusal(403, "TOKEN_SCOPE_MISSING", "This endpoint requires the 'clusters:write' scope"),
     ("hostile-1", "cordon"): refusal(400, "BAD_REQUEST", "Refused \u001b[2J by \\e[31m policy", "\u001b[HAsk \\033[0m support"),
+    # A redirect, which no call of the space API follows: a Location with
+    # a user part (the message names no host), one to a path of this stub
+    # (a client that follows it would send a second request), none, and
+    # one that does not parse (a space in the host).
+    ("moved-1", "cordon"): (302, "", {"Location": "https://user@elsewhere.example:8443/api/x?t=1"}),
+    ("moved-2", "drain"): (308, "", {"Location": "/api/spaces/sp-1a2b3c4d/nodes/worker-1/drain"}),
+    ("moved-3", "uncordon"): (303, ""),
+    ("moved-4", "cordon"): (302, "", {"Location": "https://exa mple.com/x"}),
 }
 MAINTENANCE_PREFIX = "/api/spaces/sp-1a2b3c4d/nodes/"
+
+# GET /api/clusters/<id>/nodes of two clusters that redirect: to plain http
+# on the host and port of this stub (a client that follows it would send
+# the bearer in clear), and to another host. {port} is the port of the
+# stub.
+GET_REDIRECTS = {
+    "/api/clusters/cl-moved301/nodes": "http://127.0.0.1:{port}/api/clusters/cl-moved301/nodes",
+    "/api/clusters/cl-moved302/nodes": "https://elsewhere.example/api/clusters/cl-moved302/nodes",
+}
 
 # POST /api/spaces/sp-1a2b3c4d/join-token, by the node name in the body,
 # with no join script: a ticket in the bootstrap-token shape, and three
@@ -310,6 +327,8 @@ REMOVES = {
     "remove-11": retry_later_raw("NODE_NOT_REMOVED", "The node was not removed", REMOVE_HELP, "1E3"),
     "remove-12": retry_later_raw("NODE_NOT_REMOVED", "The node was not removed", REMOVE_HELP, "36.01e2"),
     "remove-13": retry_later_raw("NODE_NOT_REMOVED", "The node was not removed", REMOVE_HELP, "1e400"),
+    # A redirect to a path of this stub: the remove does not follow it.
+    "moved-1": (307, "", {"Location": "/api/clusters/cl-1a2b3c4d/nodes/remove-1"}),
 }
 
 # POST /api/clusters/cl-1a2b3c4d/nodes/join-token, by the node name in the
@@ -323,6 +342,8 @@ MINTS = {
                           MINT_HELP + " The new mint revokes the ticket of this request if it was kept.", 5),
     "mint-3": retry_later("JOIN_TICKET_BUSY", "Other join tickets of this account are being minted now",
                           "Nothing was minted. Retry after the Retry-After interval.", None),
+    # A redirect to another host: the mint does not follow it.
+    "moved-1": (302, "", {"Location": "https://elsewhere.example/api/clusters/cl-1a2b3c4d/nodes/join-token"}),
 }
 
 # GET /api/clusters?domain=<domain>, for the re-enroll cases of the harness:
@@ -497,6 +518,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with open(os.environ["STUB_RACE_FILE"], "w", encoding="utf-8") as planted:
                 planted.write("planted\n")
             return self.answer(200, KUBECONFIG)
+        if self.command == "GET" and path in GET_REDIRECTS:
+            return self.answer(302, "", {"Location": GET_REDIRECTS[path].format(port=self.server.server_port)})
         if self.command == "POST" and path.startswith(MAINTENANCE_PREFIX):
             name, _, action = path[len(MAINTENANCE_PREFIX):].partition("/")
             found = MAINTENANCE.get((name, action), refusal(404, "NOT_FOUND", "Node not found in this space",
@@ -508,6 +531,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.command == "POST" and path == MINT_PATH and isinstance(body, dict):
             return self.answer(*MINTS.get(body.get("nodeName"), refusal(404, "NOT_FOUND", "Cluster not found")))
         if self.command == "POST" and path == JOIN_PATH and isinstance(body, dict):
+            if body.get("nodeName") == "moved-1":
+                return self.answer(302, "", {"Location": "https://elsewhere.example/api/spaces/sp-1a2b3c4d/join-token"})
             ticket = TICKETS.get(body.get("nodeName"))
             if ticket is None:
                 return self.answer(*refusal(404, "NOT_FOUND", "Node not found in this space"))

@@ -170,30 +170,49 @@ var spaceDigits = regexp.MustCompile(`^[0-9]+$`)
 
 // spaceAPI ports kubehz::space_api: one call with the envelope contract.
 // Returns status + body; err only for a transport failure (already
-// rendered, the "unreachable" line). Callers branch on is2xx(status).
+// rendered, the "unreachable" line) and for a redirect (lo follows none,
+// and redirectRefused says so). Callers branch on is2xx(status).
 func (c *Context) spaceAPI(ctx context.Context, cfg *Config, method, path string, body []byte) (*httpResult, error) {
 	// The refusal says so itself: no "unreachable" line after it.
 	if !c.credentialOK("KUBEHZ_TOKEN") {
 		return nil, ErrHandled
 	}
-	res, err := c.fetchStatus(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), body)
+	res, err := c.requestNoRedirect(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), body)
 	if err != nil {
 		c.errorf("kubehz API unreachable (%s %s)", method, path)
 		return nil, ErrHandled
 	}
+	if res.Status/100 == 3 {
+		c.redirectRefused(method, path, res)
+		return nil, ErrHandled
+	}
 	return res, nil
+}
+
+// redirectRefused prints the refusal of a 3xx reply (spaceAPI, maintain):
+// the status, and the host that the Location names (redirectHost), or "an
+// unknown address" (bash: kubehz::space_redirect_refused). lo did not
+// follow the redirect and sends the request nowhere else.
+func (c *Context) redirectRefused(method, path string, res *httpResult) {
+	host := res.RedirectHost
+	if host == "" {
+		host = "an unknown address"
+	}
+	c.errorf("kubehz: the api replied to %s %s with HTTP %d, a redirect to %s.", method, path, res.Status, host)
+	c.echoErr("  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.")
 }
 
 // spaceAPIQuiet is `kubehz::space_api … 2>/dev/null || true`: a transport
 // failure yields an empty result instead of an error line. So does a token
 // with a control character, with no request (the refusal of
 // http::credential_ok goes to /dev/null in the bash twin). Each caller has
-// made a spaceAPI call or a preflight before, which shows the refusal.
+// made a spaceAPI call or a preflight before, which shows the refusal. As
+// spaceAPI, it follows no redirect: a 3xx comes back as the result.
 func (c *Context) spaceAPIQuiet(ctx context.Context, cfg *Config, method, path string) *httpResult {
 	if hasControl(c.getenv("KUBEHZ_TOKEN")) {
 		return &httpResult{}
 	}
-	res, err := c.fetchStatus(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	res, err := c.requestNoRedirect(ctx, method, cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
 	if err != nil {
 		return &httpResult{}
 	}
@@ -428,6 +447,11 @@ func (c *Context) noteLimitsDrift(row any, sp *SpaceConfig) {
 func (c *Context) spaceWaitActive(ctx context.Context, cfg *Config, spaceID string, timeout int) error {
 	for elapsed := 0; elapsed < timeout; elapsed += 5 {
 		res := c.spaceAPIQuiet(ctx, cfg, "GET", "/api/spaces/"+spaceID)
+		if res.Status/100 == 3 {
+			// The quiet call prints nothing: say it here.
+			c.redirectRefused("GET", "/api/spaces/"+spaceID, res)
+			return ErrHandled
+		}
 		switch res.Status {
 		case 401, 403:
 			c.errorf("kubehz API refused the token while waiting for space %s (HTTP %d)", spaceID, res.Status)
@@ -436,9 +460,11 @@ func (c *Context) spaceWaitActive(ctx context.Context, cfg *Config, spaceID stri
 			c.errorf("space %s vanished while waiting for it to become Active", spaceID)
 			return ErrHandled
 		}
-		// The api serves the observed `status` overlay, never `phase`.
+		// The api serves the observed `status` overlay, never `phase`. Only
+		// the reply of the route (200) holds it: the body of another status
+		// says nothing about the Space (bash: kubehz::space_wait_active).
 		phase := "Unknown"
-		if v, ok := parseJSON(res.Body); ok {
+		if v, ok := parseJSON(res.Body); ok && res.Status == 200 {
 			phase = jstr(jalt("Unknown", jget(v, "data", "status"), jget(v, "status")))
 		}
 		switch phase {
@@ -869,7 +895,8 @@ func (c *Context) spaceKubeconfig(ctx context.Context, cfg *Config, domain, spac
 	if hasControl(c.getenv("KUBEHZ_TOKEN")) {
 		return ""
 	}
-	res, err := c.fetchStatus(ctx, "GET", cfg.APIURL+"/api/spaces/"+spaceID+"/kubeconfig", withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	// No redirect is followed, as in spaceAPI: a 3xx is no file.
+	res, err := c.requestNoRedirect(ctx, "GET", cfg.APIURL+"/api/spaces/"+spaceID+"/kubeconfig", withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
 	if err != nil || !is2xx(res.Status) || len(res.Body) == 0 {
 		if err == nil {
 			c.debugf("space %s: no kubeconfig from the api (HTTP %d)", spaceID, res.Status)

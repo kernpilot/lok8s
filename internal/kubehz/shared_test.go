@@ -319,6 +319,79 @@ func TestDestroyShared(t *testing.T) {
 	mustContain(t, h.output(), "nothing to destroy")
 }
 
+// The create, the join ticket and the delete of a Space follow no redirect:
+// a 3xx reply is refused with its status and the host that its Location
+// names, and the Location gets no request. The bats twins:
+// "space_ensure, space_mint_join and destroy_shared: a redirect is refused".
+// The wait for Active reads the phase from the reply of the route (200)
+// only. A redirect whose body says Active is refused with the redirect line,
+// and a 500 whose body says Active is no Active: the wait ends at its time
+// limit. The bats twin: "space_wait_active: the phase comes from a 200 only,
+// and a redirect is refused".
+func TestSpaceWaitActiveNeedsTheReplyOfTheRoute(t *testing.T) {
+	t.Parallel()
+	const active = `{"ok":true,"data":{"id":"sp-123","status":"Active"}}`
+	h := newHarness(t)
+	h.handleFunc("GET /api/spaces/sp-123", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "https://other.example/api/spaces/sp-123")
+		w.WriteHeader(http.StatusPermanentRedirect)
+		_, _ = io.WriteString(w, active)
+	})
+	mustErr(t, h.ctx.spaceWaitActive(t.Context(), &Config{APIURL: h.apiURL()}, "sp-123", 300))
+	want := "[error] kubehz: the api replied to GET /api/spaces/sp-123 with HTTP 308, a redirect to other.example.\n" + "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+	if got := h.errOut.String(); got != want {
+		t.Fatalf("stderr\n%s\nwant\n%s", got, want)
+	}
+
+	h = newHarness(t)
+	h.handle("GET /api/spaces/sp-123", 500, active)
+	mustErr(t, h.ctx.spaceWaitActive(t.Context(), &Config{APIURL: h.apiURL()}, "sp-123", 10))
+	mustContain(t, h.errOut.String(), "Timed out waiting for space sp-123 to become Active after 10s")
+}
+
+func TestSpaceLifecycleRefusesARedirect(t *testing.T) {
+	t.Parallel()
+	redirect := func(code int, loc string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", loc)
+			w.WriteHeader(code)
+		}
+	}
+	const help = "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+
+	h := newHarness(t)
+	spec := spaceSpec(h, spaceBlock)
+	h.handle("GET /api/spaces", 200, `{"ok":true,"data":[]}`)
+	h.handleFunc("POST /api/spaces", redirect(http.StatusTemporaryRedirect, "https://other.example/api/spaces"))
+	mustErr(t, h.ctx.ProvisionShared(t.Context(), &Config{APIURL: h.apiURL(), Hosting: "shared"}, "acme.example.org", spec))
+	mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to POST /api/spaces with HTTP 307, a redirect to other.example.\n"+help)
+
+	h = newHarness(t)
+	spec = spaceSpec(h, spaceBlock)
+	h.handle("GET /api/spaces", 200, `{"ok":true,"data":[]}`)
+	h.handle("POST /api/spaces", 201, `{"ok":true,"data":{"id":"sp-123","slug":"acme","status":"Pending"}}`)
+	h.handle("GET /api/spaces/sp-123", 200, `{"ok":true,"data":{"id":"sp-123","status":"Active"}}`)
+	h.handleFunc("POST /api/spaces/sp-123/join-token", redirect(http.StatusFound, h.apiURL()+"/moved"))
+	mustErr(t, h.ctx.ProvisionShared(t.Context(), &Config{APIURL: h.apiURL(), Hosting: "shared"}, "acme.example.org", spec))
+	mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to POST /api/spaces/sp-123/join-token with HTTP 302, a redirect to "+
+		strings.TrimPrefix(h.apiURL(), "https://")+".\n"+help)
+	if h.anyReq("POST", "/moved") || h.anyReq("GET", "/moved") {
+		t.Fatalf("join ticket: the redirect was followed: %+v", h.reqs())
+	}
+
+	h = newHarness(t)
+	spec = spaceSpec(h, "")
+	h.handle("GET /api/spaces", 200, `{"ok":true,"data":[{"id":"sp-9","slug":"acme","status":"Active"}]}`)
+	h.handleFunc("DELETE /api/spaces/sp-9", redirect(http.StatusPermanentRedirect, "/api/spaces/sp-9/"))
+	mustErr(t, h.ctx.DestroyShared(t.Context(), &Config{APIURL: h.apiURL()}, "acme.example.org", spec))
+	mustContain(t, h.errOut.String(), "[error] kubehz: the api replied to DELETE /api/spaces/sp-9 with HTTP 308, a redirect to "+
+		strings.TrimPrefix(h.apiURL(), "https://")+".\n"+help)
+	mustNotContain(t, h.output(), "removed")
+	if n := len(h.reqs()); n != 2 {
+		t.Fatalf("delete: %d requests, want the list and the DELETE: %+v", n, h.reqs())
+	}
+}
+
 func TestSpaceStatusRendersTable(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

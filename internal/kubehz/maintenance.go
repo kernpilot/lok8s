@@ -165,7 +165,9 @@ func (c *Context) maintenanceError(action, name string, res *httpResult) {
 // timeout is the drain --timeout in seconds (0: not given, or not a drain).
 func (c *Context) maintain(ctx context.Context, cfg *Config, spaceID, label, action, name string, body []byte, timeout int, notes ...string) error {
 	path := "/api/spaces/" + spaceID + "/nodes/" + name + "/" + action
-	res, sent, err := c.requestSent(ctx, "POST", cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), body)
+	// No redirect is followed: a 3xx is refused (redirectRefused), as in
+	// spaceAPI.
+	res, sent, err := c.requestSentNoRedirect(ctx, "POST", cfg.APIURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), body)
 	if err != nil {
 		// Before the send (DNS, connect, TLS), nothing reached the api.
 		// After it, possibly the api took the request: no answer is not
@@ -175,6 +177,10 @@ func (c *Context) maintain(ctx context.Context, cfg *Config, spaceID, label, act
 			return ErrHandled
 		}
 		c.maintenanceUnknown(action, name, "no answer")
+		return ErrHandled
+	}
+	if res.Status/100 == 3 {
+		c.redirectRefused("POST", path, res)
 		return ErrHandled
 	}
 	if !is2xx(res.Status) {
