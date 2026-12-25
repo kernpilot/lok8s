@@ -2847,6 +2847,95 @@ _redirect_curl() {
   [ "$(grep -c -F -e 'kubehz::api_call' -e 'https://api.example.test' <<<"${stderr}")" -eq 0 ] || { echo "${stderr}"; return 1; }
 }
 
+# The options of kubehz::api_call. --no-cred sends no bearer, --hcloud
+# takes HCLOUD_TOKEN and names the Hetzner Cloud
+# api in the refusal, --data-var puts the body of a variable into the curl
+# config (never on argv), and --headers gives curl -D. A name that is no
+# variable name, an option that is not one and two bodies are refused
+# before curl runs.
+@test "api_call: --no-cred, --hcloud, --data-var and --headers" {
+  bats_require_minimum_version 1.5.0
+  export KUBEHZ_TOKEN="khz-t" HCLOUD_TOKEN="hc-t" CFG="${BATS_TEST_TMPDIR}/cfg" ARGV="${BATS_TEST_TMPDIR}/argv"
+  curl() {
+    cat > "${CFG}"
+    printf '%s\n' "$@" > "${ARGV}"
+    case "${STUB}" in
+      moved) printf '\n%s\n302' 'https://other.example/x' ;;
+      *) printf '%s\n\n200' '{"ok":true}' ;;
+    esac
+  }
+  export -f curl
+  export STUB=ok
+  kubehz::api_call --no-cred GET https://api.example.test /api/x
+  run cat "${CFG}"
+  assert_output ""
+  kubehz::api_call GET https://api.example.test /api/x
+  run cat "${CFG}"
+  assert_output 'header = "Authorization: Bearer khz-t"'
+  local secret='{"bindSecret":"b\"s"}'
+  kubehz::api_call --data-var secret --headers "${BATS_TEST_TMPDIR}/h" POST https://api.example.test /api/x
+  run cat "${CFG}"
+  assert_output 'header = "Authorization: Bearer khz-t"
+data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
+  run grep -c -F -e 'bindSecret' "${ARGV}"
+  assert_output 0
+  run grep -c -x -e '-D' -e "${BATS_TEST_TMPDIR}/h" -e 'Content-Type: application/json' "${ARGV}"
+  assert_output 3
+  # A variable of the caller with the name of a local of the core: the core
+  # reads it before its own locals.
+  local name body raw location
+  for name in body raw location; do
+    printf -v "${name}" '{"of":"%s"}' "${name}"
+    kubehz::api_call --data-var "${name}" POST https://api.example.test /api/x
+    run grep -c -F -x "data-binary = \"{\\\"of\\\":\\\"${name}\\\"}\"" "${CFG}"
+    assert_output 1
+  done
+  export STUB=moved
+  run --separate-stderr kubehz::api_call --hcloud GET https://api.hetzner.example /v1/ssh_keys
+  assert_failure 1
+  run cat "${CFG}"
+  assert_output 'header = "Authorization: Bearer hc-t"'
+  run --separate-stderr kubehz::api_call --hcloud GET https://api.hetzner.example /v1/ssh_keys
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  : > "${ARGV}"
+  local args
+  for args in "--data-var bad-name" "--data-var 1x" "--data-var _kac_data" "--nope"; do
+    # shellcheck disable=SC2086  # each case is a list of words
+    run --separate-stderr kubehz::api_call ${args} GET https://api.example.test /api/x
+    assert_failure 1
+    [[ "${stderr}" == "[error] kubehz::api_call: "* ]] || { echo "${args}: ${stderr}"; return 1; }
+  done
+  run --separate-stderr kubehz::api_call --headers
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz::api_call: --headers needs a value"
+  run --separate-stderr kubehz::api_call --data-var secret POST https://api.example.test /api/x '{"a":1}'
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz::api_call: json_body and --data-var are two bodies: give one"
+  [ ! -s "${ARGV}" ]
+}
+
+# The body of --data-var goes into no trace: under a caller's set -x the
+# trace holds the line of the caller (with the name of the variable) and
+# no value of it.
+@test "api_call: under a caller's set -x no value of --data-var reaches the trace" {
+  bats_require_minimum_version 1.5.0
+  export KUBEHZ_TOKEN="t"
+  curl() { cat > /dev/null; printf '%s\n\n200' '{"ok":true}'; }
+  export -f curl
+  _traced() {
+    local rc=0 secret='{"bindSecret":"mark-3v"}'
+    set -x
+    kubehz::api_call --data-var secret POST https://api.example.test /api/clusters/register || rc=$?
+    set +x
+    return "${rc}"
+  }
+  run --separate-stderr _traced
+  assert_success
+  [ "$(grep -c -F 'mark-3v' <<<"${stderr}")" -eq 0 ] || { echo "${stderr}"; return 1; }
+  [ "$(grep -c -F -e '--data-var secret' <<<"${stderr}")" -eq 1 ] || { echo "${stderr}"; return 1; }
+}
+
 @test "space_wait_active: fails fast on 401 instead of looping to timeout" {
   curl() { printf '{"error":"unauthorized"}\n401'; }
   export -f curl

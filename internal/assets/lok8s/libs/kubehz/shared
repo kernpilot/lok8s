@@ -225,7 +225,21 @@ kubehz::space_api_mint_max_time() { echo 150; }
 # requestSentNoRedirect) in spaceAPI, spaceAPIQuiet, spaceKubeconfig,
 # maintain, liveStatus, hostedListed, ProvisionHosted, hostedKubeconfig
 # and DestroyHosted.
-# Usage: kubehz::api_call <method> <base> <path> [json_body] [mark-nul|quiet]
+# The options come before <method>:
+#   --no-cred        no Authorization (a register without a token);
+#                    without it, the bearer is KUBEHZ_TOKEN
+#   --hcloud         a call of the Hetzner Cloud api: the bearer is
+#                    HCLOUD_TOKEN, and the refusal of a redirect names
+#                    that api and HCLOUD_API_BASE
+#   --data-var NAME  the variable of a JSON body that holds a secret (the
+#                    bind secret, an hcloud token): the core reads it by
+#                    its name, so no trace of a caller shows it, and it
+#                    goes into the curl config on stdin (data-binary),
+#                    never on argv. json_body goes on argv (-d): it is
+#                    only for a body without a secret.
+#   --headers FILE   curl writes the headers of the reply to FILE (-D)
+#   --quiet, --mark-nul  the modes above
+# Usage: kubehz::api_call [options] <method> <base> <path> [json_body] [mark-nul|quiet]
 kubehz::api_call() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the bearer and the response (a join ticket)
@@ -238,7 +252,6 @@ kubehz::api_call() {
   # in an arithmetic error. A readonly name (also a readonly nameref) makes
   # the local fail, and an assignment would then go into the variable the
   # nameref names: the function stops before it reads a secret.
-  local method="${1}" base="${2}" path="${3}"
   # Before the first refusal: a caller (node::maintain) must not read the
   # status, the curl code or the response of an earlier call (a response
   # can hold a join ticket). The response global is checked below.
@@ -249,9 +262,38 @@ kubehz::api_call() {
   declare -g +x KUBEHZ_SPACE_API_REDIRECT_HOST
   KUBEHZ_SPACE_API_REDIRECT_HOST=""
   KUBEHZ_SPACE_API_BODY=""
+  # The options. Each local of the parse starts with _kac_, and the body of
+  # --data-var is read before any other local: so a variable of the caller
+  # (body, raw) is never one of the core when the core reads it.
+  local _kac_cred=KUBEHZ_TOKEN _kac_api=api _kac_headers="" _kac_mode="" _kac_dvar=""
+  while [[ "${1-}" == --* ]]; do
+    case "${1}" in
+      --data-var | --headers)
+        (( $# >= 2 )) || { error "kubehz::api_call: ${1} needs a value"; return 1; }
+        if [[ "${1}" == --data-var ]]; then _kac_dvar="${2}"; else _kac_headers="${2}"; fi
+        shift 2 ;;
+      --no-cred) _kac_cred=""; shift ;;
+      --hcloud) _kac_cred=HCLOUD_TOKEN _kac_api=hcloud; shift ;;
+      --quiet | --mark-nul) _kac_mode="${1#--}"; shift ;;
+      *) error "kubehz::api_call: ${1} is not an option"; return 1 ;;
+    esac
+  done
+  local _kac_name='^[A-Za-z_][A-Za-z0-9_]*$'
+  if [[ -n "${_kac_dvar}" && ( ! "${_kac_dvar}" =~ ${_kac_name} || "${_kac_dvar}" == _kac_* ) ]]; then
+    error "kubehz::api_call: --data-var takes the name of a variable"
+    return 1
+  fi
+  local +x +i _kac_data="" || { error "kubehz::api_call: a local cannot be declared (a readonly name)"; return 1; }
+  [[ -z "${_kac_dvar}" ]] || _kac_data="${!_kac_dvar-}"
+  local method="${1}" base="${2}" path="${3}"
   local +x +i body raw location || { error "kubehz::api_call: a local cannot be declared (a readonly name)"; return 1; }
   body="${4:-}"
   local mode="${5:-}"
+  [[ -z "${_kac_mode}" ]] || mode="${_kac_mode}"
+  if [[ -n "${body}" && -n "${_kac_dvar}" ]]; then
+    error "kubehz::api_call: json_body and --data-var are two bodies: give one"
+    return 1
+  fi
   # The -w line before the status holds the Location header of the reply
   # as it came (%header{location}, empty when the reply has none).
   local wfmt=$'\n%header{location}\n%{http_code}'
@@ -268,10 +310,16 @@ kubehz::api_call() {
     error "kubehz::api_call: KUBEHZ_SPACE_API_BODY is not a plain variable (a nameref, an integer or an export of the caller)"
     return 1
   }
-  http::credential_ok KUBEHZ_TOKEN || return 1
+  # Each credential by its name: the check sites of the credential table.
+  case "${_kac_cred}" in
+    KUBEHZ_TOKEN) http::credential_ok KUBEHZ_TOKEN || return 1 ;;
+    HCLOUD_TOKEN) http::credential_ok HCLOUD_TOKEN || return 1 ;;
+  esac
 
   local -a extra=() bounds=()
   [[ -n "${body}" ]] && extra=(-H "Content-Type: application/json" -d "${body}")
+  [[ -z "${_kac_dvar}" ]] || extra=(-H "Content-Type: application/json")
+  [[ -z "${_kac_headers}" ]] || extra+=(-D "${_kac_headers}")
   # mark-nul (the mint of a node join): curl ends within its bounds, as the
   # Go twin does (mintMaxTime, and its dialer gives up a connect after 30
   # seconds). The traps of the join are in place during the mint, and bash
@@ -298,7 +346,7 @@ kubehz::api_call() {
   # calls pass the answer through cat. The status is the one of the
   # subshell (curl, or 1 from the unset), with or without pipefail: the
   # writer of the config and the filter do not count.
-  raw=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
+  raw=$({ [[ -z "${_kac_cred}" ]] || http::curl_config header "Authorization: Bearer ${!_kac_cred:-}"; [[ -z "${_kac_dvar}" ]] || http::curl_config data-binary "${_kac_data}"; } | (
     http::tls_log_vars_unset &&
       curl -q -K - "${bounds[@]}" -sS -w "${wfmt}" -X "${method}" \
         "${base}${path}" \
@@ -317,7 +365,7 @@ kubehz::api_call() {
   if [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
     KUBEHZ_SPACE_API_REDIRECT_HOST="$(kubehz::redirect_host "${base}${path}" "${location}")"
     # The path without its query: the line names the route.
-    kubehz::space_redirect_refused "${method}" "${path%%\?*}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}"
+    kubehz::space_redirect_refused "${method}" "${path%%\?*}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}" "${_kac_api}"
     return 1
   fi
   [[ "${KUBEHZ_SPACE_API_STATUS}" == 2* ]] || return 2
@@ -374,8 +422,15 @@ kubehz::redirect_host() {
 # the Location: a trace line of the call holds the host only. lo did not
 # follow the redirect and sends the request nowhere else. The Go twin is
 # redirectRefused.
-# Usage: kubehz::space_redirect_refused <method> <path> <host>
+# With hcloud, the lines name the Hetzner Cloud api and the variable
+# HCLOUD_API_BASE (its name, never its value).
+# Usage: kubehz::space_redirect_refused <method> <path> <host> [api|hcloud]
 kubehz::space_redirect_refused() {
+  if [[ "${4:-api}" == hcloud ]]; then
+    error "kubehz: the Hetzner Cloud api replied to ${1} ${2} with HTTP ${KUBEHZ_SPACE_API_STATUS}, a redirect to ${3:-an unknown address}."
+    echo "  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect." >&2
+    return 0
+  fi
   error "kubehz: the api replied to ${1} ${2} with HTTP ${KUBEHZ_SPACE_API_STATUS}, a redirect to ${3:-an unknown address}."
   echo "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect." >&2
 }
