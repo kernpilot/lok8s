@@ -550,8 +550,9 @@ kubehz::register_post() (
     # follows no redirect.
     kubehz::api_call "${cred[@]}" --data-var body --headers "${tmp}/headers" \
       POST "${api_url}" /api/clusters/register || rc=$?
+    # The function body is a subshell: KUBEHZ_SPACE_API_BODY ends with it
+    # and never reaches the caller, so it is not emptied here.
     status="${KUBEHZ_SPACE_API_STATUS}" out="${KUBEHZ_SPACE_API_BODY}"
-    KUBEHZ_SPACE_API_BODY=""
     if (( rc == 1 )); then
       # A redirect: the call printed the refusal, and the registration
       # stops.
