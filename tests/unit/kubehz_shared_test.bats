@@ -3276,3 +3276,34 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   [ "${rc}" -eq 1 ]
   assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "302||"
 }
+
+# No child of kubehz::api_call gets a credential in its environment, also
+# when the caller exported it; the bearer still reaches curl in its
+# config, and the caller keeps its export.
+@test "api_call: no child gets an exported credential in its environment, and the caller keeps its export" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="khzt_env_canary_1a" HCLOUD_TOKEN="hc_env_canary_2b" \
+    KUBEHZ_AGENT_CLIENT_SECRET="agent_env_canary_3c" KUBEHZ_TOKEN_ACCESS="access_env_canary_4d"
+  export ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  kubehz::api_call GET https://api.example.test /api/x
+  kubehz::api_call --hcloud GET https://hc.example.test /v1/ssh_keys
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'env_canary' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_output --partial "Authorization: Bearer khzt_env_canary_1a"
+  assert_output --partial "Authorization: Bearer hc_env_canary_2b"
+  run declare -p KUBEHZ_TOKEN HCLOUD_TOKEN
+  assert_line 'declare -x KUBEHZ_TOKEN="khzt_env_canary_1a"'
+  assert_line 'declare -x HCLOUD_TOKEN="hc_env_canary_2b"'
+}

@@ -9,6 +9,8 @@
 #
 #   argv_spy curl jq kubectl   put spy executables first on PATH
 #   assert_argv_clean           fail when a sentinel is in a recorded argv
+#   assert_env_clean curl NAME  fail when a recorded environment of curl
+#                               exports NAME (ENV_LOG set)
 #
 # A spy is a real executable, not a shell function, so `command curl` cannot
 # go around it, and it records the argv that the kernel would show. It
@@ -32,6 +34,7 @@ argv_spy() {
 # shellcheck source=/dev/null
 . "\${CURL_CAPTURE_LIB}"
 argv_log ${tool} "\$@"
+[[ -z "\${ENV_LOG:-}" ]] || { printf '# %s\n' ${tool}; export -p; } >> "\${ENV_LOG}"
 if declare -F ${tool}_respond >/dev/null; then
   ${tool}_respond "\$@"
   exit \$?
@@ -63,6 +66,30 @@ assert_argv_clean() {
     if ARGV_LOG="" grep -qF -- "${v}" "${log}"; then
       echo "a secret is on argv: ${v}" >&2
       ARGV_LOG="" grep -nF -- "${v}" "${log}" >&2
+      hits=$(( hits + 1 ))
+    fi
+  done
+  (( hits == 0 ))
+}
+
+# assert_env_clean <tool> <name...>: no environment that a spy of <tool>
+# wrote to ENV_LOG (export -p, after a line "# <tool>") exports one of
+# the names. Fails when ENV_LOG holds no environment of <tool>: an empty
+# log proves nothing. Its own grep and awk run with ARGV_LOG and ENV_LOG
+# empty: a spy would record them.
+assert_env_clean() {
+  local tool="${1}" name hits=0
+  shift
+  if ! ARGV_LOG="" ENV_LOG="" grep -qxF -- "# ${tool}" "${ENV_LOG}"; then
+    echo "assert_env_clean: no environment of ${tool} in ${ENV_LOG}" >&2
+    return 1
+  fi
+  for name in "$@"; do
+    if ARGV_LOG="" ENV_LOG="" awk -v t="# ${tool}" -v n="declare -x ${name}" '
+        /^# / { on = ($0 == t); next }
+        on && ($0 == n || index($0, n "=") == 1) { f = 1 }
+        END { exit !f }' "${ENV_LOG}"; then
+      echo "${tool} got ${name} in its environment" >&2
       hits=$(( hits + 1 ))
     fi
   done

@@ -63,6 +63,10 @@ setup() {
   ACCESS_TOKEN="access-SENTINEL-7q8r"
   SENTINELS=(hcloud-SENTINEL-1a2b khzt_SENTINEL_3c4d robot-user-5e6f robot-pw-SENTINEL-7g8h kkp-SENTINEL-9i0j
     AKIASENTINEL1K2L aws-secret-SENTINEL khz_agt_SENTINEL_5o6p access-SENTINEL-7q8r)
+  # The hash of the agent token, which re-enroll sends: a value that comes
+  # from a credential is one too (before the spies: sha256sum and cut).
+  AGENT_TOKEN_HASH=$(printf '%s' "${AGENT_TOKEN_IN_CLUSTER}" | sha256sum | cut -d' ' -f1)
+  SENTINELS+=("${AGENT_TOKEN_HASH}")
 
   # The real curl, for the test that runs one (resolved before the spies).
   REAL_CURL=$(command -v curl || true)
@@ -347,6 +351,9 @@ YAML
 @test "kubehz: the claim key, the direct claim and the token connect send no credential on argv" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  # The environment of each spied child too: setup exported the tokens.
+  export ENV_LOG="${BATS_TEST_TMPDIR}/env.log"
+  : > "${ENV_LOG}"
   kubehz::get_ssh_fingerprint() { echo "lo:d.example"; }
   export HCLOUD_API_BASE="https://hc.example"
 
@@ -365,11 +372,15 @@ YAML
   # The token is in the body of the connect (compact JSON), in the curl
   # config.
   [ "$(req_count "\"value\":\"${HCLOUD_TOKEN}\"")" = 1 ]
+  assert_env_clean curl KUBEHZ_TOKEN HCLOUD_TOKEN
 }
 
 @test "kubehz: deregister, status, assess, re-enroll and the cluster lookup send no credential on argv" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  # The environment of each spied child too: setup exported the tokens.
+  export ENV_LOG="${BATS_TEST_TMPDIR}/env.log"
+  : > "${ENV_LOG}"
   local yaml
   yaml=$(_cluster_yaml)
   export domain="d.example" DOMAIN_NAME="d.example"
@@ -394,6 +405,10 @@ YAML
   [ "$(req_count "DELETE https://api.kubehz.example/api/clusters/cl-1")" = 1 ]
   [ "$(req_count "https://hc.example/")" = 2 ]
   [ "$(req_count "https://hc.example/")" = "$(req_count "Authorization: Bearer ${HCLOUD_TOKEN} |")" ]
+  # The hash of the agent token went in the body of the rotation (in the
+  # curl config), and on no argv (SENTINELS).
+  [ "$(req_count "\"agentTokenHash\":\"${AGENT_TOKEN_HASH}\"")" = 1 ]
+  assert_env_clean curl KUBEHZ_TOKEN HCLOUD_TOKEN
 }
 
 @test "kubehz token: the cache file and the exec credential keep the access token off jq's argv" {

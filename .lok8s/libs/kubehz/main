@@ -2200,12 +2200,13 @@ kubehz::re-enroll() {
   # AGENT_TOKEN_CONFLICT = the hash is already registered/revoked (generate a
   # fresh token); 404 = not this tenant's cluster (the api answers a uniform
   # 404 cross-tenant).
+  # The hash reaches jq on stdin (-Rs: the whole input as one string).
   # kubehz::api_call (libs/kubehz/shared): the hash goes into the curl
   # config with the bearer (--data-var at_body), never on argv, and curl
   # follows no redirect. A redirect is refused there (the call prints
   # why), with no line of its own here. A refusal of lo before curl ran
   # (an empty KUBEHZ_SPACE_API_CURL_RC) has its own line too.
-  at_body=$(jq -n -c --arg h "${token_hash}" '{agentTokenHash: $h}') || return 1
+  at_body=$(printf '%s' "${token_hash}" | jq -Rs -c '{agentTokenHash: .}') || return 1
   call_rc=0
   kubehz::api_call --data-var at_body POST "${api_url}" "/api/clusters/${cluster_id}/agent-token" || call_rc=$?
   at_body=""

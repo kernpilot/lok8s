@@ -2058,7 +2058,7 @@ _claim_sandbox() {
   curl() {
     curl_capture "$@"
     [[ -z "${CLAIM_CONFIGS:-}" ]] || printf '%s\n' "${CURL_CONFIG}" >> "${CLAIM_CONFIGS}"
-    [[ -z "${STUB_ENV_DUMP:-}" ]] || env >> "${STUB_ENV_DUMP}"
+    [[ -z "${STUB_ENV_DUMP:-}" ]] || { printf '# child curl\n' && env; } >> "${STUB_ENV_DUMP}"
     case "${CURL_URL}" in
       */api/clusters/register)
         printf '{"id":"cl-001","registered":true%s,"claimKey":{"publicKey":"%s","fingerprint":"%s","name":"kubehz-claim-test.kubehz.dev"}}' \
@@ -2955,6 +2955,12 @@ _probe_clean() {
   envs="$(grep -vE '^(CLAIM_KEYS|CLAIM_TICKET|CLAIM_PUBLIC_KEY|CLAIM_BIND_SECRET)=' "${dump}")"
   _no_ticket "the environment of a child" "${envs}"
   [[ "${envs}" != *"${_PROBE_BIND_SECRET}"* ]] || fail "the environment of a child holds the bind secret"
+  # No curl child got the token of the platform or of Hetzner Cloud that
+  # the sandbox exported (kubehz::api_call: export -n).
+  grep -qxF "# child curl" "${dump}" || fail "no curl child wrote its environment"
+  if awk '/^# child / { c = ($0 == "# child curl"); next } c && /^(KUBEHZ_TOKEN|HCLOUD_TOKEN)=/ { f = 1 } END { exit !f }' "${dump}"; then
+    fail "a curl child got KUBEHZ_TOKEN or HCLOUD_TOKEN in its environment"
+  fi
   _no_ticket "the output of the traps" "$(cat "${log}")"
   [[ "$(cat "${log}")" != *"${_PROBE_BIND_SECRET}"* ]] || fail "the output of the traps holds the bind secret"
 }

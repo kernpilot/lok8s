@@ -346,7 +346,14 @@ kubehz::api_call() {
   # calls pass the answer through cat. The status is the one of the
   # subshell (curl, or 1 from the unset), with or without pipefail: the
   # writer of the config and the filter do not count.
-  raw=$({ [[ -z "${_kac_cred}" ]] || http::curl_config header "Authorization: Bearer ${!_kac_cred:-}"; [[ -z "${_kac_dvar}" ]] || http::curl_config data-binary "${_kac_data}"; } | (
+  # export -n first: no child of the call (curl, tr, cat) gets a
+  # credential in its environment, also when the caller exported it (the
+  # usual way to set KUBEHZ_TOKEN or HCLOUD_TOKEN). The writer of the
+  # config is no child: it reads the value in this shell. export -n
+  # takes a readonly name and a name that is not set too, and the
+  # caller keeps its export (the substitution is a subshell).
+  raw=$(export -n KUBEHZ_TOKEN HCLOUD_TOKEN KUBEHZ_AGENT_CLIENT_SECRET KUBEHZ_TOKEN_ACCESS
+    { [[ -z "${_kac_cred}" ]] || http::curl_config header "Authorization: Bearer ${!_kac_cred:-}"; [[ -z "${_kac_dvar}" ]] || http::curl_config data-binary "${_kac_data}"; } | (
     http::tls_log_vars_unset &&
       curl -q -K - "${bounds[@]}" -sS -w "${wfmt}" -X "${method}" \
         "${base}${path}" \
