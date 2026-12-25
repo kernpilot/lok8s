@@ -1566,7 +1566,7 @@ func redirectTarget(t *testing.T) (url, host string, hits func() int32) {
 // (redirectRefused).
 func redirectLines(method, path string, code int, host string) string {
 	return "[error] kubehz: the api replied to " + method + " " + path + " with HTTP " + strconv.Itoa(code) +
-		", a redirect to " + host + ".\n" + "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+		", a redirect to " + host + ".\n" + "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 }
 
 // No call of a hosted cluster follows a redirect: each is refused with the

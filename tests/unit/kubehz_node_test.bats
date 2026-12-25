@@ -1900,7 +1900,7 @@ _node_bearer_stub() {
   run --separate-stderr node::remove --name box-1
   assert_failure
   assert_output ""
-  assert_equal "${stderr}" "[error] kubehz: the api replied to DELETE /api/clusters/cl-1234abcd/nodes/box-1 with HTTP 307, a redirect to api.other.example."$'\n'"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  assert_equal "${stderr}" "[error] kubehz: the api replied to DELETE /api/clusters/cl-1234abcd/nodes/box-1 with HTTP 307, a redirect to api.other.example."$'\n'"  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run grep -c -E '^DELETE -$' "${STUB_FOLLOW_LOG}"
   assert_output 1
 
@@ -1908,7 +1908,7 @@ _node_bearer_stub() {
   STUB_MINT_CODE="302" STUB_MINT_BODY=""
   run --separate-stderr node::join --name box-1 --pool metal --print-only
   assert_failure
-  [[ "${stderr}" == *"[error] kubehz: the api replied to POST /api/clusters/cl-1234abcd/nodes/join-token with HTTP 302, a redirect to api.other.example."$'\n'"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."* ]] || { echo "${stderr}"; return 1; }
+  [[ "${stderr}" == *"[error] kubehz: the api replied to POST /api/clusters/cl-1234abcd/nodes/join-token with HTTP 302, a redirect to api.other.example."$'\n'"  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."* ]] || { echo "${stderr}"; return 1; }
   refute_output --partial "kubeadm join"
   run grep -c -E '^POST -$' "${STUB_FOLLOW_LOG}"
   assert_output 1
@@ -1927,7 +1927,7 @@ _node_bearer_stub() {
     STUB_NODES_CODE="302" STUB_NODES_BODY="" STUB_REDIRECT="${loc}"
     run --separate-stderr node::status
     assert_failure
-    [[ "${stderr}" == *"[error] kubehz: the api replied to GET /api/clusters/cl-1234abcd/nodes with HTTP 302, a redirect to ${host}."$'\n'"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."* ]] || { echo "${stderr}"; return 1; }
+    [[ "${stderr}" == *"[error] kubehz: the api replied to GET /api/clusters/cl-1234abcd/nodes with HTTP 302, a redirect to ${host}."$'\n'"  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."* ]] || { echo "${stderr}"; return 1; }
   done
   run grep -c -E ' L$' "${STUB_FOLLOW_LOG}"
   assert_output 0
@@ -2196,7 +2196,7 @@ _node_bearer_stub() {
   run --separate-stderr node::preflight "acme.example.org" "list nodes"
   assert_failure
   assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run grep -c -e "/nodes" "${CALLS}"
   assert_output 0
 }

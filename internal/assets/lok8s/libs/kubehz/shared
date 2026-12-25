@@ -432,7 +432,7 @@ kubehz::space_redirect_refused() {
     return 0
   fi
   error "kubehz: the api replied to ${1} ${2} with HTTP ${KUBEHZ_SPACE_API_STATUS}, a redirect to ${3:-an unknown address}."
-  echo "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect." >&2
+  echo "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect." >&2
 }
 
 # A jq def: a SERVER string without each code point of unshown

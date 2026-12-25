@@ -807,7 +807,7 @@ _re_enroll_readonly() {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   export domain="test.kubehz.dev" DOMAIN_NAME="test.kubehz.dev" KUBEHZ_TOKEN="khzt_bats"
   local want="[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run --separate-stderr kubehz::assess
   assert_failure
   assert_equal "${stderr}" "${want}"
@@ -832,7 +832,7 @@ _re_enroll_readonly() {
   run --separate-stderr kubehz::assess
   assert_failure
   assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters/cl-old/assessment with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 }
 
 # The rotation of re-enroll follows no redirect: re-enroll stops after the
@@ -855,6 +855,6 @@ _re_enroll_readonly() {
   run --separate-stderr kubehz::re-enroll
   assert_failure
   assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/clusters/cl-123/agent-token with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   assert_output ""
 }

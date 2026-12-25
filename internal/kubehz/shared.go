@@ -201,7 +201,7 @@ func (c *Context) redirectRefused(method, path string, res *httpResult) {
 		host = "an unknown address"
 	}
 	c.errorf("kubehz: the api replied to %s %s with HTTP %d, a redirect to %s.", method, path, res.Status, host)
-	c.echoErr("  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.")
+	c.echoErr("  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.")
 }
 
 // hcloudRedirectRefused is redirectRefused for a call to the Hetzner Cloud

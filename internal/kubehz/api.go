@@ -5,9 +5,10 @@ package kubehz
 //
 //	curl -fsSL …                  → fetch: a non-2xx (or a transport error)
 //	                                 is a failure, the body is discarded;
-//	curl -sSL -w $'\n%{http_code}' → fetchStatus: status + body, so a
-//	                                 refused call surfaces with the api's
-//	                                 own message.
+//	curl -sS -w $'\n%{http_code}'  → requestNoRedirect: status + body, so
+//	                                 a refused call surfaces with the api's
+//	                                 own message, and a 3xx comes back as
+//	                                 it is (lo follows no redirect).
 //
 // Tokens go into the Authorization header and nowhere else: not into debug
 // lines, not into errors. Every caller asserts https:// on its base URL
@@ -185,18 +186,14 @@ func (c *Context) send(ctx context.Context, do doFunc, method, url string, auth 
 	return res, nil
 }
 
-// requestSent is request, plus whether the request left this machine: the
-// transport wrote its headers to the connection (httptrace WroteHeaders). A
-// transport error before that point (DNS, connect, the TLS handshake) sent
-// nothing. After it, possibly the server acted on the request although no
-// answer came back. The bash twin reads the same from the curl exit code
-// (node::maintain). A refusal of request (errHeaderControl) sent nothing.
-func (c *Context) requestSent(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
-	return c.sendTraced(ctx, c.httpClient().Do, method, url, auth, body)
-}
-
-// requestSentNoRedirect is requestSent that follows no redirect
-// (requestNoRedirect). maintain uses it.
+// requestSentNoRedirect is requestNoRedirect, plus whether the request
+// left this machine: the transport wrote its headers to the connection
+// (httptrace WroteHeaders). A transport error before that point (DNS,
+// connect, the TLS handshake) sent nothing. After it, possibly the server
+// acted on the request although no reply came back. The bash twin reads
+// the same from the curl exit code (node::maintain). A refusal of send
+// (errHeaderControl) sent nothing. maintain and the create of a hosted
+// cluster use it.
 func (c *Context) requestSentNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
 	client := c.httpClient()
 	ctx, cancel := clientDeadline(ctx, client)
@@ -223,11 +220,6 @@ func (c *Context) fetch(ctx context.Context, method, url string, auth bearer, bo
 		return nil, newAPIError(res)
 	}
 	return res.Body, nil
-}
-
-// fetchStatus is `curl -sSL -w $'\n%{http_code}'`.
-func (c *Context) fetchStatus(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, error) {
-	return c.request(ctx, method, url, auth, body)
 }
 
 // apiError is a refused call (status >= 400). It keeps what the answer

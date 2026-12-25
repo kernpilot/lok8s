@@ -2489,7 +2489,7 @@ _redirect_curl() {
 @test "space_ensure, space_mint_join and destroy_shared: a redirect is refused" {
   bats_require_minimum_version 1.5.0
   yq_space_defaults
-  local help="  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local help="  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 
   _redirect_curl "POST /api/spaces" 307 "https://other.example/api/spaces"
   kubehz::space_config "acme.example.org" "/dev/null"
@@ -2747,7 +2747,7 @@ _redirect_curl() {
   export -f curl
   run --separate-stderr kubehz::space_wait_active "sp-x" 60
   assert_failure
-  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/spaces/sp-x with HTTP 308, a redirect to other.example."$'\n'"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/spaces/sp-x with HTTP 308, a redirect to other.example."$'\n'"  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 
   export STUB_CODE=500
   sleep() { :; }
@@ -2821,7 +2821,7 @@ _redirect_curl() {
   assert_equal "${state}" '1|302|||other.example'
   run cat "${BATS_TEST_TMPDIR}/err"
   assert_output "[error] kubehz: the api replied to GET /api/spaces/sp-1 with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run cat "${URLS}"
   assert_output "$(printf 'https://api.example.test/api/spaces/sp-1\n%.0s' 1 2 3 4)"
 }

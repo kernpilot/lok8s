@@ -338,7 +338,7 @@ func TestSpaceWaitActiveNeedsTheReplyOfTheRoute(t *testing.T) {
 		_, _ = io.WriteString(w, active)
 	})
 	mustErr(t, h.ctx.spaceWaitActive(t.Context(), &Config{APIURL: h.apiURL()}, "sp-123", 300))
-	want := "[error] kubehz: the api replied to GET /api/spaces/sp-123 with HTTP 308, a redirect to other.example.\n" + "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+	want := "[error] kubehz: the api replied to GET /api/spaces/sp-123 with HTTP 308, a redirect to other.example.\n" + "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 	if got := h.errOut.String(); got != want {
 		t.Fatalf("stderr\n%s\nwant\n%s", got, want)
 	}
@@ -357,7 +357,7 @@ func TestSpaceLifecycleRefusesARedirect(t *testing.T) {
 			w.WriteHeader(code)
 		}
 	}
-	const help = "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+	const help = "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 
 	h := newHarness(t)
 	spec := spaceSpec(h, spaceBlock)

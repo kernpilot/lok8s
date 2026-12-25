@@ -530,7 +530,7 @@ func TestNodeMaintenanceRefusesARedirect(t *testing.T) {
 		})
 		mustErr(t, h.ctx.NodeDrain(t.Context(), "acme.example.org", MaintenanceOpts{Name: "worker-1"}))
 		want := "[error] kubehz: the api replied to POST /api/spaces/sp-5/nodes/worker-1/drain with HTTP " + strconv.Itoa(code) +
-			", a redirect to " + strings.TrimPrefix(h.apiURL(), "https://") + ".\n" + "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+			", a redirect to " + strings.TrimPrefix(h.apiURL(), "https://") + ".\n" + "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
 		if got := h.errOut.String(); got != want {
 			t.Fatalf("%d: stderr\n%s\nwant\n%s", code, got, want)
 		}

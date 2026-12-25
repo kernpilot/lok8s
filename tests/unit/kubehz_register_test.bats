@@ -791,7 +791,7 @@ _status_hosted_case() {
   # stays (the Go twin: TestStatusHostedRefusesARedirectOfTheLiveRead).
   _status_hosted_case "${hosted}" redirect 'Status:  Creating (id: cl-old, from the list: lo could not read the live status)'
   assert_output --partial "[error] kubehz: the api replied to GET /api/clusters/cl-old with HTTP 302, a redirect to other.example."
-  assert_output --partial "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  assert_output --partial "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run grep -c moved "${CALLS}"
   assert_output "0"
   # An id that is not a cluster id goes into no path; a self-hosted row has
@@ -3053,7 +3053,7 @@ _kept_readonly() {
   export -f curl
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   local want="[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run --separate-stderr kubehz::resolve_cluster_id test.kubehz.dev https://api.kubehz.dev
   [ "${status}" -eq 5 ]
   assert_output ""
@@ -3101,7 +3101,7 @@ _kept_readonly() {
   run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
   assert_failure
   assert_equal "${stderr}" "[error] kubehz: the api replied to DELETE /api/clusters/cl-old with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.
 [error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 302. The registration was not removed."
   refute_output --partial "TOKEN_SCOPE_MISSING"
   run grep -c -e ' DELETE ' "${CALLS}"
@@ -3115,7 +3115,7 @@ _kept_readonly() {
 @test "register: a redirect of the register call is refused, and the registration stops" {
   bats_require_minimum_version 1.5.0
   local mode want="[error] kubehz: the api replied to POST /api/clusters/register with HTTP 307, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   for mode in legacy bearer claim-key; do
     _retry_sandbox 307:
     run --separate-stderr _register_mode "${mode}"
@@ -3159,7 +3159,7 @@ _kept_readonly() {
   run --separate-stderr kubehz::direct_claim "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml" "https://api.kubehz.dev"
   assert_success
   assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/credentials with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.
 [warn] kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard)."
   refute_output --partial "hcloud token connected"
 }

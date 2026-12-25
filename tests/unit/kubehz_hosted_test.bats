@@ -3426,7 +3426,7 @@ _redirect_hosted_setup() {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   _redirect_hosted_setup
-  local help="  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local help="  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   local tail="  If kubehz is still checking the create, it usually keeps or removes the cluster in about 3 minutes.
   When the check fails, kubehz tries again about 15 minutes later.
   Do not run lo provision again before kubehz keeps or removes the cluster.
@@ -3510,7 +3510,7 @@ GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
   kubehz::resolve_cluster_id() { printf 'cl-1\n'; }
   export STUB_DELETE=$'{"ok":false,"data":{"code":"CLUSTER_BUSY","message":"busy"}}\nhttps://other.example/moved\n308'
   local want="[error] kubehz: the api replied to DELETE /api/clusters/cl-1 with HTTP 308, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.
 [error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 308. The hosted cluster can still exist and bill; check the dashboard."
   _delete_strict() { set -u; kubehz::destroy_hosted test.kubehz.dev /dev/null; }
   run --separate-stderr _delete_strict
@@ -3607,7 +3607,7 @@ GET https://api.kubehz.dev/api/clusters?perPage=500&domain=test.kubehz.dev"
   run --separate-stderr kubehz::destroy_hosted test.kubehz.dev /dev/null
   assert_failure
   assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run grep -c -e ' DELETE ' "${CALLS}"
   assert_output 0
   [ -f "${PATH_BASE}/.kubeconfig/test.kubehz.dev.yaml" ]
