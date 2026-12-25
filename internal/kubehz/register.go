@@ -414,7 +414,6 @@ func (e *manyClustersError) Error() string {
 //   - More than one row: the id of the oldest row (or "") and a
 //     *manyClustersError. Deregister, destroy and the node commands stop;
 //     assess and re-enroll use the oldest (resolveOldest).
-//
 //   - A redirect: ErrHandled. lo follows none (requestNoRedirect) and
 //     prints the refusal; each caller stops with no line of its own.
 //
