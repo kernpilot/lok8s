@@ -99,7 +99,7 @@ teardown() {
   run curl_gate list "${files[@]}"
   assert_success
   local f
-  for f in libs/kubehz/main libs/kubehz/hosted libs/kubehz/agent libs/kubehz/shared libs/kubehz/handover \
+  for f in libs/kubehz/main libs/kubehz/agent libs/kubehz/shared libs/kubehz/handover \
     drivers/kubeone/config drivers/kkp/api providers/hetzner/main libs/kubehz/manifests/agent/cronjob.yaml \
     libs/image drivers/lo/libs/registry; do
     assert_output --partial "/.lok8s/${f}:"
@@ -107,14 +107,16 @@ teardown() {
   # libs/kubehz/main has 15: kubehz::resolve_cluster_id has two calls, the
   # list (-f) and, with --refusal, the list with its status (-w), which
   # re-enroll uses. The family case "kubehz api" runs both.
+  # libs/kubehz/hosted has none: its calls go through kubehz::api_call
+  # (libs/kubehz/shared).
   [ "$(grep -c "/.lok8s/libs/kubehz/main:[0-9]* credential$" <<<"${output}")" -eq 15 ]
-  [ "$(grep -c "/.lok8s/libs/kubehz/hosted:[0-9]* credential$" <<<"${output}")" -eq 5 ]
+  [ "$(grep -c "/.lok8s/libs/kubehz/hosted:" <<<"${output}")" -eq 0 ]
   [ "$(grep -c "/.lok8s/drivers/kubeone/config:[0-9]* credential$" <<<"${output}")" -eq 2 ]
   [ "$(grep -c "/.lok8s/libs/kubehz/manifests/agent/cronjob.yaml:[0-9]* credential$" <<<"${output}")" -eq 4 ]
   [ "$(grep -c "/.lok8s/providers/hetzner/cloud-init/cloud.d/ci/write_files/bootstrap/install-tools.sh:[0-9]*$" <<<"${output}")" -eq 6 ]
   [ "$(grep -c "/.lok8s/libs/image:[0-9]*$" <<<"${output}")" -eq 2 ]
-  [ "$(grep -c ' credential$' <<<"${output}")" -eq 30 ]
-  [ "${#lines[@]}" -eq 42 ]
+  [ "$(grep -c ' credential$' <<<"${output}")" -eq 25 ]
+  [ "${#lines[@]}" -eq 37 ]
 }
 
 @test "curl gate: each curl call in the bash tree passes -q first" {
@@ -1878,6 +1880,8 @@ _hosted_setup() {
   _kubehz_api_setup
   # A hosted create needs a version (provision_hosted refuses a spec without one).
   printf '  kubernetes:\n    version: v1.31.10\n' >> "${YAML}"
+  # The hosted calls go through kubehz::api_call (libs/kubehz/shared).
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
 }
 

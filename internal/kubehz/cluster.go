@@ -161,10 +161,11 @@ func (c *Context) statusReport(ctx context.Context, cfg *Config, domain, cy stri
 	connected := jstrOr(row, "", "connected")
 	// The list holds the status that kubehz stored for a hosted cluster
 	// (Creating, also for a cluster that runs). The detail route has the
-	// live status, as in lo provision (liveStatus).
+	// live status, as in lo provision (liveStatus). After a redirect
+	// (liveStatus printed the refusal), the status of the list stays.
 	fromList := ""
 	if hr := readHostedRow(row); hr.hosting == "hosted" && hr.id != "" {
-		if live, read := c.liveStatus(ctx, apiURL, hr.id); read {
+		if live, read, _ := c.liveStatus(ctx, apiURL, hr.id); read {
 			statusVal = live
 			if !hostedWordRe.MatchString(live) {
 				statusVal = "unknown"

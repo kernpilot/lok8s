@@ -190,7 +190,7 @@ kubehz::space_api() {
 kubehz::space_api_mint_max_time() { echo 150; }
 
 # kubehz::api_call: one call of the api at <base> with KUBEHZ_TOKEN, for
-# each caller of the Space and node routes. <base> is
+# each caller of the Space, node and hosted cluster routes. <base> is
 # spec.kubehz.apiUrl (kubehz::space_api_call passes
 # LOK8S_KUBEHZ_API_URL). It is kubehz::space_api without the
 # "unreachable" line: a caller that must tell
@@ -206,7 +206,11 @@ kubehz::space_api_mint_max_time() { echo 150; }
 # refuses the NUL (parseJSON). The node join uses it; the other callers do
 # not (the Go twin writes the body of a Space kubeconfig as it is).
 # With mark-nul, curl also ends within --connect-timeout 30 and --max-time
-# (kubehz::space_api_mint_max_time).
+# (kubehz::space_api_mint_max_time). With quiet, curl writes its own lines
+# to /dev/null (--stderr): for a caller that names a failure in its own
+# words (the list and the status read of a hosted cluster). The lines of
+# lo (a refusal of the token, a readonly name, a redirect) still go to
+# stderr.
 # No call follows a redirect: curl runs without -L, so the bearer goes to
 # the api URL and to no other address, also not to another scheme or
 # port of the same host. A 3xx reply is refused with its status and the
@@ -218,9 +222,10 @@ kubehz::space_api_mint_max_time() { echo 150; }
 # KUBEHZ_SPACE_API_REDIRECT_HOST (empty when the reply is no 3xx or names
 # no host), never exported, so a quiet caller (its stderr to /dev/null)
 # can print the refusal itself. The Go twin is requestNoRedirect (or
-# requestSentNoRedirect) in spaceAPI, spaceAPIQuiet, spaceKubeconfig and
-# maintain.
-# Usage: kubehz::api_call <method> <base> <path> [json_body] [mark-nul]
+# requestSentNoRedirect) in spaceAPI, spaceAPIQuiet, spaceKubeconfig,
+# maintain, liveStatus, hostedListed, ProvisionHosted, hostedKubeconfig
+# and DestroyHosted.
+# Usage: kubehz::api_call <method> <base> <path> [json_body] [mark-nul|quiet]
 kubehz::api_call() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the bearer and the response (a join ticket)
@@ -275,6 +280,7 @@ kubehz::api_call() {
   # The bound ends that wait. A Ctrl-C signals the process group: curl
   # gets it too and stops at once.
   [[ "${mode}" != mark-nul ]] || bounds=(--connect-timeout 30 --max-time "$(kubehz::space_api_mint_max_time)")
+  [[ "${mode}" != quiet ]] || bounds=(--stderr /dev/null)
 
   # The bearer reaches curl in a config on stdin, never on argv. -q first:
   # curl then reads no config file of the user (.curlrc in CURL_HOME or
@@ -310,7 +316,8 @@ kubehz::api_call() {
 
   if [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
     KUBEHZ_SPACE_API_REDIRECT_HOST="$(kubehz::redirect_host "${base}${path}" "${location}")"
-    kubehz::space_redirect_refused "${method}" "${path}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}"
+    # The path without its query: the line names the route.
+    kubehz::space_redirect_refused "${method}" "${path%%\?*}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}"
     return 1
   fi
   [[ "${KUBEHZ_SPACE_API_STATUS}" == 2* ]] || return 2

@@ -1535,3 +1535,133 @@ func TestDestroyHostedRefusesPlainHTTP(t *testing.T) {
 	mustErr(t, h.ctx.DestroyHosted(t.Context(), &Config{APIURL: "http://api"}, "test.kubehz.dev", ""))
 	mustContain(t, h.output(), "must use HTTPS")
 }
+
+// redirectReply is a handler that replies with code and the Location loc.
+func redirectReply(code int, loc string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", loc)
+		w.WriteHeader(code)
+	}
+}
+
+// redirectLines are the two lines of the refusal of a redirect
+// (redirectRefused).
+func redirectLines(method, path string, code int, host string) string {
+	return "[error] kubehz: the api replied to " + method + " " + path + " with HTTP " + strconv.Itoa(code) +
+		", a redirect to " + host + ".\n" + "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.\n"
+}
+
+// No call of a hosted cluster follows a redirect: each is refused with the
+// two lines of redirectRefused, and then ends as the call ends on a reply
+// that is no 2xx. The status read ends the wait at once, the list read
+// stops the create, a redirect of the create is a create with an open
+// result (a 303 can reply to a create that the api made), and the
+// kubeconfig and the delete are refused. No request goes to the Location.
+// The bats twin: "hosted: a redirect of each call is refused, and not
+// followed" in tests/unit/kubehz_hosted_test.bats.
+func TestHostedCallsRefuseARedirect(t *testing.T) {
+	t.Parallel()
+	const again = "  Run the command again when lo can read the list.\n"
+	const tail = "  If kubehz is still checking the create, it usually keeps or removes the cluster in about 3 minutes.\n" +
+		"  When the check fails, kubehz tries again about 15 minutes later.\n" +
+		"  Do not run lo provision again before kubehz keeps or removes the cluster.\n" +
+		"  Then run it again. lo downloads the kubeconfig of a kept cluster, or creates a new one.\n"
+	noMove := func(t *testing.T, h *harness) {
+		t.Helper()
+		if h.anyReq("GET", "/moved") || h.anyReq("POST", "/moved") || h.anyReq("DELETE", "/moved") {
+			t.Fatalf("a request went to the Location: %+v", h.reqs())
+		}
+	}
+
+	t.Run("the status read ends the wait", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.env["KUBEHZ_TOKEN"] = "test-token"
+		h.handleFunc("GET /api/clusters/cl-1", redirectReply(http.StatusFound, "https://other.example/moved"))
+		mustErr(t, h.ctx.waitForCluster(t.Context(), h.apiURL(), "cl-1", 600))
+		if got, want := h.output(), redirectLines("GET", "/api/clusters/cl-1", 302, "other.example"); got != want {
+			t.Fatalf("output:\n%s\nwant:\n%s", got, want)
+		}
+		n := 0
+		for _, r := range h.reqs() {
+			if r.Method == "GET" && r.Path == "/api/clusters/cl-1" {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("%d reads of the status, want 1: the wait must end", n)
+		}
+	})
+
+	t.Run("the list read stops the create", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		spec := hostedSpec(h, "test.kubehz.dev")
+		hostedKubeconfigRoutes(h, 200, "new\n")
+		h.handleFunc("GET /api/clusters", redirectReply(http.StatusTemporaryRedirect, "https://other.example/moved"))
+		mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+		want := redirectLines("GET", "/api/clusters", 307, "other.example") +
+			"[error] kubehz: lo cannot read the cluster list (HTTP 307), so it cannot check for a cluster of test.kubehz.dev. No cluster was created.\n" + again
+		if got := h.output(); got != want {
+			t.Fatalf("output:\n%s\nwant:\n%s", got, want)
+		}
+		if h.anyReq("POST", "/api/clusters") {
+			t.Fatal("a create was sent")
+		}
+	})
+
+	t.Run("a redirect of the create leaves the result open", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		spec := hostedSpec(h, "test.kubehz.dev")
+		h.handle("GET /api/clusters", 200, `{"ok":true,"data":[]}`)
+		h.handleFunc("POST /api/clusters", redirectReply(http.StatusSeeOther, "/moved"))
+		mustErr(t, h.ctx.ProvisionHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+		want := redirectLines("POST", "/api/clusters", 303, strings.TrimPrefix(h.apiURL(), "https://")) +
+			"[error] kubehz: the result of the create for test.kubehz.dev is unknown (HTTP 303). Possibly, kubehz made the cluster.\n" +
+			"  The cluster list shows no cluster for test.kubehz.dev now.\n" + tail
+		if got := h.output(); got != want {
+			t.Fatalf("output:\n%s\nwant:\n%s", got, want)
+		}
+		noMove(t, h)
+	})
+
+	t.Run("the kubeconfig", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		spec := hostedSpec(h, "test.kubehz.dev")
+		h.handleFunc("GET /api/clusters/cl-1/kubeconfig", redirectReply(http.StatusFound, "https://other.example/moved"))
+		kc := filepath.Join(h.base, ".kubeconfig", "test.kubehz.dev.yaml")
+		_ = os.MkdirAll(filepath.Dir(kc), 0o700)
+		_ = os.WriteFile(kc, []byte("old\n"), 0o600)
+		mustErr(t, h.ctx.hostedKubeconfig(t.Context(), h.apiURL(), "cl-1", "test.kubehz.dev", kc, spec))
+		want := redirectLines("GET", "/api/clusters/cl-1/kubeconfig", 302, "other.example") +
+			"[error] Failed to download kubeconfig for hosted cluster cl-1 (HTTP 302)\n"
+		if got := h.output(); got != want {
+			t.Fatalf("output:\n%s\nwant:\n%s", got, want)
+		}
+		if got := readFile(t, kc); got != "old\n" {
+			t.Fatalf("kubeconfig = %q, want the old one", got)
+		}
+	})
+
+	t.Run("the delete", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		spec := hostedSpec(h, "x")
+		h.handle("GET /api/clusters", 200, `{"ok":true,"data":[{"id":"cl-1","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}`)
+		h.handleFunc("DELETE /api/clusters/cl-1", redirectReply(http.StatusPermanentRedirect, "https://other.example/moved"))
+		kc := filepath.Join(h.base, ".kubeconfig", "test.kubehz.dev.yaml")
+		_ = os.MkdirAll(filepath.Dir(kc), 0o755)
+		_ = os.WriteFile(kc, []byte("kc"), 0o600)
+		mustErr(t, h.ctx.DestroyHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+		want := redirectLines("DELETE", "/api/clusters/cl-1", 308, "other.example") +
+			"[error] kubehz: delete refused for test.kubehz.dev (cl-1): HTTP 308. The hosted cluster can still exist and bill; check the dashboard.\n"
+		if got := h.output(); got != want {
+			t.Fatalf("output:\n%s\nwant:\n%s", got, want)
+		}
+		if _, err := os.Stat(kc); err != nil {
+			t.Error("the local kubeconfig must stay after a refused delete")
+		}
+	})
+}

@@ -380,6 +380,14 @@ REENROLL_LISTS = {
 # ROUTES) refuses the delete of each: server strings with a code of another
 # shape, and two JSON values whose second one holds the line of a removed
 # cluster.
+# The cluster list of hstub-moved.dev: one hosted cluster, whose live read
+# (GET /api/clusters/cl-moved303) replies with a redirect.
+STATUS_LISTS = {
+    "hstub-moved.dev": (200, ok([{"id": "cl-moved303", "domain": "hstub-moved.dev", "hosting": "hosted", "status": "Creating",
+                                  "createdAt": "2026-10-04T12:00:00.000Z"}],
+                                {"pagination": {"page": 1, "perPage": 500, "total": 1, "pages": 1}})),
+}
+
 DELETE_LISTS = {
     "delete-hostile.dev": one_cluster("cl-0d0d0001", "delete-hostile.dev"),
     "delete-twovalue.dev": one_cluster("cl-0d0d0002", "delete-twovalue.dev"),
@@ -390,6 +398,7 @@ ROUTES = {
     **{("DELETE", REMOVE_PREFIX + name): answer for name, answer in REMOVES.items()},
     ("GET", "/api/spaces"): (200, ok([SPACE, ODD_SPACE], {"pagination": {"page": 1, "perPage": 500, "total": 2, "pages": 1}})),
     ("GET", "/api/spaces/sp-1a2b3c4d"): (200, ok(SPACE_DETAIL)),
+    ("GET", "/api/clusters/cl-moved303"): (302, "", {"Location": "https://elsewhere.example/api/clusters/cl-moved303"}),
     ("GET", "/api/spaces/sp-1a2b3c4d/nodes"): (200, ok(SPACE_NODES)),
     ("GET", "/api/spaces/sp-gone0001"): NOT_FOUND,
     ("GET", "/api/spaces/sp-broken01"): (200, "<html>gateway</html>"),
@@ -545,6 +554,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(*REENROLL_LISTS[domain])
             if domain in DELETE_LISTS:
                 return self.answer(*DELETE_LISTS[domain])
+            if domain in STATUS_LISTS:
+                return self.answer(*STATUS_LISTS[domain])
         return self.answer(*ROUTES.get((self.command, path), refusal(404, "NOT_FOUND", "Not found")))
 
     do_GET = do_POST = do_PATCH = do_DELETE = route

@@ -69,7 +69,9 @@ kubehz::wait_for_cluster() {
   debug "Waiting for hosted cluster ${cluster_id} to become ready (timeout: ${timeout}s)"
 
   while (( elapsed < timeout )); do
-    status_val=$(kubehz::_hosted_status "${api_url}" "${cluster_id}")
+    # rc 3: the api replied with a redirect, and the read printed the
+    # refusal. The wait ends: the next read gets the same reply.
+    status_val=$(kubehz::_hosted_status "${api_url}" "${cluster_id}") || return 1
 
     case "${status_val}" in
       Running|ready|Ready)
@@ -93,30 +95,38 @@ kubehz::wait_for_cluster() {
 
 # kubehz::_hosted_status <api_url> <cluster_id>: the status of a hosted
 # cluster for the wait loop (kubehz::_hosted_status_read), on stdout:
-# "Unknown" when lo cannot read it. Always rc 0: kubehz::wait_for_cluster
-# reads it under set -e. Go twin: clusterStatus.
+# "Unknown" when lo cannot read it. rc 0, or rc 3 with no output when the
+# api replied with a redirect (the read printed the refusal):
+# kubehz::wait_for_cluster reads it under set -e, with || return. Go
+# twin: clusterStatus.
 kubehz::_hosted_status() {
-  kubehz::_hosted_status_read "${1}" "${2}" || printf 'Unknown\n'
+  local rc=0
+  kubehz::_hosted_status_read "${1}" "${2}" || rc=$?
+  (( rc != 3 )) || return 3
+  (( rc == 0 )) || printf 'Unknown\n'
 }
 
 # kubehz::_hosted_status_read <api_url> <cluster_id>: the status of a
 # hosted cluster, read once (GET /api/clusters/{id}, the live phase of the
 # cluster), on stdout. rc 1 and no output when lo cannot read it: the
-# request fails, the api refuses it, or the answer is not JSON or holds no
-# status. GET /api/clusters/{id} is an enveloped UI route
+# request fails, the api refuses it (any reply but a 2xx), or the reply
+# is not JSON or holds no status. rc 3 and no output when the api replied
+# with a redirect: lo follows none, and kubehz::api_call prints the
+# refusal. The call is quiet: curl's own lines go to /dev/null. GET
+# /api/clusters/{id} is an enveloped UI route
 # ({ok,data,traceId}), so the status is at .data.status; the // .status
-# fallback tolerates a bare body. The answer is read before jq, so the
-# exit code of curl counts also without pipefail. jq -e: a status that is
+# fallback tolerates a bare body. jq -e: a status that is
 # null, false or absent gives no output and a code other than 0.
-# -q first and the subshell with http::tls_log_vars_unset: curl reads no
-# config file of the user and gets no TLS log or trace control
-# (utils/http.sh). Go twin: liveStatus.
+# Go twin: liveStatus.
 kubehz::_hosted_status_read() {
-  local body status_val
-  body=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-    http::tls_log_vars_unset &&
-      curl -q -K - -fsSL "${1}/api/clusters/${2}" 2>/dev/null
-  )) && [[ -n "${body}" ]] || return 1
+  local body status_val rc=0
+  kubehz::api_call GET "${1}" "/api/clusters/${2}" "" quiet || rc=$?
+  body="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  if (( rc == 1 )) && [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
+    return 3
+  fi
+  (( rc == 0 )) && [[ -n "${body}" ]] || return 1
   status_val=$(jq -er '.data.status // .status // empty' <<<"${body}" 2>/dev/null) || return 1
   printf '%s\n' "${status_val}"
 }
@@ -200,12 +210,12 @@ kubehz::provision_hosted() {
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the token, the payload and the reply of the create
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child (jq, curl, yq) would get the value. +i and the
-  # refusal: as in kubehz::space_api_call. raw, response and http_code:
+  # refusal: as in kubehz::api_call. response and http_code:
   # the reply of the create; payload: the request; code, msg and help:
   # the platform's code and texts of a refused create; cluster_id: the id
   # of the reply. All are declared here, so a readonly name stops the
   # command before any request.
-  local +x +i raw response http_code payload code msg help cluster_id \
+  local +x +i response http_code payload code msg help cluster_id \
     || { error "kubehz::provision_hosted: a local cannot be declared (a readonly name), so no cluster was created"; return 1; }
   local domain="${1}" cluster_yaml="${2}"
   local api_url="${LOK8S_KUBEHZ_API_URL}"
@@ -229,7 +239,7 @@ kubehz::provision_hosted() {
   kubehz::_private_target "${kubeconfig_path}" > /dev/null || return 1
 
   # The domain of the create (the payload's domain): the list rows carry it.
-  local create_domain list_rc=0
+  local create_domain list_rc=0 read_rc=0
   create_domain=$(yq -r '.spec.cluster.domain' "${cluster_yaml}")
   kubehz::_hosted_listed "${api_url}" "${create_domain}" || list_rc=$?
   # Only rc 2 (no cluster of the domain) goes on to the create: any other
@@ -242,10 +252,13 @@ kubehz::provision_hosted() {
         return 1
       fi
       # The live status replaces the status of the list. A read that fails
-      # leaves no status, and KUBEHZ_HOSTED_LIST_UNREAD[0] says so.
+      # leaves no status, and KUBEHZ_HOSTED_LIST_UNREAD[0] says so. A
+      # redirect (rc 3, the read printed the refusal) stops the run.
       if [[ -n "${KUBEHZ_HOSTED_LIST_IDS[0]}" && "${KUBEHZ_HOSTED_LIST_HOSTINGS[0]}" == hosted ]]; then
         KUBEHZ_HOSTED_LIST_STATUSES[0]=$(kubehz::_hosted_status_read "${api_url}" "${KUBEHZ_HOSTED_LIST_IDS[0]}") \
-          || KUBEHZ_HOSTED_LIST_UNREAD[0]=1
+          || read_rc=$?
+        (( read_rc != 3 )) || return 1
+        (( read_rc == 0 )) || KUBEHZ_HOSTED_LIST_UNREAD[0]=1
       fi
       if ! kubehz::_hosted_row_ready 0; then
         kubehz::_hosted_exists "${create_domain}"
@@ -264,25 +277,26 @@ kubehz::provision_hosted() {
 
   debug "Creating hosted cluster for ${domain}"
 
-  # Capture BOTH the response body and the HTTP status. We deliberately drop
-  # curl's -f (fail-silently-on-HTTP-error) here so a 503 AT_CAPACITY body is
-  # available to render — the capacity envelope is the whole point. The status is
-  # appended on its own trailing line via -w and split off.
-  # -q first and the subshell with http::tls_log_vars_unset: curl reads no
-  # config file of the user and gets no TLS log or trace control
-  # (utils/http.sh).
-  # A curl failure before the send (node::curl_sent_nothing) made no
-  # cluster. After the send, the api can have made one although no answer
-  # came back.
-  local curl_rc=0
-  raw=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN}" | (
-    http::tls_log_vars_unset &&
-      curl -q -K - -sSL -w $'\n%{http_code}' -X POST "${api_url}/api/clusters" \
-        -H "Content-Type: application/json" \
-        -d "${payload}"
-  ) ) || curl_rc=$?
-  if (( curl_rc != 0 )); then
-    if node::curl_sent_nothing "${curl_rc}"; then
+  # Capture BOTH the response body and the HTTP status: a 503 AT_CAPACITY
+  # body is the whole point. kubehz::api_call (libs/kubehz/shared) sends
+  # the bearer in a curl config on stdin and follows no redirect. A
+  # failure before the send made no cluster. After the send, the api can
+  # have made one although no reply came back. A redirect is refused
+  # (the call printed why), and a 303 can reply to a create that the api
+  # made: the result is open too. A refusal of lo before curl ran (an
+  # empty KUBEHZ_SPACE_API_CURL_RC) has its own line. Go twin: the
+  # requestSentNoRedirect of ProvisionHosted.
+  local call_rc=0
+  kubehz::api_call POST "${api_url}" /api/clusters "${payload}" || call_rc=$?
+  http_code="${KUBEHZ_SPACE_API_STATUS}"
+  response="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  if (( call_rc == 1 )); then
+    if [[ "${http_code}" == 3* ]]; then
+      kubehz::_hosted_create_unknown "${api_url}" "${create_domain}" "HTTP ${http_code}"
+    elif [[ -z "${KUBEHZ_SPACE_API_CURL_RC}" ]]; then
+      :
+    elif node::curl_sent_nothing "${KUBEHZ_SPACE_API_CURL_RC}"; then
       error "Failed to create hosted cluster via kubehz API (network error)"
       echo "  The request did not reach the api, so no cluster was created." >&2
     else
@@ -290,8 +304,6 @@ kubehz::provision_hosted() {
     fi
     return 1
   fi
-  http_code="${raw##*$'\n'}"
-  response="${raw%$'\n'*}"
 
   # Capacity rejection (the "max mechanism"): a structured 503 AT_CAPACITY.
   # lo reads the code as the refusal line does: the code of the first JSON
@@ -448,11 +460,12 @@ kubehz::_hosted_kubeconfig() {
 #         how many clusters <domain> has. KUBEHZ_HOSTED_LIST_CAUSE says
 #         why, and KUBEHZ_HOSTED_LIST_SCOPE is 1 when the api refused the
 #         list for a missing scope of the token.
-# -q first and the subshell with http::tls_log_vars_unset: curl reads no
-# config file of the user and gets no TLS log or trace control
-# (utils/http.sh). Go twin: hostedListed.
+# A redirect is rc 1 too, with the cause "HTTP <status>": lo follows none,
+# and kubehz::api_call prints the refusal. The call is quiet: curl's own
+# lines go to /dev/null.
+# Go twin: hostedListed.
 kubehz::_hosted_listed() {
-  local api_url="${1}" domain="${2}" raw status body code listed rows total n url
+  local api_url="${1}" domain="${2}" status body code listed rows total n path rc=0
   local id hosting status_word unconfirmed
   local LC_ALL=C
   local domain_re='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$'
@@ -466,19 +479,18 @@ kubehz::_hosted_listed() {
   KUBEHZ_HOSTED_LIST_SCOPE=0
   # The rule of kubehz::_cluster_list_url (libs/kubehz/main), here again:
   # the hosted tests load this file alone.
-  url="${api_url}/api/clusters?perPage=500"
+  path="/api/clusters?perPage=500"
   if (( ${#domain} <= 253 )) && [[ "${domain}" =~ ${domain_re} ]]; then
-    url+="&domain=${domain}"
+    path+="&domain=${domain}"
   fi
-  raw=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN}" | (
-    http::tls_log_vars_unset &&
-      curl -q -K - -sSL -w $'\n%{http_code}' "${url}" 2>/dev/null
-  ) ) || {
+  kubehz::api_call GET "${api_url}" "${path}" "" quiet || rc=$?
+  status="${KUBEHZ_SPACE_API_STATUS}"
+  body="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  if (( rc == 1 )) && [[ "${status}" != 3* ]]; then
     KUBEHZ_HOSTED_LIST_CAUSE="no answer"
     return 1
-  }
-  status="${raw##*$'\n'}"
-  body="${raw%$'\n'*}"
+  fi
   if [[ "${status}" != 2* ]]; then
     code=$(jq -r '.data.code // .code // empty' <<<"${body}" 2>/dev/null) || code=""
     [[ "${code}" =~ ^[A-Z0-9_]{1,64}$ ]] || code=""
@@ -695,22 +707,22 @@ kubehz::_hosted_create_unknown() {
 # twin reads it into memory too), so an error body never goes into the
 # kubeconfig. Its stdout is the private temp file of kubehz::_write_private.
 # -q first: an output line in a config file of the user would take the
-# kubeconfig. The subshell with http::tls_log_vars_unset: curl gets no TLS
-# log or trace control (utils/http.sh). +x +i and no trace: the answer
-# goes into the environment of no child and into no trace. Only an error
-# body goes to jq, never the kubeconfig.
+# kubeconfig. The call is kubehz::api_call (libs/kubehz/shared): curl gets
+# no TLS log or trace control, and follows no redirect. A redirect is
+# refused there (the call prints why) and ends here as "HTTP <status>". +x
+# +i and no trace: the reply goes into the environment of no child and
+# into no trace. Only an error body goes to jq, never the kubeconfig.
 kubehz::_hosted_kubeconfig_get() {
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the kubeconfig
-  local +x +i raw status code || return 1
+  local +x +i raw status code rc=0 || return 1
   local LC_ALL=C
   KUBEHZ_KC_CAUSE="no answer"
   KUBEHZ_KC_CODE=""
-  raw=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN}" | (
-    http::tls_log_vars_unset &&
-      curl -q -K - -sSL -w $'\n%{http_code}' "${1}/api/clusters/${2}/kubeconfig"
-  )) || return 1
-  status="${raw##*$'\n'}"
-  raw="${raw%$'\n'*}"
+  kubehz::api_call GET "${1}" "/api/clusters/${2}/kubeconfig" || rc=$?
+  status="${KUBEHZ_SPACE_API_STATUS}"
+  raw="${KUBEHZ_SPACE_API_BODY}"
+  KUBEHZ_SPACE_API_BODY=""
+  (( rc != 1 )) || [[ "${status}" == 3* ]] || return 1
   [[ "${status}" =~ ^[0-9]{3}$ ]] || return 1
   if [[ "${status}" == 2* ]]; then
     KUBEHZ_KC_CAUSE=""
@@ -1256,25 +1268,28 @@ kubehz::destroy_hosted() {
   else
     # Status + body captured (the re-enroll idiom): a refused delete must
     # surface with the api's own message, not vanish into `curl -f`.
-    # -q first and the subshell with http::tls_log_vars_unset: curl reads no
-    # config file of the user and gets no TLS log or trace control
-    # (utils/http.sh).
-    response=$(http::curl_config header "Authorization: Bearer ${KUBEHZ_TOKEN:-}" | (
-      http::tls_log_vars_unset &&
-        curl -q -K - -sSL -w $'\n%{http_code}' -X DELETE "${api_url}/api/clusters/${cluster_id}"
-    ) ) || {
+    # kubehz::api_call (libs/kubehz/shared): curl gets no TLS log or trace
+    # control, and follows no redirect. A redirect is refused there (the
+    # call prints why) and ends as a refused delete. A refusal of lo before
+    # curl ran (an empty KUBEHZ_SPACE_API_CURL_RC) has its own line.
+    local call_rc=0
+    kubehz::api_call DELETE "${api_url}" "/api/clusters/${cluster_id}" || call_rc=$?
+    http_code="${KUBEHZ_SPACE_API_STATUS}"
+    response="${KUBEHZ_SPACE_API_BODY}"
+    KUBEHZ_SPACE_API_BODY=""
+    if (( call_rc == 1 )) && [[ "${http_code}" != 3* ]]; then
+      [[ -n "${KUBEHZ_SPACE_API_CURL_RC}" ]] || return 1
       error "kubehz: DELETE /api/clusters/${cluster_id} failed (network) — the hosted cluster can still exist and bill. Retry when ${api_url} is reachable."
       return 1
-    }
-    http_code="${response##*$'\n'}"
+    fi
     if [[ "${http_code}" != 2* ]]; then
       # The code only in the shape of a problem code, the message on one
       # line, scrubbed and clipped: both come from the server. One final
       # dot of the message goes: the line puts its own dot after it. No
       # here-string: bash can write one to a file in TMPDIR
       # (utils/keysonly.sh).
-      code=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_code) || code=""
-      msg=$(printf '%s\n' "${response%$'\n'*}" | kubehz::problem_message) || msg=""
+      code=$(printf '%s\n' "${response}" | kubehz::problem_code) || code=""
+      msg=$(printf '%s\n' "${response}" | kubehz::problem_message) || msg=""
       msg="${msg%.}"
       error "kubehz: delete refused for ${domain} (${cluster_id}): HTTP ${http_code}${code:+ ${code}}${msg:+: ${msg}}. The hosted cluster can still exist and bill; check the dashboard."
       return 1

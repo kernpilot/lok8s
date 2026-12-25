@@ -81,7 +81,12 @@ func (c *Context) waitForCluster(ctx context.Context, apiURL, clusterID string, 
 	}
 	c.debugf("Waiting for hosted cluster %s to become ready (timeout: %ds)", clusterID, timeout)
 	for elapsed := 0; elapsed < timeout; elapsed += 10 {
-		statusVal := c.clusterStatus(ctx, apiURL, clusterID)
+		// A redirect ends the wait (liveStatus printed the refusal): the
+		// next read gets the same reply.
+		statusVal, err := c.clusterStatus(ctx, apiURL, clusterID)
+		if err != nil {
+			return err
+		}
 		switch {
 		case clusterReady(statusVal):
 			c.debugf("Hosted cluster %s is ready", clusterID)
@@ -91,7 +96,7 @@ func (c *Context) waitForCluster(ctx context.Context, apiURL, clusterID string, 
 			return ErrHandled
 		}
 		c.debugf("Cluster %s status: %s (%ds / %ds)", clusterID, statusVal, elapsed, timeout)
-		if err := c.sleep(ctx, 10*time.Second); err != nil {
+		if err = c.sleep(ctx, 10*time.Second); err != nil {
 			return err
 		}
 	}
@@ -100,34 +105,49 @@ func (c *Context) waitForCluster(ctx context.Context, apiURL, clusterID string, 
 }
 
 // clusterStatus is the status of a hosted cluster for the wait loop
-// (liveStatus): "Unknown" when lo cannot read it. Bash:
+// (liveStatus): "Unknown" when lo cannot read it, and ErrHandled for a
+// redirect (liveStatus printed the refusal). Bash:
 // kubehz::_hosted_status.
-func (c *Context) clusterStatus(ctx context.Context, apiURL, clusterID string) string {
-	if s, ok := c.liveStatus(ctx, apiURL, clusterID); ok {
-		return s
+func (c *Context) clusterStatus(ctx context.Context, apiURL, clusterID string) (string, error) {
+	s, ok, err := c.liveStatus(ctx, apiURL, clusterID)
+	switch {
+	case err != nil:
+		return "", err
+	case ok:
+		return s, nil
 	}
-	return "Unknown"
+	return "Unknown", nil
 }
 
 // liveStatus reads the status of a hosted cluster once (GET
 // /api/clusters/{id}, the live phase of the cluster). ok is false when lo
-// cannot read it: the request fails, the api refuses it, or the answer is
-// not JSON or holds no status. Bash: kubehz::_hosted_status_read.
-func (c *Context) liveStatus(ctx context.Context, apiURL, clusterID string) (string, bool) {
-	body, err := c.fetch(ctx, "GET", apiURL+"/api/clusters/"+clusterID, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+// cannot read it: the request fails, the api refuses it (any reply but a
+// 2xx), or the reply is not JSON or holds no status. err is ErrHandled
+// for a redirect: lo follows none (requestNoRedirect) and prints the
+// refusal. Bash: kubehz::_hosted_status_read.
+func (c *Context) liveStatus(ctx context.Context, apiURL, clusterID string) (string, bool, error) {
+	path := "/api/clusters/" + clusterID
+	res, err := c.requestNoRedirect(ctx, "GET", apiURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
 	if err != nil {
-		return "", false
+		return "", false, nil
+	}
+	if res.Status/100 == 3 {
+		c.redirectRefused("GET", path, res)
+		return "", false, ErrHandled
+	}
+	if !is2xx(res.Status) {
+		return "", false, nil
 	}
 	// Enveloped UI route: .data.status, with a bare-body fallback.
-	v, ok := parseJSON(body)
+	v, ok := parseJSON(res.Body)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	s := jalt(nil, jget(v, "data", "status"), jget(v, "status"))
 	if s == nil {
-		return "", false
+		return "", false, nil
 	}
-	return jstr(s), true
+	return jstr(s), true, nil
 }
 
 // clusterReady tells whether a status of a new hosted cluster ends the
@@ -324,10 +344,15 @@ func (c *Context) ProvisionHosted(ctx context.Context, cfg *Config, domain, clus
 	case len(l.rows) == 1:
 		r := l.rows[0]
 		// The live status replaces the status of the list. A read that
-		// fails leaves no status, and statusUnread says so.
+		// fails leaves no status, and statusUnread says so. A redirect
+		// (liveStatus printed the refusal) stops the run.
 		if r.id != "" && r.hosting == "hosted" {
 			var read bool
-			r.status, read = c.liveStatus(ctx, apiURL, r.id)
+			var err error
+			r.status, read, err = c.liveStatus(ctx, apiURL, r.id)
+			if err != nil {
+				return err
+			}
 			r.statusUnread = !read
 		}
 		if !r.ready() {
@@ -349,9 +374,10 @@ func (c *Context) ProvisionHosted(ctx context.Context, cfg *Config, domain, clus
 	c.debugf("Creating hosted cluster for %s", domain)
 
 	// Both body and status: a 503 AT_CAPACITY body is the whole point.
-	// requestSent: a failure before the send made no cluster. After the
-	// send, the api can have made one although no answer came back.
-	res, sent, err := c.requestSent(ctx, "POST", apiURL+"/api/clusters", withBearer(c.getenv("KUBEHZ_TOKEN")), payload)
+	// requestSentNoRedirect: a failure before the send made no cluster.
+	// After the send, the api can have made one although no reply came
+	// back.
+	res, sent, err := c.requestSentNoRedirect(ctx, "POST", apiURL+"/api/clusters", withBearer(c.getenv("KUBEHZ_TOKEN")), payload)
 	if err != nil {
 		if !sent {
 			c.errorf("Failed to create hosted cluster via kubehz API (network error)")
@@ -359,6 +385,13 @@ func (c *Context) ProvisionHosted(ctx context.Context, cfg *Config, domain, clus
 			return ErrHandled
 		}
 		c.createUnknown(ctx, apiURL, createDomain, "no answer")
+		return ErrHandled
+	}
+	// A redirect: lo follows none. A 303 can reply to a create that the
+	// api made, so the result is open.
+	if res.Status/100 == 3 {
+		c.redirectRefused("POST", "/api/clusters", res)
+		c.createUnknown(ctx, apiURL, createDomain, "HTTP "+strconv.Itoa(res.Status))
 		return ErrHandled
 	}
 	if res.Status == 503 && apiCode(res.Body) == "AT_CAPACITY" {
@@ -422,7 +455,13 @@ func (c *Context) hostedKubeconfig(ctx context.Context, apiURL, clusterID, domai
 	// A failed download leaves the old kubeconfig as it was: the file is
 	// written only after the whole answer is here (bash: the download goes
 	// into the temp file of kubehz::_write_private).
-	res, err := c.fetchStatus(ctx, "GET", apiURL+"/api/clusters/"+clusterID+"/kubeconfig", withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	// A redirect is refused (lo follows none) and ends as a refused
+	// download.
+	path := "/api/clusters/" + clusterID + "/kubeconfig"
+	res, err := c.requestNoRedirect(ctx, "GET", apiURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	if err == nil && res.Status/100 == 3 {
+		c.redirectRefused("GET", path, res)
+	}
 	if err != nil || !is2xx(res.Status) {
 		c.kubeconfigRefused(res, err, clusterID)
 		return ErrHandled
@@ -587,11 +626,15 @@ func clusterListURL(apiURL, domain string) string {
 // when the request fails, when the api refuses it, when the answer holds
 // no list, and when the list is a part of the clusters (the total of the
 // answer is larger): then lo cannot tell how many clusters the domain
-// has. Bash: kubehz::_hosted_listed.
+// has. A redirect is refused (lo follows none), with the cause "HTTP
+// <status>". Bash: kubehz::_hosted_listed.
 func (c *Context) hostedListed(ctx context.Context, apiURL, domain string) hostedList {
-	res, err := c.fetchStatus(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	res, err := c.requestNoRedirect(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
 	if err != nil {
 		return hostedList{cause: "no answer"}
+	}
+	if res.Status/100 == 3 {
+		c.redirectRefused("GET", "/api/clusters", res)
 	}
 	if !is2xx(res.Status) {
 		code := apiCode(res.Body)
@@ -890,7 +933,12 @@ func (c *Context) DestroyHosted(ctx context.Context, cfg *Config, domain, cluste
 	if errors.Is(err, errNotRegistered) {
 		c.echo("kubehz: no hosted cluster is registered for %s — nothing to destroy on the platform.", domain)
 	} else {
-		res, err := c.fetchStatus(ctx, "DELETE", apiURL+"/api/clusters/"+clusterID, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+		// A redirect is refused (lo follows none) and ends as a refused
+		// delete.
+		res, err := c.requestNoRedirect(ctx, "DELETE", apiURL+"/api/clusters/"+clusterID, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+		if err == nil && res.Status/100 == 3 {
+			c.redirectRefused("DELETE", "/api/clusters/"+clusterID, res)
+		}
 		if err != nil {
 			c.errorf("kubehz: DELETE /api/clusters/%s failed (network) — the hosted cluster can still exist and bill. Retry when %s is reachable.", clusterID, apiURL)
 			return ErrHandled

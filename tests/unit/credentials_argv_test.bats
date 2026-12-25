@@ -401,6 +401,7 @@ YAML
 
 @test "kubehz hosted: create, wait, kubeconfig and destroy send the bearer in a curl config" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/hosted"
   local yaml
   yaml=$(_cluster_yaml)

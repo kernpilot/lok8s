@@ -31,12 +31,6 @@ NO_REDIRECT_ALLOW=(
   "libs/kubehz/main kubehz::re-enroll 1"
   "libs/kubehz/main kubehz::resolve_cluster_id 2"
   "libs/kubehz/main kubehz::status 1"
-  # The calls of a hosted cluster: the next commit moves them.
-  "libs/kubehz/hosted kubehz::_hosted_status_read 1"
-  "libs/kubehz/hosted kubehz::provision_hosted 1"
-  "libs/kubehz/hosted kubehz::_hosted_listed 1"
-  "libs/kubehz/hosted kubehz::_hosted_kubeconfig_get 1"
-  "libs/kubehz/hosted kubehz::destroy_hosted 1"
 )
 
 # _follows_redirect <text>: rc 0 when the words of <text> (a curl call)
@@ -110,4 +104,5 @@ _no_redirect_calls() {
   run _no_redirect_calls
   assert_success
   refute_output --partial "libs/kubehz/shared"
+  refute_output --partial "libs/kubehz/hosted"
 }

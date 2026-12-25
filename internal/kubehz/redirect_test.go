@@ -59,10 +59,6 @@ func TestRedirectHost(t *testing.T) {
 	}
 }
 
-// movesHosted is the reason of each call of a hosted cluster: the next
-// commit moves it to requestNoRedirect or requestSentNoRedirect.
-const movesHosted = "a call of a hosted cluster: the next commit moves it"
-
 // movesNext is the reason of each call that the second change of #632
 // moves to requestNoRedirect or requestSentNoRedirect.
 const movesNext = "a call of the register, claim, status, assess, re-enroll or deregister flow: the second change of #632 moves it"
@@ -96,11 +92,6 @@ var followSites = map[string]string{
 	"registerCluster registerPost":  movesNext,
 	"ResolveClusterID fetch":        movesNext,
 	"statusReport fetchStatus":      movesNext,
-	"liveStatus fetch":              movesHosted,
-	"ProvisionHosted requestSent":   movesHosted,
-	"hostedKubeconfig fetchStatus":  movesHosted,
-	"hostedListed fetchStatus":      movesHosted,
-	"DestroyHosted fetchStatus":     movesHosted,
 }
 
 // Each call of the package that can follow a redirect is an entry of

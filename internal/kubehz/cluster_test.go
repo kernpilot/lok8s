@@ -607,3 +607,22 @@ func TestAssessSeveralClustersUsesTheOldest(t *testing.T) {
 		t.Fatalf("requests: %+v", h.reqs())
 	}
 }
+
+// A redirect of the live read is refused (redirectLines), and the status
+// of the list stays. The bats twin: the redirect case of "status: a hosted
+// row shows the live status of the detail route".
+func TestStatusHostedRefusesARedirectOfTheLiveRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	registeredSpec(h)
+	h.handle("GET /api/clusters", 200, `{"ok":true,"data":[{"id":"cl-old","domain":"test.kubehz.dev","hosting":"hosted","status":"Creating","createdAt":"2026-01-01T00:00:00Z"}]}`)
+	h.handleFunc("GET /api/clusters/cl-old", redirectReply(http.StatusFound, "https://other.example/moved"))
+	mustOK(t, h.ctx.Status(t.Context(), "test.kubehz.dev"), h.output())
+	mustContain(t, h.out.String(), "Status:  Creating (id: cl-old, from the list: lo could not read the live status)\n")
+	if got, want := h.errOut.String(), redirectLines("GET", "/api/clusters/cl-old", 302, "other.example"); got != want {
+		t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+	}
+	if h.anyReq("GET", "/moved") {
+		t.Fatal("a request went to the Location")
+	}
+}

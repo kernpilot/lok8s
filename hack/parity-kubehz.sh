@@ -1142,6 +1142,18 @@ spec:
     access: managed
     apiUrl: https://127.0.0.1:${STUB_PORT}
 EOF
+  # hstub-moved.dev: a hosted cluster whose live read replies with a
+  # redirect.
+  mk hstub-moved.dev <<EOF
+kind: KubeOne
+metadata:
+  name: hstub-moved
+spec:
+  kubehz:
+    hosting: hosted
+    access: managed
+    apiUrl: https://127.0.0.1:${STUB_PORT}
+EOF
   export SSL_CERT_FILE="${WORK}/stub.pem" CURL_CA_BUNDLE="${WORK}/stub.pem" KUBEHZ_TOKEN=parity-jwt
 
   check_api - kubehz node cordon --name worker-1 --domain acme.dev
@@ -1217,6 +1229,15 @@ EOF
   kc_reason "status, a redirect to http" "the api replied to GET /api/clusters/cl-moved301/nodes with HTTP 302, a redirect to 127.0.0.1:${STUB_PORT}."
   check_api - kubehz node status --domain hstub.dev --cluster-id cl-moved302
   kc_reason "status, a redirect to another host" "the api replied to GET /api/clusters/cl-moved302/nodes with HTTP 302, a redirect to elsewhere.example."
+  # The live read of a hosted cluster follows no redirect either: lo
+  # status refuses it and shows the status of the list.
+  check_api - kubehz status --domain hstub-moved.dev
+  kc_reason "status, a redirect of the live read" "the api replied to GET /api/clusters/cl-moved303 with HTTP 302, a redirect to elsewhere.example."
+  if grep -qF -- "Status:  Creating (id: cl-moved303, from the list: lo could not read the live status)" "${WORK}/go.out"; then
+    echo "ok: the status of the list (status, a redirect of the live read)"
+  else
+    fail "the status of the list (status, a redirect of the live read): $(head -c 300 "${WORK}/go.out")"
+  fi
   check_api - kubehz node remove --name moved-1 --domain hstub.dev --cluster-id cl-1a2b3c4d
   kc_reason "remove, a redirect" "the api replied to DELETE /api/clusters/cl-1a2b3c4d/nodes/moved-1 with HTTP 307, a redirect to 127.0.0.1:${STUB_PORT}."
   check_api - kubehz node remove --name remove-1 --domain hstub.dev --cluster-id cl-1a2b3c4d
