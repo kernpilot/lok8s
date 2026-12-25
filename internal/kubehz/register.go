@@ -419,6 +419,12 @@ func (e *manyClustersError) Error() string {
 //
 // Deregister/destroy branch on the distinction so a lookup FAILURE is
 // never reported as "not registered".
+// errLookupRedirect is the cluster lookup that got a redirect: lo follows
+// none, and ResolveClusterID printed the refusal. It is ErrHandled for
+// each caller (errors.Is). Deregister reads it to send nothing more. The
+// bash twin: rc 5 of kubehz::resolve_cluster_id.
+var errLookupRedirect = fmt.Errorf("kubehz: the cluster lookup got a redirect: %w", ErrHandled)
+
 func (c *Context) ResolveClusterID(ctx context.Context, domain, apiURL string) (string, error) {
 	if !c.credentialOK("KUBEHZ_TOKEN") {
 		return "", ErrHandled
@@ -429,7 +435,7 @@ func (c *Context) ResolveClusterID(ctx context.Context, domain, apiURL string) (
 		return "", err
 	case res.Status/100 == 3:
 		c.redirectRefused("GET", "/api/clusters", res)
-		return "", ErrHandled
+		return "", errLookupRedirect
 	case res.Status >= 400:
 		return "", newAPIError(res)
 	}
@@ -509,8 +515,12 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 		clusterID, err := c.ResolveClusterID(ctx, domain, apiURL)
 		many, isMany := errors.AsType[*manyClustersError](err)
 		switch {
+		case errors.Is(err, errLookupRedirect):
+			// The lookup printed the refusal, and nothing more goes out
+			// (no delete, no call to the Hetzner Cloud api: the claim key
+			// stays).
+			return ErrHandled
 		case errors.Is(err, ErrHandled):
-			// A redirect: the lookup printed the refusal.
 			rc = ErrHandled
 		case errors.Is(err, errNotRegistered):
 			c.echo("kubehz: no cluster is registered for %s — nothing to remove on the platform.", domain)

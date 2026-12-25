@@ -3045,8 +3045,10 @@ _kept_readonly() {
   : > "${CALLS}"
   # The list replies with a redirect (and a body with a code, which adds
   # nothing); each other request fails as curl does when it cannot connect.
+  # One line for each call in CALLS (the -w argument holds line breaks).
   curl() {
-    printf '%s\n' "$*" >> "${CALLS}"
+    local call="$*"
+    printf '%s\n' "${call//$'\n'/ }" >> "${CALLS}"
     [[ "$*" == *"/api/clusters?perPage=500"* ]] || return 7
     printf '%s\n%s\n302' '{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}' 'https://other.example/moved'
   }
@@ -3062,12 +3064,15 @@ _kept_readonly() {
   [ "${status}" -eq 5 ]
   assert_output ""
   assert_equal "${stderr}" "${want}"
+  # With a Hetzner Cloud token: nothing more goes out after the refused
+  # lookup, so the claim key stays too.
   : > "${CALLS}"
-  run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  HCLOUD_TOKEN=hc_test HCLOUD_API_BASE=https://hc.example run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
   assert_failure
   assert_equal "${stderr}" "${want}"
-  run grep -c -e ' DELETE ' "${CALLS}"
-  assert_output 0
+  run cat "${CALLS}"
+  [ "${#lines[@]}" -eq 1 ]
+  assert_output --partial "/api/clusters?perPage=500"
   run --separate-stderr kubehz::status
   assert_success
   assert_equal "${stderr}" "${want}"

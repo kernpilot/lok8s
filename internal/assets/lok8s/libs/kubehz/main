@@ -1014,8 +1014,10 @@ kubehz::deregister_cluster() {
     local cluster_id="" resolve_rc=0
     cluster_id=$(kubehz::resolve_cluster_id "${domain}" "${api_url}") || resolve_rc=$?
     if (( resolve_rc == 5 )); then
-      # A redirect: the lookup printed the refusal.
-      rc=1
+      # A redirect: the lookup printed the refusal, and nothing more goes
+      # out (no delete, no call to the Hetzner Cloud api: the claim key
+      # stays).
+      return 1
     elif (( resolve_rc == 2 )); then
       echo "kubehz: no cluster is registered for ${domain} — nothing to remove on the platform."
     elif (( resolve_rc == 3 )); then

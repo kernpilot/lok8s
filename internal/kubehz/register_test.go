@@ -1025,11 +1025,18 @@ func TestTheClusterLookupRefusesARedirect(t *testing.T) {
 	t.Run("deregister", func(t *testing.T) {
 		t.Parallel()
 		h := newHarness(t)
+		// With a Hetzner Cloud token: the claim key stays too.
+		h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+		h.handle("GET /v1/ssh_keys", 200, `{"ssh_keys":[{"id":42,"name":"kubehz-claim-test.kubehz.dev","labels":{"`+claimKeyLabel+`":"`+claimKeyMark("test.kubehz.dev")+`"}}]}`)
+		h.handle("DELETE /v1/ssh_keys/42", 204, "")
 		want, hits := list(h)
-		mustErr(t, h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", ""))
+		err := h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", "")
+		if !errors.Is(err, ErrHandled) {
+			t.Fatalf("err = %v, want ErrHandled", err)
+		}
 		noLine(t, h, want, hits)
-		if h.anyReq("DELETE", "/api/clusters") {
-			t.Fatal("a delete was sent")
+		if reqs := h.reqs(); len(reqs) != 1 {
+			t.Fatalf("requests after the refused lookup:\n%s", requestLines(reqs))
 		}
 	})
 	t.Run("destroy", func(t *testing.T) {
