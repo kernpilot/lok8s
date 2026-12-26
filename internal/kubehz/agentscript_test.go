@@ -410,7 +410,7 @@ func TestAgentTickBudgetEndsBeforeTheJobDeadline(t *testing.T) {
 	readReserve := budgetNumber(t, script, `\n\s*READ_END=\$\(\( TICK_END - (\d+) \)\)\n`)
 	probeReserve := budgetNumber(t, script, `\n\s*PROBE_END=\$\(\( TICK_END - (\d+) \)\)\n`)
 	const kill, writeBack, podStart = 2, 5 + 2, 20
-	heartbeat := budgetNumber(t, script, `bounded (\d+) curl -q -fsSL -X POST "\$\{KUBEHZ_API_URL\}/api/clusters/\$\{CLUSTER_ID\}/heartbeat"`) + kill
+	heartbeat := budgetNumber(t, script, `bounded (\d+) curl -q -fsS -w '\\n%\{http_code\}' -X POST "\$\{KUBEHZ_API_URL\}/api/clusters/\$\{CLUSTER_ID\}/heartbeat"`) + kill
 	if end := tick + writeBack; end+podStart > deadline {
 		t.Errorf("the script can run %d s (budget %d s + write-back %d s); with %d s for the pod to start that passes activeDeadlineSeconds %d", end, tick, writeBack, podStart, deadline)
 	}
@@ -439,7 +439,7 @@ func TestAgentTickBudgetEndsBeforeTheJobDeadline(t *testing.T) {
 	gate := strings.Index(script, `BUDGET_END="${PROBE_END}"`)
 	probesDone := strings.Index(script, `[ -n "${ASSESSMENT}" ] || assess_write_back`)
 	full := strings.Index(script, `BUDGET_END="${TICK_END}"`)
-	post := strings.Index(script, `bounded 15 curl -q -fsSL -X POST`)
+	post := strings.Index(script, `bounded 15 curl -q -fsS -w '\n%{http_code}' -X POST`)
 	start := strings.Index(script, `BUDGET_END="${READ_END}"`)
 	if start < 0 || gate < start || probesDone < gate || full < probesDone || post < full {
 		t.Errorf("the budget order must be READ_END, then PROBE_END for the gate and the probes, then TICK_END before the heartbeat POST: %d %d %d %d %d", start, gate, probesDone, full, post)

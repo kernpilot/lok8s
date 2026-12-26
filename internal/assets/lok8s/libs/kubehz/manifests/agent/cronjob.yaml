@@ -152,6 +152,29 @@ spec:
                     timeout -k 2 "${BOUND_SECS}" "$@"
                   }
 
+                  # ── No redirect ──
+                  # The agent's requests do not follow redirects: no curl call passes -L,
+                  # and the register and heartbeat POSTs read the status with -w. A 3xx
+                  # reply is a failed request. Its line names the status and the host of
+                  # KUBEHZ_API_URL (API_HOST) only, never a path or a header.
+                  API_HOST="${KUBEHZ_API_URL#*://}"
+                  API_HOST="${API_HOST%%[/?#]*}"
+                  API_HOST="${API_HOST##*@}"
+                  NL=$(printf '\nx')
+                  NL="${NL%x}"
+                  # hb_code: after a heartbeat POST that curl reports as done, move the
+                  # status that -w put on the last line of RESPONSE to HB_CODE, and drop
+                  # the final line breaks of the body, as a plain $(...) does. A 3xx
+                  # status goes to HB_REDIRECT.
+                  hb_code() {
+                    HB_CODE="${RESPONSE##*"${NL}"}"
+                    RESPONSE="${RESPONSE%"${NL}"*}"
+                    RESPONSE=$(printf '%s' "${RESPONSE}")
+                    case "${HB_CODE}" in
+                      3[0-9][0-9]) HB_REDIRECT="${HB_CODE}" ;;
+                    esac
+                  }
+
                   # ── Agent identity: self-generated, filled once, NEVER rotated ──
                   # One Secret (kubehz-system/kubehz-agent) holds two 256-bit values:
                   #   agent-token A = khz_agt_<hex32> — the live heartbeat credential,
@@ -284,11 +307,20 @@ spec:
                     # no config file (.curlrc in CURL_HOME or HOME, curlrc in
                     # XDG_CONFIG_HOME). A trace-ascii line there would log the bearer or
                     # the body. curl obeys -q only as its first argument.
-                    printf '%s' "${REGISTER_PAYLOAD}" |
-                      bounded 10 curl -q -fsSL -X POST "${KUBEHZ_API_URL}/api/clusters/agent-register" \
+                    # -o /dev/null and -w print the status only: a 3xx reply is a
+                    # failed attempt (No redirect, above).
+                    REG_RC=0
+                    REG_CODE=$(printf '%s' "${REGISTER_PAYLOAD}" |
+                      bounded 10 curl -q -fsS -o /dev/null -w '%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/agent-register" \
                       -H "Content-Type: application/json" \
-                      --data-binary @- >/dev/null 2>&1 \
-                      || echo "kubehz: agent-register attempt failed; retrying next tick" >&2
+                      --data-binary @- 2>/dev/null) || REG_RC=$?
+                    if [ "${REG_RC}" -ne 0 ]; then
+                      echo "kubehz: agent-register attempt failed; retrying next tick" >&2
+                    else
+                      case "${REG_CODE}" in
+                        3[0-9][0-9]) echo "kubehz: the api at ${API_HOST} replied to agent-register with HTTP ${REG_CODE}, a redirect; the agent follows no redirect: retrying next tick" >&2 ;;
+                      esac
+                    fi
                   fi
                   # C stayed in memory only to compute its hash above; drop it now.
                   CLAIM_CODE=""
@@ -910,15 +942,19 @@ spec:
                   #   failed (both POSTs failed): assess_write_back puts it
                   #     back, so the next tick sends the assessment again.
                   HB_RC=0
+                  HB_REDIRECT=""
                   # The bearer reaches curl in a config on fd 3 (a here-document), the
                   # payload (it can carry the claim nonce) on stdin. Neither is on argv.
+                  # A 3xx reply is a failed POST with no plain retry: the assessment is
+                  # not its cause (No redirect, above).
                   RESPONSE=$(printf '%s' "${PAYLOAD}" |
-                    bounded 15 curl -q -fsSL -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
+                    bounded 15 curl -q -fsS -w '\n%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
                     -H "Content-Type: application/json" \
                     -K /dev/fd/3 --data-binary @- 3<<AUTH_EOF
                   header = "Authorization: Bearer ${AGENT_TOKEN}"
                   AUTH_EOF
                   ) || HB_RC=$?
+                  [ "${HB_RC}" -ne 0 ] || hb_code
                   if [ "${HB_RC}" -ne 0 ] && [ -n "${ASSESSMENT}" ]; then
                     echo "kubehz: heartbeat with assessment failed (curl rc=${HB_RC}); retrying once without it" >&2
                     PLAIN_PAYLOAD=$(cat <<PLAIN_EOF
@@ -935,13 +971,14 @@ spec:
                   )
                     HB_RC=0
                     RESPONSE=$(printf '%s' "${PLAIN_PAYLOAD}" |
-                      bounded 15 curl -q -fsSL -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
+                      bounded 15 curl -q -fsS -w '\n%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
                       -H "Content-Type: application/json" \
                       -K /dev/fd/3 --data-binary @- 3<<AUTH_EOF
                   header = "Authorization: Bearer ${AGENT_TOKEN}"
                   AUTH_EOF
                     ) || HB_RC=$?
-                    if [ "${HB_RC}" -eq 0 ]; then
+                    [ "${HB_RC}" -ne 0 ] || hb_code
+                    if [ "${HB_RC}" -eq 0 ] && [ -z "${HB_REDIRECT}" ]; then
                       # The plain beat landed → the assessment itself was the
                       # poison. Keep the marker that the gate wrote: resending
                       # a rejected assessment every 5 minutes is exactly the
@@ -950,6 +987,11 @@ spec:
                       echo "kubehz: plain heartbeat landed; deferring the rejected assessment (next attempt after 24h or on request)" >&2
                       ASSESS_REJECTED=1
                     fi
+                  fi
+                  if [ -n "${HB_REDIRECT}" ]; then
+                    echo "kubehz: the api at ${API_HOST} replied to the heartbeat with HTTP ${HB_REDIRECT}, a redirect; the agent follows no redirect: retrying next tick" >&2
+                    assess_write_back
+                    exit 1
                   fi
                   if [ "${HB_RC}" -ne 0 ]; then
                     echo "kubehz: heartbeat POST failed (curl rc=${HB_RC}); retrying next tick" >&2
