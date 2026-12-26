@@ -2188,6 +2188,8 @@ _state_only() {
     'https://api.example.com?q=1|api.example.com'
     'https://api.example.com:8443|api.example.com:8443'
     'https://u:p%40x@[2001:db8::1]:8443/base?token=s3cret#frag|[2001:db8::1]:8443'
+    'https://:p@example.org/x|example.org'
+    'https://u:p@[2001:db8::1]:8443/|[2001:db8::1]:8443'
   )
   export STUB_HB_CODE=302
   for c in "${cases[@]}"; do
@@ -2196,7 +2198,7 @@ _state_only() {
     assert_failure 1
     assert_line "kubehz: the api at ${want} replied to the heartbeat with HTTP 302, a redirect; the agent follows no redirect: retrying next tick"
     line="$(printf '%s\n' "${output}" | grep -F 'a redirect; the agent follows no redirect')"
-    for part in 'u:' 'p%40x' '%40' 'p@x' '/x' '/base' 'path' 'q=1' 'token' 's3cret' 'frag' '#' '?'; do
+    for part in 'u:' ':p@' 'p%40x' '%40' 'p@x' '/x' '/base' 'path' 'q=1' 'token' 's3cret' 'frag' '#' '?'; do
       [[ "${line}" != *"${part}"* ]] || { echo "${url}: the line holds ${part}: ${line}"; return 1; }
     done
   done
@@ -2204,17 +2206,19 @@ _state_only() {
 
 # ── https only ──
 # The agent's requests use https only. A KUBEHZ_API_URL that is not an
-# https:// URL with a host (the first character after the scheme is not /,
-# ?, # or :), or that holds whitespace or a control character, stops the
-# tick before its first request: exit 1, one line that does not print the
-# URL, and no kubectl or curl call. The check is case-sensitive, as the
-# check of spec.kubehz.apiUrl in lo is. API_URL_OK from the environment
-# does not count. The host row above shows the URLs that pass.
+# https:// URL with a host, or that holds an ASCII space or control
+# character, stops the tick before its first request: exit 1, one line that
+# does not print the URL, and no kubectl or curl call. The host is the
+# authority (up to the first /, ? or #) after the userinfo (up to the last
+# @), and it must not be empty or start with :. The check is
+# case-sensitive, as the check of spec.kubehz.apiUrl in lo is. API_URL_OK
+# from the environment does not count. The host row above shows URLs that
+# pass, with userinfo before the host too.
 @test "https only: a KUBEHZ_API_URL that is not an https URL with a host stops the tick before its first request" {
   local url
   for url in 'http://api.example.com' 'HTTP://api.example.com' 'HTTPS://api.example.com' 'ftp://api.example.com' \
     'api.example.com' '' 'http://u:p@api.example.com/x?q=1' \
-    'https://' 'https:///x' 'https://?q=1' 'https://#f' 'https://:443/x' \
+    'https://' 'https:///x' 'https://?q=1' 'https://#f' 'https://:443/x' 'https://u@/x' 'https://u@:443' 'https://a@b@:443' \
     'https:// api.example.com' 'https://api.example.com/a b' $'https://api.example.com\t' \
     $'https://api.example.com\r' $'https://api.example.com\n' $'https://api.example.com\n/x' \
     $'https://api.example.com/\x01'; do
@@ -2514,8 +2518,10 @@ JSON
   source "${_PROJECT_ROOT}/tests/lib/http_stub.bash"
   local real="${BATS_TEST_TMPDIR}/run-real-curl-http.sh" wide="${BATS_TEST_TMPDIR}/heartbeat-http.sh"
   local o="${BATS_TEST_TMPDIR}/http.out" e="${BATS_TEST_TMPDIR}/http.err" hex rc
-  sed 's#^  https://\*) API_URL_OK=1 ;;$#  https://* | http://*) API_URL_OK=1 ;;#' "${HEARTBEAT}" > "${wide}"
-  [ "$(grep -c '^  https://\* | http://\*) API_URL_OK=1 ;;$' "${wide}")" -eq 1 ]
+  sed -e 's#^  https://\*)$#  https://* | http://*)#' \
+    -e 's%^    API_URL_REST="\${KUBEHZ_API_URL#https://}"$%    API_URL_REST="${KUBEHZ_API_URL#*://}"%' "${HEARTBEAT}" > "${wide}"
+  [ "$(grep -c '^  https://\* | http://\*)$' "${wide}")" -eq 1 ]
+  [ "$(grep -cxF '    API_URL_REST="${KUBEHZ_API_URL#*://}"' "${wide}")" -eq 1 ]
   { cat "${_PROJECT_ROOT}/tests/lib/curl_capture.sh" "${BATS_TEST_TMPDIR}/stubs.sh"
     echo 'unset -f curl'
     cat "${wide}"; } > "${real}"
