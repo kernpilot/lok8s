@@ -21,12 +21,15 @@
 #     play when functrace (set -T) or errtrace (set -E) is on: then the
 #     function inherits the DEBUG, RETURN and ERR traps of its caller, and
 #     such a trap (`trap 'set -x' RETURN`) could turn tracing on again in
-#     the middle of the function. The line saves the three traps and
-#     clears them, turns off xtrace and functrace, and runs the function
-#     again with the same arguments. When that run returns, the line sets
-#     the traps back and returns its exit status. While the line runs, its
-#     _ko_at is set: in that run, and in each function that it calls, the
-#     line does nothing, because the traps of the caller are clear already.
+#     the middle of the function. The line turns off functrace and saves
+#     the three traps: it reads them with functrace off, so the command
+#     substitution of the read inherits no DEBUG or RETURN trap and holds
+#     the output of `trap -p` only. Then it clears the traps, turns off
+#     xtrace, and runs the function again with the same arguments. When
+#     that run returns, the line sets the traps back and returns its exit
+#     status. While the line runs, its _ko_at is set: in that run, and in
+#     each function that it calls, the line does nothing, because the traps
+#     of the caller are clear already.
 #     If the line ran again in a called function, it would set the RETURN
 #     trap of the outer function back in the frame of the called function.
 #     Bash would then run that trap (a cleanup) when the called function
@@ -159,7 +162,7 @@ keysonly::refusal() {
 # not the file, which can change after the check, and captures it with a
 # sentinel (see the rules at the top).
 keysonly::read_checked_artifact() {
-  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; set +T; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the artifact can hold Secret values
   local domain="${1}" artifact="${2}" content marker=0
   if ! content="$(cat -- "${artifact}" 2>/dev/null && printf .)"; then
@@ -190,7 +193,7 @@ keysonly::refuse_unreadable() {
 # for byte), not the file. Returns 1, and prints nothing on stdout, when
 # the guard refuses the input.
 keysonly::read_checked_file() {
-  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
+  [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; set +T; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the input can hold Secret values
   local prefix="${1}" what="${2}" content
   if ! content="$(cat -- "${3}" 2>/dev/null && printf .)"; then
