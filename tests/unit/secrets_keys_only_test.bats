@@ -375,7 +375,7 @@ _run_lo_stubbed() {
   local -a pairs names=() want=(
     bootstrap::_hooks_dry_failed bootstrap::_hooks_gone bootstrap::_wait_asked
     kapply::heal_scope kapply::heals kapply::non_scalar_key
-    kubehz::_hosted_kubeconfig_get node::join_config
+    kubehz::_hosted_kubeconfig_get kubehz::api_call node::join_config
     stamp::_ensure_key stamp::_entry stamp::_file_id stamp::_hmac stamp::_link_record
     stamp::_read_key stamp::_record stamp::_sum stamp::_tree_records stamp::begin
     stamp::check stamp::file_sum stamp::finish stamp::identity stamp::store_mac
@@ -534,7 +534,7 @@ KUBEHZ_TRACE_ENTRIES=(
   "node node::join"
   "node node::remove"
   "node node::status"
-  "shared kubehz::api_call"
+  "shared kubehz::_api_call"
   "shared kubehz::space_api_call"
   "shared kubehz::write_join_file"
   "shared kubehz::space_write_join_ticket"

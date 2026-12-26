@@ -250,14 +250,17 @@ _KUBEHZ_CREDENTIAL_VARS=(KUBEHZ_TOKEN HCLOUD_TOKEN KUBEHZ_AGENT_CLIENT_SECRET KU
 # alone, and the global would still reach a child. Each unset removes the
 # innermost binding: unset -n for a nameref (the nameref itself, not its
 # target), unset -v for any other (unset -n leaves a plain variable as it
-# is). The loop goes on until no binding is left. The shell option
-# localvar_unset (bash 5.2) would keep an unset local in its scope, with
-# the binding below it hidden: the function turns it off (it runs in a
-# subshell, so the caller keeps the option). A readonly binding stops it,
+# is). The loop goes on until no binding is left. Two shell options turn
+# off first, before the first local (the function runs in a subshell, so
+# the caller keeps them): localvar_unset would keep an unset local in its
+# scope, with the binding below it hidden, and localvar_inherit would give
+# a local of the loop an attribute of a variable of the caller (declare
+# -l name would unset the lowercase names). A readonly binding stops it,
 # and so do more than 64 bindings: the function prints why and returns 1.
 kubehz::credential_vars_unset() {
-  local name n decl
   shopt -u localvar_unset 2>/dev/null || :
+  shopt -u localvar_inherit 2>/dev/null || :
+  local name n decl
   for name in "${_KUBEHZ_CREDENTIAL_VARS[@]}"; do
     for (( n = 0; ; n++ )); do
       decl=$(declare -p "${name}" 2>/dev/null) || continue 2
@@ -277,19 +280,35 @@ kubehz::credential_vars_unset() {
 }
 
 kubehz::api_call() {
+  [[ $- != *[xa]* ]] || { local -; set +xa; }  # the forward to the core: a trace holds the call of the caller only
+  # ([xa] cannot match in another case under nocasematch: $- holds no X
+  # and no A.)
+  # Two shell options of a caller change the core: nocasematch (the nonce,
+  # the marks and the patterns of the guards of kubehz::_api_call would
+  # match in any case; the e of set -e would match the [TE] of its trace
+  # guard) and localvar_inherit (a local of the core would take an
+  # attribute of a variable of the caller, such as declare -l). The core
+  # runs with both off, and the caller has its options back after. The
+  # positional parameters carry the options and the rc: a readonly name of
+  # the caller cannot stop that. This function declares no local, so the
+  # read of --data-var in the core sees the names of the caller.
+  if shopt -q nocasematch || shopt -q localvar_inherit 2>/dev/null; then
+    set -- "$(shopt -p nocasematch localvar_inherit 2>/dev/null)" "$@"
+    shopt -u nocasematch
+    shopt -u localvar_inherit 2>/dev/null || :
+    if kubehz::_api_call "${@:2}"; then set -- 0 "$1"; else set -- "$?" "$1"; fi
+    eval "$2"
+    return "$1"
+  fi
+  kubehz::_api_call "$@"
+}
+
+# kubehz::_api_call: the core of kubehz::api_call, which runs it with the
+# shell options of the caller that change it off. Its arguments are the
+# ones of kubehz::api_call.
+kubehz::_api_call() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the bearer and the response (a join ticket)
-  # nocasematch would match the nonce and the marks of the call in any
-  # case: the call runs again with it off, and the caller has it on
-  # again after. Before any local of the core: the read of --data-var
-  # sees the names of the caller.
-  if shopt -q nocasematch; then
-    local _kac_ncm_rc=0
-    shopt -u nocasematch
-    kubehz::api_call "$@" || _kac_ncm_rc=$?
-    shopt -s nocasematch
-    return "${_kac_ncm_rc}"
-  fi
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child would get the request body or the response (raw: no
   # child runs after its assignment today, but a later edit could add one).
@@ -326,8 +345,14 @@ kubehz::api_call() {
     esac
   done
   local _kac_name='^[A-Za-z_][A-Za-z0-9_]*$'
-  if [[ -n "${_kac_dvar}" && ( ! "${_kac_dvar}" =~ ${_kac_name} || "${_kac_dvar}" == _kac_* ) ]]; then
+  if [[ -n "${_kac_dvar}" && ! "${_kac_dvar}" =~ ${_kac_name} ]]; then
     error "kubehz::api_call: --data-var takes the name of a variable"
+    return 1
+  fi
+  # The locals of the core and of its trace guard (_kac_*, _ko_*) would
+  # shadow a variable of the caller of that name.
+  if [[ "${_kac_dvar}" == _kac_* || "${_kac_dvar}" == _ko_* ]]; then
+    error "kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*)"
     return 1
   fi
   local +x +i _kac_data="" || { error "kubehz::api_call: a local cannot be declared (a readonly name)"; return 1; }

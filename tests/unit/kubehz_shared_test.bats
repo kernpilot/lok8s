@@ -2901,7 +2901,7 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
   : > "${ARGV}"
   local args
-  for args in "--data-var bad-name" "--data-var 1x" "--data-var _kac_data" "--nope"; do
+  for args in "--data-var bad-name" "--data-var 1x" "--nope"; do
     # shellcheck disable=SC2086  # each case is a list of words
     run --separate-stderr kubehz::api_call ${args} GET https://api.example.test /api/x
     assert_failure 1
@@ -3424,6 +3424,13 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
     _shadow
     shopt -q localvar_unset
     shopt -u localvar_unset
+    # This call by itself: one request, with the bearer of the shadow.
+    run cat "${CONFIGS}"
+    assert_output "Authorization: Bearer ${c_local}"
+    run grep -c -e 'lvu' "${ENV_DUMP}"
+    assert_output 0
+    : > "${CONFIGS}"
+    : > "${ENV_DUMP}"
   fi
   _nest() {
     local KUBEHZ_TOKEN="${c_local}-${1}"
@@ -3494,4 +3501,112 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   STUB_STATUS=200 kubehz::api_call GET https://api.example.test /api/x 2> "${err}"
   [ ! -s "${err}" ]
   assert_equal "${KUBEHZ_SPACE_API_BODY}" '{"a":"xy"}'
+}
+
+# Under localvar_inherit, an attribute of a variable of the caller reaches
+# no local of the core: declare -l of name (the credential loop) and of
+# raw and body, declare -u of decl. The token reaches no child, the body
+# keeps its case, and the caller keeps its option.
+@test "api_call: localvar_inherit gives no local of the core an attribute of the caller" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  shopt -s localvar_inherit 2>/dev/null || skip "this bash has no localvar_inherit"
+  shopt -u localvar_inherit
+  local c_lvi="khzt_lvi_canary_3d"
+  export KUBEHZ_TOKEN="${c_lvi}" ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{"A":"Bc"}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  _attributed() { local -l name raw body; local -u decl; kubehz::api_call GET https://api.example.test /api/x; }
+  shopt -s localvar_inherit
+  _attributed
+  shopt -q localvar_inherit
+  shopt -u localvar_inherit
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_BODY}" '200|{"A":"Bc"}'
+  run grep -c -e 'lvi' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_output "Authorization: Bearer ${c_lvi}"
+}
+
+# A readonly name of the caller does not stop the guard of the shell
+# options: it keeps no variable, so the rc of the call comes back and the
+# caller has its nocasematch on again.
+@test "api_call: the option guard holds with a readonly name of the caller" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token"
+  curl() { printf '{"m":"no"}\n\n403'; }
+  export -f curl
+  readonly _kac_ncm_rc=9
+  local rc=0
+  shopt -s nocasematch
+  kubehz::api_call GET https://api.example.test /api/x 2>/dev/null || rc=$?
+  shopt -q nocasematch
+  shopt -u nocasematch
+  [ "${rc}" -eq 2 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}" "403"
+}
+
+# set -e under nocasematch: kubehz::api_call turns the option off before
+# the core, so the e of set -e does not match the [TE] of the trace guard
+# of kubehz::_api_call: the core runs once, not twice, with nocasematch
+# off. A --data-var name of lo
+# (_kac_*, _ko_*) is refused with no request.
+@test "api_call: set -e under nocasematch runs no trace guard, and a name of lo is refused for --data-var" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token" FRAMES="${BATS_TEST_TMPDIR}/frames"
+  : > "${FRAMES}"
+  curl() {
+    local f n=0
+    for f in "${FUNCNAME[@]}"; do [[ "${f}" != kubehz::_api_call ]] || n=$(( n + 1 )); done
+    # The frames of the core, and nocasematch as the call runs.
+    if shopt -q nocasematch; then n+=" on"; else n+=" off"; fi
+    printf '%s\n' "${n}" >> "${FRAMES}"
+    printf '{}\n\n200'
+  }
+  export -f curl
+  # Without the -E and -T of bats: only set -e, the case of the guard.
+  (
+    set +ET
+    set -e
+    shopt -s nocasematch
+    kubehz::api_call GET https://api.example.test /api/x
+    shopt -u nocasematch
+    kubehz::api_call GET https://api.example.test /api/x
+  )
+  run cat "${FRAMES}"
+  assert_output $'1 off\n1 off'
+  : > "${FRAMES}"
+  local name
+  for name in _kac_data _ko_rc; do
+    run --separate-stderr kubehz::api_call --data-var "${name}" POST https://api.example.test /api/x
+    [ "${status}" -eq 1 ]
+    assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*)"
+  done
+  [ ! -s "${FRAMES}" ]
+}
+
+# kubehz::credential_vars_unset by itself (the core turns the option off
+# before it, too): under localvar_inherit, a declare -l name of the caller
+# gives the loop no lowercase name, and the exported token goes.
+@test "credential_vars_unset: under localvar_inherit its locals take no attribute of the caller" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  shopt -s localvar_inherit 2>/dev/null || skip "this bash has no localvar_inherit"
+  shopt -u localvar_inherit
+  local c_helper="khzt_lvi_helper_4c"
+  export KUBEHZ_TOKEN="${c_helper}"
+  _lowercase_caller() {
+    local -l name
+    shopt -s localvar_inherit
+    ( kubehz::credential_vars_unset && /usr/bin/env | /usr/bin/grep -c "^KUBEHZ_TOKEN=" )
+  }
+  run _lowercase_caller
+  assert_output 0
 }
