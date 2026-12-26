@@ -3427,6 +3427,7 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
     # This call by itself: one request, with the bearer of the shadow.
     run cat "${CONFIGS}"
     assert_output "Authorization: Bearer ${c_local}"
+    [ -s "${ENV_DUMP}" ]
     run grep -c -e 'lvu' "${ENV_DUMP}"
     assert_output 0
     : > "${CONFIGS}"
@@ -3529,6 +3530,7 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   shopt -q localvar_inherit
   shopt -u localvar_inherit
   assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_BODY}" '200|{"A":"Bc"}'
+  [ -s "${ENV_DUMP}" ]
   run grep -c -e 'lvi' "${ENV_DUMP}"
   assert_output 0
   run cat "${CONFIGS}"
@@ -3572,23 +3574,30 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
     printf '{}\n\n200'
   }
   export -f curl
-  # Without the -E and -T of bats: only set -e, the case of the guard.
+  # Without the -E and -T of bats: only set -e, the case of the guard. A
+  # capture for each call.
   (
     set +ET
     set -e
     shopt -s nocasematch
     kubehz::api_call GET https://api.example.test /api/x
-    shopt -u nocasematch
+  )
+  run cat "${FRAMES}"
+  assert_output '1 off'
+  : > "${FRAMES}"
+  (
+    set +ET
+    set -e
     kubehz::api_call GET https://api.example.test /api/x
   )
   run cat "${FRAMES}"
-  assert_output $'1 off\n1 off'
+  assert_output '1 off'
   : > "${FRAMES}"
   local name
-  for name in _kac_data _ko_rc; do
+  for name in _kac_data _ko_rc KUBEHZ_SPACE_API_BODY BASH_REMATCH; do
     run --separate-stderr kubehz::api_call --data-var "${name}" POST https://api.example.test /api/x
     [ "${status}" -eq 1 ]
-    assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*)"
+    assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*, KUBEHZ_SPACE_API_BODY, BASH_REMATCH)"
   done
   [ ! -s "${FRAMES}" ]
 }
@@ -3609,4 +3618,78 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   }
   run _lowercase_caller
   assert_output 0
+}
+
+# A function of the caller named shopt, declare or unset does not run in
+# the guard of the options or in the credential loop: the options come
+# back, the call returns its rc, and the token reaches no child.
+@test "api_call: functions of the caller named shopt, declare and unset do not run in the guard or the loop" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local c_fn="khzt_fn_canary_5b"
+  export KUBEHZ_TOKEN="${c_fn}" ENV_DUMP="${BATS_TEST_TMPDIR}/env" RAN="${BATS_TEST_TMPDIR}/ran"
+  : > "${ENV_DUMP}"
+  : > "${RAN}"
+  curl() { env >> "${ENV_DUMP}"; printf '{"m":"no"}\n\n403'; }
+  export -f curl
+  shopt() { echo "shopt $*" >> "${RAN}"; builtin shopt "$@"; }
+  declare() { echo "declare $*" >> "${RAN}"; builtin declare "$@"; }
+  unset() { echo "unset $*" >> "${RAN}"; builtin unset "$@"; }
+  builtin shopt -s nocasematch
+  local rc=0
+  kubehz::api_call GET https://api.example.test /api/x 2>/dev/null || rc=$?
+  builtin shopt -q nocasematch
+  builtin shopt -u nocasematch
+  builtin unset -f shopt declare unset
+  [ "${rc}" -eq 2 ]
+  run grep -c -e 'fn_canary' "${ENV_DUMP}"
+  assert_output 0
+  # The calls of the guard (the two options) and of the loop (the names of
+  # the credentials). Other code of lo calls these names too.
+  run grep -E -c -e '^shopt -[pqsu] (nocasematch|localvar_inherit|localvar_unset)' \
+    -e '^(declare -p|unset -[nv]) (KUBEHZ_TOKEN|HCLOUD_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET|KUBEHZ_TOKEN_ACCESS)$' "${RAN}"
+  assert_output 0
+  [ -s "${RAN}" ]
+}
+
+# A DEBUG trap (set -T) or an ERR trap (set -E) of the caller that prints a
+# command: the guard of the options runs nothing that a trap prints (no
+# subshell, no eval), the core gets its rc back, and the options come
+# back. The core is a stub here: the row is of the guard alone.
+@test "api_call: a DEBUG or ERR trap of the caller runs nothing in the guard of the options" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export SENTINEL="${BATS_TEST_TMPDIR}/sentinel"
+  kubehz::_api_call() { return 2; }
+  local how rc
+  for how in DEBUG ERR; do
+    rc=0
+    (
+      set +ET
+      if [[ "${how}" == DEBUG ]]; then set -T; else set -E; fi
+      # shellcheck disable=SC2064  # the path of the sentinel goes in now
+      trap "echo 'touch ${SENTINEL}'" "${how}"
+      shopt -s nocasematch
+      kubehz::api_call GET https://api.example.test /api/x > /dev/null 2>&1 || rc=$?
+      trap - "${how}"
+      shopt -q nocasematch || { echo "nocasematch is off after the call"; exit 1; }
+      exit "${rc}"
+    ) || rc=$?
+    [ "${rc}" -eq 2 ]
+    [ ! -e "${SENTINEL}" ]
+  done
+}
+
+# A nameref is no --data-var: it would read the variable that it names
+# (here a local of the core). The refusal comes before any request.
+@test "api_call: a nameref for --data-var is refused" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token" CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  curl() { echo call >> "${CALLS}"; printf '{}\n\n200'; }
+  export -f curl
+  _named() { local -n ref=_kac_api; kubehz::api_call --data-var ref POST https://api.example.test /api/x; }
+  run --separate-stderr _named
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a variable, not a nameref"
+  [ ! -s "${CALLS}" ]
 }
