@@ -407,8 +407,17 @@ curl() {
   if [ -n "${STUB_CURL_FAIL_ASSESS:-}" ]; then
     case "${_body}" in *'"assessment"'*) return 22 ;; esac
   fi
-  # The heartbeat response body — STUB_RESPONSE drives the actions[] tests.
-  printf '%s' "${STUB_RESPONSE:-}"
+  # The reply to a register or heartbeat POST: the body (STUB_RESPONSE
+  # drives the actions[] tests), then the format of -w with the status, as
+  # curl prints them. -o /dev/null drops the body. The status:
+  # STUB_REGISTER_CODE (201) for agent-register, STUB_HB_CODE (200) for a
+  # heartbeat POST.
+  case "${_url}" in
+    */agent-register) _code="${STUB_REGISTER_CODE:-201}" ;;
+    *) _code="${STUB_HB_CODE:-200}" ;;
+  esac
+  [ "${CURL_OUTPUT}" = /dev/null ] || printf '%s' "${STUB_RESPONSE:-}"
+  [ -z "${CURL_WRITE_OUT}" ] || printf '%s' "${CURL_WRITE_OUT}" | sed -e "s/%{http_code}/${_code}/g" -e 's/\\n/\n/g'
   return 0
 }
 STUBS_EOF
@@ -1505,7 +1514,7 @@ _state_only() {
   # The node list has its own bound, and each curl call too: 15 s for a
   # heartbeat POST, 10 s for the desired-state poll.
   assert_line "-k 2 30 kubectl get --raw /api/v1/nodes"
-  assert_line --partial "-k 2 15 curl -q -fsSL -X POST https://api.example.com/api/clusters/test.example.com/heartbeat "
+  assert_line --partial "-k 2 15 curl -q -fsS -w \\n%{http_code} -X POST https://api.example.com/api/clusters/test.example.com/heartbeat "
   assert_line --partial "-k 2 10 curl -q -sS -D - -w "
   # Each call in the form that the BusyBox applet and GNU coreutils both
   # take: TERM after the seconds, KILL 2 s later. No call is unbounded.
@@ -1562,7 +1571,7 @@ _state_only() {
   run grep -cE ' kubectl (create|apply|replace|delete) ' "${STUB_TIMEOUT_LOG}"
   assert_output "0"
   run cat "${STUB_TIMEOUT_LOG}"
-  assert_line --partial "-k 2 10 curl -q -fsSL -X POST https://api.example.com/api/clusters/agent-register "
+  assert_line --partial "-k 2 10 curl -q -fsS -o /dev/null -w %{http_code} -X POST https://api.example.com/api/clusters/agent-register "
   assert_line "-k 2 5 kubectl get secret kubehz-agent -n kubehz-system -o jsonpath={.data.agent-token}"
   assert_line "-k 2 5 kubectl get secret kubehz-agent -n kubehz-system -o jsonpath={.data.claim-code}"
   assert_line "-k 2 5 kubectl get --raw /version"
@@ -2097,6 +2106,70 @@ _state_only() {
   assert_output --partial "unparseable"
 }
 
+# ── No redirect: a 3xx reply is a failed request ──
+# The agent's requests do not follow redirects: no curl call passes -L,
+# and the register and heartbeat POSTs read the status with -w. A 3xx
+# reply to agent-register is a failed attempt, and the tick goes on, as
+# for each failed attempt. A 3xx reply to a heartbeat POST is a failed
+# tick: no plain retry runs (the assessment is not the cause), and the
+# send gate puts back the time and the request. The line names the status
+# and the host of KUBEHZ_API_URL only.
+@test "no redirect: a 3xx reply to agent-register is a failed attempt, and the tick goes on" {
+  local code
+  for code in 301 302 303 307 308; do
+    STUB_ID_KEYS='' STUB_CLAIM_CODE=khzc_test STUB_REGISTER_CODE="${code}" run bash --posix "${RUNNER}"
+    assert_success
+    assert_line "kubehz: the api at api.example.com replied to agent-register with HTTP ${code}, a redirect; the agent follows no redirect: retrying next tick"
+    refute_line --partial "agent-register attempt failed"
+  done
+  : > "${STUB_CURL_LOG}"
+  STUB_ID_KEYS='' STUB_CLAIM_CODE=khzc_test run bash --posix "${RUNNER}"
+  assert_success
+  refute_output --partial "agent-register"
+  grep -q '/api/clusters/agent-register$' "${STUB_CURL_LOG}"
+}
+
+@test "no redirect: a 3xx reply to the heartbeat is a failed tick with no plain retry, and the send gate is put back" {
+  local code now old before
+  now=$(date -u +%s)
+  old=$(( now - 100 ))
+  export STUB_STATE_FILE="${BATS_TEST_TMPDIR}/state.json"
+  for code in 301 302 303 307 308; do
+    printf '{"kubehz.cloud/last-assessment":"%s","kubehz.cloud/assess-requested":"true"}\n' "${old}" > "${STUB_STATE_FILE}"
+    before=$(_store)
+    export STUB_HB_CODE="${code}"
+    _tick
+    assert_failure 1
+    assert_line "kubehz: the api at api.example.com replied to the heartbeat with HTTP ${code}, a redirect; the agent follows no redirect: retrying next tick"
+    refute_line --partial "retrying once without it"
+    run cat "${STUB_BEATS_LOG}"
+    assert_output "assessment"
+    run _store
+    assert_output "${before}"
+  done
+}
+
+@test "no redirect: a 3xx reply to the plain retry is a failed tick, and the send gate is put back" {
+  local now old before
+  now=$(date -u +%s)
+  old=$(( now - 100 ))
+  export STUB_STATE_FILE="${BATS_TEST_TMPDIR}/state.json"
+  printf '{"kubehz.cloud/last-assessment":"%s","kubehz.cloud/assess-requested":"true"}\n' "${old}" > "${STUB_STATE_FILE}"
+  before=$(_store)
+  export STUB_CURL_FAIL_ASSESS=1 STUB_HB_CODE=302
+  _tick
+  assert_failure 1
+  assert_line --partial "retrying once without it"
+  assert_line "kubehz: the api at api.example.com replied to the heartbeat with HTTP 302, a redirect; the agent follows no redirect: retrying next tick"
+  refute_line --partial "plain heartbeat landed"
+  run cat "${STUB_BEATS_LOG}"
+  assert_line --index 0 "assessment"
+  assert_line --index 1 "plain"
+  [ "${#lines[@]}" -eq 2 ]
+  run _store
+  assert_output "${before}"
+}
+
 # ── curl reads no config file (the real curl against a local server) ──
 # Every curl call of the script passes -q first: the self-register (its
 # body can carry the bind secret), the beat with the assessment, the plain
@@ -2260,5 +2333,75 @@ JSON
   [ "$(find "${spy}" -type f | wc -l)" -eq 0 ]
   [ "$(wc -l < "${STUB_LOG}")" -eq "${before}" ]
   [ ! -e "${SSLKEYLOGFILE}" ]
+  http_stub_stop
+}
+
+# ── No redirect with the real curl against a local server ──
+# The script runs with the real curl against tests/lib/http_stub.py. The
+# stub replies with a 3xx and a Location of /elsewhere on the stub itself,
+# and it logs each request: no request goes to /elsewhere. Three runs: a
+# 3xx reply to agent-register (the tick goes on, rc 0), to the heartbeat
+# with the assessment (rc 1, one POST, no plain retry), and to the plain
+# retry (rc 1, two POSTs). The lines name the status and the host only.
+@test "no redirect: the real curl follows no redirect of agent-register, the heartbeat or the plain retry" {
+  command -v python3 >/dev/null || skip "no python3"
+  [[ -n "$(type -P curl)" ]] || skip "no curl"
+  source "${_PROJECT_ROOT}/tests/lib/http_stub.bash"
+  local real="${BATS_TEST_TMPDIR}/run-real-curl-nr.sh" o="${BATS_TEST_TMPDIR}/nr.out" e="${BATS_TEST_TMPDIR}/nr.err"
+  local hex rc host reg hb
+  { cat "${_PROJECT_ROOT}/tests/lib/curl_capture.sh" "${BATS_TEST_TMPDIR}/stubs.sh"
+    echo 'unset -f curl'
+    cat "${HEARTBEAT}"; } > "${real}"
+  hex=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  export STUB_AGENT_TOKEN="khz_agt_${hex}" STUB_CLAIM_CODE="khzc_${hex}" STUB_BEARER="khz_agt_${hex}"
+  export BIND_SECRET="${hex}${hex}${hex}${hex}"
+  export STUB_BIND_SECRET="${BIND_SECRET}"
+  export STUB_ROUTES="${BATS_TEST_TMPDIR}/routes.json"
+  unset CURL_HOME XDG_CONFIG_HOME http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+  export HOME="${BATS_TEST_TMPDIR}/curlrc-none"
+  mkdir -p "${HOME}"
+  printf '{}\n' > "${STUB_ROUTES}"
+  http_stub_start
+  export KUBEHZ_API_URL="http://127.0.0.1:${STUB_PORT}"
+  host="127.0.0.1:${STUB_PORT}"
+  reg='"POST /api/clusters/agent-register"'
+  hb='"POST /api/clusters/test.example.com/heartbeat"'
+
+  # A 3xx reply to agent-register: the tick goes on.
+  printf '{%s: {"code": 302, "headers": {"Location": "/elsewhere"}}, %s: {"code": 200, "body": {"ok": true}}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
+    "${reg}" "${hb}" > "${STUB_ROUTES}"
+  : > "${STUB_LOG}"
+  rc=0
+  bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
+  [ "${rc}" -eq 0 ] || { cat "${e}"; return 1; }
+  grep -qxF "kubehz: the api at ${host} replied to agent-register with HTTP 302, a redirect; the agent follows no redirect: retrying next tick" "${e}" || { cat "${e}"; return 1; }
+  [ "$(grep -c '^POST /api/clusters/agent-register ' "${STUB_LOG}")" -eq 1 ]
+  ! grep -q '/elsewhere' "${STUB_LOG}" || { cat "${STUB_LOG}"; return 1; }
+
+  # A 3xx reply to the heartbeat with the assessment: a failed tick, no
+  # plain retry.
+  printf '{%s: {"code": 201, "body": {"ok": true}}, %s: {"code": 302, "headers": {"Location": "/elsewhere"}}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
+    "${reg}" "${hb}" > "${STUB_ROUTES}"
+  : > "${STUB_LOG}"
+  rc=0
+  bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
+  [ "${rc}" -eq 1 ] || { cat "${e}"; return 1; }
+  grep -qxF "kubehz: the api at ${host} replied to the heartbeat with HTTP 302, a redirect; the agent follows no redirect: retrying next tick" "${e}" || { cat "${e}"; return 1; }
+  ! grep -qF 'retrying once without it' "${e}" || { cat "${e}"; return 1; }
+  [ "$(grep -c '^POST /api/clusters/test.example.com/heartbeat ' "${STUB_LOG}")" -eq 1 ]
+  ! grep -q '/elsewhere' "${STUB_LOG}" || { cat "${STUB_LOG}"; return 1; }
+
+  # The beat with the assessment gets a 400, and the plain retry a 3xx: a
+  # failed tick.
+  printf '{%s: {"code": 201, "body": {"ok": true}}, %s: {"code": 302, "headers": {"Location": "/elsewhere"}, "fail_if_body_has": "\\"assessment\\""}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
+    "${reg}" "${hb}" > "${STUB_ROUTES}"
+  : > "${STUB_LOG}"
+  rc=0
+  bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
+  [ "${rc}" -eq 1 ] || { cat "${e}"; return 1; }
+  grep -qF 'retrying once without it' "${e}" || { cat "${e}"; return 1; }
+  grep -qxF "kubehz: the api at ${host} replied to the heartbeat with HTTP 302, a redirect; the agent follows no redirect: retrying next tick" "${e}" || { cat "${e}"; return 1; }
+  [ "$(grep -c '^POST /api/clusters/test.example.com/heartbeat ' "${STUB_LOG}")" -eq 2 ]
+  ! grep -q '/elsewhere' "${STUB_LOG}" || { cat "${STUB_LOG}"; return 1; }
   http_stub_stop
 }

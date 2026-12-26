@@ -18,9 +18,6 @@ setup() {
 NO_REDIRECT_ALLOW=(
   # A presigned https URL of a handover snapshot, with no token.
   "libs/kubehz/handover handover::fetch_snapshot 1"
-  # The script of the agent CronJob runs in its own image: its calls get a
-  # change of their own (no function: "-").
-  "libs/kubehz/manifests/agent/cronjob.yaml - 3"
 )
 
 # _follows_redirect <text>: rc 0 when the words of <text> (a curl call)

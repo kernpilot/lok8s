@@ -19,6 +19,8 @@
 #   CURL_BODY     -d/--data/--data-raw/--data-binary ("@-" reads stdin), or
 #                 the config's data, data-raw or data-binary line
 #   CURL_CONFIG   the raw config text ("" when no -K/--config)
+#   CURL_OUTPUT   the value of -o/--output ("" when none)
+#   CURL_WRITE_OUT  the value of -w/--write-out ("" when none)
 # When ARGV_LOG names a file, curl_capture appends one line to it: "curl"
 # and the arguments. The sentinel tests grep that log for secret values.
 curl_capture() {
@@ -28,6 +30,8 @@ curl_capture() {
   CURL_USER=""
   CURL_BODY=""
   CURL_CONFIG=""
+  CURL_OUTPUT=""
+  CURL_WRITE_OUT=""
   argv_log curl "$@"
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -38,6 +42,8 @@ curl_capture() {
         ;;
       -u | --user) CURL_USER="$2"; shift ;;
       -X | --request) CURL_METHOD="$2"; shift ;;
+      -o | --output) CURL_OUTPUT="$2"; shift ;;
+      -w | --write-out) CURL_WRITE_OUT="$2"; shift ;;
       -d | --data | --data-raw | --data-binary)
         if [ "$2" = "@-" ]; then
           CURL_BODY=$(cat; printf x)
