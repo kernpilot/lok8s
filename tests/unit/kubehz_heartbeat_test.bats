@@ -2208,9 +2208,11 @@ _state_only() {
 # The agent's requests use https only. A KUBEHZ_API_URL that is not an
 # https:// URL with a host, or that holds an ASCII space or control
 # character, stops the tick before its first request: exit 1, one line that
-# does not print the URL, and no kubectl or curl call. The host is the
-# authority (up to the first /, ? or #) after the userinfo (up to the last
-# @), and it must not be empty or start with :. The check is
+# does not print the URL, and no kubectl or curl call. The host and its
+# optional port are the authority (up to the first /, ? or #) after the
+# userinfo (up to the last @), and they must not be empty or start with :.
+# The check needs a host to be present; it does not check the host name
+# itself. The check is
 # case-sensitive, as the check of spec.kubehz.apiUrl in lo is. API_URL_OK
 # from the environment does not count. The host row above shows URLs that
 # pass, with userinfo before the host too.

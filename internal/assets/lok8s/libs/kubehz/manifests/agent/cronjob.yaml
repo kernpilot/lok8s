@@ -84,12 +84,14 @@ spec:
                   # The agent's requests use https only: they carry the bearer and the
                   # bind secret. `lo kubehz deploy` writes an https KUBEHZ_API_URL in each
                   # mode. The check takes an https:// URL with a host, and no ASCII space
-                  # or control character anywhere. The host is the authority (up to the
-                  # first /, ? or #) after the userinfo (up to the last @): it must not be
-                  # empty and must not start with :. Any other value stops the tick before its
-                  # first request, with a line that does not print the URL (it can hold
-                  # userinfo). API_URL_OK starts empty, so no value of the environment
-                  # counts. Each curl call also passes --proto =https, after -q.
+                  # or control character anywhere. The host and its optional port are the
+                  # authority (up to the first /, ? or #) after the userinfo (up to the
+                  # last @): they must not be empty and must not start with :. The check
+                  # needs a host to be present; it does not check the host name itself.
+                  # Any other value stops the tick before its first request, with a line
+                  # that does not print the URL (it can hold userinfo). API_URL_OK starts
+                  # empty, so no value of the environment counts. Each curl call also
+                  # passes --proto =https, after -q.
                   API_URL_OK=""
                   case "${KUBEHZ_API_URL:-}" in
                     *[[:space:]]* | *[[:cntrl:]]*) ;;
