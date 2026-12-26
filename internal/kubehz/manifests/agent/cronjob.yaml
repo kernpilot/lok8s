@@ -83,16 +83,22 @@ spec:
                   # ── https only ──
                   # The agent's requests use https only: they carry the bearer and the
                   # bind secret. `lo kubehz deploy` writes an https KUBEHZ_API_URL in each
-                  # mode. Any other value stops the tick before its first request, with a
-                  # line that does not print the URL (it can hold userinfo). Each curl call
-                  # also passes --proto =https, after -q.
+                  # mode. The check takes an https:// URL with a host: something after
+                  # the scheme that does not start with /, ?, # or :, and no whitespace or
+                  # control character anywhere. Any other value stops the tick before its
+                  # first request, with a line that does not print the URL (it can hold
+                  # userinfo). API_URL_OK starts empty, so no value of the environment
+                  # counts. Each curl call also passes --proto =https, after -q.
+                  API_URL_OK=""
                   case "${KUBEHZ_API_URL:-}" in
-                    https://*) ;;
-                    *)
-                      echo "kubehz: KUBEHZ_API_URL does not start with https://: the agent's requests use https only, so this tick sends none; set spec.kubehz.apiUrl to the https address and run 'lo kubehz deploy'" >&2
-                      exit 1
-                      ;;
+                    *[[:space:]]* | *[[:cntrl:]]* | https:// | https://[/?#:]*) ;;
+                    https://*) API_URL_OK=1 ;;
                   esac
+                  if [ -z "${API_URL_OK}" ]; then
+                    printf '%s %s\n' "kubehz: KUBEHZ_API_URL is not an https URL with a host: the agent's requests use https only, so this tick sends none;" \
+                      "set spec.kubehz.apiUrl to the https address and run 'lo kubehz deploy'" >&2
+                    exit 1
+                  fi
 
                   # ── The tick budget ──
                   # activeDeadlineSeconds (120 s from the start of the Job) kills
@@ -329,7 +335,7 @@ spec:
                       -H "Content-Type: application/json" \
                       --data-binary @- 2>/dev/null) || REG_RC=$?
                     if [ "${REG_RC}" -ne 0 ]; then
-                      echo "kubehz: agent-register attempt failed; retrying next tick" >&2
+                      echo "kubehz: agent-register attempt failed (curl rc=${REG_RC}); retrying next tick" >&2
                     else
                       case "${REG_CODE}" in
                         3[0-9][0-9]) echo "kubehz: the api at ${API_HOST} replied to agent-register with HTTP ${REG_CODE}, a redirect; the agent follows no redirect: retrying next tick" >&2 ;;

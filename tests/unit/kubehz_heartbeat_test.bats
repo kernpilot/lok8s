@@ -2203,19 +2203,26 @@ _state_only() {
 }
 
 # ── https only ──
-# The agent's requests use https only. A KUBEHZ_API_URL that does not start
-# with https:// stops the tick before its first request: exit 1, one line
-# that does not print the URL, and no kubectl or curl call. The check is
-# case-sensitive, as the check of spec.kubehz.apiUrl in lo is.
-@test "https only: a KUBEHZ_API_URL that does not start with https:// stops the tick before its first request" {
+# The agent's requests use https only. A KUBEHZ_API_URL that is not an
+# https:// URL with a host (the first character after the scheme is not /,
+# ?, # or :), or that holds whitespace or a control character, stops the
+# tick before its first request: exit 1, one line that does not print the
+# URL, and no kubectl or curl call. The check is case-sensitive, as the
+# check of spec.kubehz.apiUrl in lo is. API_URL_OK from the environment
+# does not count. The host row above shows the URLs that pass.
+@test "https only: a KUBEHZ_API_URL that is not an https URL with a host stops the tick before its first request" {
   local url
   for url in 'http://api.example.com' 'HTTP://api.example.com' 'HTTPS://api.example.com' 'ftp://api.example.com' \
-    'api.example.com' '' 'http://u:p@api.example.com/x?q=1'; do
+    'api.example.com' '' 'http://u:p@api.example.com/x?q=1' \
+    'https://' 'https:///x' 'https://?q=1' 'https://#f' 'https://:443/x' \
+    'https:// api.example.com' 'https://api.example.com/a b' $'https://api.example.com\t' \
+    $'https://api.example.com\r' $'https://api.example.com\n' $'https://api.example.com\n/x' \
+    $'https://api.example.com/\x01'; do
     : > "${STUB_TIMEOUT_LOG}"
     : > "${STUB_CURL_LOG}"
-    KUBEHZ_API_URL="${url}" run bash --posix "${RUNNER}"
+    API_URL_OK=1 KUBEHZ_API_URL="${url}" run bash --posix "${RUNNER}"
     assert_failure 1
-    assert_output "kubehz: KUBEHZ_API_URL does not start with https://: the agent's requests use https only, so this tick sends none; set spec.kubehz.apiUrl to the https address and run 'lo kubehz deploy'"
+    assert_output "kubehz: KUBEHZ_API_URL is not an https URL with a host: the agent's requests use https only, so this tick sends none; set spec.kubehz.apiUrl to the https address and run 'lo kubehz deploy'"
     [ ! -s "${STUB_TIMEOUT_LOG}" ] || { echo "${url}: a call ran:"; cat "${STUB_TIMEOUT_LOG}"; return 1; }
     [ ! -s "${STUB_CURL_LOG}" ]
     [ ! -s "${STUB_UNBOUND_LOG}" ]
@@ -2223,7 +2230,7 @@ _state_only() {
   unset KUBEHZ_API_URL
   run bash --posix "${RUNNER}"
   assert_failure 1
-  assert_output --partial "kubehz: KUBEHZ_API_URL does not start with https://"
+  assert_output --partial "kubehz: KUBEHZ_API_URL is not an https URL with a host:"
   [ ! -s "${STUB_TIMEOUT_LOG}" ]
 }
 
@@ -2496,19 +2503,19 @@ JSON
 # ── https only: the second layer (the real curl against a local server) ──
 # Each curl call of the script also passes --proto =https. A copy of the
 # script for this test only lets http:// through the check above, and runs
-# with the real curl against the http stub: curl refuses each request, and
-# the stub logs none. The register and both heartbeat POSTs fail (curl rc
-# 1), and the tick fails before the desired-state poll (the rows of the
-# timeout log pin its --proto). The controls: curl reaches the stub without
-# --proto, and refuses it with --proto =https.
-@test "https only: with the check widened, curl refuses each http request of the script" {
+# with the real curl against the http stub. The real curl refuses the
+# register and both heartbeat attempts (curl rc 1 for each), and the stub
+# logs no request. The tick then fails before the desired-state poll: only
+# the rows of the timeout log pin the --proto of that call. The controls:
+# curl reaches the stub without --proto, and refuses it with --proto =https.
+@test "https only: with the check widened, the real curl refuses the http register and both heartbeat attempts" {
   command -v python3 >/dev/null || skip "no python3"
   [[ -n "$(type -P curl)" ]] || skip "no curl"
   source "${_PROJECT_ROOT}/tests/lib/http_stub.bash"
   local real="${BATS_TEST_TMPDIR}/run-real-curl-http.sh" wide="${BATS_TEST_TMPDIR}/heartbeat-http.sh"
   local o="${BATS_TEST_TMPDIR}/http.out" e="${BATS_TEST_TMPDIR}/http.err" hex rc
-  sed 's#^  https://\*) ;;$#  https://* | http://*) ;;#' "${HEARTBEAT}" > "${wide}"
-  [ "$(grep -c '^  https://\* | http://\*) ;;$' "${wide}")" -eq 1 ]
+  sed 's#^  https://\*) API_URL_OK=1 ;;$#  https://* | http://*) API_URL_OK=1 ;;#' "${HEARTBEAT}" > "${wide}"
+  [ "$(grep -c '^  https://\* | http://\*) API_URL_OK=1 ;;$' "${wide}")" -eq 1 ]
   { cat "${_PROJECT_ROOT}/tests/lib/curl_capture.sh" "${BATS_TEST_TMPDIR}/stubs.sh"
     echo 'unset -f curl'
     cat "${wide}"; } > "${real}"
@@ -2541,7 +2548,7 @@ JSON
   bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
   [ "${rc}" -eq 1 ] || { cat "${e}"; return 1; }
   [ ! -s "${STUB_LOG}" ] || { echo "a request reached the http stub:"; cat "${STUB_LOG}"; return 1; }
-  grep -qxF 'kubehz: agent-register attempt failed; retrying next tick' "${e}" || { cat "${e}"; return 1; }
+  grep -qxF 'kubehz: agent-register attempt failed (curl rc=1); retrying next tick' "${e}" || { cat "${e}"; return 1; }
   grep -qxF 'kubehz: heartbeat with assessment failed (curl rc=1); retrying once without it' "${e}" || { cat "${e}"; return 1; }
   grep -qxF 'kubehz: heartbeat POST failed (curl rc=1); retrying next tick' "${e}" || { cat "${e}"; return 1; }
   http_stub_stop
