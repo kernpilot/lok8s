@@ -1264,6 +1264,9 @@ kubehz::destroy_hosted() {
   # never rendered as "nothing to destroy" while the cluster runs and bills.
   local cluster_id="" resolve_rc=0
   cluster_id=$(kubehz::resolve_cluster_id "${domain}" "${api_url}") || resolve_rc=$?
+  # rc 5: a redirect, and the lookup printed the refusal. Nothing was
+  # deleted, and the local kubeconfigs stay.
+  (( resolve_rc != 5 )) || return 1
   if (( resolve_rc == 3 )); then
     local -a many_ids=()
     mapfile -t many_ids <<<"${cluster_id}"

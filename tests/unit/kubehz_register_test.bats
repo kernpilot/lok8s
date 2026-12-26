@@ -14,6 +14,8 @@ setup() {
   # register_cluster re-asserts HTTPS via http::require_https before any network
   # call, so the helper must be available to the sourced lib.
   source "${_PROJECT_ROOT}/.lok8s/utils/http.sh"
+  # The api calls of main go through kubehz::api_call (libs/kubehz/shared).
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
 
   # Create domain structure
   mkdir -p "${BATS_TEST_TMPDIR}/clusters/test.kubehz.dev"
@@ -167,7 +169,7 @@ teardown() {
     [[ " $* " == *" https://api.kubehz.dev/api/clusters/register "* ]] \
       || { echo "curl wrong endpoint: $*" >&2; return 1; }
     echo '{"id": "cl-001", "domain": "test.kubehz.dev", "registered": true}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -206,7 +208,7 @@ teardown() {
     [[ " $* " == *" https://api.kubehz.dev/api/clusters/register "* ]] \
       || { echo "curl wrong endpoint: $*" >&2; return 1; }
     echo '{"id": "cl-001", "domain": "test.kubehz.dev", "registered": true}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -285,7 +287,7 @@ teardown() {
 
   curl() {
     echo '{"message": "something went wrong"}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -374,6 +376,7 @@ _deregister_list_fixture() {
   {"id":"cl-old","domain":"test.kubehz.dev","status":"Running","createdAt":"2026-01-01T00:00:00Z"}
 ],"meta":{"pagination":{"page":1,"perPage":500,"total":2}}}
 EOF
+  printf '\n200'
 }
 
 # Two clusters of test.kubehz.dev, the newest first (the order of the api).
@@ -385,6 +388,7 @@ _deregister_several_fixture() {
   {"id":"cl-old","domain":"test.kubehz.dev","status":"Running","createdAt":"2026-01-01T00:00:00Z"}
 ],"meta":{"pagination":{"page":1,"perPage":500,"total":3}}}
 EOF
+  printf '\n200'
 }
 
 @test "deregister_cluster: resolves the id and DELETEs /api/clusters/<id> (one row of the domain)" {
@@ -445,7 +449,7 @@ EOF
   curl() {
     [[ " $* " != *" DELETE "* ]] \
       || { echo "DELETE must not run without a resolved id: $*" >&2; return 1; }
-    echo '{"ok":true,"data":[{"id":"cl-other","domain":"other.example.com","createdAt":"2026-03-01T00:00:00Z"}]}'
+    printf '%s\n\n200' '{"ok":true,"data":[{"id":"cl-other","domain":"other.example.com","createdAt":"2026-03-01T00:00:00Z"}]}'
   }
   export -f curl
 
@@ -726,6 +730,7 @@ _status_yq_mock() {
   {"id":"cl-old","domain":"test.kubehz.dev","status":"Running","lastHeartbeat":"2026-08-19T10:00:00Z","connected":true,"createdAt":"2026-01-01T00:00:00Z"},
   {"id":"cl-other","domain":"other.example.com","status":"Error","createdAt":"2026-03-01T00:00:00Z"}
 ],"meta":{"page":1,"perPage":500,"total":3}}
+
 200
 EOF
   }
@@ -786,7 +791,7 @@ _status_hosted_case() {
   # stays (the Go twin: TestStatusHostedRefusesARedirectOfTheLiveRead).
   _status_hosted_case "${hosted}" redirect 'Status:  Creating (id: cl-old, from the list: lo could not read the live status)'
   assert_output --partial "[error] kubehz: the api replied to GET /api/clusters/cl-old with HTTP 302, a redirect to other.example."
-  assert_output --partial "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  assert_output --partial "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run grep -c moved "${CALLS}"
   assert_output "0"
   # An id that is not a cluster id goes into no path; a self-hosted row has
@@ -811,7 +816,8 @@ _status_hosted_case() {
   curl() {
     local url="${*: -1}" cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || printf 'bearer %s\n' "${url}" >> "${CALLS}"
+    # The bearer of the test: curl gets no KUBEHZ_TOKEN in its environment.
+    [[ "${cfg}" != *"Bearer khzt_${canary}"* ]] || printf 'bearer %s\n' "${url}" >> "${CALLS}"
     case "${url}" in
       *"/api/clusters?perPage=500&domain=test.kubehz.dev")
         printf '{"ok":true,"data":[%s]}\n200' '{"id":"cl-old","domain":"test.kubehz.dev","hosting":"hosted","status":"Creating"}' ;;
@@ -856,7 +862,7 @@ _status_hosted_case() {
 _resolve_case() {
   # $1 body: the result of the lookup of test.kubehz.dev.
   export STUB_BODY="${1}"
-  curl() { printf '%s' "${STUB_BODY}"; }
+  curl() { printf '%s\n\n200' "${STUB_BODY}"; }
   export -f curl
   run kubehz::resolve_cluster_id "test.kubehz.dev" "https://api.kubehz.dev"
 }
@@ -916,7 +922,7 @@ _resolve_case() {
 @test "resolve_cluster_id: sends ?domain= only for a domain of the shape the api takes" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
   export KUBEHZ_TOKEN="test-token" URL_LOG="${BATS_TEST_TMPDIR}/urls"
-  curl() { printf '%s\n' "${*: -1}" >> "${URL_LOG}"; printf '%s' '{"ok":true,"data":[]}'; }
+  curl() { printf '%s\n' "${*: -1}" >> "${URL_LOG}"; printf '%s\n\n200' '{"ok":true,"data":[]}'; }
   export -f curl
   local d
   for d in test.kubehz.dev Test.kubehz.dev 'a&b=c.example' localhost; do
@@ -1044,7 +1050,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
     [[ "${CURL_HEADERS}" == *"Authorization: Bearer khzt_test"* ]] \
       || { echo "missing bearer: ${CURL_HEADERS}" >&2; return 1; }
     echo '{"id":"cl-777","claimed":true}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -1069,7 +1075,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
 @test "direct_claim: a non-claimed response fails (falls back)" {
   yq() { _kind_read_reply "Lo" "$@" && return; case "$2" in '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
   export -f yq
-  curl() { echo '{"id":"cl-1","claimed":false}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
+  curl() { echo '{"id":"cl-1","claimed":false}'; if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi; }
   export -f curl
   jq() { case "$*" in *'.id // empty'*) echo "cl-1" ;; *'.claimed // false'*) echo "false" ;; *) echo "" ;; esac; }
   export -f jq
@@ -1093,10 +1099,10 @@ https://api.kubehz.dev/api/clusters?perPage=500"
     curl_capture "$@"
     if [[ "${CURL_URL}" == *"/api/credentials"* ]]; then
       [[ "${CURL_HEADERS}" == *"Authorization: Bearer khzt_test"* ]] || { echo "cred missing bearer" >&2; return 1; }
-      echo '{"data":{"stored":true,"validation":{"checked":true,"authenticated":true,"writable":true}}}'
+      printf '%s\n\n200' '{"data":{"stored":true,"validation":{"checked":true,"authenticated":true,"writable":true}}}'
     else
       echo '{"id":"cl-9","claimed":true}'
-      [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+      if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
     fi
   }
   export -f curl
@@ -1125,10 +1131,10 @@ https://api.kubehz.dev/api/clusters?perPage=500"
   export -f yq
   curl() {
     if [[ " $* " == *"/api/credentials"* ]]; then
-      echo '{"data":{"stored":true,"validation":{"writable":false}}}'
+      printf '%s\n\n200' '{"data":{"stored":true,"validation":{"writable":false}}}'
     else
       echo '{"id":"cl-9","claimed":true}'
-      [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+      if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
     fi
   }
   export -f curl
@@ -1165,7 +1171,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
   local secret="9f1c2b3a4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70"
   curl() {
     echo '{"id":"cl-001","domain":"test.kubehz.dev","registered":true,"bindSecret":"9f1c2b3a4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70819a2b3c4d5e6f70"}'
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
   }
   export -f curl
 
@@ -1208,7 +1214,7 @@ https://api.kubehz.dev/api/clusters?perPage=500"
   }
   export -f yq
 
-  curl() { echo '{"id":"cl-001","domain":"test.kubehz.dev","registered":true}'; [[ " $* " != *'%{http_code}'* ]] || printf '\n200'; }
+  curl() { echo '{"id":"cl-001","domain":"test.kubehz.dev","registered":true}'; if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi; }
   export -f curl
   jq() {
     case "$2" in
@@ -1315,8 +1321,9 @@ _register_sandbox() {
     case "$*" in
       *"/api/clusters/register"*)
         printf '{"id":"cl-001","registered":true,"claimed":true,"bindSecret":%s,"claimKey":{"publicKey":"%s","fingerprint":"%s","name":"kubehz-claim-test.kubehz.dev"}}\n200' "${next_json}" "${STUB_PUBLIC_KEY:-ssh-ed25519 AAAA k}" "${STUB_FINGERPRINT:-aa:bb}" ;;
-      *"/v1/ssh_keys?name="*) printf '{"ssh_keys":[]}\n' ;;
-      *) printf '{}\n' ;;
+      # The Hetzner Cloud calls: the reply as kubehz::api_call reads it.
+      *"/v1/ssh_keys?name="*) printf '%s\n\n200' '{"ssh_keys":[]}' ;;
+      *) printf '%s\n\n200' '{}' ;;
     esac
   }
   export -f curl
@@ -1354,9 +1361,12 @@ _register_base() {
     # `command jq`: the test's own jq calls stay out of the argv record.
     run command jq -c . "${STUB_CURL_BODY}"
     assert_output "$(_register_base "${mode}" | command jq -c --arg b "${BIND_STORED}" '. + {bindSecret: $b}')"
-    # The register call refuses a redirect off https.
-    run grep -c -e " --proto-redir =https -X POST https://api.kubehz.dev/api/clusters/register " "${STUB_CURL_ARGV}"
-    assert_output "1"
+    # The register call follows no redirect: no -L and no --location.
+    run grep -e "https://api.kubehz.dev/api/clusters/register" "${STUB_CURL_ARGV}"
+    assert_success
+    [ "${#lines[@]}" -eq 1 ]
+    refute_output --regexp " -[A-Za-z]*L"
+    refute_output --partial "--location"
     run grep -c -e "${BIND_STORED}" "${STUB_CURL_ARGV}" "${STUB_JQ_ARGV}"
     assert_output "${STUB_CURL_ARGV}:0
 ${STUB_JQ_ARGV}:0"
@@ -1719,7 +1729,9 @@ _persist_with_a_planted_link() {
 # Retry-After sends no header, and the value may hold spaces); the n-th call
 # gets the n-th answer, and the
 # last one repeats. The stub writes the answer's headers to the -D file and
-# prints the body, then the status for `-w '\n%{http_code}'`, and returns 0,
+# prints the body, then the status for `-w '\n%{http_code}'` (with the
+# Location line of kubehz::api_call before it: other.example for a 3xx),
+# and returns 0,
 # as curl does without --fail. It refuses any --fail option the way curl
 # 7.61 (RHEL 8) refuses --fail-with-body: the register must run on that
 # curl. The Hetzner Cloud calls of the claim key answer as in
@@ -1751,8 +1763,9 @@ _retry_sandbox() {
     curl_capture "$@"
     case "${CURL_URL}" in
       */api/clusters/register) ;;
-      *"/v1/ssh_keys?name="*) printf '{"ssh_keys":[]}\n'; return 0 ;;
-      *) printf '{}\n'; return 0 ;;
+      # The Hetzner Cloud calls: the reply as kubehz::api_call reads it.
+      *"/v1/ssh_keys?name="*) printf '%s\n\n200' '{"ssh_keys":[]}'; return 0 ;;
+      *) printf '%s\n\n200' '{}'; return 0 ;;
     esac
     echo "${CURL_HEADERS//$'\n'/; }" >> "${STUB_CALLS}"
     local -a answers
@@ -1760,16 +1773,23 @@ _retry_sandbox() {
     local n
     n=$(wc -l < "${STUB_CALLS}")
     (( n <= ${#answers[@]} )) || n=${#answers[@]}
-    local status="${answers[n-1]%%:*}" ra="${answers[n-1]#*:}"
+    local status="${answers[n-1]%%:*}" ra="${answers[n-1]#*:}" loc=""
+    [[ "${status}" != 3* ]] || loc="https://other.example/moved"
     if [[ -n "${dump}" ]]; then
       { printf 'HTTP/1.1 %s X\r\n' "${status}"; [[ -z "${ra}" ]] || printf 'Retry-After: %s\r\n' "${ra}"; printf '\r\n'; } > "${dump}"
     fi
     if (( status >= 400 )); then
       printf '{"statusCode":%s,"data":{"code":"%s"}}' "${status}" "${STUB_CODE-REGISTRATION_UNAVAILABLE}"
     else
-      printf '{"id":"cl-001","registered":true,"claimed":true,"claimKey":{"publicKey":"ssh-ed25519 AAAA k","fingerprint":"aa:bb","name":"kubehz-claim-test.kubehz.dev"}}'
+      # STUB_BIND: the reply hands out that bind secret.
+      printf '{"id":"cl-001","registered":true,"claimed":true%s,"claimKey":{"publicKey":"ssh-ed25519 AAAA k","fingerprint":"aa:bb","name":"kubehz-claim-test.kubehz.dev"}}' \
+        "${STUB_BIND:+,\"bindSecret\":\"${STUB_BIND}\"}"
     fi
-    [[ " $* " != *'%{http_code}'* ]] || printf '\n%s' "${status}"
+    if [[ " $* " == *'%header{location}'* ]]; then printf '\n%s\n%s' "${loc}" "${status}"; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n%s' "${status}"; fi
+    # STUB_REG_RC: curl fails after the reply (18: the body broke off),
+    # with the nonce after its -w lines, as curl prints it.
+    [[ -z "${STUB_REG_RC:-}" ]] || printf '\n%s' "$(curl_w_nonce "$@")"
+    return "${STUB_REG_RC:-0}"
   }
   export -f curl
   sleep() { echo "$1" >> "${STUB_SLEEPS}"; }
@@ -2032,6 +2052,10 @@ _claim_shasum_only() {
 # each curl child writes its environment to that file. CLAIM_BIND_SECRET
 # adds that bindSecret to the register answer. The agent-token route of
 # re-enroll goes to CLAIM_CALLS as "AGENT <body>" and answers rotated.
+# Each Hetzner Cloud reply ends as kubehz::api_call reads it (the
+# Location line, then the status); with CLAIM_HC_MOVED=<method>, the call
+# of that method replies with a redirect to other.example (a GET with the
+# body <keys json>, which lo must not read).
 _claim_sandbox() {
   export CLAIM_KEYS="${1}" CLAIM_CALLS="${BATS_TEST_TMPDIR}/hcloud.calls"
   : > "${CLAIM_CALLS}"
@@ -2039,29 +2063,37 @@ _claim_sandbox() {
   curl() {
     curl_capture "$@"
     [[ -z "${CLAIM_CONFIGS:-}" ]] || printf '%s\n' "${CURL_CONFIG}" >> "${CLAIM_CONFIGS}"
-    [[ -z "${STUB_ENV_DUMP:-}" ]] || env >> "${STUB_ENV_DUMP}"
+    [[ -z "${STUB_ENV_DUMP:-}" ]] || { printf '# child curl\n' && env; } >> "${STUB_ENV_DUMP}"
     case "${CURL_URL}" in
       */api/clusters/register)
         printf '{"id":"cl-001","registered":true%s,"claimKey":{"publicKey":"%s","fingerprint":"%s","name":"kubehz-claim-test.kubehz.dev"}}' \
           "${CLAIM_BIND_SECRET:+,\"bindSecret\":\"${CLAIM_BIND_SECRET}\"}" \
           "${CLAIM_PUBLIC_KEY:-ssh-ed25519 AAAA k}" "${CLAIM_TICKET:-aa:bb}"
-        [[ " $* " != *'%{http_code}'* ]] || printf '\n200'
+        if [[ " $* " == *'%header{location}'* ]]; then printf '\n\n200'; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n200'; fi
         ;;
       https://hc.example/*)
         local body=""
         [[ -z "${CURL_BODY}" ]] || body=" $(jq -c . <<<"${CURL_BODY}")"
         printf '%s %s%s\n' "${CURL_METHOD:-GET}" "${CURL_URL}" "${body}" >> "${CLAIM_CALLS}"
-        if [[ -z "${CURL_METHOD}" ]]; then
-          # CLAIM_GET_RC: the list fails the way `curl -f` does (22 on an
-          # HTTP error), with no answer.
+        if [[ "${CLAIM_HC_MOVED:-}" == "${CURL_METHOD:-GET}" ]]; then
+          [[ "${CURL_METHOD:-GET}" != GET ]] || printf '%s' "${CLAIM_KEYS}"
+          printf '\n%s\n%s' 'https://other.example/moved' "${CLAIM_HC_STATUS:-302}"
+          # CLAIM_HC_RC: curl fails after the redirect (18: the body broke
+          # off), with the nonce after its -w lines, as curl prints it.
+          [[ -z "${CLAIM_HC_RC:-}" ]] || printf '\n%s' "$(curl_w_nonce "$@")"
+          return "${CLAIM_HC_RC:-0}"
+        fi
+        if [[ "${CURL_METHOD:-GET}" == GET ]]; then
+          # CLAIM_GET_RC: the list fails with that rc of curl, with no
+          # reply.
           [[ -z "${CLAIM_GET_RC:-}" ]] || return "${CLAIM_GET_RC}"
           printf '%s' "${CLAIM_KEYS}"
         fi
+        [[ " $* " != *'%header{location}'* ]] || printf '\n\n200'
         ;;
       */api/clusters\?perPage=500\&domain=test.kubehz.dev)
-        _deregister_list_fixture
-        # The lookup of re-enroll asks for the status.
-        [[ " $* " != *'%{http_code}'* ]] || printf '\n200' ;;
+        # The fixture ends with the status line of the -w of kubehz::api_call.
+        _deregister_list_fixture ;;
       */agent-token)
         printf 'AGENT %s\n' "$(printf '%s' "${CURL_BODY}" | jq -c .)" >> "${CLAIM_CALLS}"
         printf '{"rotated":true}\n200'
@@ -2694,7 +2726,7 @@ _dispatch_sandbox() {
 # with $SHELL, so SHELL is this bash. The child gets the stubs that the
 # sandbox exports, and sources the libs again.
 _ticket_on_a_terminal() {
-  env -u CI -u LOK8S_NONINTERACTIVE "$@" SHELL="${BASH}" script -qec 'source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh" && source "${_PROJECT_ROOT}/.lok8s/utils/http.sh" && source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main" && [[ -t 1 ]] && HCLOUD_TOKEN=hc_test HCLOUD_API_BASE=https://hc.example kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev' /dev/null
+  env -u CI -u LOK8S_NONINTERACTIVE "$@" SHELL="${BASH}" script -qec 'source "${_PROJECT_ROOT}/.lok8s/utils/verbose.sh" && source "${_PROJECT_ROOT}/.lok8s/utils/http.sh" && source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared" && source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main" && [[ -t 1 ]] && HCLOUD_TOKEN=hc_test HCLOUD_API_BASE=https://hc.example kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev' /dev/null
 }
 
 @test "claim ticket: a terminal gets the ticket" {
@@ -2929,6 +2961,12 @@ _probe_clean() {
   envs="$(grep -vE '^(CLAIM_KEYS|CLAIM_TICKET|CLAIM_PUBLIC_KEY|CLAIM_BIND_SECRET)=' "${dump}")"
   _no_ticket "the environment of a child" "${envs}"
   [[ "${envs}" != *"${_PROBE_BIND_SECRET}"* ]] || fail "the environment of a child holds the bind secret"
+  # No curl child got the token of the platform or of Hetzner Cloud that
+  # the sandbox exported (kubehz::api_call: export -n).
+  grep -qxF "# child curl" "${dump}" || fail "no curl child wrote its environment"
+  if awk '/^# child / { c = ($0 == "# child curl"); next } c && /^(KUBEHZ_TOKEN|HCLOUD_TOKEN)=/ { f = 1 } END { exit !f }' "${dump}"; then
+    fail "a curl child got KUBEHZ_TOKEN or HCLOUD_TOKEN in its environment"
+  fi
   _no_ticket "the output of the traps" "$(cat "${log}")"
   [[ "$(cat "${log}")" != *"${_PROBE_BIND_SECRET}"* ]] || fail "the output of the traps holds the bind secret"
 }
@@ -3007,4 +3045,231 @@ _kept_readonly() {
   assert_line "rc 1"
   assert_line "options kept"
   assert_line "traps kept"
+}
+
+# The cluster lookup follows no redirect: kubehz::resolve_cluster_id
+# returns 5 (kubehz::api_call printed the refusal), also with --refusal,
+# and each caller stops with no line of its own and no token advice:
+# deregister sends no DELETE, and the status command says the HTTP status.
+# The Go twin: TestTheClusterLookupRefusesARedirect.
+@test "cluster lookup: a redirect of the list is refused, and each caller stops with no line of its own" {
+  bats_require_minimum_version 1.5.0
+  _status_yq_mock
+  :args() { :; }
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev"
+  export CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  # The list replies with a redirect (and a body with a code, which adds
+  # nothing); each other request fails as curl does when it cannot connect.
+  # One line for each call in CALLS (the -w argument holds line breaks).
+  curl() {
+    local call="$*"
+    printf '%s\n' "${call//$'\n'/ }" >> "${CALLS}"
+    [[ "$*" == *"/api/clusters?perPage=500"* ]] || return 7
+    printf '%s\n%s\n302' '{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}' 'https://other.example/moved'
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  local want="[error] kubehz: the api replied to GET /api/clusters with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  run --separate-stderr kubehz::resolve_cluster_id test.kubehz.dev https://api.kubehz.dev
+  [ "${status}" -eq 5 ]
+  assert_output ""
+  assert_equal "${stderr}" "${want}"
+  run --separate-stderr kubehz::resolve_cluster_id test.kubehz.dev https://api.kubehz.dev --refusal
+  [ "${status}" -eq 5 ]
+  assert_output ""
+  assert_equal "${stderr}" "${want}"
+  # With a Hetzner Cloud token: nothing more goes out after the refused
+  # lookup, so the claim key stays too.
+  : > "${CALLS}"
+  HCLOUD_TOKEN=hc_test HCLOUD_API_BASE=https://hc.example run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure
+  assert_equal "${stderr}" "${want}"
+  run cat "${CALLS}"
+  [ "${#lines[@]}" -eq 1 ]
+  assert_output --partial "/api/clusters?perPage=500"
+  run --separate-stderr kubehz::status
+  assert_success
+  assert_equal "${stderr}" "${want}"
+  assert_output --partial "Status:  unknown (HTTP 302)"
+  refute_output --partial "KUBEHZ_TOKEN"
+}
+
+# The delete of deregister follows no redirect: it ends as a refused
+# delete with the status alone (nothing of the body of the redirect). The
+# Go twin: TestTheRotationAndTheDeleteRefuseARedirect.
+@test "deregister: a redirect of the delete is refused, with the status alone" {
+  bats_require_minimum_version 1.5.0
+  export CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  curl() {
+    printf '%s\n' "$*" >> "${CALLS}"
+    case "$*" in
+      *"/api/clusters?perPage=500"*)
+        case "$*" in
+          *"domain=test.kubehz.dev"*) _deregister_list_fixture ;;
+          *) return 7 ;;
+        esac ;;
+      *" DELETE "*)
+        printf '%s\n%s\n302' '{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}' 'https://other.example/moved' ;;
+      *) return 7 ;;
+    esac
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  export LOK8S_KUBEHZ_API_URL="https://api.kubehz.dev" KUBEHZ_TOKEN="test-token"
+  run --separate-stderr kubehz::deregister_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure
+  assert_equal "${stderr}" "[error] kubehz: the api replied to DELETE /api/clusters/cl-old with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 302. The registration was not removed."
+  refute_output --partial "TOKEN_SCOPE_MISSING"
+  run grep -c -e ' DELETE ' "${CALLS}"
+  assert_output 1
+}
+
+# A register call follows no redirect, in each mode: kubehz::register_post
+# returns 3 after the refusal (nothing of the body of the redirect, no
+# retry), and kubehz::register_cluster stops with no fall back and no line
+# of its own. The Go twin: TestRegisterStopsAtARedirect.
+@test "register: a redirect of the register call is refused, and the registration stops" {
+  bats_require_minimum_version 1.5.0
+  # The fixture is a bind secret in form, so the check of the bind file
+  # below cannot pass on a fixture that lo would refuse anyway.
+  [[ "${BIND_NEXT}" =~ ^(khzb_)?[0-9a-f]{64}$ ]]
+  local mode want="[error] kubehz: the api replied to POST /api/clusters/register with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  for mode in legacy bearer claim-key; do
+    _retry_sandbox 307:
+    # The body of the redirect hands out a bind secret: lo stores none.
+    STUB_BIND="${BIND_NEXT}" run --separate-stderr _register_mode "${mode}"
+    case "${mode}" in
+      legacy) [ "${status}" -eq 1 ] ;;
+      *) [ "${status}" -eq 3 ] ;;
+    esac
+    assert_equal "${stderr}" "${want}"
+    assert_output ""
+    [ "$(_retry_calls)" = 1 ]
+    [ ! -s "${STUB_SLEEPS}" ]
+    [ ! -e "${PATH_CLUSTERS}/test.kubehz.dev/.kubehz-bind" ]
+  done
+  # Both tokens set: a fall back would reach the claim key and the legacy
+  # announce.
+  _retry_sandbox 307:
+  export KUBEHZ_TOKEN="khzt_test" HCLOUD_TOKEN="hc_test" HCLOUD_API_BASE="https://hc.example"
+  run --separate-stderr kubehz::register_cluster "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_failure 1
+  assert_equal "${stderr}" "${want}"
+  [ "$(_retry_calls)" = 1 ]
+}
+
+# The hcloud connect of the direct claim follows no redirect: the refusal,
+# then the warning that the token is not connected. The Go twin:
+# TestDirectClaimConnectRefusesARedirect.
+@test "direct_claim: a redirect of the hcloud connect is refused, and the token is not connected" {
+  bats_require_minimum_version 1.5.0
+  yq() { _kind_read_reply "Lo" "$@" && return; case "$2" in '.spec.cluster.domain // ""') echo "test.kubehz.dev" ;; *) echo "" ;; esac; }
+  export -f yq
+  curl() {
+    if [[ " $* " == *"/api/credentials"* ]]; then
+      printf '%s\n%s\n302' '{"data":{"stored":true,"validation":{"writable":true}}}' 'https://other.example/moved'
+    else
+      printf '%s\n\n200' '{"id":"cl-9","claimed":true}'
+    fi
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  export KUBEHZ_TOKEN="khzt_test" HCLOUD_TOKEN="hc_test" LOK8S_KUBEHZ_CONNECT_TOKEN="true"
+  run --separate-stderr kubehz::direct_claim "test.kubehz.dev" "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml" "https://api.kubehz.dev"
+  assert_success
+  assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/credentials with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.
+[warn] kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard)."
+  refute_output --partial "hcloud token connected"
+}
+
+# The calls to the Hetzner Cloud api follow no redirect: the refusal names
+# that api and HCLOUD_API_BASE, and no next call goes to it. The register
+# stops the claim key (rc 1) after a redirect of the key list or of the
+# upload; deregister removes the cluster and keeps the key after a redirect
+# of the key list. The Go twin: TestTheClaimKeyRefusesAHetznerCloudRedirect.
+@test "claim key: a redirect of the Hetzner Cloud api is refused, and no next call goes to it" {
+  bats_require_minimum_version 1.5.0
+  _claim_sandbox '{"ssh_keys":[]}'
+  CLAIM_HC_MOVED=GET run --separate-stderr kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  run cat "${CLAIM_CALLS}"
+  assert_output "${_CLAIM_GET}"
+
+  _claim_sandbox '{"ssh_keys":[]}'
+  CLAIM_HC_MOVED=POST run --separate-stderr kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to POST /v1/ssh_keys with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  refute_output --partial "uploaded"
+
+  # The delete of the own key before the upload (a replacement).
+  _claim_sandbox "$(_claim_keys "{\"lok8s.dev/kubehz-claim\":\"${_CLAIM_MARK}\"}")"
+  CLAIM_HC_MOVED=DELETE run --separate-stderr kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to DELETE /v1/ssh_keys/42 with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  run cat "${CLAIM_CALLS}"
+  assert_output "${_CLAIM_GET}
+DELETE https://hc.example/v1/ssh_keys/42"
+
+  _claim_sandbox "$(_claim_keys "{\"lok8s.dev/kubehz-claim\":\"${_CLAIM_MARK}\"}")"
+  CLAIM_HC_MOVED=GET run --separate-stderr kubehz::deregister_cluster test.kubehz.dev "${BATS_TEST_TMPDIR}/cluster.lok8s.yaml"
+  assert_success
+  assert_output --partial "removed from the platform"
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  run cat "${CLAIM_CALLS}"
+  assert_output "${_CLAIM_GET}"
+}
+
+# A 3xx whose body breaks off (curl rc 18) stays a redirect for each
+# caller: the lookup returns 5, the register stops after one call with no
+# fall back (rc 3, and rc 1 of register_cluster), and the claim key sends
+# no next call to the Hetzner Cloud api. The Go twin:
+# TestARedirectWithABrokenBodyStaysARedirect.
+@test "a 3xx whose body breaks off stays a redirect: the lookup, the register and the claim key" {
+  bats_require_minimum_version 1.5.0
+  _status_yq_mock
+  :args() { :; }
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  curl() {
+    printf '%s\n%s\n307\n%s' '{"ok":fa' 'https://other.example/moved' "$(curl_w_nonce "$@")"
+    return 18
+  }
+  export -f curl
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
+  run --separate-stderr kubehz::resolve_cluster_id test.kubehz.dev https://api.kubehz.dev
+  [ "${status}" -eq 5 ]
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/clusters with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+
+  local mode
+  for mode in legacy bearer claim-key; do
+    _retry_sandbox 307:
+    STUB_REG_RC=18 run --separate-stderr _register_mode "${mode}"
+    case "${mode}" in
+      legacy) [ "${status}" -eq 1 ] ;;
+      *) [ "${status}" -eq 3 ] ;;
+    esac
+    assert_equal "${stderr}" "[error] kubehz: the api replied to POST /api/clusters/register with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+    [ "$(_retry_calls)" = 1 ]
+  done
+
+  _claim_sandbox '{"ssh_keys":[]}'
+  CLAIM_HC_MOVED=GET CLAIM_HC_STATUS=307 CLAIM_HC_RC=18 run --separate-stderr kubehz::ensure_claim_key test.kubehz.dev https://api.kubehz.dev
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  run cat "${CLAIM_CALLS}"
+  assert_output "${_CLAIM_GET}"
 }

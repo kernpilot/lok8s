@@ -1186,7 +1186,7 @@ EOF
   # user part, none, and one that does not parse name no host.
   check_api - kubehz node cordon --name moved-1 --domain acme.dev
   kc_reason "cordon, a redirect with a user part" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-1/cordon with HTTP 302, a redirect to an unknown address."
-  kc_reason "cordon, a redirect, the help" "  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  kc_reason "cordon, a redirect, the help" "  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   check_api - kubehz node cordon --name moved-4 --domain acme.dev
   kc_reason "cordon, a Location that does not parse" "the api replied to POST /api/spaces/sp-1a2b3c4d/nodes/moved-4/cordon with HTTP 302, a redirect to an unknown address."
   check_api - kubehz node drain --name moved-2 --domain acme.dev
@@ -1432,7 +1432,7 @@ stderr_line() {
 }
 # reenroll_line <case> <line>: stderr_line for a re-enroll case.
 reenroll_line() { stderr_line "re-enroll ${1}" "${2}"; }
-REENROLL_CASES=(read hostile bare odd nlcode twovalue twocode trailing rotate long)
+REENROLL_CASES=(read hostile bare odd nlcode twovalue twocode trailing rotate long moved rotmoved)
 if [[ -n "${STUB_PORT}" ]]; then
   for c in "${REENROLL_CASES[@]}"; do
     mk "reenroll-${c}.dev" <<EOF2
@@ -1479,8 +1479,29 @@ SH
         fi ;;
       twocode) reenroll_line "${c}" "${refused} (HTTP 409 FIRST): a" ;;
       trailing) reenroll_line "${c}" "${refused} (HTTP 409 CONFLICT): taken" ;;
+      moved)
+        # A redirect of the lookup: the refusal, and no line of re-enroll.
+        kc_reason "re-enroll ${c}, a redirect of the lookup" "the api replied to GET /api/clusters with HTTP 302, a redirect to elsewhere.example."
+        if grep -q -e 'was refused' -e 'no cluster found' "${WORK}/go.err" "${WORK}/bash.err"; then
+          fail "re-enroll ${c}: a line of re-enroll after the refusal"
+        fi ;;
+      rotmoved)
+        # A redirect of the rotation: the refusal, and no line of re-enroll.
+        kc_reason "re-enroll ${c}, a redirect of the rotation" "the api replied to POST /api/clusters/cl-0e0e0003/agent-token with HTTP 307, a redirect to elsewhere.example."
+        if grep -q -e 're-enroll refused' -e 'scope' "${WORK}/go.err" "${WORK}/bash.err"; then
+          fail "re-enroll ${c}: a line of re-enroll after the refusal"
+        fi ;;
     esac
   done
+  # The status command on the same domain: the refusal, and the HTTP
+  # status with no advice about the token.
+  check_api - kubehz status --domain reenroll-moved.dev
+  kc_reason "status, a redirect of the list" "the api replied to GET /api/clusters with HTTP 302, a redirect to elsewhere.example."
+  if grep -qxF -- "Status:  unknown (HTTP 302)" "${WORK}/go.out"; then
+    echo "ok: the status of a redirected list"
+  else
+    fail "status, a redirect of the list: $(head -c 300 "${WORK}/go.out")"
+  fi
   # The contract on the Go side alone: 1 on each refusal.
   expect_rc 1 kubehz re-enroll --domain reenroll-read.dev
   expect_rc 1 kubehz re-enroll --domain reenroll-rotate.dev
@@ -1497,7 +1518,7 @@ fi
 # HCLOUD_TOKEN is not set here, so deregister makes no Hetzner call. Neither
 # implementation of deregister reads the kind; KubeOne is the kind of the
 # other registered domains here (reg.dev).
-DELETE_CASES=(hostile twovalue)
+DELETE_CASES=(hostile twovalue moved delmoved)
 if [[ -n "${STUB_PORT}" ]]; then
   for c in "${DELETE_CASES[@]}"; do
     mk "delete-${c}.dev" <<EOF2
@@ -1530,6 +1551,18 @@ EOF2
         if grep -q -e 'removed from the platform' "${WORK}/go.out" "${WORK}/go.err" "${WORK}/bash.out" "${WORK}/bash.err"; then
           fail "deregister ${c}: the second JSON value printed a line"
         fi ;;
+      moved)
+        # A redirect of the lookup: the refusal, no line of deregister,
+        # and no delete.
+        kc_reason "deregister ${c}, a redirect of the lookup" "the api replied to GET /api/clusters with HTTP 302, a redirect to elsewhere.example."
+        if grep -q -e 'cannot read the cluster registry' "${WORK}/go.err" "${WORK}/bash.err"; then
+          fail "deregister ${c}: a line of deregister after the refusal"
+        fi ;;
+      delmoved)
+        # A redirect of the delete: the refusal, then the refused delete
+        # with the status alone.
+        kc_reason "deregister ${c}, a redirect of the delete" "the api replied to DELETE /api/clusters/cl-0d0d0003 with HTTP 302, a redirect to elsewhere.example."
+        stderr_line "deregister ${c}" "[error] kubehz: delete refused for delete-${c}.dev (cl-0d0d0003): HTTP 302. The registration was not removed." ;;
     esac
   done
   # The contract on the Go side alone: 1 on a refused delete.
@@ -1671,8 +1704,9 @@ EOF
   # back), or, without a Retry-After they read, try once and fall back with
   # the same warnings. The request log joins stdout. (The 60 s cap is pinned
   # by TestRegisterRetryBoundMatchesBash: a stub that makes both wait it
-  # would add minutes to the harness.)
-  for UNAV_DOMAIN in busy-reg.dev limit-reg.dev bare-reg.dev date-reg.dev odd-reg.dev; do
+  # would add minutes to the harness.) moved-reg.dev replies with a
+  # redirect: both refuse it, send one register call, and stop.
+  for UNAV_DOMAIN in busy-reg.dev limit-reg.dev bare-reg.dev date-reg.dev odd-reg.dev moved-reg.dev; do
     mk "${UNAV_DOMAIN}" <<EOF
 kind: Lo
 metadata:
@@ -1692,12 +1726,22 @@ EOF
   unav_check "${UNBOUND}" kubehz register --domain limit-reg.dev           # 429
   unav_check "${UNBOUND}" kubehz register --domain date-reg.dev            # the date form: one try, the fall back
   unav_check "${UNBOUND}" kubehz register --domain odd-reg.dev             # the code is dropped
+  moved_check() {
+    unav_check "${UNBOUND}" kubehz register --domain moved-reg.dev
+    kc_reason "register moved-reg.dev ${1}" "the api replied to POST /api/clusters/register with HTTP 307, a redirect to elsewhere.example."
+    local n
+    n=$(grep -c -e '"path": "/api/clusters/register"' "${WORK}/go.out")
+    [[ "${n}" == 1 ]] || fail "register moved-reg.dev ${1}: ${n} register calls, want 1"
+  }
+  moved_check "(fingerprint announce)"
   export KUBEHZ_TOKEN=khzt_parity
   unav_check "${UNBOUND}" kubehz register --domain busy-reg.dev            # bearer (direct claim)
   unav_check "${UNBOUND}" kubehz register --domain bare-reg.dev            # one try each, then the fall back
+  moved_check "(direct claim)"
   unset KUBEHZ_TOKEN
   export HCLOUD_TOKEN=hc_parity HCLOUD_API_BASE="https://127.0.0.1:${STUB_PORT}"
   unav_check "${UNBOUND}" kubehz register --domain busy-reg.dev            # claim key
+  moved_check "(claim key)"
   unset HCLOUD_TOKEN HCLOUD_API_BASE UNAV_DOMAIN
 
   # ── register / deregister: the claim key in a shared Hetzner project ────
@@ -1708,7 +1752,7 @@ EOF
   # name (SSH_KEYS). The request log joins stdout. Each run starts with no
   # .kubehz-bind: the claim-key answer hands out a bind secret, and the run
   # of the other implementation must not send it.
-  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev; do
+  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev moved-key.dev; do
     mk "${KEY_DOMAIN}" <<EOF
 kind: Lo
 metadata:
@@ -1751,12 +1795,21 @@ EOF
     [[ "${KEY_DOMAIN}" != own-key.dev ]] || TICKET_WANT=hidden
     ticket_check "${UNBOUND}" kubehz register --domain "${KEY_DOMAIN}"
   done
+  # moved-key.dev: the key list replies with a redirect. Both refuse it,
+  # upload no key, and fall back to the fingerprint announce.
+  KEY_DOMAIN=moved-key.dev TICKET_WANT=none
+  ticket_check "${UNBOUND}" kubehz register --domain "${KEY_DOMAIN}"
+  kc_reason "register moved-key.dev" "the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to elsewhere.example."
+  if grep -q -e '"path": "/v1/ssh_keys"' "${WORK}/go.out"; then
+    fail "register moved-key.dev: a next call to the Hetzner Cloud api"
+  fi
   KEY_DOMAIN=own-key.dev TICKET_WANT=shown
   ticket_check "${UNBOUND}" kubehz register --domain "${KEY_DOMAIN}" --print-token
   export KUBEHZ_TOKEN=parity-jwt
-  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev; do
+  for KEY_DOMAIN in own-key.dev legacy-key.dev other-key.dev moved-key.dev; do
     key_check - kubehz deregister --domain "${KEY_DOMAIN}"
   done
+  kc_reason "deregister moved-key.dev" "the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to elsewhere.example."
   unset KUBEHZ_TOKEN HCLOUD_TOKEN HCLOUD_API_BASE KEY_DOMAIN TICKET_WANT
   unset SSL_CERT_FILE CURL_CA_BUNDLE BIND_FIXTURE BIND_FIXTURES BIND_PREFIXED
 fi

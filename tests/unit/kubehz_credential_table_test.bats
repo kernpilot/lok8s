@@ -38,7 +38,8 @@ CR_TABLE=(
   "wait-for-cluster|kubehz::wait_for_cluster http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "provision-hosted|kubehz::provision_hosted http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "destroy-hosted|kubehz::destroy_hosted http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
-  "space-api|kubehz::api_call http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
+  "space-api|kubehz::_api_call http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
+  "api-call-hcloud|kubehz::_api_call http::credential_ok HCLOUD_TOKEN|environment variable HCLOUD_TOKEN must not contain a control character|1|none"
   "node-preflight|node::api_access http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "node-space-preflight|node::api_access http::credential_ok KUBEHZ_TOKEN|environment variable KUBEHZ_TOKEN must not contain a control character|1|none"
   "agent-token|kubehz::agent_session kubehz::token_has_control|kubehz space list: the access token holds a control character|1|none"
@@ -197,7 +198,9 @@ setup() {
     } >> "${CALL_LOG}"
     case "${CURL_URL}" in
       */api/clusters/register) printf '%s\n200' '{"id":"cl-9","claimed":true}' ;;
-      *'/api/clusters?perPage=500&domain=acme.example.org') printf '%s\n' '{"data":[]}' ;;
+      # The list: the body, the Location line and the status (the -w of
+      # kubehz::api_call).
+      *'/api/clusters?perPage=500&domain=acme.example.org') printf '%s\n\n200' '{"data":[]}' ;;
       *) return 7 ;;
     esac
   }
@@ -280,6 +283,9 @@ _case() {
     space-api)
       export KUBEHZ_TOKEN="${BAD}" LOK8S_KUBEHZ_API_URL="${api}"
       kubehz::space_api GET /api/spaces ;;
+    api-call-hcloud)
+      export HCLOUD_TOKEN="${BAD}"
+      kubehz::api_call --hcloud GET https://api.hetzner.example /v1/ssh_keys ;;
     node-preflight)
       export SPEC_HOSTING=hosted KUBEHZ_TOKEN="${BAD}"
       node::preflight acme.example.org "list nodes" ;;

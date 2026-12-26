@@ -56,26 +56,31 @@ func claimKeyMark(domain string) string {
 //   - a key that lo did not make for this cluster: "", foreign true. Then
 //     findOwnClaimKey says why lo leaves it alone (verb is what lo does not
 //     do to it: "replace" or "delete").
-func (c *Context) findOwnClaimKey(ctx context.Context, hcloudAPI string, auth bearer, name, domain, verb string) (id string, foreign bool) {
-	raw, err := c.fetch(ctx, "GET", hcloudAPI+"/v1/ssh_keys?name="+url.QueryEscape(name), auth, nil)
+func (c *Context) findOwnClaimKey(ctx context.Context, hcloudAPI string, auth bearer, name, domain, verb string) (id string, foreign bool, err error) {
+	raw, err := c.hcloudFetch(ctx, "GET", hcloudAPI, "/v1/ssh_keys?name="+url.QueryEscape(name), auth, nil)
+	// A redirect: hcloudFetch printed the refusal, and the caller sends no
+	// next call to the Hetzner Cloud api.
+	if errors.Is(err, errHcloudRedirect) {
+		return "", false, err
+	}
 	if err != nil {
-		return "", false
+		return "", false, nil
 	}
 	lv, ok := parseJSON(raw)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	keys, _ := jget(lv, "ssh_keys").([]any)
 	if len(keys) == 0 {
-		return "", false
+		return "", false, nil
 	}
 	if id = jstrOr(keys[0], "", "id"); id == "" {
-		return "", false
+		return "", false, nil
 	}
 	head := fmt.Sprintf("kubehz: lo does not %s the SSH key '%s' in your Hetzner Cloud project: ", verb, name)
 	switch jstrOr(keys[0], "", "labels", claimKeyLabel) {
 	case claimKeyMark(domain):
-		return id, false
+		return id, false, nil
 	case "":
 		next := fmt.Sprintf("delete it (Hetzner Console -> Security -> SSH keys), then run 'lo kubehz register --domain %s' again", domain)
 		if verb == "delete" {
@@ -85,7 +90,7 @@ func (c *Context) findOwnClaimKey(ctx context.Context, hcloudAPI string, auth be
 	default:
 		c.warnf("%sits label %s does not match %s, so another cluster made it.", head, claimKeyLabel, domain)
 	}
-	return "", true
+	return "", true, nil
 }
 
 // ensureClaimKey ports kubehz::ensure_claim_key — the PRIMARY registration
@@ -127,14 +132,21 @@ func (c *Context) ensureClaimKey(ctx context.Context, domain, apiURL string) err
 	hcloudAuth := withBearer(c.getenv("HCLOUD_TOKEN"))
 	// Replace by name, but only our own key: a stale claim key of this
 	// cluster must not linger, and a key that someone else made stays.
-	existingID, foreign := c.findOwnClaimKey(ctx, hcloudAPI, hcloudAuth, keyName, domain, "replace")
+	// Each call to the Hetzner Cloud api follows no redirect (hcloudFetch):
+	// after a refused redirect no next call goes to that api.
+	existingID, foreign, err := c.findOwnClaimKey(ctx, hcloudAPI, hcloudAuth, keyName, domain, "replace")
+	if err != nil {
+		return err
+	}
 	if foreign {
 		return errClaimKeyNotOwn
 	}
 	if existingID != "" {
-		_, _ = c.fetch(ctx, "DELETE", hcloudAPI+"/v1/ssh_keys/"+existingID, hcloudAuth, nil)
+		if _, err := c.hcloudFetch(ctx, "DELETE", hcloudAPI, "/v1/ssh_keys/"+existingID, hcloudAuth, nil); errors.Is(err, errHcloudRedirect) {
+			return err
+		}
 	}
-	if _, err := c.fetch(ctx, "POST", hcloudAPI+"/v1/ssh_keys", hcloudAuth,
+	if _, err := c.hcloudFetch(ctx, "POST", hcloudAPI, "/v1/ssh_keys", hcloudAuth,
 		compactJSON(jsonPair{"name", keyName}, jsonPair{"public_key", publicKey},
 			jsonPair{"labels", map[string]string{claimKeyLabel: claimKeyMark(domain)}})); err != nil {
 		return err
@@ -225,14 +237,19 @@ func (c *Context) directClaim(ctx context.Context, cfg *Config, domain, clusterY
 			c.warnf("kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard).")
 			return nil
 		}
-		cred, err := c.fetch(ctx, "POST", apiURL+"/api/credentials", auth,
+		res, err := c.requestNoRedirect(ctx, "POST", apiURL+"/api/credentials", auth,
 			compactJSON(jsonPair{"type", "hcloud_token"}, jsonPair{"value", hcloudToken},
 				jsonPair{"validate", true}, jsonPair{"clusterId", clusterID}))
-		if err != nil {
+		// A redirect: lo follows none (the refusal says why), and the
+		// warning below follows it.
+		if err == nil && res.Status/100 == 3 {
+			c.redirectRefused("POST", "/api/credentials", res)
+		}
+		if err != nil || !is2xx(res.Status) {
 			c.warnf("kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard).")
 			return nil
 		}
-		cv, _ := parseJSON(cred)
+		cv, _ := parseJSON(res.Body)
 		// `.data.validation.writable // "unknown"` — jq's `//` also fires on
 		// a JSON false, so only the STRING "false" reaches this branch (a
 		// bash quirk kept as-is; see the package report).
@@ -261,13 +278,19 @@ func (c *Context) RegisterCluster(ctx context.Context, cfg *Config, domain, clus
 // registerStop decides whether a failed register step ends the
 // registration (stop, with the error to return) or falls back to the next
 // flow (no stop). The registration stops when the context ended (Ctrl-C),
-// and when the platform stayed unavailable through the retry bound: the
-// next flow posts to the same endpoint and gets the same answer, and a
+// when a register call got a redirect (errRegisterRedirect), and when the
+// platform stayed unavailable through the retry bound: the next flow
+// posts to the same endpoint and gets the same reply, and a
 // cluster without its registration must not look like a success. next is
 // the recovery command without the leading `lo`.
 func (c *Context) registerStop(ctx context.Context, err error, domain, next string) (stop bool, stopErr error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return true, ctxErr
+	}
+	// A redirect: registerPost printed the refusal, and the next flow
+	// posts to the same address.
+	if errors.Is(err, errRegisterRedirect) {
+		return true, ui.Handled(err)
 	}
 	var u *registerUnavailableError
 	if !errors.As(err, &u) {
@@ -391,18 +414,32 @@ func (e *manyClustersError) Error() string {
 //   - More than one row: the id of the oldest row (or "") and a
 //     *manyClustersError. Deregister, destroy and the node commands stop;
 //     assess and re-enroll use the oldest (resolveOldest).
+//   - A redirect: ErrHandled. lo follows none (requestNoRedirect) and
+//     prints the refusal; each caller stops with no line of its own.
 //
 // Deregister/destroy branch on the distinction so a lookup FAILURE is
 // never reported as "not registered".
+// errLookupRedirect is the cluster lookup that got a redirect: lo follows
+// none, and ResolveClusterID printed the refusal. It is ErrHandled for
+// each caller (errors.Is). Deregister reads it to send nothing more. The
+// bash twin: rc 5 of kubehz::resolve_cluster_id.
+var errLookupRedirect = fmt.Errorf("kubehz: the cluster lookup got a redirect: %w", ErrHandled)
+
 func (c *Context) ResolveClusterID(ctx context.Context, domain, apiURL string) (string, error) {
 	if !c.credentialOK("KUBEHZ_TOKEN") {
 		return "", ErrHandled
 	}
-	body, err := c.fetch(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
-	if err != nil {
+	res, err := c.requestNoRedirect(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	switch {
+	case err != nil:
 		return "", err
+	case res.Status/100 == 3:
+		c.redirectRefused("GET", "/api/clusters", res)
+		return "", errLookupRedirect
+	case res.Status >= 400:
+		return "", newAPIError(res)
 	}
-	v, ok := parseJSON(body)
+	v, ok := parseJSON(res.Body)
 	if !ok {
 		return "", errors.New("kubehz: registry list is not JSON")
 	}
@@ -478,6 +515,13 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 		clusterID, err := c.ResolveClusterID(ctx, domain, apiURL)
 		many, isMany := errors.AsType[*manyClustersError](err)
 		switch {
+		case errors.Is(err, errLookupRedirect):
+			// The lookup printed the refusal, and nothing more goes out
+			// (no delete, no call to the Hetzner Cloud api: the claim key
+			// stays).
+			return ErrHandled
+		case errors.Is(err, ErrHandled):
+			rc = ErrHandled
 		case errors.Is(err, errNotRegistered):
 			c.echo("kubehz: no cluster is registered for %s — nothing to remove on the platform.", domain)
 		case isMany:
@@ -492,7 +536,12 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 		default:
 			// Status + body captured: a refused delete must surface with the
 			// api's own message, not vanish into `curl -f`.
-			res, err := c.fetchStatus(ctx, "DELETE", apiURL+"/api/clusters/"+clusterID, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+			// A redirect is refused (lo follows none) and ends as a refused
+			// delete with the status alone.
+			res, err := c.requestNoRedirect(ctx, "DELETE", apiURL+"/api/clusters/"+clusterID, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+			if err == nil && res.Status/100 == 3 {
+				c.redirectRefused("DELETE", "/api/clusters/"+clusterID, res)
+			}
 			switch {
 			case err != nil:
 				c.errorf("kubehz: DELETE /api/clusters/%s failed (network) — the registration for %s was not removed. Retry when %s is reachable.", clusterID, domain, apiURL)
@@ -503,8 +552,12 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 				// The code only in the shape of a problem code, the message
 				// on one line, scrubbed and clipped: both come from the
 				// server (newAPIError). One final dot of the message goes:
-				// the line puts its own dot after it.
-				refused := newAPIError(res)
+				// the line puts its own dot after it. A redirect: its body says
+				// nothing (no code, no message).
+				refused := &apiError{Status: res.Status}
+				if res.Status/100 != 3 {
+					refused = newAPIError(res)
+				}
 				c.errorf("kubehz: delete refused for %s (%s): HTTP %d%s%s. The registration was not removed.", domain, clusterID, refused.Status, optSuffix(" ", refused.Code), optSuffix(": ", strings.TrimSuffix(refused.Message, ".")))
 				rc = ErrHandled
 			}
@@ -519,9 +572,9 @@ func (c *Context) DeregisterCluster(ctx context.Context, cfg *Config, domain, cl
 		hcloudAPI := c.hcloudAPIBase()
 		if err := c.requireHTTPS(hcloudAPI, "HCLOUD_API_BASE"); err == nil && c.credentialOK("HCLOUD_TOKEN") {
 			auth := withBearer(hcloudToken)
-			keyID, _ := c.findOwnClaimKey(ctx, hcloudAPI, auth, "kubehz-claim-"+domain, domain, "delete")
+			keyID, _, _ := c.findOwnClaimKey(ctx, hcloudAPI, auth, "kubehz-claim-"+domain, domain, "delete")
 			if keyID != "" {
-				_, _ = c.fetch(ctx, "DELETE", hcloudAPI+"/v1/ssh_keys/"+keyID, auth, nil)
+				_, _ = c.hcloudFetch(ctx, "DELETE", hcloudAPI, "/v1/ssh_keys/"+keyID, auth, nil)
 			}
 		}
 	}

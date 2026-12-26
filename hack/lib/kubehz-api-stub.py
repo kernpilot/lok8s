@@ -88,6 +88,10 @@ OWN_MARK = "303972d926cdaf0cc2869d244c134014"
 # GET /v1/ssh_keys?name= answers by the key name: the key that lo made for
 # own-key.dev, a key without labels (a person's, or one of an older lo),
 # and a key with the label of another cluster.
+# GET /v1/ssh_keys?name= of this key replies with a redirect: lo follows
+# none, and sends no next call to the Hetzner Cloud api.
+MOVED_KEY = "kubehz-claim-moved-key.dev"
+
 SSH_KEYS = {
     "kubehz-claim-own-key.dev": {"id": 42, "name": "kubehz-claim-own-key.dev",
                                  "labels": {"lok8s.dev/kubehz-claim": OWN_MARK}},
@@ -105,6 +109,9 @@ UNAVAILABLE = {
     "date-reg.dev": (503, "Wed, 21 Oct 2026 07:28:00 GMT", "REGISTRATION_UNAVAILABLE"),
     "odd-reg.dev": (503, "0", "\u001b[2JPWNED"),
 }
+# POST /api/clusters/register of this domain replies with a redirect: lo
+# follows none, and the registration stops.
+MOVED_REG = "moved-reg.dev"
 
 SPACE = {
     "id": "sp-1a2b3c4d", "tenantId": "t-1", "shardId": "sh-1", "name": "Acme Prod", "slug": "acme",
@@ -373,6 +380,10 @@ REENROLL_LISTS = {
     "reenroll-trailing.dev": (409, RawJSON('{"statusCode":409,"data":{"code":"CONFLICT","message":"taken"}} trailing text')),
     "reenroll-rotate.dev": one_cluster("cl-0e0e0001", "reenroll-rotate.dev"),
     "reenroll-long.dev": one_cluster("cl-0e0e0002", "reenroll-long.dev"),
+    # The list replies with a redirect: lo follows none.
+    "reenroll-moved.dev": (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
+    # The rotation replies with a redirect (ROUTES): lo follows none.
+    "reenroll-rotmoved.dev": one_cluster("cl-0e0e0003", "reenroll-rotmoved.dev"),
 }
 
 # GET /api/clusters?domain=<domain>, for the deregister cases of the
@@ -391,6 +402,10 @@ STATUS_LISTS = {
 DELETE_LISTS = {
     "delete-hostile.dev": one_cluster("cl-0d0d0001", "delete-hostile.dev"),
     "delete-twovalue.dev": one_cluster("cl-0d0d0002", "delete-twovalue.dev"),
+    # The list replies with a redirect: lo follows none and deletes nothing.
+    "delete-moved.dev": (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
+    # The delete replies with a redirect (ROUTES): lo follows none.
+    "delete-delmoved.dev": one_cluster("cl-0d0d0003", "delete-delmoved.dev"),
 }
 
 
@@ -428,6 +443,8 @@ ROUTES = {
     ("POST", "/api/clusters/cl-0e0e0001/agent-token"): refusal(403, "TOKEN_NOT_ALLOWED", "Agent keys cannot rotate the agent token",
                                                                "Use an API token with the clusters:write scope."),
     ("POST", "/api/clusters/cl-0e0e0002/agent-token"): (409, {"statusCode": 409, "code": "AGENT_TOKEN_CONFLICT", "message": FORGED}),
+    ("POST", "/api/clusters/cl-0e0e0003/agent-token"): (307, "", {"Location": "https://elsewhere.example/agent-token"}),
+    ("DELETE", "/api/clusters/cl-0d0d0003"): (302, "", {"Location": "https://elsewhere.example/api/clusters"}),
     ("DELETE", "/api/clusters/cl-0d0d0001"): (409, {"statusCode": 409, "data": {"code": "not a code", "message": FORGED}}),
     ("DELETE", "/api/clusters/cl-0d0d0002"): (409, RawJSON(
         '{"statusCode":409,"data":{"code":"FIRST","message":"a"}}'
@@ -501,6 +518,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"access_token": TOKEN, "token_type": "Bearer", "expires_in": 3600})
         path = self.path.split("?", 1)[0]
         if self.command == "POST" and path == "/api/clusters/register":
+            if isinstance(body, dict) and body.get("domain") == MOVED_REG:
+                return self.answer(307, "", {"Location": "https://elsewhere.example/api/clusters/register"})
             busy = UNAVAILABLE.get(body.get("domain")) if isinstance(body, dict) else None
             if busy:
                 status, retry_after, code = busy
@@ -516,6 +535,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command == "POST":
                 return self.answer(201, {"ssh_key": {"id": 43}})
             name = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("name", [""])[0]
+            if name == MOVED_KEY:
+                return self.answer(302, "", {"Location": "https://elsewhere.example/v1/ssh_keys"})
             key = SSH_KEYS.get(name)
             return self.answer(200, {"ssh_keys": [key] if key else []})
         if self.command == "DELETE" and path.startswith("/v1/ssh_keys/"):

@@ -86,8 +86,10 @@ EOF
 # cluster found").
 
 @test "the cluster-id lookup resolves every body shape without erroring" {
-  # The lookup checks KUBEHZ_TOKEN and writes its curl config (utils/http).
+  # The lookup checks KUBEHZ_TOKEN and writes its curl config (utils/http);
+  # its call goes through kubehz::api_call (libs/kubehz/shared).
   source "${_PROJECT_ROOT}/.lok8s/utils/http.sh"
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/main"
 
   local body want out rc
@@ -95,7 +97,9 @@ EOF
   while IFS='|' read -r body want; do
     [[ -n "${body}" ]] || continue
     export CURL_BODY="${body}"
-    curl() { printf '%s' "${CURL_BODY}"; }
+    # The reply as kubehz::api_call reads its -w: the body, the Location
+    # line (empty) and the status.
+    curl() { printf '%s\n\n200' "${CURL_BODY}"; }
     export -f curl
     rc=0
     out=$(kubehz::resolve_cluster_id "test.kubehz.dev" "https://api.test") || rc=$?

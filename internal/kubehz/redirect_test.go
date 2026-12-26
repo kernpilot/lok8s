@@ -59,39 +59,19 @@ func TestRedirectHost(t *testing.T) {
 	}
 }
 
-// movesNext is the reason of each call that the second change of #632
-// moves to requestNoRedirect or requestSentNoRedirect.
-const movesNext = "a call of the register, claim, status, assess, re-enroll or deregister flow: the second change of #632 moves it"
-
 // followSites are the calls of the package that can follow a redirect, as
 // "<function> <callee>", and why each is still here. A call can follow a
 // redirect when it sends with http.Client.Do (a call of Do, or Do as a
-// value): request and requestSent send with it, and fetch, fetchStatus and
-// registerPost run request. requestNoRedirect and requestSentNoRedirect
-// send with the RoundTrip of the transport, which follows none. The bash
-// twin is the allowlist of tests/unit/kubehz_no_redirect_test.bats.
+// value): request sends with it, and fetch runs request.
+// requestNoRedirect and requestSentNoRedirect send with the RoundTrip of
+// the transport, which follows none. The bash twin is the allowlist of
+// tests/unit/kubehz_no_redirect_test.bats.
 var followSites = map[string]string{
 	"request Do":          "a helper that follows a redirect",
-	"requestSent Do":      "a helper that follows a redirect",
 	"fetch request":       "a helper that follows a redirect",
-	"fetchStatus request": "a helper that follows a redirect",
-	"registerPost fetch":  "a helper that follows a redirect",
 	"agentCall Do":        "the client of the agent commands: its CheckRedirect follows none",
 	"tokenAttempt Do":     "the token client of the agent key: its CheckRedirect follows none",
 	"fetchSnapshot fetch": "a presigned https URL of a handover snapshot, with no token",
-
-	"Assess fetch":                  movesNext,
-	"DeregisterCluster fetch":       movesNext,
-	"DeregisterCluster fetchStatus": movesNext,
-	"directClaim fetch":             movesNext,
-	"directClaim registerPost":      movesNext,
-	"ensureClaimKey fetch":          movesNext,
-	"ensureClaimKey registerPost":   movesNext,
-	"findOwnClaimKey fetch":         movesNext,
-	"ReEnroll fetchStatus":          movesNext,
-	"registerCluster registerPost":  movesNext,
-	"ResolveClusterID fetch":        movesNext,
-	"statusReport fetchStatus":      movesNext,
 }
 
 // Each call of the package that can follow a redirect is an entry of
@@ -127,7 +107,7 @@ func TestRedirectFollowingCallSitesFixture(t *testing.T) {
 	dir := t.TempDir()
 	src := "package x\n\n" +
 		"func (c *C) one() { _, _ = c.fetch(nil, \"GET\", \"u\", bearer{}, nil) }\n" +
-		"func (c *C) two() { go func() { _, _ = c.fetchStatus(nil, \"GET\", \"u\", bearer{}, nil) }() }\n" +
+		"func (c *C) two() { go func() { _, _ = c.request(nil, \"GET\", \"u\", bearer{}, nil) }() }\n" +
 		"func (c *C) three() { _, _ = c.send(nil, c.httpClient().Do, \"GET\", \"u\", bearer{}, nil) }\n" +
 		"func four(cl *http.Client, r *http.Request) { _, _ = cl.Do(r) }\n" +
 		"func (c *C) five() { f := c.request; _ = f }\n" +
@@ -139,7 +119,7 @@ func TestRedirectFollowingCallSitesFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	sites, values := followCallSitesIn(t, dir)
-	if got, want := strings.Join(sites, "|"), "four Do|one fetch|three Do|two fetchStatus"; got != want {
+	if got, want := strings.Join(sites, "|"), "four Do|one fetch|three Do|two request"; got != want {
 		t.Errorf("sites\n%s\nwant\n%s", got, want)
 	}
 	if got, want := strings.Join(values, "|"), "five request"; got != want {
@@ -148,7 +128,7 @@ func TestRedirectFollowingCallSitesFixture(t *testing.T) {
 }
 
 // followNames are the helpers that follow a redirect.
-var followNames = map[string]bool{"request": true, "requestSent": true, "fetch": true, "fetchStatus": true, "registerPost": true}
+var followNames = map[string]bool{"request": true, "fetch": true}
 
 // followCallSitesIn lists, for the non-test Go files of dir, each call of
 // a helper of followNames and each Do (a call or a method value), as

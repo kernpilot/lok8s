@@ -128,9 +128,16 @@ func (c *Context) statusReport(ctx context.Context, cfg *Config, domain, cy stri
 	if !c.credentialOK("KUBEHZ_TOKEN") {
 		return ErrHandled
 	}
-	res, err := c.fetchStatus(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	// A redirect is refused (lo follows none), and the status says the
+	// HTTP status with no advice about the token.
+	res, err := c.requestNoRedirect(ctx, "GET", clusterListURL(apiURL, domain), withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
 	if err != nil {
 		c.echo("Status:  unknown (API unreachable: %s)", apiURL)
+		return nil
+	}
+	if res.Status/100 == 3 {
+		c.redirectRefused("GET", "/api/clusters", res)
+		c.echo("Status:  unknown (HTTP %d)", res.Status)
 		return nil
 	}
 	if !is2xx(res.Status) {
@@ -277,16 +284,26 @@ func (c *Context) Assess(ctx context.Context, domain string) error {
 		return ErrHandled
 	}
 	clusterID, err := c.resolveOldest(ctx, domain, apiURL)
+	// ErrHandled: a redirect, and the lookup printed the refusal.
+	if errors.Is(err, ErrHandled) {
+		return err
+	}
 	if err != nil {
 		c.errorf("kubehz: no cluster found for %s — is it registered + claimed, and is KUBEHZ_TOKEN set?", domain)
 		return ErrHandled
 	}
-	body, err := c.fetch(ctx, "GET", apiURL+"/api/clusters/"+clusterID+"/assessment", withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
-	if err != nil {
+	// A redirect is refused (lo follows none), with no line of its own.
+	path := "/api/clusters/" + clusterID + "/assessment"
+	res, err := c.requestNoRedirect(ctx, "GET", apiURL+path, withBearer(c.getenv("KUBEHZ_TOKEN")), nil)
+	if err == nil && res.Status/100 == 3 {
+		c.redirectRefused("GET", path, res)
+		return ErrHandled
+	}
+	if err != nil || !is2xx(res.Status) {
 		c.errorf("kubehz: could not fetch the assessment for %s (%s)", domain, clusterID)
 		return ErrHandled
 	}
-	return c.RenderAssessment(domain, body)
+	return c.RenderAssessment(domain, res.Body)
 }
 
 // RenderAssessment ports kubehz::render_assessment: one aligned line per
@@ -599,6 +616,10 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 	tokenHash := hex.EncodeToString(sum[:])
 
 	clusterID, err := c.resolveOldest(ctx, domain, apiURL)
+	if errors.Is(err, ErrHandled) {
+		// A redirect: the lookup printed the refusal.
+		return err
+	}
 	if refused, ok := errors.AsType[*apiError](err); ok {
 		// The api refused the list, for example a token without the read
 		// scope: its status, its code and its message, not "no cluster".
@@ -611,10 +632,15 @@ func (c *Context) ReEnroll(ctx context.Context, domain string) error {
 		return ErrHandled
 	}
 
-	res, err := c.fetchStatus(ctx, "POST", apiURL+"/api/clusters/"+clusterID+"/agent-token", withBearer(token),
+	res, err := c.requestNoRedirect(ctx, "POST", apiURL+"/api/clusters/"+clusterID+"/agent-token", withBearer(token),
 		compactJSON(jsonPair{"agentTokenHash", tokenHash}))
 	if err != nil {
 		c.errorf("kubehz: agent-token request failed (network) — retry once %s is reachable", apiURL)
+		return ErrHandled
+	}
+	// A redirect: lo follows none, and adds no line of its own.
+	if res.Status/100 == 3 {
+		c.redirectRefused("POST", "/api/clusters/"+clusterID+"/agent-token", res)
 		return ErrHandled
 	}
 	if res.Status != 200 {

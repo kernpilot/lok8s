@@ -5,9 +5,10 @@ package kubehz
 //
 //	curl -fsSL …                  → fetch: a non-2xx (or a transport error)
 //	                                 is a failure, the body is discarded;
-//	curl -sSL -w $'\n%{http_code}' → fetchStatus: status + body, so a
-//	                                 refused call surfaces with the api's
-//	                                 own message.
+//	curl -sS -w $'\n%{http_code}'  → requestNoRedirect: status + body, so
+//	                                 a refused call surfaces with the api's
+//	                                 own message, and a 3xx comes back as
+//	                                 it is (lo follows no redirect).
 //
 // Tokens go into the Authorization header and nowhere else: not into debug
 // lines, not into errors. Every caller asserts https:// on its base URL
@@ -174,29 +175,29 @@ func (c *Context) send(ctx context.Context, do doFunc, method, url string, auth 
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// A 3xx by its status, before the body: lo reads nothing of the body
+	// of a redirect, so a body that breaks off does not turn a redirect
+	// into a failure of the transport (bash: kubehz::api_call keeps the
+	// status that curl wrote).
+	if resp.StatusCode/100 == 3 {
+		return &httpResult{Status: resp.StatusCode, Header: resp.Header,
+			RedirectHost: redirectHost(url, resp.Header.Get("Location"))}, nil
+	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
-	res := &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}
-	if resp.StatusCode/100 == 3 {
-		res.RedirectHost = redirectHost(url, resp.Header.Get("Location"))
-	}
-	return res, nil
+	return &httpResult{Status: resp.StatusCode, Body: raw, Header: resp.Header}, nil
 }
 
-// requestSent is request, plus whether the request left this machine: the
-// transport wrote its headers to the connection (httptrace WroteHeaders). A
-// transport error before that point (DNS, connect, the TLS handshake) sent
-// nothing. After it, possibly the server acted on the request although no
-// answer came back. The bash twin reads the same from the curl exit code
-// (node::maintain). A refusal of request (errHeaderControl) sent nothing.
-func (c *Context) requestSent(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
-	return c.sendTraced(ctx, c.httpClient().Do, method, url, auth, body)
-}
-
-// requestSentNoRedirect is requestSent that follows no redirect
-// (requestNoRedirect). maintain uses it.
+// requestSentNoRedirect is requestNoRedirect, plus whether the request
+// left this machine: the transport wrote its headers to the connection
+// (httptrace WroteHeaders). A transport error before that point (DNS,
+// connect, the TLS handshake) sent nothing. After it, possibly the server
+// acted on the request although no reply came back. The bash twin reads
+// the same from the curl exit code (node::maintain). A refusal of send
+// (errHeaderControl) sent nothing. maintain and the create of a hosted
+// cluster use it.
 func (c *Context) requestSentNoRedirect(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, bool, error) {
 	client := c.httpClient()
 	ctx, cancel := clientDeadline(ctx, client)
@@ -223,11 +224,6 @@ func (c *Context) fetch(ctx context.Context, method, url string, auth bearer, bo
 		return nil, newAPIError(res)
 	}
 	return res.Body, nil
-}
-
-// fetchStatus is `curl -sSL -w $'\n%{http_code}'`.
-func (c *Context) fetchStatus(ctx context.Context, method, url string, auth bearer, body []byte) (*httpResult, error) {
-	return c.request(ctx, method, url, auth, body)
 }
 
 // apiError is a refused call (status >= 400). It keeps what the answer
@@ -384,18 +380,32 @@ func (e *apiError) unavailable() bool {
 	return (e.Status == http.StatusServiceUnavailable || e.Status == http.StatusTooManyRequests) && e.HasRetryAfter
 }
 
+// errRegisterRedirect is a register call that got a redirect: lo follows
+// none, and redirectRefused printed why. The registration stops
+// (registerStop): each next flow posts to the same address. The bash
+// twin: rc 3 of kubehz::register_post.
+var errRegisterRedirect = errors.New("kubehz: the register call got a redirect")
+
 // registerPost is POST <apiURL>/api/clusters/register with the bound above.
-// A wait goes through the Sleep seam, so a cancelled context (Ctrl-C) ends
-// it at once and the context error comes back. After the last try the
-// error is *registerUnavailableError. Any other failure comes back as fetch
-// returns it.
+// It follows no redirect (requestNoRedirect): a 3xx is refused, and the
+// error is errRegisterRedirect. A wait goes through the Sleep seam, so a
+// cancelled context (Ctrl-C) ends it at once and the context error comes
+// back. After the last try the error is *registerUnavailableError. A
+// transport failure comes back as requestNoRedirect returns it.
 func (c *Context) registerPost(ctx context.Context, apiURL string, auth bearer, body []byte) ([]byte, error) {
 	for try := 1; ; try++ {
-		out, err := c.fetch(ctx, "POST", apiURL+"/api/clusters/register", auth, body)
-		var ae *apiError
-		if err == nil || !errors.As(err, &ae) {
-			return out, err
+		res, err := c.requestNoRedirect(ctx, "POST", apiURL+"/api/clusters/register", auth, body)
+		if err != nil {
+			return nil, err
 		}
+		if res.Status/100 == 3 {
+			c.redirectRefused("POST", "/api/clusters/register", res)
+			return nil, errRegisterRedirect
+		}
+		if res.Status < 400 {
+			return res.Body, nil
+		}
+		ae := newAPIError(res)
 		if !ae.unavailable() {
 			return nil, &registerRefusedError{ae}
 		}

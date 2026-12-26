@@ -201,7 +201,44 @@ func (c *Context) redirectRefused(method, path string, res *httpResult) {
 		host = "an unknown address"
 	}
 	c.errorf("kubehz: the api replied to %s %s with HTTP %d, a redirect to %s.", method, path, res.Status, host)
-	c.echoErr("  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect.")
+	c.echoErr("  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect.")
+}
+
+// hcloudRedirectRefused is redirectRefused for a call to the Hetzner Cloud
+// api: the lines name that api and the variable HCLOUD_API_BASE (its name,
+// never its value). bash: kubehz::space_redirect_refused with hcloud.
+func (c *Context) hcloudRedirectRefused(method, path string, res *httpResult) {
+	path, _, _ = strings.Cut(path, "?")
+	host := res.RedirectHost
+	if host == "" {
+		host = "an unknown address"
+	}
+	c.errorf("kubehz: the Hetzner Cloud api replied to %s %s with HTTP %d, a redirect to %s.", method, path, res.Status, host)
+	c.echoErr("  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect.")
+}
+
+// errHcloudRedirect is a call to the Hetzner Cloud api that got a
+// redirect: lo follows none, and hcloudRedirectRefused printed why.
+var errHcloudRedirect = errors.New("kubehz: the Hetzner Cloud api replied with a redirect")
+
+// hcloudFetch is fetch for a call to the Hetzner Cloud api (base, then
+// path) that follows no redirect (requestNoRedirect): a 3xx is refused
+// (hcloudRedirectRefused), and the error is errHcloudRedirect. A status
+// of 400 or more is an *apiError, as with fetch. The bash twin is
+// kubehz::api_call --hcloud.
+func (c *Context) hcloudFetch(ctx context.Context, method, base, path string, auth bearer, body []byte) ([]byte, error) {
+	res, err := c.requestNoRedirect(ctx, method, base+path, auth, body)
+	if err != nil {
+		return nil, err
+	}
+	if res.Status/100 == 3 {
+		c.hcloudRedirectRefused(method, path, res)
+		return nil, errHcloudRedirect
+	}
+	if res.Status >= 400 {
+		return nil, newAPIError(res)
+	}
+	return res.Body, nil
 }
 
 // spaceAPIQuiet is `kubehz::space_api … 2>/dev/null || true`: a transport

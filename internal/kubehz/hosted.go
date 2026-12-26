@@ -925,6 +925,11 @@ func (c *Context) DestroyHosted(ctx context.Context, cfg *Config, domain, cluste
 	}
 
 	clusterID, err := c.ResolveClusterID(ctx, domain, apiURL)
+	// A redirect: the lookup printed the refusal. Nothing was deleted, and
+	// the local kubeconfigs stay.
+	if errors.Is(err, ErrHandled) {
+		return err
+	}
 	// More than one cluster for the domain: lo cannot tell which one to
 	// delete, and deletes none of them (no flag selects one).
 	if many, ok := errors.AsType[*manyClustersError](err); ok {

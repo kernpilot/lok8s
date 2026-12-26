@@ -710,8 +710,8 @@ func TestCredentialOKRefusesExactlyTheControlBytes(t *testing.T) {
 }
 
 // request refuses a bearer with a control character with errHeaderControl:
-// no request goes out, requestSent reports nothing sent, and no line is
-// printed. An empty bearer, a valid one and none go out.
+// no request goes out, requestSentNoRedirect reports nothing sent, and no
+// line is printed. An empty bearer, a valid one and none go out.
 func TestRequestRefusesAControlCharacterInTheBearer(t *testing.T) {
 	t.Parallel()
 	for _, value := range credentialValues {
@@ -725,9 +725,9 @@ func TestRequestRefusesAControlCharacterInTheBearer(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), credentialMark) {
 			t.Errorf("%q: the error holds the value: %v", value, err)
 		}
-		_, sent, err := h.ctx.requestSent(t.Context(), "POST", h.apiURL()+"/api/x", withBearer(value), []byte(`{}`))
+		_, sent, err := h.ctx.requestSentNoRedirect(t.Context(), "POST", h.apiURL()+"/api/x", withBearer(value), []byte(`{}`))
 		if sent || !errors.Is(err, errHeaderControl) {
-			t.Errorf("%q: requestSent = sent %v, %v; want nothing sent, errHeaderControl", value, sent, err)
+			t.Errorf("%q: requestSentNoRedirect = sent %v, %v; want nothing sent, errHeaderControl", value, sent, err)
 		}
 		if reqs := h.reqs(); len(reqs) != 0 || h.output() != "" {
 			t.Errorf("%q: requests\n%s output %q", value, requestLines(reqs), h.output())
@@ -736,7 +736,7 @@ func TestRequestRefusesAControlCharacterInTheBearer(t *testing.T) {
 	for _, auth := range []bearer{withBearer(""), withBearer("khz_test_token"), {}} {
 		h := newHarness(t)
 		h.handle("POST /api/x", 200, `{"ok":true}`)
-		res, sent, err := h.ctx.requestSent(t.Context(), "POST", h.apiURL()+"/api/x", auth, []byte(`{}`))
+		res, sent, err := h.ctx.requestSentNoRedirect(t.Context(), "POST", h.apiURL()+"/api/x", auth, []byte(`{}`))
 		if err != nil || !sent || res.Status != 200 || len(h.reqs()) != 1 {
 			t.Errorf("%+v: sent %v, %v, requests\n%s", auth, sent, err, requestLines(h.reqs()))
 		}

@@ -21,16 +21,6 @@ NO_REDIRECT_ALLOW=(
   # The script of the agent CronJob runs in its own image: its calls get a
   # change of their own (no function: "-").
   "libs/kubehz/manifests/agent/cronjob.yaml - 3"
-  # The register, claim, status, assess, re-enroll and deregister flows:
-  # the second change of #632 moves them.
-  "libs/kubehz/main kubehz::assess 1"
-  "libs/kubehz/main kubehz::deregister_cluster 3"
-  "libs/kubehz/main kubehz::direct_claim 1"
-  "libs/kubehz/main kubehz::ensure_claim_key 3"
-  "libs/kubehz/main kubehz::own_private_copy 2"
-  "libs/kubehz/main kubehz::re-enroll 1"
-  "libs/kubehz/main kubehz::resolve_cluster_id 2"
-  "libs/kubehz/main kubehz::status 1"
 )
 
 # _follows_redirect <text>: rc 0 when the words of <text> (a curl call)
@@ -49,12 +39,19 @@ _follows_redirect() {
   return 1
 }
 
+# _no_redirect_function <file> <line>: the name of the last function
+# definition at the start of a line up to <line> (its body in braces or
+# in a subshell), or "-".
+_no_redirect_function() {
+  awk -v n="${2}" 'NR > n { exit } /^[A-Za-z_][A-Za-z0-9_:.-]*\(\) *[{(]/ { f = $1 } END { sub(/\(\).*/, "", f); print (f == "" ? "-" : f) }' "${1}"
+}
+
 # _no_redirect_calls: "<file under .lok8s> <function>" for each curl call
 # of libs/kubehz and drivers/kubehz that follows a redirect: the curl
 # calls that the source gate finds (curl_gate list), with the text of
 # the line of the call and of each line that a backslash joins to it. The
-# function is the last definition at the start of a line before the call,
-# or "-".
+# function is the last definition at the start of a line before the call
+# (a body in braces or in a subshell), or "-".
 _no_redirect_calls() {
   local root="${_PROJECT_ROOT}/.lok8s" entry file line text fn
   local -a files=()
@@ -67,7 +64,7 @@ _no_redirect_calls() {
     file="${entry%:*}" line="${entry##*:}"
     text=$(awk -v n="${line}" 'NR >= n { s = s $0; if ($0 !~ /\\$/) { print s; exit }; sub(/\\$/, "", s) }' "${file}")
     _follows_redirect "${text}" || continue
-    fn=$(awk -v n="${line}" 'NR > n { exit } /^[A-Za-z_][A-Za-z0-9_:.-]*\(\) *\{/ { f = $1 } END { sub(/\(\).*/, "", f); print (f == "" ? "-" : f) }' "${file}")
+    fn=$(_no_redirect_function "${file}" "${line}")
     printf '%s %s\n' "${file#"${root}/"}" "${fn}"
   done < <(curl_gate list "${files[@]}")
 }
@@ -105,4 +102,15 @@ _no_redirect_calls() {
   assert_success
   refute_output --partial "libs/kubehz/shared"
   refute_output --partial "libs/kubehz/hosted"
+}
+
+@test "no redirect: a call is named after the last function before it, a body in braces or in a subshell" {
+  local f="${BATS_TEST_TMPDIR}/lib"
+  printf '%s\n' 'x=1' 'a::one() {' '  curl -q x' '}' 'a::two() (' '  curl -q y' ')' > "${f}"
+  run _no_redirect_function "${f}" 1
+  assert_equal "${output}" "-"
+  run _no_redirect_function "${f}" 3
+  assert_output "a::one"
+  run _no_redirect_function "${f}" 6
+  assert_output "a::two"
 }

@@ -157,6 +157,9 @@ node::preflight() {
   NODE_CLUSTER_ID=$(kubehz::resolve_cluster_id "${domain}" "${api_url}") || resolve_rc=$?
   case "${resolve_rc}" in
     0) ;;
+    5)
+      # A redirect: the lookup printed the refusal.
+      return 1 ;;
     2)
       error "kubehz: the registry holds no cluster for ${domain}."
       echo "  Name the cluster directly with:  --cluster-id cl-xxxxxxxx" >&2
@@ -1260,8 +1263,9 @@ node::maintenance_unknown() {
 # a connection carried one (the URL, the proxy and host names, the connect,
 # the TLS handshake and the certificate checks). Any other failure (no
 # reply, a reset, a timeout) can come after the send. The Go twin reads the
-# same from httptrace (requestSent). One known limit: curl's 28 is a timeout
-# in any phase, so a connect timeout reads as "after the send" here.
+# same from httptrace (requestSentNoRedirect). One known limit: curl's 28 is
+# a timeout in any phase, so a connect timeout reads as "after the send"
+# here.
 # Usage: node::curl_sent_nothing <curl_exit_code>
 node::curl_sent_nothing() {
   case "${1}" in

@@ -982,3 +982,278 @@ func TestEchoClusterIDsNamesTenAtMost(t *testing.T) {
 
 // keep os imported for the base64 helpers' file-free tests
 var _ = os.Getenv
+
+// The cluster lookup follows no redirect: ResolveClusterID refuses it with
+// the two lines of redirectRefused and ErrHandled, and each caller stops
+// with no line of its own (no "cannot read the cluster registry", no token
+// advice) and sends no later request. The status command says the HTTP
+// status, and the assessment read refuses its own redirect too. The bats
+// twin: "cluster lookup: a redirect of the list is refused, and each caller
+// stops with no line of its own" in tests/unit/kubehz_register_test.bats.
+func TestTheClusterLookupRefusesARedirect(t *testing.T) {
+	t.Parallel()
+	list := func(h *harness) (string, func() int32) {
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /api/clusters", redirectReply(http.StatusFound, target+"/moved", `{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}`))
+		return redirectLines("GET", "/api/clusters", 302, host), hits
+	}
+	noLine := func(t *testing.T, h *harness, want string, hits func() int32) {
+		t.Helper()
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got := h.errOut.String(); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		mustNotContain(t, h.output(), "Set KUBEHZ_TOKEN")
+		mustNotContain(t, h.output(), "Check KUBEHZ_TOKEN")
+		mustNotContain(t, h.output(), "is KUBEHZ_TOKEN set")
+		mustNotContain(t, h.output(), "set KUBEHZ_TOKEN")
+		mustNotContain(t, h.output(), "does KUBEHZ_TOKEN belong")
+	}
+
+	t.Run("the lookup", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		want, hits := list(h)
+		_, err := h.ctx.ResolveClusterID(t.Context(), "test.kubehz.dev", h.apiURL())
+		if !errors.Is(err, ErrHandled) {
+			t.Fatalf("err = %v, want ErrHandled", err)
+		}
+		noLine(t, h, want, hits)
+	})
+	t.Run("deregister", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		// With a Hetzner Cloud token: the claim key stays too.
+		h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+		h.handle("GET /v1/ssh_keys", 200, `{"ssh_keys":[{"id":42,"name":"kubehz-claim-test.kubehz.dev","labels":{"`+claimKeyLabel+`":"`+claimKeyMark("test.kubehz.dev")+`"}}]}`)
+		h.handle("DELETE /v1/ssh_keys/42", 204, "")
+		want, hits := list(h)
+		err := h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", "")
+		if !errors.Is(err, ErrHandled) {
+			t.Fatalf("err = %v, want ErrHandled", err)
+		}
+		noLine(t, h, want, hits)
+		if reqs := h.reqs(); len(reqs) != 1 {
+			t.Fatalf("requests after the refused lookup:\n%s", requestLines(reqs))
+		}
+	})
+	t.Run("destroy", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		spec := hostedSpec(h, "x")
+		want, hits := list(h)
+		mustErr(t, h.ctx.DestroyHosted(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", spec))
+		noLine(t, h, want, hits)
+		if h.anyReq("DELETE", "/api/clusters") {
+			t.Fatal("a delete was sent")
+		}
+	})
+	t.Run("node status", func(t *testing.T) {
+		t.Parallel()
+		h := nodeHarness(t, defaultNodeStubs(), "hosted", "")
+		want, hits := list(h)
+		mustErr(t, h.ctx.NodeStatus(t.Context(), "acme.example.org", NodeOpts{}))
+		noLine(t, h, want, hits)
+		if h.anyReq("GET", "/nodes") {
+			t.Fatal("the node list was read")
+		}
+	})
+	t.Run("assess", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		registeredSpec(h)
+		want, hits := list(h)
+		mustErr(t, h.ctx.Assess(t.Context(), "test.kubehz.dev"))
+		noLine(t, h, want, hits)
+		if h.anyReq("GET", "/assessment") {
+			t.Fatal("the assessment was read")
+		}
+	})
+	t.Run("the assessment read", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		registeredSpec(h)
+		h.handle("GET /api/clusters", 200, `{"data":[{"id":"cl-1","domain":"test.kubehz.dev"}]}`)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /api/clusters/cl-1/assessment", redirectReply(http.StatusFound, target+"/moved", ""))
+		mustErr(t, h.ctx.Assess(t.Context(), "test.kubehz.dev"))
+		noLine(t, h, redirectLines("GET", "/api/clusters/cl-1/assessment", 302, host), hits)
+		mustNotContain(t, h.output(), "could not fetch")
+	})
+	t.Run("re-enroll", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		want, hits := list(h)
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		noLine(t, h, want, hits)
+		if h.anyReq("POST", "/agent-token") {
+			t.Fatal("the agent token was posted")
+		}
+	})
+	t.Run("status", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		registeredSpec(h)
+		want, hits := list(h)
+		mustOK(t, h.ctx.Status(t.Context(), "test.kubehz.dev"), h.output())
+		noLine(t, h, want, hits)
+		mustContain(t, h.out.String(), "Status:  unknown (HTTP 302)\n")
+	})
+}
+
+// The rotation of re-enroll and the delete of deregister follow no
+// redirect. The rotation stops after the refusal with no line of its own
+// (no "re-enroll refused", no scope help). The delete ends as a refused
+// delete with the status alone: nothing of the body of the redirect. The
+// bats twins: "re-enroll: a redirect of the rotation is refused, with no
+// line of its own" (tests/unit/kubehz_claim_test.bats) and "deregister: a
+// redirect of the delete is refused, with the status alone"
+// (tests/unit/kubehz_register_test.bats).
+func TestTheRotationAndTheDeleteRefuseARedirect(t *testing.T) {
+	t.Parallel()
+	const body = `{"ok":false,"data":{"code":"TOKEN_SCOPE_MISSING","message":"m"}}`
+	t.Run("re-enroll", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		reEnrollSpec(h, h.apiURL())
+		kubectlStub(h, false, false)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("POST /api/clusters/cl-123/agent-token", redirectReply(http.StatusFound, target+"/moved", body))
+		mustErr(t, h.ctx.ReEnroll(t.Context(), "test.kubehz.dev"))
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), redirectLines("POST", "/api/clusters/cl-123/agent-token", 302, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		mustNotContain(t, h.output(), "re-enroll refused")
+		mustNotContain(t, h.output(), "scope")
+	})
+	t.Run("deregister", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.env["KUBEHZ_TOKEN"] = "test-token"
+		h.handle("GET /api/clusters", 200, registryListFixture)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("DELETE /api/clusters/cl-old", redirectReply(http.StatusFound, target+"/moved", body))
+		mustErr(t, h.ctx.DeregisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", ""))
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		want := redirectLines("DELETE", "/api/clusters/cl-old", 302, host) +
+			"[error] kubehz: delete refused for test.kubehz.dev (cl-old): HTTP 302. The registration was not removed.\n"
+		if got := h.errOut.String(); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		mustNotContain(t, h.output(), "TOKEN_SCOPE_MISSING")
+	})
+}
+
+// The hcloud connect of the direct claim follows no redirect: the refusal,
+// then the warning that the token is not connected. The bats twin:
+// "direct_claim: a redirect of the hcloud connect is refused, and the token
+// is not connected" in tests/unit/kubehz_register_test.bats.
+func TestDirectClaimConnectRefusesARedirect(t *testing.T) {
+	h := newHarness(t)
+	h.env["KUBEHZ_TOKEN"], h.env["HCLOUD_TOKEN"] = "khzt_test", "hc_test"
+	h.handle("POST /api/clusters/register", 200, `{"id":"cl-9","claimed":true}`)
+	target, host, hits := redirectTarget(t)
+	h.handleFunc("POST /api/credentials", redirectReply(http.StatusFound, target+"/moved", `{"data":{"stored":true,"validation":{"writable":true}}}`))
+	mustOK(t, h.ctx.directClaim(t.Context(), &Config{ConnectToken: "true"}, "test.kubehz.dev", loSpec(h), h.apiURL()), h.output())
+	if n := hits(); n != 0 {
+		t.Fatalf("%d requests to the Location", n)
+	}
+	want := redirectLines("POST", "/api/credentials", 302, host) +
+		"[warn] kubehz: could not connect the hcloud token (provisioning stays locked until you add it in the dashboard).\n"
+	if got := h.errOut.String(); got != want {
+		t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+	}
+	mustNotContain(t, h.output(), "hcloud token connected")
+}
+
+// brokenRedirectReply replies with code and the Location loc, and a body
+// that breaks off: the Content-Length promises more bytes than come, so a
+// read of the body fails.
+func brokenRedirectReply(code int, loc string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", loc)
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, `{"ok":fa`)
+	}
+}
+
+// A 3xx whose body breaks off stays a redirect for each caller: lo reads
+// the status before the body (send). The lookup returns errLookupRedirect,
+// the register stops after one call with no fall back, and the claim key
+// sends no next call to the Hetzner Cloud api. The bats twin: "a 3xx whose
+// body breaks off stays a redirect: the lookup, the register and the claim
+// key" in tests/unit/kubehz_register_test.bats.
+func TestARedirectWithABrokenBodyStaysARedirect(t *testing.T) {
+	t.Parallel()
+	t.Run("the lookup", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /api/clusters", brokenRedirectReply(http.StatusTemporaryRedirect, target+"/moved"))
+		_, err := h.ctx.ResolveClusterID(t.Context(), "test.kubehz.dev", h.apiURL())
+		if !errors.Is(err, errLookupRedirect) {
+			t.Fatalf("err = %v, want errLookupRedirect", err)
+		}
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), redirectLines("GET", "/api/clusters", 307, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+	})
+	for _, mode := range []string{"legacy", "bearer", "claim-key"} {
+		t.Run("the register, "+mode, func(t *testing.T) {
+			t.Parallel()
+			h, _ := retryHarness(t, mode)
+			if mode == "bearer" {
+				h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+			}
+			target, host, hits := redirectTarget(t)
+			h.handleFunc("POST /api/clusters/register", brokenRedirectReply(http.StatusTemporaryRedirect, target+"/moved"))
+			err := h.ctx.RegisterCluster(t.Context(), &Config{APIURL: h.apiURL()}, "test.kubehz.dev", loSpec(h))
+			if !errors.Is(err, ErrHandled) {
+				t.Fatalf("err = %v, want a handled error", err)
+			}
+			if n := registerCalls(h); n != 1 {
+				t.Fatalf("register calls = %d, want 1 (no fall back)", n)
+			}
+			if n := hits(); n != 0 {
+				t.Fatalf("%d requests to the Location", n)
+			}
+			if got, want := h.errOut.String(), redirectLines("POST", "/api/clusters/register", 307, host); got != want {
+				t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+	t.Run("the claim key", func(t *testing.T) {
+		t.Parallel()
+		h := newHarness(t)
+		h.env["HCLOUD_TOKEN"], h.env["HCLOUD_API_BASE"] = "hc_test", h.apiURL()
+		h.handle("POST /api/clusters/register", 200, claimRegisterAnswer)
+		target, host, hits := redirectTarget(t)
+		h.handleFunc("GET /v1/ssh_keys", brokenRedirectReply(http.StatusTemporaryRedirect, target+"/moved"))
+		h.handle("POST /v1/ssh_keys", 201, `{"ssh_key":{"id":43}}`)
+		if err := h.ctx.ensureClaimKey(t.Context(), "test.kubehz.dev", h.apiURL()); !errors.Is(err, errHcloudRedirect) {
+			t.Fatalf("err = %v, want errHcloudRedirect", err)
+		}
+		if n := hits(); n != 0 {
+			t.Fatalf("%d requests to the Location", n)
+		}
+		if got, want := h.errOut.String(), hcloudRedirectLines("GET", "/v1/ssh_keys", 307, host); got != want {
+			t.Fatalf("stderr:\n%s\nwant:\n%s", got, want)
+		}
+		if h.anyReq("POST", "/v1/ssh_keys") {
+			t.Fatal("a next call went to the Hetzner Cloud api")
+		}
+	})
+}

@@ -427,14 +427,15 @@ yq_space_plan_type() {
 # STUB_SPACE_LIST, a create makes sp-123, sp-123 is Active, the kubeconfig
 # route is absent, and a join ticket of sp-123 is STUB_TICKET. A line
 # "bearer" goes to BEARERS for each call whose config on stdin holds the
-# bearer of KUBEHZ_TOKEN.
+# bearer of KUBEHZ_TOKEN (its value when the helper runs: curl gets no
+# KUBEHZ_TOKEN in its environment).
 _shared_bearer_curl() {
-  export BEARERS="${BATS_TEST_TMPDIR}/bearers"
+  export BEARERS="${BATS_TEST_TMPDIR}/bearers" STUB_WANT_BEARER="${KUBEHZ_TOKEN}"
   : > "${BEARERS}"
   curl() {
     local method="GET" url="" cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    [[ "${cfg}" != *"Bearer ${STUB_WANT_BEARER}"* ]] || echo "bearer" >> "${BEARERS}"
     while (( $# )); do
       case "$1" in
         -X) method="$2"; shift 2 ;;
@@ -2489,7 +2490,7 @@ _redirect_curl() {
 @test "space_ensure, space_mint_join and destroy_shared: a redirect is refused" {
   bats_require_minimum_version 1.5.0
   yq_space_defaults
-  local help="  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local help="  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 
   _redirect_curl "POST /api/spaces" 307 "https://other.example/api/spaces"
   kubehz::space_config "acme.example.org" "/dev/null"
@@ -2747,7 +2748,7 @@ _redirect_curl() {
   export -f curl
   run --separate-stderr kubehz::space_wait_active "sp-x" 60
   assert_failure
-  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/spaces/sp-x with HTTP 308, a redirect to other.example."$'\n'"  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/spaces/sp-x with HTTP 308, a redirect to other.example."$'\n'"  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 
   export STUB_CODE=500
   sleep() { :; }
@@ -2821,7 +2822,7 @@ _redirect_curl() {
   assert_equal "${state}" '1|302|||other.example'
   run cat "${BATS_TEST_TMPDIR}/err"
   assert_output "[error] kubehz: the api replied to GET /api/spaces/sp-1 with HTTP 302, a redirect to other.example.
-  lo follows no redirect on this call, because it carries the token. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   run cat "${URLS}"
   assert_output "$(printf 'https://api.example.test/api/spaces/sp-1\n%.0s' 1 2 3 4)"
 }
@@ -2845,6 +2846,95 @@ _redirect_curl() {
   assert_success
   [ "$(grep -c -F 'mark-7q' <<<"${stderr}")" -eq 1 ] || { echo "${stderr}"; return 1; }
   [ "$(grep -c -F -e 'kubehz::api_call' -e 'https://api.example.test' <<<"${stderr}")" -eq 0 ] || { echo "${stderr}"; return 1; }
+}
+
+# The options of kubehz::api_call. --no-cred sends no bearer, --hcloud
+# takes HCLOUD_TOKEN and names the Hetzner Cloud
+# api in the refusal, --data-var puts the body of a variable into the curl
+# config (never on argv), and --headers gives curl -D. A name that is no
+# variable name, an option that is not one and two bodies are refused
+# before curl runs.
+@test "api_call: --no-cred, --hcloud, --data-var and --headers" {
+  bats_require_minimum_version 1.5.0
+  export KUBEHZ_TOKEN="khz-t" HCLOUD_TOKEN="hc-t" CFG="${BATS_TEST_TMPDIR}/cfg" ARGV="${BATS_TEST_TMPDIR}/argv"
+  curl() {
+    cat > "${CFG}"
+    printf '%s\n' "$@" > "${ARGV}"
+    case "${STUB}" in
+      moved) printf '\n%s\n302' 'https://other.example/x' ;;
+      *) printf '%s\n\n200' '{"ok":true}' ;;
+    esac
+  }
+  export -f curl
+  export STUB=ok
+  kubehz::api_call --no-cred GET https://api.example.test /api/x
+  run cat "${CFG}"
+  assert_output ""
+  kubehz::api_call GET https://api.example.test /api/x
+  run cat "${CFG}"
+  assert_output 'header = "Authorization: Bearer khz-t"'
+  local secret='{"bindSecret":"b\"s"}'
+  kubehz::api_call --data-var secret --headers "${BATS_TEST_TMPDIR}/h" POST https://api.example.test /api/x
+  run cat "${CFG}"
+  assert_output 'header = "Authorization: Bearer khz-t"
+data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
+  run grep -c -F -e 'bindSecret' "${ARGV}"
+  assert_output 0
+  run grep -c -x -e '-D' -e "${BATS_TEST_TMPDIR}/h" -e 'Content-Type: application/json' "${ARGV}"
+  assert_output 3
+  # A variable of the caller with the name of a local of the core: the core
+  # reads it before its own locals.
+  local name body raw location
+  for name in body raw location; do
+    printf -v "${name}" '{"of":"%s"}' "${name}"
+    kubehz::api_call --data-var "${name}" POST https://api.example.test /api/x
+    run grep -c -F -x "data-binary = \"{\\\"of\\\":\\\"${name}\\\"}\"" "${CFG}"
+    assert_output 1
+  done
+  export STUB=moved
+  run --separate-stderr kubehz::api_call --hcloud GET https://api.hetzner.example /v1/ssh_keys
+  assert_failure 1
+  run cat "${CFG}"
+  assert_output 'header = "Authorization: Bearer hc-t"'
+  run --separate-stderr kubehz::api_call --hcloud GET https://api.hetzner.example /v1/ssh_keys
+  assert_equal "${stderr}" "[error] kubehz: the Hetzner Cloud api replied to GET /v1/ssh_keys with HTTP 302, a redirect to other.example.
+  lo follows no redirect on a call to the Hetzner Cloud api. Set HCLOUD_API_BASE to the address that replies without a redirect."
+  : > "${ARGV}"
+  local args
+  for args in "--data-var bad-name" "--data-var 1x" "--nope"; do
+    # shellcheck disable=SC2086  # each case is a list of words
+    run --separate-stderr kubehz::api_call ${args} GET https://api.example.test /api/x
+    assert_failure 1
+    [[ "${stderr}" == "[error] kubehz::api_call: "* ]] || { echo "${args}: ${stderr}"; return 1; }
+  done
+  run --separate-stderr kubehz::api_call --headers
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz::api_call: --headers needs a value"
+  run --separate-stderr kubehz::api_call --data-var secret POST https://api.example.test /api/x '{"a":1}'
+  assert_failure 1
+  assert_equal "${stderr}" "[error] kubehz::api_call: json_body and --data-var are two bodies: give one"
+  [ ! -s "${ARGV}" ]
+}
+
+# The body of --data-var goes into no trace: under a caller's set -x the
+# trace holds the line of the caller (with the name of the variable) and
+# no value of it.
+@test "api_call: under a caller's set -x no value of --data-var reaches the trace" {
+  bats_require_minimum_version 1.5.0
+  export KUBEHZ_TOKEN="t"
+  curl() { cat > /dev/null; printf '%s\n\n200' '{"ok":true}'; }
+  export -f curl
+  _traced() {
+    local rc=0 secret='{"bindSecret":"mark-3v"}'
+    set -x
+    kubehz::api_call --data-var secret POST https://api.example.test /api/clusters/register || rc=$?
+    set +x
+    return "${rc}"
+  }
+  run --separate-stderr _traced
+  assert_success
+  [ "$(grep -c -F 'mark-3v' <<<"${stderr}")" -eq 0 ] || { echo "${stderr}"; return 1; }
+  [ "$(grep -c -F -e '--data-var secret' <<<"${stderr}")" -eq 1 ] || { echo "${stderr}"; return 1; }
 }
 
 @test "space_wait_active: fails fast on 401 instead of looping to timeout" {
@@ -3154,4 +3244,477 @@ _redirect_curl() {
     [ "$(grep -c 'is readonly' "${e}")" -eq 1 ]
     [ ! -e "${CURL_ENV_LOG}" ]
   done
+}
+
+# A 3xx that curl got stays a redirect when curl fails after it (rc 18, a
+# body that broke off): curl still wrote its -w lines, which end with the
+# nonce of the call. Then the refusal alone (curl's own line goes, as in
+# the Go twin), rc 1, the status, no curl code and no body. Anything else
+# after a failure of curl stays one of the transport, with curl's own line:
+# a 200, the 000 of a connect, the bytes of a body that end as the -w lines
+# do but with no nonce or with another one, and no lines at all.
+@test "api_call: a 3xx stays a redirect when curl fails after it, and nothing else does" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="test-token" STUB_REPLY STUB_RC STUB_TAIL
+  local curl_line="curl: (18) end of response with 92 bytes missing"
+  # STUB_TAIL: "nonce" (the nonce of the call), "forged" (another one), or
+  # empty (none).
+  curl() {
+    printf '%s' "${STUB_REPLY}"
+    case "${STUB_TAIL}" in
+      nonce) printf '\n%s' "$(curl_w_nonce "$@")" ;;
+      forged) printf '\n%s' "lo-0123456789abcdef0123456789abcdef" ;;
+    esac
+    (( STUB_RC == 0 )) || echo "curl: (18) end of response with 92 bytes missing" >&2
+    return "${STUB_RC}"
+  }
+  export -f curl curl_w_nonce
+  local err="${BATS_TEST_TMPDIR}/err" rc
+  STUB_REPLY=$'{"ok":fa\nhttps://other.example/moved\n307' STUB_TAIL=nonce STUB_RC=18 rc=0
+  kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+  [ "${rc}" -eq 1 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "307||"
+  assert_equal "$(cat "${err}")" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local reply tail
+  for reply in $'{"ok":tr\n\n200|nonce' $'\n\n000|nonce' $'{"ok":fa\n\n307|' $'{"ok":fa\n\n307|forged' $'307|' '|'; do
+    tail="${reply##*|}"
+    STUB_REPLY="${reply%|*}" STUB_TAIL="${tail}" STUB_RC=18 rc=0
+    kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+    [ "${rc}" -eq 1 ]
+    assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "|18|"
+    assert_equal "$(cat "${err}")" "${curl_line}"
+  done
+  # A 3xx with no failure: no body either. A stub with no nonce ends with
+  # the status, and so does the real curl after its nonce.
+  for tail in nonce ''; do
+    STUB_REPLY=$'{"ok":false}\nhttps://other.example/moved\n302' STUB_TAIL="${tail}" STUB_RC=0 rc=0
+    kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+    [ "${rc}" -eq 1 ]
+    assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "302||"
+    STUB_REPLY=$'{"ok":true}\n\n200' STUB_TAIL="${tail}" STUB_RC=0 rc=0
+    kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+    [ "${rc}" -eq 0 ]
+    assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" '200||{"ok":true}'
+    [ ! -s "${err}" ]
+  done
+}
+
+# No child of kubehz::api_call gets a credential in its environment, also
+# when the caller exported it; the bearer still reaches curl in its
+# config, and the caller keeps its export.
+@test "api_call: no child gets an exported credential in its environment, and the caller keeps its export" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="khzt_env_canary_1a" HCLOUD_TOKEN="hc_env_canary_2b" \
+    KUBEHZ_AGENT_CLIENT_SECRET="agent_env_canary_3c" KUBEHZ_TOKEN_ACCESS="access_env_canary_4d"
+  export ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  kubehz::api_call GET https://api.example.test /api/x
+  kubehz::api_call --hcloud GET https://hc.example.test /v1/ssh_keys
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'env_canary' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_output --partial "Authorization: Bearer khzt_env_canary_1a"
+  assert_output --partial "Authorization: Bearer hc_env_canary_2b"
+  run declare -p KUBEHZ_TOKEN HCLOUD_TOKEN
+  assert_line 'declare -x KUBEHZ_TOKEN="khzt_env_canary_1a"'
+  assert_line 'declare -x HCLOUD_TOKEN="hc_env_canary_2b"'
+}
+
+# No binding of a credential reaches a child: an exported global that a
+# caller shadows with a local, or with an assignment for one call, stays
+# out of the environment of curl too, and the bearer that the call uses is
+# the visible one. A readonly binding stops the call before curl runs.
+@test "api_call: a shadowed or one-call credential reaches no child either; a readonly one stops the call" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  # The values first in plain names: a secret scanner flags a literal next
+  # to a token name.
+  local c_global="khzt_global_canary_5e" c_hglobal="hc_global_canary_6f" c_local="khzt_local_canary_7a"
+  local c_hlocal="hc_local_canary_8b" c_temp="khzt_temp_canary_9c" c_ro="khzt_ro_canary_0d"
+  export KUBEHZ_TOKEN="${c_global}" HCLOUD_TOKEN="${c_hglobal}"
+  export ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  _shadow_local() { local KUBEHZ_TOKEN="${c_local}"; kubehz::api_call GET https://api.example.test /api/x; }
+  _shadow_local_export() { local -x HCLOUD_TOKEN="${c_hlocal}"; kubehz::api_call --hcloud GET https://hc.example.test /v1/ssh_keys; }
+  _shadow_local
+  _shadow_local_export
+  KUBEHZ_TOKEN="${c_temp}" kubehz::api_call GET https://api.example.test /api/x
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'canary' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_line "Authorization: Bearer ${c_local}"
+  assert_line "Authorization: Bearer ${c_hlocal}"
+  assert_line "Authorization: Bearer ${c_temp}"
+  : > "${CONFIGS}"
+  _readonly_call() { local -r KUBEHZ_TOKEN="${c_ro}"; kubehz::api_call GET https://api.example.test /api/x; }
+  run --separate-stderr _readonly_call
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz: the variable KUBEHZ_TOKEN is readonly, so lo cannot keep it from curl; no request was sent"
+  [ ! -s "${CONFIGS}" ]
+}
+
+# The exact stderr of a 307 whose body breaks off (curl rc 18) at a caller:
+# the two lines of the refusal, and not curl's own line (the Go twin prints
+# nothing of that transfer).
+@test "api_call: the stderr of a 307 whose body breaks off is the refusal alone" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="test-token"
+  curl() {
+    printf '%s\n%s\n307\n%s' '{"ok":fa' 'https://other.example/moved' "$(curl_w_nonce "$@")"
+    echo "curl: (18) end of response with 92 bytes missing" >&2
+    return 18
+  }
+  export -f curl curl_w_nonce
+  run --separate-stderr kubehz::api_call GET https://api.example.test /api/x
+  [ "${status}" -eq 1 ]
+  assert_output ""
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+}
+
+# The credential loop holds under localvar_unset (bash 5.2 and later: an
+# unset local in a previous scope would hide the binding below it), and
+# with many bindings: up to 64 none reaches curl, and more stop the call
+# with a line that names the cause. The caller keeps its option.
+@test "api_call: the credential loop holds under localvar_unset and with many bindings" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  # The values first in plain names: a secret scanner flags a literal next
+  # to a token name.
+  local c_global="khzt_lvu_canary_1f" c_local="khzt_lvu_local_2e"
+  export KUBEHZ_TOKEN="${c_global}"
+  export ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  _shadow() { local KUBEHZ_TOKEN="${c_local}"; kubehz::api_call GET https://api.example.test /api/x; }
+  if shopt -s localvar_unset 2>/dev/null; then
+    _shadow
+    shopt -q localvar_unset
+    shopt -u localvar_unset
+    # This call by itself: one request, with the bearer of the shadow.
+    run cat "${CONFIGS}"
+    assert_output "Authorization: Bearer ${c_local}"
+    [ -s "${ENV_DUMP}" ]
+    run grep -c -e 'lvu' "${ENV_DUMP}"
+    assert_output 0
+    : > "${CONFIGS}"
+    : > "${ENV_DUMP}"
+  fi
+  _nest() {
+    local KUBEHZ_TOKEN="${c_local}-${1}"
+    if (( ${1} < NEST_DEPTH )); then _nest $(( ${1} + 1 )); else kubehz::api_call GET https://api.example.test /api/x; fi
+  }
+  NEST_DEPTH=40 _nest 1
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'lvu' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_line "Authorization: Bearer ${c_local}-40"
+  : > "${CONFIGS}"
+  NEST_DEPTH=70 run --separate-stderr _nest 1
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz: the variable KUBEHZ_TOKEN has more than 64 bindings, so lo cannot keep it from curl; no request was sent"
+  [ ! -s "${CONFIGS}" ]
+}
+
+# nocasematch does not make a nonce of another case count: a 3xx after a
+# failure of curl with the nonce in upper case is a failure of the
+# transport. The caller has its option on again after the call.
+@test "api_call: under nocasematch a nonce of another case does not count" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="test-token" STUB_UPPER
+  curl() {
+    local n
+    n=$(curl_w_nonce "$@")
+    [[ -z "${STUB_UPPER}" ]] || n="${n^^}"
+    printf '%s\n%s\n307\n%s' '{"ok":fa' 'https://other.example/moved' "${n}"
+    echo "curl: (18) end of response with 92 bytes missing" >&2
+    return 18
+  }
+  export -f curl curl_w_nonce
+  local err="${BATS_TEST_TMPDIR}/err" rc=0
+  shopt -s nocasematch
+  STUB_UPPER=1 kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+  shopt -q nocasematch
+  shopt -u nocasematch
+  [ "${rc}" -eq 1 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}" "|18"
+  assert_equal "$(cat "${err}")" "curl: (18) end of response with 92 bytes missing"
+  # The nonce as it came still counts, also under nocasematch.
+  rc=0
+  shopt -s nocasematch
+  STUB_UPPER="" kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+  shopt -u nocasematch
+  [ "${rc}" -eq 1 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}" "307|"
+  assert_equal "$(cat "${err}")" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+}
+
+# A NUL in a reply: no warning of bash on stderr (the Go twin prints none).
+# A redirect prints the refusal alone, and another reply keeps its body
+# without the NUL.
+@test "api_call: a NUL in a reply prints no warning of bash" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token" STUB_STATUS
+  curl() { printf '{"a":"x\0y"}\n%s\n%s' 'https://other.example/moved' "${STUB_STATUS}"; }
+  export -f curl
+  STUB_STATUS=307 run --separate-stderr kubehz::api_call GET https://api.example.test /api/x
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local err="${BATS_TEST_TMPDIR}/err"
+  STUB_STATUS=200 kubehz::api_call GET https://api.example.test /api/x 2> "${err}"
+  [ ! -s "${err}" ]
+  assert_equal "${KUBEHZ_SPACE_API_BODY}" '{"a":"xy"}'
+}
+
+# Under localvar_inherit, an attribute of a variable of the caller reaches
+# no local of the core: declare -l of name (the credential loop) and of
+# raw and body, declare -u of decl. The token reaches no child, the body
+# keeps its case, and the caller keeps its option.
+@test "api_call: localvar_inherit gives no local of the core an attribute of the caller" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  shopt -s localvar_inherit 2>/dev/null || skip "this bash has no localvar_inherit"
+  shopt -u localvar_inherit
+  local c_lvi="khzt_lvi_canary_3d"
+  export KUBEHZ_TOKEN="${c_lvi}" ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{"A":"Bc"}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  _attributed() { local -l name raw body; local -u decl; kubehz::api_call GET https://api.example.test /api/x; }
+  shopt -s localvar_inherit
+  _attributed
+  shopt -q localvar_inherit
+  shopt -u localvar_inherit
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_BODY}" '200|{"A":"Bc"}'
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'lvi' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_output "Authorization: Bearer ${c_lvi}"
+}
+
+# A readonly name of the caller does not stop the guard of the shell
+# options: it keeps no variable, so the rc of the call comes back and the
+# caller has its nocasematch on again.
+@test "api_call: the option guard holds with a readonly name of the caller" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token"
+  curl() { printf '{"m":"no"}\n\n403'; }
+  export -f curl
+  readonly _kac_ncm_rc=9
+  local rc=0
+  shopt -s nocasematch
+  kubehz::api_call GET https://api.example.test /api/x 2>/dev/null || rc=$?
+  shopt -q nocasematch
+  shopt -u nocasematch
+  [ "${rc}" -eq 2 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}" "403"
+}
+
+# set -e under nocasematch: kubehz::api_call turns the option off before
+# the core, so the e of set -e does not match the [TE] of the trace guard
+# of kubehz::_api_call: the core runs once, not twice, with nocasematch
+# off. A --data-var name of lo
+# (_kac_*, _ko_*) is refused with no request.
+@test "api_call: set -e under nocasematch runs no trace guard, and a name of lo is refused for --data-var" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token" FRAMES="${BATS_TEST_TMPDIR}/frames"
+  : > "${FRAMES}"
+  curl() {
+    local f n=0
+    for f in "${FUNCNAME[@]}"; do [[ "${f}" != kubehz::_api_call ]] || n=$(( n + 1 )); done
+    # The frames of the core, and nocasematch as the call runs.
+    if shopt -q nocasematch; then n+=" on"; else n+=" off"; fi
+    printf '%s\n' "${n}" >> "${FRAMES}"
+    printf '{}\n\n200'
+  }
+  export -f curl
+  # Without the -E and -T of bats: only set -e, the case of the guard. A
+  # capture for each call.
+  (
+    set +ET
+    set -e
+    shopt -s nocasematch
+    kubehz::api_call GET https://api.example.test /api/x
+  )
+  run cat "${FRAMES}"
+  assert_output '1 off'
+  : > "${FRAMES}"
+  (
+    set +ET
+    set -e
+    kubehz::api_call GET https://api.example.test /api/x
+  )
+  run cat "${FRAMES}"
+  assert_output '1 off'
+  : > "${FRAMES}"
+  local name
+  for name in _kac_data _ko_rc KUBEHZ_SPACE_API_CURL_RC BASH_REMATCH; do
+    run --separate-stderr kubehz::api_call --data-var "${name}" POST https://api.example.test /api/x
+    [ "${status}" -eq 1 ]
+    assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*, KUBEHZ_SPACE_API_*, BASH_REMATCH)"
+  done
+  [ ! -s "${FRAMES}" ]
+}
+
+# kubehz::credential_vars_unset by itself (the core turns the option off
+# before it, too): under localvar_inherit, a declare -l name of the caller
+# gives the loop no lowercase name, and the exported token goes.
+@test "credential_vars_unset: under localvar_inherit its locals take no attribute of the caller" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  shopt -s localvar_inherit 2>/dev/null || skip "this bash has no localvar_inherit"
+  shopt -u localvar_inherit
+  local c_helper="khzt_lvi_helper_4c"
+  export KUBEHZ_TOKEN="${c_helper}"
+  _lowercase_caller() {
+    local -l name
+    shopt -s localvar_inherit
+    ( kubehz::credential_vars_unset && /usr/bin/env | /usr/bin/grep -c "^KUBEHZ_TOKEN=" )
+  }
+  run _lowercase_caller
+  assert_output 0
+}
+
+# A function of the caller named shopt, declare or unset does not run in
+# the guard of the options or in the credential loop: the options come
+# back, the call returns its rc, and the token reaches no child.
+@test "api_call: functions of the caller named shopt, declare and unset do not run in the guard or the loop" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  local c_fn="khzt_fn_canary_5b"
+  export KUBEHZ_TOKEN="${c_fn}" ENV_DUMP="${BATS_TEST_TMPDIR}/env" RAN="${BATS_TEST_TMPDIR}/ran"
+  : > "${ENV_DUMP}"
+  : > "${RAN}"
+  curl() { env >> "${ENV_DUMP}"; printf '{"m":"no"}\n\n403'; }
+  export -f curl
+  shopt() { echo "shopt $*" >> "${RAN}"; builtin shopt "$@"; }
+  declare() { echo "declare $*" >> "${RAN}"; builtin declare "$@"; }
+  unset() { echo "unset $*" >> "${RAN}"; builtin unset "$@"; }
+  builtin shopt -s nocasematch
+  local rc=0
+  kubehz::api_call GET https://api.example.test /api/x 2>/dev/null || rc=$?
+  builtin shopt -q nocasematch
+  builtin shopt -u nocasematch
+  builtin unset -f shopt declare unset
+  [ "${rc}" -eq 2 ]
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'fn_canary' "${ENV_DUMP}"
+  assert_output 0
+  # The calls of the guard (the two options) and of the loop (the names of
+  # the credentials). Other code of lo calls these names too.
+  run grep -E -c -e '^shopt -[pqsu] (nocasematch|localvar_inherit|localvar_unset)' \
+    -e '^(declare -p|unset -[nv]) (KUBEHZ_TOKEN|HCLOUD_TOKEN|KUBEHZ_AGENT_CLIENT_SECRET|KUBEHZ_TOKEN_ACCESS)$' "${RAN}"
+  assert_output 0
+  [ -s "${RAN}" ]
+}
+
+# Runs kubehz::api_call under nocasematch (localvar_inherit off) and one
+# trap of the caller that prints a command: DEBUG with set -T, or ERR
+# with set -E. The core is a stub that returns 2: the row is of the guard
+# of the options alone. The call is a plain statement, not in a || list
+# or an if (bash fires no ERR there), and so is the subshell. Writes the
+# rc and the state of nocasematch after the call to RESULT.
+_option_guard_trap() {
+  (
+    set +eET
+    trap - DEBUG RETURN ERR
+    if [[ "${1}" == DEBUG ]]; then set -T; else set -E; fi
+    # shellcheck disable=SC2064  # the path of the sentinel goes in now
+    trap "echo 'touch ${SENTINEL}'" "${1}"
+    shopt -u localvar_inherit 2>/dev/null
+    shopt -s nocasematch
+    kubehz::api_call GET https://api.example.test /api/x > /dev/null 2>&1
+    rc=$?
+    trap - DEBUG RETURN ERR
+    if shopt -q nocasematch; then state=on; else state=off; fi
+    printf '%s %s\n' "${rc}" "${state}" > "${RESULT}"
+  ) > /dev/null
+}
+
+# A DEBUG trap (set -T) of the caller that prints a command: the guard of
+# the options runs nothing that the trap prints (no subshell, no eval),
+# the rc of the core comes back, and nocasematch is on again.
+@test "api_call: a DEBUG trap of the caller runs nothing in the guard of the options" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export SENTINEL="${BATS_TEST_TMPDIR}/sentinel" RESULT="${BATS_TEST_TMPDIR}/result"
+  kubehz::_api_call() { return 2; }
+  _option_guard_trap DEBUG
+  run cat "${RESULT}"
+  assert_output "2 on"
+  [ ! -e "${SENTINEL}" ]
+}
+
+# An ERR trap (set -E) of the caller that prints a command, with
+# localvar_inherit off: a check of an option that is off returns 1, and
+# the guard makes each check in an if, where bash fires no ERR. The guard
+# runs nothing that the trap prints, the rc of the core comes back, and
+# nocasematch is on again.
+@test "api_call: an ERR trap of the caller runs nothing in the guard of the options" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export SENTINEL="${BATS_TEST_TMPDIR}/sentinel" RESULT="${BATS_TEST_TMPDIR}/result"
+  kubehz::_api_call() { return 2; }
+  _option_guard_trap ERR
+  run cat "${RESULT}"
+  assert_output "2 on"
+  [ ! -e "${SENTINEL}" ]
+}
+
+# A nameref is no --data-var: it would read the variable that it names
+# (here a local of the core). The refusal comes before any request.
+@test "api_call: a nameref for --data-var is refused" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token" CALLS="${BATS_TEST_TMPDIR}/calls"
+  : > "${CALLS}"
+  curl() { echo call >> "${CALLS}"; printf '{}\n\n200'; }
+  export -f curl
+  _named() { local -n ref=_kac_api; kubehz::api_call --data-var ref POST https://api.example.test /api/x; }
+  run --separate-stderr _named
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a variable, not a nameref"
+  [ ! -s "${CALLS}" ]
 }
