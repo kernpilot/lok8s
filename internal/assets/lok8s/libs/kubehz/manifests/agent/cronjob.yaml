@@ -80,6 +80,20 @@ spec:
                   # shellcheck disable=SC2086 # the names split on the spaces
                   unset ${TLS_LOG_VARS} TLS_LOG_VAR
 
+                  # ── https only ──
+                  # The agent's requests use https only: they carry the bearer and the
+                  # bind secret. `lo kubehz deploy` writes an https KUBEHZ_API_URL in each
+                  # mode. Any other value stops the tick before its first request, with a
+                  # line that does not print the URL (it can hold userinfo). Each curl call
+                  # also passes --proto =https, after -q.
+                  case "${KUBEHZ_API_URL:-}" in
+                    https://*) ;;
+                    *)
+                      echo "kubehz: KUBEHZ_API_URL does not start with https://: the agent's requests use https only, so this tick sends none; set spec.kubehz.apiUrl to the https address and run 'lo kubehz deploy'" >&2
+                      exit 1
+                      ;;
+                  esac
+
                   # ── The tick budget ──
                   # activeDeadlineSeconds (120 s from the start of the Job) kills
                   # the pod, and a tick that is killed puts nothing back: a time
@@ -311,7 +325,7 @@ spec:
                     # failed attempt (No redirect, above).
                     REG_RC=0
                     REG_CODE=$(printf '%s' "${REGISTER_PAYLOAD}" |
-                      bounded 10 curl -q -fsS -o /dev/null -w '%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/agent-register" \
+                      bounded 10 curl -q --proto =https -fsS -o /dev/null -w '%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/agent-register" \
                       -H "Content-Type: application/json" \
                       --data-binary @- 2>/dev/null) || REG_RC=$?
                     if [ "${REG_RC}" -ne 0 ]; then
@@ -948,7 +962,7 @@ spec:
                   # A 3xx reply is a failed POST with no plain retry: the assessment is
                   # not its cause (No redirect, above).
                   RESPONSE=$(printf '%s' "${PAYLOAD}" |
-                    bounded 15 curl -q -fsS -w '\n%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
+                    bounded 15 curl -q --proto =https -fsS -w '\n%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
                     -H "Content-Type: application/json" \
                     -K /dev/fd/3 --data-binary @- 3<<AUTH_EOF
                   header = "Authorization: Bearer ${AGENT_TOKEN}"
@@ -971,7 +985,7 @@ spec:
                   )
                     HB_RC=0
                     RESPONSE=$(printf '%s' "${PLAIN_PAYLOAD}" |
-                      bounded 15 curl -q -fsS -w '\n%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
+                      bounded 15 curl -q --proto =https -fsS -w '\n%{http_code}' -X POST "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/heartbeat" \
                       -H "Content-Type: application/json" \
                       -K /dev/fd/3 --data-binary @- 3<<AUTH_EOF
                   header = "Authorization: Bearer ${AGENT_TOKEN}"
@@ -1068,7 +1082,7 @@ spec:
                   DES_RC=0
                   # The bearer reaches curl in a config on stdin (-K -), never on argv.
                   DES_OUT=$(printf 'header = "Authorization: Bearer %s"\n' "${AGENT_TOKEN}" |
-                    bounded 10 curl -q -sS -D - -w '\n__code=%{http_code}' -K - "$@" \
+                    bounded 10 curl -q --proto =https -sS -D - -w '\n__code=%{http_code}' -K - "$@" \
                     "${KUBEHZ_API_URL}/api/clusters/${CLUSTER_ID}/desired" 2>/dev/null) || DES_RC=$?
                   if [ "${DES_RC}" -ne 0 ]; then
                     echo "kubehz: desired-state poll failed (curl rc=${DES_RC}); retrying next tick" >&2

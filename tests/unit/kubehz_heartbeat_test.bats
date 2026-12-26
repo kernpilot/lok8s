@@ -1516,8 +1516,8 @@ _state_only() {
   # The node list has its own bound, and each curl call too: 15 s for a
   # heartbeat POST, 10 s for the desired-state poll.
   assert_line "-k 2 30 kubectl get --raw /api/v1/nodes"
-  assert_line --partial "-k 2 15 curl -q -fsS -w \\n%{http_code} -X POST https://api.example.com/api/clusters/test.example.com/heartbeat "
-  assert_line --partial "-k 2 10 curl -q -sS -D - -w "
+  assert_line --partial "-k 2 15 curl -q --proto =https -fsS -w \\n%{http_code} -X POST https://api.example.com/api/clusters/test.example.com/heartbeat "
+  assert_line --partial "-k 2 10 curl -q --proto =https -sS -D - -w "
   # Each call in the form that the BusyBox applet and GNU coreutils both
   # take: TERM after the seconds, KILL 2 s later. No call is unbounded.
   # The jq and awk steps run under `timeout -k 2 5` too, the jq of the
@@ -1573,7 +1573,7 @@ _state_only() {
   run grep -cE ' kubectl (create|apply|replace|delete) ' "${STUB_TIMEOUT_LOG}"
   assert_output "0"
   run cat "${STUB_TIMEOUT_LOG}"
-  assert_line --partial "-k 2 10 curl -q -fsS -o /dev/null -w %{http_code} -X POST https://api.example.com/api/clusters/agent-register "
+  assert_line --partial "-k 2 10 curl -q --proto =https -fsS -o /dev/null -w %{http_code} -X POST https://api.example.com/api/clusters/agent-register "
   assert_line "-k 2 5 kubectl get secret kubehz-agent -n kubehz-system -o jsonpath={.data.agent-token}"
   assert_line "-k 2 5 kubectl get secret kubehz-agent -n kubehz-system -o jsonpath={.data.claim-code}"
   assert_line "-k 2 5 kubectl get --raw /version"
@@ -2174,7 +2174,8 @@ _state_only() {
 
 # The host in the line: KUBEHZ_API_URL without the scheme and the
 # userinfo (up to the last @), with the port, and with nothing from the
-# first /, ? or # on. Each URL below gets a 3xx reply to the heartbeat: the
+# first /, ? or # on (a URL with no scheme stops at the https check
+# below). Each URL below gets a 3xx reply to the heartbeat: the
 # line names that host, and no part of the userinfo, the path, the query or
 # the fragment.
 @test "no redirect: the line of a 3xx reply names the host of KUBEHZ_API_URL only" {
@@ -2186,7 +2187,6 @@ _state_only() {
     'https://api.example.com/base/path?q=1#frag|api.example.com'
     'https://api.example.com?q=1|api.example.com'
     'https://api.example.com:8443|api.example.com:8443'
-    'api.example.com/base?q=1|api.example.com'
     'https://u:p%40x@[2001:db8::1]:8443/base?token=s3cret#frag|[2001:db8::1]:8443'
   )
   export STUB_HB_CODE=302
@@ -2202,11 +2202,37 @@ _state_only() {
   done
 }
 
+# ── https only ──
+# The agent's requests use https only. A KUBEHZ_API_URL that does not start
+# with https:// stops the tick before its first request: exit 1, one line
+# that does not print the URL, and no kubectl or curl call. The check is
+# case-sensitive, as the check of spec.kubehz.apiUrl in lo is.
+@test "https only: a KUBEHZ_API_URL that does not start with https:// stops the tick before its first request" {
+  local url
+  for url in 'http://api.example.com' 'HTTP://api.example.com' 'HTTPS://api.example.com' 'ftp://api.example.com' \
+    'api.example.com' '' 'http://u:p@api.example.com/x?q=1'; do
+    : > "${STUB_TIMEOUT_LOG}"
+    : > "${STUB_CURL_LOG}"
+    KUBEHZ_API_URL="${url}" run bash --posix "${RUNNER}"
+    assert_failure 1
+    assert_output "kubehz: KUBEHZ_API_URL does not start with https://: the agent's requests use https only, so this tick sends none; set spec.kubehz.apiUrl to the https address and run 'lo kubehz deploy'"
+    [ ! -s "${STUB_TIMEOUT_LOG}" ] || { echo "${url}: a call ran:"; cat "${STUB_TIMEOUT_LOG}"; return 1; }
+    [ ! -s "${STUB_CURL_LOG}" ]
+    [ ! -s "${STUB_UNBOUND_LOG}" ]
+  done
+  unset KUBEHZ_API_URL
+  run bash --posix "${RUNNER}"
+  assert_failure 1
+  assert_output --partial "kubehz: KUBEHZ_API_URL does not start with https://"
+  [ ! -s "${STUB_TIMEOUT_LOG}" ]
+}
+
 # ── curl reads no config file (the real curl against a local server) ──
 # Every curl call of the script passes -q first: the self-register (its
 # body can carry the bind secret), the beat with the assessment, the plain
 # retry and the desired-state poll (both with the bearer). The script runs
-# with the real curl against tests/lib/http_stub.py on 127.0.0.1: once
+# with the real curl against tests/lib/http_stub.py on 127.0.0.1 (https,
+# a certificate of the test in CURL_CA_BUNDLE): once
 # without a config file of the user (the reference), then with a hostile
 # one (a trace-ascii and an output line) in each place curl looks: CURL_HOME,
 # XDG_CONFIG_HOME, HOME. Each run writes no trace and no output file and
@@ -2242,8 +2268,10 @@ _state_only() {
 }
 JSON
   unset CURL_HOME XDG_CONFIG_HOME http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
-  http_stub_start
-  export KUBEHZ_API_URL="http://127.0.0.1:${STUB_PORT}"
+  [[ -n "$(command -v openssl)" ]] || skip "no openssl: the https stub needs a self-signed certificate"
+  stub_cert
+  http_stub_start "${STUB_CERT}" "${STUB_KEY}"
+  export CURL_CA_BUNDLE="${STUB_CERT}" KUBEHZ_API_URL="https://127.0.0.1:${STUB_PORT}"
   mkdir -p "${BATS_TEST_TMPDIR}/curlrc-none"
   ( export HOME="${BATS_TEST_TMPDIR}/curlrc-none" && bash --posix "${real}" ) > "${ref}.out" 2> "${ref}.err" || ref_rc=$?
   [ "${ref_rc}" -eq 0 ]
@@ -2369,8 +2397,9 @@ JSON
 }
 
 # ── No redirect with the real curl against a local server ──
-# The script runs with the real curl against tests/lib/http_stub.py. The
-# stub replies with a 3xx and a Location on a second stub, on another port,
+# The script runs with the real curl against tests/lib/http_stub.py, on
+# https with a certificate of the test in CURL_CA_BUNDLE. The stub replies
+# with a 3xx and a Location on a second https stub, on another port,
 # which logs each request that it gets: it gets none. The control first:
 # curl with -L sends a request to the second stub. Then three runs: a
 # 3xx reply to agent-register (the tick goes on, rc 0), to the heartbeat
@@ -2394,22 +2423,24 @@ JSON
   export HOME="${BATS_TEST_TMPDIR}/curlrc-none"
   mkdir -p "${HOME}"
   printf '{}\n' > "${STUB_ROUTES}"
-  http_stub_start
-  export KUBEHZ_API_URL="http://127.0.0.1:${STUB_PORT}"
+  [[ -n "$(command -v openssl)" ]] || skip "no openssl: the https stub needs a self-signed certificate"
+  stub_cert
+  http_stub_start "${STUB_CERT}" "${STUB_KEY}"
+  export CURL_CA_BUNDLE="${STUB_CERT}" KUBEHZ_API_URL="https://127.0.0.1:${STUB_PORT}"
   host="127.0.0.1:${STUB_PORT}"
   reg='"POST /api/clusters/agent-register"'
   hb='"POST /api/clusters/test.example.com/heartbeat"'
   # The second stub: the target of each Location. 3>&-: bats waits for each
   # process that holds its fd 3.
   : > "${log2}"
-  python3 "${_PROJECT_ROOT}/tests/lib/http_stub.py" "${pf2}" "${log2}" >/dev/null 2>&1 3>&- &
+  python3 "${_PROJECT_ROOT}/tests/lib/http_stub.py" "${pf2}" "${log2}" "${STUB_CERT}" "${STUB_KEY}" >/dev/null 2>&1 3>&- &
   STUB2_PID=$!
   for _ in $(seq 1 200); do
     [[ -s "${pf2}" ]] && break
     command sleep 0.05
   done
   [[ -s "${pf2}" ]] || { echo "the second stub has no port after 10 seconds"; return 1; }
-  elsewhere="http://127.0.0.1:$(<"${pf2}")/elsewhere"
+  elsewhere="https://127.0.0.1:$(<"${pf2}")/elsewhere"
   [[ "${elsewhere}" != "${KUBEHZ_API_URL}/elsewhere" ]]
 
   # The control: curl with -L follows the Location to the second stub.
@@ -2459,5 +2490,59 @@ JSON
   [ "$(grep -c '^POST /api/clusters/test.example.com/heartbeat ' "${STUB_LOG}")" -eq 2 ]
   kill "${STUB2_PID}" 2>/dev/null || :
   STUB2_PID=""
+  http_stub_stop
+}
+
+# ── https only: the second layer (the real curl against a local server) ──
+# Each curl call of the script also passes --proto =https. A copy of the
+# script for this test only lets http:// through the check above, and runs
+# with the real curl against the http stub: curl refuses each request, and
+# the stub logs none. The register and both heartbeat POSTs fail (curl rc
+# 1), and the tick fails before the desired-state poll (the rows of the
+# timeout log pin its --proto). The controls: curl reaches the stub without
+# --proto, and refuses it with --proto =https.
+@test "https only: with the check widened, curl refuses each http request of the script" {
+  command -v python3 >/dev/null || skip "no python3"
+  [[ -n "$(type -P curl)" ]] || skip "no curl"
+  source "${_PROJECT_ROOT}/tests/lib/http_stub.bash"
+  local real="${BATS_TEST_TMPDIR}/run-real-curl-http.sh" wide="${BATS_TEST_TMPDIR}/heartbeat-http.sh"
+  local o="${BATS_TEST_TMPDIR}/http.out" e="${BATS_TEST_TMPDIR}/http.err" hex rc
+  sed 's#^  https://\*) ;;$#  https://* | http://*) ;;#' "${HEARTBEAT}" > "${wide}"
+  [ "$(grep -c '^  https://\* | http://\*) ;;$' "${wide}")" -eq 1 ]
+  { cat "${_PROJECT_ROOT}/tests/lib/curl_capture.sh" "${BATS_TEST_TMPDIR}/stubs.sh"
+    echo 'unset -f curl'
+    cat "${wide}"; } > "${real}"
+  hex=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+  export STUB_AGENT_TOKEN="khz_agt_${hex}" STUB_CLAIM_CODE="khzc_${hex}" STUB_BEARER="khz_agt_${hex}"
+  export BIND_SECRET="${hex}${hex}${hex}${hex}"
+  export STUB_BIND_SECRET="${BIND_SECRET}"
+  export STUB_ROUTES="${BATS_TEST_TMPDIR}/routes.json"
+  cat > "${STUB_ROUTES}" <<'JSON'
+{
+  "POST /api/clusters/agent-register": {"code": 201, "bind_secret": true, "body": {"ok": true}},
+  "POST /api/clusters/test.example.com/heartbeat": {"code": 200, "body": {"ok": true}},
+  "GET /api/clusters/test.example.com/desired": {"code": 304}
+}
+JSON
+  unset CURL_HOME XDG_CONFIG_HOME http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
+  export HOME="${BATS_TEST_TMPDIR}/curlrc-none"
+  mkdir -p "${HOME}"
+  http_stub_start
+  export KUBEHZ_API_URL="http://127.0.0.1:${STUB_PORT}"
+  # The controls.
+  command curl -q -sS -o /dev/null "${KUBEHZ_API_URL}/control"
+  [ "$(grep -c '^GET /control ' "${STUB_LOG}")" -eq 1 ]
+  rc=0
+  command curl -q --proto =https -sS -o /dev/null "${KUBEHZ_API_URL}/control" 2>/dev/null || rc=$?
+  [ "${rc}" -eq 1 ]
+  [ "$(grep -c '^GET /control ' "${STUB_LOG}")" -eq 1 ]
+  : > "${STUB_LOG}"
+  rc=0
+  bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
+  [ "${rc}" -eq 1 ] || { cat "${e}"; return 1; }
+  [ ! -s "${STUB_LOG}" ] || { echo "a request reached the http stub:"; cat "${STUB_LOG}"; return 1; }
+  grep -qxF 'kubehz: agent-register attempt failed; retrying next tick' "${e}" || { cat "${e}"; return 1; }
+  grep -qxF 'kubehz: heartbeat with assessment failed (curl rc=1); retrying once without it' "${e}" || { cat "${e}"; return 1; }
+  grep -qxF 'kubehz: heartbeat POST failed (curl rc=1); retrying next tick' "${e}" || { cat "${e}"; return 1; }
   http_stub_stop
 }
