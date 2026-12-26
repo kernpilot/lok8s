@@ -3594,10 +3594,10 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   assert_output '1 off'
   : > "${FRAMES}"
   local name
-  for name in _kac_data _ko_rc KUBEHZ_SPACE_API_BODY BASH_REMATCH; do
+  for name in _kac_data _ko_rc KUBEHZ_SPACE_API_CURL_RC BASH_REMATCH; do
     run --separate-stderr kubehz::api_call --data-var "${name}" POST https://api.example.test /api/x
     [ "${status}" -eq 1 ]
-    assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*, KUBEHZ_SPACE_API_BODY, BASH_REMATCH)"
+    assert_equal "${stderr}" "[error] kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*, KUBEHZ_SPACE_API_*, BASH_REMATCH)"
   done
   [ ! -s "${FRAMES}" ]
 }
@@ -3641,6 +3641,7 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   builtin shopt -u nocasematch
   builtin unset -f shopt declare unset
   [ "${rc}" -eq 2 ]
+  [ -s "${ENV_DUMP}" ]
   run grep -c -e 'fn_canary' "${ENV_DUMP}"
   assert_output 0
   # The calls of the guard (the two options) and of the loop (the names of
@@ -3651,31 +3652,55 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   [ -s "${RAN}" ]
 }
 
-# A DEBUG trap (set -T) or an ERR trap (set -E) of the caller that prints a
-# command: the guard of the options runs nothing that a trap prints (no
-# subshell, no eval), the core gets its rc back, and the options come
-# back. The core is a stub here: the row is of the guard alone.
-@test "api_call: a DEBUG or ERR trap of the caller runs nothing in the guard of the options" {
+# Runs kubehz::api_call under nocasematch (localvar_inherit off) and one
+# trap of the caller that prints a command: DEBUG with set -T, or ERR
+# with set -E. The core is a stub that returns 2: the row is of the guard
+# of the options alone. The call is a plain statement, not in a || list
+# or an if (bash fires no ERR there), and so is the subshell. Writes the
+# rc and the state of nocasematch after the call to RESULT.
+_option_guard_trap() {
+  (
+    set +eET
+    trap - DEBUG RETURN ERR
+    if [[ "${1}" == DEBUG ]]; then set -T; else set -E; fi
+    # shellcheck disable=SC2064  # the path of the sentinel goes in now
+    trap "echo 'touch ${SENTINEL}'" "${1}"
+    shopt -u localvar_inherit 2>/dev/null
+    shopt -s nocasematch
+    kubehz::api_call GET https://api.example.test /api/x > /dev/null 2>&1
+    rc=$?
+    trap - DEBUG RETURN ERR
+    if shopt -q nocasematch; then state=on; else state=off; fi
+    printf '%s %s\n' "${rc}" "${state}" > "${RESULT}"
+  ) > /dev/null
+}
+
+# A DEBUG trap (set -T) of the caller that prints a command: the guard of
+# the options runs nothing that the trap prints (no subshell, no eval),
+# the rc of the core comes back, and nocasematch is on again.
+@test "api_call: a DEBUG trap of the caller runs nothing in the guard of the options" {
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
-  export SENTINEL="${BATS_TEST_TMPDIR}/sentinel"
+  export SENTINEL="${BATS_TEST_TMPDIR}/sentinel" RESULT="${BATS_TEST_TMPDIR}/result"
   kubehz::_api_call() { return 2; }
-  local how rc
-  for how in DEBUG ERR; do
-    rc=0
-    (
-      set +ET
-      if [[ "${how}" == DEBUG ]]; then set -T; else set -E; fi
-      # shellcheck disable=SC2064  # the path of the sentinel goes in now
-      trap "echo 'touch ${SENTINEL}'" "${how}"
-      shopt -s nocasematch
-      kubehz::api_call GET https://api.example.test /api/x > /dev/null 2>&1 || rc=$?
-      trap - "${how}"
-      shopt -q nocasematch || { echo "nocasematch is off after the call"; exit 1; }
-      exit "${rc}"
-    ) || rc=$?
-    [ "${rc}" -eq 2 ]
-    [ ! -e "${SENTINEL}" ]
-  done
+  _option_guard_trap DEBUG
+  run cat "${RESULT}"
+  assert_output "2 on"
+  [ ! -e "${SENTINEL}" ]
+}
+
+# An ERR trap (set -E) of the caller that prints a command, with
+# localvar_inherit off: a check of an option that is off returns 1, and
+# the guard makes each check in an if, where bash fires no ERR. The guard
+# runs nothing that the trap prints, the rc of the core comes back, and
+# nocasematch is on again.
+@test "api_call: an ERR trap of the caller runs nothing in the guard of the options" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export SENTINEL="${BATS_TEST_TMPDIR}/sentinel" RESULT="${BATS_TEST_TMPDIR}/result"
+  kubehz::_api_call() { return 2; }
+  _option_guard_trap ERR
+  run cat "${RESULT}"
+  assert_output "2 on"
+  [ ! -e "${SENTINEL}" ]
 }
 
 # A nameref is no --data-var: it would read the variable that it names

@@ -357,12 +357,12 @@ kubehz::_api_call() {
     return 1
   fi
   # The locals of the core and of its trace guard (_kac_*, _ko_*) would
-  # shadow a variable of the caller of that name, the core empties
-  # KUBEHZ_SPACE_API_BODY before the read, and the check above writes
-  # BASH_REMATCH.
-  if [[ "${_kac_dvar}" == _kac_* || "${_kac_dvar}" == _ko_* || "${_kac_dvar}" == KUBEHZ_SPACE_API_BODY ||
+  # shadow a variable of the caller of that name, the core empties its
+  # globals (KUBEHZ_SPACE_API_*) before the read, and the check above
+  # writes BASH_REMATCH.
+  if [[ "${_kac_dvar}" == _kac_* || "${_kac_dvar}" == _ko_* || "${_kac_dvar}" == KUBEHZ_SPACE_API_* ||
     "${_kac_dvar}" == BASH_REMATCH ]]; then
-    error "kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*, KUBEHZ_SPACE_API_BODY, BASH_REMATCH)"
+    error "kubehz::api_call: --data-var takes a name of the caller, not one of lo (_kac_*, _ko_*, KUBEHZ_SPACE_API_*, BASH_REMATCH)"
     return 1
   fi
   # A nameref would read the variable that it names, which can be one of
