@@ -250,27 +250,46 @@ _KUBEHZ_CREDENTIAL_VARS=(KUBEHZ_TOKEN HCLOUD_TOKEN KUBEHZ_AGENT_CLIENT_SECRET KU
 # alone, and the global would still reach a child. Each unset removes the
 # innermost binding: unset -n for a nameref (the nameref itself, not its
 # target), unset -v for any other (unset -n leaves a plain variable as it
-# is). The loop goes on until no binding is left. A readonly binding stops
-# it: the function prints why and returns 1.
+# is). The loop goes on until no binding is left. The shell option
+# localvar_unset (bash 5.2) would keep an unset local in its scope, with
+# the binding below it hidden: the function turns it off (it runs in a
+# subshell, so the caller keeps the option). A readonly binding stops it,
+# and so do more than 64 bindings: the function prints why and returns 1.
 kubehz::credential_vars_unset() {
   local name n decl
+  shopt -u localvar_unset 2>/dev/null || :
   for name in "${_KUBEHZ_CREDENTIAL_VARS[@]}"; do
-    for (( n = 0; n < 16; n++ )); do
+    for (( n = 0; ; n++ )); do
       decl=$(declare -p "${name}" 2>/dev/null) || continue 2
-      if [[ "${decl}" =~ ^declare\ -[a-zA-Z]*n ]]; then
-        unset -n "${name}" 2>/dev/null || break
-      else
-        unset -v "${name}" 2>/dev/null || break
+      if (( n == 64 )); then
+        error "kubehz: the variable ${name} has more than 64 bindings, so lo cannot keep it from curl; no request was sent"
+        return 1
       fi
+      if [[ "${decl}" =~ ^declare\ -[a-zA-Z]*n ]]; then
+        unset -n "${name}" 2>/dev/null && continue
+      else
+        unset -v "${name}" 2>/dev/null && continue
+      fi
+      error "kubehz: the variable ${name} is readonly, so lo cannot keep it from curl; no request was sent"
+      return 1
     done
-    error "kubehz: the variable ${name} is readonly, so lo cannot keep it from curl; no request was sent"
-    return 1
   done
 }
 
 kubehz::api_call() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the bearer and the response (a join ticket)
+  # nocasematch would match the nonce and the marks of the call in any
+  # case: the call runs again with it off, and the caller has it on
+  # again after. Before any local of the core: the read of --data-var
+  # sees the names of the caller.
+  if shopt -q nocasematch; then
+    local _kac_ncm_rc=0
+    shopt -u nocasematch
+    kubehz::api_call "$@" || _kac_ncm_rc=$?
+    shopt -s nocasematch
+    return "${_kac_ncm_rc}"
+  fi
   # +x: a local takes the export flag of an exported variable of the same
   # name, and a child would get the request body or the response (raw: no
   # child runs after its assignment today, but a later edit could add one).
@@ -385,7 +404,8 @@ kubehz::api_call() {
   # readonly name in the list stops the call before curl runs:
   # KUBEHZ_SPACE_API_CURL_RC then holds the status of unset (1), not a
   # status of curl. With mark-nul, tr maps the NUL after curl; the other
-  # calls pass the answer through cat. The status is the one of the
+  # calls drop each NUL (tr -d): bash drops one too, but with a warning
+  # on stderr that the Go twin does not print. The status is the one of the
   # subshell (curl, or 1 from the unset), with or without pipefail: the
   # writer of the config and the filter do not count.
   # kubehz::credential_vars_unset first, in the command substitution: no
@@ -408,7 +428,7 @@ kubehz::api_call() {
     ) 2>&1 1>&5 5>&-); _kac_crc=$?; } 5>&1
     printf '\n%s\n%s' "${_kac_nonce}-stderr" "${_kac_ce}"
     exit "${_kac_crc}"
-  ) | if [[ "${mode}" == mark-nul ]]; then tr '\000' '\001'; else cat; fi
+  ) | if [[ "${mode}" == mark-nul ]]; then tr '\000' '\001'; else tr -d '\000'; fi
     exit "${PIPESTATUS[1]}") || KUBEHZ_SPACE_API_CURL_RC=$?
   # curl's own lines: after the last line "<nonce>-stderr".
   _kac_errs=""

@@ -3396,3 +3396,102 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
   lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 }
+
+# The credential loop holds under localvar_unset (bash 5.2 and later: an
+# unset local in a previous scope would hide the binding below it), and
+# with many bindings: up to 64 none reaches curl, and more stop the call
+# with a line that names the cause. The caller keeps its option.
+@test "api_call: the credential loop holds under localvar_unset and with many bindings" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  # The values first in plain names: a secret scanner flags a literal next
+  # to a token name.
+  local c_global="khzt_lvu_canary_1f" c_local="khzt_lvu_local_2e"
+  export KUBEHZ_TOKEN="${c_global}"
+  export ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  _shadow() { local KUBEHZ_TOKEN="${c_local}"; kubehz::api_call GET https://api.example.test /api/x; }
+  if shopt -s localvar_unset 2>/dev/null; then
+    _shadow
+    shopt -q localvar_unset
+    shopt -u localvar_unset
+  fi
+  _nest() {
+    local KUBEHZ_TOKEN="${c_local}-${1}"
+    if (( ${1} < NEST_DEPTH )); then _nest $(( ${1} + 1 )); else kubehz::api_call GET https://api.example.test /api/x; fi
+  }
+  NEST_DEPTH=40 _nest 1
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'lvu' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_line "Authorization: Bearer ${c_local}-40"
+  : > "${CONFIGS}"
+  NEST_DEPTH=70 run --separate-stderr _nest 1
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz: the variable KUBEHZ_TOKEN has more than 64 bindings, so lo cannot keep it from curl; no request was sent"
+  [ ! -s "${CONFIGS}" ]
+}
+
+# nocasematch does not make a nonce of another case count: a 3xx after a
+# failure of curl with the nonce in upper case is a failure of the
+# transport. The caller has its option on again after the call.
+@test "api_call: under nocasematch a nonce of another case does not count" {
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="test-token" STUB_UPPER
+  curl() {
+    local n
+    n=$(curl_w_nonce "$@")
+    [[ -z "${STUB_UPPER}" ]] || n="${n^^}"
+    printf '%s\n%s\n307\n%s' '{"ok":fa' 'https://other.example/moved' "${n}"
+    echo "curl: (18) end of response with 92 bytes missing" >&2
+    return 18
+  }
+  export -f curl curl_w_nonce
+  local err="${BATS_TEST_TMPDIR}/err" rc=0
+  shopt -s nocasematch
+  STUB_UPPER=1 kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+  shopt -q nocasematch
+  shopt -u nocasematch
+  [ "${rc}" -eq 1 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}" "|18"
+  assert_equal "$(cat "${err}")" "curl: (18) end of response with 92 bytes missing"
+  # The nonce as it came still counts, also under nocasematch.
+  rc=0
+  shopt -s nocasematch
+  STUB_UPPER="" kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+  shopt -u nocasematch
+  [ "${rc}" -eq 1 ]
+  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}" "307|"
+  assert_equal "$(cat "${err}")" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+}
+
+# A NUL in a reply: no warning of bash on stderr (the Go twin prints none).
+# A redirect prints the refusal alone, and another reply keeps its body
+# without the NUL.
+@test "api_call: a NUL in a reply prints no warning of bash" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  export KUBEHZ_TOKEN="test-token" STUB_STATUS
+  curl() { printf '{"a":"x\0y"}\n%s\n%s' 'https://other.example/moved' "${STUB_STATUS}"; }
+  export -f curl
+  STUB_STATUS=307 run --separate-stderr kubehz::api_call GET https://api.example.test /api/x
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
+  local err="${BATS_TEST_TMPDIR}/err"
+  STUB_STATUS=200 kubehz::api_call GET https://api.example.test /api/x 2> "${err}"
+  [ ! -s "${err}" ]
+  assert_equal "${KUBEHZ_SPACE_API_BODY}" '{"a":"xy"}'
+}
