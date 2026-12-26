@@ -1185,7 +1185,8 @@ _hosted_bearer_stub() {
   curl() {
     local cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${CALLS}"
+    # The bearer of the test: curl gets no KUBEHZ_TOKEN in its environment.
+    [[ "${cfg}" != *"Bearer khzt_${canary}"* ]] || echo "bearer" >> "${CALLS}"
     _hosted_curl_stub "$@"
   }
   export -f curl _hosted_curl_stub
@@ -1229,7 +1230,8 @@ _destroy_trace_stub() {
   curl() {
     local cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${DESTROY_CALLS}"
+    # The bearer of the test: curl gets no KUBEHZ_TOKEN in its environment.
+    [[ "${cfg}" != *"Bearer khzt_${canary}"* ]] || echo "bearer" >> "${DESTROY_CALLS}"
     if [[ " $* " == *" DELETE "* ]]; then
       echo "delete" >> "${DESTROY_CALLS}"
       if [[ "${DELETE_REFUSE}" == 1 ]]; then

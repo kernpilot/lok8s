@@ -1832,7 +1832,8 @@ _node_bearer_stub() {
   curl() {
     local cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    # The bearer of the test: curl gets no KUBEHZ_TOKEN in its environment.
+    [[ "${cfg}" != *"Bearer khzt_${canary}"* ]] || echo "bearer" >> "${BEARERS}"
     _node_curl_stub "$@"
   }
   export -f curl _node_curl_stub

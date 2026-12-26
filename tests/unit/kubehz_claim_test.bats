@@ -383,7 +383,8 @@ _oldest_warn='[warn] kubehz: your account has 2 clusters for test.kubehz.dev. lo
   curl() {
     local url="${*: -1}" cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || printf 'bearer %s\n' "${url}" >> "${ASSESS_LOG}"
+    # The bearer of the test: curl gets no KUBEHZ_TOKEN in its environment.
+    [[ "${cfg}" != *"Bearer khzt_${canary}"* ]] || printf 'bearer %s\n' "${url}" >> "${ASSESS_LOG}"
     case "${url}" in
       */assessment) printf '%s\n\n200' '{"data":{"assessment":null}}' ;;
       *) printf '%s\n\n200' '{"data":[{"id":"cl-old","domain":"test.kubehz.dev","createdAt":"2026-01-01T00:00:00Z"}]}' ;;

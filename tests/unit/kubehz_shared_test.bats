@@ -427,14 +427,15 @@ yq_space_plan_type() {
 # STUB_SPACE_LIST, a create makes sp-123, sp-123 is Active, the kubeconfig
 # route is absent, and a join ticket of sp-123 is STUB_TICKET. A line
 # "bearer" goes to BEARERS for each call whose config on stdin holds the
-# bearer of KUBEHZ_TOKEN.
+# bearer of KUBEHZ_TOKEN (its value when the helper runs: curl gets no
+# KUBEHZ_TOKEN in its environment).
 _shared_bearer_curl() {
-  export BEARERS="${BATS_TEST_TMPDIR}/bearers"
+  export BEARERS="${BATS_TEST_TMPDIR}/bearers" STUB_WANT_BEARER="${KUBEHZ_TOKEN}"
   : > "${BEARERS}"
   curl() {
     local method="GET" url="" cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    [[ "${cfg}" != *"Bearer ${STUB_WANT_BEARER}"* ]] || echo "bearer" >> "${BEARERS}"
     while (( $# )); do
       case "$1" in
         -X) method="$2"; shift 2 ;;
@@ -3246,35 +3247,59 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
 }
 
 # A 3xx that curl got stays a redirect when curl fails after it (rc 18, a
-# body that broke off): the refusal, rc 1, the status, no curl code and no
-# body. Any other failure of curl stays one of the transport, also with a
-# status that curl wrote (a 200 that broke off, the 000 of a connect).
+# body that broke off): curl still wrote its -w lines, which end with the
+# nonce of the call. Then the refusal alone (curl's own line goes, as in
+# the Go twin), rc 1, the status, no curl code and no body. Anything else
+# after a failure of curl stays one of the transport, with curl's own line:
+# a 200, the 000 of a connect, the bytes of a body that end as the -w lines
+# do but with no nonce or with another one, and no lines at all.
 @test "api_call: a 3xx stays a redirect when curl fails after it, and nothing else does" {
   bats_require_minimum_version 1.5.0
   source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
-  export KUBEHZ_TOKEN="test-token" STUB_REPLY STUB_RC
-  curl() { printf '%s' "${STUB_REPLY}"; return "${STUB_RC}"; }
-  export -f curl
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="test-token" STUB_REPLY STUB_RC STUB_TAIL
+  local curl_line="curl: (18) end of response with 92 bytes missing"
+  # STUB_TAIL: "nonce" (the nonce of the call), "forged" (another one), or
+  # empty (none).
+  curl() {
+    printf '%s' "${STUB_REPLY}"
+    case "${STUB_TAIL}" in
+      nonce) printf '\n%s' "$(curl_w_nonce "$@")" ;;
+      forged) printf '\n%s' "lo-0123456789abcdef0123456789abcdef" ;;
+    esac
+    (( STUB_RC == 0 )) || echo "curl: (18) end of response with 92 bytes missing" >&2
+    return "${STUB_RC}"
+  }
+  export -f curl curl_w_nonce
   local err="${BATS_TEST_TMPDIR}/err" rc
-  STUB_REPLY=$'{"ok":fa\nhttps://other.example/moved\n307' STUB_RC=18 rc=0
+  STUB_REPLY=$'{"ok":fa\nhttps://other.example/moved\n307' STUB_TAIL=nonce STUB_RC=18 rc=0
   kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
   [ "${rc}" -eq 1 ]
   assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "307||"
   assert_equal "$(cat "${err}")" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
   lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
-  local reply
-  for reply in $'{"ok":tr\n\n200' $'\n\n000' $'307' ''; do
-    STUB_REPLY="${reply}" STUB_RC=18 rc=0
+  local reply tail
+  for reply in $'{"ok":tr\n\n200|nonce' $'\n\n000|nonce' $'{"ok":fa\n\n307|' $'{"ok":fa\n\n307|forged' $'307|' '|'; do
+    tail="${reply##*|}"
+    STUB_REPLY="${reply%|*}" STUB_TAIL="${tail}" STUB_RC=18 rc=0
     kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
     [ "${rc}" -eq 1 ]
     assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "|18|"
+    assert_equal "$(cat "${err}")" "${curl_line}"
+  done
+  # A 3xx with no failure: no body either. A stub with no nonce ends with
+  # the status, and so does the real curl after its nonce.
+  for tail in nonce ''; do
+    STUB_REPLY=$'{"ok":false}\nhttps://other.example/moved\n302' STUB_TAIL="${tail}" STUB_RC=0 rc=0
+    kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+    [ "${rc}" -eq 1 ]
+    assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "302||"
+    STUB_REPLY=$'{"ok":true}\n\n200' STUB_TAIL="${tail}" STUB_RC=0 rc=0
+    kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
+    [ "${rc}" -eq 0 ]
+    assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" '200||{"ok":true}'
     [ ! -s "${err}" ]
   done
-  # A 3xx with no failure: no body either.
-  STUB_REPLY=$'{"ok":false}\nhttps://other.example/moved\n302' STUB_RC=0 rc=0
-  kubehz::api_call GET https://api.example.test /api/x 2> "${err}" || rc=$?
-  [ "${rc}" -eq 1 ]
-  assert_equal "${KUBEHZ_SPACE_API_STATUS}|${KUBEHZ_SPACE_API_CURL_RC}|${KUBEHZ_SPACE_API_BODY}" "302||"
 }
 
 # No child of kubehz::api_call gets a credential in its environment, also
@@ -3306,4 +3331,68 @@ data-binary = "{\"bindSecret\":\"b\\\"s\"}"'
   run declare -p KUBEHZ_TOKEN HCLOUD_TOKEN
   assert_line 'declare -x KUBEHZ_TOKEN="khzt_env_canary_1a"'
   assert_line 'declare -x HCLOUD_TOKEN="hc_env_canary_2b"'
+}
+
+# No binding of a credential reaches a child: an exported global that a
+# caller shadows with a local, or with an assignment for one call, stays
+# out of the environment of curl too, and the bearer that the call uses is
+# the visible one. A readonly binding stops the call before curl runs.
+@test "api_call: a shadowed or one-call credential reaches no child either; a readonly one stops the call" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  # The values first in plain names: a secret scanner flags a literal next
+  # to a token name.
+  local c_global="khzt_global_canary_5e" c_hglobal="hc_global_canary_6f" c_local="khzt_local_canary_7a"
+  local c_hlocal="hc_local_canary_8b" c_temp="khzt_temp_canary_9c" c_ro="khzt_ro_canary_0d"
+  export KUBEHZ_TOKEN="${c_global}" HCLOUD_TOKEN="${c_hglobal}"
+  export ENV_DUMP="${BATS_TEST_TMPDIR}/env" CONFIGS="${BATS_TEST_TMPDIR}/configs"
+  : > "${ENV_DUMP}"
+  : > "${CONFIGS}"
+  curl() {
+    curl_capture "$@"
+    printf '%s\n' "${CURL_HEADERS}" >> "${CONFIGS}"
+    env >> "${ENV_DUMP}"
+    printf '{}\n\n200'
+  }
+  export -f curl curl_capture curl_unquote argv_log
+  _shadow_local() { local KUBEHZ_TOKEN="${c_local}"; kubehz::api_call GET https://api.example.test /api/x; }
+  _shadow_local_export() { local -x HCLOUD_TOKEN="${c_hlocal}"; kubehz::api_call --hcloud GET https://hc.example.test /v1/ssh_keys; }
+  _shadow_local
+  _shadow_local_export
+  KUBEHZ_TOKEN="${c_temp}" kubehz::api_call GET https://api.example.test /api/x
+  [ -s "${ENV_DUMP}" ]
+  run grep -c -e 'canary' "${ENV_DUMP}"
+  assert_output 0
+  run cat "${CONFIGS}"
+  assert_line "Authorization: Bearer ${c_local}"
+  assert_line "Authorization: Bearer ${c_hlocal}"
+  assert_line "Authorization: Bearer ${c_temp}"
+  : > "${CONFIGS}"
+  _readonly_call() { local -r KUBEHZ_TOKEN="${c_ro}"; kubehz::api_call GET https://api.example.test /api/x; }
+  run --separate-stderr _readonly_call
+  [ "${status}" -eq 1 ]
+  assert_equal "${stderr}" "[error] kubehz: the variable KUBEHZ_TOKEN is readonly, so lo cannot keep it from curl; no request was sent"
+  [ ! -s "${CONFIGS}" ]
+}
+
+# The exact stderr of a 307 whose body breaks off (curl rc 18) at a caller:
+# the two lines of the refusal, and not curl's own line (the Go twin prints
+# nothing of that transfer).
+@test "api_call: the stderr of a 307 whose body breaks off is the refusal alone" {
+  bats_require_minimum_version 1.5.0
+  source "${_PROJECT_ROOT}/.lok8s/libs/kubehz/shared"
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
+  export KUBEHZ_TOKEN="test-token"
+  curl() {
+    printf '%s\n%s\n307\n%s' '{"ok":fa' 'https://other.example/moved' "$(curl_w_nonce "$@")"
+    echo "curl: (18) end of response with 92 bytes missing" >&2
+    return 18
+  }
+  export -f curl curl_w_nonce
+  run --separate-stderr kubehz::api_call GET https://api.example.test /api/x
+  [ "${status}" -eq 1 ]
+  assert_output ""
+  assert_equal "${stderr}" "[error] kubehz: the api replied to GET /api/x with HTTP 307, a redirect to other.example.
+  lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
 }

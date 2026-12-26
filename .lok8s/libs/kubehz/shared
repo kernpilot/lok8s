@@ -240,6 +240,34 @@ kubehz::space_api_mint_max_time() { echo 150; }
 #   --headers FILE   curl writes the headers of the reply to FILE (-D)
 #   --quiet, --mark-nul  the modes above
 # Usage: kubehz::api_call [options] <method> <base> <path> [json_body] [mark-nul|quiet]
+# The names of the credentials that lo reads from the environment.
+_KUBEHZ_CREDENTIAL_VARS=(KUBEHZ_TOKEN HCLOUD_TOKEN KUBEHZ_AGENT_CLIENT_SECRET KUBEHZ_TOKEN_ACCESS)
+
+# kubehz::credential_vars_unset: unset each binding of each name of
+# _KUBEHZ_CREDENTIAL_VARS, in the (sub)shell that runs it, so that no child
+# gets one in its environment. A local or a one-call assignment of a
+# caller shadows an exported global: export -n would act on the shadow
+# alone, and the global would still reach a child. Each unset removes the
+# innermost binding: unset -n for a nameref (the nameref itself, not its
+# target), unset -v for any other (unset -n leaves a plain variable as it
+# is). The loop goes on until no binding is left. A readonly binding stops
+# it: the function prints why and returns 1.
+kubehz::credential_vars_unset() {
+  local name n decl
+  for name in "${_KUBEHZ_CREDENTIAL_VARS[@]}"; do
+    for (( n = 0; n < 16; n++ )); do
+      decl=$(declare -p "${name}" 2>/dev/null) || continue 2
+      if [[ "${decl}" =~ ^declare\ -[a-zA-Z]*n ]]; then
+        unset -n "${name}" 2>/dev/null || break
+      else
+        unset -v "${name}" 2>/dev/null || break
+      fi
+    done
+    error "kubehz: the variable ${name} is readonly, so lo cannot keep it from curl; no request was sent"
+    return 1
+  done
+}
+
 kubehz::api_call() {
   [[ $- != *[TE]* || -n ${_ko_at-} ]] || { local - _ko_traps _ko_rc _ko_s _ko_at="${#FUNCNAME[@]}"; _ko_traps="$(trap -p DEBUG RETURN ERR)"; trap - DEBUG RETURN ERR; set +xT -E; trap '_ko_s=$?; [[ $- != *e* ]] || { (( ${#FUNCNAME[@]} > ${_ko_at:-0} )) || { trap - DEBUG RETURN ERR; eval "${_ko_traps-}"; }; return "${_ko_s}"; }' ERR; "${FUNCNAME[0]}" "$@"; _ko_rc=$?; trap - DEBUG RETURN ERR; eval "${_ko_traps}"; return "${_ko_rc}"; }
   [[ $- != *[xa]* ]] || { local -; set +xa; }  # the bearer and the response (a join ticket)
@@ -286,7 +314,7 @@ kubehz::api_call() {
   local +x +i _kac_data="" || { error "kubehz::api_call: a local cannot be declared (a readonly name)"; return 1; }
   [[ -z "${_kac_dvar}" ]] || _kac_data="${!_kac_dvar-}"
   local method="${1}" base="${2}" path="${3}"
-  local +x +i body raw location || { error "kubehz::api_call: a local cannot be declared (a readonly name)"; return 1; }
+  local +x +i body raw location _kac_bearer _kac_nonce _kac_ce _kac_crc _kac_errs _kac_tail || { error "kubehz::api_call: a local cannot be declared (a readonly name)"; return 1; }
   body="${4:-}"
   local mode="${5:-}"
   [[ -z "${_kac_mode}" ]] || mode="${_kac_mode}"
@@ -294,9 +322,19 @@ kubehz::api_call() {
     error "kubehz::api_call: json_body and --data-var are two bodies: give one"
     return 1
   fi
-  # The -w line before the status holds the Location header of the reply
-  # as it came (%header{location}, empty when the reply has none).
-  local wfmt=$'\n%header{location}\n%{http_code}'
+  # The -w lines after the body: the Location header of the reply as it
+  # came (%header{location}, empty when the reply has none), the status,
+  # and the nonce of this call. A server cannot know the nonce, so the
+  # bytes of a body that broke off cannot pass as these lines. SRANDOM
+  # (bash 5.1 and later) comes from the random source of the kernel; an
+  # older bash has RANDOM.
+  if [[ -n "${SRANDOM:-}" ]]; then
+    printf -v _kac_nonce 'lo-%08x%08x%08x%08x' "${SRANDOM}" "${SRANDOM}" "${SRANDOM}" "${SRANDOM}"
+  else
+    printf -v _kac_nonce 'lo-%04x%04x%04x%04x%04x%04x%04x%04x' "${RANDOM}" "${RANDOM}" "${RANDOM}" \
+      "${RANDOM}" "${RANDOM}" "${RANDOM}" "${RANDOM}" "${RANDOM}"
+  fi
+  local wfmt=$'\n%header{location}\n%{http_code}\n'"${_kac_nonce}"
   # A response can hold a join ticket: the global never goes to a child
   # (set -a, or an export before), and the caller unsets it.
   declare -g +x +i KUBEHZ_SPACE_API_BODY
@@ -315,6 +353,10 @@ kubehz::api_call() {
     KUBEHZ_TOKEN) http::credential_ok KUBEHZ_TOKEN || return 1 ;;
     HCLOUD_TOKEN) http::credential_ok HCLOUD_TOKEN || return 1 ;;
   esac
+  # The bearer, read in this shell: the command substitution below clears
+  # the credential names before any child runs.
+  _kac_bearer=""
+  [[ -z "${_kac_cred}" ]] || _kac_bearer="${!_kac_cred:-}"
 
   local -a extra=() bounds=()
   [[ -n "${body}" ]] && extra=(-H "Content-Type: application/json" -d "${body}")
@@ -346,28 +388,58 @@ kubehz::api_call() {
   # calls pass the answer through cat. The status is the one of the
   # subshell (curl, or 1 from the unset), with or without pipefail: the
   # writer of the config and the filter do not count.
-  # export -n first: no child of the call (curl, tr, cat) gets a
-  # credential in its environment, also when the caller exported it (the
-  # usual way to set KUBEHZ_TOKEN or HCLOUD_TOKEN). The writer of the
-  # config is no child: it reads the value in this shell. export -n
-  # takes a readonly name and a name that is not set too, and the
-  # caller keeps its export (the substitution is a subshell).
-  raw=$(export -n KUBEHZ_TOKEN HCLOUD_TOKEN KUBEHZ_AGENT_CLIENT_SECRET KUBEHZ_TOKEN_ACCESS
-    { [[ -z "${_kac_cred}" ]] || http::curl_config header "Authorization: Bearer ${!_kac_cred:-}"; [[ -z "${_kac_dvar}" ]] || http::curl_config data-binary "${_kac_data}"; } | (
-    http::tls_log_vars_unset &&
-      curl -q -K - "${bounds[@]}" -sS -w "${wfmt}" -X "${method}" \
-        "${base}${path}" \
-        "${extra[@]}"
+  # kubehz::credential_vars_unset first, in the command substitution: no
+  # child of the call (curl, tr, cat) gets a credential in its environment,
+  # also when the caller exported it, shadowed it with a local, or set it
+  # for one call (each binding goes). The writer of the config takes the
+  # bearer from _kac_bearer. A readonly binding stops the call before curl
+  # runs, as for a TLS name (KUBEHZ_SPACE_API_CURL_RC holds 1; the TLS
+  # helper runs first in the subshell of curl). curl's own
+  # lines (stderr) come after its -w lines, behind a line
+  # "<nonce>-stderr": a redirect drops them (the Go twin prints nothing of
+  # the transfer of a redirect), any other reply prints them as before.
+  raw=$(kubehz::credential_vars_unset || exit 1
+    { [[ -z "${_kac_cred}" ]] || http::curl_config header "Authorization: Bearer ${_kac_bearer}"; [[ -z "${_kac_dvar}" ]] || http::curl_config data-binary "${_kac_data}"; } | (
+    { _kac_ce=$( (
+      http::tls_log_vars_unset &&
+        curl -q -K - "${bounds[@]}" -sS -w "${wfmt}" -X "${method}" \
+          "${base}${path}" \
+          "${extra[@]}"
+    ) 2>&1 1>&5 5>&-); _kac_crc=$?; } 5>&1
+    printf '\n%s\n%s' "${_kac_nonce}-stderr" "${_kac_ce}"
+    exit "${_kac_crc}"
   ) | if [[ "${mode}" == mark-nul ]]; then tr '\000' '\001'; else cat; fi
     exit "${PIPESTATUS[1]}") || KUBEHZ_SPACE_API_CURL_RC=$?
-  # A 3xx that curl got stays a redirect when curl failed after it (a
-  # body that broke off: rc 18). curl writes the -w lines also then, and
-  # the status is the last of them. So no caller reads such a redirect
-  # as a failure of the transport (a fall back, or a next call). Any
-  # other failure gives no reply that lo reads.
+  # curl's own lines: after the last line "<nonce>-stderr".
+  _kac_errs=""
+  case "${raw}" in
+    *$'\n'"${_kac_nonce}-stderr")
+      raw="${raw%$'\n'"${_kac_nonce}-stderr"}" ;;
+    *$'\n'"${_kac_nonce}-stderr"$'\n'*)
+      _kac_errs="${raw##*$'\n'"${_kac_nonce}-stderr"$'\n'}"
+      raw="${raw%$'\n'"${_kac_nonce}-stderr"$'\n'*}" ;;
+  esac
+  # The line breaks at the end of the reply go, as $( ) took them before
+  # the mark came after them (the -w lines of curl end with the nonce).
+  while [[ "${raw}" == *$'\n' ]]; do raw="${raw%$'\n'}"; done
+  # The -w lines end with the nonce. After a failure of curl, a status
+  # counts only right before the nonce: a 3xx there stays a redirect (a
+  # body that broke off after the reply came, rc 18), and any other reply,
+  # also bytes of a body that end as the -w lines do, is a failure of the
+  # transport. With rc 0 curl wrote all of its -w lines (a stub of the
+  # tests that prints no nonce ends with the status).
+  _kac_tail=0
+  if [[ "${raw}" == *$'\n'*$'\n'*$'\n'"${_kac_nonce}" ]]; then
+    raw="${raw%$'\n'*}"
+    _kac_tail=1
+  fi
   if [[ -n "${KUBEHZ_SPACE_API_CURL_RC}" ]]; then
-    [[ "${raw}" == *$'\n'*$'\n'* && "${raw##*$'\n'}" == 3[0-9][0-9] ]] || return 1
-    KUBEHZ_SPACE_API_CURL_RC=""
+    if (( _kac_tail )) && [[ "${raw##*$'\n'}" == 3[0-9][0-9] ]]; then
+      KUBEHZ_SPACE_API_CURL_RC=""
+    else
+      [[ -z "${_kac_errs}" ]] || printf '%s\n' "${_kac_errs}" >&2
+      return 1
+    fi
   fi
   KUBEHZ_SPACE_API_STATUS="${raw##*$'\n'}"
   raw="${raw%$'\n'*}"
@@ -376,12 +448,13 @@ kubehz::api_call() {
 
   if [[ "${KUBEHZ_SPACE_API_STATUS}" == 3* ]]; then
     # Nothing of the body of a redirect: KUBEHZ_SPACE_API_BODY stays
-    # empty.
+    # empty, and curl's own lines go too.
     KUBEHZ_SPACE_API_REDIRECT_HOST="$(kubehz::redirect_host "${base}${path}" "${location}")"
     # The path without its query: the line names the route.
     kubehz::space_redirect_refused "${method}" "${path%%\?*}" "${KUBEHZ_SPACE_API_REDIRECT_HOST}" "${_kac_api}"
     return 1
   fi
+  [[ -z "${_kac_errs}" ]] || printf '%s\n' "${_kac_errs}" >&2
   KUBEHZ_SPACE_API_BODY="${raw}"
   [[ "${KUBEHZ_SPACE_API_STATUS}" == 2* ]] || return 2
 }

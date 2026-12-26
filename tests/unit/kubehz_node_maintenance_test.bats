@@ -426,7 +426,8 @@ _refusal() {
   curl() {
     local cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || echo "bearer" >> "${BEARERS}"
+    # The bearer of the test: curl gets no KUBEHZ_TOKEN in its environment.
+    [[ "${cfg}" != *"Bearer khzt_${canary}"* ]] || echo "bearer" >> "${BEARERS}"
     _maint_curl_stub "$@"
   }
   export -f curl _maint_curl_stub

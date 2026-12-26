@@ -816,7 +816,8 @@ _status_hosted_case() {
   curl() {
     local url="${*: -1}" cfg=""
     [[ " $* " != *" -K - "* ]] || cfg="$(cat)"
-    [[ "${cfg}" != *"Bearer ${KUBEHZ_TOKEN}"* ]] || printf 'bearer %s\n' "${url}" >> "${CALLS}"
+    # The bearer of the test: curl gets no KUBEHZ_TOKEN in its environment.
+    [[ "${cfg}" != *"Bearer khzt_${canary}"* ]] || printf 'bearer %s\n' "${url}" >> "${CALLS}"
     case "${url}" in
       *"/api/clusters?perPage=500&domain=test.kubehz.dev")
         printf '{"ok":true,"data":[%s]}\n200' '{"id":"cl-old","domain":"test.kubehz.dev","hosting":"hosted","status":"Creating"}' ;;
@@ -1785,7 +1786,9 @@ _retry_sandbox() {
         "${STUB_BIND:+,\"bindSecret\":\"${STUB_BIND}\"}"
     fi
     if [[ " $* " == *'%header{location}'* ]]; then printf '\n%s\n%s' "${loc}" "${status}"; elif [[ " $* " == *'%{http_code}'* ]]; then printf '\n%s' "${status}"; fi
-    # STUB_REG_RC: curl fails after the reply (18: the body broke off).
+    # STUB_REG_RC: curl fails after the reply (18: the body broke off),
+    # with the nonce after its -w lines, as curl prints it.
+    [[ -z "${STUB_REG_RC:-}" ]] || printf '\n%s' "$(curl_w_nonce "$@")"
     return "${STUB_REG_RC:-0}"
   }
   export -f curl
@@ -2076,7 +2079,8 @@ _claim_sandbox() {
           [[ "${CURL_METHOD:-GET}" != GET ]] || printf '%s' "${CLAIM_KEYS}"
           printf '\n%s\n%s' 'https://other.example/moved' "${CLAIM_HC_STATUS:-302}"
           # CLAIM_HC_RC: curl fails after the redirect (18: the body broke
-          # off).
+          # off), with the nonce after its -w lines, as curl prints it.
+          [[ -z "${CLAIM_HC_RC:-}" ]] || printf '\n%s' "$(curl_w_nonce "$@")"
           return "${CLAIM_HC_RC:-0}"
         fi
         if [[ "${CURL_METHOD:-GET}" == GET ]]; then
@@ -3131,6 +3135,9 @@ _kept_readonly() {
 # of its own. The Go twin: TestRegisterStopsAtARedirect.
 @test "register: a redirect of the register call is refused, and the registration stops" {
   bats_require_minimum_version 1.5.0
+  # The fixture is a bind secret in form, so the check of the bind file
+  # below cannot pass on a fixture that lo would refuse anyway.
+  [[ "${BIND_NEXT}" =~ ^(khzb_)?[0-9a-f]{64}$ ]]
   local mode want="[error] kubehz: the api replied to POST /api/clusters/register with HTTP 307, a redirect to other.example.
   lo follows no redirect on a call to the api. Set spec.kubehz.apiUrl to the address that replies without a redirect."
   for mode in legacy bearer claim-key; do
@@ -3233,8 +3240,9 @@ DELETE https://hc.example/v1/ssh_keys/42"
   bats_require_minimum_version 1.5.0
   _status_yq_mock
   :args() { :; }
+  source "${_PROJECT_ROOT}/tests/lib/curl_capture.sh"
   curl() {
-    printf '%s\n%s\n307' '{"ok":fa' 'https://other.example/moved'
+    printf '%s\n%s\n307\n%s' '{"ok":fa' 'https://other.example/moved' "$(curl_w_nonce "$@")"
     return 18
   }
   export -f curl
