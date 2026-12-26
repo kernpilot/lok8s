@@ -426,6 +426,11 @@ func TestRegisterHookNamesProvisionBootstrap(t *testing.T) {
 // refused, and the registration stops" in
 // tests/unit/kubehz_register_test.bats.
 func TestRegisterStopsAtARedirect(t *testing.T) {
+	// The fixture is a bind secret in form, so the check of the bind file
+	// below cannot pass on a fixture that lo would refuse anyway.
+	if !bindSecretRe.MatchString(bindSecretFixture) {
+		t.Fatalf("bindSecretFixture is not a bind secret: %q", bindSecretFixture)
+	}
 	for _, mode := range []string{"legacy", "bearer", "claim-key"} {
 		t.Run(mode, func(t *testing.T) {
 			h, w := retryHarness(t, mode)

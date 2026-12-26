@@ -78,17 +78,17 @@ assert_argv_clean() {
 # log proves nothing. Its own grep and awk run with ARGV_LOG and ENV_LOG
 # empty: a spy would record them.
 assert_env_clean() {
-  local tool="${1}" name hits=0
+  local tool="${1}" log="${ENV_LOG}" name hits=0
   shift
-  if ! ARGV_LOG="" ENV_LOG="" grep -qxF -- "# ${tool}" "${ENV_LOG}"; then
-    echo "assert_env_clean: no environment of ${tool} in ${ENV_LOG}" >&2
+  if ! ARGV_LOG="" ENV_LOG="" grep -qxF -- "# ${tool}" "${log}"; then
+    echo "assert_env_clean: no environment of ${tool} in ${log}" >&2
     return 1
   fi
   for name in "$@"; do
     if ARGV_LOG="" ENV_LOG="" awk -v t="# ${tool}" -v n="declare -x ${name}" '
         /^# / { on = ($0 == t); next }
         on && ($0 == n || index($0, n "=") == 1) { f = 1 }
-        END { exit !f }' "${ENV_LOG}"; then
+        END { exit !f }' "${log}"; then
       echo "${tool} got ${name} in its environment" >&2
       hits=$(( hits + 1 ))
     fi
