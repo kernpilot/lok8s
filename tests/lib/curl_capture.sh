@@ -157,10 +157,11 @@ argv_log() {
 # the nonce that kubehz::api_call ends its -w lines with. A stub that ends a
 # reply after a failure of curl (rc 18) prints it, as curl does.
 curl_w_nonce() {
-  local _cw_prev="" _cw_a _cw_w=""
+  _cw_prev="" _cw_w=""
   for _cw_a in "$@"; do
-    [[ "${_cw_prev}" != -w ]] || _cw_w="${_cw_a}"
+    [ "${_cw_prev}" != -w ] || _cw_w="${_cw_a}"
     _cw_prev="${_cw_a}"
   done
-  printf '%s' "${_cw_w##*$'\n'}"
+  printf '%s' "${_cw_w##*
+}"
 }
