@@ -335,6 +335,256 @@ _run_lo_stubbed() {
     || { cat "${dir}/log"; return 1; }
 }
 
+# _guard_trap_probe <name> <options> <kinds> [fail]: the probe of the tests
+# below. It runs a function with the trace guard of
+# keysonly::read_checked_file in a new bash, under the options <options>
+# (set -T, set -E or both) and a trap of the caller for each kind in
+# <kinds> (DEBUG, RETURN, ERR). Each trap writes its kind, the subshell
+# level and the function of each of its runs to the file log. With fail,
+# the function ends with a failed command, so that it returns 1. After the
+# call, the new bash runs the traps again: DEBUG before the next commands,
+# RETURN when the function other returns, ERR after a failed command. It
+# writes its options and its traps before and after the call with no
+# command substitution, so that no trap of the probe itself runs in a
+# subshell.
+_guard_trap_probe() {
+  local guard dir="${BATS_TEST_TMPDIR}/read-${1}" last=':'
+  [[ "${4-}" != fail ]] || last='false'
+  guard="$(sed -n '/^keysonly::read_checked_file() {$/{n;p;q;}' "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh")"
+  [[ "${guard}" == '  [[ $- != *[TE]* '* ]] || { echo "no trace guard: ${guard}"; return 1; }
+  mkdir -p "${dir}"
+  {
+    printf 'probe() {\n%s\n' "${guard}"
+    # shellcheck disable=SC2016 # the lines of the probe
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
+      '  echo "probe went on"' \
+      "  ${last}" \
+      '}' \
+      'other() { :; }' \
+      'log_line='\''printf "%s %s %s\n" KIND "${BASH_SUBSHELL}" "${FUNCNAME[0]-main}" >> "${PROBE_DIR}/log"'\'
+  } > "${dir}/probe.sh"
+  export PROBE_DIR="${dir}"
+  # shellcheck disable=SC2016 # the script of the new bash
+  run bash -c '
+    set +eET; trap - DEBUG RETURN ERR
+    d="$1" opts="$2" kinds="$3"
+    source "${d}/probe.sh"
+    set "${opts}"
+    for kind in ${kinds}; do trap "${log_line/KIND/${kind}}" "${kind}"; done
+    { printf "%s\n" "$-"; trap -p DEBUG RETURN ERR; } > "${d}/before"
+    probe
+    rc=$?
+    { printf "%s\n" "$-"; trap -p DEBUG RETURN ERR; } > "${d}/after"
+    echo "probe rc ${rc}"
+    other
+    false
+    trap - DEBUG RETURN ERR
+    cmp -s "${d}/before" "${d}/after" && echo "state back"' _ "${dir}" "${2}" "${3}"
+}
+
+# The trace guard reads the traps of its caller with functrace off
+# (utils/keysonly.sh): the command substitution of the read inherits no
+# DEBUG or RETURN trap. For each kind of trap, and for the three kinds
+# under set -T and set -E together, the trap of the caller runs at the
+# subshell level of the caller only (0), the function goes on, the options
+# and the traps of the caller are back after the call, and the trap runs
+# again after it.
+@test "the trace guard reads the traps with functrace off: a DEBUG trap of the caller" {
+  local log="${BATS_TEST_TMPDIR}/read-debug/log"
+  _guard_trap_probe debug -T DEBUG
+  assert_success
+  assert_output $'probe went on\nprobe rc 0\nstate back'
+  grep -qx 'DEBUG 0 probe' "${log}" || { echo "the trap did not run in the function:"; cat "${log}"; return 1; }
+  grep -qx 'DEBUG 0 other' "${log}" || { echo "the trap did not run after the call:"; cat "${log}"; return 1; }
+  ! grep -qv '^DEBUG 0 ' "${log}" || { echo "the trap ran in a subshell:"; grep -v '^DEBUG 0 ' "${log}"; return 1; }
+}
+
+@test "the trace guard reads the traps with functrace off: a RETURN trap of the caller" {
+  local log="${BATS_TEST_TMPDIR}/read-return/log"
+  _guard_trap_probe return -T RETURN
+  assert_success
+  assert_output $'probe went on\nprobe rc 0\nstate back'
+  [ "$(cat "${log}")" = $'RETURN 0 probe\nRETURN 0 other' ] || { cat "${log}"; return 1; }
+}
+
+@test "the trace guard reads the traps with functrace off: an ERR trap of the caller" {
+  local log="${BATS_TEST_TMPDIR}/read-err/log"
+  _guard_trap_probe err -E ERR
+  assert_success
+  assert_output $'probe went on\nprobe rc 0\nstate back'
+  [ "$(cat "${log}")" = 'ERR 0 main' ] || { cat "${log}"; return 1; }
+}
+
+# A failed command at the end of the function, under set -E: the function
+# returns 1, and the ERR trap of the caller runs once for the call, in the
+# frame of the caller, and not in the function. Then it runs once more for
+# the failed command after the call.
+@test "the trace guard reads the traps with functrace off: an ERR trap of the caller and a failed command" {
+  local log="${BATS_TEST_TMPDIR}/read-err-fail/log"
+  _guard_trap_probe err-fail -E ERR fail
+  assert_success
+  assert_output $'probe went on\nprobe rc 1\nstate back'
+  [ "$(cat "${log}")" = $'ERR 0 main\nERR 0 main' ] || { cat "${log}"; return 1; }
+}
+
+# set -T and set -E together, with a DEBUG, a RETURN and an ERR trap of
+# the caller, and a failed command at the end of the function.
+@test "the trace guard reads the traps with functrace off: three traps of the caller under set -ET" {
+  local log="${BATS_TEST_TMPDIR}/read-all/log"
+  _guard_trap_probe all -ET 'DEBUG RETURN ERR' fail
+  assert_success
+  assert_output $'probe went on\nprobe rc 1\nstate back'
+  ! grep -qv '^[A-Z]* 0 ' "${log}" || { echo "a trap ran in a subshell:"; grep -v '^[A-Z]* 0 ' "${log}"; return 1; }
+  grep -qx 'DEBUG 0 probe' "${log}" || { echo "the DEBUG trap did not run in the function:"; cat "${log}"; return 1; }
+  grep -qx 'DEBUG 0 other' "${log}" || { echo "the DEBUG trap did not run after the call:"; cat "${log}"; return 1; }
+  [ "$(grep -v '^DEBUG ' "${log}")" = $'RETURN 0 probe\nERR 0 main\nRETURN 0 other\nERR 0 main' ] || { cat "${log}"; return 1; }
+}
+
+# _guard_errexit_probe: the probe of the test below. It runs a function
+# with the trace guard of keysonly::read_checked_file in a new bash, under
+# set -eET and a DEBUG, a RETURN and an ERR trap of the caller. A command
+# fails in the middle of the function. Each trap writes its kind, the
+# subshell level and the function of each of its runs to the file log. The
+# ERR trap also writes the options and the traps of the caller to the file
+# after, as the new bash wrote them to the file before ahead of the call.
+_guard_errexit_probe() {
+  local guard dir="${BATS_TEST_TMPDIR}/read-errexit"
+  guard="$(sed -n '/^keysonly::read_checked_file() {$/{n;p;q;}' "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh")"
+  [[ "${guard}" == '  [[ $- != *[TE]* '* ]] || { echo "no trace guard: ${guard}"; return 1; }
+  mkdir -p "${dir}"
+  {
+    printf 'probe() {\n%s\n' "${guard}"
+    # shellcheck disable=SC2016 # the lines of the probe
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
+      '  echo "probe went on"' \
+      '  false' \
+      '  echo "probe went on after the failed command"' \
+      '}' \
+      'log_line='\''printf "%s %s %s\n" KIND "${BASH_SUBSHELL}" "${FUNCNAME[0]-main}" >> "${PROBE_DIR}/log"'\' \
+      'st_line='\''printf "%s\n" "$-" > "${PROBE_DIR}/after"; builtin trap -p DEBUG RETURN ERR >> "${PROBE_DIR}/after"'\'
+  } > "${dir}/probe.sh"
+  export PROBE_DIR="${dir}"
+  # shellcheck disable=SC2016 # the script of the new bash
+  run bash -c '
+    set +eET; trap - DEBUG RETURN ERR
+    d="$1"
+    source "${d}/probe.sh"
+    set -eET
+    trap "${log_line/KIND/DEBUG}" DEBUG
+    trap "${log_line/KIND/RETURN}" RETURN
+    trap "${log_line/KIND/ERR}; ${st_line}" ERR
+    printf "%s\n" "$-" > "${d}/before"
+    builtin trap -p DEBUG RETURN ERR >> "${d}/before"
+    probe
+    echo "caller went on"' _ "${dir}"
+}
+
+# Under set -eET, a failed command in the middle of the function: the
+# function stops there, and the failure reaches the caller as under
+# errexit. The ERR trap of the caller runs once, in the frame of the
+# caller, with the options and the traps of the caller back. Then errexit
+# ends the shell with the status of the failed command.
+@test "the trace guard sets the traps back under set -eET: a failed command in the function" {
+  local dir="${BATS_TEST_TMPDIR}/read-errexit" opts
+  _guard_errexit_probe
+  assert_failure 1
+  assert_output "probe went on"
+  ! grep -qv '^[A-Z]* 0 ' "${dir}/log" || { echo "a trap ran in a subshell:"; grep -v '^[A-Z]* 0 ' "${dir}/log"; return 1; }
+  [ "$(grep '^ERR ' "${dir}/log")" = 'ERR 0 main' ] || { cat "${dir}/log"; return 1; }
+  cmp -s "${dir}/before" "${dir}/after" || { echo "before:"; cat "${dir}/before"; echo "after:"; cat "${dir}/after" 2>&1; return 1; }
+  opts="$(head -n 1 "${dir}/after")"
+  [[ "${opts}" == *e* && "${opts}" == *E* && "${opts}" == *T* ]] || { echo "${opts}"; return 1; }
+  [ "$(grep -c '^trap -- ' "${dir}/after")" -eq 3 ] || { cat "${dir}/after"; return 1; }
+}
+
+# _guard_read_probe <case>: the probe of the three tests below. It runs a
+# function with the trace guard of keysonly::read_checked_file in a new
+# bash, under set -T and the state of the caller of <case>:
+#   trap-fn       a function of the caller named trap, which prints a
+#                 command line for -p and then runs the builtin; a DEBUG
+#                 trap.
+#   xtrace        set -x, a trace to stdout (BASH_XTRACEFD=1) and a PS4
+#                 that holds a newline and a command line.
+#   xtrace-debug  the trace and the PS4 of xtrace, and a DEBUG trap that
+#                 turns on xtrace before the read of the traps, and nowhere
+#                 else. So the trap does not turn xtrace on again before the
+#                 state after the call is written.
+# Each command line writes the file sentinel. The new bash writes its
+# options and its traps before and after the call, each with a simple
+# command and the builtin, so that a trace goes to stdout and not into the
+# files.
+_guard_read_probe() {
+  local guard dir="${BATS_TEST_TMPDIR}/read-${1}"
+  guard="$(sed -n '/^keysonly::read_checked_file() {$/{n;p;q;}' "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh")"
+  [[ "${guard}" == '  [[ $- != *[TE]* '* ]] || { echo "no trace guard: ${guard}"; return 1; }
+  mkdir -p "${dir}"
+  {
+    printf 'probe() {\n%s\n' "${guard}"
+    # shellcheck disable=SC2016 # the lines of the probe
+    printf '%s\n' '  [[ $- != *[xa]* ]] || { local -; set +xa; }' \
+      '  echo "probe went on"' \
+      '}' \
+      'st() { printf "%s\n" "$-" > "${PROBE_DIR}/$1"; builtin trap -p DEBUG RETURN ERR >> "${PROBE_DIR}/$1"; }'
+  } > "${dir}/probe.sh"
+  export PROBE_DIR="${dir}"
+  # shellcheck disable=SC2016 # the script of the new bash
+  run bash -c '
+    set +eET; trap - DEBUG RETURN ERR
+    d="$1"
+    source "${d}/probe.sh"
+    line="touch ${d@Q}/sentinel"
+    case "$2" in
+      trap-fn)
+        trap() { [[ "${1-}" != -p ]] || printf "%s\n" "${line}"; builtin trap "$@"; }
+        set -T; trap ":" DEBUG ;;
+      xtrace) PS4="+ "$'"'"'\n'"'"'"${line}"$'"'"'\n'"'"'; BASH_XTRACEFD=1; set -xT ;;
+      xtrace-debug) PS4="+ "$'"'"'\n'"'"'"${line}"$'"'"'\n'"'"'; BASH_XTRACEFD=1; set -xT
+        trap '"'"'[[ "${BASH_COMMAND}" != _ko_traps=* ]] || set -x'"'"' DEBUG ;;
+    esac
+    st before
+    probe
+    st after
+    builtin trap - DEBUG RETURN ERR
+    { set +x; } 2> /dev/null
+    cmp -s "${d}/before" "${d}/after" && echo "state back"' _ "${dir}" "${1}"
+}
+
+# The trace guard reads the traps through the builtin, with tracing and
+# functrace off (utils/keysonly.sh). Under a function of the caller named
+# trap, and under a trace to stdout with a PS4 that holds a command line,
+# the command line does not run, the function goes on, and the options
+# (xtrace too) and the traps of the caller are back after the call.
+@test "the trace guard reads the traps through the builtin: a function of the caller named trap" {
+  local dir="${BATS_TEST_TMPDIR}/read-trap-fn"
+  _guard_read_probe trap-fn
+  assert_success
+  assert_output $'probe went on\nstate back'
+  [ ! -e "${dir}/sentinel" ] || { echo "the command line ran"; return 1; }
+  [[ "$(head -n 1 "${dir}/after")" == *T* ]] || { cat "${dir}/after"; return 1; }
+  grep -qxF "trap -- ':' DEBUG" "${dir}/after" || { cat "${dir}/after"; return 1; }
+}
+
+@test "the trace guard reads the traps with tracing off: a trace to stdout under set -xT" {
+  local dir="${BATS_TEST_TMPDIR}/read-xtrace"
+  _guard_read_probe xtrace
+  assert_success
+  assert_line "probe went on"
+  assert_line "state back"
+  [ ! -e "${dir}/sentinel" ] || { echo "the command line ran"; return 1; }
+  [[ "$(head -n 1 "${dir}/after")" == *x*T* ]] || { cat "${dir}/after"; return 1; }
+}
+
+@test "the trace guard reads the traps with tracing off: a trace to stdout and a DEBUG trap that turns on tracing before the read" {
+  local dir="${BATS_TEST_TMPDIR}/read-xtrace-debug"
+  _guard_read_probe xtrace-debug
+  assert_success
+  assert_line "probe went on"
+  assert_line "state back"
+  [ ! -e "${dir}/sentinel" ] || { echo "the command line ran"; return 1; }
+  [[ "$(head -n 1 "${dir}/after")" == *x*T* ]] || { cat "${dir}/after"; return 1; }
+  grep -qF "_ko_traps=* ]] || set -x' DEBUG" "${dir}/after" || { cat "${dir}/after"; return 1; }
+}
+
 # The second line of the guard turns off allexport (set -a) too: under
 # allexport each assignment of a function, also to a local, goes into the
 # environment of each child that it starts (utils/keysonly.sh). Each trace
@@ -352,6 +602,7 @@ _run_lo_stubbed() {
     line="${hit#*:*:}"
     line="${line//"${second#  }"/}"
     line="${line//'set +xT -E;'/}"
+    line="${line//'{ set +x; } > /dev/null 2>&1; builtin trap -p'/}"
     [[ ! "${line}" =~ set[[:space:]]+(\+[[:alpha:]]*[xa]|\+o[[:space:]]+(xtrace|allexport)) ]] ||
       { echo "not a guard line: ${hit}"; return 1; }
   done
