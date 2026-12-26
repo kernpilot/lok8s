@@ -527,8 +527,10 @@ _node_list() {
 }
 
 teardown() {
-  # The local server of the real-curl case (tests/lib/http_stub.bash).
+  # The local server of the real-curl case (tests/lib/http_stub.bash), and
+  # the second one of the no-redirect case.
   [[ -z "${STUB_PID:-}" ]] || kill "${STUB_PID}" 2>/dev/null || :
+  [[ -z "${STUB2_PID:-}" ]] || kill "${STUB2_PID}" 2>/dev/null || :
   teardown_tmpdir
 }
 
@@ -2170,6 +2172,36 @@ _state_only() {
   assert_output "${before}"
 }
 
+# The host in the line: KUBEHZ_API_URL without the scheme and the
+# userinfo (up to the last @), with the port, and with nothing from the
+# first /, ? or # on. Each URL below gets a 3xx reply to the heartbeat: the
+# line names that host, and no part of the userinfo, the path, the query or
+# the fragment.
+@test "no redirect: the line of a 3xx reply names the host of KUBEHZ_API_URL only" {
+  local c url want line part
+  local -a cases=(
+    'https://u:p%40x@api.example.com/|api.example.com'
+    'https://u:p@x@api.example.com/|api.example.com'
+    'https://[2001:db8::1]:8443/x|[2001:db8::1]:8443'
+    'https://api.example.com/base/path?q=1#frag|api.example.com'
+    'https://api.example.com?q=1|api.example.com'
+    'https://api.example.com:8443|api.example.com:8443'
+    'api.example.com/base?q=1|api.example.com'
+    'https://u:p%40x@[2001:db8::1]:8443/base?token=s3cret#frag|[2001:db8::1]:8443'
+  )
+  export STUB_HB_CODE=302
+  for c in "${cases[@]}"; do
+    url="${c%|*}" want="${c##*|}"
+    KUBEHZ_API_URL="${url}" run bash --posix "${RUNNER}"
+    assert_failure 1
+    assert_line "kubehz: the api at ${want} replied to the heartbeat with HTTP 302, a redirect; the agent follows no redirect: retrying next tick"
+    line="$(printf '%s\n' "${output}" | grep -F 'a redirect; the agent follows no redirect')"
+    for part in 'u:' 'p%40x' '%40' 'p@x' '/x' '/base' 'path' 'q=1' 'token' 's3cret' 'frag' '#' '?'; do
+      [[ "${line}" != *"${part}"* ]] || { echo "${url}: the line holds ${part}: ${line}"; return 1; }
+    done
+  done
+}
+
 # ── curl reads no config file (the real curl against a local server) ──
 # Every curl call of the script passes -q first: the self-register (its
 # body can carry the bind secret), the beat with the assessment, the plain
@@ -2338,8 +2370,9 @@ JSON
 
 # ── No redirect with the real curl against a local server ──
 # The script runs with the real curl against tests/lib/http_stub.py. The
-# stub replies with a 3xx and a Location of /elsewhere on the stub itself,
-# and it logs each request: no request goes to /elsewhere. Three runs: a
+# stub replies with a 3xx and a Location on a second stub, on another port,
+# which logs each request that it gets: it gets none. The control first:
+# curl with -L sends a request to the second stub. Then three runs: a
 # 3xx reply to agent-register (the tick goes on, rc 0), to the heartbeat
 # with the assessment (rc 1, one POST, no plain retry), and to the plain
 # retry (rc 1, two POSTs). The lines name the status and the host only.
@@ -2348,7 +2381,7 @@ JSON
   [[ -n "$(type -P curl)" ]] || skip "no curl"
   source "${_PROJECT_ROOT}/tests/lib/http_stub.bash"
   local real="${BATS_TEST_TMPDIR}/run-real-curl-nr.sh" o="${BATS_TEST_TMPDIR}/nr.out" e="${BATS_TEST_TMPDIR}/nr.err"
-  local hex rc host reg hb
+  local hex rc host reg hb elsewhere pf2="${BATS_TEST_TMPDIR}/stub2.port" log2="${BATS_TEST_TMPDIR}/stub2.log"
   { cat "${_PROJECT_ROOT}/tests/lib/curl_capture.sh" "${BATS_TEST_TMPDIR}/stubs.sh"
     echo 'unset -f curl'
     cat "${HEARTBEAT}"; } > "${real}"
@@ -2366,42 +2399,65 @@ JSON
   host="127.0.0.1:${STUB_PORT}"
   reg='"POST /api/clusters/agent-register"'
   hb='"POST /api/clusters/test.example.com/heartbeat"'
+  # The second stub: the target of each Location. 3>&-: bats waits for each
+  # process that holds its fd 3.
+  : > "${log2}"
+  python3 "${_PROJECT_ROOT}/tests/lib/http_stub.py" "${pf2}" "${log2}" >/dev/null 2>&1 3>&- &
+  STUB2_PID=$!
+  for _ in $(seq 1 200); do
+    [[ -s "${pf2}" ]] && break
+    command sleep 0.05
+  done
+  [[ -s "${pf2}" ]] || { echo "the second stub has no port after 10 seconds"; return 1; }
+  elsewhere="http://127.0.0.1:$(<"${pf2}")/elsewhere"
+  [[ "${elsewhere}" != "${KUBEHZ_API_URL}/elsewhere" ]]
+
+  # The control: curl with -L follows the Location to the second stub.
+  printf '{%s: {"code": 302, "headers": {"Location": "%s"}}}\n' "${reg}" "${elsewhere}" > "${STUB_ROUTES}"
+  command curl -q -sS -L -o /dev/null -X POST "${KUBEHZ_API_URL}/api/clusters/agent-register" 2>/dev/null || :
+  [ "$(grep -c '^POST /elsewhere ' "${log2}")" -eq 1 ] || { echo "the control did not reach the second stub:"; cat "${log2}"; return 1; }
+  : > "${log2}"
 
   # A 3xx reply to agent-register: the tick goes on.
-  printf '{%s: {"code": 302, "headers": {"Location": "/elsewhere"}}, %s: {"code": 200, "body": {"ok": true}}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
-    "${reg}" "${hb}" > "${STUB_ROUTES}"
+  printf '{%s: {"code": 302, "headers": {"Location": "%s"}}, %s: {"code": 200, "body": {"ok": true}}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
+    "${reg}" "${elsewhere}" "${hb}" > "${STUB_ROUTES}"
   : > "${STUB_LOG}"
   rc=0
   bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
+  # First: no request went to the Location.
+  [ ! -s "${log2}" ] || { echo "a request went to the Location:"; cat "${log2}"; return 1; }
   [ "${rc}" -eq 0 ] || { cat "${e}"; return 1; }
   grep -qxF "kubehz: the api at ${host} replied to agent-register with HTTP 302, a redirect; the agent follows no redirect: retrying next tick" "${e}" || { cat "${e}"; return 1; }
   [ "$(grep -c '^POST /api/clusters/agent-register ' "${STUB_LOG}")" -eq 1 ]
-  ! grep -q '/elsewhere' "${STUB_LOG}" || { cat "${STUB_LOG}"; return 1; }
 
   # A 3xx reply to the heartbeat with the assessment: a failed tick, no
   # plain retry.
-  printf '{%s: {"code": 201, "body": {"ok": true}}, %s: {"code": 302, "headers": {"Location": "/elsewhere"}}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
-    "${reg}" "${hb}" > "${STUB_ROUTES}"
+  printf '{%s: {"code": 201, "body": {"ok": true}}, %s: {"code": 302, "headers": {"Location": "%s"}}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
+    "${reg}" "${hb}" "${elsewhere}" > "${STUB_ROUTES}"
   : > "${STUB_LOG}"
   rc=0
   bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
+  # First: no request went to the Location.
+  [ ! -s "${log2}" ] || { echo "a request went to the Location:"; cat "${log2}"; return 1; }
   [ "${rc}" -eq 1 ] || { cat "${e}"; return 1; }
   grep -qxF "kubehz: the api at ${host} replied to the heartbeat with HTTP 302, a redirect; the agent follows no redirect: retrying next tick" "${e}" || { cat "${e}"; return 1; }
   ! grep -qF 'retrying once without it' "${e}" || { cat "${e}"; return 1; }
   [ "$(grep -c '^POST /api/clusters/test.example.com/heartbeat ' "${STUB_LOG}")" -eq 1 ]
-  ! grep -q '/elsewhere' "${STUB_LOG}" || { cat "${STUB_LOG}"; return 1; }
 
   # The beat with the assessment gets a 400, and the plain retry a 3xx: a
   # failed tick.
-  printf '{%s: {"code": 201, "body": {"ok": true}}, %s: {"code": 302, "headers": {"Location": "/elsewhere"}, "fail_if_body_has": "\\"assessment\\""}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
-    "${reg}" "${hb}" > "${STUB_ROUTES}"
+  printf '{%s: {"code": 201, "body": {"ok": true}}, %s: {"code": 302, "headers": {"Location": "%s"}, "fail_if_body_has": "\\"assessment\\""}, "GET /api/clusters/test.example.com/desired": {"code": 304}}\n' \
+    "${reg}" "${hb}" "${elsewhere}" > "${STUB_ROUTES}"
   : > "${STUB_LOG}"
   rc=0
   bash --posix "${real}" > "${o}" 2> "${e}" || rc=$?
+  # First: no request went to the Location.
+  [ ! -s "${log2}" ] || { echo "a request went to the Location:"; cat "${log2}"; return 1; }
   [ "${rc}" -eq 1 ] || { cat "${e}"; return 1; }
   grep -qF 'retrying once without it' "${e}" || { cat "${e}"; return 1; }
   grep -qxF "kubehz: the api at ${host} replied to the heartbeat with HTTP 302, a redirect; the agent follows no redirect: retrying next tick" "${e}" || { cat "${e}"; return 1; }
   [ "$(grep -c '^POST /api/clusters/test.example.com/heartbeat ' "${STUB_LOG}")" -eq 2 ]
-  ! grep -q '/elsewhere' "${STUB_LOG}" || { cat "${STUB_LOG}"; return 1; }
+  kill "${STUB2_PID}" 2>/dev/null || :
+  STUB2_PID=""
   http_stub_stop
 }
