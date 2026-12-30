@@ -31,7 +31,8 @@ updates:
     # One pull request for each dependency, across all three directories.
     # The root go.mod replaces the kustomize module with ./kustomize, so a
     # bump in kustomize/go.mod alone fails CI until the root module lists
-    # the same version. A grouped update moves both go.mod files together.
+    # that version or a newer one. A grouped update moves both go.mod files
+    # together.
     # This applies to version updates only: a security update still comes
     # as one pull request for each directory.
     groups:
