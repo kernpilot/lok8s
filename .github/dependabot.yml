@@ -28,6 +28,16 @@ updates:
       interval: weekly
     commit-message:
       prefix: "chore(deps)"
+    # One pull request for each dependency, across all three directories.
+    # The root go.mod replaces the kustomize module with ./kustomize, so a
+    # bump in kustomize/go.mod alone fails CI until the root module lists
+    # that version or a newer one. A grouped update moves both go.mod files
+    # together.
+    # This applies to version updates only: a security update still comes
+    # as one pull request for each directory.
+    groups:
+      go-modules:
+        group-by: dependency-name
     # Note for the reviewer of a kustomize / khelm / helm bump: those pins
     # are drift-tested in internal/toolchain/pins.go against go.mod, the
     # .bin/b.yaml template and the contributor .bin/b.yaml (refresh
