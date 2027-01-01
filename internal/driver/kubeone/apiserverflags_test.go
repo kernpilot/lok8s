@@ -229,6 +229,14 @@ var apiServerFlagsAliases = []struct {
 	{"a mapping of the spec wins over a merged text", "base: &base {apiServer: 5}\n" + testSpecYAML + "  controlPlane: {apiServer: {flags: {profiling: \"true\"}}, <<: *base}\n",
 		map[string]any{"profiling": "true"}},
 	{"a null of the spec wins over a merged mapping", "base: &base {apiServer: {flags: {profiling: \"false\"}}}\n" + testSpecYAML + "  controlPlane: {apiServer: ~, <<: *base}\n", nil},
+	// The second mapping of the list holds another kind of value: a read
+	// of the value without the merge rule of the YAML spec would take it
+	// (the last mapping), so these pin the rule on the tag read and on the
+	// control character read of the bash twin.
+	{"a merge list: a null in the second mapping does not count", "a: &a {flags: {profiling: \"false\"}}\nb: &b {flags: {profiling: ~}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: {<<: [*a, *b]}\n",
+		map[string]any{"profiling": "false"}},
+	{"a merge list: a line end in the second mapping does not count", "a: &a {flags: {profiling: \"false\"}}\nb: &b {flags: {profiling: \"x\\ny\"}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: {<<: [*a, *b]}\n",
+		map[string]any{"profiling": "false"}},
 	{"the first mapping of a merge list wins", "a: &a {flags: {profiling: \"false\"}}\nb: &b {flags: {profiling: \"true\"}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: {<<: [*a, *b]}\n",
 		map[string]any{"profiling": "false"}},
 }

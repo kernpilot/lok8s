@@ -96,7 +96,9 @@ spec:
                                            #   apiServer other than flags; absent / null / {} = manifest unchanged;
                                            #   an alias (*name) at controlPlane / apiServer / flags is followed, and so
                                            #   is a merge key (<<) there (YAML-spec rule: own key wins, first map of a
-                                           #   merge list wins); a << inside flags is refused;
+                                           #   merge list wins); a << inside flags is refused; the apiServer fields
+                                           #   are checked AS WRITTEN: a typo inside a MERGED map (`flgs`) and a
+                                           #   quoted "<<" key pass with no error and give no flags;
                                            #   checked BEFORE provider provision and again at render;
                                            #   no check that kube-apiserver knows the flag (unknown flag = apiserver
                                            #   does not start). Running cluster: `kubeone apply --force-upgrade`

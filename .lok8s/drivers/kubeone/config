@@ -404,8 +404,19 @@ kubeone::_inject_audit_log() {
 kubeone::_apiserver_flags_read() {
   local cluster_yaml="${1}" path=".spec" hop tag key val field
   local fix="Set spec.controlPlane.apiServer.flags to a mapping of kube-apiserver flag names to values."
+  local merge=--yaml-fix-merge-anchor-to-spec
+  # The arrays can be empty: each expansion has the + guard (in bash before
+  # 4.4, an empty "${a[@]}" under set -u is an unbound variable).
   local -a keys=() names=() vals=()
   _APISERVER_FLAG_NAMES=() _APISERVER_FLAG_VALUES=()
+
+  # Each read below passes --yaml-fix-merge-anchor-to-spec, which a yq
+  # before v4.47.1 does not know. Name that cause, not a read that failed.
+  # (Go reads without yq: this line is bash only.)
+  if ! yq "${merge}" --version >/dev/null 2>&1; then
+    error "apiserver flags: $(keysonly::yq_cause)"
+    return 1
+  fi
 
   # The hops to the flags, one by one. yq reads a path through a scalar as
   # nothing and cannot read a key of a list, so each hop must be a mapping,
@@ -417,7 +428,6 @@ kubeone::_apiserver_flags_read() {
   # YAML spec (--yaml-fix-merge-anchor-to-spec): a key of the mapping wins
   # over a merged key, and in a merge list the first mapping wins. With that
   # option yq prints no warning for a merge key.
-  local merge=--yaml-fix-merge-anchor-to-spec
   for hop in controlPlane apiServer flags; do
     path+=".${hop}"
     tag=$(yq "${merge}" -r "${path} | ${_SPEC_HOP_NODE} | tag" "${cluster_yaml}" 2>/dev/null) \
@@ -435,7 +445,7 @@ kubeone::_apiserver_flags_read() {
       error "apiserver flags: cannot read the fields of spec.controlPlane.apiServer in ${cluster_yaml}"
       return 1
     fi
-    for key in "${keys[@]}"; do
+    for key in ${keys[@]+"${keys[@]}"}; do
       if [[ "${key}" != flags && "${key}" != "<<" ]]; then
         error "apiserver flags: spec.controlPlane.apiServer.${key} in ${cluster_yaml} is not a known field. Use flags."
         return 1
@@ -450,7 +460,7 @@ kubeone::_apiserver_flags_read() {
     error "apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in ${cluster_yaml}"
     return 1
   fi
-  for key in "${keys[@]}"; do
+  for key in ${keys[@]+"${keys[@]}"}; do
     field="spec.controlPlane.apiServer.flags.${key}"
     # Lowercase letters, digits and hyphens, with no hyphen at the start or at
     # the end: a name with its leading dashes does not match, and neither
@@ -513,8 +523,8 @@ kubeone::_apiserver_flags_read() {
     names+=("${key}")
     vals+=("${val}")
   done
-  _APISERVER_FLAG_NAMES=("${names[@]}")
-  _APISERVER_FLAG_VALUES=("${vals[@]}")
+  _APISERVER_FLAG_NAMES=(${names[@]+"${names[@]}"})
+  _APISERVER_FLAG_VALUES=(${vals[@]+"${vals[@]}"})
 }
 
 # spec.controlPlane.apiServer.flags → controlPlaneComponents.apiServer.flags,

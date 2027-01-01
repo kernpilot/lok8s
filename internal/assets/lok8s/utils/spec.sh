@@ -77,7 +77,8 @@ spec::pool_names() {
 # The options after <map-expr> go to each yq read, before the expression:
 # --yaml-fix-merge-anchor-to-spec for a <map-expr> that reads a path through
 # a merge key (<<) with the merge rule of the YAML spec. Without options the
-# reads are as before.
+# reads are as before. The options are expanded with the + guard: in bash
+# before 4.4, an empty "${a[@]}" under set -u is an unbound variable.
 spec::read_keys() {
   local -n _srk_out="${1}"
   local _srk_file="${2}" _srk_expr="${3}" _srk_n _srk_text _srk_key
@@ -85,10 +86,10 @@ spec::read_keys() {
   local _srk_re=$'^(0|[1-9][0-9]*)\n\\.$'
   local -A _srk_seen=()
   _srk_out=()
-  _srk_n="$(yq "${_srk_opts[@]}" -r "${_srk_expr} | keys | length" "${_srk_file}" && printf .)" || return 1
+  _srk_n="$(yq ${_srk_opts[@]+"${_srk_opts[@]}"} -r "${_srk_expr} | keys | length" "${_srk_file}" && printf .)" || return 1
   [[ "${_srk_n}" =~ ${_srk_re} ]] || return 1
   _srk_n="${BASH_REMATCH[1]}"
-  _srk_text="$(yq "${_srk_opts[@]}" -r "${_srk_expr} | keys | .[] | select(kind == \"scalar\") | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
+  _srk_text="$(yq ${_srk_opts[@]+"${_srk_opts[@]}"} -r "${_srk_expr} | keys | .[] | select(kind == \"scalar\") | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
   _srk_text="${_srk_text%.}"
   while [[ -n "${_srk_text}" ]]; do
     if [[ "${_srk_text}" != *$'\n'* ]]; then

@@ -816,10 +816,7 @@ with an error that names the field and the fix when:
 
 - `spec.controlPlane`, `spec.controlPlane.apiServer` or the flags are not a
   mapping, or `spec.controlPlane.apiServer` has a field that is not
-  `flags` or a merge key (`<<`). An alias (`*name`) on this path is read as
-  the node that it names. A merge key on this path follows the merge rule of
-  the YAML spec: a key of the mapping wins over a merged key, and in a
-  merge list the first mapping wins. A merge key in the flags is refused,
+  `flags` or a merge key (`<<`),
 - a flag name is not lowercase letters, digits and hyphens. Write
   `etcd-servers`, not `--etcd-servers`,
 - the flag is `feature-gates`. This field does not set feature gates, and
@@ -834,6 +831,16 @@ with an error that names the field and the fix when:
   kube-apiserver refuses the flag next to the OIDC flags of `spec.oidc`,
 - a value is null, a mapping, a list or an alias, or it has a control
   character (for example a line end or a tab).
+
+An alias (`*name`) on the path to the flags is read as the node that it
+names. A merge key (`<<`) on that path follows the merge rule of the YAML
+spec: a key of the mapping wins over a merged key, and in a merge list the
+first mapping wins. A merge key in the flags is refused: it is not a flag
+name. The driver checks the fields of `spec.controlPlane.apiServer` as you
+write them. It does not check the fields that a merge key brings in: a
+typo there (for example `flgs`) gives no flags and no error. A quoted
+`"<<"` key is not a merge key, but it passes this check too, and the driver
+does not read it.
 
 The driver does not check that kube-apiserver knows a flag or accepts its
 value. An unknown flag or a bad value stops kube-apiserver when it starts.

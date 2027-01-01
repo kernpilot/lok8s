@@ -200,6 +200,10 @@ _with_anchors() {
     'base: &base {apiServer: {flags: {profiling: "false"}}}|  controlPlane: {apiServer: {flags: {profiling: "true"}}, <<: *base}|profiling=!!str:true'
     'base: &base {apiServer: 5}|  controlPlane: {apiServer: {flags: {profiling: "true"}}, <<: *base}|profiling=!!str:true'
     $'a: &a {flags: {profiling: "false"}}\nb: &b {flags: {profiling: "true"}}|  controlPlane:\n    apiServer: {<<: [*a, *b]}|profiling=!!str:false'
+    # The second mapping holds another kind of value: the tag read and the
+    # control character read must take the first mapping too.
+    $'a: &a {flags: {profiling: "false"}}\nb: &b {flags: {profiling: ~}}|  controlPlane:\n    apiServer: {<<: [*a, *b]}|profiling=!!str:false'
+    $'a: &a {flags: {profiling: "false"}}\nb: &b {flags: {profiling: "x\\ny"}}|  controlPlane:\n    apiServer: {<<: [*a, *b]}|profiling=!!str:false'
   )
   local c anchors rest lines want
   for c in "${lands[@]}"; do
@@ -471,4 +475,58 @@ YAML
   [ "${rc}" -ne 0 ]
   grep -q "spec.controlPlane.apiServer.flags.--shutdown-delay-duration" "${BATS_TEST_TMPDIR}/err"
   [ ! -s "${trace}" ] || { echo "provider::provision ran before the spec.controlPlane.apiServer.flags check" >&2; return 1; }
+}
+
+# LOK8S_TEST_BASH: a bash < 4.4 to run these in (there an empty "${a[@]}"
+# under set -u is an unbound variable); the default bash runs them too. lo
+# sources the driver into a process with set -euo pipefail.
+@test "under set -euo pipefail: no options, empty mappings and flags read without an unbound variable" {
+  local sh="${LOK8S_TEST_BASH:-bash}" d="${BATS_TEST_TMPDIR}/u"
+  mkdir -p "${d}"
+  printf 'kind: KubeOne\nspec:\n  auditLog: {}\n' > "${d}/plain.yaml"
+  printf 'kind: KubeOne\nspec:\n  controlPlane:\n    apiServer: {}\n' > "${d}/api.yaml"
+  printf 'kind: KubeOne\nspec:\n  controlPlane:\n    apiServer:\n      flags: {}\n' > "${d}/flags.yaml"
+  printf 'kind: KubeOne\nspec:\n  controlPlane:\n    apiServer:\n      flags: {shutdown-delay-duration: 10s}\n' > "${d}/one.yaml"
+  run "${sh}" -euo pipefail -c 'import() { :; }
+    source "$1/utils/verbose.sh"; source "$1/utils/spec.sh"; source "$1/utils/keysonly.sh"; source "$1/drivers/kubeone/config"
+    declare -a pools=() keys=()
+    spec::pool_list pools "$2"; echo "pools=${#pools[@]}"
+    spec::read_keys keys "$2" ".spec.auditLog"; echo "auditLog=${#keys[@]}"
+    for f in "$3" "$4" "$5"; do
+      kubeone::_apiserver_flags_read "${f}"; echo "flags=${#_APISERVER_FLAG_NAMES[@]}"
+    done' _ "${_PROJECT_ROOT}/.lok8s" "${d}/plain.yaml" "${d}/api.yaml" "${d}/flags.yaml" "${d}/one.yaml"
+  [ "${status}" -eq 0 ] || { echo "${sh}: status ${status}: ${output}" >&2; return 1; }
+  [[ "${output}" != *"unbound variable"* ]] || { echo "${sh}: ${output}" >&2; return 1; }
+  [ "${output}" == $'pools=0\nauditLog=0\nflags=0\nflags=0\nflags=1' ] || { echo "${sh}: ${output}" >&2; return 1; }
+}
+
+@test "the arrays of the flags reader and of spec::read_keys are expanded with the + guard (bash < 4.4 under set -u)" {
+  # No array value expansion without the guard in these functions: each
+  # array there can be empty. Code lines only: a comment may name the
+  # construct.
+  local fn file hits body
+  for fn in 'kubeone::_apiserver_flags_read|drivers/kubeone/config' 'kubeone::_inject_apiserver_flags|drivers/kubeone/config' \
+    'spec::read_keys|utils/spec.sh'; do
+    file="${_PROJECT_ROOT}/.lok8s/${fn#*|}"
+    body="$(awk -v f="${fn%%|*}() {" '$0 == f {p=1} p {print} p && /^}/ {exit}' "${file}")"
+    [ -n "${body}" ] || { echo "no body of ${fn%%|*} in ${file}" >&2; return 1; }
+    hits="$(grep -nE '^[^#]*[^+#]"\$\{[A-Za-z_][A-Za-z_0-9]*\[@\]\}"' <<<"${body}" || true)"
+    [ -z "${hits}" ] || { echo "an unguarded expansion in ${fn%%|*}:" >&2; echo "${hits}" >&2; return 1; }
+  done
+}
+
+@test "a yq that does not know --yaml-fix-merge-anchor-to-spec, and no yq, are named as the cause" {
+  # Each read of the flags passes the flag, which a yq before v4.47.1 does
+  # not know. The check runs for every spec, also one without the field.
+  source "${_PROJECT_ROOT}/.lok8s/utils/keysonly.sh"
+  _spec
+  yq_stub "${BATS_TEST_TMPDIR}/oldyq" "--yaml-fix-merge-anchor-to-spec --version" fail
+  PATH="${BATS_TEST_TMPDIR}/oldyq:${PATH}" run kubeone::_apiserver_flags_read "${CY}"
+  assert_failure
+  assert_output "[error] apiserver flags: the installed yq does not know the flag --yaml-fix-merge-anchor-to-spec. Install yq v4.54.3 or later (b install installs the pinned yq)."
+  local nyq
+  nyq="$(_path_without_yq "${BATS_TEST_TMPDIR}/no-yq")"
+  PATH="${nyq}" run kubeone::_apiserver_flags_read "${CY}"
+  assert_failure
+  assert_output "[error] apiserver flags: yq is not installed. Install yq v4.54.3 or later (b install installs the pinned yq)."
 }
