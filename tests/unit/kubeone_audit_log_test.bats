@@ -492,3 +492,57 @@ echo null'
   assert_failure
   assert_output --partial "cannot create a temp file in ${OUT}. Check the free disk space and the permissions of the directory, then run lo provision again."
 }
+
+# LOK8S_TEST_BASH: a bash < 4.4 to run this in (there an empty "${a[@]}"
+# under set -u is an unbound variable); the default bash runs it too. lo
+# sources the driver into a process with set -euo pipefail.
+@test "under set -euo pipefail: spec.auditLog with only policy, auditLog: {} and a path that cleans to / read without an unbound variable" {
+  local sh="${LOK8S_TEST_BASH:-bash}" d="${BATS_TEST_TMPDIR}/u"
+  mkdir -p "${d}"
+  cp "${POLICY}" "${d}/audit-policy.yaml"
+  printf 'kind: KubeOne\nspec:\n  auditLog:\n    policy: audit-policy.yaml\n' > "${d}/only.yaml"
+  printf 'kind: KubeOne\nspec:\n  auditLog: {}\n' > "${d}/empty.yaml"
+  printf 'features: {}\n' > "${d}/manifest.yaml"
+  run "${sh}" -euo pipefail -c 'import() { :; }
+    source "$1/utils/verbose.sh"; source "$1/utils/spec.sh"; source "$1/drivers/kubeone/config"
+    kubeone::_audit_log_read "$2"; echo "limits=${#_AUDIT_LOG_KEYS[@]} policy=${_AUDIT_LOG_POLICY##*/}"
+    kubeone::_inject_audit_log "$4" "$2"; yq -r ".features.staticAuditLog.config | keys | join(\" \")" "$4"
+    rc=0; kubeone::_audit_log_read "$3" 2>/dev/null || rc=$?; echo "empty rc=${rc}"
+    echo "abs=$(kubeone::_abs_path /) $(kubeone::_abs_path /a/..)"' \
+    _ "${_PROJECT_ROOT}/.lok8s" "${d}/only.yaml" "${d}/empty.yaml" "${d}/manifest.yaml"
+  [ "${status}" -eq 0 ] || { echo "${sh}: status ${status}: ${output}" >&2; return 1; }
+  [[ "${output}" != *"unbound variable"* ]] || { echo "${sh}: ${output}" >&2; return 1; }
+  [ "${output}" == $'limits=0 policy=audit-policy.yaml\npolicyFilePath\nempty rc=1\nabs=/ /' ] || { echo "${sh}: ${output}" >&2; return 1; }
+}
+
+@test "the arrays on the spec.auditLog path are expanded with a guard (bash < 4.4 under set -u)" {
+  # Each function that the spec.auditLog read and merge run: no array value
+  # expansion without a guard. The check finds "${a[@]}", "${a[*]}",
+  # "${!a[@]}" and "${!a[*]}", quoted or not, after it takes out the guard
+  # form ${a[@]+"${a[@]}"}. A count (${#a[@]}) and an operator after the
+  # brackets (${a[*]-}) are safe. Comment lines do not count.
+  local fn file body hits
+  for fn in kubeone::_audit_log_read kubeone::_audit_policy_verdict kubeone::_audit_policy_read \
+    kubeone::_audit_empty_first kubeone::_abs_path kubeone::_audit_shown kubeone::_inject_audit_log \
+    kubeone::_yq_edit 'spec::read_keys|utils/spec.sh'; do
+    file="${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+    [[ "${fn}" != *'|'* ]] || file="${_PROJECT_ROOT}/.lok8s/${fn#*|}"
+    fn="${fn%%|*}"
+    body="$(awk -v f="${fn}() {" '$0 == f {p=1} p {print} p && /^}/ {exit}' "${file}")"
+    [ -n "${body}" ] || { echo "no body of ${fn} in ${file}" >&2; return 1; }
+    hits="$(sed -E 's/\$\{(!?[A-Za-z_][A-Za-z_0-9]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}/GUARDED/g' <<<"${body}" \
+      | grep -nE '\$\{!?[A-Za-z_][A-Za-z_0-9]*\[[@*]\]\}' | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
+    [ -z "${hits}" ] || { echo "an unguarded expansion in ${fn}:" >&2; echo "${hits}" >&2; return 1; }
+  done
+  # Anti-vacuity: the check finds each form in a sample.
+  local form
+  for form in 'for x in "${a[@]}"; do' 'for x in ${a[@]}; do' 'y="${a[*]}"' 'for i in "${!a[@]}"; do' 'z=${!a[*]}'; do
+    sed -E 's/\$\{(!?[A-Za-z_][A-Za-z_0-9]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}/GUARDED/g' <<<"${form}" \
+      | grep -qE '\$\{!?[A-Za-z_][A-Za-z_0-9]*\[[@*]\]\}' || { echo "the check misses: ${form}" >&2; return 1; }
+  done
+  for form in 'for x in ${a[@]+"${a[@]}"}; do' 'printf %s "${a[*]-}"' '(( ${#a[@]} > 0 ))'; do
+    ! sed -E 's/\$\{(!?[A-Za-z_][A-Za-z_0-9]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}/GUARDED/g' <<<"${form}" \
+      | grep -qE '\$\{!?[A-Za-z_][A-Za-z_0-9]*\[[@*]\]\}' || { echo "the check flags a guarded form: ${form}" >&2; return 1; }
+  done
+}
+

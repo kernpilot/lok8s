@@ -178,6 +178,9 @@ kubeone::_inject_oidc() {
 kubeone::_audit_log_read() {
   local cluster_yaml="${1}"
   local tag key val policy policy_path verdict pair spec_key ko_key
+  # The arrays can be empty (auditLog: {}, or no limit set): each expansion
+  # has the + guard. In bash before 4.4, an empty "${a[@]}" under set -u is
+  # an unbound variable.
   local -a keys=()
   _AUDIT_LOG_POLICY="" _AUDIT_LOG_KEYS=() _AUDIT_LOG_VALS=()
 
@@ -196,7 +199,7 @@ kubeone::_audit_log_read() {
     error "audit log: cannot read the fields of spec.auditLog in ${cluster_yaml}"
     return 1
   fi
-  for key in "${keys[@]}"; do
+  for key in ${keys[@]+"${keys[@]}"}; do
     case "${key}" in
       policy|maxAge|maxBackup|maxSize) ;;
       *)
@@ -261,8 +264,8 @@ kubeone::_audit_log_read() {
     *)          error "audit log: ${policy_path} is not an audit Policy. The file must have apiVersion audit.k8s.io/v1 and kind Policy. Fix the file, or set spec.auditLog.policy to another file."; return 1 ;;
   esac
   _AUDIT_LOG_POLICY="${policy_path}"
-  _AUDIT_LOG_KEYS=("${ko_keys[@]}")
-  _AUDIT_LOG_VALS=("${ko_vals[@]}")
+  _AUDIT_LOG_KEYS=(${ko_keys[@]+"${ko_keys[@]}"})
+  _AUDIT_LOG_VALS=(${ko_vals[@]+"${ko_vals[@]}"})
 }
 
 # kubeone::_audit_policy_verdict <file>: check the policy file and print one
@@ -381,7 +384,11 @@ kubeone::_inject_audit_log() {
     .features.staticAuditLog.enable = true |
     .features.staticAuditLog.config.policyFilePath = strenv(AUDIT_POLICY)
   ' || { error "${write_error}"; return 1; }
-  for i in "${!_AUDIT_LOG_KEYS[@]}"; do
+  # A counted loop, not "${!_AUDIT_LOG_KEYS[@]}": with no limit set the
+  # array is empty, and bash before 4.4 reads that under set -u as an
+  # unbound variable. The array is dense (kubeone::_audit_log_read fills it
+  # in order).
+  for (( i = 0; i < ${#_AUDIT_LOG_KEYS[@]}; i++ )); do
     # env() reads the value as YAML: the validated digits land as an integer.
     AUDIT_LIMIT="${_AUDIT_LOG_VALS[i]}" kubeone::_yq_edit "${manifest}" ".features.staticAuditLog.config.${_AUDIT_LOG_KEYS[i]} = env(AUDIT_LIMIT)" \
       || { error "${write_error}"; return 1; }
@@ -511,7 +518,10 @@ kubeone::_abs_path() {
   local -a parts=() out=()
   [[ "${path}" == /* ]] || path="${PWD}/${path}"
   IFS=/ read -r -d '' -a parts < <(printf '%s' "${path}") || true
-  for part in "${parts[@]}"; do
+  # The + and - guards: an array can be empty (a path that cleans to /), and
+  # bash before 4.4 reads an empty "${a[@]}" under set -u as an unbound
+  # variable.
+  for part in ${parts[@]+"${parts[@]}"}; do
     case "${part}" in
       ''|.) ;;
       ..) (( ${#out[@]} == 0 )) || unset 'out[-1]' ;;
@@ -519,7 +529,7 @@ kubeone::_abs_path() {
     esac
   done
   local IFS=/
-  printf '/%s' "${out[*]}"
+  printf '/%s' "${out[*]-}"
 }
 
 # How an error names a bad spec.auditLog value: the tag, and the text of a
