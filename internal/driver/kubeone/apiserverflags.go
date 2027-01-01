@@ -56,14 +56,14 @@ func (d *Driver) readAPIServerFlags(clusterYAML string) ([]apiServerFlag, error)
 	if !spec.OK() {
 		return nil, fail(spec.Err, "apiserver flags: cannot read %s", clusterYAML)
 	}
-	// The hops to the flags, one by one, as the bash reads each with
-	// `yq -r '<path> | tag'` (yqPathTag). Each hop must be a mapping, or
-	// absent or null: then there are no flags.
+	// The hops to the flags, one by one, as the bash reads each (yqHopTag).
+	// Each hop must be a mapping, or absent or null: then there are no
+	// flags. A hop that is an alias is the node that it names.
 	path := []string{"spec"}
 	var node *yaml.Node
 	for _, hop := range []string{"controlPlane", "apiServer", "flags"} {
 		path = append(path, hop)
-		tag, n, err := yqPathTag(spec.Root, path...)
+		tag, n, err := yqHopTag(spec.Root, path...)
 		if err != nil {
 			return nil, fail(err, "apiserver flags: cannot read %s", clusterYAML)
 		}
@@ -105,13 +105,18 @@ func (d *Driver) readAPIServerFlags(clusterYAML string) ([]apiServerFlag, error)
 			return nil, fail(nil, "apiserver flags: %s in %s is not a valid flag name. Write the name without the leading dashes, in lowercase letters, digits and hyphens, for example shutdown-delay-duration.", field, clusterYAML)
 		case name == "feature-gates":
 			return nil, fail(nil, "apiserver flags: %s in %s is not supported. This field does not set feature gates, and KubeOne refuses the feature-gates flag here. Remove the flag.", field, clusterYAML)
+		case name == "encryption-provider-config":
+			return nil, fail(nil, "apiserver flags: %s in %s is not supported. KubeOne sets this flag for the encryption of Secrets at rest (features.encryptionProviders in the KubeOne template), and a flag here conflicts with it.", field, clusterYAML)
+		case name == "authentication-config":
+			return nil, fail(nil, "apiserver flags: %s in %s is not supported. Use spec.oidc for the OIDC settings: the driver cannot put an authentication config file on each control plane, and kube-apiserver refuses the flag next to the OIDC flags of spec.oidc.", field, clusterYAML)
 		case strings.HasPrefix(name, "oidc-"):
 			return nil, fail(nil, "apiserver flags: %s in %s is not supported. Use spec.oidc for the OIDC settings: the driver gives spec.oidc to KubeOne, and a flag here conflicts with it.", field, clusterYAML)
 		case strings.HasPrefix(name, "audit-"):
 			return nil, fail(nil, "apiserver flags: %s in %s is not supported. Use spec.auditLog for the audit log settings: the driver gives spec.auditLog to KubeOne, and a flag here conflicts with it.", field, clusterYAML)
 		}
 		// The value as the file writes it: yq's tag does not follow an
-		// alias, so an alias has no tag.
+		// alias, so an alias has no tag. node is the mapping itself (an
+		// alias at the hop is resolved), so its values are as written.
 		v := node.Content[2*i+1]
 		tag := v.Tag
 		if v.Kind == yaml.AliasNode {
@@ -135,13 +140,16 @@ func (d *Driver) readAPIServerFlags(clusterYAML string) ([]apiServerFlag, error)
 	return flags, nil
 }
 
-// yqPathTag is `yq -r '<path> | tag'` on the root of a loaded document,
-// and the node at the path. yq reads a missing key, and each key under a
-// null, as null ("!!null"). It reads nothing through a scalar that is not
-// null (the tag is then empty), and it cannot read a key of a list (an
-// error). yq's tag does not follow an alias: an alias at the end of the
-// path has no tag. An alias before the end is followed.
-func yqPathTag(root *yaml.Node, path ...string) (string, *yaml.Node, error) {
+// yqHopTag is the read of a hop in the bash twin,
+// `yq -r '<path> | <_SPEC_HOP_NODE> | tag'` (utils/spec.sh), on the root of
+// a loaded document, and the node at the path. yq reads a missing key, and
+// each key under a null, as null ("!!null"). It reads nothing through a
+// scalar that is not null (the tag is then empty), and it cannot read a key
+// of a list (an error). An alias on the path is followed: _SPEC_HOP_NODE
+// resolves an alias at the end of the path (explode(.) of the alias only),
+// and the returned node is the node that the alias names. Its keys and
+// values stay as written.
+func yqHopTag(root *yaml.Node, path ...string) (string, *yaml.Node, error) {
 	n := root
 	for _, key := range path {
 		p := yqsem.Deref(n)
@@ -159,8 +167,8 @@ func yqPathTag(root *yaml.Node, path ...string) (string, *yaml.Node, error) {
 			return "", nil, nil
 		}
 	}
-	if n.Kind == yaml.AliasNode {
-		return "", n, nil
+	if n = yqsem.Deref(n); n == nil {
+		return "!!null", nil, nil
 	}
 	return n.Tag, n, nil
 }

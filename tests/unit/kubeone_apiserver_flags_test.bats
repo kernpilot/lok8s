@@ -123,6 +123,59 @@ $(_flags '        etcd-servers: https://192.0.2.11:2379,https://192.0.2.12:2379
   done
 }
 
+# _with_anchors <anchors> <spec-lines>: the spec, with the anchor lines at the
+# top of the file.
+_with_anchors() {
+  _spec "${2}"
+  printf '%s\n' "${1}" | cat - "${CY}" > "${CY}.tmp" && mv "${CY}.tmp" "${CY}"
+}
+
+@test "an alias on the path is the node that it names" {
+  # yq reads .spec.controlPlane.replicas through an alias, so an aliased
+  # spec.controlPlane worked before the flags, and it still does. The Go
+  # twin has the same cases (apiServerFlagsAliases).
+  _spec
+  run kubeone::generate_config "${CY}" hetzner "${OUT}"
+  assert_success
+  cp "${M}" "${BATS_TEST_TMPDIR}/base.yaml"
+  local -a nochange=(
+    'cp: &cp {replicas: 3}|  controlPlane: *cp'
+    'nul: &nul ~|  controlPlane: *nul'
+    $'fl: &fl {}|  controlPlane:\n    apiServer:\n      flags: *fl'
+  )
+  local c
+  for c in "${nochange[@]}"; do
+    _with_anchors "${c%%|*}" "${c#*|}"
+    run kubeone::generate_config "${CY}" hetzner "${OUT}"
+    assert_success
+    cmp "${M}" "${BATS_TEST_TMPDIR}/base.yaml" || { echo "the manifest changed for: ${c}" >&2; return 1; }
+  done
+  local -a lands=(
+    'cp: &cp {replicas: 3, apiServer: {flags: {shutdown-delay-duration: 10s}}}|  controlPlane: *cp|shutdown-delay-duration=!!str:10s'
+    $'as: &as {flags: {shutdown-delay-duration: 10s}}|  controlPlane:\n    apiServer: *as|shutdown-delay-duration=!!str:10s'
+    $'fl: &fl {shutdown-delay-duration: 10s, profiling: false}|  controlPlane:\n    apiServer:\n      flags: *fl|shutdown-delay-duration=!!str:10s profiling=!!str:false'
+    $'fl: &fl {etcd-servers: https://192.0.2.11:2379}\nas: &as {flags: *fl}\ncp: &cp {apiServer: *as}|  controlPlane: *cp|etcd-servers=!!str:https://192.0.2.11:2379'
+  )
+  local anchors rest lines want
+  for c in "${lands[@]}"; do
+    anchors="${c%%|*}" rest="${c#*|}"
+    lines="${rest%|*}" want="${rest##*|}"
+    _with_anchors "${anchors}" "${lines}"
+    run kubeone::generate_config "${CY}" hetzner "${OUT}"
+    assert_success
+    run yq -r '.controlPlaneComponents.apiServer.flags | to_entries | map(.key + "=" + (.value | tag) + ":" + .value) | join(" ")' "${M}"
+    assert_output "${want}"
+  done
+  # Inside an aliased mapping, a name or a value that is an alias is still
+  # refused.
+  _refused $'  controlPlane:\n    apiServer:\n      flags: *fl' \
+    "apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in ${CY}" \
+    $'n: &n profiling\nfl: &fl {*n : "false"}'
+  _refused $'  controlPlane:\n    apiServer:\n      flags: *fl' \
+    "apiserver flags: spec.controlPlane.apiServer.flags.shutdown-delay-duration in ${CY} is an alias (*name). Write the value out in full." \
+    $'v: &v 10s\nfl: &fl {shutdown-delay-duration: *v}'
+}
+
 @test "kubeone::_apiserver_flags_read gives the text of each value, in document order" {
   _spec "$(_flags '        z-last-name-first: a
         bool-true: true
@@ -185,10 +238,10 @@ _refused() {
   _refused '  controlPlane: 3' "apiserver flags: spec.controlPlane in ${CY} is not a mapping. ${fix}"
   _refused '  controlPlane: [a]' "apiserver flags: spec.controlPlane in ${CY} is not a mapping. ${fix}"
   _refused $'  controlPlane:\n    apiServer: true' "apiserver flags: spec.controlPlane.apiServer in ${CY} is not a mapping. ${fix}"
-  _refused $'  controlPlane:\n    apiServer: *as' "apiserver flags: spec.controlPlane.apiServer in ${CY} is not a mapping. ${fix}" 'as: &as {flags: {a: b}}'
+  _refused '  controlPlane: *three' "apiserver flags: spec.controlPlane in ${CY} is not a mapping. ${fix}" 'three: &three 3'
   _refused "$(_flags '        - shutdown-delay-duration=10s')" "apiserver flags: spec.controlPlane.apiServer.flags in ${CY} is not a mapping. ${fix}"
   _refused $'  controlPlane:\n    apiServer:\n      flags: --profiling=false' "apiserver flags: spec.controlPlane.apiServer.flags in ${CY} is not a mapping. ${fix}"
-  _refused $'  controlPlane:\n    apiServer:\n      flags: *fl' "apiserver flags: spec.controlPlane.apiServer.flags in ${CY} is not a mapping. ${fix}" 'fl: &fl {a: b}'
+  _refused $'  controlPlane:\n    apiServer:\n      flags: *fl' "apiserver flags: spec.controlPlane.apiServer.flags in ${CY} is not a mapping. ${fix}" 'fl: &fl [a]'
 }
 
 @test "generate_config refuses an unknown spec.controlPlane.apiServer field, and a field twice" {
@@ -214,9 +267,13 @@ _refused() {
   done
 }
 
-@test "generate_config refuses feature-gates and the flags that spec.oidc and spec.auditLog own" {
+@test "generate_config refuses feature-gates, the encryption and authentication config, and the flags that spec.oidc and spec.auditLog own" {
   _refused "$(_flags '        feature-gates: SomeGate=true')" \
     "apiserver flags: spec.controlPlane.apiServer.flags.feature-gates in ${CY} is not supported. This field does not set feature gates, and KubeOne refuses the feature-gates flag here. Remove the flag."
+  _refused "$(_flags '        encryption-provider-config: /etc/kubernetes/encryption.yaml')" \
+    "apiserver flags: spec.controlPlane.apiServer.flags.encryption-provider-config in ${CY} is not supported. KubeOne sets this flag for the encryption of Secrets at rest (features.encryptionProviders in the KubeOne template), and a flag here conflicts with it."
+  _refused "$(_flags '        authentication-config: /etc/kubernetes/auth.yaml')" \
+    "apiserver flags: spec.controlPlane.apiServer.flags.authentication-config in ${CY} is not supported. Use spec.oidc for the OIDC settings: the driver cannot put an authentication config file on each control plane, and kube-apiserver refuses the flag next to the OIDC flags of spec.oidc."
   _refused "$(_flags '        oidc-issuer-url: https://id.example.com')" \
     "apiserver flags: spec.controlPlane.apiServer.flags.oidc-issuer-url in ${CY} is not supported. Use spec.oidc for the OIDC settings: the driver gives spec.oidc to KubeOne, and a flag here conflicts with it."
   _refused "$(_flags '        audit-log-maxage: "30"')" \
@@ -264,7 +321,7 @@ _refused() {
   for case in 'keys | length:fail' 'keys | .[]:fail' 'keys | length:empty' 'keys | .[]:empty' \
     'keys | .[]:first' 'keys | .[]:twice' 'keys | .[]:cut'; do
     mode="${case##*:}"
-    yq_stub "${dir}" ".spec.controlPlane.apiServer.flags | ${case%:*}" "${mode}"
+    yq_stub "${dir}" ".spec.controlPlane.apiServer.flags | ${_SPEC_HOP_NODE} | ${case%:*}" "${mode}"
     PATH="${dir}:${saved_path}"
     _refused "$(_flags $'        profiling: "false"\n        --etcd-servers: x')" \
       "apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in ${CY}"

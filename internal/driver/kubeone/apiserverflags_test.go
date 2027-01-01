@@ -195,6 +195,59 @@ func TestReadAPIServerFlagsNoFlags(t *testing.T) {
 	}
 }
 
+// apiServerFlagsAliases is each spec with an alias on the path to the
+// flags, and the flags that land (none: the manifest does not change). An
+// alias at a hop is the node that it names, as yq reads
+// .spec.controlPlane.replicas through it. The bats twin has the same cases.
+var apiServerFlagsAliases = []struct {
+	name, doc string
+	want      map[string]any
+}{
+	{"an alias at controlPlane, no flags", "cp: &cp {replicas: 3}\n" + testSpecYAML + "  controlPlane: *cp\n", nil},
+	{"an alias to null at controlPlane", "nul: &nul ~\n" + testSpecYAML + "  controlPlane: *nul\n", nil},
+	{"an alias to an empty mapping at flags", "fl: &fl {}\n" + testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: *fl\n", nil},
+	{"an alias at controlPlane", "cp: &cp {replicas: 3, apiServer: {flags: {shutdown-delay-duration: 10s}}}\n" + testSpecYAML + "  controlPlane: *cp\n",
+		map[string]any{"shutdown-delay-duration": "10s"}},
+	{"an alias at apiServer", "as: &as {flags: {shutdown-delay-duration: 10s}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: *as\n",
+		map[string]any{"shutdown-delay-duration": "10s"}},
+	{"an alias at flags", "fl: &fl {shutdown-delay-duration: 10s, profiling: false}\n" + testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: *fl\n",
+		map[string]any{"shutdown-delay-duration": "10s", "profiling": "false"}},
+	{"an alias at each hop", "fl: &fl {etcd-servers: https://192.0.2.11:2379}\nas: &as {flags: *fl}\ncp: &cp {apiServer: *as}\n" + testSpecYAML + "  controlPlane: *cp\n",
+		map[string]any{"etcd-servers": "https://192.0.2.11:2379"}},
+}
+
+func TestGenerateConfigAPIServerFlagsFollowAnAlias(t *testing.T) {
+	for _, tc := range apiServerFlagsAliases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cy, outDir := genDriver(t)
+			if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err != nil {
+				t.Fatal(err)
+			}
+			base, err := os.ReadFile(filepath.Join(outDir, "kubeone.yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			testutil.WriteFile(t, cy, tc.doc)
+			if err := d.GenerateConfig(t.Context(), cy, "hetzner", outDir); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == nil {
+				got, err := os.ReadFile(filepath.Join(outDir, "kubeone.yaml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != string(base) {
+					t.Errorf("the manifest changed:\n%s\nwant\n%s", got, base)
+				}
+				return
+			}
+			if got := manifestFlags(t, outDir); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("flags = %#v\nwant %#v", got, tc.want)
+			}
+		})
+	}
+}
+
 // apiServerFlagsRefusals is each spec that the check refuses, with its
 // error line (CY is the cluster file). The bats twin and
 // TestAPIServerFlagsMatchBash use the same cases.
@@ -207,8 +260,8 @@ var apiServerFlagsRefusals = []struct {
 		"apiserver flags: spec.controlPlane in CY is not a mapping."},
 	{"apiServer a scalar", testSpecYAML + "  controlPlane:\n    apiServer: true\n",
 		"apiserver flags: spec.controlPlane.apiServer in CY is not a mapping. Set spec.controlPlane.apiServer.flags to a mapping of kube-apiserver flag names to values."},
-	{"apiServer an alias", "as: &as {flags: {a: b}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: *as\n",
-		"apiserver flags: spec.controlPlane.apiServer in CY is not a mapping."},
+	{"controlPlane an alias to a text", "three: &three 3\n" + testSpecYAML + "  controlPlane: *three\n",
+		"apiserver flags: spec.controlPlane in CY is not a mapping. Set spec.controlPlane.apiServer.flags to a mapping of kube-apiserver flag names to values."},
 	{"apiServer an unknown field", testSpecYAML + "  controlPlane:\n    apiServer:\n      flag:\n        a: b\n",
 		"apiserver flags: spec.controlPlane.apiServer.flag in CY is not a known field. Use flags."},
 	{"apiServer a field twice", testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: {a: b}\n      \"flags\": {c: d}\n",
@@ -217,8 +270,12 @@ var apiServerFlagsRefusals = []struct {
 		"apiserver flags: spec.controlPlane.apiServer.flags in CY is not a mapping. Set spec.controlPlane.apiServer.flags to a mapping of kube-apiserver flag names to values."},
 	{"flags a text", testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: --profiling=false\n",
 		"apiserver flags: spec.controlPlane.apiServer.flags in CY is not a mapping."},
-	{"flags an alias", "fl: &fl {a: b}\n" + testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: *fl\n",
+	{"flags an alias to a list", "fl: &fl [a]\n" + testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: *fl\n",
 		"apiserver flags: spec.controlPlane.apiServer.flags in CY is not a mapping."},
+	{"an alias as a name in an aliased mapping", "n: &n profiling\nfl: &fl {*n : \"false\"}\n" + testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: *fl\n",
+		"apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in CY"},
+	{"an alias value in an aliased mapping", "v: &v 10s\nfl: &fl {shutdown-delay-duration: *v}\n" + testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: *fl\n",
+		"apiserver flags: spec.controlPlane.apiServer.flags.shutdown-delay-duration in CY is an alias (*name). Write the value out in full."},
 	{"a name twice", testSpecYAML + flagsSpec("        profiling: \"false\"\n        \"profiling\": \"true\"\n"),
 		"apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in CY"},
 	{"a name with a line end", testSpecYAML + flagsSpec("        \"profiling\\nx\": \"false\"\n"),
@@ -239,6 +296,10 @@ var apiServerFlagsRefusals = []struct {
 		"apiserver flags: spec.controlPlane.apiServer.flags. in CY is not a valid flag name."},
 	{"feature-gates", testSpecYAML + flagsSpec("        feature-gates: SomeGate=true\n"),
 		"apiserver flags: spec.controlPlane.apiServer.flags.feature-gates in CY is not supported. This field does not set feature gates, and KubeOne refuses the feature-gates flag here. Remove the flag."},
+	{"encryption-provider-config", testSpecYAML + flagsSpec("        encryption-provider-config: /etc/kubernetes/encryption.yaml\n"),
+		"apiserver flags: spec.controlPlane.apiServer.flags.encryption-provider-config in CY is not supported. KubeOne sets this flag for the encryption of Secrets at rest (features.encryptionProviders in the KubeOne template), and a flag here conflicts with it."},
+	{"authentication-config", testSpecYAML + flagsSpec("        authentication-config: /etc/kubernetes/auth.yaml\n"),
+		"apiserver flags: spec.controlPlane.apiServer.flags.authentication-config in CY is not supported. Use spec.oidc for the OIDC settings: the driver cannot put an authentication config file on each control plane, and kube-apiserver refuses the flag next to the OIDC flags of spec.oidc."},
 	{"an oidc flag", testSpecYAML + flagsSpec("        oidc-issuer-url: https://id.example.com\n"),
 		"apiserver flags: spec.controlPlane.apiServer.flags.oidc-issuer-url in CY is not supported. Use spec.oidc for the OIDC settings: the driver gives spec.oidc to KubeOne, and a flag here conflicts with it."},
 	{"an audit flag", testSpecYAML + flagsSpec("        audit-log-maxage: \"30\"\n"),
@@ -429,6 +490,9 @@ func TestAPIServerFlagsMatchBash(t *testing.T) {
           two
         spaces: " x "
 `)},
+	}
+	for _, a := range apiServerFlagsAliases {
+		cases = append(cases, struct{ name, doc string }{a.name, a.doc})
 	}
 	for _, r := range apiServerFlagsRefusals {
 		cases = append(cases, struct{ name, doc string }{r.name, r.doc})

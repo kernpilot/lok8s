@@ -134,8 +134,9 @@ spec:
                       description: Size in MB at which the audit log file rotates (KubeOne default 100).
                 controlPlane:
                   type: object
-                  # The driver reads replicas here (spec.kubehz.hosting: hosted). Other
-                  # fields are preserved, as on spec.
+                  # The driver reads replicas here for each KubeOne spec (a hosted cluster
+                  # sends it to the platform), and apiServer.flags. Other fields are
+                  # preserved, as on spec.
                   x-kubernetes-preserve-unknown-fields: true
                   properties:
                     apiServer:

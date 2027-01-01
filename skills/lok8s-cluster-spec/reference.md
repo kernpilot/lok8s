@@ -90,8 +90,11 @@ spec:
       flags:                               # optional → controlPlaneComponents.apiServer.flags (wins over KubeOne's own)
         shutdown-delay-duration: 30s       # name WITHOUT leading dashes, [a-z0-9-]; value a scalar, written as a STRING
                                            #   refused: feature-gates, oidc-* (use spec.oidc), audit-* (use spec.auditLog),
+                                           #   encryption-provider-config (KubeOne sets it: features.encryptionProviders),
+                                           #   authentication-config (use spec.oidc; no file delivery to joining CPs),
                                            #   a null / map / list / alias value, a control character, a field of
                                            #   apiServer other than flags; absent / null / {} = manifest unchanged;
+                                           #   an alias (*name) at controlPlane / apiServer / flags is followed;
                                            #   checked BEFORE provider provision and again at render;
                                            #   no check that kube-apiserver knows the flag (unknown flag = apiserver
                                            #   does not start). Running cluster: `kubeone apply --force-upgrade`

@@ -409,11 +409,13 @@ kubeone::_apiserver_flags_read() {
 
   # The hops to the flags, one by one. yq reads a path through a scalar as
   # nothing and cannot read a key of a list, so each hop must be a mapping,
-  # or absent or null: then there are no flags. yq's tag does not follow an
-  # alias: a hop that is an alias is not a mapping.
+  # or absent or null: then there are no flags. A hop that is an alias is the
+  # node that it names: yq follows an alias before the end of a path, and
+  # _SPEC_HOP_NODE (utils/spec.sh, explode(.) of an alias only) resolves the
+  # one at the end. The keys and the values of that node stay as written.
   for hop in controlPlane apiServer flags; do
     path+=".${hop}"
-    tag=$(yq -r "${path} | tag" "${cluster_yaml}" 2>/dev/null) \
+    tag=$(yq -r "${path} | ${_SPEC_HOP_NODE} | tag" "${cluster_yaml}" 2>/dev/null) \
       || { error "apiserver flags: cannot read ${cluster_yaml}"; return 1; }
     [[ "${tag}" != "!!null" ]] || return 0
     if [[ "${tag}" != "!!map" ]]; then
@@ -423,7 +425,7 @@ kubeone::_apiserver_flags_read() {
     [[ "${hop}" == apiServer ]] || continue
     # The fields of spec.controlPlane.apiServer, read by spec::read_keys:
     # flags is the only one.
-    if ! spec::read_keys keys "${cluster_yaml}" "${path}"; then
+    if ! spec::read_keys keys "${cluster_yaml}" "${path} | ${_SPEC_HOP_NODE}"; then
       error "apiserver flags: cannot read the fields of spec.controlPlane.apiServer in ${cluster_yaml}"
       return 1
     fi
@@ -438,7 +440,7 @@ kubeone::_apiserver_flags_read() {
   # The flag names, read by spec::read_keys: a read that fails, ends early or
   # gives a name twice stops here, and so does a name with a control
   # character.
-  if ! spec::read_keys keys "${cluster_yaml}" "${path}"; then
+  if ! spec::read_keys keys "${cluster_yaml}" "${path} | ${_SPEC_HOP_NODE}"; then
     error "apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in ${cluster_yaml}"
     return 1
   fi
@@ -454,6 +456,14 @@ kubeone::_apiserver_flags_read() {
     case "${key}" in
       feature-gates)
         error "apiserver flags: ${field} in ${cluster_yaml} is not supported. This field does not set feature gates, and KubeOne refuses the feature-gates flag here. Remove the flag."
+        return 1
+        ;;
+      encryption-provider-config)
+        error "apiserver flags: ${field} in ${cluster_yaml} is not supported. KubeOne sets this flag for the encryption of Secrets at rest (features.encryptionProviders in the KubeOne template), and a flag here conflicts with it."
+        return 1
+        ;;
+      authentication-config)
+        error "apiserver flags: ${field} in ${cluster_yaml} is not supported. Use spec.oidc for the OIDC settings: the driver cannot put an authentication config file on each control plane, and kube-apiserver refuses the flag next to the OIDC flags of spec.oidc."
         return 1
         ;;
       oidc-*)

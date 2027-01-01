@@ -815,13 +815,20 @@ or changes a server. It checks it again when it writes the manifest. It stops
 with an error that names the field and the fix when:
 
 - `spec.controlPlane`, `spec.controlPlane.apiServer` or the flags are not a
-  mapping, or `spec.controlPlane.apiServer` has a field other than `flags`,
+  mapping, or `spec.controlPlane.apiServer` has a field other than `flags`.
+  An alias (`*name`) on this path is read as the node that it names,
 - a flag name is not lowercase letters, digits and hyphens. Write
   `etcd-servers`, not `--etcd-servers`,
 - the flag is `feature-gates`. This field does not set feature gates, and
   KubeOne refuses the flag here,
 - the flag name starts with `oidc-` or `audit-`. The driver sets these
   flags from `spec.oidc` and `spec.auditLog`: use those fields,
+- the flag is `encryption-provider-config`. KubeOne sets it for the
+  encryption of Secrets at rest (`features.encryptionProviders` in the
+  KubeOne template),
+- the flag is `authentication-config`. Use `spec.oidc`: the driver cannot
+  put an authentication config file on each control plane, and
+  kube-apiserver refuses the flag next to the OIDC flags of `spec.oidc`,
 - a value is null, a mapping, a list or an alias, or it has a control
   character (for example a line end or a tab).
 
@@ -841,11 +848,14 @@ run `lo provision` to render the manifest, then run the forced apply.
 
 **Deprecated fields** (use provider config instead):
 - ~~`spec.ssh`~~ → provider config `sshUser`, `sshPrivateKey`, `sshPublicKey`
-- ~~`spec.controlPlane.replicas`~~ → derived from provider output node count.
-  This holds for a cluster you provision yourself. With
-  `spec.kubehz.hosting: hosted` the same key is not deprecated: it carries
+- `spec.controlPlane.replicas` → for a cluster that you provision yourself,
+  the provider output gives the control-plane hosts of the manifest. The
+  driver still reads the field for each KubeOne spec and exports it as
+  `CP_REPLICAS` (default `1`), but the KubeOne manifest does not use it.
+  With `spec.kubehz.hosting: hosted` the field is not deprecated: it carries
   the apiserver replicas of the hosted control plane, which the platform
-  cannot derive from a provider.
+  cannot derive from a provider. Only `replicas` is deprecated:
+  `spec.controlPlane.apiServer.flags` is a current field.
 - ~~`spec.workers`~~ → defined in provider config (hetzner.json server entries)
 
 These fields are still read as fallbacks for backward compatibility but
