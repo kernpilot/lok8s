@@ -815,8 +815,11 @@ or changes a server. It checks it again when it writes the manifest. It stops
 with an error that names the field and the fix when:
 
 - `spec.controlPlane`, `spec.controlPlane.apiServer` or the flags are not a
-  mapping, or `spec.controlPlane.apiServer` has a field other than `flags`.
-  An alias (`*name`) on this path is read as the node that it names,
+  mapping, or `spec.controlPlane.apiServer` has a field that is not
+  `flags` or a merge key (`<<`). An alias (`*name`) on this path is read as
+  the node that it names. A merge key on this path follows the merge rule of
+  the YAML spec: a key of the mapping wins over a merged key, and in a
+  merge list the first mapping wins. A merge key in the flags is refused,
 - a flag name is not lowercase letters, digits and hyphens. Write
   `etcd-servers`, not `--etcd-servers`,
 - the flag is `feature-gates`. This field does not set feature gates, and

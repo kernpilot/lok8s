@@ -45,10 +45,10 @@ spec::pool_names() {
   yq -r '.spec.workers // {} | keys | .[]' "${1}"
 }
 
-# spec::read_keys <array-var> <file> <map-expr>: the keys of the mapping
-# <map-expr> of <file> (a yq path such as `.spec.auditLog`), in document
-# order, into the array <array-var>, read so that no key is lost, added or
-# changed on the way:
+# spec::read_keys <array-var> <file> <map-expr> [<yq option>...]: the keys
+# of the mapping <map-expr> of <file> (a yq path such as `.spec.auditLog`),
+# in document order, into the array <array-var>, read so that no key is
+# lost, added or changed on the way:
 #
 #   - a second read gives the number of keys, a whole number in its plain
 #     form (0, or no leading 0: bash reads 08 as a bad octal number) that
@@ -73,16 +73,22 @@ spec::pool_names() {
 # text as written. rc 1 with no message when a read fails or the reads do
 # not agree (the caller names the list); the array is then empty. Go twin:
 # yqsem.ReadKeys.
+#
+# The options after <map-expr> go to each yq read, before the expression:
+# --yaml-fix-merge-anchor-to-spec for a <map-expr> that reads a path through
+# a merge key (<<) with the merge rule of the YAML spec. Without options the
+# reads are as before.
 spec::read_keys() {
   local -n _srk_out="${1}"
   local _srk_file="${2}" _srk_expr="${3}" _srk_n _srk_text _srk_key
+  local -a _srk_opts=("${@:4}")
   local _srk_re=$'^(0|[1-9][0-9]*)\n\\.$'
   local -A _srk_seen=()
   _srk_out=()
-  _srk_n="$(yq -r "${_srk_expr} | keys | length" "${_srk_file}" && printf .)" || return 1
+  _srk_n="$(yq "${_srk_opts[@]}" -r "${_srk_expr} | keys | length" "${_srk_file}" && printf .)" || return 1
   [[ "${_srk_n}" =~ ${_srk_re} ]] || return 1
   _srk_n="${BASH_REMATCH[1]}"
-  _srk_text="$(yq -r "${_srk_expr} | keys | .[] | select(kind == \"scalar\") | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
+  _srk_text="$(yq "${_srk_opts[@]}" -r "${_srk_expr} | keys | .[] | select(kind == \"scalar\") | select(tostring | test(\"[[:cntrl:]]\") | not)" "${_srk_file}" && printf .)" || return 1
   _srk_text="${_srk_text%.}"
   while [[ -n "${_srk_text}" ]]; do
     if [[ "${_srk_text}" != *$'\n'* ]]; then

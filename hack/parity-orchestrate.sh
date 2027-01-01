@@ -3265,6 +3265,23 @@ ko_spec flagsdash.cloud '  controlPlane:' '    apiServer:' '      flags:' '     
 ko_spec flagsoidc.cloud '  controlPlane:' '    apiServer:' '      flags:' '        oidc-issuer-url: https://id.example.com'
 ko_spec flagsmap.cloud '  controlPlane:' '    apiServer:' '      flags:' '        etcd-servers: {a: b}'
 ko_spec flagskey.cloud '  controlPlane:' '    apiServer:' '      flag:' '        profiling: "false"'
+# ko_anchors <domain> <line…>: lines at the top of the spec of <domain>, for
+# the anchors (&name) that its spec lines name.
+ko_anchors() {
+  local f="${PROJ}/clusters/${1}/cluster.lok8s.yaml"
+  shift
+  { printf '%s\n' "$@"; cat "${f}"; } > "${f}.tmp" && mv "${f}.tmp" "${f}"
+}
+# The flags through an alias at spec.controlPlane, and through a merge list
+# at spec.controlPlane.apiServer (the first mapping of the list wins). The
+# merge key is not at spec.controlPlane: the bash read of
+# spec.controlPlane.replicas (kubeone::extract_vars) reads without
+# --yaml-fix-merge-anchor-to-spec, so yq prints a warning there, and the
+# binary prints none.
+ko_spec flagsalias.cloud '  controlPlane: *cp'
+ko_anchors flagsalias.cloud 'cp: &cp {replicas: 1, apiServer: {flags: {shutdown-delay-duration: 10s}}}'
+ko_spec flagsmerge.cloud '  controlPlane:' '    apiServer: {<<: [*a, *b]}'
+ko_anchors flagsmerge.cloud 'a: &a {flags: {shutdown-delay-duration: 10s}}' 'b: &b {flags: {profiling: "true"}}'
 # boolno.cloud: each field of the export that the manifest takes is a tagged
 # !!bool no. yq's `//` takes it as false and gives the default, on both
 # sides. The Go spec decoded these fields into Go types before, and a tagged
@@ -3394,6 +3411,16 @@ ko_refused flagsmap.cloud
 ko_check flagskey.cloud provision --domain flagskey.cloud -f    # an unknown field of spec.controlPlane.apiServer
 ko_has "go: flagskey.cloud refused" "${WORK}/go.err" "spec.controlPlane.apiServer.flag in PROJ/clusters/flagskey.cloud/cluster.lok8s.yaml is not a known field"
 ko_refused flagskey.cloud
+ko_check flagsalias.cloud provision --domain flagsalias.cloud -f  # an alias at spec.controlPlane
+ko_has "go: flagsalias.cloud follows the alias" "${WORK}/kubeone.go.json" '"shutdown-delay-duration": "10s"'
+ko_has "go: flagsalias.cloud stopped at the inventory step" "${WORK}/go.err" "ssh private key not found"
+ko_check flagsmerge.cloud provision --domain flagsmerge.cloud -f  # a merge list at spec.controlPlane.apiServer
+ko_has "go: flagsmerge.cloud follows the merge key" "${WORK}/kubeone.go.json" '"shutdown-delay-duration": "10s"'
+ko_lacks "go: flagsmerge.cloud takes the first mapping of the merge list" "${WORK}/kubeone.go.json" '"profiling"'
+ko_has "go: flagsmerge.cloud stopped at the inventory step" "${WORK}/go.err" "ssh private key not found"
+for side in bash go; do
+  ko_lacks "${side}: flagsmerge.cloud printed no yq merge-key warning" "${WORK}/${side}.err" 'yaml-fix-merge-anchor-to-spec'
+done
 
 # The policy-file check over the shared fixtures
 # (tests/fixtures/audit-policy/<verdict>--<case>.yaml; the Go and bats tests

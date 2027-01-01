@@ -176,6 +176,57 @@ _with_anchors() {
     $'v: &v 10s\nfl: &fl {shutdown-delay-duration: *v}'
 }
 
+@test "a merge key on the path follows the merge rule of the YAML spec" {
+  # A key of the mapping wins over a merged key, and in a merge list the
+  # first mapping wins (yq --yaml-fix-merge-anchor-to-spec). The Go twin has
+  # the same cases (apiServerFlagsAliases).
+  _spec
+  run kubeone::generate_config "${CY}" hetzner "${OUT}"
+  assert_success
+  cp "${M}" "${BATS_TEST_TMPDIR}/base.yaml"
+  _with_anchors 'base: &base {replicas: 3}' '  controlPlane: {<<: *base}'
+  run kubeone::generate_config "${CY}" hetzner "${OUT}"
+  assert_success
+  cmp "${M}" "${BATS_TEST_TMPDIR}/base.yaml" || { echo "the manifest changed for a merge key with no flags" >&2; return 1; }
+  # A null of the mapping wins over a merged mapping: no flags.
+  _with_anchors 'base: &base {apiServer: {flags: {profiling: "false"}}}' '  controlPlane: {apiServer: ~, <<: *base}'
+  run kubeone::generate_config "${CY}" hetzner "${OUT}"
+  assert_success
+  cmp "${M}" "${BATS_TEST_TMPDIR}/base.yaml" || { echo "the manifest changed for a null apiServer before a merge key" >&2; return 1; }
+  local -a lands=(
+    'base: &base {apiServer: {flags: {profiling: "false"}}}|  controlPlane: {<<: *base}|profiling=!!str:false'
+    $'as: &as {flags: {shutdown-delay-duration: 10s}}|  controlPlane:\n    apiServer: {<<: *as}|shutdown-delay-duration=!!str:10s'
+    'base: &base {apiServer: {flags: {profiling: "false"}}}|  controlPlane: {<<: *base, apiServer: {flags: {profiling: "true"}}}|profiling=!!str:true'
+    'base: &base {apiServer: {flags: {profiling: "false"}}}|  controlPlane: {apiServer: {flags: {profiling: "true"}}, <<: *base}|profiling=!!str:true'
+    'base: &base {apiServer: 5}|  controlPlane: {apiServer: {flags: {profiling: "true"}}, <<: *base}|profiling=!!str:true'
+    $'a: &a {flags: {profiling: "false"}}\nb: &b {flags: {profiling: "true"}}|  controlPlane:\n    apiServer: {<<: [*a, *b]}|profiling=!!str:false'
+  )
+  local c anchors rest lines want
+  for c in "${lands[@]}"; do
+    anchors="${c%%|*}" rest="${c#*|}"
+    lines="${rest%|*}" want="${rest##*|}"
+    _with_anchors "${anchors}" "${lines}"
+    # The reader prints no warning of yq about the merge key. (The read of
+    # spec.controlPlane.replicas in kubeone::extract_vars reads without the
+    # merge rule of the YAML spec, so generate_config can print one.)
+    run kubeone::_apiserver_flags_read "${CY}"
+    assert_success
+    assert_output ""
+    run kubeone::generate_config "${CY}" hetzner "${OUT}"
+    assert_success
+    run yq -r '.controlPlaneComponents.apiServer.flags | to_entries | map(.key + "=" + (.value | tag) + ":" + .value) | join(" ")' "${M}"
+    assert_output "${want}"
+  done
+  # A merge key in the flags is not a flag name, and a field next to a merge
+  # key in apiServer is still checked.
+  _refused "$(_flags '        <<: *m')" \
+    "apiserver flags: spec.controlPlane.apiServer.flags.<< in ${CY} is not a valid flag name." \
+    'm: &m {profiling: "false"}'
+  _refused $'  controlPlane:\n    apiServer: {<<: *as, flag: {a: b}}' \
+    "apiserver flags: spec.controlPlane.apiServer.flag in ${CY} is not a known field. Use flags." \
+    'as: &as {flags: {profiling: "false"}}'
+}
+
 @test "kubeone::_apiserver_flags_read gives the text of each value, in document order" {
   _spec "$(_flags '        z-last-name-first: a
         bool-true: true

@@ -413,9 +413,14 @@ kubeone::_apiserver_flags_read() {
   # node that it names: yq follows an alias before the end of a path, and
   # _SPEC_HOP_NODE (utils/spec.sh, explode(.) of an alias only) resolves the
   # one at the end. The keys and the values of that node stay as written.
+  # Each read of the path follows a merge key (<<) with the merge rule of the
+  # YAML spec (--yaml-fix-merge-anchor-to-spec): a key of the mapping wins
+  # over a merged key, and in a merge list the first mapping wins. With that
+  # option yq prints no warning for a merge key.
+  local merge=--yaml-fix-merge-anchor-to-spec
   for hop in controlPlane apiServer flags; do
     path+=".${hop}"
-    tag=$(yq -r "${path} | ${_SPEC_HOP_NODE} | tag" "${cluster_yaml}" 2>/dev/null) \
+    tag=$(yq "${merge}" -r "${path} | ${_SPEC_HOP_NODE} | tag" "${cluster_yaml}" 2>/dev/null) \
       || { error "apiserver flags: cannot read ${cluster_yaml}"; return 1; }
     [[ "${tag}" != "!!null" ]] || return 0
     if [[ "${tag}" != "!!map" ]]; then
@@ -424,13 +429,14 @@ kubeone::_apiserver_flags_read() {
     fi
     [[ "${hop}" == apiServer ]] || continue
     # The fields of spec.controlPlane.apiServer, read by spec::read_keys:
-    # flags is the only one.
-    if ! spec::read_keys keys "${cluster_yaml}" "${path} | ${_SPEC_HOP_NODE}"; then
+    # flags is the only one. A merge key (<<) can bring it in; the check does
+    # not read the fields of the mappings that a merge key names.
+    if ! spec::read_keys keys "${cluster_yaml}" "${path} | ${_SPEC_HOP_NODE}" "${merge}"; then
       error "apiserver flags: cannot read the fields of spec.controlPlane.apiServer in ${cluster_yaml}"
       return 1
     fi
     for key in "${keys[@]}"; do
-      if [[ "${key}" != flags ]]; then
+      if [[ "${key}" != flags && "${key}" != "<<" ]]; then
         error "apiserver flags: spec.controlPlane.apiServer.${key} in ${cluster_yaml} is not a known field. Use flags."
         return 1
       fi
@@ -440,15 +446,16 @@ kubeone::_apiserver_flags_read() {
   # The flag names, read by spec::read_keys: a read that fails, ends early or
   # gives a name twice stops here, and so does a name with a control
   # character.
-  if ! spec::read_keys keys "${cluster_yaml}" "${path} | ${_SPEC_HOP_NODE}"; then
+  if ! spec::read_keys keys "${cluster_yaml}" "${path} | ${_SPEC_HOP_NODE}" "${merge}"; then
     error "apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in ${cluster_yaml}"
     return 1
   fi
   for key in "${keys[@]}"; do
     field="spec.controlPlane.apiServer.flags.${key}"
     # Lowercase letters, digits and hyphens, with no hyphen at the start or at
-    # the end: a name with its leading dashes does not match. After this
-    # check the name is safe in the yq expressions below.
+    # the end: a name with its leading dashes does not match, and neither
+    # does a merge key (<<) in the flags. After this check the name is safe
+    # in the yq expressions below.
     if [[ ! "${key}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
       error "apiserver flags: ${field} in ${cluster_yaml} is not a valid flag name. Write the name without the leading dashes, in lowercase letters, digits and hyphens, for example shutdown-delay-duration."
       return 1
@@ -477,7 +484,7 @@ kubeone::_apiserver_flags_read() {
     esac
     # The tag of the value as the file writes it: yq's tag does not follow an
     # alias, so an alias has no tag.
-    tag=$(yq -r "${path}[\"${key}\"] | tag" "${cluster_yaml}" 2>/dev/null) \
+    tag=$(yq "${merge}" -r "${path}[\"${key}\"] | tag" "${cluster_yaml}" 2>/dev/null) \
       || { error "apiserver flags: cannot read ${field} in ${cluster_yaml}"; return 1; }
     case "${tag}" in
       '!!null')
@@ -495,13 +502,13 @@ kubeone::_apiserver_flags_read() {
     esac
     # A line end, a tab or a NUL: kube-apiserver takes the value of a flag on
     # one line, and bash cannot hold a NUL. yq checks the value as it is.
-    val=$(yq -r "${path}[\"${key}\"] | tostring | test(\"[[:cntrl:]]\")" "${cluster_yaml}" 2>/dev/null) \
+    val=$(yq "${merge}" -r "${path}[\"${key}\"] | tostring | test(\"[[:cntrl:]]\")" "${cluster_yaml}" 2>/dev/null) \
       || { error "apiserver flags: cannot read ${field} in ${cluster_yaml}"; return 1; }
     if [[ "${val}" != false ]]; then
       error "apiserver flags: the value of ${field} in ${cluster_yaml} has a control character, for example a line end or a tab. Write the value on one line."
       return 1
     fi
-    val=$(yq -r "${path}[\"${key}\"]" "${cluster_yaml}" 2>/dev/null) \
+    val=$(yq "${merge}" -r "${path}[\"${key}\"]" "${cluster_yaml}" 2>/dev/null) \
       || { error "apiserver flags: cannot read ${field} in ${cluster_yaml}"; return 1; }
     names+=("${key}")
     vals+=("${val}")

@@ -58,7 +58,8 @@ func (d *Driver) readAPIServerFlags(clusterYAML string) ([]apiServerFlag, error)
 	}
 	// The hops to the flags, one by one, as the bash reads each (yqHopTag).
 	// Each hop must be a mapping, or absent or null: then there are no
-	// flags. A hop that is an alias is the node that it names.
+	// flags. A hop that is an alias is the node that it names, and each
+	// read follows a merge key (<<) with the merge rule of the YAML spec.
 	path := []string{"spec"}
 	var node *yaml.Node
 	for _, hop := range []string{"controlPlane", "apiServer", "flags"} {
@@ -78,13 +79,15 @@ func (d *Driver) readAPIServerFlags(clusterYAML string) ([]apiServerFlag, error)
 			continue
 		}
 		// The fields of spec.controlPlane.apiServer, read as the bash reads
-		// them (spec::read_keys): flags is the only one.
+		// them (spec::read_keys): flags is the only one. A merge key (<<)
+		// can bring it in; the check does not read the fields of the
+		// mappings that a merge key names.
 		keys, err := yqsem.ReadKeys(n)
 		if err != nil {
 			return nil, fail(nil, "apiserver flags: cannot read the fields of spec.controlPlane.apiServer in %s", clusterYAML)
 		}
 		for _, key := range keys {
-			if key != "flags" {
+			if key != "flags" && key != "<<" {
 				return nil, fail(nil, "apiserver flags: spec.controlPlane.apiServer.%s in %s is not a known field. Use flags.", key, clusterYAML)
 			}
 		}
@@ -141,14 +144,18 @@ func (d *Driver) readAPIServerFlags(clusterYAML string) ([]apiServerFlag, error)
 }
 
 // yqHopTag is the read of a hop in the bash twin,
-// `yq -r '<path> | <_SPEC_HOP_NODE> | tag'` (utils/spec.sh), on the root of
-// a loaded document, and the node at the path. yq reads a missing key, and
-// each key under a null, as null ("!!null"). It reads nothing through a
-// scalar that is not null (the tag is then empty), and it cannot read a key
-// of a list (an error). An alias on the path is followed: _SPEC_HOP_NODE
-// resolves an alias at the end of the path (explode(.) of the alias only),
-// and the returned node is the node that the alias names. Its keys and
-// values stay as written.
+// `yq --yaml-fix-merge-anchor-to-spec -r '<path> | <_SPEC_HOP_NODE> | tag'`
+// (utils/spec.sh), on the root of a loaded document, and the node at the
+// path. yq reads a missing key, and each key under a null, as null
+// ("!!null"). It reads nothing through a scalar that is not null (the tag is
+// then empty), and it cannot read a key of a list (an error). An alias on
+// the path is followed: _SPEC_HOP_NODE resolves an alias at the end of the
+// path (explode(.) of the alias only), and the returned node is the node
+// that the alias names. Its keys and values stay as written. Each key is
+// read through the merge keys (<<) of its mapping (yqsem.MapGetMergedNode:
+// a key of the mapping wins over a merged key, and in a merge list the
+// first mapping wins). A merge cycle is an error; yq recurses on it until
+// it fails.
 func yqHopTag(root *yaml.Node, path ...string) (string, *yaml.Node, error) {
 	n := root
 	for _, key := range path {
@@ -157,10 +164,14 @@ func yqHopTag(root *yaml.Node, path ...string) (string, *yaml.Node, error) {
 		case p == nil || p.Kind == 0 || (p.Kind == yaml.ScalarNode && p.Tag == "!!null"):
 			return "!!null", nil, nil
 		case p.Kind == yaml.MappingNode:
-			n = yqsem.MapValue(p, key)
-			if n == nil {
+			v, _, err := yqsem.MapGetMergedNode(p, key)
+			if err != nil {
+				return "", nil, err
+			}
+			if v == nil {
 				return "!!null", nil, nil
 			}
+			n = v
 		case p.Kind == yaml.SequenceNode:
 			return "", nil, errors.New("a list on the way to " + key)
 		default:

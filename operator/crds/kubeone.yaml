@@ -152,8 +152,10 @@ spec:
                             without the leading dashes. Each value is a text, a number or a
                             boolean, and the driver gives it to KubeOne as a string. KubeOne
                             applies these flags after its own flags, so a flag here wins.
-                            The driver refuses feature-gates and the oidc-* and audit-*
-                            flags: use spec.oidc and spec.auditLog for those.
+                            The driver refuses feature-gates, encryption-provider-config
+                            (KubeOne sets it for the encryption of Secrets at rest),
+                            authentication-config (use spec.oidc), and the oidc-* and audit-*
+                            flags (use spec.oidc and spec.auditLog).
                 kubehz:
                   type: object
                   description: |

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/kernpilot/lok8s/internal/testutil"
+	"github.com/kernpilot/lok8s/internal/yqsem"
 )
 
 // flagsSpec is a spec.controlPlane block with the given flags lines
@@ -195,10 +196,12 @@ func TestReadAPIServerFlagsNoFlags(t *testing.T) {
 	}
 }
 
-// apiServerFlagsAliases is each spec with an alias on the path to the
-// flags, and the flags that land (none: the manifest does not change). An
-// alias at a hop is the node that it names, as yq reads
-// .spec.controlPlane.replicas through it. The bats twin has the same cases.
+// apiServerFlagsAliases is each spec with an alias or a merge key (<<) on
+// the path to the flags, and the flags that land (none: the manifest does
+// not change). An alias at a hop is the node that it names, as yq reads
+// .spec.controlPlane.replicas through it. A merge key follows the merge
+// rule of the YAML spec: a key of the mapping wins over a merged key, and
+// in a merge list the first mapping wins. The bats twin has the same cases.
 var apiServerFlagsAliases = []struct {
 	name, doc string
 	want      map[string]any
@@ -214,6 +217,20 @@ var apiServerFlagsAliases = []struct {
 		map[string]any{"shutdown-delay-duration": "10s", "profiling": "false"}},
 	{"an alias at each hop", "fl: &fl {etcd-servers: https://192.0.2.11:2379}\nas: &as {flags: *fl}\ncp: &cp {apiServer: *as}\n" + testSpecYAML + "  controlPlane: *cp\n",
 		map[string]any{"etcd-servers": "https://192.0.2.11:2379"}},
+	{"a merge key at controlPlane, no flags", "base: &base {replicas: 3}\n" + testSpecYAML + "  controlPlane: {<<: *base}\n", nil},
+	{"a merge key at controlPlane", "base: &base {apiServer: {flags: {profiling: \"false\"}}}\n" + testSpecYAML + "  controlPlane: {<<: *base}\n",
+		map[string]any{"profiling": "false"}},
+	{"a merge key at apiServer", "as: &as {flags: {shutdown-delay-duration: 10s}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: {<<: *as}\n",
+		map[string]any{"shutdown-delay-duration": "10s"}},
+	{"a key of the mapping wins over a merged key", "base: &base {apiServer: {flags: {profiling: \"false\"}}}\n" + testSpecYAML + "  controlPlane: {<<: *base, apiServer: {flags: {profiling: \"true\"}}}\n",
+		map[string]any{"profiling": "true"}},
+	{"a key of the mapping before the merge key wins too", "base: &base {apiServer: {flags: {profiling: \"false\"}}}\n" + testSpecYAML + "  controlPlane: {apiServer: {flags: {profiling: \"true\"}}, <<: *base}\n",
+		map[string]any{"profiling": "true"}},
+	{"a mapping of the spec wins over a merged text", "base: &base {apiServer: 5}\n" + testSpecYAML + "  controlPlane: {apiServer: {flags: {profiling: \"true\"}}, <<: *base}\n",
+		map[string]any{"profiling": "true"}},
+	{"a null of the spec wins over a merged mapping", "base: &base {apiServer: {flags: {profiling: \"false\"}}}\n" + testSpecYAML + "  controlPlane: {apiServer: ~, <<: *base}\n", nil},
+	{"the first mapping of a merge list wins", "a: &a {flags: {profiling: \"false\"}}\nb: &b {flags: {profiling: \"true\"}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: {<<: [*a, *b]}\n",
+		map[string]any{"profiling": "false"}},
 }
 
 func TestGenerateConfigAPIServerFlagsFollowAnAlias(t *testing.T) {
@@ -276,6 +293,10 @@ var apiServerFlagsRefusals = []struct {
 		"apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in CY"},
 	{"an alias value in an aliased mapping", "v: &v 10s\nfl: &fl {shutdown-delay-duration: *v}\n" + testSpecYAML + "  controlPlane:\n    apiServer:\n      flags: *fl\n",
 		"apiserver flags: spec.controlPlane.apiServer.flags.shutdown-delay-duration in CY is an alias (*name). Write the value out in full."},
+	{"a merge key in the flags", "m: &m {profiling: \"false\"}\n" + testSpecYAML + flagsSpec("        <<: *m\n"),
+		"apiserver flags: spec.controlPlane.apiServer.flags.<< in CY is not a valid flag name."},
+	{"an unknown field next to a merge key in apiServer", "as: &as {flags: {profiling: \"false\"}}\n" + testSpecYAML + "  controlPlane:\n    apiServer: {<<: *as, flag: {a: b}}\n",
+		"apiserver flags: spec.controlPlane.apiServer.flag in CY is not a known field. Use flags."},
 	{"a name twice", testSpecYAML + flagsSpec("        profiling: \"false\"\n        \"profiling\": \"true\"\n"),
 		"apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in CY"},
 	{"a name with a line end", testSpecYAML + flagsSpec("        \"profiling\\nx\": \"false\"\n"),
@@ -349,6 +370,23 @@ func TestGenerateConfigAPIServerFlagsRefusesBadSpec(t *testing.T) {
 			}
 			assertNoManifest(t, outDir)
 		})
+	}
+}
+
+func TestReadAPIServerFlagsMergeCycle(t *testing.T) {
+	// A merge chain that comes back to its own mapping: yq recurses on it
+	// until it fails, and the bash prints the same line. Go finds the
+	// cycle (yqsem.ErrMergeCycle). Not in TestAPIServerFlagsMatchBash: yq
+	// can take a long time and much memory before it fails.
+	d, cy, _ := genDriver(t)
+	errBuf := d.deps.Stderr.(interface{ String() string })
+	testutil.WriteFile(t, cy, testSpecYAML+"  controlPlane: &cp {<<: *cp}\n")
+	_, err := d.readAPIServerFlags(cy)
+	if !errors.Is(err, yqsem.ErrMergeCycle) {
+		t.Fatalf("err = %v, want the merge cycle", err)
+	}
+	if want := "apiserver flags: cannot read " + cy; !strings.Contains(errBuf.String(), want) {
+		t.Errorf("stderr = %q\nwant  %q", errBuf.String(), want)
 	}
 }
 
