@@ -85,6 +85,16 @@ spec:
     maxAge: 30                             # optional ints 1..999999999 → logMaxAge / logMaxBackup / logMaxSize;
     maxBackup: 10                          #   unset = KubeOne default (30 / 3 / 100). Unknown keys are refused.
     maxSize: 100                           # Running cluster: needs `kubeone apply --force-upgrade` (lo has no flag yet)
+  controlPlane:
+    apiServer:
+      flags:                               # optional → controlPlaneComponents.apiServer.flags (wins over KubeOne's own)
+        shutdown-delay-duration: 30s       # name WITHOUT leading dashes, [a-z0-9-]; value a scalar, written as a STRING
+                                           #   refused: feature-gates, oidc-* (use spec.oidc), audit-* (use spec.auditLog),
+                                           #   a null / map / list / alias value, a control character, a field of
+                                           #   apiServer other than flags; absent / null / {} = manifest unchanged;
+                                           #   checked BEFORE provider provision and again at render;
+                                           #   no check that kube-apiserver knows the flag (unknown flag = apiserver
+                                           #   does not start). Running cluster: `kubeone apply --force-upgrade`
   dns: { domainFilter: "..." }
   addons: { enabled: false, path: ./addons }
   bootstrap: [ ... ]

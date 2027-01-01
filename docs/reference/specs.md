@@ -761,6 +761,10 @@ spec:
     maxAge: 30                       # optional: days (KubeOne default 30)
     maxBackup: 10                    # optional: old files to keep (KubeOne default 3)
     maxSize: 100                     # optional: MB before rotation (KubeOne default 100)
+  controlPlane:
+    apiServer:
+      flags:                         # optional: extra kube-apiserver flags, name → value
+        shutdown-delay-duration: 30s
   bootstrap:
     - ./targets/networking
     - ./targets/cnpg-operator
@@ -772,12 +776,68 @@ spec:
 | `spec.auditLog.maxAge` | no | KubeOne: `30` | Days to keep old audit log files (`logMaxAge`), a whole number from 1 to 999999999 |
 | `spec.auditLog.maxBackup` | no | KubeOne: `3` | Number of old audit log files to keep (`logMaxBackup`), a whole number from 1 to 999999999 |
 | `spec.auditLog.maxSize` | no | KubeOne: `100` | Size in MB at which the audit log file rotates (`logMaxSize`), a whole number from 1 to 999999999 |
+| `spec.controlPlane.apiServer.flags` | no | — | Extra kube-apiserver flags on each control plane: a mapping of the flag name (without the leading dashes) to its value. The driver writes them to KubeOne's `controlPlaneComponents.apiServer.flags`, each value as a string. See [kube-apiserver flags](#kube-apiserver-flags) |
 
 `spec.auditLog` turns on KubeOne's `features.staticAuditLog`. The driver
 checks the spec and the policy file at `lo provision`, before the provider
 creates or changes a server and before it writes the manifest. See [Security: apiserver audit log](../guide/security.md#apiserver-audit-log)
 for the checks, an example policy, and the forced apply that a running
 cluster needs.
+
+#### kube-apiserver flags
+
+`spec.controlPlane.apiServer.flags` gives extra flags to kube-apiserver on
+each control plane. The driver writes each entry to KubeOne's
+`controlPlaneComponents.apiServer.flags`. KubeOne applies these flags after
+the flags that it sets itself, so a flag here wins over the KubeOne value.
+
+```yaml
+spec:
+  controlPlane:
+    apiServer:
+      flags:
+        # Each etcd member, so that the apiserver can use another member
+        # when the local one stops.
+        etcd-servers: https://192.0.2.12:2379,https://192.0.2.13:2379,https://192.0.2.14:2379
+        # After a stop signal, the apiserver serves requests for 30 more
+        # seconds and reports not ready, so clients can move to another
+        # control plane first.
+        shutdown-delay-duration: 30s
+```
+
+A value can be a text, a number or a boolean. KubeOne reads the flags as
+strings, so the driver writes each value as a string: `true` becomes
+`"true"` and `10` becomes `"10"`. Without the field, or with an empty
+mapping, the manifest does not change.
+
+The driver checks the field at `lo provision`, before the provider creates
+or changes a server. It checks it again when it writes the manifest. It stops
+with an error that names the field and the fix when:
+
+- `spec.controlPlane`, `spec.controlPlane.apiServer` or the flags are not a
+  mapping, or `spec.controlPlane.apiServer` has a field other than `flags`,
+- a flag name is not lowercase letters, digits and hyphens. Write
+  `etcd-servers`, not `--etcd-servers`,
+- the flag is `feature-gates`. This field does not set feature gates, and
+  KubeOne refuses the flag here,
+- the flag name starts with `oidc-` or `audit-`. The driver sets these
+  flags from `spec.oidc` and `spec.auditLog`: use those fields,
+- a value is null, a mapping, a list or an alias, or it has a control
+  character (for example a line end or a tab).
+
+The driver does not check that kube-apiserver knows a flag or accepts its
+value. An unknown flag or a bad value stops kube-apiserver when it starts.
+Try a new flag on a test cluster first. A cluster with
+`spec.kubehz.hosting: hosted` does not use a KubeOne manifest, so the driver
+ignores the field there.
+
+::: warning Existing clusters
+KubeOne changes the flags of running control planes only with
+`kubeone apply --force-upgrade`. `lo provision` runs a plain
+`kubeone apply`. When you add or change a flag on a running cluster, do the
+same steps as for [`spec.auditLog`](../guide/security.md#apiserver-audit-log):
+run `lo provision` to render the manifest, then run the forced apply.
+:::
 
 **Deprecated fields** (use provider config instead):
 - ~~`spec.ssh`~~ → provider config `sshUser`, `sshPrivateKey`, `sshPublicKey`

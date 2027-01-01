@@ -39,8 +39,10 @@ var (
 // GenerateConfig ports kubeone::generate_config: render kubeone.yaml from
 // the core template + cluster spec, append a dynamicWorkers block for each
 // pool in spec.workers, then merge spec.oidc (features.openidConnect),
-// spec.auditLog (features.staticAuditLog) and spec.registries (containerd
-// registry auth) into the manifest. Writes <outputDir>/kubeone.yaml.
+// spec.auditLog (features.staticAuditLog),
+// spec.controlPlane.apiServer.flags (controlPlaneComponents.apiServer.flags)
+// and spec.registries (containerd registry auth) into the manifest. Writes
+// <outputDir>/kubeone.yaml.
 func (d *Driver) GenerateConfig(ctx context.Context, clusterYAML, provider, outputDir string) error {
 	return d.generateConfig(ctx, clusterYAML, provider, outputDir, "kubeone.yaml")
 }
@@ -213,6 +215,11 @@ func (d *Driver) generateConfig(ctx context.Context, clusterYAML, provider, outp
 	// spec.auditLog → features.staticAuditLog, merged the same way (no-op
 	// without spec.auditLog). KubeOne uploads the policy file itself.
 	if err := d.injectAuditLog(work, clusterYAML); err != nil {
+		return err
+	}
+	// spec.controlPlane.apiServer.flags → controlPlaneComponents.apiServer.
+	// flags, merged the same way (no-op without flags).
+	if err := d.injectAPIServerFlags(work, clusterYAML); err != nil {
 		return err
 	}
 	// spec.registries → containerd registry auth (optional secretRef).

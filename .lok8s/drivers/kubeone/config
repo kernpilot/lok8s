@@ -389,6 +389,148 @@ kubeone::_inject_audit_log() {
   debug "audit log: features.staticAuditLog injected (policy ${_AUDIT_LOG_POLICY})"
 }
 
+# ── kube-apiserver flags (KubeOne controlPlaneComponents.apiServer.flags) ──
+
+# kubeone::_apiserver_flags_read <cluster_yaml>: check
+# spec.controlPlane.apiServer.flags. On success it sets
+# _APISERVER_FLAG_NAMES and _APISERVER_FLAG_VALUES (the flags in document
+# order). They are empty when a field on the path is absent or null, or when
+# the flags are an empty mapping. A bad field, name or value prints an error
+# that names it and the fix. driver::provision calls it before the
+# infrastructure step, so a typo fails fast; _inject_apiserver_flags calls it
+# again.
+# Go twin: readAPIServerFlags in internal/driver/kubeone/apiserverflags.go
+# (the same checks, in the same order, with the same text).
+kubeone::_apiserver_flags_read() {
+  local cluster_yaml="${1}" path=".spec" hop tag key val field
+  local fix="Set spec.controlPlane.apiServer.flags to a mapping of kube-apiserver flag names to values."
+  local -a keys=() names=() vals=()
+  _APISERVER_FLAG_NAMES=() _APISERVER_FLAG_VALUES=()
+
+  # The hops to the flags, one by one. yq reads a path through a scalar as
+  # nothing and cannot read a key of a list, so each hop must be a mapping,
+  # or absent or null: then there are no flags. yq's tag does not follow an
+  # alias: a hop that is an alias is not a mapping.
+  for hop in controlPlane apiServer flags; do
+    path+=".${hop}"
+    tag=$(yq -r "${path} | tag" "${cluster_yaml}" 2>/dev/null) \
+      || { error "apiserver flags: cannot read ${cluster_yaml}"; return 1; }
+    [[ "${tag}" != "!!null" ]] || return 0
+    if [[ "${tag}" != "!!map" ]]; then
+      error "apiserver flags: ${path#.} in ${cluster_yaml} is not a mapping. ${fix}"
+      return 1
+    fi
+    [[ "${hop}" == apiServer ]] || continue
+    # The fields of spec.controlPlane.apiServer, read by spec::read_keys:
+    # flags is the only one.
+    if ! spec::read_keys keys "${cluster_yaml}" "${path}"; then
+      error "apiserver flags: cannot read the fields of spec.controlPlane.apiServer in ${cluster_yaml}"
+      return 1
+    fi
+    for key in "${keys[@]}"; do
+      if [[ "${key}" != flags ]]; then
+        error "apiserver flags: spec.controlPlane.apiServer.${key} in ${cluster_yaml} is not a known field. Use flags."
+        return 1
+      fi
+    done
+  done
+
+  # The flag names, read by spec::read_keys: a read that fails, ends early or
+  # gives a name twice stops here, and so does a name with a control
+  # character.
+  if ! spec::read_keys keys "${cluster_yaml}" "${path}"; then
+    error "apiserver flags: cannot read the flag names of spec.controlPlane.apiServer.flags in ${cluster_yaml}"
+    return 1
+  fi
+  for key in "${keys[@]}"; do
+    field="spec.controlPlane.apiServer.flags.${key}"
+    # Lowercase letters, digits and hyphens, with no hyphen at the start or at
+    # the end: a name with its leading dashes does not match. After this
+    # check the name is safe in the yq expressions below.
+    if [[ ! "${key}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+      error "apiserver flags: ${field} in ${cluster_yaml} is not a valid flag name. Write the name without the leading dashes, in lowercase letters, digits and hyphens, for example shutdown-delay-duration."
+      return 1
+    fi
+    case "${key}" in
+      feature-gates)
+        error "apiserver flags: ${field} in ${cluster_yaml} is not supported. This field does not set feature gates, and KubeOne refuses the feature-gates flag here. Remove the flag."
+        return 1
+        ;;
+      oidc-*)
+        error "apiserver flags: ${field} in ${cluster_yaml} is not supported. Use spec.oidc for the OIDC settings: the driver gives spec.oidc to KubeOne, and a flag here conflicts with it."
+        return 1
+        ;;
+      audit-*)
+        error "apiserver flags: ${field} in ${cluster_yaml} is not supported. Use spec.auditLog for the audit log settings: the driver gives spec.auditLog to KubeOne, and a flag here conflicts with it."
+        return 1
+        ;;
+    esac
+    # The tag of the value as the file writes it: yq's tag does not follow an
+    # alias, so an alias has no tag.
+    tag=$(yq -r "${path}[\"${key}\"] | tag" "${cluster_yaml}" 2>/dev/null) \
+      || { error "apiserver flags: cannot read ${field} in ${cluster_yaml}"; return 1; }
+    case "${tag}" in
+      '!!null')
+        error "apiserver flags: ${field} in ${cluster_yaml} has no value. Set a value, or remove the flag."
+        return 1
+        ;;
+      '')
+        error "apiserver flags: ${field} in ${cluster_yaml} is an alias (*name). Write the value out in full."
+        return 1
+        ;;
+      '!!map'|'!!seq')
+        error "apiserver flags: ${field} in ${cluster_yaml} is not a single value (found ${tag}). Set it to one text, number or boolean."
+        return 1
+        ;;
+    esac
+    # A line end, a tab or a NUL: kube-apiserver takes the value of a flag on
+    # one line, and bash cannot hold a NUL. yq checks the value as it is.
+    val=$(yq -r "${path}[\"${key}\"] | tostring | test(\"[[:cntrl:]]\")" "${cluster_yaml}" 2>/dev/null) \
+      || { error "apiserver flags: cannot read ${field} in ${cluster_yaml}"; return 1; }
+    if [[ "${val}" != false ]]; then
+      error "apiserver flags: the value of ${field} in ${cluster_yaml} has a control character, for example a line end or a tab. Write the value on one line."
+      return 1
+    fi
+    val=$(yq -r "${path}[\"${key}\"]" "${cluster_yaml}" 2>/dev/null) \
+      || { error "apiserver flags: cannot read ${field} in ${cluster_yaml}"; return 1; }
+    names+=("${key}")
+    vals+=("${val}")
+  done
+  _APISERVER_FLAG_NAMES=("${names[@]}")
+  _APISERVER_FLAG_VALUES=("${vals[@]}")
+}
+
+# spec.controlPlane.apiServer.flags → controlPlaneComponents.apiServer.flags,
+# so kube-apiserver on every control plane gets these flags. KubeOne applies
+# them after its own flags, so a flag here wins over the value that KubeOne
+# sets. Each value lands as a string: KubeOne reads a map of strings. A flag
+# that the template already has gets the value of the spec; the other flags
+# of the template stay. No-op without flags: the manifest stays as it is.
+# Go twin: injectAPIServerFlags.
+# Usage: kubeone::_inject_apiserver_flags <kubeone.yaml> <cluster_yaml>
+kubeone::_inject_apiserver_flags() {
+  local manifest="${1}" cluster_yaml="${2}" i
+  kubeone::_apiserver_flags_read "${cluster_yaml}" || return 1
+  (( ${#_APISERVER_FLAG_NAMES[@]} > 0 )) || return 0
+  # Name the cause, as the audit log merge does. Go twin: injectAPIServerFlags.
+  if [[ ! -r "${manifest}" ]]; then
+    error "apiserver flags: lok8s cannot read the rendered manifest in ${manifest%/*}. Check the permissions of the directory, then run lo provision again."
+    return 1
+  fi
+  if ! yq -r 'document_index' "${manifest}" >/dev/null 2>&1; then
+    error "apiserver flags: lok8s cannot parse the rendered manifest in ${manifest%/*} as YAML. Check the KubeOne template (drivers/kubeone/cluster/core/kubeone.yaml), then run lo provision again."
+    return 1
+  fi
+  local write_error="apiserver flags: cannot write the manifest in ${manifest%/*}. Check the free disk space and the permissions of the directory, then run lo provision again."
+  for i in "${!_APISERVER_FLAG_NAMES[@]}"; do
+    # strenv() writes the value as a string. The name passed the check of
+    # kubeone::_apiserver_flags_read, so it is safe in the expression.
+    APISERVER_FLAG="${_APISERVER_FLAG_VALUES[i]}" kubeone::_yq_edit "${manifest}" ".controlPlaneComponents.apiServer.flags[\"${_APISERVER_FLAG_NAMES[i]}\"] = strenv(APISERVER_FLAG)" \
+      || { error "${write_error}"; return 1; }
+  done
+  debug "apiserver flags: controlPlaneComponents.apiServer.flags injected (${#_APISERVER_FLAG_NAMES[@]} flags)"
+}
+
 # kubeone::_yq_edit <file> <yq expression> [<name>...]: apply the expression
 # to <file> and write the result back into <file>. It returns 1 when yq or
 # the write fails.
@@ -871,9 +1013,10 @@ kubeone::_temp_traps() {
 }
 
 # kubeone::_render_manifest <rendered> <work> <output_dir> <cluster_yaml> [<name>]:
-# write the render into the temp file <work>, merge spec.oidc, spec.auditLog
-# and spec.registries into it, and rename it to <output_dir>/<name> (default
-# kubeone.yaml). On any failure <work> is removed and <name> stays as it was.
+# write the render into the temp file <work>, merge spec.oidc, spec.auditLog,
+# spec.controlPlane.apiServer.flags and spec.registries into it, and rename it
+# to <output_dir>/<name> (default kubeone.yaml). On any failure <work> is
+# removed and <name> stays as it was.
 kubeone::_render_manifest() {
   local rendered="${1}" work="${2}" output_dir="${3}" cluster_yaml="${4}" name="${5:-kubeone.yaml}"
   echo "${rendered}" > "${work}" || {
@@ -888,6 +1031,9 @@ kubeone::_render_manifest() {
   # spec.auditLog → features.staticAuditLog, merged the same way (no-op without
   # spec.auditLog). KubeOne uploads the policy file itself.
   kubeone::_inject_audit_log "${work}" "${cluster_yaml}" || { rm -f "${work}"; return 1; }
+  # spec.controlPlane.apiServer.flags → controlPlaneComponents.apiServer.flags,
+  # merged the same way (no-op without flags).
+  kubeone::_inject_apiserver_flags "${work}" "${cluster_yaml}" || { rm -f "${work}"; return 1; }
   # spec.registries → containerd registry auth (optional; resolves a secretRef).
   kubeone::_inject_registry_auth "${work}" "${cluster_yaml}" || { rm -f "${work}"; return 1; }
   # A directory named kubeone.yaml would take the file INTO it (mv), where
