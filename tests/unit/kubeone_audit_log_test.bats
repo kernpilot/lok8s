@@ -495,7 +495,10 @@ echo null'
 
 # LOK8S_TEST_BASH: a bash < 4.4 to run this in (there an empty "${a[@]}"
 # under set -u is an unbound variable); the default bash runs it too. lo
-# sources the driver into a process with set -euo pipefail.
+# sources the driver into a process with set -euo pipefail. This test
+# proves the fix only when LOK8S_TEST_BASH names a bash before 4.4, and no
+# CI job sets it today: on a newer bash the static check below is the
+# guard.
 @test "under set -euo pipefail: spec.auditLog with only policy, auditLog: {} and a path that cleans to / read without an unbound variable" {
   local sh="${LOK8S_TEST_BASH:-bash}" d="${BATS_TEST_TMPDIR}/u"
   mkdir -p "${d}"
@@ -507,42 +510,94 @@ echo null'
     source "$1/utils/verbose.sh"; source "$1/utils/spec.sh"; source "$1/drivers/kubeone/config"
     kubeone::_audit_log_read "$2"; echo "limits=${#_AUDIT_LOG_KEYS[@]} policy=${_AUDIT_LOG_POLICY##*/}"
     kubeone::_inject_audit_log "$4" "$2"; yq -r ".features.staticAuditLog.config | keys | join(\" \")" "$4"
-    rc=0; kubeone::_audit_log_read "$3" 2>/dev/null || rc=$?; echo "empty rc=${rc}"
+    rc=0; kubeone::_audit_log_read "$3" 2>&1 || rc=$?; echo "empty rc=${rc}"
     echo "abs=$(kubeone::_abs_path /) $(kubeone::_abs_path /a/..)"' \
     _ "${_PROJECT_ROOT}/.lok8s" "${d}/only.yaml" "${d}/empty.yaml" "${d}/manifest.yaml"
   [ "${status}" -eq 0 ] || { echo "${sh}: status ${status}: ${output}" >&2; return 1; }
   [[ "${output}" != *"unbound variable"* ]] || { echo "${sh}: ${output}" >&2; return 1; }
-  [ "${output}" == $'limits=0 policy=audit-policy.yaml\npolicyFilePath\nempty rc=1\nabs=/ /' ] || { echo "${sh}: ${output}" >&2; return 1; }
+  # auditLog: {} stops at the missing policy. An extra empty field (for
+  # example from "${keys[@]-}") would stop it at another error.
+  local want
+  want="limits=0 policy=audit-policy.yaml
+policyFilePath
+[error] audit log: spec.auditLog.policy in ${d}/empty.yaml is not set. Set it to the path of an audit Policy file, relative to the cluster file.
+empty rc=1
+abs=/ /"
+  [ "${output}" == "${want}" ] || { echo "${sh}: ${output}" >&2; return 1; }
 }
 
+# The array expansions that stop a bash before 4.4 under set -u on an empty
+# array, for the static check below. An operator other than -, +, = and ?
+# after the brackets does not prevent it: a bare ${a[@]}, a slice
+# (${a[@]:1}), a substitution (${a[@]/p/r}), a trim (${a[@]#p},
+# ${a[@]%p}), a case change (${a[*]^^}, ${a[*],,}) and a transformation
+# (${a[@]@Q}), in the [@] and the [*] form, quoted or not. ${!a[@]} and
+# ${!a[*]} (the indexes) in each form. "${a[@]-}" and "${a[@]:-}" stop
+# nothing but give one empty word for an empty array, an extra element, so
+# they count too; the join "${a[*]-}" gives one word anyway and passes. The
+# guard form ${a[@]+"${a[@]}"} is taken out first (_ARRAY_GUARD_STRIP), and
+# a count (${#a[@]}) does not match.
+_ARRAY_GUARD_STRIP='s/\$\{([A-Za-z_][A-Za-z_0-9]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}/GUARDED/g'
+_ARRAY_UNGUARDED='\$\{![A-Za-z_][A-Za-z_0-9]*\[[@*]\]|\$\{[A-Za-z_][A-Za-z_0-9]*\[@\]([}/#%^,@-]|:-|:[^-+=?])|\$\{[A-Za-z_][A-Za-z_0-9]*\[\*\]([}/#%^,@]|:[^-+=?])'
+
+# _unguarded <text>: print each line of <text> (with its number) that holds
+# an unguarded array expansion (_ARRAY_UNGUARDED). rc 0 when it found one, 1
+# when it found none, 2 when sed or grep failed: a broken pattern must not
+# pass as "none found".
+_unguarded() {
+  local text rc=0
+  text="$(sed -E "${_ARRAY_GUARD_STRIP}" <<<"${1}")" || return 2
+  grep -nE -e "${_ARRAY_UNGUARDED}" <<<"${text}" || rc=$?
+  return "${rc}"
+}
+
+# _fn_body <file> <function>: the function as bash prints it after it
+# sources <file> (declare -f). Comments are gone and the words are as
+# written, and a } in column 0 inside the function does not end it early.
+# The subshell first removes the function that the test process holds (the
+# setup sources the driver), so it fails when <file> does not define the
+# function.
+_fn_body() {
+  ( unset -f "${2}"; import() { :; }; source "${1}" >/dev/null 2>&1; declare -f "${2}" )
+}
+
+# LOK8S_TEST_KUBEONE_CONFIG: another copy of drivers/kubeone/config to check
+# (for a mutation test); the default is the frozen tree's file.
 @test "the arrays on the spec.auditLog path are expanded with a guard (bash < 4.4 under set -u)" {
-  # Each function that the spec.auditLog read and merge run: no array value
-  # expansion without a guard. The check finds "${a[@]}", "${a[*]}",
-  # "${!a[@]}" and "${!a[*]}", quoted or not, after it takes out the guard
-  # form ${a[@]+"${a[@]}"}. A count (${#a[@]}) and an operator after the
-  # brackets (${a[*]-}) are safe. Comment lines do not count.
-  local fn file body hits
+  local fn file body hits rc form
+  # Self-test, with the same pattern and helper as the check: each form
+  # that must be found, and each guard form that must pass.
+  for form in 'for x in "${a[@]}"; do' 'for x in ${a[@]}; do' 'y="${a[*]}"' 'z=${a[*]}' \
+    'for i in "${!a[@]}"; do' 'z=${!a[*]}' 'y=("${!a[@]:1}")' \
+    'y=("${a[@]:1}")' 'y=("${a[@]:1:2}")' 'y="${a[*]:1}"' \
+    'y=("${a[@]/#/x}")' 'y=("${a[@]/p/r}")' 'y="${a[*]//p/r}"' \
+    'y=("${a[@]#p}")' 'y=("${a[@]%p}")' 'y="${a[*]##p}"' 'y="${a[*]%%p}"' \
+    'y="${a[*]^^}"' 'y="${a[*],,}"' 'y=("${a[@]^}")' 'y=("${a[@],}")' \
+    'y=("${a[@]@Q}")' 'y="${a[*]@E}"' \
+    'y=("${a[@]-}")' 'y=("${a[@]:-}")' 'y=("${a[@]-x}")'; do
+    rc=0; _unguarded "${form}" >/dev/null || rc=$?
+    [ "${rc}" -eq 0 ] || { echo "the check misses (rc ${rc}): ${form}" >&2; return 1; }
+  done
+  for form in 'for x in ${a[@]+"${a[@]}"}; do' 'y=(${a[*]+"${a[*]}"})' 'printf %s "${a[*]-}"' \
+    'printf %s "${a[*]:-}"' '(( ${#a[@]} > 0 ))' 'n=${#a[*]}' 'y=("${a[@]:+x}")'; do
+    rc=0; _unguarded "${form}" >/dev/null || rc=$?
+    [ "${rc}" -eq 1 ] || { echo "the check flags a guard form (rc ${rc}): ${form}" >&2; return 1; }
+  done
+
+  # The check: each function that the spec.auditLog read and merge run.
   for fn in kubeone::_audit_log_read kubeone::_audit_policy_verdict kubeone::_audit_policy_read \
     kubeone::_audit_empty_first kubeone::_abs_path kubeone::_audit_shown kubeone::_inject_audit_log \
     kubeone::_yq_edit 'spec::read_keys|utils/spec.sh'; do
-    file="${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config"
+    file="${LOK8S_TEST_KUBEONE_CONFIG:-${_PROJECT_ROOT}/.lok8s/drivers/kubeone/config}"
     [[ "${fn}" != *'|'* ]] || file="${_PROJECT_ROOT}/.lok8s/${fn#*|}"
     fn="${fn%%|*}"
-    body="$(awk -v f="${fn}() {" '$0 == f {p=1} p {print} p && /^}/ {exit}' "${file}")"
-    [ -n "${body}" ] || { echo "no body of ${fn} in ${file}" >&2; return 1; }
-    hits="$(sed -E 's/\$\{(!?[A-Za-z_][A-Za-z_0-9]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}/GUARDED/g' <<<"${body}" \
-      | grep -nE '\$\{!?[A-Za-z_][A-Za-z_0-9]*\[[@*]\]\}' | grep -vE '^[0-9]+:[[:space:]]*#' || true)"
-    [ -z "${hits}" ] || { echo "an unguarded expansion in ${fn}:" >&2; echo "${hits}" >&2; return 1; }
-  done
-  # Anti-vacuity: the check finds each form in a sample.
-  local form
-  for form in 'for x in "${a[@]}"; do' 'for x in ${a[@]}; do' 'y="${a[*]}"' 'for i in "${!a[@]}"; do' 'z=${!a[*]}'; do
-    sed -E 's/\$\{(!?[A-Za-z_][A-Za-z_0-9]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}/GUARDED/g' <<<"${form}" \
-      | grep -qE '\$\{!?[A-Za-z_][A-Za-z_0-9]*\[[@*]\]\}' || { echo "the check misses: ${form}" >&2; return 1; }
-  done
-  for form in 'for x in ${a[@]+"${a[@]}"}; do' 'printf %s "${a[*]-}"' '(( ${#a[@]} > 0 ))'; do
-    ! sed -E 's/\$\{(!?[A-Za-z_][A-Za-z_0-9]*)\[([@*])\]\+"\$\{\1\[\2\]\}"\}/GUARDED/g' <<<"${form}" \
-      | grep -qE '\$\{!?[A-Za-z_][A-Za-z_0-9]*\[[@*]\]\}' || { echo "the check flags a guarded form: ${form}" >&2; return 1; }
+    body="$(_fn_body "${file}" "${fn}")" || { echo "${file} does not define ${fn}" >&2; return 1; }
+    (( $(wc -l <<<"${body}") >= 5 )) || { echo "the body of ${fn} is too short:" >&2; echo "${body}" >&2; return 1; }
+    rc=0; hits="$(_unguarded "${body}")" || rc=$?
+    case "${rc}" in
+      1) ;;
+      0) echo "an unguarded expansion in ${fn}:" >&2; echo "${hits}" >&2; return 1 ;;
+      *) echo "the check failed (rc ${rc}) on ${fn}" >&2; return 1 ;;
+    esac
   done
 }
-
