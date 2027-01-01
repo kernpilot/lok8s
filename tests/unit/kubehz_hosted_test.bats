@@ -1888,10 +1888,13 @@ _destroy_readonly() {
   kubeone::validate_credentials() { :; }
   export -f kubeone::validate_credentials
 
-  # The check of spec.auditLog (step 1b of driver::provision) lives in the
-  # config file of the driver, which this test does not load.
+  # The checks of spec.auditLog and spec.controlPlane.apiServer.flags (steps
+  # 1b and 1c of driver::provision) live in the config file of the driver,
+  # which this test does not load.
   kubeone::_audit_log_read() { :; }
   export -f kubeone::_audit_log_read
+  kubeone::_apiserver_flags_read() { :; }
+  export -f kubeone::_apiserver_flags_read
 
   kubeone::extract_vars() { :; }
   export -f kubeone::extract_vars

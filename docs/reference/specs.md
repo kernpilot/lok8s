@@ -761,6 +761,10 @@ spec:
     maxAge: 30                       # optional: days (KubeOne default 30)
     maxBackup: 10                    # optional: old files to keep (KubeOne default 3)
     maxSize: 100                     # optional: MB before rotation (KubeOne default 100)
+  controlPlane:
+    apiServer:
+      flags:                         # optional: extra kube-apiserver flags, name → value
+        shutdown-delay-duration: 30s
   bootstrap:
     - ./targets/networking
     - ./targets/cnpg-operator
@@ -772,6 +776,7 @@ spec:
 | `spec.auditLog.maxAge` | no | KubeOne: `30` | Days to keep old audit log files (`logMaxAge`), a whole number from 1 to 999999999 |
 | `spec.auditLog.maxBackup` | no | KubeOne: `3` | Number of old audit log files to keep (`logMaxBackup`), a whole number from 1 to 999999999 |
 | `spec.auditLog.maxSize` | no | KubeOne: `100` | Size in MB at which the audit log file rotates (`logMaxSize`), a whole number from 1 to 999999999 |
+| `spec.controlPlane.apiServer.flags` | no | — | Extra kube-apiserver flags on each control plane: a mapping of the flag name (without the leading dashes) to its value. The driver writes them to KubeOne's `controlPlaneComponents.apiServer.flags`, each value as a string. See [kube-apiserver flags](#kube-apiserver-flags) |
 
 `spec.auditLog` turns on KubeOne's `features.staticAuditLog`. The driver
 checks the spec and the policy file at `lo provision`, before the provider
@@ -779,13 +784,88 @@ creates or changes a server and before it writes the manifest. See [Security: ap
 for the checks, an example policy, and the forced apply that a running
 cluster needs.
 
+#### kube-apiserver flags
+
+`spec.controlPlane.apiServer.flags` gives extra flags to kube-apiserver on
+each control plane. The driver writes each entry to KubeOne's
+`controlPlaneComponents.apiServer.flags`. KubeOne applies these flags after
+the flags that it sets itself, so a flag here wins over the KubeOne value.
+
+```yaml
+spec:
+  controlPlane:
+    apiServer:
+      flags:
+        # Each etcd member, so that the apiserver can use another member
+        # when the local one stops.
+        etcd-servers: https://192.0.2.12:2379,https://192.0.2.13:2379,https://192.0.2.14:2379
+        # After a stop signal, the apiserver serves requests for 30 more
+        # seconds and reports not ready, so clients can move to another
+        # control plane first.
+        shutdown-delay-duration: 30s
+```
+
+A value can be a text, a number or a boolean. KubeOne reads the flags as
+strings, so the driver writes each value as a string: `true` becomes
+`"true"` and `10` becomes `"10"`. Without the field, or with an empty
+mapping, the manifest does not change.
+
+The driver checks the field at `lo provision`, before the provider creates
+or changes a server. It checks it again when it writes the manifest. It stops
+with an error that names the field and the fix when:
+
+- `spec.controlPlane`, `spec.controlPlane.apiServer` or the flags are not a
+  mapping, or `spec.controlPlane.apiServer` has a field that is not
+  `flags` or a merge key (`<<`),
+- a flag name is not lowercase letters, digits and hyphens. Write
+  `etcd-servers`, not `--etcd-servers`,
+- the flag is `feature-gates`. This field does not set feature gates, and
+  KubeOne refuses the flag here,
+- the flag name starts with `oidc-` or `audit-`. The driver sets these
+  flags from `spec.oidc` and `spec.auditLog`: use those fields,
+- the flag is `encryption-provider-config`. KubeOne sets it for the
+  encryption of Secrets at rest (`features.encryptionProviders` in the
+  KubeOne template),
+- the flag is `authentication-config`. Use `spec.oidc`: the driver cannot
+  put an authentication config file on each control plane, and
+  kube-apiserver refuses the flag next to the OIDC flags of `spec.oidc`,
+- a value is null, a mapping, a list or an alias, or it has a control
+  character (for example a line end or a tab).
+
+An alias (`*name`) on the path to the flags is read as the node that it
+names. A merge key (`<<`) on that path follows the merge rule of the YAML
+spec: a key of the mapping wins over a merged key, and in a merge list the
+first mapping wins. A merge key in the flags is refused: it is not a flag
+name. The driver checks the fields of `spec.controlPlane.apiServer` as you
+write them. It does not check the fields that a merge key brings in: a
+typo there (for example `flgs`) gives no flags and no error. A quoted
+`"<<"` key is not a merge key, but it passes this check too, and the driver
+does not read it.
+
+The driver does not check that kube-apiserver knows a flag or accepts its
+value. An unknown flag or a bad value stops kube-apiserver when it starts.
+Try a new flag on a test cluster first. A cluster with
+`spec.kubehz.hosting: hosted` does not use a KubeOne manifest, so the driver
+ignores the field there.
+
+::: warning Existing clusters
+KubeOne changes the flags of running control planes only with
+`kubeone apply --force-upgrade`. `lo provision` runs a plain
+`kubeone apply`. When you add or change a flag on a running cluster, do the
+same steps as for [`spec.auditLog`](../guide/security.md#apiserver-audit-log):
+run `lo provision` to render the manifest, then run the forced apply.
+:::
+
 **Deprecated fields** (use provider config instead):
 - ~~`spec.ssh`~~ → provider config `sshUser`, `sshPrivateKey`, `sshPublicKey`
-- ~~`spec.controlPlane.replicas`~~ → derived from provider output node count.
-  This holds for a cluster you provision yourself. With
-  `spec.kubehz.hosting: hosted` the same key is not deprecated: it carries
+- `spec.controlPlane.replicas` → for a cluster that you provision yourself,
+  the provider output gives the control-plane hosts of the manifest. The
+  driver still reads the field for each KubeOne spec and exports it as
+  `CP_REPLICAS` (default `1`), but the KubeOne manifest does not use it.
+  With `spec.kubehz.hosting: hosted` the field is not deprecated: it carries
   the apiserver replicas of the hosted control plane, which the platform
-  cannot derive from a provider.
+  cannot derive from a provider. Only `replicas` is deprecated:
+  `spec.controlPlane.apiServer.flags` is a current field.
 - ~~`spec.workers`~~ → defined in provider config (hetzner.json server entries)
 
 These fields are still read as fallbacks for backward compatibility but

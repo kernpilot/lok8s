@@ -132,6 +132,30 @@ spec:
                       minimum: 1
                       maximum: 999999999
                       description: Size in MB at which the audit log file rotates (KubeOne default 100).
+                controlPlane:
+                  type: object
+                  # The driver reads replicas here for each KubeOne spec (a hosted cluster
+                  # sends it to the platform), and apiServer.flags. Other fields are
+                  # preserved, as on spec.
+                  x-kubernetes-preserve-unknown-fields: true
+                  properties:
+                    apiServer:
+                      type: object
+                      properties:
+                        flags:
+                          type: object
+                          # The values are scalars, and the driver checks each one.
+                          x-kubernetes-preserve-unknown-fields: true
+                          description: |
+                            Extra kube-apiserver flags on every control plane (KubeOne
+                            controlPlaneComponents.apiServer.flags). Each key is a flag name
+                            without the leading dashes. Each value is a text, a number or a
+                            boolean, and the driver gives it to KubeOne as a string. KubeOne
+                            applies these flags after its own flags, so a flag here wins.
+                            The driver refuses feature-gates, encryption-provider-config
+                            (KubeOne sets it for the encryption of Secrets at rest),
+                            authentication-config (use spec.oidc), and the oidc-* and audit-*
+                            flags (use spec.oidc and spec.auditLog).
                 kubehz:
                   type: object
                   description: |

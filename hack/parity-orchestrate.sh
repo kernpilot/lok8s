@@ -3206,16 +3206,18 @@ rm -rf "${PROJ}/locked" "${PROJ}/dangling" "${PROJ}/.cache/core"
 unset PARITY_KUBECTL_LOG
 parity::stub_kubectl_fail "${PROJ}"
 
-# ── lo provision — the KubeOne manifest (spec.auditLog, spec.oidc) ───────────
+# ── lo provision — the KubeOne manifest (spec.auditLog, spec.oidc, flags) ────
 # A mock provider whose provision succeeds (and says so on stderr) and whose
-# output holds no inventory: the driver checks spec.auditLog, provisions,
-# renders kubeone.yaml (generate_config: the core template, then the spec.oidc
-# and spec.auditLog merges), then stops at the inventory step ("ssh private
+# output holds no inventory: the driver checks spec.auditLog and
+# spec.controlPlane.apiServer.flags, provisions, renders kubeone.yaml
+# (generate_config: the core template, then the spec.oidc, spec.auditLog and
+# apiserver flags merges), then stops at the inventory step ("ssh private
 # key not found"), before kubeone apply. The streams are diffed, and so is the
 # rendered manifest. The Go merge writes with yaml.v3 and the bash with yq
 # (kubeone::_yq_edit), so the CONTENT is the contract: both sides are compared
-# as sorted JSON. A refused spec.auditLog must stop BEFORE the provision
-# ("mock provision ran" absent) and leave no manifest and no temp file.
+# as sorted JSON. A refused spec.auditLog or apiserver flag must stop BEFORE
+# the provision ("mock provision ran" absent) and leave no manifest and no
+# temp file.
 mkdir -p "${PROJ}/.lok8s/providers/mock"
 cat > "${PROJ}/.lok8s/providers/mock/main" <<'SH'
 #!/usr/bin/env argsh
@@ -3253,6 +3255,33 @@ ko_spec auditmiss.cloud '  auditLog:' '    policy: missing.yaml'
 ko_spec auditkey.cloud '  auditLog:' '    policy: audit-policy.yaml' '    maxBackups: 3'
 ko_spec auditlim.cloud '  auditLog:' '    policy: audit-policy.yaml' '    maxSize: "100"'
 ko_spec auditmap.cloud '  auditLog: true'
+# spec.controlPlane.apiServer.flags: each value lands as a string under
+# controlPlaneComponents.apiServer.flags; an empty mapping adds nothing.
+ko_spec flags.cloud '  controlPlane:' '    apiServer:' '      flags:' \
+  '        etcd-servers: https://192.0.2.11:2379,https://192.0.2.12:2379' '        shutdown-delay-duration: 10s' \
+  '        profiling: false' '        max-requests-inflight: 800'
+ko_spec flagsnone.cloud '  controlPlane:' '    replicas: 1' '    apiServer:' '      flags: {}'
+ko_spec flagsdash.cloud '  controlPlane:' '    apiServer:' '      flags:' '        --etcd-servers: https://192.0.2.11:2379'
+ko_spec flagsoidc.cloud '  controlPlane:' '    apiServer:' '      flags:' '        oidc-issuer-url: https://id.example.com'
+ko_spec flagsmap.cloud '  controlPlane:' '    apiServer:' '      flags:' '        etcd-servers: {a: b}'
+ko_spec flagskey.cloud '  controlPlane:' '    apiServer:' '      flag:' '        profiling: "false"'
+# ko_anchors <domain> <line…>: lines at the top of the spec of <domain>, for
+# the anchors (&name) that its spec lines name.
+ko_anchors() {
+  local f="${PROJ}/clusters/${1}/cluster.lok8s.yaml"
+  shift
+  { printf '%s\n' "$@"; cat "${f}"; } > "${f}.tmp" && mv "${f}.tmp" "${f}"
+}
+# The flags through an alias at spec.controlPlane, and through a merge list
+# at spec.controlPlane.apiServer (the first mapping of the list wins). The
+# merge key is not at spec.controlPlane: the bash read of
+# spec.controlPlane.replicas (kubeone::extract_vars) reads without
+# --yaml-fix-merge-anchor-to-spec, so yq prints a warning there, and the
+# binary prints none.
+ko_spec flagsalias.cloud '  controlPlane: *cp'
+ko_anchors flagsalias.cloud 'cp: &cp {replicas: 1, apiServer: {flags: {shutdown-delay-duration: 10s}}}'
+ko_spec flagsmerge.cloud '  controlPlane:' '    apiServer: {<<: [*a, *b]}'
+ko_anchors flagsmerge.cloud 'a: &a {flags: {shutdown-delay-duration: 10s}}' 'b: &b {flags: {profiling: "true"}}'
 # boolno.cloud: each field of the export that the manifest takes is a tagged
 # !!bool no. yq's `//` takes it as false and gives the default, on both
 # sides. The Go spec decoded these fields into Go types before, and a tagged
@@ -3339,6 +3368,7 @@ ko_lacks "go: auditmin.cloud leaves logMaxAge to KubeOne" "${WORK}/kubeone.go.js
 ko_check auditnone.cloud provision --domain auditnone.cloud -f  # no spec.auditLog: no staticAuditLog
 ko_has "go: auditnone.cloud rendered a manifest" "${WORK}/kubeone.go.json" '"encryptionProviders": {'
 ko_lacks "go: auditnone.cloud has no staticAuditLog" "${WORK}/kubeone.go.json" 'staticAuditLog'
+ko_lacks "go: auditnone.cloud has no controlPlaneComponents" "${WORK}/kubeone.go.json" 'controlPlaneComponents'
 ko_check boolno.cloud provision --domain boolno.cloud -f        # each field a tagged !!bool no: the defaults
 for want in '"podSubnet": "10.244.0.0/16"' '"serviceSubnet": "10.96.0.0/12"' '"canal": {}' '"skipInstallation": false'; do
   ko_has "go: kubeone.yaml of boolno.cloud has ${want}" "${WORK}/kubeone.go.json" "${want}"
@@ -3359,6 +3389,38 @@ ko_refused auditlim.cloud
 ko_check auditmap.cloud provision --domain auditmap.cloud -f    # spec.auditLog is not a mapping
 ko_has "go: auditmap.cloud refused" "${WORK}/go.err" "spec.auditLog in PROJ/clusters/auditmap.cloud/cluster.lok8s.yaml is not a mapping"
 ko_refused auditmap.cloud
+ko_check flags.cloud provision --domain flags.cloud -f          # apiserver flags: each value a string
+for want in '"controlPlaneComponents": {' '"etcd-servers": "https://192.0.2.11:2379,https://192.0.2.12:2379"' \
+  '"shutdown-delay-duration": "10s"' '"profiling": "false"' '"max-requests-inflight": "800"' '"encryptionProviders": {'; do
+  ko_has "go: kubeone.yaml of flags.cloud has ${want}" "${WORK}/kubeone.go.json" "${want}"
+done
+ko_has "go: flags.cloud stopped at the inventory step" "${WORK}/go.err" "ssh private key not found"
+ko_has "go: flags.cloud provisioned after the check" "${WORK}/go.err" "mock provision ran"
+ko_check flagsnone.cloud provision --domain flagsnone.cloud -f  # an empty flags mapping: no controlPlaneComponents
+ko_has "go: flagsnone.cloud rendered a manifest" "${WORK}/kubeone.go.json" '"encryptionProviders": {'
+ko_lacks "go: flagsnone.cloud has no controlPlaneComponents" "${WORK}/kubeone.go.json" 'controlPlaneComponents'
+ko_check flagsdash.cloud provision --domain flagsdash.cloud -f  # a flag name with its leading dashes
+ko_has "go: flagsdash.cloud refused" "${WORK}/go.err" "spec.controlPlane.apiServer.flags.--etcd-servers in PROJ/clusters/flagsdash.cloud/cluster.lok8s.yaml is not a valid flag name"
+ko_refused flagsdash.cloud
+ko_check flagsoidc.cloud provision --domain flagsoidc.cloud -f  # a flag that spec.oidc owns
+ko_has "go: flagsoidc.cloud refused" "${WORK}/go.err" "spec.controlPlane.apiServer.flags.oidc-issuer-url in PROJ/clusters/flagsoidc.cloud/cluster.lok8s.yaml is not supported. Use spec.oidc"
+ko_refused flagsoidc.cloud
+ko_check flagsmap.cloud provision --domain flagsmap.cloud -f    # a value that is a mapping
+ko_has "go: flagsmap.cloud refused" "${WORK}/go.err" "is not a single value (found !!map)"
+ko_refused flagsmap.cloud
+ko_check flagskey.cloud provision --domain flagskey.cloud -f    # an unknown field of spec.controlPlane.apiServer
+ko_has "go: flagskey.cloud refused" "${WORK}/go.err" "spec.controlPlane.apiServer.flag in PROJ/clusters/flagskey.cloud/cluster.lok8s.yaml is not a known field"
+ko_refused flagskey.cloud
+ko_check flagsalias.cloud provision --domain flagsalias.cloud -f  # an alias at spec.controlPlane
+ko_has "go: flagsalias.cloud follows the alias" "${WORK}/kubeone.go.json" '"shutdown-delay-duration": "10s"'
+ko_has "go: flagsalias.cloud stopped at the inventory step" "${WORK}/go.err" "ssh private key not found"
+ko_check flagsmerge.cloud provision --domain flagsmerge.cloud -f  # a merge list at spec.controlPlane.apiServer
+ko_has "go: flagsmerge.cloud follows the merge key" "${WORK}/kubeone.go.json" '"shutdown-delay-duration": "10s"'
+ko_lacks "go: flagsmerge.cloud takes the first mapping of the merge list" "${WORK}/kubeone.go.json" '"profiling"'
+ko_has "go: flagsmerge.cloud stopped at the inventory step" "${WORK}/go.err" "ssh private key not found"
+for side in bash go; do
+  ko_lacks "${side}: flagsmerge.cloud printed no yq merge-key warning" "${WORK}/${side}.err" 'yaml-fix-merge-anchor-to-spec'
+done
 
 # The policy-file check over the shared fixtures
 # (tests/fixtures/audit-policy/<verdict>--<case>.yaml; the Go and bats tests

@@ -61,6 +61,7 @@ _load_provision() {
   :args() { domain="test.dev"; }
   kubehz::read_config()      { export LOK8S_KUBEHZ_HOSTING="self-hosted"; return 0; }
   kubeone::_audit_log_read() { return 0; }
+  kubeone::_apiserver_flags_read() { return 0; }
   provider::provision()      { return 0; }
   # The render writes the manifest under the name that it gets (the
   # staging file of kubeone::_build_manifest).
@@ -183,6 +184,25 @@ _seed_previous_kubeconfig() {
   }
   [ ! -s "${trace}" ] || {
     echo "kubeone apply ran after the inventory step failed" >&2
+    return 1
+  }
+}
+
+@test "a FAILED spec.controlPlane.apiServer.flags check stops before the infrastructure step" {
+  _load_provision
+  _seed_previous_kubeconfig
+  local trace="${BATS_TEST_TMPDIR}/trace"; : > "${trace}"
+  kubeone::_apiserver_flags_read() { return 1; }
+  provider::provision()      { echo provision >> "${trace}"; return 0; }
+
+  local rc=0
+  driver::provision test.dev || rc=$?
+  [ "${rc}" -ne 0 ] || {
+    echo "driver::provision returned 0 although the spec.controlPlane.apiServer.flags check FAILED" >&2
+    return 1
+  }
+  [ ! -s "${trace}" ] || {
+    echo "provider::provision ran although the spec.controlPlane.apiServer.flags check failed" >&2
     return 1
   }
 }

@@ -138,8 +138,13 @@ func (d *Driver) Provision(ctx context.Context, domain string) error {
 	if _, err := d.readAuditLog(cy); err != nil {
 		return err
 	}
+	// 1c. Check spec.controlPlane.apiServer.flags BEFORE the infrastructure
+	// step too. The merge in GenerateConfig checks it again.
+	if _, err := d.readAPIServerFlags(cy); err != nil {
+		return err
+	}
 
-	// 1c. Check the Robot credentials BEFORE the infrastructure step too: a
+	// 1d. Check the Robot credentials BEFORE the infrastructure step too: a
 	// control character in HROBOT_USER or HROBOT_PASSWORD stops the apply,
 	// and it must not do so after the servers exist. Apply checks them
 	// again for a direct caller. The bash twin checks only inside
